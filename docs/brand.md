@@ -8,12 +8,15 @@ SPDX-License-Identifier: Apache-2.0
 
 meshi has a mascot: **Benihime**, a Shiba Inu. At home she is called
 meshi, and the project is named after her. In the UI she runs the
-control room: she watches the servers, presses the power buttons, goes
-fetching hosts from the ISPs and sleeps on the rack when there is
-nothing to do. She operates everything; the operator only has to
-ask.
+datacenter's mission control: she watches the servers, presses the
+power buttons, carries the cables to the racks, types at the racks'
+consoles, works from a cloud for the cloud servers, and sleeps on the
+rack when there is nothing to do. She operates everything; the
+operator only has to ask.
 
 ![Brand board](images/brand-board.png)
+
+![Benihime's scenes: mission control, cables to the racks, a rack's console, on the cloud](images/brand-scenes.png)
 
 All pictures are pixel art, made with [PixelLab](https://pixellab.ai)
 from a photo of Benihime. The colors come from that photo: her ginger
@@ -36,8 +39,16 @@ Paths below are relative to `ui/`; a bare name is in
 | `public/apple-touch-icon.png` | 192×192 | Home screens: the logo at 3× on cream. |
 | `logo.png` | 64×64 | The mark: the sign-in page, the README, and the top bar on high-density screens. |
 | `logo-32.png` | 32×32 | The mark in the top bar on ordinary screens (the same drawing as `favicon-32.png`). |
-| `operator.png` | 336×192 | The login page: Benihime with a headset at the control console. |
-| `state-loading.png` | 128×128 | Loading and syncing: typing on a laptop. |
+| `scene-mission.png` | 336×192 | The sign-in page (at 2× on wide screens, 1× on tablets) and the README: Benihime at the central console of the datacenter's mission control. |
+| `scene-cables.png` | 336×192 | Docs about provisioning: carrying a coil of network cables down an aisle to an open rack. |
+| `scene-terminal.png` | 336×192 | Docs about Hetzner Robot and SSH inspection: typing at a rack's pull-out console. |
+| `scene-cloud.png` | 336×192 | Docs about Hetzner Cloud: on a cloud in the sky, typing, with small servers floating on clouds. |
+| `operator.png` | 336×192 | The first control-room scene; kept for docs. |
+| `state-operating.png` | 128×128 | Connecting to the API: at a console with a headset. |
+| `state-provisioning.png` | 128×128 | Hosts on their way (accounts that have not synced yet); later, provisioning: cables to a rack. |
+| `state-inspecting.png` | 128×128 | An SSH inspection running, and Hetzner Robot (dedicated servers) in the add-account dialog: at a rack's console. |
+| `state-cloud.png` | 128×128 | Hetzner Cloud in the add-account dialog: on a cloud with a laptop. |
+| `state-loading.png` | 128×128 | Loading: typing on a laptop. |
 | `state-empty.png` | 128×128 | Empty lists ("no hosts yet"): asleep on her cushion next to a server. |
 | `state-error.png` | 128×128 | Errors: puzzled, next to a monitor with a warning sign. |
 | `state-not-found.png` | 128×128 | No results, page not found: sniffing with a magnifying glass. |
@@ -155,6 +166,8 @@ what failed, confirmation dialogs say what will happen to which hosts.
 | Place | Example |
 |---|---|
 | Empty hosts list | No hosts yet. Add an ISP account and meshi fetches its servers. |
+| Accounts not synced yet | Benihime is bringing the servers in: hosts appear here after the accounts' first sync. |
+| Inspection running | Benihime is logged in over SSH and reads the hardware. This takes up to a minute. |
 | No results | Nothing matches these filters. |
 | Not found | This page does not exist. Back to the hosts. |
 | Syncing | Fetching servers from robot-main… |
@@ -175,7 +188,15 @@ same palette as a constraint, so they match the set:
   #e0524b`, 32×32, transparent, bold outline.
 - Control room scenes: `#0f1117 #171a22 #20242f #2c3240 #3d4556
   #5d6678 #8f98a8 #5fd4d0 #2f8a94 #1d5d64 #ffb347 #e0524b #7bd88f
-  #a3c64e` plus Benihime's colors.
+  #a3c64e` plus Benihime's colors. Sky scenes add `#cfe8f0 #9fd0e0
+  #6fb4cc #ffffff #e9eef2`.
+- Pass two subject references, the photo and `mascot-standing.png`, so
+  she stays the same dog. The approved control-room scene as the style
+  image pulls new scenes towards its composition; for a new room or the
+  sky, leave the style image out and keep the palette.
+- Describe what she does, not how she looks, and check every candidate
+  against her look: golden-orange coat (not red), cream cheeks, one tail
+  curled over her back, the teal harness, the happy squint, four legs.
 
 Sizes are 16, 32, 64, 128 or 336×192, so that every picture scales by
 whole numbers. Check a new picture at 1× before adding it.

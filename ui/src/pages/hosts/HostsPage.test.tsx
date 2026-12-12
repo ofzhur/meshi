@@ -234,8 +234,19 @@ describe('hosts page', () => {
   it('shows an empty inventory with a way to add an account', async () => {
     const state = createMockState();
     state.hosts = [];
+    state.accounts = [];
     renderApp({ state });
     expect(await screen.findByText('No hosts yet')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Add an account' })).toHaveAttribute('href', '/accounts');
+    expect(await screen.findByRole('link', { name: 'Add an account' })).toHaveAttribute('href', '/accounts');
+    expect(document.querySelector('[data-mood="empty"]')).not.toBeNull();
+  });
+
+  it('says the hosts are on their way while accounts have not synced yet', async () => {
+    const state = createMockState();
+    state.hosts = [];
+    renderApp({ state });
+    expect(await screen.findByText(/Benihime is bringing the servers in/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'See the accounts' })).toHaveAttribute('href', '/accounts');
+    expect(document.querySelector('[data-mood="provisioning"]')).not.toBeNull();
   });
 });

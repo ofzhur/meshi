@@ -9,6 +9,7 @@ import { useCreateAccount, useProviderTypes } from '../../api/queries';
 import type { ProviderType } from '../../api/types';
 import { useAuth } from '../../auth/auth-context';
 import { KeyValueEditor } from '../../components/KeyValueEditor';
+import { Mascot } from '../../components/Mascot';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
 import { fieldAria } from '../../components/ui/field';
@@ -290,7 +291,7 @@ function TypeStep({
   }
   if (error) return <p role="alert" className="text-sm text-rose-600">{errorMessage(error)}</p>;
   return (
-    <div role="radiogroup" aria-label="Provider type" className="grid gap-2">
+    <div role="radiogroup" aria-label="Provider type" className="grid gap-2 sm:grid-cols-2">
       {(types ?? []).map((t) => {
         const meta = providerMeta(t.name);
         const Icon = t.kind === 'cloud' ? Cloud : Server;
@@ -299,24 +300,28 @@ function TypeStep({
           <label
             key={t.name}
             className={cn(
-              'flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors',
+              'flex cursor-pointer flex-col gap-2 rounded-lg border p-3 transition-colors',
               checked ? 'border-accent bg-accent-soft/60 ring-1 ring-accent' : 'border-border hover:bg-surface-2',
             )}
           >
-            <input
-              type="radio"
-              name="provider-type"
-              value={t.name}
-              checked={checked}
-              onChange={() => onSelect(t)}
-              className="mt-1 accent-[var(--c-accent)]"
-              aria-describedby={`type-${t.name}-desc`}
-            />
-            <Icon className={cn('mt-0.5 size-5 shrink-0', t.kind === 'cloud' ? 'text-sky-500' : 'text-muted')} aria-hidden />
-            <span className="min-w-0">
-              <span className="block text-sm font-medium">{meta.label}</span>
-              <span id={`type-${t.name}-desc`} className="block text-xs text-muted">
-                {t.description} <span className="font-mono">({t.name}, {t.kind})</span>
+            {/* Benihime at a rack for dedicated servers, on a cloud for cloud servers. */}
+            <Mascot mood={t.kind === 'cloud' ? 'cloud' : 'inspecting'} className="mx-auto hidden sm:block" />
+            <span className="flex items-start gap-3">
+              <input
+                type="radio"
+                name="provider-type"
+                value={t.name}
+                checked={checked}
+                onChange={() => onSelect(t)}
+                className="mt-1 accent-[var(--c-accent)]"
+                aria-describedby={`type-${t.name}-desc`}
+              />
+              <Icon className={cn('mt-0.5 size-5 shrink-0', t.kind === 'cloud' ? 'text-sky-500' : 'text-muted')} aria-hidden />
+              <span className="min-w-0">
+                <span className="block text-sm font-medium">{meta.label}</span>
+                <span id={`type-${t.name}-desc`} className="block text-xs text-muted">
+                  {t.description} <span className="font-mono">({t.name}, {t.kind})</span>
+                </span>
               </span>
             </span>
           </label>

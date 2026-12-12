@@ -90,7 +90,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   if (infoQuery.isPending) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-3 text-muted" role="status">
-        <Mascot mood="loading" />
+        <Mascot mood="operating" />
         <span className="flex items-center gap-2">
           <Spinner /> Connecting to meshi…
         </span>

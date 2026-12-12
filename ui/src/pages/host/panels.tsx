@@ -7,6 +7,7 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 import type { Hardware, HostDetail, Operation } from '../../api/types';
 import { CopyValue } from '../../components/CopyButton';
+import { Mascot } from '../../components/Mascot';
 import { RelativeTime } from '../../components/RelativeTime';
 import { ConditionStatus, HardwareSourceBadge, OperationBadge, ProviderLabel } from '../../components/status';
 import { Badge } from '../../components/ui/Badge';
@@ -327,9 +328,18 @@ export function TimesPanel({ host }: { host: HostDetail }) {
 
 export function InspectionPanel({ host }: { host: HostDetail }) {
   const ins = host.inspection;
+  const op = host.lastOperation;
+  const inspecting = op?.action === 'inspect' && isOperationActive(op.state);
   return (
     <Panel title="SSH inspection">
-      {!ins ? (
+      {inspecting ? (
+        <div className="flex items-center gap-4" role="status">
+          <Mascot mood="inspecting" />
+          <p className="text-sm text-muted">
+            Benihime is logged in over SSH and reads the hardware. This takes up to a minute.
+          </p>
+        </div>
+      ) : !ins ? (
         <p className="text-sm text-muted">
           {host.inspectionConfigured
             ? 'Not inspected yet. Inspect logs in over SSH and reads the hardware.'

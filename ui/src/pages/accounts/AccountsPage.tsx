@@ -70,7 +70,12 @@ export function AccountsPage() {
       ) : items.length === 0 && !accounts.error ? (
         <Card>
           <EmptyState
-            illustration={<Mascot mood="empty" />}
+            illustration={
+              <div className="flex items-end gap-2">
+                <Mascot mood="inspecting" />
+                <Mascot mood="cloud" />
+              </div>
+            }
             title="No accounts yet"
             description="Add a Hetzner Robot or Hetzner Cloud account: meshi lists its servers, reads their hardware and keeps them in the inventory."
             action={

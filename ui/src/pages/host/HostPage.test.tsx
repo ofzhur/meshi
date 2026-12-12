@@ -229,6 +229,26 @@ describe('host page', () => {
     expect(screen.getByRole('button', { name: 'More actions' })).toBeDisabled();
   });
 
+  it('shows Benihime at the rack while an inspection runs', async () => {
+    const state = createMockState();
+    const h = state.hosts.find((x) => x.name === 'robot-main-2345679');
+    if (h) {
+      h.lastOperation = {
+        id: 'def',
+        action: 'inspect',
+        state: 'Running',
+        message: '',
+        requestedBy: 'admin',
+        requestedAt: '2026-12-12T10:01:00Z',
+        startedAt: '2026-12-12T10:01:01Z',
+        finishedAt: null,
+      };
+    }
+    await openHost(INSPECTED, { state });
+    expect(screen.getByText(/logged in over SSH and reads the hardware/)).toBeInTheDocument();
+    expect(document.querySelector('[data-mood="inspecting"]')).not.toBeNull();
+  });
+
   it('shows a failed operation with its message', async () => {
     const state = createMockState();
     const h = state.hosts.find((x) => x.name === 'robot-main-2345678');

@@ -7,7 +7,7 @@ import { CircleAlert } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router';
 import { ApiError, errorMessage } from '../../api/client';
-import { useHosts } from '../../api/queries';
+import { useHosts, useSummary } from '../../api/queries';
 import type { HostFilters, HostPhase } from '../../api/types';
 import { useAuth } from '../../auth/auth-context';
 import { Mascot } from '../../components/Mascot';
@@ -43,6 +43,8 @@ export function HostsPage() {
   const filters = useMemo(() => filtersFromParams(params), [params]);
   const apiFilters = useMemo<HostFilters>(() => (ns ? { ...filters, namespace: ns } : filters), [filters, ns]);
   const hosts = useHosts(apiFilters);
+  // With accounts but no hosts, the first syncs are still bringing them in.
+  const hasAccounts = (useSummary(ns).data?.accounts.total ?? 0) > 0;
 
   const setFilters = useCallback(
     (f: PageFilters) => setParams((p) => filtersToParams(f, p), { replace: true }),
@@ -140,15 +142,19 @@ export function HostsPage() {
             />
           ) : (
             <EmptyState
-              illustration={<Mascot mood="empty" />}
+              illustration={<Mascot mood={hasAccounts ? 'provisioning' : 'empty'} />}
               title="No hosts yet"
-              description="Hosts appear here once an ISP account was added and synced: meshi fetches its servers."
+              description={
+                hasAccounts
+                  ? "Benihime is bringing the servers in: hosts appear here after the accounts' first sync."
+                  : 'Hosts appear here once an ISP account was added and synced: meshi fetches its servers.'
+              }
               action={
                 <Link
                   to={withNamespace('/accounts', ns)}
                   className="text-sm font-medium text-accent-text hover:underline"
                 >
-                  {readOnly ? 'See the accounts' : 'Add an account'}
+                  {readOnly || hasAccounts ? 'See the accounts' : 'Add an account'}
                 </Link>
               }
             />

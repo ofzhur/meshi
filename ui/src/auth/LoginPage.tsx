@@ -7,7 +7,7 @@ import { useId, useState } from 'react';
 import { ApiClient, ApiError, errorMessage } from '../api/client';
 import type { Info } from '../api/types';
 import { Logo } from '../components/Logo';
-import { OperatorScene } from '../components/Mascot';
+import { Scene } from '../components/Mascot';
 import { Button } from '../components/ui/Button';
 import { fieldAria } from '../components/ui/field';
 import { Field, Input } from '../components/ui/form';
@@ -55,16 +55,16 @@ export function LoginPage({
         aria-label="meshi"
         className="hidden flex-col items-center justify-center gap-6 bg-[#0f1117] p-10 text-[#ece9e4] xl:flex"
       >
-        <OperatorScene className="w-[672px] rounded-lg ring-1 ring-white/10" />
+        <Scene name="mission" className="w-[672px] rounded-lg ring-1 ring-white/10" />
         <p className="max-w-[672px] text-center text-sm text-[#9aa1ad]">
-          Benihime runs the control room: she lists your servers at the ISPs, reads their hardware and keeps
-          them ready for your clusters.
+          Benihime runs the datacenter's mission control: she lists your servers at the ISPs, reads their
+          hardware and keeps them ready for your clusters.
         </p>
       </section>
       <div className="flex items-center justify-center px-4 py-10">
         <div className="w-full max-w-sm">
           <div className="mb-6 flex flex-col items-center gap-3 text-center">
-            <OperatorScene className="hidden w-[336px] rounded-lg bg-[#0f1117] ring-1 ring-border sm:block xl:hidden" decorative />
+            <Scene name="mission" className="hidden w-[336px] rounded-lg bg-[#0f1117] ring-1 ring-border sm:block xl:hidden" decorative />
             <Logo size={64} />
             <div>
               <h1 className="text-xl font-semibold tracking-tight">meshi</h1>
