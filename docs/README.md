@@ -45,6 +45,7 @@ For contributors.
 | [Development](development.md) | Toolchain, `make` targets, the local dev stack (`make dev`: a Kubernetes API server, fake Hetzner APIs and meshi on your machine), tests (unit, envtest, UI, end to end, Helm), releasing. |
 | [UI development](../ui/README.md) | The web UI's stack, scripts and tests. |
 | [Roadmap](roadmap.md) | Step 1 (the inventory), step 2 (provisioning), what follows. |
+| [Multi-cluster inventory](multi-cluster-inventory.md) | Future feature: one inventory for several management clusters; the problem, options (a hub cluster, a service on dedicated storage), claims across clusters, what steps 1 and 2 keep open. |
 | [Contributing](../CONTRIBUTING.md) | Pull requests, file headers, tests and docs with every change. |
 | [Security policy](../SECURITY.md) | How to report a vulnerability. |
 

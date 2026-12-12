@@ -26,7 +26,10 @@ inventory and ump installs it.
   theirs (CAPH's `HetznerBareMetalHost`, Metal3's `BareMetalHost`). The
   provisioning controller of step 2 claims hosts with the API server's
   optimistic concurrency and owner references; `kubectl get mhost` is
-  the table; GitOps can create accounts. No other database.
+  the table; GitOps can create accounts. No other database. One
+  inventory serving several management clusters, possibly on dedicated
+  storage, is a future feature: [multi-cluster
+  inventory](multi-cluster-inventory.md).
 - **ump does the talking to providers.** meshi imports
   `github.com/ofzhur/ump/pkg/provider` (ump's provider layer as a
   library) and never calls an ISP API itself. Supporting another of
