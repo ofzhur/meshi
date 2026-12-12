@@ -179,6 +179,10 @@ func TestExpiry(t *testing.T) {
 	if bs := a.Snapshot().Bindings(); len(bs) != 2 || !bs[1].Expired(clock.Now()) {
 		t.Errorf("bindings = %+v", bs)
 	}
+	// And it still names its user: it may be renewed.
+	if s := a.Snapshot(); !s.NamesUser("alice") || s.NamesUser("bob") {
+		t.Errorf("NamesUser(alice) = %v, NamesUser(bob) = %v", s.NamesUser("alice"), s.NamesUser("bob"))
+	}
 }
 
 func TestSubjectMatching(t *testing.T) {
@@ -189,6 +193,8 @@ func TestSubjectMatching(t *testing.T) {
 		{Name: "email", Role: RoleViewer, Namespaces: []string{"*"}, Subjects: []authv1alpha1.Subject{subject(authv1alpha1.SubjectEmail, "google", "Alice@Example.com")}},
 		{Name: "subject", Role: RoleViewer, Namespaces: []string{"*"}, Subjects: []authv1alpha1.Subject{subject(authv1alpha1.SubjectSubject, "corp", "tid-1/oid-1")}},
 		{Name: "nfkc", Role: RoleViewer, Namespaces: []string{"*"}, Subjects: []authv1alpha1.Subject{subject(authv1alpha1.SubjectGroup, "corp", "ｐｌａｔｆｏｒｍ")}},
+		{Name: "admin-subject", Role: RoleAdmin, Namespaces: []string{"*"}, Subjects: []authv1alpha1.Subject{subject(authv1alpha1.SubjectSubject, "corp", "admin")}},
+		{Name: "fullwidth-subject", Role: RoleViewer, Namespaces: []string{"*"}, Subjects: []authv1alpha1.Subject{subject(authv1alpha1.SubjectSubject, "corp", "ａｄｍｉｎ")}},
 		{Name: "user", Role: RoleViewer, Namespaces: []string{"*"}, Subjects: []authv1alpha1.Subject{userSubject("alice")}},
 	}, rules)
 	for _, tc := range []struct {
@@ -208,6 +214,10 @@ func TestSubjectMatching(t *testing.T) {
 		{"subject", &Principal{Kind: KindUser, Provider: "corp", Subject: "tid-1/oid-1"}, []string{"subject"}},
 		{"subject is exact", &Principal{Kind: KindUser, Provider: "corp", Subject: "TID-1/oid-1"}, nil},
 		{"subject of another provider", &Principal{Kind: KindUser, Provider: "github", Subject: "tid-1/oid-1"}, nil},
+		// A subject is opaque: no NFKC, so a person who may choose their
+		// subject cannot take another's by writing it in fullwidth.
+		{"subject not NFKC", &Principal{Kind: KindUser, Provider: "corp", Subject: "ａｄｍｉｎ"}, []string{"fullwidth-subject"}},
+		{"subject not NFKC, ASCII", &Principal{Kind: KindUser, Provider: "corp", Subject: "admin"}, []string{"admin-subject"}},
 		{"user by name", &Principal{Kind: KindUser, User: "alice"}, []string{"user"}},
 		{"user of another kind", &Principal{Kind: KindProxy, User: "alice"}, nil},
 		{"a provider user before the MeshiUser exists", &Principal{Kind: KindUser, Provider: "corp", Subject: "tid-1/oid-1", Groups: []string{"Admins"}}, []string{"corp-group", "subject"}},

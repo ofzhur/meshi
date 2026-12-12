@@ -203,7 +203,7 @@ func NewSnapshot(bindings []Binding, providers map[string]ProviderRules) *Snapsh
 			case authv1alpha1.SubjectEmail:
 				add(s.byEmail, sub.Provider, emailKey(sub.Name), i)
 			case authv1alpha1.SubjectSubject:
-				add(s.bySubject, sub.Provider, Normalize(sub.Name), i)
+				add(s.bySubject, sub.Provider, sub.Name, i)
 			}
 		}
 	}
@@ -251,6 +251,13 @@ func (s *Snapshot) Configuration(name string) []Binding {
 // that name (409).
 func (s *Snapshot) Reserved(name string) bool { return s.reserved[name] }
 
+// NamesUser says whether a binding, expired or not, has a User subject
+// of that name. A provider user made at a first sign-in does not take
+// such a name: the binding was written for another person (a user
+// deleted since, or one not made yet), and a binding that expired may
+// be renewed.
+func (s *Snapshot) NamesUser(name string) bool { return len(s.byUser[name]) > 0 }
+
 // Providers returns the rules of the providers the snapshot knows.
 func (s *Snapshot) Providers() map[string]ProviderRules {
 	out := make(map[string]ProviderRules, len(s.providers))
@@ -264,8 +271,10 @@ func (s *Snapshot) Providers() map[string]ProviderRules {
 // p's user name, a Group subject with one of p's groups, an Email subject
 // with p's verified email, or a Subject subject with p's subject, each
 // of p's provider. A binding with UserUID matches p's UID only. Only
-// principals of kind User match. Names are compared in NFKC; emails, and
-// a GitHub provider's groups, without case.
+// principals of kind User match. Groups and emails are compared in NFKC;
+// emails, and a GitHub provider's groups, without case. A subject is
+// opaque and compared exactly: on a provider whose subject a person can
+// choose, NFKC would let 'ａｄｍｉｎ' (fullwidth) stand for 'admin'.
 func (s *Snapshot) Matches(b *Binding, p *Principal) bool {
 	if b == nil || p == nil || p.Kind != KindUser {
 		return false
@@ -273,12 +282,9 @@ func (s *Snapshot) Matches(b *Binding, p *Principal) bool {
 	if b.UserUID != "" {
 		return p.UserUID != "" && p.UserUID == b.UserUID
 	}
-	var email, subject string
+	var email string
 	if p.Email != "" {
 		email = emailKey(p.Email)
-	}
-	if p.Subject != "" {
-		subject = Normalize(p.Subject)
 	}
 	for _, sub := range b.Subjects {
 		switch sub.Kind {
@@ -301,7 +307,7 @@ func (s *Snapshot) Matches(b *Binding, p *Principal) bool {
 				return true
 			}
 		case authv1alpha1.SubjectSubject:
-			if subject != "" && p.Provider != "" && sub.Provider == p.Provider && Normalize(sub.Name) == subject {
+			if p.Subject != "" && p.Provider != "" && sub.Provider == p.Provider && sub.Name == p.Subject {
 				return true
 			}
 		}
@@ -336,7 +342,7 @@ func (s *Snapshot) candidates(p *Principal) []int {
 			add(m[emailKey(p.Email)])
 		}
 		if m := s.bySubject[p.Provider]; m != nil && p.Subject != "" {
-			add(m[Normalize(p.Subject)])
+			add(m[p.Subject])
 		}
 	}
 	slices.Sort(out)

@@ -399,6 +399,28 @@ func TestNameHasher(t *testing.T) {
 		if got := h.Hash("alice"); got != NameHashUnavailable {
 			t.Errorf("without a key: %q", got)
 		}
+		if got := h.HashSubject("alice"); got != NameHashUnavailable {
+			t.Errorf("subject without a key: %q", got)
+		}
+	}
+}
+
+// TestNameHasherSubject: a subject is hashed as it is, so the fullwidth
+// 'ａｄｍｉｎ' and 'admin' are two subjects in the audit log too.
+func TestNameHasherSubject(t *testing.T) {
+	h := NewNameHasher(NameKeyFunc(func() ([]byte, bool) { return bytes.Repeat([]byte{7}, 32), true }))
+	a := h.HashSubject("admin")
+	if !regexp.MustCompile(`^hmac:[0-9a-f]{16}$`).MatchString(a) {
+		t.Fatalf("hash %q", a)
+	}
+	if h.HashSubject("admin") != a {
+		t.Error("the hash of one subject changes")
+	}
+	if h.HashSubject("ａｄｍｉｎ") == a {
+		t.Error("a fullwidth subject has the hash of its NFKC form")
+	}
+	if h.Hash("admin") != a {
+		t.Error("an ASCII subject and the same name hash differently")
 	}
 }
 

@@ -50,7 +50,15 @@ func NewNameHasher(k NameKey) *NameHasher { return &NameHasher{key: k} }
 
 // Hash returns the hash of name, in Unicode normalization form NFKC;
 // NameHashUnavailable when there is no key.
-func (h *NameHasher) Hash(name string) string {
+func (h *NameHasher) Hash(name string) string { return h.hash(authz.Normalize(name)) }
+
+// HashSubject returns the hash of a provider's subject as it is, without
+// NFKC: a subject is opaque, and two subjects that differ only in
+// fullwidth letters are two people. NameHashUnavailable when there is no
+// key.
+func (h *NameHasher) HashSubject(subject string) string { return h.hash(subject) }
+
+func (h *NameHasher) hash(s string) string {
 	if h == nil || h.key == nil {
 		return NameHashUnavailable
 	}
@@ -59,6 +67,6 @@ func (h *NameHasher) Hash(name string) string {
 		return NameHashUnavailable
 	}
 	m := hmac.New(sha256.New, key)
-	m.Write([]byte(authz.Normalize(name)))
+	m.Write([]byte(s))
 	return NameHashPrefix + hex.EncodeToString(m.Sum(nil)[:nameHashBytes])
 }
