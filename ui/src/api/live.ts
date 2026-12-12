@@ -1,0 +1,234 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+// Live updates: the API's event stream feeds the query caches; when it
+// fails the views poll while it reconnects with backoff.
+
+import type { QueryClient } from '@tanstack/react-query';
+import { isUnauthorized, type ApiClient } from './client';
+import { qk } from './keys';
+import type { LiveMode } from './live-context';
+import { readEventStream, type SSEMessage } from './sse';
+import type { Account, AccountList, Host, HostDetail, HostList, WatchEvent } from './types';
+
+const sameObject = (a: { namespace: string; name: string }, b: { namespace: string; name: string }) =>
+  a.namespace === b.namespace && a.name === b.name;
+
+/**
+ * Applies a host event to the caches: the host replaces its copy in every
+ * cached list and in its detail; a deleted host leaves the lists. Whether
+ * a changed host still matches a list's filters is the server's to say:
+ * the caller refetches the lists soon after (scheduleRefresh).
+ */
+export function applyHostEvent(qc: QueryClient, ev: WatchEvent<Host>): void {
+  const host = ev.object;
+  qc.setQueriesData<HostList>({ queryKey: qk.hostsAll }, (old) => {
+    if (!old) return old;
+    const i = old.items.findIndex((h) => sameObject(h, host));
+    if (i < 0) return old;
+    if (ev.type === 'DELETED') {
+      const items = old.items.filter((_, j) => j !== i);
+      return { items, total: Math.max(0, old.total - 1) };
+    }
+    const items = old.items.slice();
+    items[i] = host;
+    return { ...old, items };
+  });
+
+  const key = qk.host(host.namespace, host.name);
+  if (ev.type === 'DELETED') {
+    void qc.invalidateQueries({ queryKey: key });
+    return;
+  }
+  const old = qc.getQueryData<HostDetail>(key);
+  if (!old) return;
+  qc.setQueryData<HostDetail>(key, { ...old, ...host });
+  // What only the detail has (provider details, inspection) changes with
+  // a refresh or an inspection: read it again then.
+  const opChanged =
+    old.lastOperation?.id !== host.lastOperation?.id || old.lastOperation?.state !== host.lastOperation?.state;
+  if (
+    old.detailsUpdated !== host.detailsUpdated ||
+    old.hardware?.collectedAt !== host.hardware?.collectedAt ||
+    old.account !== host.account ||
+    (opChanged && host.lastOperation && !['Pending', 'Running'].includes(host.lastOperation.state))
+  ) {
+    void qc.invalidateQueries({ queryKey: key });
+  }
+}
+
+/** Applies an account event to the cached account lists. */
+export function applyAccountEvent(qc: QueryClient, ev: WatchEvent<Account>): void {
+  const acct = ev.object;
+  qc.setQueriesData<AccountList>({ queryKey: qk.accountsAll }, (old) => {
+    if (!old) return old;
+    const i = old.items.findIndex((a) => sameObject(a, acct));
+    if (ev.type === 'DELETED') {
+      return i < 0 ? old : { items: old.items.filter((_, j) => j !== i) };
+    }
+    if (i >= 0) {
+      const items = old.items.slice();
+      items[i] = acct;
+      return { items };
+    }
+    return old;
+  });
+}
+
+export interface LiveConnectionOptions {
+  client: ApiClient;
+  queryClient: QueryClient;
+  onMode: (mode: LiveMode) => void;
+  /** The stream answered 401. */
+  onUnauthorized: () => void;
+  fetchImpl?: typeof fetch;
+  /** Quiet time before lists are fetched again after events. */
+  refreshDelayMs?: number;
+  /** A stream silent for this long is dead (the API sends a keepalive every 25 s). */
+  idleTimeoutMs?: number;
+}
+
+/** The backoff before reconnect attempt n (1-based): 1 s, 2 s, 4 s … 30 s, with jitter. */
+export function backoffMs(attempt: number, random: () => number = Math.random): number {
+  const base = Math.min(30_000, 1000 * 2 ** Math.max(0, attempt - 1));
+  return base + Math.floor(random() * 500);
+}
+
+/** One event stream with reconnects. */
+export class LiveConnection {
+  private readonly opts: LiveConnectionOptions;
+  private readonly abort = new AbortController();
+  private refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private refreshFirst = 0;
+  private accountsDirty = false;
+  private mode: LiveMode = 'connecting';
+
+  constructor(opts: LiveConnectionOptions) {
+    this.opts = opts;
+  }
+
+  start(): void {
+    void this.loop();
+  }
+
+  stop(): void {
+    this.abort.abort();
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+  }
+
+  private setMode(mode: LiveMode) {
+    if (mode === this.mode) return;
+    this.mode = mode;
+    this.opts.onMode(mode);
+  }
+
+  private async loop(): Promise<void> {
+    const { client } = this.opts;
+    let attempt = 0;
+    while (!this.abort.signal.aborted) {
+      const conn = new AbortController();
+      const onStop = () => conn.abort();
+      this.abort.signal.addEventListener('abort', onStop);
+      let idle: ReturnType<typeof setTimeout> | null = null;
+      const touch = () => {
+        if (idle) clearTimeout(idle);
+        idle = setTimeout(() => conn.abort(), this.opts.idleTimeoutMs ?? 60_000);
+      };
+      try {
+        touch();
+        await readEventStream({
+          url: `${client.baseUrl}/events`,
+          headers: client.authHeaders(),
+          signal: conn.signal,
+          fetchImpl: this.opts.fetchImpl,
+          onActivity: touch,
+          onMessage: (m) => {
+            if (m.event === 'ready') attempt = 0;
+            this.handle(m);
+          },
+        });
+      } catch (err) {
+        if (this.abort.signal.aborted) return;
+        if (isUnauthorized(err)) {
+          this.opts.onUnauthorized();
+          return;
+        }
+      } finally {
+        if (idle) clearTimeout(idle);
+        this.abort.signal.removeEventListener('abort', onStop);
+      }
+      if (this.abort.signal.aborted) return;
+      this.setMode('polling');
+      attempt++;
+      await this.sleep(backoffMs(attempt));
+    }
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const t = setTimeout(resolve, ms);
+      this.abort.signal.addEventListener('abort', () => {
+        clearTimeout(t);
+        resolve();
+      });
+    });
+  }
+
+  private handle(m: SSEMessage) {
+    const qc = this.opts.queryClient;
+    switch (m.event) {
+      case 'ready':
+        // Whatever changed before the stream: fetch the lists again.
+        this.setMode('live');
+        void qc.invalidateQueries({ queryKey: qk.hostsAll });
+        void qc.invalidateQueries({ queryKey: qk.summaryAll });
+        void qc.invalidateQueries({ queryKey: qk.accountsAll });
+        void qc.invalidateQueries({ queryKey: qk.hostAll });
+        break;
+      case 'host': {
+        const ev = parse<WatchEvent<Host>>(m.data);
+        if (!ev) return;
+        applyHostEvent(qc, ev);
+        this.scheduleRefresh(false);
+        break;
+      }
+      case 'account': {
+        const ev = parse<WatchEvent<Account>>(m.data);
+        if (!ev) return;
+        applyAccountEvent(qc, ev);
+        this.scheduleRefresh(ev.type !== 'MODIFIED');
+        break;
+      }
+    }
+  }
+
+  /**
+   * Fetches the lists and the summary again once events stop for a
+   * moment (at most every 5 s during a burst, such as a sync).
+   */
+  private scheduleRefresh(accounts: boolean) {
+    this.accountsDirty ||= accounts;
+    const now = Date.now();
+    if (!this.refreshTimer) this.refreshFirst = now;
+    else clearTimeout(this.refreshTimer);
+    const delay = this.opts.refreshDelayMs ?? 1500;
+    const wait = Math.max(0, Math.min(delay, this.refreshFirst + 5000 - now));
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = null;
+      const qc = this.opts.queryClient;
+      void qc.invalidateQueries({ queryKey: qk.hostsAll });
+      void qc.invalidateQueries({ queryKey: qk.summaryAll });
+      if (this.accountsDirty) void qc.invalidateQueries({ queryKey: qk.accountsAll });
+      this.accountsDirty = false;
+    }, wait);
+  }
+}
+
+function parse<T>(data: string): T | null {
+  try {
+    return JSON.parse(data) as T;
+  } catch {
+    return null;
+  }
+}

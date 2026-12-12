@@ -1,0 +1,219 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+import { ChevronRight, Trash2 } from 'lucide-react';
+import { useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router';
+import { ApiError, errorMessage } from '../../api/client';
+import { useDeleteHost, useHost, usePatchHost } from '../../api/queries';
+import type { HostDetail } from '../../api/types';
+import { useAuth } from '../../auth/auth-context';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { Mascot } from '../../components/Mascot';
+import { PhaseBadge, PhaseDot, PowerBadge, ProviderLabel } from '../../components/status';
+import { Badge } from '../../components/ui/Badge';
+import { Button } from '../../components/ui/Button';
+import { Card, EmptyState, Panel, Skeleton } from '../../components/ui/misc';
+import { useToast } from '../../components/ui/toast-context';
+import { hostsListPath } from '../../lib/namespace';
+import { HostActions } from './HostActions';
+import { LabelEditor } from './LabelEditor';
+import {
+  ConditionsPanel,
+  HardwarePanel,
+  InspectionPanel,
+  OperationStrip,
+  OverviewPanel,
+  ProviderDetailsPanel,
+  StatusBadges,
+  TimesPanel,
+} from './panels';
+import { SettingsPanel } from './SettingsPanel';
+
+export function HostPage() {
+  const { namespace = '', name = '' } = useParams();
+  const { readOnly } = useAuth();
+  const query = useHost(namespace, name);
+
+  if (query.isPending) return <HostSkeleton />;
+  if (query.error && !query.data) {
+    const notFound = query.error instanceof ApiError && query.error.status === 404;
+    return (
+      <EmptyState
+        illustration={<Mascot mood={notFound ? 'not-found' : 'error'} />}
+        title={notFound ? 'Host not found' : 'Could not load the host'}
+        description={
+          notFound
+            ? `${namespace}/${name} is not in the inventory (any more).`
+            : errorMessage(query.error)
+        }
+        action={
+          <Link to={hostsListPath()} className="text-sm font-medium text-accent-text hover:underline">
+            Back to the hosts
+          </Link>
+        }
+      />
+    );
+  }
+  return <HostView host={query.data} readOnly={readOnly} />;
+}
+
+function HostView({ host, readOnly }: { host: HostDetail; readOnly: boolean }) {
+  const patch = usePatchHost();
+  return (
+    <div className="space-y-4">
+      <nav aria-label="Breadcrumb" className="flex items-center gap-1 text-xs text-muted">
+        <Link to={hostsListPath()} className="hover:text-fg hover:underline">
+          Hosts
+        </Link>
+        <ChevronRight className="size-3" aria-hidden />
+        <span>{host.namespace}</span>
+        <ChevronRight className="size-3" aria-hidden />
+        <span aria-current="page" className="text-fg">
+          {host.name}
+        </span>
+      </nav>
+
+      <Card className="px-5 py-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <PhaseDot phase={host.phase} className="size-2.5" />
+              <h1 className="truncate text-xl font-semibold tracking-tight">{host.name}</h1>
+              <PhaseBadge phase={host.phase} />
+              <PowerBadge power={host.power} />
+              <StatusBadges host={host} />
+              {readOnly && <Badge tone="warning">read-only</Badge>}
+            </div>
+            <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted">
+              {host.serverName && <span className="font-medium text-fg">{host.serverName}</span>}
+              <span className="font-mono text-xs">#{host.serverID}</span>
+              <span aria-hidden>·</span>
+              <ProviderLabel type={host.provider} />
+              <span aria-hidden>·</span>
+              <span>
+                account{' '}
+                <Link
+                  to={`/?namespace=${encodeURIComponent(host.namespace)}&account=${encodeURIComponent(host.account)}`}
+                  className="text-accent-text hover:underline"
+                >
+                  {host.account}
+                </Link>
+              </span>
+              {host.product && (
+                <>
+                  <span aria-hidden>·</span>
+                  <span>{host.product}</span>
+                </>
+              )}
+              {host.location && (
+                <>
+                  <span aria-hidden>·</span>
+                  <span className="font-mono text-xs">{host.location}</span>
+                </>
+              )}
+            </p>
+          </div>
+          {!readOnly && <HostActions host={host} />}
+        </div>
+        {host.lastOperation && (
+          <div className="mt-3">
+            <OperationStrip op={host.lastOperation} />
+          </div>
+        )}
+      </Card>
+
+      <div className="grid gap-4 lg:grid-cols-3">
+        <div className="space-y-4 lg:col-span-2">
+          <HardwarePanel host={host} />
+          <ProviderDetailsPanel host={host} />
+          <ConditionsPanel host={host} />
+        </div>
+        <div className="space-y-4">
+          <OverviewPanel host={host} />
+          <SettingsPanel host={host} readOnly={readOnly} />
+          <LabelEditor
+            labels={host.labels}
+            readOnly={readOnly}
+            saving={patch.isPending}
+            onSave={(labels) => patch.mutateAsync({ host, patch: { labels } })}
+          />
+          <InspectionPanel host={host} />
+          <TimesPanel host={host} />
+          {!readOnly && <DeleteHostPanel host={host} />}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DeleteHostPanel({ host }: { host: HostDetail }) {
+  const [open, setOpen] = useState(false);
+  const del = useDeleteHost();
+  const toast = useToast();
+  const navigate = useNavigate();
+  return (
+    <Panel title="Remove from inventory" className="border-rose-200 dark:border-rose-900/60">
+      <p className="text-sm text-muted">
+        Deletes this host from meshi&apos;s inventory. The server at the provider is not touched: if the account still
+        lists it, the next sync brings it back as Pending.
+      </p>
+      <Button
+        className="mt-3"
+        size="sm"
+        variant="danger"
+        icon={<Trash2 className="size-3.5" />}
+        onClick={() => setOpen(true)}
+        disabled={host.phase === 'Claimed'}
+        title={host.phase === 'Claimed' ? 'A claimed host cannot be deleted' : undefined}
+      >
+        Delete from inventory
+      </Button>
+      <ConfirmDialog
+        open={open}
+        onClose={() => setOpen(false)}
+        busy={del.isPending}
+        danger
+        title={`Delete ${host.name} from the inventory?`}
+        confirmLabel="Delete"
+        typeToConfirm={host.name}
+        onConfirm={() =>
+          del.mutate(host, {
+            onSuccess: () => {
+              toast.success('Host deleted from the inventory', host.name);
+              void navigate(hostsListPath());
+            },
+            onError: (err) => {
+              setOpen(false);
+              toast.error(
+                'Could not delete the host',
+                err instanceof ApiError && err.status === 409 ? `${errorMessage(err)} (a claimed host stays)` : errorMessage(err),
+              );
+            },
+          })
+        }
+      >
+        <p>The server itself is not affected. If account {host.account} still lists it, the next sync adds it again.</p>
+      </ConfirmDialog>
+    </Panel>
+  );
+}
+
+function HostSkeleton() {
+  return (
+    <div className="space-y-4" aria-busy="true" aria-label="Loading the host">
+      <Skeleton className="h-3 w-48" />
+      <Card className="space-y-2 px-5 py-4">
+        <Skeleton className="h-6 w-72" />
+        <Skeleton className="h-3 w-96" />
+      </Card>
+      <div className="grid gap-4 lg:grid-cols-3">
+        <Card className="h-64 lg:col-span-2">
+          <span className="sr-only">Loading</span>
+        </Card>
+        <Card className="h-64" />
+      </div>
+    </div>
+  );
+}

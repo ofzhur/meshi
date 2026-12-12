@@ -45,21 +45,24 @@ export function Mascot({
       height={size}
       draggable={false}
       data-mood={mood}
-      className={cn('[image-rendering:pixelated] shrink-0 select-none', className)}
+      className={cn('pixelated shrink-0 select-none', className)}
     />
   );
 }
 
-/** OperatorScene is the login page's picture: Benihime at the control console. */
-export function OperatorScene({ className }: { className?: string }) {
+/**
+ * OperatorScene is the login page's picture: Benihime at the control console,
+ * 336x192 pixel art; give it a width of 336 or 672 CSS pixels.
+ */
+export function OperatorScene({ decorative = false, className }: { decorative?: boolean; className?: string }) {
   return (
     <img
       src={operator}
-      alt="Benihime the Shiba with a headset at a control console, watching the servers"
+      alt={decorative ? '' : 'Benihime the Shiba with a headset at a control console, watching the servers'}
       width={672}
       height={384}
       draggable={false}
-      className={cn('[image-rendering:pixelated] h-auto max-w-full select-none', className)}
+      className={cn('pixelated h-auto max-w-full select-none', className)}
     />
   );
 }

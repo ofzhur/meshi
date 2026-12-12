@@ -1,0 +1,192 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+import type { OnChangeFn, RowSelectionState, SortingState, VisibilityState } from '@tanstack/react-table';
+import { CircleAlert } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useLocation, useSearchParams } from 'react-router';
+import { ApiError, errorMessage } from '../../api/client';
+import { useHosts } from '../../api/queries';
+import type { HostFilters, HostPhase } from '../../api/types';
+import { useAuth } from '../../auth/auth-context';
+import { Mascot } from '../../components/Mascot';
+import { Button } from '../../components/ui/Button';
+import { Card, EmptyState } from '../../components/ui/misc';
+import { formatNumber } from '../../lib/format';
+import {
+  activeFilterCount,
+  filtersFromParams,
+  filtersToParams,
+  sortFromParam,
+  sortToParam,
+  toggleValue,
+  type PageFilters,
+} from '../../lib/hostFilters';
+import { rememberHostsSearch, useNamespace, withNamespace } from '../../lib/namespace';
+import { loadLocal, objectKey, saveLocal } from '../../lib/util';
+import { BulkActions } from './BulkActions';
+import { DEFAULT_VISIBILITY } from './columns';
+import { HostsTable } from './HostsTable';
+import { HostsToolbar } from './HostsToolbar';
+import { SummaryCards } from './SummaryCards';
+
+const COLUMNS_KEY = 'meshi.hosts.columns';
+
+export function HostsPage() {
+  const { readOnly } = useAuth();
+  const [ns] = useNamespace();
+  const [params, setParams] = useSearchParams();
+  const { search } = useLocation();
+  useEffect(() => rememberHostsSearch(search), [search]);
+
+  const filters = useMemo(() => filtersFromParams(params), [params]);
+  const apiFilters = useMemo<HostFilters>(() => (ns ? { ...filters, namespace: ns } : filters), [filters, ns]);
+  const hosts = useHosts(apiFilters);
+
+  const setFilters = useCallback(
+    (f: PageFilters) => setParams((p) => filtersToParams(f, p), { replace: true }),
+    [setParams],
+  );
+
+  const sorting = useMemo<SortingState>(() => sortFromParam(params.get('sort')), [params]);
+  const onSortingChange: OnChangeFn<SortingState> = (updater) => {
+    const next = typeof updater === 'function' ? updater(sorting) : updater;
+    setParams(
+      (p) => {
+        const n = new URLSearchParams(p);
+        const v = sortToParam(next);
+        if (v) n.set('sort', v);
+        else n.delete('sort');
+        return n;
+      },
+      { replace: true },
+    );
+  };
+
+  // A selection belongs to one view: a new filter starts afresh.
+  const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
+  const viewKey = JSON.stringify(apiFilters);
+  const [selectionView, setSelectionView] = useState(viewKey);
+  if (selectionView !== viewKey) {
+    setSelectionView(viewKey);
+    setRowSelection({});
+  }
+
+  const [columnVisibility, setColumnVisibility] = useState<VisibilityState>(() =>
+    loadLocal<VisibilityState>(COLUMNS_KEY, DEFAULT_VISIBILITY),
+  );
+  const changeVisibility = (v: VisibilityState) => {
+    setColumnVisibility(v);
+    saveLocal(COLUMNS_KEY, v);
+  };
+  const onColumnVisibilityChange: OnChangeFn<VisibilityState> = (updater) =>
+    changeVisibility(typeof updater === 'function' ? updater(columnVisibility) : updater);
+
+  const items = useMemo(() => hosts.data?.items ?? [], [hosts.data]);
+  const selected = useMemo(() => items.filter((h) => rowSelection[objectKey(h)]), [items, rowSelection]);
+  const filtered = activeFilterCount(filters) > 0;
+  const error = hosts.error;
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-end justify-between gap-2">
+        <div>
+          <h1 className="text-lg font-semibold tracking-tight">Hosts</h1>
+          <p className="text-xs text-muted">
+            Servers of the ISP accounts{ns ? ` in namespace ${ns}` : ' in all namespaces'}
+          </p>
+        </div>
+        {hosts.data && (
+          <p className="text-xs text-muted" aria-live="polite" data-testid="hosts-count">
+            {filtered ? 'Matching: ' : ''}
+            <span className="font-semibold text-fg tabular">{formatNumber(hosts.data.total)}</span>{' '}
+            {hosts.data.total === 1 ? 'host' : 'hosts'}
+            {hosts.isFetching && !hosts.isPending && <span className="ml-1 text-subtle">· updating</span>}
+          </p>
+        )}
+      </div>
+
+      <SummaryCards
+        namespace={ns}
+        phases={filters.phase ?? []}
+        onTogglePhase={(p: HostPhase) => setFilters({ ...filters, phase: toggleValue(filters.phase, p) })}
+      />
+
+      <Card className="overflow-hidden">
+        <HostsToolbar
+          namespace={ns}
+          filters={filters}
+          onFiltersChange={setFilters}
+          columnVisibility={columnVisibility}
+          onColumnVisibilityChange={changeVisibility}
+        />
+        {!readOnly && selected.length > 0 && (
+          <BulkActions
+            selected={selected}
+            matching={items.length}
+            onSelectAllMatching={() => setRowSelection(Object.fromEntries(items.map((h) => [objectKey(h), true])))}
+            onClear={() => setRowSelection({})}
+          />
+        )}
+        {error && <HostsError error={error} onClearSelector={() => setFilters({ ...filters, selector: '' })} />}
+        {!error && hosts.data && items.length === 0 ? (
+          filtered ? (
+            <EmptyState
+              illustration={<Mascot mood="not-found" />}
+              title="No hosts match these filters"
+              description="Change the search or the filters, or clear them."
+              action={<Button onClick={() => setFilters({})}>Clear filters</Button>}
+            />
+          ) : (
+            <EmptyState
+              illustration={<Mascot mood="empty" />}
+              title="No hosts yet"
+              description="Hosts appear here once an ISP account was added and synced: meshi fetches its servers."
+              action={
+                <Link
+                  to={withNamespace('/accounts', ns)}
+                  className="text-sm font-medium text-accent-text hover:underline"
+                >
+                  {readOnly ? 'See the accounts' : 'Add an account'}
+                </Link>
+              }
+            />
+          )
+        ) : (
+          (!error || items.length > 0) && (
+            <HostsTable
+              hosts={items}
+              loading={hosts.isPending}
+              selectable={!readOnly}
+              sorting={sorting}
+              onSortingChange={onSortingChange}
+              rowSelection={rowSelection}
+              onRowSelectionChange={setRowSelection}
+              columnVisibility={columnVisibility}
+              onColumnVisibilityChange={onColumnVisibilityChange}
+            />
+          )
+        )}
+      </Card>
+    </div>
+  );
+}
+
+function HostsError({ error, onClearSelector }: { error: Error; onClearSelector: () => void }) {
+  const badSelector = error instanceof ApiError && error.status === 400 && /selector/i.test(error.message);
+  return (
+    <div role="alert" className="flex items-start gap-2 border-b border-border bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:bg-rose-500/10 dark:text-rose-300">
+      <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
+      <div className="flex-1">
+        <p className="font-medium">{badSelector ? 'The label selector is not valid' : 'Could not load the hosts'}</p>
+        <p className="text-xs">{errorMessage(error)}</p>
+      </div>
+      {badSelector && (
+        <Button size="sm" onClick={onClearSelector}>
+          Clear label selector
+        </Button>
+      )}
+    </div>
+  );
+}
