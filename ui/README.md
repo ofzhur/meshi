@@ -66,8 +66,14 @@ make -C .. ui-build ui-e2e
 ```
 
 The dev server embeds `dist/` when it is compiled, so build the UI first.
-Playwright then starts
-`go run ../hack/devserver --port 18080 --token e2e-admin-token --viewer-token e2e-viewer-token`
+Playwright then starts it with the port and tokens of `e2e/env.ts`,
+
+```sh
+go run ../hack/devserver --port 18080 \
+  --token e2e-admin-token-for-playwright-tests-only \
+  --viewer-token e2e-viewer-token-for-playwright-tests-only
+```
+
 and runs `e2e/` in Chromium. The browsers come from
 `PLAYWRIGHT_BROWSERS_PATH`; install them with `npx playwright install
 chromium` where none are present. The tests change the dev server's

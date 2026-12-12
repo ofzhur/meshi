@@ -90,11 +90,13 @@ runs `hack/devserver`: a Kubernetes API server and etcd from envtest
 API and UI against them, on <http://localhost:8080>. It seeds two
 accounts in the namespace `default`, `robot-demo` and `cloud-demo`,
 syncing every minute, and prints the admin and viewer tokens
-(`dev-admin-token`, `dev-viewer-token`), a kubeconfig for `kubectl get
-macct,mhost`, and the fakes' URLs and credentials. Accounts you add in
-the UI talk to the fakes: a Hetzner Cloud account with the fake's token
-(`e2e-cloud-token`) lists the fake project's servers, one with any other
-token fails its sync as a wrong token does. Nothing reaches a real ISP.
+(`dev-admin-token-for-local-development-only`,
+`dev-viewer-token-for-local-development-only`), a kubeconfig for
+`kubectl get macct,mhost`, and the fakes' URLs and credentials. Accounts
+you add in the UI talk to the fakes: a Hetzner Cloud account with the
+fake's token (`e2e-cloud-token`) lists the fake project's servers, one
+with any other token fails its sync as a wrong token does. Nothing
+reaches a real ISP.
 
 `go run ./hack/devserver -h` lists its flags: `--port` (8080),
 `--address` (127.0.0.1), `--token`, `--viewer-token`, `--ui-dir` (serve
