@@ -944,6 +944,40 @@ func TestDelay(t *testing.T) {
 	}
 }
 
+// TestDelayedPost: a delayed POST ends when its client goes away, and
+// the handler still reads the body. Close does not wait out the delay.
+func TestDelayedPost(t *testing.T) {
+	s := oidctest.Start(t, oidctest.Options{Faults: oidctest.Faults{Delay: map[oidctest.Endpoint]time.Duration{oidctest.EndpointToken: time.Minute}}})
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, s.Endpoint().TokenURL, strings.NewReader("grant_type=authorization_code&code=x"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if resp, err := s.Client().Do(req); err == nil {
+		_ = resp.Body.Close()
+		t.Error("a delayed token endpoint answered within the timeout")
+	}
+	start := time.Now()
+	s.Close()
+	if time.Since(start) > 10*time.Second {
+		t.Error("Close waited for the delay of a request whose client went away")
+	}
+
+	s = oidctest.Start(t, oidctest.Options{Faults: oidctest.Faults{Delay: map[oidctest.Endpoint]time.Duration{oidctest.EndpointToken: time.Millisecond}}})
+	req, _ = http.NewRequestWithContext(t.Context(), http.MethodPost, s.Endpoint().TokenURL, strings.NewReader("grant_type=authorization_code&code=x"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.SetBasicAuth(s.ClientID(), s.ClientSecret())
+	resp, err := s.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	// The handler read the form after the delay: the code is unknown.
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "invalid_grant") {
+		t.Errorf("token after a delay: %s %s", resp.Status, body)
+	}
+}
+
 func TestISSParameter(t *testing.T) {
 	s := oidctest.Start(t, oidctest.Options{Identities: oidctest.People(oidctest.Generic)})
 	f := newFlow(t, s)

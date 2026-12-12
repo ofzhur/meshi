@@ -735,6 +735,43 @@ func TestFailAndDelay(t *testing.T) {
 	}
 }
 
+// TestDelayedPost: a delayed POST ends when its client goes away, and
+// the handler still reads the form. Close does not wait out the delay.
+func TestDelayedPost(t *testing.T) {
+	s := githubtest.Start(t, githubtest.Options{Faults: githubtest.Faults{Delay: map[githubtest.Endpoint]time.Duration{githubtest.EndpointToken: time.Minute}}})
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	form := url.Values{"client_id": {s.ClientID()}, "client_secret": {s.ClientSecret()}, "code": {"x"}}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, s.Endpoint().TokenURL, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if resp, err := s.Client().Do(req); err == nil {
+		_ = resp.Body.Close()
+		t.Error("a delayed token endpoint answered within the timeout")
+	}
+	start := time.Now()
+	s.Close()
+	if time.Since(start) > 10*time.Second {
+		t.Error("Close waited for the delay of a request whose client went away")
+	}
+
+	s = githubtest.Start(t, githubtest.Options{Faults: githubtest.Faults{Delay: map[githubtest.Endpoint]time.Duration{githubtest.EndpointToken: time.Millisecond}}})
+	form.Set("client_id", s.ClientID())
+	form.Set("client_secret", s.ClientSecret())
+	req, _ = http.NewRequestWithContext(t.Context(), http.MethodPost, s.Endpoint().TokenURL, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := s.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	// The handler read the form after the delay: the client is right and
+	// the code unknown.
+	if !strings.Contains(string(body), "bad_verification_code") {
+		t.Errorf("token after a delay: %s %s", resp.Status, body)
+	}
+}
+
 func TestSetUserAndOrg(t *testing.T) {
 	s := githubtest.Start(t, githubtest.Options{Users: githubtest.People()})
 	a := newApp(t, s)

@@ -5,6 +5,7 @@
 package oidctest
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -13,6 +14,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -104,10 +106,21 @@ func selfSigned(host string) (tls.Certificate, []byte, error) {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, pemBytes, nil
 }
 
-// wait holds a request for d, or until it is cancelled.
+// maxDelayedBody is the most of a delayed request's body wait reads
+// ahead for the handler.
+const maxDelayedBody = 1 << 20
+
+// wait holds a request for d, or until it is cancelled. It reads the
+// body first and gives the handler a copy: net/http notices that the
+// client went away only once the body has been read, so a POST would
+// otherwise be held for all of d.
 func wait(r *http.Request, d time.Duration) {
 	if d <= 0 {
 		return
+	}
+	if r.Body != nil && r.Body != http.NoBody {
+		body, _ := io.ReadAll(io.LimitReader(r.Body, maxDelayedBody))
+		r.Body = io.NopCloser(bytes.NewReader(body))
 	}
 	t := time.NewTimer(d)
 	defer t.Stop()
