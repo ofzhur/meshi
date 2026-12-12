@@ -34,7 +34,8 @@ Paths below are relative to `ui/`; a bare name is in
 | `public/favicon-16.png`, `public/favicon-32.png` | 16×16, 32×32 | Browser tabs. Drawn separately for 16 px, not scaled down. |
 | `public/favicon.ico` | 16, 32, 64 | The same, as one file for browsers that ask for `/favicon.ico`. |
 | `public/apple-touch-icon.png` | 192×192 | Home screens: the logo at 3× on cream. |
-| `logo.png` | 64×64 | The mark: the top bar (shown at 32 px), the login page, the README. |
+| `logo.png` | 64×64 | The mark: the sign-in page, the README, and the top bar on high-density screens. |
+| `logo-32.png` | 32×32 | The mark in the top bar on ordinary screens (the same drawing as `favicon-32.png`). |
 | `operator.png` | 336×192 | The login page: Benihime with a headset at the control console. |
 | `state-loading.png` | 128×128 | Loading and syncing: typing on a laptop. |
 | `state-empty.png` | 128×128 | Empty lists ("no hosts yet"): asleep on her cushion next to a server. |
