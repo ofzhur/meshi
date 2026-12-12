@@ -206,7 +206,10 @@ and set state Pending with a message saying why:
 - Rate limits: a `refresh` or power operation the provider refuses for
   its rate limit (HTTP 429, Robot's `RATE_LIMIT_EXCEEDED`) goes back to
   Pending (`... hit the provider's rate limit (...): the operation runs
-  again in 5m0s`) and runs again after 5 minutes.
+  again in 5m0s`) and runs again after 5 minutes. An action the
+  provider accepted, where only waiting for it to finish failed
+  (`provider.ErrActionAccepted`), is never sent again: it ends Failed
+  and asks the operator to check the power first.
 
 A manager that stops mid-operation (a rolling upgrade, a lost leader
 lease, a crash), or cannot record the outcome, leaves the request and

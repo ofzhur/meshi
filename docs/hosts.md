@@ -216,7 +216,7 @@ hosts table does it for the selected hosts.
 ## Descriptions
 
 `spec.description` is free text for the operators, up to 1024
-characters (the API counts bytes, so fewer when they are not ASCII):
+characters (characters, not bytes: `é` is one):
 why a host is in maintenance, what it is used for. The UI shows it and
 the API's search finds it.
 
@@ -326,6 +326,14 @@ is not failed either: it goes back to `Pending` with a message such as
 in 5m0s`, and runs again 5 minutes later. Its annotation stays until
 then, so the API refuses other requests for the host meanwhile.
 
+The one exception is an action the ISP accepted where only checking on
+it hit the limit (Hetzner Cloud runs reboot, reset and power actions
+in the background, and meshi polls until they finish). Sending it again
+could reboot the server twice, so the operation ends `Failed` instead,
+with a message such as `hetzner-cloud: action reboot was accepted, but
+waiting for it to finish failed: ...; meshi does not send it again:
+check the power before asking again`.
+
 ### From the UI or the API
 
 In the UI, the host's page has the operations, and the hosts table runs
@@ -424,10 +432,12 @@ $ kubectl get mhost robot-main-2345678 -w -o custom-columns=\
 NAME:.metadata.name,ACTION:.status.lastOperation.action,STATE:.status.lastOperation.state,MESSAGE:.status.lastOperation.message
 ```
 
-Until the host controller has taken your request up, `lastOperation`
-still shows the operation before it (the UI shows the request it sent
-as `Pending` meanwhile). To wait for your own request in a script,
-compare the ID (`$id` from the script above):
+Until the host controller has taken your request up,
+`status.lastOperation` still shows the operation before it. The API
+and the UI show the request as `Pending` at once, whoever made it (the
+UI, another user, or kubectl): they read it from the annotation. To
+wait for your own request in a script that reads the host with
+kubectl, compare the ID (`$id` from the script above):
 
 ```sh
 until kubectl -n "$ns" get mhost "$host" -o jsonpath='{.status.lastOperation.id} {.status.lastOperation.state}' \

@@ -185,7 +185,10 @@ tries again; until a listing goes through, the hosts stay as they are.
 A `refresh` or power operation that hits the limit does not fail
 either: it goes back to `Pending` (`... hit the provider's rate limit
 (...): the operation runs again in 5m0s`) and runs again 5 minutes
-later.
+later. If Hetzner Cloud accepted the action and only waiting for it
+hit the limit, the operation ends `Failed` (`... was accepted, but
+waiting for it to finish failed ...; meshi does not send it again`):
+look at the host's power before you ask again.
 Nothing needs fixing for a one-off, but a limit hit again and again
 means the account asks for more than its budget:
 

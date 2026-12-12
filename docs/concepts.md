@@ -285,7 +285,7 @@ stateDiagram-v2
 
 | State | Means |
 |---|---|
-| `Pending` | asked for, not started. The API answers a request with it; the host's `status.lastOperation` shows the request once the host controller takes it up (until then the operation before it). A request on a paused account waits in it, with a message saying so, until the account is resumed; a `refresh` or power operation that hit the ISP's rate limit waits in it for 5 minutes and runs again. |
+| `Pending` | asked for, not started. The API answers a request with it, and shows it as the host's `lastOperation` at once; the host's `status.lastOperation` shows the request once the host controller takes it up (until then the operation before it). A request on a paused account waits in it, with a message saying so, until the account is resumed; a `refresh` or power operation that hit the ISP's rate limit waits in it for 5 minutes and runs again. |
 | `Running` | the host controller is running it; `startedAt` is set |
 | `Succeeded` | it went through; `finishedAt` is set |
 | `Failed` | it did not go through, it was refused, or it was withdrawn or interrupted; `message` says why |

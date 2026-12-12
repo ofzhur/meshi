@@ -356,8 +356,8 @@ to rotate its credentials (`409`).
 |---|---|---|
 | `syncInterval` | `15m` (the manager's `--default-sync-interval`) | How often the servers are listed. A Go duration (`30m`, `1h`, `2h30m`) of at least `1m`; Kubernetes refuses anything else, `1d` and `30s` included (`must be a Go duration of at least 1m (e.g. 15m, 1h30m)`). For Robot, see [the rate limit](#rate-limit-and-sync-interval). |
 | `paused` | `false` | Stops the account's syncs and its hosts' operations. |
-| `description` | | Free text for the operators, up to 1024 characters (the API counts bytes, so fewer when they are not ASCII). |
-| `hostLabels` | | Labels put on every host of the account, for selecting hosts; at most 64. Keys under `meshi.zhurko.de` are meshi's own, and Kubernetes refuses them (`keys under meshi.zhurko.de are meshi's own`), as it refuses keys that are no label keys and values longer than 63 characters. A value with characters a label value may not hold (`has space`) passes kubectl, but the API refuses it and the sync worker does not put it on the hosts. |
+| `description` | | Free text for the operators, up to 1024 characters (characters, not bytes: `é` is one). |
+| `hostLabels` | | Labels put on every host of the account, for selecting hosts; at most 64. Keys under `meshi.zhurko.de` are meshi's own, and Kubernetes refuses them (`keys under meshi.zhurko.de are meshi's own`), as it refuses keys that are no label keys and values longer than 63 characters. A value with characters a label value may not hold (`has space`) passes kubectl, but the API refuses it and the sync worker does not put it on the hosts. The API refuses all of these, more than 64 entries included. |
 | `inspection` | | SSH inspection; see [below](#ssh-inspection). |
 
 A change to the spec starts a sync at once. Changes to `hostLabels`
