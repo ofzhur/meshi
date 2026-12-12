@@ -33,10 +33,43 @@ export interface MockState {
   accounts: Account[];
   providerTypes: ProviderType[];
   requests: RecordedRequest[];
+  /**
+   * Operation requests by "namespace/name" that the host controller has
+   * not taken up yet: the real API keeps them in an annotation and shows
+   * a host's lastOperation from its status only.
+   */
+  operationRequests: Record<string, Operation>;
 }
 
 export function createMockState(): MockState {
-  return { hosts: hosts(), accounts: accounts(), providerTypes, requests: [] };
+  return { hosts: hosts(), accounts: accounts(), providerTypes, requests: [], operationRequests: {} };
+}
+
+/**
+ * Does what the host controller does with a host's operation request:
+ * takes it up (Running) or records how it ended; the host's lastOperation
+ * shows it from then on. Returns the operation, or null without a request.
+ */
+export function takeUpOperation(
+  state: MockState,
+  namespace: string,
+  name: string,
+  opState: Operation['state'] = 'Running',
+): Operation | null {
+  const key = `${namespace}/${name}`;
+  const req = state.operationRequests[key];
+  const h = state.hosts.find((x) => x.namespace === namespace && x.name === name);
+  if (!req || !h) return null;
+  const now = new Date().toISOString();
+  const op: Operation = {
+    ...req,
+    state: opState,
+    startedAt: now,
+    finishedAt: opState === 'Succeeded' || opState === 'Failed' ? now : null,
+  };
+  h.lastOperation = op;
+  if (opState === 'Succeeded' || opState === 'Failed') delete state.operationRequests[key];
+  return op;
 }
 
 /** The requests that changed something, for assertions. */
@@ -179,7 +212,12 @@ export function handlers(state: MockState) {
       await record(request);
       const denied = guard(request);
       if (denied) return denied;
-      return HttpResponse.json(info(roleOf(request) ?? 'admin'));
+      // As the API: the default namespace and those of the accounts and hosts.
+      const base = info(roleOf(request) ?? 'admin');
+      const namespaces = [
+        ...new Set([base.defaultNamespace, ...state.accounts.map((a) => a.namespace), ...state.hosts.map((h) => h.namespace)]),
+      ].sort();
+      return HttpResponse.json({ ...base, namespaces });
     }),
 
     http.get(`${API}/provider-types`, async ({ request }) => {
@@ -274,6 +312,7 @@ export function handlers(state: MockState) {
         return apiError(409, 'conflict', `meshihost ${h.namespace}/${h.name} is claimed by a machine`);
       }
       state.hosts = state.hosts.filter((x) => x !== h);
+      delete state.operationRequests[`${h.namespace}/${h.name}`];
       return new HttpResponse(null, { status: 204 });
     }),
 
@@ -283,14 +322,25 @@ export function handlers(state: MockState) {
       if (denied) return denied;
       const h = findHost(String(params.ns), String(params.name));
       if (!h) return apiError(404, 'not_found', 'not found');
-      if (h.lastOperation && (h.lastOperation.state === 'Pending' || h.lastOperation.state === 'Running')) {
-        return apiError(409, 'conflict', `meshihost ${h.namespace}/${h.name} has an operation that is not done yet`);
+      const key = `${h.namespace}/${h.name}`;
+      const waiting = state.operationRequests[key];
+      if (waiting) {
+        return apiError(
+          409,
+          'conflict',
+          `meshihost ${key} has a ${waiting.action} request (id ${waiting.id}) that is not done yet; wait for it`,
+        );
+      }
+      if (h.consumer && !body.force && body.action !== 'refresh' && body.action !== 'inspect') {
+        return apiError(409, 'conflict', `meshihost ${key} is claimed by ${h.consumer.kind} ${h.consumer.namespace}/${h.consumer.name}; ${body.action} needs force`);
       }
       if (body.action === 'inspect' && !h.inspectionConfigured) {
         return apiError(422, 'invalid', `action: inspect needs inspection settings (an SSH key) on ${h.account}`);
       }
+      // As the API: the request waits in an annotation; lastOperation
+      // shows it only once the host controller takes it up.
       const op = newOperation(body.action, roleOf(request) ?? 'admin');
-      h.lastOperation = op;
+      state.operationRequests[key] = op;
       return HttpResponse.json({ operation: op }, { status: 202 });
     }),
 
@@ -388,6 +438,9 @@ export function handlers(state: MockState) {
       const a = findAccount(String(params.ns), String(params.name));
       if (!a) return apiError(404, 'not_found', 'not found');
       state.accounts = state.accounts.filter((x) => x !== a);
+      for (const h of state.hosts) {
+        if (h.namespace === a.namespace && h.account === a.name) delete state.operationRequests[`${h.namespace}/${h.name}`];
+      }
       state.hosts = state.hosts.filter((h) => !(h.namespace === a.namespace && h.account === a.name));
       return new HttpResponse(null, { status: 204 });
     }),

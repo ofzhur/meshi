@@ -9,6 +9,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { isUnauthorized, type ApiClient } from './client';
 import { qk } from './keys';
 import type { LiveMode } from './live-context';
+import { forgetRequestedOperation, invalidateNamespaces, withRequestedOperation } from './queries';
 import { readEventStream, type SSEMessage } from './sse';
 import type { Account, AccountList, Host, HostDetail, HostList, WatchEvent } from './types';
 
@@ -22,7 +23,8 @@ const sameObject = (a: { namespace: string; name: string }, b: { namespace: stri
  * the caller refetches the lists soon after (scheduleRefresh).
  */
 export function applyHostEvent(qc: QueryClient, ev: WatchEvent<Host>): void {
-  const host = ev.object;
+  if (ev.type === 'DELETED') forgetRequestedOperation(qc, ev.object);
+  const host = ev.type === 'DELETED' ? ev.object : withRequestedOperation(qc, ev.object);
   qc.setQueriesData<HostList>({ queryKey: qk.hostsAll }, (old) => {
     if (!old) return old;
     const i = old.items.findIndex((h) => sameObject(h, host));
@@ -43,12 +45,16 @@ export function applyHostEvent(qc: QueryClient, ev: WatchEvent<Host>): void {
   }
   const old = qc.getQueryData<HostDetail>(key);
   if (!old) return;
+  // A read of the detail under way may have started before this change:
+  // its answer would overwrite the event. Read again instead.
+  const reading = qc.getQueryState(key)?.fetchStatus === 'fetching';
   qc.setQueryData<HostDetail>(key, { ...old, ...host });
   // What only the detail has (provider details, inspection) changes with
   // a refresh or an inspection: read it again then.
   const opChanged =
     old.lastOperation?.id !== host.lastOperation?.id || old.lastOperation?.state !== host.lastOperation?.state;
   if (
+    reading ||
     old.detailsUpdated !== host.detailsUpdated ||
     old.hardware?.collectedAt !== host.hardware?.collectedAt ||
     old.account !== host.account ||
@@ -166,12 +172,18 @@ export class LiveConnection {
   }
 
   private sleep(ms: number): Promise<void> {
+    const signal = this.abort.signal;
     return new Promise((resolve) => {
-      const t = setTimeout(resolve, ms);
-      this.abort.signal.addEventListener('abort', () => {
+      const onAbort = () => {
         clearTimeout(t);
         resolve();
-      });
+      };
+      const t = setTimeout(() => {
+        // The signal lives as long as the connection: leave nothing on it.
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      signal.addEventListener('abort', onAbort, { once: true });
     });
   }
 
@@ -219,7 +231,11 @@ export class LiveConnection {
       const qc = this.opts.queryClient;
       void qc.invalidateQueries({ queryKey: qk.hostsAll });
       void qc.invalidateQueries({ queryKey: qk.summaryAll });
-      if (this.accountsDirty) void qc.invalidateQueries({ queryKey: qk.accountsAll });
+      if (this.accountsDirty) {
+        // An account added or deleted elsewhere: its namespace may be new or gone.
+        void qc.invalidateQueries({ queryKey: qk.accountsAll });
+        void invalidateNamespaces(qc);
+      }
       this.accountsDirty = false;
     }, wait);
   }

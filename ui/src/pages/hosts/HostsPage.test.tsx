@@ -2,9 +2,12 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
+import { delay, http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
-import { createMockState, mutations, VIEWER_TOKEN } from '../../test/mockApi';
+import { applyHostEvent } from '../../api/live';
+import { toHost } from '../../api/queries';
+import { createMockState, mutations, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { renderApp } from '../../test/render';
 
 /** The host names of the table's rows, in order. */
@@ -15,6 +18,19 @@ function rowNames(): string[] {
 async function waitForRows(n: number) {
   await waitFor(() => expect(screen.getAllByTestId('host-row')).toHaveLength(n));
 }
+
+/** Gives the mock API n Robot hosts, and the table 25 rows a page. */
+function manyHosts(state: MockState, n: number) {
+  const proto = state.hosts.find((h) => h.name === 'robot-main-2345678');
+  if (!proto) throw new Error('no robot-main-2345678 in the fixtures');
+  state.hosts = Array.from({ length: n }, (_, i) => {
+    const id = String(3000000 + i);
+    return { ...structuredClone(proto), name: `robot-main-${id}`, serverID: id };
+  });
+  window.localStorage.setItem('meshi.hosts.pageSize', '25');
+}
+
+const range = () => screen.getByTestId('pagination-range');
 
 describe('hosts page', () => {
   it('lists the hosts of both Hetzner accounts with their hardware and the summary', async () => {
@@ -197,6 +213,115 @@ describe('hosts page', () => {
         { method: 'POST', path: '/api/v1/hosts/default/robot-main-2345678/actions', body: { action: 'power-off' } },
       ]),
     );
+  });
+
+  it('stays on its page when the hosts change', async () => {
+    const state = createMockState();
+    manyHosts(state, 65);
+    const { user, queryClient } = renderApp({ state });
+    await waitForRows(25);
+    await user.click(screen.getByRole('button', { name: 'Next page' }));
+    expect(range()).toHaveTextContent('26–50 of 65');
+    // An event changes one host, and the list is fetched again after it.
+    const changed = { ...toHost(state.hosts[3] as (typeof state.hosts)[number]), maintenance: true };
+    act(() => applyHostEvent(queryClient, { type: 'MODIFIED', object: changed }));
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(range()).toHaveTextContent('26–50 of 65');
+    await act(() => queryClient.invalidateQueries({ queryKey: ['hosts'] }));
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(range()).toHaveTextContent('26–50 of 65');
+  });
+
+  it('keeps the page in the URL, also for the way back from a host, and starts again at page 1 with another order or filter', async () => {
+    const state = createMockState();
+    manyHosts(state, 65);
+    const { user, router } = renderApp({ state, path: '/?page=3' });
+    await waitFor(() => expect(range()).toHaveTextContent('51–65 of 65'));
+    await user.click(screen.getByRole('button', { name: 'Previous page' }));
+    expect(router.state.location.search).toContain('page=2');
+    expect(range()).toHaveTextContent('26–50 of 65');
+
+    await user.click(within(screen.getAllByTestId('host-row')[0] as HTMLElement).getByText('Robot'));
+    await screen.findByRole('heading', { level: 1, name: 'robot-main-3000025' });
+    await user.click(within(screen.getByRole('navigation', { name: 'Breadcrumb' })).getByRole('link', { name: 'Hosts' }));
+    await waitFor(() => expect(range()).toHaveTextContent('26–50 of 65'));
+
+    await user.click(screen.getByRole('button', { name: /Memory/ }));
+    expect(router.state.location.search).not.toContain('page=');
+    expect(range()).toHaveTextContent('1–25 of 65');
+    await user.click(screen.getByRole('button', { name: 'Next page' }));
+    expect(router.state.location.search).toContain('page=2');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Power' }), 'on');
+    await waitFor(() => expect(router.state.location.search).toContain('power=on'));
+    expect(router.state.location.search).not.toContain('page=');
+  });
+
+  it('clears the search with the other filters without bringing it back for a moment', async () => {
+    const { user, router, state } = renderApp({ path: '/?q=robot' });
+    await waitForRows(3);
+    const searches: string[] = [];
+    const unsubscribe = router.subscribe((s) => searches.push(s.location.search));
+    const before = state.requests.length;
+    await user.click(screen.getByRole('button', { name: 'Clear filters' }));
+    await waitForRows(5);
+    // Past the search box's debounce.
+    await act(() => new Promise((r) => setTimeout(r, 450)));
+    unsubscribe();
+    expect(searches.length).toBeGreaterThan(0);
+    expect(searches.filter((q) => q.includes('q=robot'))).toEqual([]);
+    expect(state.requests.slice(before).filter((r) => r.path.includes('q=robot'))).toEqual([]);
+  });
+
+  it('keeps the background refresh out of the announced host count', async () => {
+    const { queryClient } = renderApp({
+      overrides: [
+        http.get('*/api/v1/hosts', async () => {
+          await delay(150);
+          // Nothing returned: the mock API answers.
+        }),
+      ],
+    });
+    await waitForRows(5);
+    void queryClient.invalidateQueries({ queryKey: ['hosts'] });
+    const updating = await screen.findByText(/updating/);
+    expect(updating.closest('[aria-live]')).toBeNull();
+    expect(screen.getByTestId('hosts-count').closest('[aria-live]')).not.toBeNull();
+  });
+
+  it('shows in the label dialog which hosts refused the label', async () => {
+    const state = createMockState();
+    const { user } = renderApp({
+      state,
+      overrides: [
+        http.patch('*/api/v1/hosts/:ns/:name', ({ params }) =>
+          params.name === 'robot-main-2345678'
+            ? HttpResponse.json({ error: { code: 'invalid', message: 'labels: example refusal' } }, { status: 422 })
+            : undefined,
+        ),
+      ],
+    });
+    await waitForRows(5);
+    await user.click(screen.getByRole('checkbox', { name: 'Select robot-main-2345678' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select cloud-main-41000001' }));
+    await user.click(within(screen.getByRole('toolbar', { name: 'Bulk actions' })).getByRole('button', { name: 'Labels' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Add or set a label…' }));
+    const dialog = screen.getByRole('dialog', { name: 'Set a label on 2 hosts' });
+    await user.type(within(dialog).getByLabelText('Key'), 'team');
+    await user.type(within(dialog).getByLabelText('Value'), 'infra');
+    await user.click(within(dialog).getByRole('button', { name: 'Set label' }));
+    const alert = await within(dialog).findByRole('alert');
+    expect(alert).toHaveTextContent('1 of 2 failed');
+    expect(alert).toHaveTextContent('robot-main-2345678: labels: example refusal');
+  });
+
+  it('puts the focus on Cancel when a bulk power dialog opens', async () => {
+    const { user } = renderApp();
+    await waitForRows(5);
+    await user.click(screen.getByRole('checkbox', { name: 'Select all hosts on this page' }));
+    await user.click(within(screen.getByRole('toolbar', { name: 'Bulk actions' })).getByRole('button', { name: 'Power' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Power off…' }));
+    const dialog = screen.getByRole('dialog', { name: 'Power off 5 hosts?' });
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus();
   });
 
   it('reports a bad label selector and clears it', async () => {

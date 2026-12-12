@@ -3,10 +3,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useQueryClient } from '@tanstack/react-query';
-import { Power, PowerOff, RefreshCw, RotateCcw, Tag, TagsIcon, Wrench, X } from 'lucide-react';
+import { CircleAlert, Power, PowerOff, RefreshCw, RotateCcw, Tag, TagsIcon, Wrench, X } from 'lucide-react';
 import { useId, useState } from 'react';
 import { errorMessage } from '../../api/client';
-import { invalidateHosts } from '../../api/queries';
+import { invalidateHosts, recordOperation } from '../../api/queries';
 import type { Host, HostAction, HostPatch } from '../../api/types';
 import { useApi } from '../../auth/auth-context';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
@@ -44,10 +44,21 @@ export function BulkActions({
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<Pending>(null);
+  // Failures of the label dialog's run, shown in it: a modal dialog makes
+  // the rest of the page, toasts included, inert.
+  const [labelError, setLabelError] = useState<string | null>(null);
 
   const n = selected.length;
 
-  async function run(what: string, fn: (h: Host) => Promise<unknown>): Promise<boolean> {
+  /**
+   * Runs fn on every selected host and reports how it went in a toast,
+   * or failures through onFailed when given.
+   */
+  async function run(
+    what: string,
+    fn: (h: Host) => Promise<unknown>,
+    onFailed?: (message: string) => void,
+  ): Promise<boolean> {
     setBusy(true);
     const hosts = selected.slice();
     try {
@@ -58,10 +69,10 @@ export function BulkActions({
       if (failed.length === 0) {
         toast.success(`${what}: ${plural(hosts.length, 'host')}`);
       } else {
-        toast.error(
-          `${what}: ${failed.length} of ${hosts.length} failed`,
-          failed.slice(0, 3).join('\n') + (failed.length > 3 ? `\n… and ${failed.length - 3} more` : ''),
-        );
+        const title = `${what}: ${failed.length} of ${hosts.length} failed`;
+        const detail = failed.slice(0, 3).join('\n') + (failed.length > 3 ? `\n… and ${failed.length - 3} more` : '');
+        if (onFailed) onFailed(`${title}\n${detail}`);
+        else toast.error(title, detail);
       }
       return failed.length === 0;
     } finally {
@@ -70,9 +81,18 @@ export function BulkActions({
     }
   }
 
-  const patchAll = (what: string, patch: HostPatch) => run(what, (h) => api.patchHost(h.namespace, h.name, patch));
+  const patchAll = (what: string, patch: HostPatch, onFailed?: (message: string) => void) =>
+    run(what, (h) => api.patchHost(h.namespace, h.name, patch), onFailed);
+  const openLabelDialog = (kind: 'add-label' | 'remove-label') => {
+    setLabelError(null);
+    setPending({ kind });
+  };
   const actAll = (action: HostAction, force = false) =>
-    run(ACTION_LABEL[action], (h) => api.hostAction(h.namespace, h.name, force ? { action, force } : { action }));
+    run(ACTION_LABEL[action], async (h) => {
+      const answer = await api.hostAction(h.namespace, h.name, force ? { action, force } : { action });
+      recordOperation(qc, h, answer.operation);
+      return answer;
+    });
 
   const claimed = selected.filter((h) => h.phase === 'Claimed');
   const userLabelKeys = [...new Set(selected.flatMap((h) => Object.keys(h.labels).filter((k) => !isSystemLabel(k))))].sort();
@@ -103,10 +123,10 @@ export function BulkActions({
         Refresh
       </Button>
       <Menu label="Labels" size="sm" icon={<TagsIcon className="size-3.5" />} disabled={busy}>
-        <MenuItem icon={<Tag className="size-3.5" />} onSelect={() => setPending({ kind: 'add-label' })}>
+        <MenuItem icon={<Tag className="size-3.5" />} onSelect={() => openLabelDialog('add-label')}>
           Add or set a label…
         </MenuItem>
-        <MenuItem icon={<X className="size-3.5" />} onSelect={() => setPending({ kind: 'remove-label' })}>
+        <MenuItem icon={<X className="size-3.5" />} onSelect={() => openLabelDialog('remove-label')}>
           Remove a label…
         </MenuItem>
       </Menu>
@@ -142,10 +162,12 @@ export function BulkActions({
           mode="add"
           count={n}
           busy={busy}
+          error={labelError}
           suggestions={userLabelKeys}
           onClose={() => setPending(null)}
           onApply={(key, value) => {
-            void patchAll(`Label ${key}=${value}`, { labels: { [key]: value } }).then((ok) => ok && setPending(null));
+            setLabelError(null);
+            void patchAll(`Label ${key}=${value}`, { labels: { [key]: value } }, setLabelError).then((ok) => ok && setPending(null));
           }}
         />
       )}
@@ -154,10 +176,12 @@ export function BulkActions({
           mode="remove"
           count={n}
           busy={busy}
+          error={labelError}
           suggestions={userLabelKeys}
           onClose={() => setPending(null)}
           onApply={(key) => {
-            void patchAll(`Removed label ${key}`, { labels: { [key]: null } }).then((ok) => ok && setPending(null));
+            setLabelError(null);
+            void patchAll(`Removed label ${key}`, { labels: { [key]: null } }, setLabelError).then((ok) => ok && setPending(null));
           }}
         />
       )}
@@ -217,6 +241,7 @@ function LabelDialog({
   mode,
   count,
   busy,
+  error,
   suggestions,
   onClose,
   onApply,
@@ -224,6 +249,8 @@ function LabelDialog({
   mode: 'add' | 'remove';
   count: number;
   busy: boolean;
+  /** Which hosts refused, from the last try. */
+  error: string | null;
   suggestions: string[];
   onClose: () => void;
   onApply: (key: string, value: string) => void;
@@ -258,6 +285,15 @@ function LabelDialog({
       }
     >
       <div className="grid gap-3">
+        {error && (
+          <p
+            role="alert"
+            className="flex items-start gap-2 rounded-md bg-rose-50 px-3 py-2 text-xs break-words whitespace-pre-line text-rose-800 dark:bg-rose-500/10 dark:text-rose-300"
+          >
+            <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+            <span className="min-w-0">{error}</span>
+          </p>
+        )}
         <Field id={`${id}-key`} label="Key" error={keyError} help="e.g. role or example.com/team">
           <Input
             {...fieldAria(`${id}-key`, keyError, true)}

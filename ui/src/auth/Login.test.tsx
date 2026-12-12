@@ -71,6 +71,20 @@ describe('login', () => {
     expect(window.sessionStorage.getItem(TOKEN_KEY)).toBeNull();
   });
 
+  it('says why when the event stream ends the session', async () => {
+    renderApp({
+      live: true,
+      overrides: [
+        http.get('*/api/v1/events', () =>
+          HttpResponse.json({ error: { code: 'unauthorized', message: 'missing or unknown bearer token' } }, { status: 401 }),
+        ),
+      ],
+    });
+    expect(await screen.findByRole('form', { name: 'Sign in' })).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent(/did not accept the token any more/);
+    expect(window.sessionStorage.getItem(TOKEN_KEY)).toBeNull();
+  });
+
   it('shows a viewer as read-only', async () => {
     renderApp({ token: VIEWER_TOKEN });
     expect(await screen.findByTestId('read-only-badge')).toHaveTextContent('read-only');

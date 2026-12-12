@@ -69,7 +69,9 @@ function EditAccount({ account, onClose }: { account: Account; onClose: () => vo
   const buildPatch = (): { patch: AccountPatch; problems: Record<string, string> } => {
     const p: AccountPatch = {};
     const problems: Record<string, string> = {};
-    if (description.trim() !== account.description) p.description = description.trim();
+    // Only a description the user changed: a stored one may have white
+    // space around it (a YAML block scalar ends in a line break).
+    if (description !== account.description && description.trim() !== account.description) p.description = description.trim();
     if (syncInterval.trim() !== account.syncInterval) {
       const problem = checkInterval(syncInterval.trim());
       if (problem) problems.syncInterval = problem;

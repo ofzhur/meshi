@@ -2,7 +2,7 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { TriangleAlert } from 'lucide-react';
+import { CircleAlert, TriangleAlert } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
@@ -20,9 +20,18 @@ export interface ConfirmDialogProps {
   /** The text the user must type to confirm (a host or account name). */
   typeToConfirm?: string;
   busy?: boolean;
+  /**
+   * Why the action failed, shown in the dialog: a modal dialog makes the
+   * rest of the page inert, toasts included.
+   */
+  error?: ReactNode;
 }
 
-/** Asks before an action; hard ones need the object's name typed. */
+/**
+ * Asks before an action; hard ones need the object's name typed. A
+ * dangerous one opens with the focus on Cancel, so a second Enter does
+ * not confirm it.
+ */
 export function ConfirmDialog({
   open,
   onClose,
@@ -33,6 +42,7 @@ export function ConfirmDialog({
   danger = false,
   typeToConfirm,
   busy = false,
+  error,
 }: ConfirmDialogProps) {
   return (
     <Dialog
@@ -50,6 +60,7 @@ export function ConfirmDialog({
         danger={danger}
         typeToConfirm={typeToConfirm}
         busy={busy}
+        error={error}
       >
         {children}
       </ConfirmBody>
@@ -64,6 +75,7 @@ function ConfirmBody({
   danger,
   typeToConfirm,
   busy,
+  error,
   children,
 }: Omit<ConfirmDialogProps, 'open' | 'title'>) {
   const id = useId();
@@ -101,11 +113,26 @@ function ConfirmBody({
           />
         </div>
       )}
+      {error && (
+        <p
+          role="alert"
+          className="mt-4 flex items-start gap-2 rounded-md bg-rose-50 px-3 py-2 text-xs break-words whitespace-pre-line text-rose-800 dark:bg-rose-500/10 dark:text-rose-300"
+        >
+          <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+          <span className="min-w-0">{error}</span>
+        </p>
+      )}
       <div className="-mx-5 mt-5 -mb-4 flex justify-end gap-2 rounded-b-xl border-t border-border bg-surface-2/60 px-5 py-3">
-        <Button onClick={onClose} disabled={busy}>
+        <Button onClick={onClose} disabled={busy} data-autofocus={danger && !typeToConfirm ? true : undefined}>
           Cancel
         </Button>
-        <Button type="submit" variant={danger ? 'danger' : 'primary'} disabled={!ok} loading={busy} data-autofocus={typeToConfirm ? undefined : true}>
+        <Button
+          type="submit"
+          variant={danger ? 'danger' : 'primary'}
+          disabled={!ok}
+          loading={busy}
+          data-autofocus={danger || typeToConfirm ? undefined : true}
+        >
           {confirmLabel}
         </Button>
       </div>

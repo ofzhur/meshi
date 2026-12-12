@@ -44,7 +44,7 @@ src/api/         API client, types, query hooks, the event stream (SSE)
 src/auth/        token sign-in; the token lives in sessionStorage
 src/components/  shell, status badges, dialogs and the ui/ primitives
 src/pages/       hosts list, host page, accounts
-src/lib/         formatting, labels, filters in the URL, theme
+src/lib/         formatting, labels, filters and the list's page in the URL, theme
 src/test/        fixtures, the mock API and render helpers for tests
 e2e/             Playwright tests
 ```
@@ -52,6 +52,12 @@ e2e/             Playwright tests
 Live updates: the UI reads `/api/v1/events` with `fetch` (the token goes
 in a header) and applies the events to the query caches. While the
 stream is down it polls every 15 seconds and reconnects with backoff.
+
+The API shows an operation request in a host's `lastOperation` only once
+the host controller takes it up. Until then the UI shows the operation
+it requested as `Pending`, for at most ten minutes (`src/api/queries.ts`,
+`withRequestedOperation`); the mock API in `src/test/mockApi.ts` keeps
+requests apart the same way (`takeUpOperation` plays the controller).
 
 ## End-to-end tests
 

@@ -50,10 +50,14 @@ export function useSummary(namespace: string) {
 
 export function useHosts(filters: HostFilters) {
   const api = useApi();
+  const qc = useQueryClient();
   const { pollInterval } = useLive();
   return useQuery({
     queryKey: qk.hosts(filters),
-    queryFn: ({ signal }) => api.listHosts(filters, signal),
+    queryFn: async ({ signal }) => {
+      const list = await api.listHosts(filters, signal);
+      return { ...list, items: list.items.map((h) => withRequestedOperation(qc, h)) };
+    },
     refetchInterval: pollInterval,
     placeholderData: keepPreviousData,
   });
@@ -61,10 +65,11 @@ export function useHosts(filters: HostFilters) {
 
 export function useHost(namespace: string, name: string) {
   const api = useApi();
+  const qc = useQueryClient();
   const { mode, pollInterval } = useLive();
   return useQuery({
     queryKey: qk.host(namespace, name),
-    queryFn: ({ signal }) => api.getHost(namespace, name, signal),
+    queryFn: async ({ signal }) => withRequestedOperation(qc, await api.getHost(namespace, name, signal)),
     // Follow a running operation closely unless the stream tells us.
     refetchInterval: (q) =>
       mode !== 'live' && isOperationActive(q.state.data?.lastOperation?.state) ? 2000 : pollInterval,
@@ -89,7 +94,8 @@ export function toHost(d: HostDetail): Host {
 }
 
 /** Puts a host's new state into its detail and every list that has it. */
-export function storeHost(qc: QueryClient, detail: HostDetail): void {
+export function storeHost(qc: QueryClient, fresh: HostDetail): void {
+  const detail = withRequestedOperation(qc, fresh);
   qc.setQueryData(qk.host(detail.namespace, detail.name), detail);
   const host = toHost(detail);
   qc.setQueriesData<HostList>({ queryKey: qk.hostsAll }, (old) => {
@@ -100,6 +106,55 @@ export function storeHost(qc: QueryClient, detail: HostDetail): void {
     items[i] = host;
     return { ...old, items };
   });
+}
+
+/** How long a requested operation is shown while the API shows the host's previous one. */
+const REQUEST_GRACE_MS = 10 * 60_000;
+
+/** The operations requested in this page, by host, for each query client. */
+const requestedOps = new WeakMap<QueryClient, Map<string, { op: Operation; at: number }>>();
+
+const hostKey = (h: HostRef) => `${h.namespace}/${h.name}`;
+
+/** Forgets an operation requested on a host (the host is gone). */
+export function forgetRequestedOperation(qc: QueryClient, host: HostRef): void {
+  requestedOps.get(qc)?.delete(hostKey(host));
+}
+
+/**
+ * The API keeps an operation request in an annotation and shows a host's
+ * lastOperation from its status: a request shows there only once the
+ * host controller takes it up (Running), which can take a while when the
+ * controller is busy with other hosts. Until then the host carries its
+ * previous operation, or none; this puts the operation requested in this
+ * page in its place. The API's own operation counts once it is this one
+ * or a newer one, and after ten minutes (a request removed before it ran
+ * never shows up).
+ */
+export function withRequestedOperation<T extends Host>(qc: QueryClient, host: T): T {
+  const ops = requestedOps.get(qc);
+  const key = hostKey(host);
+  const req = ops?.get(key);
+  if (!ops || !req) return host;
+  const cur = host.lastOperation;
+  const caughtUp =
+    cur !== null && (cur.id === req.op.id || Date.parse(cur.requestedAt ?? '') > Date.parse(req.op.requestedAt ?? ''));
+  if (caughtUp || Date.now() - req.at > REQUEST_GRACE_MS) {
+    ops.delete(key);
+    return host;
+  }
+  return { ...host, lastOperation: req.op };
+}
+
+/** Records an operation requested in this page on a host, in the caches. */
+export function recordOperation(qc: QueryClient, host: HostRef, op: Operation): void {
+  let ops = requestedOps.get(qc);
+  if (!ops) {
+    ops = new Map();
+    requestedOps.set(qc, ops);
+  }
+  ops.set(hostKey(host), { op, at: Date.now() });
+  storeOperation(qc, host.namespace, host.name, op);
 }
 
 /** Records a new operation on a host in the caches. */
@@ -129,6 +184,11 @@ export function invalidateAccounts(qc: QueryClient): Promise<unknown> {
   ]);
 }
 
+/** Reads the API's info again: an account added or deleted may add or take away a namespace. */
+export function invalidateNamespaces(qc: QueryClient): Promise<unknown> {
+  return qc.invalidateQueries({ queryKey: qk.infoAll });
+}
+
 export interface HostRef {
   namespace: string;
   name: string;
@@ -153,7 +213,7 @@ export function useHostAction() {
     mutationFn: ({ host, action, force }: { host: HostRef; action: HostAction; force?: boolean }) =>
       api.hostAction(host.namespace, host.name, force ? { action, force } : { action }),
     onSuccess: (answer, { host }) => {
-      storeOperation(qc, host.namespace, host.name, answer.operation);
+      recordOperation(qc, host, answer.operation);
       void qc.invalidateQueries({ queryKey: qk.host(host.namespace, host.name) });
     },
   });
@@ -165,6 +225,7 @@ export function useDeleteHost() {
   return useMutation({
     mutationFn: (host: HostRef) => api.deleteHost(host.namespace, host.name),
     onSuccess: (_v, host) => {
+      forgetRequestedOperation(qc, host);
       qc.removeQueries({ queryKey: qk.host(host.namespace, host.name) });
       void invalidateHosts(qc);
       void qc.invalidateQueries({ queryKey: qk.accountsAll });
@@ -191,6 +252,7 @@ export function useCreateAccount() {
     mutationFn: (body: AccountCreate) => api.createAccount(body),
     onSuccess: () => {
       void invalidateAccounts(qc);
+      void invalidateNamespaces(qc);
     },
   });
 }
@@ -225,6 +287,7 @@ export function useDeleteAccount() {
     onSuccess: () => {
       void invalidateAccounts(qc);
       void invalidateHosts(qc);
+      void invalidateNamespaces(qc);
     },
   });
 }

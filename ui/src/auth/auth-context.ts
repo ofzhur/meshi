@@ -16,6 +16,12 @@ export interface AuthValue {
   /** Viewers may only look. */
   readOnly: boolean;
   signOut: () => void;
+  /**
+   * The API answered 401 to something that sent this token (such as the
+   * event stream): signs out saying why, unless another token is in use
+   * by now.
+   */
+  sessionEnded: () => void;
 }
 
 export const AuthContext = createContext<AuthValue | null>(null);

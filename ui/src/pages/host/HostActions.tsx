@@ -31,6 +31,7 @@ export function HostActions({ host }: { host: HostDetail }) {
   const toast = useToast();
   const mutation = useHostAction();
   const [confirm, setConfirm] = useState<HostAction | null>(null);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
 
   const caps = host.accountCapabilities;
   const active = isOperationActive(host.lastOperation?.state);
@@ -40,7 +41,9 @@ export function HostActions({ host }: { host: HostDetail }) {
   const busyReason = active ? 'An operation is running on this host' : undefined;
   const powerReason = busyReason ?? (canPower ? undefined : "The account's provider cannot switch power");
 
-  const run = (action: HostAction, force = false) => {
+  /** Runs an action; one confirmed in a dialog reports a refusal there. */
+  const run = (action: HostAction, force = false, inDialog = false) => {
+    setConfirmError(null);
     mutation.mutate(
       { host, action, force },
       {
@@ -48,15 +51,23 @@ export function HostActions({ host }: { host: HostDetail }) {
           toast.success(`${ACTION_LABEL[action]} requested`, `${host.name}: the operation runs in the background.`);
           setConfirm(null);
         },
-        onError: (err) => toast.error(`${ACTION_LABEL[action]} was refused`, errorMessage(err)),
+        onError: (err) => {
+          if (inDialog) setConfirmError(`${ACTION_LABEL[action]} was refused: ${errorMessage(err)}`);
+          else toast.error(`${ACTION_LABEL[action]} was refused`, errorMessage(err));
+        },
       },
     );
+  };
+
+  const ask = (action: HostAction) => {
+    setConfirmError(null);
+    setConfirm(action);
   };
 
   const request = (action: HostAction) => {
     // A claimed host needs force for power actions: always ask then.
     if (CONFIRM[action] === 'none' && !(claimed && POWER.includes(action))) run(action);
-    else setConfirm(action);
+    else ask(action);
   };
 
   const pending = mutation.isPending ? mutation.variables?.action : undefined;
@@ -129,10 +140,10 @@ export function HostActions({ host }: { host: HostDetail }) {
         disabled={Boolean(powerReason) || mutation.isPending}
         data-testid="danger-menu"
       >
-        <MenuItem danger icon={<ZapOff className="size-3.5" />} onSelect={() => setConfirm('power-off-hard')}>
+        <MenuItem danger icon={<ZapOff className="size-3.5" />} onSelect={() => ask('power-off-hard')}>
           Power off (hard)…
         </MenuItem>
-        <MenuItem danger icon={<Zap className="size-3.5" />} onSelect={() => setConfirm('reset')}>
+        <MenuItem danger icon={<Zap className="size-3.5" />} onSelect={() => ask('reset')}>
           Reset…
         </MenuItem>
       </Menu>
@@ -142,8 +153,9 @@ export function HostActions({ host }: { host: HostDetail }) {
           action={confirm}
           host={host}
           busy={mutation.isPending}
+          error={confirmError}
           onClose={() => setConfirm(null)}
-          onConfirm={(force) => run(confirm, force)}
+          onConfirm={(force) => run(confirm, force, true)}
         />
       )}
     </div>
@@ -154,12 +166,14 @@ function ActionConfirm({
   action,
   host,
   busy,
+  error,
   onClose,
   onConfirm,
 }: {
   action: HostAction;
   host: HostDetail;
   busy: boolean;
+  error: string | null;
   onClose: () => void;
   onConfirm: (force: boolean) => void;
 }) {
@@ -173,6 +187,7 @@ function ActionConfirm({
       onClose={onClose}
       onConfirm={() => onConfirm(force)}
       busy={busy}
+      error={error}
       danger={action !== 'power-on'}
       title={`${ACTION_LABEL[action]} ${host.name}?`}
       confirmLabel={ACTION_LABEL[action]}

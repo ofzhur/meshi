@@ -5,11 +5,13 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
-import { createMockState, mutations, VIEWER_TOKEN } from '../../test/mockApi';
+import { createMockState, mutations, takeUpOperation, VIEWER_TOKEN } from '../../test/mockApi';
 import { renderApp } from '../../test/render';
+import { server } from '../../test/server';
 
 const ROBOT = '/hosts/default/robot-main-2345678';
 const INSPECTED = '/hosts/default/robot-main-2345679';
+const ROBOT_API = '/api/v1/hosts/default/robot-main-2345678';
 
 async function openHost(path: string, opts: Parameters<typeof renderApp>[0] = {}) {
   const r = renderApp({ path, ...opts });
@@ -68,6 +70,30 @@ describe('host page', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Reboot' })).toBeDisabled());
   });
 
+  it('keeps a requested operation until the host controller takes it up', async () => {
+    // The API shows an operation request in lastOperation only once the
+    // host controller runs it; until then the host has its previous one.
+    const state = createMockState();
+    const { user, queryClient } = await openHost(ROBOT, { state });
+    await user.click(screen.getByRole('button', { name: 'Reboot' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Reboot' }));
+    await screen.findByText('Reboot requested');
+    // The host is read again at once, and shows no operation yet.
+    await waitFor(() => expect(state.requests.filter((r) => r.method === 'GET' && r.path === ROBOT_API).length).toBeGreaterThanOrEqual(2));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.getByTestId('last-operation')).toHaveAttribute('data-state', 'Pending');
+    expect(screen.getByTestId('operation-state')).toHaveTextContent('Reboot: Pending');
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled();
+
+    takeUpOperation(state, 'default', 'robot-main-2345678');
+    await queryClient.invalidateQueries({ queryKey: ['host'] });
+    await waitFor(() => expect(screen.getByTestId('last-operation')).toHaveAttribute('data-state', 'Running'));
+    takeUpOperation(state, 'default', 'robot-main-2345678', 'Succeeded');
+    await queryClient.invalidateQueries({ queryKey: ['host'] });
+    await waitFor(() => expect(screen.getByTestId('last-operation')).toHaveAttribute('data-state', 'Succeeded'));
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+  });
+
   it('asks before a reboot and sends it once confirmed', async () => {
     const state = createMockState();
     const { user } = await openHost(ROBOT, { state });
@@ -83,6 +109,36 @@ describe('host page', () => {
     await waitFor(() => expect(mutations(state)).toHaveLength(1));
     expect(mutations(state)[0]?.body).toEqual({ action: 'reboot' });
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('puts the focus on Cancel, not on the power action, when its dialog opens', async () => {
+    const state = createMockState();
+    const { user } = await openHost(ROBOT, { state });
+    await user.click(screen.getByRole('button', { name: 'Reboot' }));
+    const dialog = screen.getByRole('dialog', { name: 'Reboot robot-main-2345678?' });
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    // A second Enter, or a held one, closes the dialog instead of rebooting.
+    await user.keyboard('{Enter}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(mutations(state)).toHaveLength(0);
+  });
+
+  it('shows a refused power action in its dialog, where the user can force it', async () => {
+    const state = createMockState();
+    const h = state.hosts.find((x) => x.name === 'robot-main-2345678');
+    if (h) {
+      h.consumer = { apiVersion: 'infrastructure.cluster.x-k8s.io/v1beta2', kind: 'MeshiMachine', namespace: 'default', name: 'example-md-0-abcde' };
+      h.phase = 'Claimed';
+    }
+    const { user } = await openHost(ROBOT, { state });
+    await user.click(screen.getByRole('button', { name: 'Reboot' }));
+    const dialog = screen.getByRole('dialog', { name: 'Reboot robot-main-2345678?' });
+    await user.click(within(dialog).getByRole('button', { name: 'Reboot' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(/is claimed by MeshiMachine default\/example-md-0-abcde; reboot needs force/);
+    await user.click(within(dialog).getByRole('checkbox', { name: /Force it/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Reboot' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(mutations(state).map((r) => r.body)).toEqual([{ action: 'reboot' }, { action: 'reboot', force: true }]);
   });
 
   it('needs the host name typed for a hard reset', async () => {
@@ -196,6 +252,54 @@ describe('host page', () => {
     renderApp({ path: '/hosts/default/nothing-here' });
     expect(await screen.findByText('Host not found')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Back to the hosts' })).toBeInTheDocument();
+  });
+
+  it('says so when the host leaves the inventory while its page is open', async () => {
+    const state = createMockState();
+    const { queryClient } = await openHost(ROBOT, { state });
+    // Another admin deletes it (or its account).
+    state.hosts = state.hosts.filter((h) => h.name !== 'robot-main-2345678');
+    await queryClient.invalidateQueries({ queryKey: ['host'] });
+    expect(await screen.findByText('Host not found')).toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'Host actions' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save labels' })).not.toBeInTheDocument();
+  });
+
+  it('keeps showing the host with a warning when it cannot be read again', async () => {
+    const { queryClient } = await openHost(ROBOT);
+    server.use(
+      http.get('*/api/v1/hosts/:ns/:name', () =>
+        HttpResponse.json({ error: { code: 'unavailable', message: 'the Kubernetes API is not reachable' } }, { status: 503 }),
+      ),
+    );
+    await queryClient.invalidateQueries({ queryKey: ['host'] });
+    expect(await screen.findByText(/Could not read the host again/)).toBeInTheDocument();
+    expect(screen.getByText(/the Kubernetes API is not reachable/)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'robot-main-2345678' })).toBeInTheDocument();
+  });
+
+  it('announces the state of the last operation, not its ticking time', async () => {
+    const state = createMockState();
+    const h = state.hosts.find((x) => x.name === 'robot-main-2345678');
+    if (h) {
+      h.lastOperation = {
+        id: 'abc',
+        action: 'reboot',
+        state: 'Running',
+        message: '',
+        requestedBy: 'admin',
+        requestedAt: '2026-12-12T10:01:00Z',
+        startedAt: '2026-12-12T10:01:01Z',
+        finishedAt: null,
+      };
+    }
+    await openHost(ROBOT, { state });
+    const strip = screen.getByTestId('last-operation');
+    expect(strip).not.toHaveAttribute('aria-live');
+    const regions = strip.querySelectorAll('[aria-live]');
+    expect(regions).toHaveLength(1);
+    expect(regions[0]?.querySelector('time')).toBeNull();
+    expect(regions[0]).toHaveTextContent('Reboot: Running');
   });
 
   it('shows a viewer the host without any control', async () => {

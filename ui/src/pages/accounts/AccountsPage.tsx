@@ -26,6 +26,7 @@ export function AccountsPage() {
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<Account | null>(null);
   const [deleting, setDeleting] = useState<Account | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const del = useDeleteAccount();
   const toast = useToast();
 
@@ -95,7 +96,10 @@ export function AccountsPage() {
               account={a}
               readOnly={readOnly}
               onEdit={() => setEditing(a)}
-              onDelete={() => setDeleting(a)}
+              onDelete={() => {
+                setDeleteError(null);
+                setDeleting(a);
+              }}
             />
           ))}
         </div>
@@ -108,19 +112,21 @@ export function AccountsPage() {
           open
           danger
           busy={del.isPending}
+          error={deleteError}
           onClose={() => setDeleting(null)}
           title={`Delete account ${deleting.name}?`}
           confirmLabel="Delete account"
           typeToConfirm={deleting.name}
-          onConfirm={() =>
+          onConfirm={() => {
+            setDeleteError(null);
             del.mutate(deleting, {
               onSuccess: () => {
                 toast.success('Account deleted', `${deleting.namespace}/${deleting.name}`);
                 setDeleting(null);
               },
-              onError: (err) => toast.error('Could not delete the account', errorMessage(err)),
-            })
-          }
+              onError: (err) => setDeleteError(`Could not delete the account: ${errorMessage(err)}`),
+            });
+          }}
         >
           <p>
             Its {plural(deleting.hosts, 'host')} are removed from the inventory with it, and so are the Secrets meshi made for

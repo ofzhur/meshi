@@ -93,6 +93,42 @@ describe('label editor', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('must be 63 characters or less');
   });
 
+  it('follows label changes made elsewhere and leaves them out of the patch', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn((patch: Record<string, string | null>) => Promise.resolve({ labels: applyPatch(labels, patch) }));
+    const props = { readOnly: false, saving: false, onSave };
+    const { rerender } = render(<LabelEditor labels={labels} {...props} />);
+    // Another operator adds team=infra and changes env.
+    rerender(<LabelEditor labels={{ ...labels, team: 'infra', env: 'staging' }} {...props} />);
+    expect(screen.getByRole('textbox', { name: 'Value of label team' })).toHaveValue('infra');
+    expect(screen.getByRole('textbox', { name: 'Value of label env' })).toHaveValue('staging');
+    expect(screen.queryByRole('button', { name: 'Save labels' })).not.toBeInTheDocument();
+    await user.type(screen.getByRole('textbox', { name: 'New label key' }), 'zone');
+    await user.type(screen.getByRole('textbox', { name: 'New label value' }), 'a{Enter}');
+    expect(screen.getByText('1 change')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Save labels' }));
+    expect(onSave).toHaveBeenCalledWith({ zone: 'a' });
+  });
+
+  it('keeps the edits in progress when the labels change elsewhere', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn((patch: Record<string, string | null>) => Promise.resolve({ labels: applyPatch(labels, patch) }));
+    const props = { readOnly: false, saving: false, onSave };
+    const { rerender } = render(<LabelEditor labels={labels} {...props} />);
+    const role = screen.getByRole('textbox', { name: 'Value of label role' });
+    await user.clear(role);
+    await user.type(role, 'control-plane');
+    // Meanwhile env goes and team comes.
+    const { env: _env, ...rest } = labels;
+    rerender(<LabelEditor labels={{ ...rest, team: 'infra' }} {...props} />);
+    expect(screen.getByRole('textbox', { name: 'Value of label role' })).toHaveValue('control-plane');
+    expect(screen.getByRole('textbox', { name: 'Value of label team' })).toHaveValue('infra');
+    expect(screen.queryByRole('textbox', { name: 'Value of label env' })).not.toBeInTheDocument();
+    expect(screen.getByText('1 change')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Save labels' }));
+    expect(onSave).toHaveBeenCalledWith({ role: 'control-plane' });
+  });
+
   it('patches the host through the API on the host page', async () => {
     const state = createMockState();
     const { user } = renderApp({ path: '/hosts/default/robot-main-2345678', state });

@@ -30,7 +30,7 @@ export async function filterHosts(page: Page, filter: 'Account' | 'Provider' | '
 /** Waits until the hosts table shows the answer to its current query. */
 export async function settled(page: Page): Promise<void> {
   await expect(page.getByTestId('hosts-count')).toBeVisible();
-  await expect(page.getByTestId('hosts-count')).not.toContainText('updating');
+  await expect(page.getByTestId('hosts-updating')).toHaveCount(0);
 }
 
 /**

@@ -24,6 +24,8 @@ export function useNamespace(): [string, (ns: string) => void] {
         const n = new URLSearchParams(p);
         if (v) n.set('namespace', v);
         else n.delete('namespace');
+        // Another namespace is another list: from its first page.
+        n.delete('page');
         return n;
       });
     },

@@ -33,6 +33,12 @@ import { SummaryCards } from './SummaryCards';
 
 const COLUMNS_KEY = 'meshi.hosts.columns';
 
+/** The 0-based page of the URL's 1-based "page". */
+function pageFromParam(v: string | null): number {
+  const n = Number(v);
+  return Number.isInteger(n) && n > 1 ? n - 1 : 0;
+}
+
 export function HostsPage() {
   const { readOnly } = useAuth();
   const [ns] = useNamespace();
@@ -46,8 +52,17 @@ export function HostsPage() {
   // With accounts but no hosts, the first syncs are still bringing them in.
   const hasAccounts = (useSummary(ns).data?.accounts.total ?? 0) > 0;
 
+  // Other filters or another order start again at the first page.
   const setFilters = useCallback(
-    (f: PageFilters) => setParams((p) => filtersToParams(f, p), { replace: true }),
+    (f: PageFilters) =>
+      setParams(
+        (p) => {
+          const n = filtersToParams(f, p);
+          n.delete('page');
+          return n;
+        },
+        { replace: true },
+      ),
     [setParams],
   );
 
@@ -60,11 +75,26 @@ export function HostsPage() {
         const v = sortToParam(next);
         if (v) n.set('sort', v);
         else n.delete('sort');
+        n.delete('page');
         return n;
       },
       { replace: true },
     );
   };
+
+  // The page is in the URL too (1-based, none for the first), so the way
+  // back from a host and a shared link show the same rows.
+  const pageIndex = pageFromParam(params.get('page'));
+  const onPageIndexChange = (index: number) =>
+    setParams(
+      (p) => {
+        const n = new URLSearchParams(p);
+        if (index > 0) n.set('page', String(index + 1));
+        else n.delete('page');
+        return n;
+      },
+      { replace: true },
+    );
 
   // A selection belongs to one view: a new filter starts afresh.
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
@@ -100,11 +130,18 @@ export function HostsPage() {
           </p>
         </div>
         {hosts.data && (
-          <p className="text-xs text-muted" aria-live="polite" data-testid="hosts-count">
-            {filtered ? 'Matching: ' : ''}
-            <span className="font-semibold text-fg tabular">{formatNumber(hosts.data.total)}</span>{' '}
-            {hosts.data.total === 1 ? 'host' : 'hosts'}
-            {hosts.isFetching && !hosts.isPending && <span className="ml-1 text-subtle">· updating</span>}
+          <p className="text-xs text-muted">
+            {/* Announced when the count changes; the background refreshes are not. */}
+            <span aria-live="polite" data-testid="hosts-count">
+              {filtered ? 'Matching: ' : ''}
+              <span className="font-semibold text-fg tabular">{formatNumber(hosts.data.total)}</span>{' '}
+              {hosts.data.total === 1 ? 'host' : 'hosts'}
+            </span>
+            {hosts.isFetching && !hosts.isPending && (
+              <span className="ml-1 text-subtle" data-testid="hosts-updating">
+                · updating
+              </span>
+            )}
           </p>
         )}
       </div>
@@ -171,6 +208,8 @@ export function HostsPage() {
               onRowSelectionChange={setRowSelection}
               columnVisibility={columnVisibility}
               onColumnVisibilityChange={onColumnVisibilityChange}
+              pageIndex={pageIndex}
+              onPageIndexChange={onPageIndexChange}
             />
           )
         )}

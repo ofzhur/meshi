@@ -212,6 +212,12 @@ function SearchBox({ value, onChange }: { value: string; onChange: (q: string) =
   const [text, setText] = useState(value);
   const debounced = useDebounced(text, 300);
   const written = useRef(value);
+  // A new function on every render of the toolbar: writing the search
+  // back must not depend on it.
+  const onChangeRef = useRef(onChange);
+  useEffect(() => {
+    onChangeRef.current = onChange;
+  });
 
   // The URL changed elsewhere (clear filters, back button): follow it.
   useEffect(() => {
@@ -221,12 +227,14 @@ function SearchBox({ value, onChange }: { value: string; onChange: (q: string) =
     }
   }, [value]);
 
+  // Only what the user typed goes into the URL: a debounced value still
+  // catching up with one set above is not written back.
   useEffect(() => {
     if (debounced !== written.current) {
       written.current = debounced;
-      onChange(debounced);
+      onChangeRef.current(debounced);
     }
-  }, [debounced, onChange]);
+  }, [debounced]);
 
   useHotkey('/', (e) => {
     e.preventDefault();

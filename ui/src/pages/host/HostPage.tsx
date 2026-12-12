@@ -2,7 +2,7 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { ChevronRight, Trash2 } from 'lucide-react';
+import { ChevronRight, CircleAlert, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { ApiError, errorMessage } from '../../api/client';
@@ -37,8 +37,10 @@ export function HostPage() {
   const query = useHost(namespace, name);
 
   if (query.isPending) return <HostSkeleton />;
-  if (query.error && !query.data) {
-    const notFound = query.error instanceof ApiError && query.error.status === 404;
+  const notFound = query.error instanceof ApiError && query.error.status === 404;
+  // A host gone since it was read (deleted, its account deleted) is not
+  // shown as if it were still there.
+  if (notFound || (query.error && !query.data)) {
     return (
       <EmptyState
         illustration={<Mascot mood={notFound ? 'not-found' : 'error'} />}
@@ -56,7 +58,23 @@ export function HostPage() {
       />
     );
   }
-  return <HostView host={query.data} readOnly={readOnly} />;
+  return (
+    <>
+      {query.error && (
+        <div
+          role="alert"
+          className="mb-4 flex items-start gap-2 rounded-lg bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:bg-rose-500/10 dark:text-rose-300"
+        >
+          <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
+          <div>
+            <p className="font-medium">Could not read the host again; this is what it was when last read.</p>
+            <p className="text-xs">{errorMessage(query.error)}</p>
+          </div>
+        </div>
+      )}
+      <HostView host={query.data} readOnly={readOnly} />
+    </>
+  );
 }
 
 function HostView({ host, readOnly }: { host: HostDetail; readOnly: boolean }) {
@@ -134,6 +152,7 @@ function HostView({ host, readOnly }: { host: HostDetail; readOnly: boolean }) {
           <OverviewPanel host={host} />
           <SettingsPanel host={host} readOnly={readOnly} />
           <LabelEditor
+            key={`${host.namespace}/${host.name}`}
             labels={host.labels}
             readOnly={readOnly}
             saving={patch.isPending}

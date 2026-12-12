@@ -10,12 +10,12 @@ import { LiveContext, POLL_INTERVAL_MS, type LiveMode, type LiveValue } from './
 
 /** Keeps the caches current through the event stream; `enabled` false is for tests. */
 export function LiveProvider({ children, enabled = true }: { children: ReactNode; enabled?: boolean }) {
-  const { client, signOut } = useAuth();
+  const { client, sessionEnded } = useAuth();
   const queryClient = useQueryClient();
   const [mode, setMode] = useState<LiveMode>(enabled ? 'connecting' : 'off');
-  const signOutRef = useRef(signOut);
+  const sessionEndedRef = useRef(sessionEnded);
   useEffect(() => {
-    signOutRef.current = signOut;
+    sessionEndedRef.current = sessionEnded;
   });
 
   useEffect(() => {
@@ -25,7 +25,7 @@ export function LiveProvider({ children, enabled = true }: { children: ReactNode
       client,
       queryClient,
       onMode: setMode,
-      onUnauthorized: () => signOutRef.current(),
+      onUnauthorized: () => sessionEndedRef.current(),
     });
     conn.start();
     return () => conn.stop();

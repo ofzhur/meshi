@@ -22,7 +22,7 @@ import {
   summarizeDisks,
   totalDiskBytes,
 } from '../../lib/format';
-import { isOperationActive } from '../../lib/status';
+import { ACTION_LABEL, isOperationActive } from '../../lib/status';
 import { cn } from '../../lib/util';
 
 function Sub({ icon, children }: { icon: ReactNode; children: ReactNode }) {
@@ -360,15 +360,18 @@ export function InspectionPanel({ host }: { host: HostDetail }) {
   );
 }
 
-/** The host's last operation, live while it runs. */
+/**
+ * The host's last operation, live while it runs. Screen readers hear its
+ * state and message when they change, not the relative times that tick.
+ */
 export function OperationStrip({ op }: { op: Operation }) {
   const active = isOperationActive(op.state);
   const took = formatDuration(op.startedAt, op.finishedAt);
+  const announced = `Last operation ${ACTION_LABEL[op.action] ?? op.action}: ${op.state}${op.message ? `. ${op.message}` : ''}`;
   return (
     <div
       data-testid="last-operation"
       data-state={op.state}
-      aria-live="polite"
       className={cn(
         'flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border px-3 py-2 text-xs',
         op.state === 'Failed'
@@ -378,6 +381,9 @@ export function OperationStrip({ op }: { op: Operation }) {
             : 'border-border bg-surface',
       )}
     >
+      <span className="sr-only" aria-live="polite">
+        {announced}
+      </span>
       <span className="font-medium text-muted">Last operation</span>
       <OperationBadge op={op} />
       <span className="text-muted">

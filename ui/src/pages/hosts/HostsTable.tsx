@@ -38,6 +38,9 @@ export interface HostsTableProps {
   onRowSelectionChange: OnChangeFn<RowSelectionState>;
   columnVisibility: VisibilityState;
   onColumnVisibilityChange: OnChangeFn<VisibilityState>;
+  /** The page shown (0-based); a page past the last shows the last. */
+  pageIndex: number;
+  onPageIndexChange: (pageIndex: number) => void;
 }
 
 export function HostsTable({
@@ -50,13 +53,22 @@ export function HostsTable({
   onRowSelectionChange,
   columnVisibility,
   onColumnVisibilityChange,
+  pageIndex: requestedPage,
+  onPageIndexChange,
 }: HostsTableProps) {
   const navigate = useNavigate();
   const columns = useMemo(() => buildHostColumns({ selectable }), [selectable]);
-  const [pagination, setPagination] = useState(() => {
+  const [pageSize, setPageSize] = useState(() => {
     const size = loadLocal<number>(PAGE_SIZE_KEY, 50);
-    return { pageIndex: 0, pageSize: PAGE_SIZES.includes(size) ? size : 50 };
+    return PAGE_SIZES.includes(size) ? size : 50;
   });
+  // The page stays when the hosts change (events, refetches); the page
+  // owner starts again at the first one when the filters or the order
+  // change. A list that shrank shows its last page.
+  const pagination = {
+    pageIndex: Math.max(0, Math.min(requestedPage, Math.ceil(hosts.length / pageSize) - 1)),
+    pageSize,
+  };
 
   const table = useReactTable({
     data: hosts,
@@ -66,10 +78,17 @@ export function HostsTable({
     onSortingChange,
     onRowSelectionChange,
     onColumnVisibilityChange,
-    onPaginationChange: setPagination,
+    onPaginationChange: (updater) => {
+      const next = typeof updater === 'function' ? updater(pagination) : updater;
+      if (next.pageSize !== pageSize) {
+        saveLocal(PAGE_SIZE_KEY, next.pageSize);
+        setPageSize(next.pageSize);
+      }
+      if (next.pageIndex !== pagination.pageIndex) onPageIndexChange(next.pageIndex);
+    },
     enableRowSelection: selectable,
     enableSortingRemoval: true,
-    autoResetPageIndex: true,
+    autoResetPageIndex: false,
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
     getPaginationRowModel: getPaginationRowModel(),
@@ -83,7 +102,7 @@ export function HostsTable({
   };
 
   const rows = table.getRowModel().rows;
-  const { pageIndex, pageSize } = table.getState().pagination;
+  const { pageIndex } = pagination;
   const total = hosts.length;
   const first = total === 0 ? 0 : pageIndex * pageSize + 1;
   const last = Math.min(total, (pageIndex + 1) * pageSize);
@@ -185,11 +204,7 @@ export function HostsTable({
               <Select
                 size="sm"
                 value={String(pageSize)}
-                onChange={(e) => {
-                  const size = Number(e.target.value);
-                  saveLocal(PAGE_SIZE_KEY, size);
-                  table.setPageSize(size);
-                }}
+                onChange={(e) => table.setPageSize(Number(e.target.value))}
               >
                 {PAGE_SIZES.map((s) => (
                   <option key={s} value={s}>

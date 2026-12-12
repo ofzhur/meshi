@@ -21,14 +21,17 @@ export interface RenderAppOptions {
   state?: MockState;
   /** Handlers that take precedence over the mock API's. */
   overrides?: HttpHandler[];
+  /** Opens the event stream (the mock API has none: give it in overrides). */
+  live?: boolean;
 }
 
-/** Renders the whole app against the mock API, without live updates. */
+/** Renders the whole app against the mock API, without live updates unless asked. */
 export function renderApp({
   path = '/',
   token = ADMIN_TOKEN,
   state = createMockState(),
   overrides = [],
+  live = false,
 }: RenderAppOptions = {}) {
   server.use(...handlers(state));
   if (overrides.length) server.use(...overrides);
@@ -38,6 +41,6 @@ export function renderApp({
     defaultOptions: { queries: { retry: false, staleTime: 0, refetchOnWindowFocus: false }, mutations: { retry: false } },
   });
   const user = userEvent.setup();
-  const utils = render(<App queryClient={queryClient} router={router} live={false} />);
+  const utils = render(<App queryClient={queryClient} router={router} live={live} />);
   return { ...utils, user, router, queryClient, state };
 }

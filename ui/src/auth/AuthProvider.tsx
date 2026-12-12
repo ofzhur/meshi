@@ -5,6 +5,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ApiClient, errorMessage, isUnauthorized } from '../api/client';
+import { qk } from '../api/keys';
 import type { Info } from '../api/types';
 import { Mascot } from '../components/Mascot';
 import { Button } from '../components/ui/Button';
@@ -38,21 +39,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [queryClient],
   );
 
-  const client = useMemo(
-    () =>
-      new ApiClient({
-        token,
-        onUnauthorized: () => {
-          // Only the token in use ends the session, not a stale request's.
-          if (token !== null && tokenRef.current === token) signOut(SESSION_ENDED);
-        },
-      }),
-    [token, signOut],
-  );
+  const sessionEnded = useCallback(() => {
+    // Only the token in use ends the session, not a stale request's.
+    if (token !== null && tokenRef.current === token) signOut(SESSION_ENDED);
+  }, [token, signOut]);
+
+  const client = useMemo(() => new ApiClient({ token, onUnauthorized: sessionEnded }), [token, sessionEnded]);
 
   // Without a token this probes whether the API needs one (--auth-mode none).
   const infoQuery = useQuery({
-    queryKey: ['info', token],
+    queryKey: [...qk.infoAll, token],
     queryFn: ({ signal }) => client.info(signal),
     staleTime: 5 * 60_000,
     // One quick retry: the page says so when the API is away.
@@ -64,7 +60,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     (newToken: string, info: Info) => {
       storeToken(newToken);
       tokenRef.current = newToken;
-      queryClient.setQueryData(['info', newToken], info);
+      queryClient.setQueryData([...qk.infoAll, newToken], info);
       setNotice(null);
       setToken(newToken);
     },
@@ -80,9 +76,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             token,
             readOnly: infoQuery.data.readOnly || infoQuery.data.role !== 'admin',
             signOut: () => signOut(),
+            sessionEnded,
           }
         : null,
-    [client, infoQuery.data, token, signOut],
+    [client, infoQuery.data, token, signOut, sessionEnded],
   );
 
   if (value) return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -241,6 +241,62 @@ describe('accounts page', () => {
     expect(mutations(state)).toEqual([{ method: 'DELETE', path: '/api/v1/accounts/default/cloud-main', body: undefined }]);
   });
 
+  it('shows a refused deletion in its dialog', async () => {
+    const { user } = await openAccounts({
+      overrides: [
+        http.delete('*/api/v1/accounts/:ns/:name', () =>
+          HttpResponse.json(
+            {
+              error: {
+                code: 'conflict',
+                message:
+                  'meshihost default/cloud-main-41000001 is claimed by MeshiMachine default/example-md-0-abcde; meshiaccount default/cloud-main cannot be deleted while one of its hosts is claimed',
+              },
+            },
+            { status: 409 },
+          ),
+        ),
+      ],
+    });
+    await user.click(within(card('cloud-main')).getByRole('button', { name: 'Delete' }));
+    const dialog = screen.getByRole('dialog', { name: 'Delete account cloud-main?' });
+    await user.type(within(dialog).getByRole('textbox', { name: /to confirm/ }), 'cloud-main');
+    await user.click(within(dialog).getByRole('button', { name: 'Delete account' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(/cannot be deleted while one of its hosts is claimed/);
+  });
+
+  it('leaves a description alone that the user did not change, also one ending in a line break', async () => {
+    const state = createMockState();
+    const robot = state.accounts.find((a) => a.name === 'robot-main');
+    if (robot) robot.description = 'GPU nodes\n';
+    const { user } = await openAccounts({ state });
+    await user.click(within(card('robot-main')).getByRole('button', { name: 'Edit' }));
+    const dialog = screen.getByRole('dialog', { name: 'Edit robot-main' });
+    await user.click(within(dialog).getByRole('button', { name: 'Add label' }));
+    await user.type(within(dialog).getByRole('textbox', { name: 'Host label 1 key' }), 'gpu');
+    await user.type(within(dialog).getByRole('textbox', { name: 'Host label 1 value' }), 'true');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await screen.findByText('Account saved');
+    expect(mutations(state)).toEqual([
+      { method: 'PATCH', path: '/api/v1/accounts/default/robot-main', body: { hostLabels: { gpu: 'true' } } },
+    ]);
+  });
+
+  it('offers the namespace of an account added in a new namespace', async () => {
+    const state = createMockState();
+    const { user } = await openAccounts({ state });
+    const namespaces = () => within(screen.getByRole('combobox', { name: 'Namespace' }));
+    expect(namespaces().queryByRole('option', { name: 'team-b' })).not.toBeInTheDocument();
+    const dialog = await startAdd(user, /Hetzner Cloud/);
+    await user.type(within(dialog).getByLabelText(/^Name\*?$/), 'cloud-b');
+    await user.clear(within(dialog).getByLabelText(/^Namespace\*?$/));
+    await user.type(within(dialog).getByLabelText(/^Namespace\*?$/), 'team-b');
+    await user.type(within(dialog).getByLabelText(/API token/), 'example-cloud-token');
+    await user.click(within(dialog).getByRole('button', { name: 'Add account' }));
+    await screen.findByText('Account added');
+    await waitFor(() => expect(namespaces().getByRole('option', { name: 'team-b' })).toBeInTheDocument());
+  });
+
   it('lists the accounts of the chosen namespace', async () => {
     const { user } = await openAccounts();
     await user.selectOptions(screen.getByRole('combobox', { name: 'Namespace' }), 'lab');

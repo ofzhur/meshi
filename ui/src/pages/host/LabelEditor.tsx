@@ -7,7 +7,7 @@ import { useId, useMemo, useState } from 'react';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/form';
 import { Panel } from '../../components/ui/misc';
-import { labelPatch, shortSystemKey, splitLabels, userLabels, validateLabelKey, validateLabelValue } from '../../lib/labels';
+import { labelPatch, shortSystemKey, splitLabels, validateLabelKey, validateLabelValue } from '../../lib/labels';
 import { cn } from '../../lib/util';
 
 interface Row {
@@ -22,10 +22,40 @@ function rowsOf(labels: Record<string, string>): Row[] {
   return splitLabels(labels).user.map(([key, value]) => ({ key, value, original: value, removed: false }));
 }
 
+/** Whether the user changed a row: its value, removed it or added it. */
+function edited(r: Row): boolean {
+  return r.removed || r.original === undefined || r.value !== r.original;
+}
+
+/**
+ * The rows of new labels with the user's edits kept: an untouched row
+ * follows the labels (changed, gone or new), an edited one stays as the
+ * user left it.
+ */
+function rebase(rows: Row[], labels: Record<string, string>): Row[] {
+  const edits = new Map(rows.filter(edited).map((r) => [r.key, r]));
+  const fresh = rowsOf(labels);
+  const out = fresh.map((r) => {
+    const e = edits.get(r.key);
+    edits.delete(r.key);
+    // An edit the labels caught up with is no edit any more.
+    if (!e || (!e.removed && e.value.trim() === r.value)) return r;
+    return e;
+  });
+  for (const e of edits.values()) {
+    // Removed here and gone there: nothing left to do. Changed here and
+    // gone there: the user's value is new now.
+    if (!e.removed) out.push({ ...e, original: undefined });
+  }
+  return out;
+}
+
 /**
  * The host's labels: meshi's own read-only, the operators' editable. Saving
- * sends a merge patch: changed and added keys with their values, removed
- * ones with null.
+ * sends a merge patch of the user's edits only, against the values the
+ * rows started from: changed and added keys with their values, removed
+ * ones with null. Labels changed elsewhere meanwhile show up in the rows
+ * the user did not touch and are never sent back.
  */
 export function LabelEditor({
   labels,
@@ -48,21 +78,20 @@ export function LabelEditor({
   const [addError, setAddError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  const original = useMemo(() => userLabels(labels), [labels]);
-  const draft = useMemo(
-    () => Object.fromEntries(rows.filter((r) => !r.removed).map((r) => [r.key, r.value.trim()])),
-    [rows],
-  );
-  const patch = useMemo(() => labelPatch(original, draft), [original, draft]);
+  const patch = useMemo(() => {
+    const before = Object.fromEntries(rows.flatMap((r) => (r.original === undefined ? [] : [[r.key, r.original]])));
+    const draft = Object.fromEntries(rows.filter((r) => !r.removed).map((r) => [r.key, r.value.trim()]));
+    return labelPatch(before, draft);
+  }, [rows]);
   const changes = Object.keys(patch).length;
   const valueErrors = rows.map((r) => (r.removed ? null : validateLabelValue(r.value.trim())));
   const invalid = valueErrors.some(Boolean);
 
-  // The host changed (a save, an event): start from its labels unless
-  // the user is in the middle of an edit.
+  // The host changed (a save, an event): follow its labels, keeping what
+  // the user is in the middle of editing.
   if (base !== seen) {
     setSeen(base);
-    if (changes === 0) setRows(rowsOf(labels));
+    setRows(rebase(rows, labels));
   }
 
   const { system } = splitLabels(labels);

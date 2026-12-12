@@ -2,14 +2,14 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { QueryClient } from '@tanstack/react-query';
+import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accounts, hosts } from '../test/fixtures';
 import { ApiClient } from './client';
 import { qk } from './keys';
 import { applyAccountEvent, applyHostEvent, backoffMs, LiveConnection } from './live';
 import type { LiveMode } from './live-context';
-import { toHost } from './queries';
+import { recordOperation, toHost } from './queries';
 import type { AccountList, Host, HostDetail, HostList, Operation } from './types';
 
 function setup() {
@@ -87,6 +87,43 @@ describe('applyHostEvent', () => {
     expect(after?.items.map((h) => h.name)).not.toContain(detail.name);
     expect(after?.total).toBe(list.total - 1);
     expect(isInvalid(qc, qk.host(detail.namespace, detail.name))).toBe(true);
+  });
+
+  it('reads the detail again when an event comes while the detail is being read', async () => {
+    const { qc, detail } = setup();
+    const key = qk.host(detail.namespace, detail.name);
+    // The server state: the event's change happens after the first read.
+    let server: HostDetail = detail;
+    const answers: ((d: HostDetail) => void)[] = [];
+    const queryFn = vi.fn(() => new Promise<HostDetail>((resolve) => answers.push(resolve)));
+    const observer = new QueryObserver(qc, { queryKey: key, queryFn, staleTime: Infinity });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      void qc.refetchQueries({ queryKey: key });
+      const before = server; // read before the change
+      server = { ...detail, maintenance: true };
+      applyHostEvent(qc, { type: 'MODIFIED', object: toHost(server) });
+      answers[0]?.(before);
+      answers[1]?.(server);
+      await vi.waitFor(() => expect(qc.getQueryState(key)?.fetchStatus).toBe('idle'));
+      expect(qc.getQueryData<HostDetail>(key)?.maintenance).toBe(true);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('keeps an operation this page requested while events still show the previous one', () => {
+    const { qc, detail } = setup();
+    const key = qk.host(detail.namespace, detail.name);
+    const requested: Operation = { ...op('Pending'), action: 'reboot' };
+    recordOperation(qc, detail, requested);
+    // The request's own write: the host still has its previous operation.
+    applyHostEvent(qc, { type: 'MODIFIED', object: { ...toHost(detail), lastOperation: null } });
+    expect(qc.getQueryData<HostDetail>(key)?.lastOperation).toEqual(requested);
+    expect(listOf(qc)?.items.find((h) => h.name === detail.name)?.lastOperation).toEqual(requested);
+    // The host controller takes it up.
+    applyHostEvent(qc, { type: 'MODIFIED', object: { ...toHost(detail), lastOperation: { ...requested, state: 'Running' } } });
+    expect(qc.getQueryData<HostDetail>(key)?.lastOperation?.state).toBe('Running');
   });
 
   it('ignores hosts that are not in a list', () => {
@@ -167,6 +204,21 @@ describe('LiveConnection', () => {
     expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer admin-token');
   });
 
+  it("reads the API's namespaces again when an account is added elsewhere", async () => {
+    const qc = new QueryClient();
+    qc.setQueryData(['info', 'admin-token'], { namespaces: ['default'] });
+    const added = { ...accounts()[0]!, namespace: 'team-b', name: 'cloud-b' };
+    const fetchImpl = vi.fn<typeof fetch>(() =>
+      Promise.resolve(
+        streamResponse(['event: ready\ndata: {}\n\n', `event: account\ndata: ${JSON.stringify({ type: 'ADDED', object: added })}\n\n`]),
+      ),
+    );
+    const client = new ApiClient({ token: 'admin-token', onUnauthorized: () => {}, fetchImpl });
+    conn = new LiveConnection({ client, queryClient: qc, onMode: () => {}, onUnauthorized: () => {}, fetchImpl, refreshDelayMs: 10 });
+    conn.start();
+    await vi.waitFor(() => expect(isInvalid(qc, ['info', 'admin-token'])).toBe(true));
+  });
+
   it('signs out when the stream answers 401', async () => {
     const qc = new QueryClient();
     const onUnauthorized = vi.fn();
@@ -183,6 +235,37 @@ describe('LiveConnection', () => {
     conn.start();
     await vi.waitFor(() => expect(onUnauthorized).toHaveBeenCalledOnce());
     expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it('leaves no listener behind for the waits between attempts', async () => {
+    vi.useFakeTimers();
+    try {
+      const qc = new QueryClient();
+      const fetchImpl = vi.fn<typeof fetch>(() => Promise.reject(new TypeError('Failed to fetch')));
+      const client = new ApiClient({ token: 'admin-token', onUnauthorized: () => {}, fetchImpl });
+      conn = new LiveConnection({ client, queryClient: qc, onMode: () => {}, onUnauthorized: () => {}, fetchImpl });
+      // The connection's own signal, which lives as long as the connection.
+      const signal = (conn as unknown as { abort: AbortController }).abort.signal;
+      let listeners = 0;
+      const add = signal.addEventListener.bind(signal);
+      const remove = signal.removeEventListener.bind(signal);
+      vi.spyOn(signal, 'addEventListener').mockImplementation((type, listener, options) => {
+        if (type === 'abort') listeners++;
+        add(type, listener, options);
+      });
+      vi.spyOn(signal, 'removeEventListener').mockImplementation((type, listener, options) => {
+        if (type === 'abort') listeners--;
+        remove(type, listener, options);
+      });
+      conn.start();
+      for (let i = 0; i < 6; i++) await vi.advanceTimersByTimeAsync(31_000);
+      expect(fetchImpl.mock.calls.length).toBeGreaterThanOrEqual(6);
+      // At most the wait in progress.
+      expect(listeners).toBeLessThanOrEqual(1);
+    } finally {
+      conn?.stop();
+      vi.useRealTimers();
+    }
   });
 
   it('falls back to polling when the stream fails', async () => {
