@@ -15,8 +15,12 @@
 # Without it the stage "ump" below is empty, which is what a go.mod
 # without the replace needs.
 
-ARG GO_VERSION=1.26
-ARG NODE_VERSION=22
+# The base images are pinned by the digest of their multi-arch index; the
+# tag is there for readers. A build uses the same images until a digest
+# here changes, and Dependabot (.github/dependabot.yml) proposes new ones
+# weekly. The references are written out, not built from ARGs, because
+# Dependabot only updates literal ones: to build with another Go or
+# Node.js, change the FROM line.
 
 # The ump sources for a go.mod that replaces ump with ../ump; empty unless
 # --build-context ump=DIR overrides this stage.
@@ -24,7 +28,7 @@ FROM scratch AS ump
 
 # The web UI: built once, on the build machine's platform (its output is
 # the same for every target).
-FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-alpine AS ui
+FROM --platform=$BUILDPLATFORM node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS ui
 WORKDIR /src/ui
 COPY ui/package.json ui/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
@@ -32,7 +36,7 @@ COPY ui/ ./
 RUN npm run build
 
 # The binary, cross-compiled for the target platform.
-FROM --platform=$BUILDPLATFORM golang:${GO_VERSION} AS build
+FROM --platform=$BUILDPLATFORM golang:1.26@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f AS build
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev
@@ -50,7 +54,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 	-ldflags "-s -w -X github.com/ofzhur/meshi/internal/version.Version=${VERSION}" \
 	-o /meshi ./cmd/meshi
 
-FROM gcr.io/distroless/static:nonroot
+FROM gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="meshi" \
 	org.opencontainers.image.description="CAPSHI, the Cluster API infrastructure provider meshi: the inventory of your ISP accounts' servers, with an API and a web UI" \

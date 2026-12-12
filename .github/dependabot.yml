@@ -1,0 +1,52 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# Weekly update pull requests for the Dockerfile's base images, the
+# GitHub actions and the web UI's npm packages.
+#
+# Go modules are not here: while go.mod replaces github.com/ofzhur/ump
+# with ../ump, Dependabot cannot resolve the module graph (it checks out
+# meshi alone). Update them by hand with go get and go mod tidy.
+
+version: 2
+updates:
+  # The base images, pinned by digest in the Dockerfile. New digests of
+  # node:22-alpine, golang:1.26 and distroless come in one pull request.
+  # A new Node.js major or Go minor version is left out: the image keeps
+  # the versions CI tests with (setup-node's node-version, go.mod), and
+  # moving to the next one changes those too, by hand.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
+      - dependency-name: golang
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+    groups:
+      base-images:
+        patterns: ["*"]
+
+  # The actions, pinned to commit SHAs, in the workflows and in the
+  # composite action that checks out ump.
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/checkout-ump
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # The web UI. Minor and patch updates come in one pull request, each
+  # major update in its own.
+  - package-ecosystem: npm
+    directory: /ui
+    schedule:
+      interval: weekly
+    groups:
+      ui-minor-and-patch:
+        update-types: ["minor", "patch"]

@@ -182,6 +182,15 @@ release image builds against a published ump); `make docker-build-dev`
 passes `--build-context ump=../ump`, which fills the Dockerfile's
 otherwise empty stage `ump`.
 
+The base images (`node:22-alpine`, `golang:1.26`,
+`gcr.io/distroless/static:nonroot`) are pinned by the digest of their
+multi-arch index, so a build uses the same images until the `Dockerfile`
+changes. Dependabot (`.github/dependabot.yml`) opens weekly pull
+requests with new digests, and with updates of the actions and the UI's
+npm packages. A new Go or Node.js version, and the Go modules (which
+Dependabot cannot resolve while `go.mod` replaces ump), are updated by
+hand.
+
 ## CI
 
 `.github/workflows/ci.yml` runs on pull requests and on `main`:
