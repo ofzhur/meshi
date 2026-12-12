@@ -6,8 +6,21 @@ import type { HostFilters } from './types';
 
 /** Query keys; the *All keys are prefixes matching every query of a kind. */
 export const qk = {
-  /** The API's info, by token (auth/AuthProvider): its namespaces come from the accounts and hosts. */
+  /** The API's info, by credential (auth/AuthProvider): its namespaces come from the accounts and hosts. */
   infoAll: ['info'] as const,
+  /**
+   * The info of one sign-in: the token (null with a session cookie or in
+   * auth mode none) and the sign-in's number, which changes with every
+   * sign-in and sign-out in this tab.
+   */
+  info: (token: string | null, signIn: number) => ['info', token, signIn] as const,
+  /** GET /api/v1/session: the principal, the session and the permissions. */
+  sessionAll: ['session'] as const,
+  session: (token: string | null, signIn: number) => ['session', token, signIn] as const,
+  /** GET /api/v1/auth/methods: what the sign-in page offers. */
+  authMethods: ['auth-methods'] as const,
+  /** The caller's own sessions. */
+  ownSessions: ['own-sessions'] as const,
   providerTypes: ['provider-types'] as const,
   summaryAll: ['summary'] as const,
   summary: (namespace: string) => ['summary', namespace] as const,

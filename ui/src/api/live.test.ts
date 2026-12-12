@@ -185,7 +185,7 @@ describe('LiveConnection', () => {
         ]),
       ),
     );
-    const client = new ApiClient({ token: 'admin-token', onUnauthorized: () => {}, fetchImpl });
+    const client = new ApiClient({ token: 'vitest-admin-token-for-the-mock-api-only', onUnauthorized: () => {}, fetchImpl });
     conn = new LiveConnection({
       client,
       queryClient: qc,
@@ -201,30 +201,44 @@ describe('LiveConnection', () => {
     );
     const [url, init] = fetchImpl.mock.calls[0]!;
     expect(url).toBe('/api/v1/events');
-    expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer admin-token');
+    expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer vitest-admin-token-for-the-mock-api-only');
+    expect(new Headers(init?.headers).get('X-Meshi-CSRF')).toBe('1');
+  });
+
+  it('sends no Authorization with a session cookie', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(() => Promise.resolve(streamResponse(['event: ready\ndata: {}\n\n'])));
+    const client = new ApiClient({ token: null, fetchImpl });
+    const modes: LiveMode[] = [];
+    conn = new LiveConnection({ client, queryClient: new QueryClient(), onMode: (m) => modes.push(m), onUnauthorized: () => {}, fetchImpl });
+    conn.start();
+    await vi.waitFor(() => expect(modes).toContain('live'));
+    const init = fetchImpl.mock.calls[0]![1];
+    expect(new Headers(init?.headers).get('Authorization')).toBeNull();
+    expect(new Headers(init?.headers).get('X-Meshi-CSRF')).toBe('1');
+    expect(init?.credentials).toBe('same-origin');
   });
 
   it("reads the API's namespaces again when an account is added elsewhere", async () => {
     const qc = new QueryClient();
-    qc.setQueryData(['info', 'admin-token'], { namespaces: ['default'] });
+    qc.setQueryData(['info', 'vitest-admin-token-for-the-mock-api-only'], { namespaces: ['default'] });
     const added = { ...accounts()[0]!, namespace: 'team-b', name: 'cloud-b' };
     const fetchImpl = vi.fn<typeof fetch>(() =>
       Promise.resolve(
         streamResponse(['event: ready\ndata: {}\n\n', `event: account\ndata: ${JSON.stringify({ type: 'ADDED', object: added })}\n\n`]),
       ),
     );
-    const client = new ApiClient({ token: 'admin-token', onUnauthorized: () => {}, fetchImpl });
+    const client = new ApiClient({ token: 'vitest-admin-token-for-the-mock-api-only', onUnauthorized: () => {}, fetchImpl });
     conn = new LiveConnection({ client, queryClient: qc, onMode: () => {}, onUnauthorized: () => {}, fetchImpl, refreshDelayMs: 10 });
     conn.start();
-    await vi.waitFor(() => expect(isInvalid(qc, ['info', 'admin-token'])).toBe(true));
+    await vi.waitFor(() => expect(isInvalid(qc, ['info', 'vitest-admin-token-for-the-mock-api-only'])).toBe(true));
   });
 
-  it('signs out when the stream answers 401', async () => {
+  it('signs out when the stream answers 401, with the reason', async () => {
     const qc = new QueryClient();
     const onUnauthorized = vi.fn();
     const fetchImpl = vi.fn<typeof fetch>(() =>
       Promise.resolve(
-        new Response(JSON.stringify({ error: { code: 'unauthorized', message: 'bad token' } }), {
+        new Response(JSON.stringify({ error: { code: 'session_ended', reason: 'revoked', message: 'Your session was ended.' } }), {
           status: 401,
           headers: { 'Content-Type': 'application/json' },
         }),
@@ -234,7 +248,49 @@ describe('LiveConnection', () => {
     conn = new LiveConnection({ client, queryClient: qc, onMode: () => {}, onUnauthorized, fetchImpl });
     conn.start();
     await vi.waitFor(() => expect(onUnauthorized).toHaveBeenCalledOnce());
+    expect(onUnauthorized.mock.calls[0]?.[0]).toMatchObject({ code: 'session_ended', reason: 'revoked' });
     expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the session on a 503 auth_unavailable and tries again after Retry-After', async () => {
+    vi.useFakeTimers();
+    try {
+      const qc = new QueryClient();
+      const onUnauthorized = vi.fn();
+      const onUnavailable = vi.fn();
+      const modes: LiveMode[] = [];
+      let answers = 0;
+      const fetchImpl = vi.fn<typeof fetch>(() => {
+        answers++;
+        if (answers === 1) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ error: { code: 'auth_unavailable', message: 'later' } }), {
+              status: 503,
+              headers: { 'Retry-After': '20' },
+            }),
+          );
+        }
+        return Promise.resolve(streamResponse(['event: ready\ndata: {}\n\n']));
+      });
+      const client = new ApiClient({ token: null, fetchImpl });
+      conn = new LiveConnection({ client, queryClient: qc, onMode: (m) => modes.push(m), onUnauthorized, onUnavailable, fetchImpl });
+      conn.start();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(onUnavailable).toHaveBeenCalledOnce();
+      expect(onUnavailable.mock.calls[0]?.[0]).toMatchObject({ retryAfter: 20 });
+      expect(modes).toEqual(['polling']);
+      // Not after the first backoff (about a second): after Retry-After.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fetchImpl).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(modes).toEqual(['polling', 'live']);
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    } finally {
+      conn?.stop();
+      vi.useRealTimers();
+    }
   });
 
   it('leaves no listener behind for the waits between attempts', async () => {
@@ -242,7 +298,7 @@ describe('LiveConnection', () => {
     try {
       const qc = new QueryClient();
       const fetchImpl = vi.fn<typeof fetch>(() => Promise.reject(new TypeError('Failed to fetch')));
-      const client = new ApiClient({ token: 'admin-token', onUnauthorized: () => {}, fetchImpl });
+      const client = new ApiClient({ token: 'vitest-admin-token-for-the-mock-api-only', onUnauthorized: () => {}, fetchImpl });
       conn = new LiveConnection({ client, queryClient: qc, onMode: () => {}, onUnauthorized: () => {}, fetchImpl });
       // The connection's own signal, which lives as long as the connection.
       const signal = (conn as unknown as { abort: AbortController }).abort.signal;
@@ -272,7 +328,7 @@ describe('LiveConnection', () => {
     const qc = new QueryClient();
     const modes: LiveMode[] = [];
     const fetchImpl = vi.fn<typeof fetch>(() => Promise.reject(new TypeError('Failed to fetch')));
-    const client = new ApiClient({ token: 'admin-token', onUnauthorized: () => {}, fetchImpl });
+    const client = new ApiClient({ token: 'vitest-admin-token-for-the-mock-api-only', onUnauthorized: () => {}, fetchImpl });
     conn = new LiveConnection({ client, queryClient: qc, onMode: (m) => modes.push(m), onUnauthorized: () => {}, fetchImpl });
     conn.start();
     await vi.waitFor(() => expect(modes).toEqual(['polling']));

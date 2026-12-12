@@ -3,7 +3,34 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it, vi } from 'vitest';
-import { ApiClient, ApiError, hostsQuery, parseFieldErrors, toApiError } from './client';
+import {
+  ApiClient,
+  ApiError,
+  endsSession,
+  hostsQuery,
+  isAuthUnavailable,
+  parseFieldErrors,
+  parseRetryAfter,
+  retryAfterMs,
+  toApiError,
+} from './client';
+
+type Call = [RequestInfo | URL, RequestInit | undefined];
+
+/** A fetch that answers every request with answer() and records the calls. */
+function recorder(answer: () => Response = () => new Response('{}', { status: 200 })) {
+  const calls: Call[] = [];
+  const fetchImpl = vi.fn((u: RequestInfo | URL, i?: RequestInit) => {
+    calls.push([u, i]);
+    return Promise.resolve(answer());
+  });
+  return { calls, fetchImpl };
+}
+
+const headersOf = (c: Call | undefined) => (c?.[1]?.headers ?? {}) as Record<string, string>;
+
+const errorAnswer = (status: number, error: Record<string, unknown>, headers: Record<string, string> = {}) => () =>
+  new Response(JSON.stringify({ error }), { status, headers });
 
 describe('parseFieldErrors', () => {
   it('splits the problems of a 422 by field', () => {
@@ -48,9 +75,69 @@ describe('toApiError', () => {
     expect(toApiError(503, '', 'upstream down').message).toBe('HTTP 503: upstream down');
   });
 
+  it('reads the reason, the permission and namespace, the policy rules and Retry-After', () => {
+    const ended = toApiError(
+      401,
+      '',
+      '{"error":{"code":"session_ended","reason":"idle","message":"You were signed out after 15 minutes without activity."}}',
+    );
+    expect(ended).toMatchObject({ code: 'session_ended', reason: 'idle', retryAfter: null });
+    const denied = toApiError(403, '', '{"error":{"code":"forbidden","message":"no","permission":"hosts.operate","namespace":"team-a"}}');
+    expect(denied).toMatchObject({ permission: 'hosts.operate', namespace: 'team-a', reason: '' });
+    const policy = toApiError(
+      422,
+      '',
+      '{"error":{"code":"password_policy","message":"breaks rules","rules":[{"rule":"too_short","message":"shorter than 15 characters"},{"rule":7}]}}',
+    );
+    expect(policy.rules).toEqual([{ rule: 'too_short', message: 'shorter than 15 characters' }]);
+    const busy = toApiError(503, '', '{"error":{"code":"auth_unavailable","message":"later"}}', new Headers({ 'Retry-After': '30' }));
+    expect(busy.retryAfter).toBe(30);
+    expect(toApiError(429, 'Too Many Requests', 'slow down', new Headers({ 'Retry-After': '5' })).retryAfter).toBe(5);
+  });
+
   it('has field errors for 422 only', () => {
     expect(new ApiError(422, 'invalid', 'name: is required').fieldErrors).toEqual({ name: 'is required' });
     expect(new ApiError(409, 'conflict', 'name: exists').fieldErrors).toEqual({});
+  });
+});
+
+describe('Retry-After', () => {
+  it('reads seconds and HTTP dates', () => {
+    const now = Date.parse('2026-12-12T10:00:00Z');
+    expect(parseRetryAfter('30', now)).toBe(30);
+    expect(parseRetryAfter(' 0 ', now)).toBe(0);
+    expect(parseRetryAfter('Sat, 12 Dec 2026 10:00:45 GMT', now)).toBe(45);
+    expect(parseRetryAfter('Sat, 12 Dec 2026 09:00:00 GMT', now)).toBe(0);
+    expect(parseRetryAfter(null, now)).toBeNull();
+    expect(parseRetryAfter('soon', now)).toBeNull();
+  });
+
+  it('waits between a second and five minutes', () => {
+    const after = (s: number | null) => new ApiError(503, 'auth_unavailable', 'x', { retryAfter: s });
+    expect(retryAfterMs(after(30))).toBe(30_000);
+    expect(retryAfterMs(after(0))).toBe(1000);
+    expect(retryAfterMs(after(86_400))).toBe(300_000);
+    expect(retryAfterMs(after(null))).toBe(30_000);
+    expect(retryAfterMs(new Error('x'), 5000)).toBe(5000);
+  });
+});
+
+describe('endsSession and isAuthUnavailable', () => {
+  it('end the session for a 401 about the request, not for a refused sign-in', () => {
+    for (const code of ['unauthorized', 'invalid_token', 'invalid_session', 'session_ended']) {
+      expect(endsSession(new ApiError(401, code, 'x'))).toBe(true);
+    }
+    for (const code of ['invalid_credentials', 'user_disabled', 'user_inactive']) {
+      expect(endsSession(new ApiError(401, code, 'x'))).toBe(false);
+    }
+    expect(endsSession(new ApiError(403, 'forbidden', 'x'))).toBe(false);
+    expect(endsSession(new Error('x'))).toBe(false);
+  });
+
+  it('tell auth_unavailable from other 503s', () => {
+    expect(isAuthUnavailable(new ApiError(503, 'auth_unavailable', 'x'))).toBe(true);
+    expect(isAuthUnavailable(new ApiError(503, 'unavailable', 'x'))).toBe(false);
+    expect(isAuthUnavailable(new ApiError(401, 'auth_unavailable', 'x'))).toBe(false);
   });
 });
 
@@ -109,6 +196,134 @@ describe('ApiClient', () => {
     const fetchImpl = () => Promise.resolve(new Response(null, { status: 204 }));
     const c = new ApiClient({ token: 't', fetchImpl: fetchImpl });
     await expect(c.deleteHost('default', 'x')).resolves.toBeUndefined();
+  });
+
+  it('sends X-Meshi-CSRF and the cookie on every request, with and without a token', async () => {
+    for (const token of ['tok', null]) {
+      const { calls, fetchImpl } = recorder(() => new Response(null, { status: 204 }));
+      const c = new ApiClient({ token, fetchImpl });
+      await c.info();
+      await c.patchHost('default', 'x', { maintenance: true });
+      await c.deleteAccount('default', 'a');
+      await c.syncAccount('default', 'a');
+      await c.loginPassword('alice', 'secret');
+      await c.logout();
+      await c.sessionActivity();
+      expect(calls).toHaveLength(7);
+      for (const call of calls) {
+        expect(headersOf(call)['X-Meshi-CSRF']).toBe('1');
+        expect(call[1]?.credentials).toBe('same-origin');
+        expect(headersOf(call).Authorization).toBe(token ? `Bearer ${token}` : undefined);
+      }
+      expect(c.authHeaders()).toEqual(token ? { 'X-Meshi-CSRF': '1', Authorization: `Bearer ${token}` } : { 'X-Meshi-CSRF': '1' });
+    }
+  });
+
+  it('passes the 401 to onUnauthorized, but not the refusal of a password', async () => {
+    const onUnauthorized = vi.fn();
+    const ended = new ApiClient({
+      token: null,
+      onUnauthorized,
+      fetchImpl: recorder(errorAnswer(401, { code: 'session_ended', reason: 'idle', message: 'idle' })).fetchImpl,
+    });
+    await expect(ended.listHosts({})).rejects.toMatchObject({ status: 401, reason: 'idle' });
+    expect(onUnauthorized).toHaveBeenCalledOnce();
+    expect(onUnauthorized.mock.calls[0]?.[0]).toMatchObject({ code: 'session_ended', reason: 'idle' });
+
+    const wrong = new ApiClient({
+      token: null,
+      onUnauthorized,
+      fetchImpl: recorder(errorAnswer(401, { code: 'invalid_credentials', message: 'no' })).fetchImpl,
+    });
+    await expect(wrong.changePassword({ currentPassword: 'a', newPassword: 'b' })).rejects.toMatchObject({ code: 'invalid_credentials' });
+    expect(onUnauthorized).toHaveBeenCalledOnce();
+  });
+
+  it('calls onUnavailable on a 503 auth_unavailable, keeps quiet otherwise, and onAnswer on success', async () => {
+    const onUnauthorized = vi.fn();
+    const onUnavailable = vi.fn();
+    const onAnswer = vi.fn();
+    let answer = errorAnswer(503, { code: 'auth_unavailable', message: 'later' }, { 'Retry-After': '30' });
+    const c = new ApiClient({ token: null, onUnauthorized, onUnavailable, onAnswer, fetchImpl: () => Promise.resolve(answer()) });
+    await expect(c.summary()).rejects.toMatchObject({ status: 503, code: 'auth_unavailable', retryAfter: 30 });
+    expect(onUnavailable).toHaveBeenCalledOnce();
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect(onAnswer).not.toHaveBeenCalled();
+
+    answer = errorAnswer(503, { code: 'unavailable', message: 'the cache is not ready' });
+    await expect(c.summary()).rejects.toMatchObject({ code: 'unavailable' });
+    expect(onUnavailable).toHaveBeenCalledOnce();
+
+    answer = () => new Response('{}', { status: 200 });
+    await c.summary();
+    answer = () => new Response(null, { status: 204 });
+    await c.sessionActivity();
+    expect(onAnswer).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports errors of other requests to the same callbacks', () => {
+    const onUnauthorized = vi.fn();
+    const onUnavailable = vi.fn();
+    const c = new ApiClient({ token: null, onUnauthorized, onUnavailable });
+    c.report(new ApiError(401, 'session_ended', 'x', { reason: 'revoked' }));
+    c.report(new ApiError(503, 'auth_unavailable', 'x'));
+    c.report(new ApiError(429, 'too_many_streams', 'x'));
+    c.report(new Error('x'));
+    expect(onUnauthorized).toHaveBeenCalledOnce();
+    expect(onUnavailable).toHaveBeenCalledOnce();
+  });
+
+  it('answers null for the methods and the session of a server without them', async () => {
+    const c = new ApiClient({ token: 't', fetchImpl: recorder(errorAnswer(404, { code: 'not_found', message: 'no route' })).fetchImpl });
+    await expect(c.authMethods()).resolves.toBeNull();
+    await expect(c.session()).resolves.toBeNull();
+    const broken = new ApiClient({ token: 't', fetchImpl: recorder(errorAnswer(500, { code: 'internal', message: 'boom' })).fetchImpl });
+    await expect(broken.session()).rejects.toMatchObject({ status: 500 });
+  });
+
+  it('sends the sign-in and session routes their bodies', async () => {
+    const { calls, fetchImpl } = recorder();
+    const c = new ApiClient({ token: null, fetchImpl });
+    await c.authMethods();
+    await c.loginToken('tok');
+    await c.loginPassword('alice', 'pw');
+    await c.loginMfa({ code: '123456' });
+    await c.loginMfa({ recoveryCode: 'rc-1' });
+    await c.startMfaEnrollment();
+    await c.confirmMfaEnrollment('123456');
+    await c.changeExpiredPassword('a new password 1');
+    await c.logout();
+    await c.session();
+    await c.sessionActivity();
+    await c.changePassword({ currentPassword: 'old', newPassword: 'new', code: '1' });
+    await c.startTotp('pw');
+    await c.startTotp('pw', '123456');
+    await c.confirmTotp('654321');
+    await c.newRecoveryCodes('pw', '123456');
+    await c.listSessions();
+    await c.listSessions('bob jones');
+    await c.endSession('s-01');
+    expect(calls.map(([u, i]) => `${i?.method} ${u as string} ${typeof i?.body === 'string' ? i.body : ''}`.trim())).toEqual([
+      'GET /api/v1/auth/methods',
+      'POST /api/v1/auth/login/token {"token":"tok"}',
+      'POST /api/v1/auth/login/password {"username":"alice","password":"pw"}',
+      'POST /api/v1/auth/login/mfa {"code":"123456"}',
+      'POST /api/v1/auth/login/mfa {"recoveryCode":"rc-1"}',
+      'POST /api/v1/auth/login/mfa-enrollment',
+      'POST /api/v1/auth/login/mfa-enrollment/confirm {"code":"123456"}',
+      'POST /api/v1/auth/login/password-change {"newPassword":"a new password 1"}',
+      'POST /api/v1/auth/logout',
+      'GET /api/v1/session',
+      'POST /api/v1/session/activity',
+      'POST /api/v1/session/password {"currentPassword":"old","newPassword":"new","code":"1"}',
+      'POST /api/v1/session/mfa/totp {"password":"pw"}',
+      'POST /api/v1/session/mfa/totp {"password":"pw","code":"123456"}',
+      'POST /api/v1/session/mfa/totp/confirm {"code":"654321"}',
+      'POST /api/v1/session/mfa/recovery-codes {"password":"pw","code":"123456"}',
+      'GET /api/v1/sessions',
+      'GET /api/v1/sessions?user=bob%20jones',
+      'DELETE /api/v1/sessions/s-01',
+    ]);
   });
 
   it('escapes path segments', async () => {

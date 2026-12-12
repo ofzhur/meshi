@@ -6,7 +6,7 @@
 // fails the views poll while it reconnects with backoff.
 
 import type { QueryClient } from '@tanstack/react-query';
-import { isUnauthorized, type ApiClient } from './client';
+import { ApiError, isAuthUnavailable, isUnauthorized, retryAfterMs, type ApiClient } from './client';
 import { qk } from './keys';
 import type { LiveMode } from './live-context';
 import { forgetRequestedOperation, invalidateNamespaces, withRequestedOperation } from './queries';
@@ -86,8 +86,14 @@ export interface LiveConnectionOptions {
   client: ApiClient;
   queryClient: QueryClient;
   onMode: (mode: LiveMode) => void;
-  /** The stream answered 401. */
-  onUnauthorized: () => void;
+  /** The stream answered 401: the session or token no longer holds. The connection stops. */
+  onUnauthorized: (err: ApiError) => void;
+  /**
+   * The stream answered 503 auth_unavailable: meshi cannot check sign-ins
+   * right now. The session stays; the connection tries again after
+   * Retry-After.
+   */
+  onUnavailable?: (err: ApiError) => void;
   fetchImpl?: typeof fetch;
   /** Quiet time before lists are fetched again after events. */
   refreshDelayMs?: number;
@@ -133,6 +139,7 @@ export class LiveConnection {
     const { client } = this.opts;
     let attempt = 0;
     while (!this.abort.signal.aborted) {
+      let waitAtLeast = 0;
       const conn = new AbortController();
       const onStop = () => conn.abort();
       this.abort.signal.addEventListener('abort', onStop);
@@ -157,9 +164,12 @@ export class LiveConnection {
       } catch (err) {
         if (this.abort.signal.aborted) return;
         if (isUnauthorized(err)) {
-          this.opts.onUnauthorized();
+          this.opts.onUnauthorized(err as ApiError);
           return;
         }
+        if (isAuthUnavailable(err)) this.opts.onUnavailable?.(err as ApiError);
+        // A 429 (too many streams) or 503 says when to come back.
+        if (err instanceof ApiError && err.retryAfter !== null) waitAtLeast = retryAfterMs(err);
       } finally {
         if (idle) clearTimeout(idle);
         this.abort.signal.removeEventListener('abort', onStop);
@@ -167,7 +177,7 @@ export class LiveConnection {
       if (this.abort.signal.aborted) return;
       this.setMode('polling');
       attempt++;
-      await this.sleep(backoffMs(attempt));
+      await this.sleep(Math.max(backoffMs(attempt), waitAtLeast));
     }
   }
 

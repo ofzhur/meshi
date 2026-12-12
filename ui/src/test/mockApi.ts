@@ -3,8 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // A stateful fake of the inventory API (docs/api.md) for MSW: enough of
-// its behaviour (auth, filters, merge patches, operations, validation)
-// for the UI's tests.
+// its behaviour (authentication and permissions per namespace, filters,
+// merge patches, operations, validation) for the UI's tests. The sign-in
+// routes and the caller's session are in mockAuth.ts.
 
 import { http, HttpResponse } from 'msw';
 import type {
@@ -14,25 +15,35 @@ import type {
   HostDetail,
   HostPatch,
   Operation,
+  Permission,
   ProviderType,
   Summary,
 } from '../api/types';
 import { accounts, hosts, info, providerTypes } from './fixtures';
+import {
+  apiError,
+  authenticate,
+  authHandlers,
+  callerCan,
+  createMockAuth,
+  csrfGuard,
+  forbidden,
+  highestRole,
+  readableNamespaces,
+  type Caller,
+  type MockAuth,
+  type RecordedRequest,
+} from './mockAuth';
 
-export const ADMIN_TOKEN = 'admin-token';
-export const VIEWER_TOKEN = 'viewer-token';
-
-export interface RecordedRequest {
-  method: string;
-  path: string;
-  body: unknown;
-}
+export { ADMIN_TOKEN, VIEWER_TOKEN, type RecordedRequest } from './mockAuth';
 
 export interface MockState {
   hosts: HostDetail[];
   accounts: Account[];
   providerTypes: ProviderType[];
   requests: RecordedRequest[];
+  /** Sign-in: the methods, the users, the browser's session cookie (mockAuth.ts). */
+  auth: MockAuth;
   /**
    * Operation requests by "namespace/name", as the real API keeps them in
    * an annotation until the host controller is done with them. Until the
@@ -43,7 +54,7 @@ export interface MockState {
 }
 
 export function createMockState(): MockState {
-  return { hosts: hosts(), accounts: accounts(), providerTypes, requests: [], operationRequests: {} };
+  return { hosts: hosts(), accounts: accounts(), providerTypes, requests: [], auth: createMockAuth(), operationRequests: {} };
 }
 
 /**
@@ -87,30 +98,6 @@ export function mutations(state: MockState): RecordedRequest[] {
 
 const API = '*/api/v1';
 
-function apiError(status: number, code: string, message: string) {
-  return HttpResponse.json({ error: { code, message } }, { status });
-}
-
-function roleOf(request: Request): 'admin' | 'viewer' | null {
-  const auth = request.headers.get('Authorization');
-  if (auth === `Bearer ${ADMIN_TOKEN}`) return 'admin';
-  if (auth === `Bearer ${VIEWER_TOKEN}`) return 'viewer';
-  return null;
-}
-
-/** Checks the token; an error answer, or null to go on. */
-function guard(request: Request) {
-  const role = roleOf(request);
-  if (!role) {
-    return HttpResponse.json(
-      { error: { code: 'unauthorized', message: 'missing or unknown bearer token' } },
-      { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } },
-    );
-  }
-  if (role === 'viewer' && request.method !== 'GET') return apiError(403, 'forbidden', 'the viewer role may only read');
-  return null;
-}
-
 function toHost(h: HostDetail) {
   const { details: _d, inspection: _i, accountCapabilities: _c, inspectionConfigured: _ic, ...rest } = h;
   return rest;
@@ -145,8 +132,8 @@ function matchSelector(labels: Record<string, string>, selector: string): boolea
   return true;
 }
 
-function summary(state: MockState, ns: string | null): Summary {
-  const hs = state.hosts.filter((h) => !ns || h.namespace === ns);
+function summary(state: MockState, ns: string | null, readable: (ns: string) => boolean): Summary {
+  const hs = state.hosts.filter((h) => (!ns || h.namespace === ns) && readable(h.namespace));
   const s: Summary = {
     hosts: {
       total: hs.length,
@@ -177,21 +164,21 @@ function summary(state: MockState, ns: string | null): Summary {
     }
   }
   s.monthlyCost = [...cost.entries()].map(([currency, amount]) => ({ currency, amount: Math.round(amount * 100) / 100 }));
-  const as = state.accounts.filter((a) => !ns || a.namespace === ns);
+  const as = state.accounts.filter((a) => (!ns || a.namespace === ns) && readable(a.namespace));
   s.accounts = { total: as.length, ready: as.filter((a) => a.ready).length, failing: as.filter((a) => !a.ready || !a.synced).length };
   return s;
 }
 
 let opCounter = 0;
 
-function newOperation(action: Operation['action'], role: string): Operation {
+function newOperation(action: Operation['action'], requestedBy: string): Operation {
   opCounter++;
   return {
     id: `op${String(opCounter).padStart(14, '0')}`,
     action,
     state: 'Pending',
     message: '',
-    requestedBy: role,
+    requestedBy,
     requestedAt: new Date().toISOString(),
     startedAt: null,
     finishedAt: null,
@@ -201,49 +188,87 @@ function newOperation(action: Operation['action'], role: string): Operation {
 const NAME_RE = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/;
 
 export function handlers(state: MockState) {
-  const record = async (request: Request) => {
+  const recordRequest = async (request: Request) => {
     const url = new URL(request.url);
     let body: unknown = undefined;
     if (request.method !== 'GET' && request.method !== 'DELETE') {
       const text = await request.clone().text();
       body = text ? (JSON.parse(text) as unknown) : undefined;
     }
-    state.requests.push({ method: request.method, path: url.pathname + url.search, body });
-    return body;
+    const recorded: RecordedRequest = { method: request.method, path: url.pathname + url.search, body };
+    state.requests.push(recorded);
+    return { body, recorded };
   };
+  /** Records a request and checks its CSRF header and credentials: an error answer, or the body and the caller. */
+  const accept = async (request: Request): Promise<{ denied: Response; body: unknown; caller: null } | { denied: null; body: unknown; caller: Caller }> => {
+    const { body, recorded } = await recordRequest(request);
+    const refused = csrfGuard(state.auth, request, recorded);
+    if (refused) return { denied: refused, body, caller: null };
+    const c = authenticate(state.auth, request);
+    if (c instanceof Response) return { denied: c, body, caller: null };
+    return { denied: null, body, caller: c };
+  };
+  // As the API: an object in a namespace the caller may not read does not exist.
+  const reads = (c: Caller) => {
+    const names = readableNamespaces(c);
+    return (ns: string) => names === null || names.includes(ns);
+  };
+  const need = (c: Caller, perm: Permission, ns: string) => (callerCan(c, perm, ns) ? null : forbidden(c, perm, ns));
 
   const findHost = (ns: string, name: string) => state.hosts.find((h) => h.namespace === ns && h.name === name);
   const findAccount = (ns: string, name: string) => state.accounts.find((a) => a.namespace === ns && a.name === name);
 
   return [
+    ...authHandlers(state.auth, recordRequest),
+
     http.get(`${API}/info`, async ({ request }) => {
-      await record(request);
-      const denied = guard(request);
+      const { denied, caller } = await accept(request);
       if (denied) return denied;
-      // As the API: the default namespace and those of the accounts and hosts.
-      const base = info(roleOf(request) ?? 'admin');
+      // As the API: the default namespace and those of the accounts and
+      // hosts, as far as the caller may read them.
+      const base = info();
+      const readable = reads(caller);
       const namespaces = [
         ...new Set([base.defaultNamespace, ...state.accounts.map((a) => a.namespace), ...state.hosts.map((h) => h.namespace)]),
-      ].sort();
-      return HttpResponse.json({ ...base, namespaces });
+      ]
+        .filter(readable)
+        .sort();
+      const writes = (['hosts.operate', 'hosts.update', 'accounts.sync', 'hosts.force', 'hosts.delete', 'accounts.write', 'access.manage'] as const).some(
+        (p) => namespaces.some((ns) => callerCan(caller, p, ns)) || callerCan(caller, p, '*'),
+      );
+      const methods = state.auth.methods;
+      return HttpResponse.json({
+        ...base,
+        role: highestRole(caller),
+        readOnly: !writes,
+        namespaces,
+        principal: caller.principal,
+        auth: {
+          sessions: methods?.sessions ?? false,
+          methods: [
+            ...(methods?.tokens !== false ? ['token'] : []),
+            ...(methods?.local ? ['local'] : []),
+            ...(methods?.identityProviders.length ? ['oidc'] : []),
+          ],
+        },
+      });
     }),
 
     http.get(`${API}/provider-types`, async ({ request }) => {
-      await record(request);
-      return guard(request) ?? HttpResponse.json(state.providerTypes);
+      const { denied } = await accept(request);
+      return denied ?? HttpResponse.json(state.providerTypes);
     }),
 
     http.get(`${API}/summary`, async ({ request }) => {
-      await record(request);
-      const denied = guard(request);
+      const { denied, caller } = await accept(request);
       if (denied) return denied;
-      return HttpResponse.json(summary(state, new URL(request.url).searchParams.get('namespace')));
+      return HttpResponse.json(summary(state, new URL(request.url).searchParams.get('namespace'), reads(caller)));
     }),
 
     http.get(`${API}/hosts`, async ({ request }) => {
-      await record(request);
-      const denied = guard(request);
+      const { denied, caller } = await accept(request);
       if (denied) return denied;
+      const readable = reads(caller);
       const p = new URL(request.url).searchParams;
       const list = (k: string) => (p.get(k) ? (p.get(k) ?? '').split(',') : null);
       const ns = p.get('namespace');
@@ -256,6 +281,7 @@ export function handlers(state: MockState) {
       const selector = p.get('selector') ?? '';
       const items = [];
       for (const h of state.hosts) {
+        if (!readable(h.namespace)) continue;
         if (ns && h.namespace !== ns) continue;
         if (account && h.account !== account) continue;
         if (phase && !phase.includes(h.phase)) continue;
@@ -280,20 +306,21 @@ export function handlers(state: MockState) {
     }),
 
     http.get(`${API}/hosts/:ns/:name`, async ({ request, params }) => {
-      await record(request);
-      const denied = guard(request);
+      const { denied, caller } = await accept(request);
       if (denied) return denied;
       const h = findHost(String(params.ns), String(params.name));
-      if (!h) return apiError(404, 'not_found', `meshihost ${String(params.ns)}/${String(params.name)} not found`);
+      if (!h || !reads(caller)(h.namespace)) return apiError(404, 'not_found', `meshihost ${String(params.ns)}/${String(params.name)} not found`);
       return HttpResponse.json(shown(state, h));
     }),
 
     http.patch(`${API}/hosts/:ns/:name`, async ({ request, params }) => {
-      const body = (await record(request)) as HostPatch;
-      const denied = guard(request);
+      const { denied, body: raw, caller } = await accept(request);
       if (denied) return denied;
+      const body = raw as HostPatch;
       const h = findHost(String(params.ns), String(params.name));
-      if (!h) return apiError(404, 'not_found', `meshihost ${String(params.ns)}/${String(params.name)} not found`);
+      if (!h || !reads(caller)(h.namespace)) return apiError(404, 'not_found', `meshihost ${String(params.ns)}/${String(params.name)} not found`);
+      const no = need(caller, 'hosts.update', h.namespace);
+      if (no) return no;
       for (const k of Object.keys(body.labels ?? {})) {
         if (k.startsWith('meshi.zhurko.de/')) {
           return apiError(422, 'invalid', `labels: key "${k}" is meshi's own (meshi.zhurko.de/...); it cannot be set or removed`);
@@ -311,11 +338,12 @@ export function handlers(state: MockState) {
     }),
 
     http.delete(`${API}/hosts/:ns/:name`, async ({ request, params }) => {
-      await record(request);
-      const denied = guard(request);
+      const { denied, caller } = await accept(request);
       if (denied) return denied;
       const h = findHost(String(params.ns), String(params.name));
-      if (!h) return apiError(404, 'not_found', 'not found');
+      if (!h || !reads(caller)(h.namespace)) return apiError(404, 'not_found', 'not found');
+      const no = need(caller, 'hosts.delete', h.namespace);
+      if (no) return no;
       if (h.consumer || h.name.includes('claimed')) {
         return apiError(409, 'conflict', `meshihost ${h.namespace}/${h.name} is claimed by a machine`);
       }
@@ -325,11 +353,13 @@ export function handlers(state: MockState) {
     }),
 
     http.post(`${API}/hosts/:ns/:name/actions`, async ({ request, params }) => {
-      const body = (await record(request)) as { action: Operation['action']; force?: boolean };
-      const denied = guard(request);
+      const { denied, body: raw, caller } = await accept(request);
       if (denied) return denied;
+      const body = raw as { action: Operation['action']; force?: boolean };
       const h = findHost(String(params.ns), String(params.name));
-      if (!h) return apiError(404, 'not_found', 'not found');
+      if (!h || !reads(caller)(h.namespace)) return apiError(404, 'not_found', 'not found');
+      const no = need(caller, body.force ? 'hosts.force' : 'hosts.operate', h.namespace);
+      if (no) return no;
       const key = `${h.namespace}/${h.name}`;
       const waiting = state.operationRequests[key];
       if (waiting) {
@@ -347,24 +377,26 @@ export function handlers(state: MockState) {
       }
       // As the API: the request waits in an annotation, and the host
       // shows it as Pending until the host controller takes it up.
-      const op = newOperation(body.action, roleOf(request) ?? 'admin');
+      const op = newOperation(body.action, caller.principal.name);
       state.operationRequests[key] = op;
       return HttpResponse.json({ operation: op }, { status: 202 });
     }),
 
     http.get(`${API}/accounts`, async ({ request }) => {
-      await record(request);
-      const denied = guard(request);
+      const { denied, caller } = await accept(request);
       if (denied) return denied;
+      const readable = reads(caller);
       const ns = new URL(request.url).searchParams.get('namespace');
-      const items = state.accounts.filter((a) => !ns || a.namespace === ns);
+      const items = state.accounts.filter((a) => readable(a.namespace) && (!ns || a.namespace === ns));
       return HttpResponse.json({ items });
     }),
 
     http.post(`${API}/accounts`, async ({ request }) => {
-      const body = (await record(request)) as AccountCreate;
-      const denied = guard(request);
+      const { denied, body: raw, caller } = await accept(request);
       if (denied) return denied;
+      const body = raw as AccountCreate;
+      const no = need(caller, 'accounts.write', body.namespace ?? 'default');
+      if (no) return no;
       const problems: string[] = [];
       const type = state.providerTypes.find((t) => t.name === body.type);
       if (!body.name) problems.push('name: is required');
@@ -417,11 +449,13 @@ export function handlers(state: MockState) {
     }),
 
     http.patch(`${API}/accounts/:ns/:name`, async ({ request, params }) => {
-      const body = (await record(request)) as AccountPatch;
-      const denied = guard(request);
+      const { denied, body: raw, caller } = await accept(request);
       if (denied) return denied;
+      const body = raw as AccountPatch;
       const a = findAccount(String(params.ns), String(params.name));
-      if (!a) return apiError(404, 'not_found', 'not found');
+      if (!a || !reads(caller)(a.namespace)) return apiError(404, 'not_found', 'not found');
+      const no = need(caller, 'accounts.write', a.namespace);
+      if (no) return no;
       if (body.syncInterval === '10s') return apiError(422, 'invalid', 'syncInterval: must be at least 1m0s, not 10s');
       if (body.description !== undefined) a.description = body.description;
       if (body.paused !== undefined) a.paused = body.paused;
@@ -440,11 +474,12 @@ export function handlers(state: MockState) {
     }),
 
     http.delete(`${API}/accounts/:ns/:name`, async ({ request, params }) => {
-      await record(request);
-      const denied = guard(request);
+      const { denied, caller } = await accept(request);
       if (denied) return denied;
       const a = findAccount(String(params.ns), String(params.name));
-      if (!a) return apiError(404, 'not_found', 'not found');
+      if (!a || !reads(caller)(a.namespace)) return apiError(404, 'not_found', 'not found');
+      const no = need(caller, 'accounts.write', a.namespace);
+      if (no) return no;
       state.accounts = state.accounts.filter((x) => x !== a);
       for (const h of state.hosts) {
         if (h.namespace === a.namespace && h.account === a.name) delete state.operationRequests[`${h.namespace}/${h.name}`];
@@ -454,11 +489,12 @@ export function handlers(state: MockState) {
     }),
 
     http.post(`${API}/accounts/:ns/:name/sync`, async ({ request, params }) => {
-      await record(request);
-      const denied = guard(request);
+      const { denied, caller } = await accept(request);
       if (denied) return denied;
       const a = findAccount(String(params.ns), String(params.name));
-      if (!a) return apiError(404, 'not_found', 'not found');
+      if (!a || !reads(caller)(a.namespace)) return apiError(404, 'not_found', 'not found');
+      const no = need(caller, 'accounts.sync', a.namespace);
+      if (no) return no;
       return HttpResponse.json(a, { status: 202 });
     }),
   ];
