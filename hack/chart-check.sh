@@ -76,7 +76,7 @@ count() {
 step "what each value set must render"
 [[ $(count ClusterRole "$work/default.yaml") == 1 ]] || fail "default: want one ClusterRole"
 [[ $(count Secret "$work/default.yaml") == 1 ]] || fail "default: want the tokens Secret"
-[[ $(count CustomResourceDefinition "$work/default.yaml") == 2 ]] || fail "default: want two CRDs"
+[[ $(count CustomResourceDefinition "$work/default.yaml") == 5 ]] || fail "default: want five CRDs"
 grep -q 'helm.sh/resource-policy: keep' "$work/default.yaml" || fail "default: the CRDs must be kept on uninstall"
 [[ $(count Secret "$work/auth-none.yaml") == 0 ]] || fail "auth-none: want no tokens Secret"
 grep -q -- '--auth-mode=none' "$work/auth-none.yaml" || fail "auth-none: want --auth-mode=none"

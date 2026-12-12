@@ -1,0 +1,355 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  labels:
+    cluster.x-k8s.io/provider: infrastructure-meshi
+  name: meshisessions.auth.meshi.zhurko.de
+spec:
+  group: auth.meshi.zhurko.de
+  names:
+    categories:
+    - meshi-auth
+    kind: MeshiSession
+    listKind: MeshiSessionList
+    plural: meshisessions
+    shortNames:
+    - msess
+    singular: meshisession
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.user.name
+      name: User
+      type: string
+    - jsonPath: .spec.method
+      name: Method
+      type: string
+    - jsonPath: .status.lastActivityAt
+      name: Last activity
+      type: date
+    - jsonPath: .spec.expiresAt
+      name: Expires
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          MeshiSession is a sign-in session: a person (or a shared token typed
+          into the UI) signed in, until sign-out, 15 minutes without activity, 8
+          hours, or a change of the user's credentials. meshi writes it; deleting
+          it ends the session on every replica at once.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              MeshiSessionSpec is a sign-in session. It never changes: activity goes
+              into the status, and a session ends by deletion.
+
+              The browser's cookie holds the session's name and a secret; the record
+              holds the SHA-256 of the secret (verifier) and an HMAC of every other
+              field (mac), so a record written by anyone but meshi is refused.
+            properties:
+              address:
+                description: Address is the source address of the sign-in.
+                maxLength: 64
+                type: string
+              authTime:
+                description: AuthTime is when the person signed in.
+                format: date-time
+                type: string
+              credentialGeneration:
+                description: |-
+                  CredentialGeneration is the user's status.credentialGeneration at
+                  sign-in; a newer one ends the session.
+                format: int64
+                minimum: 0
+                type: integer
+              expiresAt:
+                description: |-
+                  ExpiresAt is the absolute end: AuthTime plus
+                  sessions.absoluteTimeout.
+                format: date-time
+                type: string
+              groups:
+                description: |-
+                  Groups are the provider's groups at sign-in, at most 1,000. They do
+                  not change until the next sign-in.
+                items:
+                  maxLength: 512
+                  type: string
+                maxItems: 1000
+                type: array
+                x-kubernetes-list-type: atomic
+              idleTimeout:
+                description: IdleTimeout is how long the session lasts without activity.
+                maxLength: 64
+                type: string
+              keyID:
+                description: KeyID is the keyring key whose session-mac subkey made
+                  MAC.
+                maxLength: 64
+                minLength: 1
+                type: string
+              kind:
+                description: Kind is User or Token.
+                enum:
+                - User
+                - Token
+                type: string
+              mac:
+                description: |-
+                  MAC is an HMAC-SHA256 over the session's name and every other
+                  field of the spec.
+                maxLength: 128
+                minLength: 1
+                type: string
+              method:
+                description: 'Method is how the person signed in: token, local, oidc
+                  or github.'
+                enum:
+                - token
+                - local
+                - oidc
+                - github
+                type: string
+              mfa:
+                description: |-
+                  MFA says whether a second factor was used: meshi's TOTP, or the
+                  provider's MFA claim.
+                type: boolean
+              provider:
+                description: Provider is the identity provider's ID (methods oidc
+                  and github).
+                maxLength: 32
+                type: string
+              tokenFingerprint:
+                description: |-
+                  TokenFingerprint is an HMAC of the token with the keyring's
+                  token-fingerprint key: a changed token file ends the session.
+                maxLength: 128
+                type: string
+              tokenRole:
+                description: |-
+                  TokenRole is the role of a Token session's shared token: admin or
+                  viewer.
+                enum:
+                - admin
+                - viewer
+                type: string
+              user:
+                description: User is the MeshiUser of a User session.
+                properties:
+                  name:
+                    description: Name of the MeshiUser.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  uid:
+                    description: UID of the MeshiUser.
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                - uid
+                type: object
+              verifier:
+                description: Verifier is the base64 SHA-256 of the cookie's secret.
+                maxLength: 128
+                minLength: 1
+                type: string
+            required:
+            - authTime
+            - expiresAt
+            - idleTimeout
+            - keyID
+            - kind
+            - mac
+            - method
+            - verifier
+            type: object
+            x-kubernetes-validations:
+            - message: a session is immutable
+              rule: self == oldSelf
+            - message: user is set for User sessions, tokenRole for Token sessions
+              rule: 'self.kind == ''User'' ? (has(self.user) && !has(self.tokenRole))
+                : (has(self.tokenRole) && !has(self.user))'
+            - message: Token sessions, and only they, have method token
+              rule: (self.kind == 'Token') == (self.method == 'token')
+          status:
+            description: MeshiSessionStatus is a session's activity.
+            properties:
+              activityMAC:
+                description: |-
+                  ActivityMAC is an HMAC-SHA256 over the session's name and
+                  LastActivityAt, with the keyring's activity-mac subkey.
+                maxLength: 128
+                type: string
+              lastActivityAt:
+                description: |-
+                  LastActivityAt is the last unsafe request or activity ping, written
+                  when the stored value is more than 30 seconds old. It counts only
+                  with a valid ActivityMAC; otherwise the creation time does.
+                format: date-time
+                type: string
+              lastTest:
+                description: |-
+                  LastTest is the result of the last test sign-in a user-admin ran
+                  from this session, kept 15 minutes. It creates no user and no
+                  session.
+                properties:
+                  acr:
+                    description: ACR is the provider's acr claim.
+                    maxLength: 256
+                    type: string
+                  amr:
+                    description: AMR is the provider's amr claim.
+                    items:
+                      maxLength: 64
+                      type: string
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  at:
+                    description: At is when the test ended.
+                    format: date-time
+                    type: string
+                  checks:
+                    description: Checks are the checks of the sign-in, in order, with
+                      their result.
+                    items:
+                      description: TestCheck is one check of a test sign-in.
+                      properties:
+                        detail:
+                          description: |-
+                            Detail says what was compared, without secrets: "hd example.com in
+                            domains [example.com]", or a GitHub organization's numeric ID.
+                          maxLength: 512
+                          type: string
+                        name:
+                          description: 'Name of the check: "issuer", "nonce", "domains",
+                            ...'
+                          maxLength: 64
+                          type: string
+                        passed:
+                          description: Passed says whether it passed.
+                          type: boolean
+                      required:
+                      - name
+                      - passed
+                      type: object
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  code:
+                    description: |-
+                      Code is the sign-in error code when the test did not pass
+                      (provider_error, restricted, mfa_required, ...).
+                    maxLength: 64
+                    type: string
+                  displayName:
+                    description: DisplayName is the person's name from the provider.
+                    maxLength: 256
+                    type: string
+                  email:
+                    description: Email is the email the provider sent.
+                    maxLength: 254
+                    type: string
+                  emailVerified:
+                    description: EmailVerified says whether the provider verified
+                      Email.
+                    type: boolean
+                  groups:
+                    description: Groups are the first 100 groups the provider sent.
+                    items:
+                      maxLength: 512
+                      type: string
+                    maxItems: 100
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  groupsTotal:
+                    description: GroupsTotal is the number of groups the provider
+                      sent.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  matches:
+                    description: Matches are the names of the bindings that would
+                      match the person.
+                    items:
+                      maxLength: 253
+                      type: string
+                    maxItems: 256
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  mfa:
+                    description: MFA says whether the provider's claims count as MFA.
+                    type: boolean
+                  passed:
+                    description: 'Passed says whether every check passed: the person
+                      could sign in.'
+                    type: boolean
+                  permissions:
+                    additionalProperties:
+                      items:
+                        type: string
+                      type: array
+                    description: |-
+                      Permissions are what those bindings would give: namespace ("*" for
+                      all) to permissions.
+                    maxProperties: 256
+                    type: object
+                  provider:
+                    description: Provider is the identity provider's ID.
+                    maxLength: 32
+                    type: string
+                  subject:
+                    description: Subject is the provider's stable subject of the person.
+                    maxLength: 512
+                    type: string
+                  username:
+                    description: Username is the provider's user name of the person.
+                    maxLength: 512
+                    type: string
+                  warnings:
+                    description: |-
+                      Warnings name what may surprise: group overage, an unverified
+                      email, a renamed organization.
+                    items:
+                      maxLength: 512
+                      type: string
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-type: atomic
+                required:
+                - at
+                - passed
+                - provider
+                type: object
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

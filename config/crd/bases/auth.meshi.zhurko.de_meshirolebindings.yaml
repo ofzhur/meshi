@@ -1,0 +1,153 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  labels:
+    cluster.x-k8s.io/provider: infrastructure-meshi
+  name: meshirolebindings.auth.meshi.zhurko.de
+spec:
+  group: auth.meshi.zhurko.de
+  names:
+    categories:
+    - meshi-auth
+    kind: MeshiRoleBinding
+    listKind: MeshiRoleBindingList
+    plural: meshirolebindings
+    shortNames:
+    - mrb
+    singular: meshirolebinding
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.role
+      name: Role
+      type: string
+    - jsonPath: .spec.namespaces
+      name: Namespaces
+      type: string
+    - jsonPath: .spec.expiresAt
+      name: Expires
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          MeshiRoleBinding gives a role in some namespaces, or all, to users,
+          groups, emails or subjects of identity providers. Bindings made with
+          kubectl apply as they are: meshi's API checks that nobody grants more
+          than they hold, but Kubernetes RBAC alone guards the objects, so write
+          access to them in meshi's namespace equals full control of meshi.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              MeshiRoleBindingSpec gives one role in a list of namespaces to a list
+              of subjects.
+            properties:
+              description:
+                description: Description is free text for the people who review access.
+                maxLength: 1024
+                type: string
+              expiresAt:
+                description: |-
+                  ExpiresAt, when set and past, makes the binding grant nothing. meshi
+                  does not delete it; it shows it as expired.
+                format: date-time
+                type: string
+              namespaces:
+                description: |-
+                  Namespaces where the role applies: ["*"] for all, or namespace
+                  names. user-admin applies to all namespaces only.
+                items:
+                  maxLength: 63
+                  pattern: ^([*]|[a-z0-9]([-a-z0-9]*[a-z0-9])?)$
+                  type: string
+                maxItems: 256
+                minItems: 1
+                type: array
+                x-kubernetes-list-type: set
+              role:
+                description: Role is viewer, operator, admin or user-admin.
+                enum:
+                - viewer
+                - operator
+                - admin
+                - user-admin
+                type: string
+              subjects:
+                description: Subjects who hold the role.
+                items:
+                  description: |-
+                    Subject is who a binding names: a user by name, or a provider's group,
+                    verified email or subject. Group names are the provider's values,
+                    unprefixed: GitHub "<org>" and "<org>/<team-slug>" (compared without
+                    case), Entra group object IDs and "role:<app role>", GitLab full group
+                    paths, Keycloak "/<group>" with full group paths on.
+                  properties:
+                    kind:
+                      description: Kind is User, Group, Email or Subject.
+                      enum:
+                      - User
+                      - Group
+                      - Email
+                      - Subject
+                      type: string
+                    name:
+                      description: Name is the user's name, the group, the email or
+                        the subject.
+                      maxLength: 512
+                      minLength: 1
+                      type: string
+                    provider:
+                      description: |-
+                        Provider is the identity provider's ID in auth.yaml; for Group,
+                        Email and Subject only.
+                      maxLength: 32
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                  required:
+                  - kind
+                  - name
+                  type: object
+                  x-kubernetes-validations:
+                  - message: provider is set for Group, Email and Subject, not for
+                      User
+                    rule: 'self.kind == ''User'' ? !has(self.provider) : has(self.provider)'
+                maxItems: 256
+                minItems: 1
+                type: array
+                x-kubernetes-list-type: atomic
+            required:
+            - namespaces
+            - role
+            - subjects
+            type: object
+            x-kubernetes-validations:
+            - message: 'user-admin applies to all namespaces: namespaces must be ["*"]'
+              rule: self.role != 'user-admin' || self.namespaces == ['*']
+            - message: '"*" stands alone: all namespaces, or a list of names'
+              rule: '!(''*'' in self.namespaces) || self.namespaces.size() == 1'
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}

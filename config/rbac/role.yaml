@@ -23,6 +23,35 @@ rules:
   - create
   - patch
 - apiGroups:
+  - auth.meshi.zhurko.de
+  resources:
+  - meshirolebindings
+  - meshisessions
+  - meshiusers
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - auth.meshi.zhurko.de
+  resources:
+  - meshisessions/status
+  - meshiusers/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
+  - auth.meshi.zhurko.de
+  resources:
+  - meshiusers/finalizers
+  verbs:
+  - update
+- apiGroups:
   - infrastructure.cluster.x-k8s.io
   resources:
   - meshiaccounts

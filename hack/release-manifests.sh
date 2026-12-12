@@ -88,7 +88,7 @@ if grep -E '^  namespace: ' "$components" | grep -v "^  namespace: $NAMESPACE\$"
 	fail "$components has objects outside the namespace $NAMESPACE"
 fi
 grep -q '^kind: Namespace$' "$components" || fail "$components has no Namespace"
-[[ $(grep -c '^kind: CustomResourceDefinition$' "$components") -ge 2 ]] || fail "$components lacks the CRDs"
+[[ $(grep -c '^kind: CustomResourceDefinition$' "$components") -ge 5 ]] || fail "$components lacks the CRDs"
 if grep -q '^kind: Secret$' "$components"; then
 	fail "$components holds a Secret; published components must not carry tokens"
 fi
