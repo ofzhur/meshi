@@ -33,8 +33,13 @@ type CloudServer struct {
 	// CloudServerTypes); an unknown name gets a type with that name and
 	// nothing else.
 	Type string
-	// Location is the location's name: fsn1, nbg1, hel1, ash, hil, sin.
+	// Location is the location's name: fsn1, nbg1, hel1, ash, hil, sin;
+	// empty: the Datacenter's.
 	Location string
+	// Datacenter is the datacenter's name, fsn1-dc14; empty: none, and
+	// the server's "datacenter" is null as the API sends it today. Older
+	// answers named one, with the location inside.
+	Datacenter string
 	// IPv4 is the server's primary IPv4 address; empty: none.
 	IPv4 string
 	// IPv6Net is the server's /64, "2001:db8:c1:1::/64"; empty: none.
@@ -102,6 +107,21 @@ type cloudLocation struct {
 	Latitude    float64
 	Longitude   float64
 	NetworkZone string
+}
+
+type cloudDatacenter struct {
+	ID          int
+	Description string
+	Location    string
+}
+
+var cloudDatacenters = map[string]cloudDatacenter{
+	"fsn1-dc14": {4, "Falkenstein 1 virtual DC 14", "fsn1"},
+	"nbg1-dc3":  {2, "Nuremberg 1 virtual DC 3", "nbg1"},
+	"hel1-dc2":  {3, "Helsinki 1 virtual DC 2", "hel1"},
+	"ash-dc1":   {5, "Ashburn virtual DC 1", "ash"},
+	"hil-dc1":   {6, "Hillsboro virtual DC 1", "hil"},
+	"sin-dc1":   {7, "Singapore virtual DC 1", "sin"},
 }
 
 var cloudLocations = map[string]cloudLocation{
@@ -241,6 +261,13 @@ func normalizeCloud(s CloudServer) CloudServer {
 	}
 	if s.Created.IsZero() {
 		s.Created = time.Date(2026, 3, 2, 9, 30, 0, 0, time.UTC)
+	}
+	if s.Location == "" && s.Datacenter != "" {
+		if dc, ok := cloudDatacenters[s.Datacenter]; ok {
+			s.Location = dc.Location
+		} else {
+			s.Location, _, _ = strings.Cut(s.Datacenter, "-")
+		}
 	}
 	s.Labels = copyLabels(s.Labels)
 	if s.PTRv6 != nil {
@@ -532,6 +559,22 @@ func (c *Cloud) serverJSON(s *CloudServer) map[string]any {
 	if !ok {
 		loc = cloudLocation{Name: s.Location, Description: s.Location}
 	}
+	location := map[string]any{
+		"id": loc.ID, "name": loc.Name, "description": loc.Description, "country": loc.Country, "city": loc.City,
+		"latitude": loc.Latitude, "longitude": loc.Longitude, "network_zone": loc.NetworkZone,
+	}
+	var datacenter any
+	if s.Datacenter != "" {
+		dc, ok := cloudDatacenters[s.Datacenter]
+		if !ok {
+			dc = cloudDatacenter{Description: s.Datacenter}
+		}
+		types := c.typeIDsAt(loc.Name)
+		datacenter = map[string]any{
+			"id": dc.ID, "name": s.Datacenter, "description": dc.Description, "location": location,
+			"server_types": map[string]any{"supported": types, "available": types, "available_for_migration": types},
+		}
+	}
 	publicNet := map[string]any{"ipv4": nil, "ipv6": nil, "floating_ips": []any{}, "firewalls": []any{}}
 	if s.IPv4 != "" {
 		ptr := s.PTRv4
@@ -577,17 +620,26 @@ func (c *Cloud) serverJSON(s *CloudServer) map[string]any {
 	}
 	return map[string]any{
 		"id": s.ID, "name": s.Name, "status": s.Status, "created": s.Created.UTC().Format("2006-01-02T15:04:05+00:00"),
-		"public_net": publicNet, "private_net": private, "server_type": serverType, "datacenter": nil,
-		"location": map[string]any{
-			"id": loc.ID, "name": loc.Name, "description": loc.Description, "country": loc.Country, "city": loc.City,
-			"latitude": loc.Latitude, "longitude": loc.Longitude, "network_zone": loc.NetworkZone,
-		},
+		"public_net": publicNet, "private_net": private, "server_type": serverType, "datacenter": datacenter, "location": location,
 		"image": image, "iso": nil, "rescue_enabled": s.RescueEnabled, "locked": s.Locked, "backup_window": backup,
 		"outgoing_traffic": s.OutgoingTraffic, "ingoing_traffic": s.IngoingTraffic, "included_traffic": int64(20) << 40,
 		"protection": map[string]bool{"delete": s.DeleteProtection, "rebuild": s.RebuildProtection},
 		"labels":     copyLabels(s.Labels), "volumes": volumes, "load_balancers": []any{},
 		"primary_disk_size": disk, "placement_group": nil,
 	}
+}
+
+// typeIDsAt returns the IDs of the server types sold at a location (they
+// have a price there), sorted.
+func (c *Cloud) typeIDsAt(location string) []int {
+	ids := []int{}
+	for _, t := range cloudTypes {
+		if _, ok := t.PricesNet[location]; ok {
+			ids = append(ids, t.ID)
+		}
+	}
+	sort.Ints(ids)
+	return ids
 }
 
 // reverse writes an IPv4 address backwards, as reverse DNS names do.

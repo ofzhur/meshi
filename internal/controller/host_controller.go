@@ -315,7 +315,10 @@ func (r *HostReconciler) do(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1
 	return failed(fmt.Errorf("unknown action %q", opReq.Action))
 }
 
-// rateLimited puts an operation back for RateLimitDelay.
+// rateLimited puts an operation back for RateLimitDelay: the provider
+// refused its request, so nothing happened. An action the provider
+// accepted before the rate limit hit (provider.ErrActionAccepted) is no
+// refusal and never comes here.
 func rateLimited(what string, err error) outcome {
 	return outcome{
 		wait:    RateLimitDelay,
@@ -514,7 +517,14 @@ func (r *HostReconciler) power(ctx context.Context, h *v1alpha1.MeshiHost, a *is
 		return fmt.Errorf("%q is no power action", action)
 	})
 	if err != nil {
+		if errors.Is(err, provider.ErrActionAccepted) {
+			// the provider took the action and only following it failed
+			// (its rate limit, say): running the operation again would
+			// send it a second time, a second reboot
+			return failed(fmt.Errorf("%s of server %s: %w; meshi does not send it again: check the power before asking again", action, m.ID, err))
+		}
 		if isRateLimited(err) {
+			// refused: nothing happened, so it may run again
 			return rateLimited(action, err)
 		}
 		return failed(fmt.Errorf("%s of server %s failed: %w", action, m.ID, err))

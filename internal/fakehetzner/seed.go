@@ -22,7 +22,7 @@ const (
 	CloudWebNBG   = 51000002
 	CloudAPI      = 51000003
 	CloudArm      = 51000004
-	CloudDB       = 51000005
+	CloudDB       = 51000005 // in datacenter fsn1-dc14
 	CloudEdgeASH  = 51000006
 	CloudStaging  = 51000007 // off
 	CloudBatchASH = 51000008
@@ -72,7 +72,8 @@ func DefaultRobot() ([]RobotServer, []RobotProduct) {
 
 // DefaultCloud returns a realistic Hetzner Cloud project: cx22, cpx31,
 // cax21 (arm64) and ccx33 servers in fsn1, nbg1, hel1 and ash, with
-// labels; one is off.
+// labels; one is off. The API names no datacenter today; db-fsn-1 has
+// one (fsn1-dc14), as older answers did.
 func DefaultCloud() []CloudServer {
 	at := func(month, day int) time.Time { return time.Date(2026, time.Month(month), day, 10, 15, 0, 0, time.UTC) }
 	return []CloudServer{
@@ -85,7 +86,7 @@ func DefaultCloud() []CloudServer {
 			Labels: map[string]string{"env": "prod", "role": "api"}, Image: "debian-12", Created: at(4, 18), BackupWindow: "22-02", Volumes: []int64{100001}},
 		{ID: CloudArm, Name: "arm-hel-1", Type: "cax21", Location: "hel1", IPv4: "198.51.100.14", IPv6Net: "2001:db8:c1:4::/64",
 			Labels: map[string]string{"env": "dev", "role": "build"}, Image: "debian-12", Created: at(6, 9)},
-		{ID: CloudDB, Name: "db-fsn-1", Type: "ccx33", Location: "fsn1", IPv4: "198.51.100.15", IPv6Net: "2001:db8:c1:5::/64",
+		{ID: CloudDB, Name: "db-fsn-1", Type: "ccx33", Location: "fsn1", Datacenter: "fsn1-dc14", IPv4: "198.51.100.15", IPv6Net: "2001:db8:c1:5::/64",
 			Labels: map[string]string{"env": "prod", "role": "db"}, Image: "ubuntu-24.04", Created: at(1, 21), DeleteProtection: true, RebuildProtection: true,
 			PrivateNets: []CloudPrivateNet{{Network: 3000001, IP: "10.0.1.5", MAC: "86:00:00:00:00:05"}}},
 		{ID: CloudEdgeASH, Name: "edge-ash-1", Type: "cpx31", Location: "ash", IPv4: "198.51.100.16", IPv6Net: "2001:db8:c1:6::/64",

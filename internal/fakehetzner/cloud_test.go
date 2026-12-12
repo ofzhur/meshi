@@ -58,6 +58,71 @@ func TestCloudListing(t *testing.T) {
 	if m := machineByID(t, ms, CloudStaging); m.Status != "off" {
 		t.Errorf("staging server: %+v", m)
 	}
+	// a server with a datacenter is placed there, and priced at the
+	// datacenter's location (the prices name fsn1, not fsn1-dc14)
+	if m := machineByID(t, ms, CloudDB); m.Location != "fsn1-dc14" || m.Price == nil || m.Price.Amount != 48.49 || m.Price.Currency != "EUR" {
+		t.Errorf("db server: %+v %+v", m, m.Price)
+	}
+}
+
+// TestCloudDatacenter: the API sends "datacenter": null today; a server
+// given one has it with its location inside, as older answers had, and
+// its type's prices per location.
+func TestCloudDatacenter(t *testing.T) {
+	c := NewDefaultCloud("tok")
+	srv := httptest.NewServer(c)
+	defer srv.Close()
+	get := func(id int) map[string]any {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/servers/"+strconv.Itoa(id), nil)
+		req.Header.Set("Authorization", "Bearer tok")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var body struct {
+			Server map[string]any `json:"server"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		return body.Server
+	}
+	db := get(CloudDB)
+	dc, ok := db["datacenter"].(map[string]any)
+	if !ok || dc["name"] != "fsn1-dc14" || dc["description"] != "Falkenstein 1 virtual DC 14" {
+		t.Fatalf("datacenter %#v", db["datacenter"])
+	}
+	if loc, _ := dc["location"].(map[string]any); loc["name"] != "fsn1" || loc["city"] != "Falkenstein" {
+		t.Errorf("the datacenter's location %#v", dc["location"])
+	}
+	if types, _ := dc["server_types"].(map[string]any); types == nil || len(types["available"].([]any)) == 0 {
+		t.Errorf("the datacenter's server types %#v", dc["server_types"])
+	}
+	if loc, _ := db["location"].(map[string]any); loc["name"] != "fsn1" {
+		t.Errorf("location %#v", db["location"])
+	}
+	prices, _ := db["server_type"].(map[string]any)["prices"].([]any)
+	found := false
+	for _, p := range prices {
+		p := p.(map[string]any)
+		if p["location"] == "fsn1" && p["price_monthly"].(map[string]any)["net"] == "48.4900000000" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no fsn1 price among %v", prices)
+	}
+	if web := get(CloudWebFSN); web["datacenter"] != nil {
+		t.Errorf("a server without a datacenter has %#v", web["datacenter"])
+	}
+
+	// a datacenter alone places the server at its location
+	c.AddServer(CloudServer{ID: 9, Name: "edge-hel-1", Type: "cx22", Datacenter: "hel1-dc2"})
+	if s, _ := c.Server(9); s.Location != "hel1" {
+		t.Errorf("location from the datacenter: %q", s.Location)
+	}
 }
 
 func TestCloudPagination(t *testing.T) {
@@ -123,7 +188,8 @@ func TestCloudDescribeAndHardware(t *testing.T) {
 	}
 	for k, want := range map[string]any{
 		"Type/name": "ccx33", "Type/cores": 8, "Type/cpu_type": "dedicated", "Image/name": "Ubuntu 24.04",
-		"Location/city": "Falkenstein", "Protection/delete": true, "Server/primary_disk": provider.Bytes(240 << 30),
+		"Location/city": "Falkenstein", "Location/location": "fsn1", "Location/datacenter": "fsn1-dc14", "Protection/delete": true,
+		"Server/primary_disk": provider.DecimalBytes(240_000_000_000), "Type/disk": provider.DecimalBytes(240_000_000_000),
 	} {
 		if got := values[k]; fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Errorf("%s = %#v, want %#v", k, got, want)
@@ -306,5 +372,23 @@ func TestCloudMutators(t *testing.T) {
 	}
 	if len(CloudServerTypes()) < 10 {
 		t.Error("server types")
+	}
+}
+
+// TestCloudActionAcceptedThenRateLimited: the fake accepts the action and
+// refuses the polls for the rate limit; ump says the action was accepted
+// (provider.ErrActionAccepted), and it was sent once.
+func TestCloudActionAcceptedThenRateLimited(t *testing.T) {
+	c := NewDefaultCloud("tok")
+	c.SetActionDuration(time.Minute)
+	c.RateLimit("/servers/actions/*", 0)
+	p := cloudProvider(t, c, "tok")
+	err := p.(provider.Power).Reboot(context.Background(), provider.Machine{ID: strconv.Itoa(CloudAPI)}, provider.RebootSoft)
+	var apiErr *provider.APIError
+	if !errors.Is(err, provider.ErrActionAccepted) || errors.As(err, &apiErr) {
+		t.Errorf("reboot: %v", err)
+	}
+	if n := c.Requests("/servers/" + strconv.Itoa(CloudAPI) + "/actions/reboot"); n != 1 {
+		t.Errorf("%d reboots sent", n)
 	}
 }
