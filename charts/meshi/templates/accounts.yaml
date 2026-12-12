@@ -1,0 +1,55 @@
+{{/*
+Copyright 2026 Oleg Zhurko
+Author: Oleg Zhurko <oleg@zhurko.de>
+SPDX-License-Identifier: Apache-2.0
+
+Accounts from values (GitOps). Each names a credentials Secret that
+exists. Rendered only when the cluster serves the MeshiAccount API: Helm
+cannot create objects of a CRD it installs in the same release, so on a
+first install that brings the CRDs the accounts come with the next
+upgrade (NOTES.txt says so).
+*/}}
+{{- if and .Values.accounts (.Capabilities.APIVersions.Has "infrastructure.cluster.x-k8s.io/v1alpha1/MeshiAccount") }}
+{{- $defaultNs := include "meshi.defaultNamespace" . }}
+{{- range .Values.accounts }}
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+kind: MeshiAccount
+metadata:
+  name: {{ .name }}
+  namespace: {{ default $defaultNs .namespace }}
+  labels:
+    {{- include "meshi.labels" $ | nindent 4 }}
+  {{- if .keep }}
+  annotations:
+    helm.sh/resource-policy: keep
+  {{- end }}
+spec:
+  type: {{ .type }}
+  credentialsRef:
+    name: {{ .existingSecret }}
+  {{- with .description }}
+  description: {{ . | quote }}
+  {{- end }}
+  {{- with .syncInterval }}
+  syncInterval: {{ . | quote }}
+  {{- end }}
+  {{- if .paused }}
+  paused: true
+  {{- end }}
+  {{- with .hostLabels }}
+  hostLabels:
+    {{- range $k, $v := . }}
+    {{ $k | quote }}: {{ $v | quote }}
+    {{- end }}
+  {{- end }}
+  {{- with .inspection }}
+  inspection:
+    sshKeyRef:
+      name: {{ .existingSecret }}
+    user: {{ .user | default "root" }}
+    port: {{ .port | default 22 }}
+    auto: {{ .auto | default false }}
+  {{- end }}
+{{- end }}
+{{- end }}

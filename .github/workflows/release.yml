@@ -1,0 +1,134 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# Release of a tag v*: the multi-arch image ghcr.io/ofzhur/meshi, the Helm
+# chart oci://ghcr.io/ofzhur/charts/meshi, and a GitHub release with
+# clusterctl's infrastructure-components.yaml and metadata.yaml and the
+# chart's package. docs/development.md#releasing says how to cut one.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+    working-directory: meshi
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/meshi
+  CHARTS: oci://ghcr.io/${{ github.repository_owner }}/charts
+  HELM_VERSION: v4.3.3
+
+jobs:
+  image:
+    name: Image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: meshi
+      - name: go.mod builds against a published ump
+        run: |
+          if grep -Eq '^[[:space:]]*(replace[[:space:]]+)?github\.com/ofzhur/ump[[:space:]]+=>' go.mod; then
+            echo "::error::go.mod replaces github.com/ofzhur/ump; drop the replace and require a released ump before tagging (docs/development.md#releasing)"
+            exit 1
+          fi
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
+        with:
+          images: ${{ env.IMAGE }}
+          # v0.1.0 and 0.1.0 (the chart's default tag is its appVersion,
+          # 0.1.0), and 0.1 for the series.
+          tags: |
+            type=ref,event=tag
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - name: Build and push linux/amd64 and linux/arm64
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: meshi
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: VERSION=${{ github.ref_name }}
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  release:
+    name: Chart and GitHub release
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: meshi
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: The tag is a semantic version
+        id: version
+        run: |
+          [[ $GITHUB_REF_NAME =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] ||
+            { echo "::error::$GITHUB_REF_NAME is not a version like v0.1.0 or v0.1.0-rc.1"; exit 1; }
+          echo "chart=${GITHUB_REF_NAME#v}" >>"$GITHUB_OUTPUT"
+      - name: Package the chart (version and appVersion from the tag)
+        run: make chart-package VERSION="$GITHUB_REF_NAME"
+      - name: Push the chart to ${{ env.CHARTS }}
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GHCR_TOKEN" | helm registry login ghcr.io --username "${{ github.actor }}" --password-stdin
+          helm push "out/meshi-${{ steps.version.outputs.chart }}.tgz" "$CHARTS"
+      - name: clusterctl components and metadata
+        run: make release-manifests VERSION="$GITHUB_REF_NAME"
+      - name: GitHub release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
+        with:
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            meshi/out/infrastructure-components.yaml
+            meshi/out/metadata.yaml
+            meshi/out/meshi-*.tgz
+          body: |
+            Install with Helm:
+
+            ```console
+            helm install meshi ${{ env.CHARTS }}/meshi --version ${{ steps.version.outputs.chart }} --namespace meshi-system --create-namespace
+            ```
+
+            or with clusterctl, once the provider is in `~/.cluster-api/clusterctl.yaml`
+            ([installation](https://github.com/ofzhur/meshi/blob/main/docs/install.md#clusterctl)):
+
+            ```console
+            clusterctl init --infrastructure meshi:${{ github.ref_name }}
+            ```
+
+            Image: `${{ env.IMAGE }}:${{ github.ref_name }}` (linux/amd64, linux/arm64).

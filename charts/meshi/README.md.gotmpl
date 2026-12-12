@@ -1,0 +1,125 @@
+<!--
+Copyright 2026 Oleg Zhurko
+Author: Oleg Zhurko <oleg@zhurko.de>
+SPDX-License-Identifier: Apache-2.0
+
+Generated from README.md.gotmpl and values.yaml by `make chart-docs`
+(helm-docs); edit those, not README.md.
+-->
+
+# meshi Helm chart
+
+{{ template "chart.description" . }}
+
+{{ template "chart.versionBadge" . }}{{ template "chart.typeBadge" . }}{{ template "chart.appVersionBadge" . }}
+
+The chart installs meshi (the controllers, the inventory API and the web
+UI, one binary), its CRDs `MeshiAccount` and `MeshiHost`, RBAC, a Service
+and the Secret with the API tokens. Step 1 of CAPSHI is the inventory;
+provisioning hosts into clusters comes with step 2.
+
+{{ template "chart.requirementsSection" . }}
+
+## Install
+
+```console
+$ helm install meshi oci://ghcr.io/ofzhur/charts/meshi \
+    --namespace meshi-system --create-namespace
+```
+
+From a checkout of the repository: `helm install meshi charts/meshi
+--namespace meshi-system --create-namespace`.
+
+Read the admin token and open the UI:
+
+```console
+$ kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d; echo
+$ kubectl -n meshi-system port-forward svc/meshi 8080:80
+```
+
+and browse to <http://localhost:8080>.
+[Installation](../../docs/install.md) covers upgrades, uninstalling,
+exposing the UI and clusterctl.
+
+## What to know
+
+- **CRDs are templates**, not in `crds/`, so `helm upgrade` updates them.
+  They are kept when the release is uninstalled (`crds.keep`): deleting
+  them deletes every account and host. `crds.install: false` leaves them
+  to you (`files/crds/`).
+- **API tokens.** The chart creates `<fullname>-api-tokens` with a random
+  token for the roles `admin` and `viewer`, and keeps what it holds across
+  upgrades (rotated tokens and roles turned off included). Where the chart
+  is rendered without access to the cluster (`helm template`, Argo CD),
+  it cannot look the Secret up and would make new tokens on every render:
+  create the Secret yourself and name it in `api.auth.existingSecret`.
+- **`api.auth.mode: none`** turns authentication off: every request is
+  admin's. Only behind an authenticating proxy, with
+  `networkPolicy.enabled` and `networkPolicy.apiFrom` letting only the
+  proxy in.
+- **Rights.** Without `watchNamespaces`, meshi's rights on its resources,
+  Secrets and events are granted cluster-wide (a ClusterRole). With
+  `watchNamespaces`, a Role in each of them instead (`rbac.scope`).
+  meshi reads Secrets by name and never lists them. Leader election's
+  Lease is in the release's namespace.
+- **Accounts from values** (`accounts`) are for GitOps: each names a
+  credentials Secret that exists. Helm cannot create objects of a CRD it
+  installs in the same release, so they are rendered once the cluster
+  serves the CRDs: on a first install that also installs the CRDs, run
+  `helm upgrade` once more (NOTES says so). Deleting an account deletes
+  its hosts; `keep: true` leaves it in place when it leaves the values.
+- **`helm test`** checks that meshi answers `/healthz` through its
+  Service.
+- Every object is labeled `cluster.x-k8s.io/provider:
+  infrastructure-meshi`, as clusterctl labels a provider's objects.
+
+## Examples
+
+Behind ingress-nginx with TLS from cert-manager:
+
+```yaml
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    cert-manager.io/cluster-issuer: example-issuer
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+  hosts:
+    - host: meshi.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: meshi-tls
+      hosts: [meshi.example.com]
+```
+
+Watching two namespaces, with Roles there instead of a ClusterRole, two
+replicas and a disruption budget:
+
+```yaml
+watchNamespaces: [infra, team-a]
+defaultNamespace: infra
+replicaCount: 2
+podDisruptionBudget:
+  enabled: true
+```
+
+An account in GitOps (the Secret `robot-main-credentials` with `login`
+and `password` exists in `infra`):
+
+```yaml
+accounts:
+  - name: robot-main
+    namespace: infra
+    type: hetzner-robot
+    existingSecret: robot-main-credentials
+    syncInterval: 30m
+    hostLabels:
+      env: prod
+```
+
+`ci/*-values.yaml` hold the value sets CI renders and validates.
+
+{{ template "chart.valuesSection" . }}

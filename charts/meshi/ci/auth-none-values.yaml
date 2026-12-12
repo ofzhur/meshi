@@ -1,0 +1,15 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# No authentication, behind an authenticating proxy that alone may reach
+# meshi's API port.
+api:
+  auth:
+    mode: none
+networkPolicy:
+  enabled: true
+  apiFrom:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: oauth2-proxy

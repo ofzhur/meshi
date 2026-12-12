@@ -1,0 +1,16 @@
+{{/*
+Copyright 2026 Oleg Zhurko
+Author: Oleg Zhurko <oleg@zhurko.de>
+SPDX-License-Identifier: Apache-2.0
+
+The release's namespace, for static manifests (hack/release-manifests.sh,
+clusterctl). `helm install --create-namespace` is the way with Helm.
+*/}}
+{{- if .Values.createNamespace }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Release.Namespace }}
+  labels:
+    {{- include "meshi.labels" . | nindent 4 }}
+{{- end }}

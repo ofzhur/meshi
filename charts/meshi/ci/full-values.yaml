@@ -1,0 +1,110 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# Everything on: an Ingress, a ServiceMonitor, a PodDisruptionBudget, a
+# NetworkPolicy with egress, accounts from values. Render it with
+# --api-versions infrastructure.cluster.x-k8s.io/v1alpha1/MeshiAccount
+# for the accounts to show (as a cluster that serves the CRDs would).
+replicaCount: 2
+image:
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+imagePullSecrets:
+  - name: regcred
+extraArgs:
+  - --zap-log-level=debug
+extraEnv:
+  - name: TZ
+    value: UTC
+commonLabels:
+  team: platform
+podAnnotations:
+  example.com/owner: platform
+podLabels:
+  example.com/tier: control-plane
+priorityClassName: system-cluster-critical
+nodeSelector:
+  kubernetes.io/os: linux
+tolerations:
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule
+affinity:
+  podAntiAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: meshi
+service:
+  annotations:
+    example.com/scrape: "false"
+metrics:
+  service:
+    enabled: true
+  serviceMonitor:
+    enabled: true
+    force: true
+    interval: 30s
+    labels:
+      release: prometheus
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+  hosts:
+    - host: meshi.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: meshi-tls
+      hosts:
+        - meshi.example.com
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+networkPolicy:
+  enabled: true
+  apiFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-nginx
+  metricsFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+  egress:
+    enabled: true
+    apiServerTo:
+      - ipBlock:
+          cidr: 192.0.2.10/32
+    to:
+      - ipBlock:
+          cidr: 198.51.100.0/24
+      - ipBlock:
+          cidr: 203.0.113.0/24
+accounts:
+  - name: robot-main
+    type: hetzner-robot
+    existingSecret: robot-main-credentials
+    description: Dedicated servers of the example project
+    syncInterval: 30m
+    hostLabels:
+      env: prod
+      example.com/team: platform
+    inspection:
+      existingSecret: robot-main-ssh
+      user: root
+      port: 22
+      auto: true
+    keep: true
+  - name: cloud-main
+    namespace: infra
+    type: hetzner-cloud
+    existingSecret: cloud-main-credentials
+    paused: true

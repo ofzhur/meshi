@@ -1,0 +1,60 @@
+{{/*
+Copyright 2026 Oleg Zhurko
+Author: Oleg Zhurko <oleg@zhurko.de>
+SPDX-License-Identifier: Apache-2.0
+
+`helm test`: meshi answers /healthz through its Service.
+*/}}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "meshi.fullname" . }}-test-healthz
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "meshi.labels" . | nindent 4 }}
+    app.kubernetes.io/component: test
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  containers:
+    - name: curl
+      image: "{{ .Values.tests.image.repository }}:{{ .Values.tests.image.tag }}"
+      imagePullPolicy: {{ .Values.tests.image.pullPolicy }}
+      command:
+        - curl
+        - --fail
+        - --silent
+        - --show-error
+        - --retry
+        - "5"
+        - --retry-connrefused
+        - --retry-delay
+        - "2"
+        - --max-time
+        - "10"
+        - http://{{ include "meshi.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}/healthz
+      resources:
+        requests:
+          cpu: 10m
+          memory: 16Mi
+        limits:
+          memory: 32Mi
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop:
+            - ALL

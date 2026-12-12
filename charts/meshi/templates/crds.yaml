@@ -1,0 +1,23 @@
+{{/*
+Copyright 2026 Oleg Zhurko
+Author: Oleg Zhurko <oleg@zhurko.de>
+SPDX-License-Identifier: Apache-2.0
+
+The CRDs, from files/crds (copied from config/crd/bases by `make
+generate`). Templates rather than crds/, so that `helm upgrade` updates
+them; kept on uninstall unless crds.keep is false.
+*/}}
+{{- if .Values.crds.install }}
+{{- range $path, $_ := .Files.Glob "files/crds/*.yaml" }}
+{{- $crd := $.Files.Get $path | fromYaml }}
+{{- $labels := merge (include "meshi.labels" $ | fromYaml) ($crd.metadata.labels | default dict) }}
+{{- $annotations := $crd.metadata.annotations | default dict }}
+{{- if $.Values.crds.keep }}
+{{- $annotations = merge (dict "helm.sh/resource-policy" "keep") $annotations }}
+{{- end }}
+{{- $_ := set $crd.metadata "labels" $labels }}
+{{- $_ := set $crd.metadata "annotations" $annotations }}
+---
+{{ toYaml $crd }}
+{{- end }}
+{{- end }}

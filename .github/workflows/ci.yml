@@ -1,0 +1,209 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# CI of meshi: the Go code (gofmt, vet, unit and envtest tests), the web UI
+# (lint, types, tests, build), the Helm chart (lint, kubeconform, an
+# install into kind), the image build, and the UI's end-to-end tests.
+#
+# meshi is checked out into meshi/; while its go.mod replaces
+# github.com/ofzhur/ump with ../ump, ofzhur/ump is checked out into ump/
+# next to it (.github/actions/checkout-ump; the repository variable
+# UMP_REF picks the ump branch, main by default).
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+    working-directory: meshi
+
+jobs:
+  go:
+    name: Go
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: meshi
+          fetch-depth: 0 # tags, for the version stamped into the binary
+      - uses: ./meshi/.github/actions/checkout-ump
+        with:
+          ref: ${{ vars.UMP_REF || 'main' }}
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: meshi/go.mod
+          cache-dependency-path: meshi/go.sum
+      - name: gofmt
+        run: |
+          unformatted=$(git ls-files -z '*.go' | xargs -0 gofmt -l)
+          if [[ -n $unformatted ]]; then
+            echo "::error::these files are not gofmt'ed (run make fmt):"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: go vet
+        run: go vet ./...
+      - name: envtest binaries (kube-apiserver, etcd)
+        run: make envtest
+      - name: Tests
+        run: make test
+      - name: Build
+        run: make build
+
+  ui:
+    name: UI
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: meshi/ui
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: meshi
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: meshi/ui/package-lock.json
+      - run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Type-check
+        run: npm run typecheck
+      - name: Tests
+        run: npm test
+      - name: Build
+        run: npm run build
+
+  helm:
+    name: Helm (${{ matrix.helm }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        helm: [v3.22.2, v4.3.3]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: meshi
+      - uses: ./meshi/.github/actions/checkout-ump
+        with:
+          ref: ${{ vars.UMP_REF || 'main' }}
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: meshi/go.mod
+          cache-dependency-path: meshi/go.sum
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          version: ${{ matrix.helm }}
+      - name: Lint, render with each value set and validate (kubeconform), CRDs up to date
+        run: make chart-check
+      - name: The chart's README is up to date
+        run: |
+          make chart-docs
+          git diff --exit-code -- charts/meshi/README.md ||
+            { echo "::error::charts/meshi/README.md is out of date: run make chart-docs"; exit 1; }
+      - name: clusterctl components
+        run: |
+          make release-manifests
+          make tool-kubeconform
+          kubeconform=$(command -v kubeconform || echo bin/kubeconform)
+          "$kubeconform" -strict -ignore-missing-schemas -summary -kubernetes-version 1.34.0 out/infrastructure-components.yaml
+
+  kind:
+    name: Install into kind
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: meshi
+          fetch-depth: 0
+      - uses: ./meshi/.github/actions/checkout-ump
+        with:
+          ref: ${{ vars.UMP_REF || 'main' }}
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: meshi/go.mod
+          cache-dependency-path: meshi/go.sum
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          version: v4.3.3
+      - name: kind
+        run: command -v kind || go install sigs.k8s.io/kind@v0.33.0
+      - name: Build the image, install the chart, helm test, upgrade, uninstall
+        run: make kind-test
+
+  docker:
+    name: Image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: meshi
+          fetch-depth: 0
+      - id: ump
+        uses: ./meshi/.github/actions/checkout-ump
+        with:
+          ref: ${{ vars.UMP_REF || 'main' }}
+      - id: version
+        run: echo "version=$(git describe --tags --always --dirty)" >>"$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Build linux/amd64 and linux/arm64 (no push)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: meshi
+          build-contexts: ${{ steps.ump.outputs.build-contexts }}
+          platforms: linux/amd64,linux/arm64
+          push: false
+          build-args: VERSION=${{ steps.version.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  e2e:
+    name: UI end to end
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: meshi
+      - uses: ./meshi/.github/actions/checkout-ump
+        with:
+          ref: ${{ vars.UMP_REF || 'main' }}
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: meshi/go.mod
+          cache-dependency-path: meshi/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: meshi/ui/package-lock.json
+      - name: UI dependencies and build (the dev server embeds it)
+        run: make ui-deps ui-build
+      - name: Playwright's Chromium
+        working-directory: meshi/ui
+        run: npx playwright install --with-deps chromium
+      - name: Playwright against hack/devserver
+        run: make ui-e2e
+      - name: Playwright report
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: playwright-report
+          path: |
+            meshi/ui/playwright-report/
+            meshi/ui/test-results/
+          retention-days: 7

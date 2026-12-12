@@ -1,0 +1,33 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: v2
+name: meshi
+description: >-
+  CAPSHI, the Cluster API infrastructure provider meshi: an inventory of the
+  servers in your ISP accounts (Hetzner Robot, Hetzner Cloud) with a REST API
+  and a web UI to see and operate them.
+type: application
+# The release workflow sets both to the tag's version (v0.1.0 -> 0.1.0).
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.31.0-0"
+home: https://github.com/ofzhur/meshi
+sources:
+  - https://github.com/ofzhur/meshi
+  - https://github.com/ofzhur/ump
+keywords:
+  - cluster-api
+  - capi
+  - infrastructure-provider
+  - bare-metal
+  - hetzner
+  - inventory
+maintainers:
+  - name: Oleg Zhurko
+    email: oleg@zhurko.de
+    url: https://github.com/ofzhur
+annotations:
+  artifacthub.io/license: Apache-2.0
+  artifacthub.io/category: integration-delivery

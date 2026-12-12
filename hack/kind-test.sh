@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# Installs the Helm chart into a kind cluster with a locally built image
+# and checks the release as an operator would: the rollout, `helm test`,
+# the API with the admin token (and without one), an upgrade that keeps
+# the tokens and creates accounts from values, and an uninstall that keeps
+# the CRDs.
+#
+#   make kind-test                            # builds the image first
+#   IMG=meshi:dev hack/kind-test.sh           # an image already built
+#
+# KIND_CLUSTER (meshi-test) is created unless it exists, from
+# KIND_NODE_IMAGE (Kubernetes 1.34; 1.35 and later need cgroup v2 hosts),
+# and deleted at the end unless KEEP_CLUSTER=1. HELM, KIND and KUBECTL override the tools;
+# without kubectl the control plane's own is used. The test images (curl)
+# are pulled by the host's Docker and loaded into kind, so the cluster's
+# nodes need no registry access. Accounts are paused: no ISP API is called.
+
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+HELM=${HELM:-helm}
+KIND=${KIND:-kind}
+CLUSTER=${KIND_CLUSTER:-meshi-test}
+KIND_NODE_IMAGE=${KIND_NODE_IMAGE:-kindest/node:v1.34.0}
+IMG=${IMG:?IMG names the image to test, e.g. IMG=meshi:dev (make docker-build-dev IMG=meshi:dev builds it)}
+NS=meshi-system
+RELEASE=meshi
+CHART=charts/meshi
+CURL_IMAGE=docker.io/curlimages/curl:8.17.0
+
+if [[ -z ${KUBECTL:-} ]]; then
+	if command -v kubectl >/dev/null; then
+		KUBECTL=kubectl
+	else
+		KUBECTL="docker exec -i $CLUSTER-control-plane kubectl"
+	fi
+fi
+
+step() { echo "--- $*"; }
+fail() {
+	echo "kind-test: $*" >&2
+	exit 1
+}
+kubectl() { $KUBECTL "$@"; }
+
+created=
+cleanup() {
+	local status=$?
+	if ((status != 0)); then
+		echo "kind-test: failed; the state of $NS:" >&2
+		kubectl -n "$NS" get all,secrets,events 2>&1 | tail -40 >&2 || true
+		kubectl -n "$NS" logs "deploy/$RELEASE" --tail=50 2>&1 >&2 || true
+	fi
+	if [[ -n $created && ${KEEP_CLUSTER:-} != 1 ]]; then
+		"$KIND" delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
+	fi
+	exit "$status"
+}
+trap cleanup EXIT
+
+step "kind cluster $CLUSTER"
+if ! "$KIND" get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
+	created=1
+	"$KIND" create cluster --name "$CLUSTER" --image "$KIND_NODE_IMAGE" --wait 180s
+fi
+"$KIND" export kubeconfig --name "$CLUSTER"
+
+step "images into the cluster: $IMG, $CURL_IMAGE"
+docker image inspect "$CURL_IMAGE" >/dev/null 2>&1 || docker pull "$CURL_IMAGE"
+"$KIND" load docker-image --name "$CLUSTER" "$IMG" "$CURL_IMAGE"
+
+repo=${IMG%:*}
+tag=${IMG##*:}
+[[ $repo != "$IMG" ]] || tag=latest
+install_args=(
+	--namespace "$NS"
+	--set "image.repository=$repo"
+	--set "image.tag=$tag"
+	--set image.pullPolicy=Never
+	--set tests.image.pullPolicy=Never
+	--wait --timeout 5m
+)
+
+# api ARGS...: an HTTP request from inside the cluster (curl in a pod), its
+# status code on stdout.
+api() {
+	local name=api-check-$RANDOM
+	kubectl -n "$NS" run "$name" --quiet --rm -i --restart=Never \
+		--image="$CURL_IMAGE" --image-pull-policy=Never \
+		--overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":65532,"seccompProfile":{"type":"RuntimeDefault"}}}}' \
+		--command -- curl -s -o /dev/null -w '%{http_code}' --retry 5 --retry-connrefused "$@"
+}
+
+token() {
+	kubectl -n "$NS" get secret "$RELEASE-api-tokens" -o "jsonpath={.data.$1}" | base64 -d
+}
+
+step "helm install"
+"$HELM" install "$RELEASE" "$CHART" --create-namespace "${install_args[@]}"
+kubectl get crd meshiaccounts.infrastructure.cluster.x-k8s.io meshihosts.infrastructure.cluster.x-k8s.io >/dev/null
+kubectl -n "$NS" rollout status "deploy/$RELEASE" --timeout 120s
+
+step "helm test"
+"$HELM" test "$RELEASE" --namespace "$NS" --logs
+
+step "the API with and without the admin token"
+admin=$(token admin)
+[[ ${#admin} -ge 32 ]] || fail "the admin token is ${#admin} characters long"
+[[ $(token viewer) != "$admin" ]] || fail "the viewer token is the admin token"
+url=http://$RELEASE.$NS.svc/api/v1/info
+code=$(api -H "Authorization: Bearer $admin" "$url")
+[[ $code == 200 ]] || fail "GET /api/v1/info with the admin token: $code, want 200"
+code=$(api "$url")
+[[ $code == 401 ]] || fail "GET /api/v1/info without a token: $code, want 401"
+
+step "helm upgrade with accounts: the tokens stay, the accounts come"
+kubectl -n default create secret generic kind-test-credentials \
+	--from-literal=login=kind-test --from-literal=password=not-a-real-password \
+	--dry-run=client -o yaml | kubectl apply -f - >/dev/null
+"$HELM" upgrade "$RELEASE" "$CHART" "${install_args[@]}" \
+	--set 'accounts[0].name=kind-test,accounts[0].type=hetzner-robot,accounts[0].existingSecret=kind-test-credentials,accounts[0].paused=true'
+[[ $(token admin) == "$admin" ]] || fail "helm upgrade changed the admin token"
+kubectl -n default get meshiaccount kind-test >/dev/null || fail "the account from values was not created"
+
+step "helm uninstall: the CRDs stay"
+"$HELM" uninstall "$RELEASE" --namespace "$NS" --wait
+kubectl get crd meshiaccounts.infrastructure.cluster.x-k8s.io >/dev/null || fail "uninstall deleted the CRDs"
+kubectl -n default delete secret kind-test-credentials >/dev/null
+
+echo "kind-test: ok"
