@@ -12,7 +12,6 @@ import { useAuth } from '../../auth/auth-context';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { Mascot } from '../../components/Mascot';
 import { PhaseBadge, PhaseDot, PowerBadge, ProviderLabel } from '../../components/status';
-import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Card, EmptyState, Panel, Skeleton } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
@@ -29,11 +28,11 @@ import {
   StatusBadges,
   TimesPanel,
 } from './panels';
+import { ReadOnlyBadge } from '../hosts/ReadOnlyBadge';
 import { SettingsPanel } from './SettingsPanel';
 
 export function HostPage() {
   const { namespace = '', name = '' } = useParams();
-  const { readOnly } = useAuth();
   const query = useHost(namespace, name);
 
   if (query.isPending) return <HostSkeleton />;
@@ -72,13 +71,19 @@ export function HostPage() {
           </div>
         </div>
       )}
-      <HostView host={query.data} readOnly={readOnly} />
+      <HostView host={query.data} />
     </>
   );
 }
 
-function HostView({ host, readOnly }: { host: HostDetail; readOnly: boolean }) {
+function HostView({ host }: { host: HostDetail }) {
   const patch = usePatchHost();
+  // What the principal may do here depends on the host's namespace.
+  const { can } = useAuth();
+  const canOperate = can('hosts.operate', host.namespace);
+  const canUpdate = can('hosts.update', host.namespace);
+  const canDelete = can('hosts.delete', host.namespace);
+  const readOnly = !canOperate && !canUpdate && !canDelete;
   return (
     <div className="space-y-4">
       <nav aria-label="Breadcrumb" className="flex items-center gap-1 text-xs text-muted">
@@ -102,7 +107,7 @@ function HostView({ host, readOnly }: { host: HostDetail; readOnly: boolean }) {
               <PhaseBadge phase={host.phase} />
               <PowerBadge power={host.power} />
               <StatusBadges host={host} />
-              {readOnly && <Badge tone="warning">read-only</Badge>}
+              {readOnly && <ReadOnlyBadge what="hosts" namespace={host.namespace} />}
             </div>
             <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted">
               {host.serverName && <span className="font-medium text-fg">{host.serverName}</span>}
@@ -133,7 +138,7 @@ function HostView({ host, readOnly }: { host: HostDetail; readOnly: boolean }) {
               )}
             </p>
           </div>
-          {!readOnly && <HostActions host={host} />}
+          {canOperate && <HostActions host={host} canForce={can('hosts.force', host.namespace)} />}
         </div>
         {host.lastOperation && (
           <div className="mt-3">
@@ -150,17 +155,17 @@ function HostView({ host, readOnly }: { host: HostDetail; readOnly: boolean }) {
         </div>
         <div className="space-y-4">
           <OverviewPanel host={host} />
-          <SettingsPanel host={host} readOnly={readOnly} />
+          <SettingsPanel host={host} readOnly={!canUpdate} />
           <LabelEditor
             key={`${host.namespace}/${host.name}`}
             labels={host.labels}
-            readOnly={readOnly}
+            readOnly={!canUpdate}
             saving={patch.isPending}
             onSave={(labels) => patch.mutateAsync({ host, patch: { labels } })}
           />
           <InspectionPanel host={host} />
           <TimesPanel host={host} />
-          {!readOnly && <DeleteHostPanel host={host} />}
+          {canDelete && <DeleteHostPanel host={host} />}
         </div>
       </div>
     </div>

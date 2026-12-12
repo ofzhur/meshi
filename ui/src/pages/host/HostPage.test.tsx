@@ -427,3 +427,88 @@ describe('host page', () => {
     expect(op).toHaveTextContent('took 3s');
   });
 });
+
+const LAB_HOST = '/hosts/lab/robot-lab-777001';
+
+describe('host page with permissions per namespace', () => {
+  it("gives an operator a lab host's operations, maintenance and labels, not its deletion", async () => {
+    const state = createMockState();
+    const { user } = await openHost(LAB_HOST, { state, signedInAs: 'otto' });
+    const actions = screen.getByRole('group', { name: 'Host actions' });
+    expect(within(actions).getByRole('button', { name: 'Refresh' })).toBeEnabled();
+    expect(within(actions).getByRole('button', { name: 'Reboot' })).toBeEnabled();
+    expect(screen.getByRole('textbox', { name: 'New label key' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Description' })).not.toHaveAttribute('readonly');
+    expect(screen.queryByRole('button', { name: 'Delete from inventory' })).not.toBeInTheDocument();
+    const title = screen.getByRole('heading', { level: 1, name: 'robot-lab-777001' }).parentElement as HTMLElement;
+    expect(within(title).queryByText('read-only')).not.toBeInTheDocument();
+
+    const maintenance = screen.getByRole('switch', { name: 'Maintenance' });
+    expect(maintenance).toBeEnabled();
+    await user.click(maintenance);
+    expect(await screen.findByText('Maintenance on')).toBeInTheDocument();
+    expect(mutations(state)).toEqual([{ method: 'PATCH', path: '/api/v1/hosts/lab/robot-lab-777001', body: { maintenance: true } }]);
+  });
+
+  it('shows the same operator a host of a namespace where they only read, without controls', async () => {
+    await openHost(ROBOT, { signedInAs: 'otto' });
+    expect(screen.queryByRole('group', { name: 'Host actions' })).not.toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'Maintenance' })).toBeDisabled();
+    expect(screen.getByRole('textbox', { name: 'Description' })).toHaveAttribute('readonly');
+    expect(screen.queryByRole('textbox', { name: 'New label key' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Delete from inventory' })).not.toBeInTheDocument();
+    // The badge beside the host's name, whatever the top bar shows.
+    const title = screen.getByRole('heading', { level: 1, name: 'robot-main-2345678' }).parentElement as HTMLElement;
+    expect(within(title).getByText('read-only')).toHaveAttribute('title', 'You may not change hosts in namespace default');
+  });
+
+  it('disables power actions on a claimed host without hosts.force, saying why, and keeps Refresh', async () => {
+    const state = createMockState();
+    const h = state.hosts.find((x) => x.name === 'robot-lab-777001');
+    if (h) {
+      h.consumer = { apiVersion: 'infrastructure.cluster.x-k8s.io/v1beta2', kind: 'MeshiMachine', namespace: 'lab', name: 'lab-md-0-abcde' };
+      h.phase = 'Claimed';
+    }
+    const { user } = await openHost(LAB_HOST, { state, signedInAs: 'otto' });
+    const actions = screen.getByRole('group', { name: 'Host actions' });
+    const reboot = within(actions).getByRole('button', { name: 'Reboot' });
+    expect(reboot).toBeDisabled();
+    expect(reboot).toHaveAttribute(
+      'title',
+      'Claimed by MeshiMachine lab/lab-md-0-abcde: power actions need force, and force needs the permission hosts.force',
+    );
+    expect(within(actions).getByRole('button', { name: 'More actions' })).toBeDisabled();
+    await user.click(within(actions).getByRole('button', { name: 'Refresh' }));
+    await waitFor(() =>
+      expect(mutations(state)).toEqual([
+        { method: 'POST', path: '/api/v1/hosts/lab/robot-lab-777001/actions', body: { action: 'refresh' } },
+      ]),
+    );
+  });
+
+  it('gives an admin of all namespaces deletion and force', async () => {
+    const state = createMockState();
+    const h = state.hosts.find((x) => x.name === 'robot-lab-777001');
+    if (h) {
+      h.consumer = { apiVersion: 'infrastructure.cluster.x-k8s.io/v1beta2', kind: 'MeshiMachine', namespace: 'lab', name: 'lab-md-0-abcde' };
+      h.phase = 'Claimed';
+    }
+    const { user } = await openHost(LAB_HOST, { state, signedInAs: 'alice' });
+    expect(screen.getByRole('button', { name: 'Delete from inventory' })).toBeInTheDocument();
+    await user.click(within(screen.getByRole('group', { name: 'Host actions' })).getByRole('button', { name: 'Reboot' }));
+    const dialog = screen.getByRole('dialog', { name: 'Reboot robot-lab-777001?' });
+    expect(within(dialog).getByRole('checkbox', { name: /Force it/ })).toBeInTheDocument();
+  });
+
+  it('shows a person who is a viewer everywhere no control on any host', async () => {
+    for (const path of [ROBOT, LAB_HOST]) {
+      const { unmount } = await openHost(path, { signedInAs: 'bob' });
+      expect(screen.queryByRole('group', { name: 'Host actions' })).not.toBeInTheDocument();
+      expect(screen.getByRole('switch', { name: 'Maintenance' })).toBeDisabled();
+      expect(screen.queryByRole('textbox', { name: 'New label key' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Delete from inventory' })).not.toBeInTheDocument();
+      expect(screen.getAllByText('read-only').length).toBeGreaterThan(0);
+      unmount();
+    }
+  });
+});

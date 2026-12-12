@@ -6,7 +6,8 @@ import { screen, waitFor, within } from '@testing-library/react';
 import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
-import { createMockState, mutations, VIEWER_TOKEN } from '../../test/mockApi';
+import { createMockState, mutations, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
+import { TOTP_CODE } from '../../test/mockAuth';
 import { renderApp } from '../../test/render';
 
 const EXAMPLE_KEY = '-----BEGIN OPENSSH PRIVATE KEY-----\nexample-not-a-real-key\n-----END OPENSSH PRIVATE KEY-----';
@@ -308,5 +309,108 @@ describe('accounts page', () => {
     await openAccounts({ token: VIEWER_TOKEN });
     expect(screen.queryByRole('button', { name: 'Add account' })).not.toBeInTheDocument();
     expect(within(card('robot-main')).queryByRole('button')).not.toBeInTheDocument();
+  });
+});
+
+/** A local user who is admin in lab and a viewer in default. */
+function addLabAdmin(state: MockState) {
+  state.auth.users.push({
+    name: 'lena',
+    displayName: 'Lena Example',
+    method: 'local',
+    password: 'lena-password-1',
+    totp: TOTP_CODE,
+    recoveryCodes: [],
+    mustChangePassword: false,
+    disabled: false,
+    roles: [
+      { role: 'admin', namespaces: ['lab'], bindings: ['lab-admins'] },
+      { role: 'viewer', namespaces: ['default'], bindings: ['everyone-reads'] },
+    ],
+  });
+}
+
+describe('accounts page with permissions per namespace', () => {
+  it("gives an operator in lab Sync now on lab's account only, and no editing", async () => {
+    const state = createMockState();
+    const { user } = await openAccounts({ state, signedInAs: 'otto' });
+    expect(screen.queryByRole('button', { name: 'Add account' })).not.toBeInTheDocument();
+    const lab = card('robot-lab');
+    expect(within(lab).getAllByRole('button').map((b) => b.textContent)).toEqual(['Sync now']);
+    expect(within(lab).getByText(/^Created/)).toBeInTheDocument();
+    for (const name of ['robot-main', 'cloud-main']) {
+      expect(within(card(name)).queryByRole('button')).not.toBeInTheDocument();
+    }
+    await user.click(within(lab).getByRole('button', { name: 'Sync now' }));
+    expect(await screen.findByText('Sync requested')).toBeInTheDocument();
+    expect(mutations(state)).toEqual([{ method: 'POST', path: '/api/v1/accounts/lab/robot-lab/sync', body: undefined }]);
+  });
+
+  it('says why an operator cannot sync a paused account', async () => {
+    const state = createMockState();
+    const lab = state.accounts.find((a) => a.name === 'robot-lab');
+    if (lab) lab.paused = true;
+    await openAccounts({ state, signedInAs: 'otto' });
+    const sync = within(card('robot-lab')).getByRole('button', { name: 'Sync now' });
+    expect(sync).toBeDisabled();
+    expect(sync).toHaveAttribute('title', 'The account is paused');
+  });
+
+  it('gives an admin of lab the controls of lab only, and adds accounts only there', async () => {
+    const state = createMockState();
+    addLabAdmin(state);
+    const { user } = await openAccounts({ state, signedInAs: 'lena' });
+    for (const label of ['Sync now', 'Pause', 'Edit', 'Delete']) {
+      expect(within(card('robot-lab')).getByRole('button', { name: label })).toBeInTheDocument();
+    }
+    expect(within(card('robot-main')).queryByRole('button')).not.toBeInTheDocument();
+
+    const dialog = await startAdd(user, /Hetzner Cloud/);
+    const ns = within(dialog).getByLabelText(/^Namespace\*?$/);
+    expect(ns).toHaveValue('lab');
+    const offered = document.getElementById(ns.getAttribute('list') ?? '');
+    expect([...(offered?.querySelectorAll('option') ?? [])].map((o) => o.value)).toEqual(['lab']);
+
+    await user.type(within(dialog).getByLabelText(/^Name\*?$/), 'cloud-lab');
+    await user.type(within(dialog).getByLabelText(/API token/), 'example-cloud-token');
+    await user.clear(ns);
+    await user.type(ns, 'default');
+    await user.click(within(dialog).getByRole('button', { name: 'Add account' }));
+    expect(await within(dialog).findByText('you may add accounts only in lab')).toBeInTheDocument();
+    expect(mutations(state)).toHaveLength(0);
+
+    await user.clear(ns);
+    await user.type(ns, 'lab');
+    await user.click(within(dialog).getByRole('button', { name: 'Add account' }));
+    expect(await screen.findByText('Account added')).toBeInTheDocument();
+    expect(mutations(state)).toEqual([
+      { method: 'POST', path: '/api/v1/accounts', body: expect.objectContaining({ namespace: 'lab', name: 'cloud-lab' }) as unknown },
+    ]);
+  });
+
+  it('offers an admin of lab no Add account in a namespace where they only read, and says it is read-only', async () => {
+    const state = createMockState();
+    addLabAdmin(state);
+    await openAccounts({ state, signedInAs: 'lena', path: '/accounts?namespace=default' });
+    expect(screen.queryByRole('button', { name: 'Add account' })).not.toBeInTheDocument();
+    expect(screen.queryAllByRole('button', { name: 'Sync now' })).toHaveLength(0);
+    const title = screen.getByRole('heading', { level: 1, name: 'Accounts' }).parentElement as HTMLElement;
+    expect(within(title).getByText('read-only')).toHaveAttribute('title', 'You may not change accounts in namespace default');
+  });
+
+  it('shows an operator of lab its accounts without the read-only badge: they may sync', async () => {
+    await openAccounts({ signedInAs: 'otto', path: '/accounts?namespace=lab' });
+    const title = screen.getByRole('heading', { level: 1, name: 'Accounts' }).parentElement as HTMLElement;
+    expect(within(title).queryByText('read-only')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Add account' })).not.toBeInTheDocument();
+  });
+
+  it('gives a person who is a viewer everywhere no controls', async () => {
+    await openAccounts({ signedInAs: 'bob', path: '/accounts' });
+    expect(screen.queryByRole('button', { name: 'Add account' })).not.toBeInTheDocument();
+    for (const name of ['robot-main', 'cloud-main', 'robot-lab']) {
+      expect(within(card(name)).queryByRole('button')).not.toBeInTheDocument();
+      expect(within(card(name)).getByText(/^Created/)).toBeInTheDocument();
+    }
   });
 });

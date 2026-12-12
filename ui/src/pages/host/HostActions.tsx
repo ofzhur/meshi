@@ -27,7 +27,17 @@ const CONFIRM: Record<HostAction, 'none' | 'dialog' | 'type'> = {
 
 const POWER: HostAction[] = ['power-on', 'power-off', 'power-off-hard', 'reboot', 'reset'];
 
-export function HostActions({ host }: { host: HostDetail }) {
+/** Who claimed a host, for the sentences about force. */
+function claimedBy(host: HostDetail): string {
+  return host.consumer ? `${host.consumer.kind} ${host.consumer.namespace}/${host.consumer.name}` : 'a cluster';
+}
+
+/**
+ * The operations of a host, for a principal with hosts.operate in its
+ * namespace. canForce says whether they hold hosts.force there too: power
+ * actions on a claimed host need it.
+ */
+export function HostActions({ host, canForce }: { host: HostDetail; canForce: boolean }) {
   const toast = useToast();
   const mutation = useHostAction();
   const [confirm, setConfirm] = useState<HostAction | null>(null);
@@ -39,7 +49,11 @@ export function HostActions({ host }: { host: HostDetail }) {
   const canDescribe = caps.length === 0 || caps.includes('describe');
   const claimed = host.phase === 'Claimed';
   const busyReason = active ? 'An operation is running on this host' : undefined;
-  const powerReason = busyReason ?? (canPower ? undefined : "The account's provider cannot switch power");
+  const forceReason =
+    claimed && !canForce
+      ? `Claimed by ${claimedBy(host)}: power actions need force, and force needs the permission hosts.force`
+      : undefined;
+  const powerReason = busyReason ?? (canPower ? forceReason : "The account's provider cannot switch power");
 
   /** Runs an action; one confirmed in a dialog reports a refusal there. */
   const run = (action: HostAction, force = false, inDialog = false) => {
@@ -155,6 +169,7 @@ export function HostActions({ host }: { host: HostDetail }) {
           busy={mutation.isPending}
           error={confirmError}
           onClose={() => setConfirm(null)}
+          canForce={canForce}
           onConfirm={(force) => run(confirm, force, true)}
         />
       )}
@@ -167,6 +182,7 @@ function ActionConfirm({
   host,
   busy,
   error,
+  canForce,
   onClose,
   onConfirm,
 }: {
@@ -174,12 +190,13 @@ function ActionConfirm({
   host: HostDetail;
   busy: boolean;
   error: string | null;
+  canForce: boolean;
   onClose: () => void;
   onConfirm: (force: boolean) => void;
 }) {
   const id = useId();
   const [force, setForce] = useState(false);
-  const claimed = host.phase === 'Claimed' && POWER.includes(action);
+  const claimed = canForce && host.phase === 'Claimed' && POWER.includes(action);
   const hard = CONFIRM[action] === 'type';
   return (
     <ConfirmDialog
@@ -203,7 +220,7 @@ function ActionConfirm({
         <label htmlFor={id} className="flex items-start gap-2 rounded-md bg-amber-50 p-2 text-xs text-amber-900 dark:bg-amber-500/10 dark:text-amber-200">
           <Checkbox id={id} checked={force} onChange={(e) => setForce(e.target.checked)} className="mt-0.5" />
           <span>
-            This host is claimed by {host.consumer ? `${host.consumer.kind} ${host.consumer.namespace}/${host.consumer.name}` : 'a cluster'}.
+            This host is claimed by {claimedBy(host)}.
             The API refuses power actions on it unless forced. Force it.
           </span>
         </label>

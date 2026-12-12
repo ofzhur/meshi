@@ -5,7 +5,8 @@
 // The add and edit account forms' state, checks and request bodies.
 
 import type { KeyValueRow } from '../../components/KeyValueEditor';
-import type { AccountCreate, InspectionInput, ProviderType } from '../../api/types';
+import type { AccountCreate, Info, InspectionInput, ProviderType } from '../../api/types';
+import type { NamespaceGrant } from '../../auth/auth-context';
 import { validateLabelKey, validateLabelValue } from '../../lib/labels';
 
 /** The longest account name: host names append the server ID. */
@@ -143,6 +144,23 @@ export function newAddForm(type: ProviderType | undefined, namespace: string): A
 
 export function defaultCredentials(type: ProviderType | undefined): Record<string, string> {
   return Object.fromEntries((type?.fields ?? []).map((f) => [f.key, f.default]));
+}
+
+/**
+ * The namespaces to offer for a new account: those where accounts.write
+ * is held, or every namespace meshi knows when it is held in all.
+ */
+export function writableNamespaces(grant: NamespaceGrant, info: Pick<Info, 'defaultNamespace' | 'namespaces'>): string[] {
+  if (!grant.all) return grant.names;
+  return [...new Set([info.defaultNamespace, ...info.namespaces])].sort();
+}
+
+/** The namespace a new account starts in: the one shown, else the default, else the first one allowed. */
+export function startNamespace(shown: string, grant: NamespaceGrant, info: Pick<Info, 'defaultNamespace'>): string {
+  const ok = (ns: string) => grant.all || grant.names.includes(ns);
+  if (shown && ok(shown)) return shown;
+  if (ok(info.defaultNamespace)) return info.defaultNamespace;
+  return grant.names[0] ?? shown;
 }
 
 /** Checks the form; problems by API field name ("name", "credentials.token"). */
