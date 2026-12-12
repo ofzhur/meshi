@@ -3,9 +3,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect, test } from '@playwright/test';
+import { CLOUD_TOKEN } from './env';
 import { signIn } from './helpers';
 
-test('a Hetzner Cloud account is added with a token, listed, and deleted', async ({ page }) => {
+test('a Hetzner Cloud account is added with a token, synced, and deleted', async ({ page }) => {
   await signIn(page, undefined, '/accounts');
   await expect(page.getByRole('heading', { level: 1, name: 'Accounts' })).toBeVisible();
   const name = `e2e-cloud-${Date.now().toString(36)}`;
@@ -23,7 +24,8 @@ test('a Hetzner Cloud account is added with a token, listed, and deleted', async
   await expect(dialog.getByLabel('Web service login')).toHaveCount(0);
 
   await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
-  await token.fill('e2e-example-cloud-token');
+  // The dev server's fake Cloud API takes this token, so the account syncs.
+  await token.fill(CLOUD_TOKEN);
   await dialog.getByRole('button', { name: 'Add account' }).click();
 
   await expect(page.getByText('Account added')).toBeVisible();
@@ -32,6 +34,9 @@ test('a Hetzner Cloud account is added with a token, listed, and deleted', async
   await expect(card).toBeVisible();
   await expect(card).toContainText('Hetzner Cloud');
   await expect(card).toContainText(`${name}-credentials`);
+  // Its first sync lists the fake project's servers.
+  await expect(card.getByTestId('account-state')).toHaveText('Synced', { timeout: 30_000 });
+  await expect(card.getByRole('link', { name: `8 hosts of ${name}` })).toBeVisible();
 
   await card.getByRole('button', { name: 'Delete' }).click();
   const confirm = page.getByRole('dialog', { name: `Delete account ${name}?` });

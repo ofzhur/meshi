@@ -87,12 +87,30 @@ $ make dev
 runs `hack/devserver`: a Kubernetes API server and etcd from envtest
 (no cluster, no kubelet), the fake Hetzner Robot and Cloud APIs of
 `internal/fakehetzner` with made-up servers, and meshi's controllers,
-API and UI against them, on <http://localhost:8080>. Accounts you add
-there talk to the fakes; nothing reaches a real ISP. `go run
-./hack/devserver -h` lists its flags (the port, the tokens to accept).
+API and UI against them, on <http://localhost:8080>. It seeds two
+accounts in the namespace `default`, `robot-demo` and `cloud-demo`,
+syncing every minute, and prints the admin and viewer tokens
+(`dev-admin-token`, `dev-viewer-token`), a kubeconfig for `kubectl get
+macct,mhost`, and the fakes' URLs and credentials. Accounts you add in
+the UI talk to the fakes: a Hetzner Cloud account with the fake's token
+(`e2e-cloud-token`) lists the fake project's servers, one with any other
+token fails its sync as a wrong token does. Nothing reaches a real ISP.
+
+`go run ./hack/devserver -h` lists its flags: `--port` (8080),
+`--address` (127.0.0.1), `--token`, `--viewer-token`, `--ui-dir` (serve
+a build from disk), `-v` (the providers' calls) and `--no-meshi` (the
+API server, the fakes and the demo accounts only, to run `go run
+./cmd/meshi --kubeconfig <its kubeconfig>` or the image yourself, in a
+debugger for instance). It needs envtest's
+binaries in `KUBEBUILDER_ASSETS` or `bin/k8s/<version>` (`make
+envtest`). envtest runs no garbage collector, so the dev server deletes
+the hosts and Secrets of a deleted account itself, as a cluster would.
+Ctrl-C stops it and removes its temporary directory.
+
 The dev server embeds `ui/dist` as it was when it was compiled: build
 the UI first for the UI as it is now, or work on the UI with Vite's dev
-server (next section).
+server (next section). The SSH inspection cannot run there (the fakes'
+addresses are documentation addresses that nothing answers on).
 
 ## Working on the UI
 

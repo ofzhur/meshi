@@ -348,6 +348,9 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 	for _, msg := range validation.IsDNS1123Label(in.Namespace) {
 		p.add("namespace", "%q is not a namespace name: %s", in.Namespace, msg)
 	}
+	if w := s.opts.WatchNamespaces; len(w) > 0 && !slices.Contains(w, in.Namespace) {
+		p.add("namespace", "meshi does not watch namespace %q (it watches %s)", in.Namespace, strings.Join(w, ", "))
+	}
 	switch {
 	case in.Name == "":
 		p.add("name", "is required")

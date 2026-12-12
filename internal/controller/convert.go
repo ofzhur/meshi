@@ -325,7 +325,11 @@ func hardwareSummary(hw *v1alpha1.HostHardware) string {
 	if hw.Memory != nil {
 		parts = append(parts, provider.Bytes(hw.Memory.Value()).String()+" RAM")
 	}
-	parts = append(parts, fmt.Sprintf("%d disks", len(hw.Disks)))
+	if len(hw.Disks) == 1 {
+		parts = append(parts, "1 disk")
+	} else {
+		parts = append(parts, fmt.Sprintf("%d disks", len(hw.Disks)))
+	}
 	return strings.Join(parts, ", ")
 }
 

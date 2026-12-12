@@ -1,0 +1,242 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package manager
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+
+	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/apiserver"
+	"github.com/ofzhur/meshi/internal/controller"
+	"github.com/ofzhur/meshi/internal/ispclient"
+	"github.com/ofzhur/meshi/internal/version"
+	"github.com/ofzhur/meshi/ui"
+)
+
+// The leader election needs a Lease in --leader-election-namespace
+// (coordination.k8s.io leases: get, create, update). That is a Role in
+// one namespace, which the Helm chart grants; it is deliberately no
+// kubebuilder marker, which would grant it in every namespace.
+
+// namespaceFile is where a pod finds its namespace (a variable for the
+// tests).
+var namespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+
+// cacheSyncTimeout is how long /readyz waits for the cache to sync.
+const cacheSyncTimeout = time.Second
+
+// NewScheme returns the scheme meshi reads and writes: client-go's
+// types and meshi's own.
+func NewScheme() (*runtime.Scheme, error) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		return nil, fmt.Errorf("adding client-go's types to the scheme: %w", err)
+	}
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		return nil, fmt.Errorf("adding meshi's types to the scheme: %w", err)
+	}
+	return scheme, nil
+}
+
+// Run runs meshi against the API server of cfg until ctx ends: the
+// controllers in the leader, the API and the UI in every replica. It
+// returns when the manager stopped, with the error that stopped it.
+func Run(ctx context.Context, cfg *rest.Config, opts Options) error {
+	mgr, err := New(ctx, cfg, opts)
+	if err != nil {
+		return err
+	}
+	mgr.GetLogger().Info("starting meshi", "version", version.Version)
+	if err := mgr.Start(ctx); err != nil {
+		return fmt.Errorf("running the manager: %w", err)
+	}
+	return nil
+}
+
+// New builds meshi's manager with everything registered; Start runs it.
+// ctx bounds the API's event source (cancel it when the manager stops).
+func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, error) {
+	opts, err := opts.Complete()
+	if err != nil {
+		return nil, err
+	}
+	log := opts.Logger
+	if log.GetSink() == nil {
+		log = ctrl.Log.WithName("meshi")
+	}
+	scheme, err := NewScheme()
+	if err != nil {
+		return nil, err
+	}
+
+	mopts := ctrl.Options{
+		Scheme:                 scheme,
+		Logger:                 log,
+		Metrics:                metricsserver.Options{BindAddress: opts.MetricsBindAddress},
+		HealthProbeBindAddress: opts.HealthProbeBindAddress,
+		// Secrets are read from the API server, never cached: meshi has no
+		// rights to list or watch them.
+		Client: client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}}}},
+	}
+	if opts.skipNameValidation {
+		mopts.Controller.SkipNameValidation = &opts.skipNameValidation
+	}
+	if len(opts.WatchNamespaces) > 0 {
+		mopts.Cache.DefaultNamespaces = map[string]cache.Config{}
+		for _, ns := range opts.WatchNamespaces {
+			mopts.Cache.DefaultNamespaces[ns] = cache.Config{}
+		}
+	}
+	if opts.LeaderElect {
+		ns, err := leaderElectionNamespace(opts.LeaderElectionNamespace)
+		if err != nil {
+			return nil, err
+		}
+		mopts.LeaderElection = true
+		mopts.LeaderElectionID = LeaderElectionID
+		mopts.LeaderElectionNamespace = ns
+		// Run returns, and the process ends, right after the manager
+		// stops: a new leader need not wait for the lease to run out.
+		mopts.LeaderElectionReleaseOnCancel = true
+	}
+	mgr, err := ctrl.NewManager(cfg, mopts)
+	if err != nil {
+		return nil, fmt.Errorf("creating the manager: %w", err)
+	}
+
+	if err := mgr.AddHealthzCheck("ping", healthz.Ping); err != nil {
+		return nil, fmt.Errorf("adding the liveness check: %w", err)
+	}
+	if err := mgr.AddReadyzCheck("ping", healthz.Ping); err != nil {
+		return nil, fmt.Errorf("adding the readiness check: %w", err)
+	}
+	if err := mgr.AddReadyzCheck("cache", cacheSynced(mgr.GetCache())); err != nil {
+		return nil, fmt.Errorf("adding the cache readiness check: %w", err)
+	}
+
+	isp := ispclient.New(mgr.GetAPIReader(), ispclient.Options{
+		Logger:      log.WithName("ispclient"),
+		DefaultURLs: opts.DevelopmentProviderURLs,
+	})
+	if err := controller.Setup(mgr, controller.Options{
+		DefaultSyncInterval:     opts.DefaultSyncInterval,
+		MaxConcurrentOperations: opts.MaxConcurrentOperations,
+		Cache:                   isp,
+	}); err != nil {
+		return nil, fmt.Errorf("setting up the controllers: %w", err)
+	}
+
+	events, err := apiserver.NewInformerEventSource(ctx, mgr.GetCache())
+	if err != nil {
+		return nil, fmt.Errorf("setting up the API's event source: %w", err)
+	}
+	uiFiles, err := uiFS(opts.UIDir)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := fs.Stat(uiFiles, "index.html"); err != nil {
+		log.Info("the UI has no index.html: the API serves a page saying it was not built", "uiDir", opts.UIDir)
+	}
+	srv, err := apiserver.New(apiserver.Options{
+		Client:              mgr.GetClient(),
+		APIReader:           mgr.GetAPIReader(),
+		Events:              events,
+		BindAddress:         opts.APIBindAddress,
+		AuthMode:            opts.AuthMode,
+		TokensDir:           opts.TokensDir,
+		DefaultNamespace:    opts.DefaultNamespace,
+		WatchNamespaces:     opts.WatchNamespaces,
+		DefaultSyncInterval: opts.DefaultSyncInterval,
+		UI:                  uiFiles,
+		Version:             version.Version,
+		Log:                 log.WithName("api"),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("setting up the API server: %w", err)
+	}
+	if err := mgr.Add(srv); err != nil {
+		return nil, fmt.Errorf("adding the API server to the manager: %w", err)
+	}
+	if err := mgr.AddReadyzCheck("api", apiListening(srv)); err != nil {
+		return nil, fmt.Errorf("adding the API readiness check: %w", err)
+	}
+	return mgr, nil
+}
+
+// uiFS is the UI's build: the directory dir, else the embedded one.
+func uiFS(dir string) (fs.FS, error) {
+	if dir == "" {
+		return ui.Dist(), nil
+	}
+	st, err := os.Stat(dir)
+	if err != nil {
+		return nil, fmt.Errorf("--ui-dir: %w", err)
+	}
+	if !st.IsDir() {
+		return nil, fmt.Errorf("--ui-dir: %s is not a directory", dir)
+	}
+	return os.DirFS(dir), nil
+}
+
+// leaderElectionNamespace is the namespace of the Lease: the flag's, else
+// the pod's.
+func leaderElectionNamespace(flagValue string) (string, error) {
+	if flagValue != "" {
+		return flagValue, nil
+	}
+	b, err := os.ReadFile(namespaceFile)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", errors.New("--leader-elect needs --leader-election-namespace when meshi does not run in a pod")
+		}
+		return "", fmt.Errorf("reading the pod's namespace for the leader election: %w", err)
+	}
+	ns := strings.TrimSpace(string(b))
+	if ns == "" {
+		return "", fmt.Errorf("the pod's namespace file %s is empty; set --leader-election-namespace", namespaceFile)
+	}
+	return ns, nil
+}
+
+// apiListening is a readiness check that passes once the API server
+// listens.
+func apiListening(srv *apiserver.Server) healthz.Checker {
+	return func(*http.Request) error {
+		if srv.Addr() == nil {
+			return errors.New("the API server does not listen yet")
+		}
+		return nil
+	}
+}
+
+// cacheSynced is a readiness check that passes once the manager's cache
+// has synced its informers.
+func cacheSynced(c cache.Cache) healthz.Checker {
+	return func(req *http.Request) error {
+		ctx, cancel := context.WithTimeout(req.Context(), cacheSyncTimeout)
+		defer cancel()
+		if !c.WaitForCacheSync(ctx) {
+			return errors.New("the cache has not synced yet")
+		}
+		return nil
+	}
+}

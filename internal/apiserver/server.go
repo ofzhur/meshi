@@ -60,6 +60,10 @@ type Options struct {
 	TokensDir string
 	// DefaultNamespace is the namespace of new accounts that name none.
 	DefaultNamespace string
+	// WatchNamespaces are the namespaces meshi watches (the manager's
+	// cache holds); empty: all. Accounts are created there only, and
+	// reads of other namespaces find nothing.
+	WatchNamespaces []string
 	// DefaultSyncInterval is an account's sync interval when it sets
 	// none (15m).
 	DefaultSyncInterval time.Duration
@@ -158,6 +162,9 @@ func New(opts Options) (*Server, error) {
 	}
 	if opts.Log.GetSink() == nil {
 		opts.Log = logr.Discard()
+	}
+	if len(opts.WatchNamespaces) > 0 {
+		opts.Client = watchedClient{Client: opts.Client, namespaces: opts.WatchNamespaces}
 	}
 	s := &Server{opts: opts, reader: opts.APIReader, now: time.Now, keepalive: defaultKeepalive}
 	if s.reader == nil {

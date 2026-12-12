@@ -31,6 +31,10 @@ import (
 // DefaultConcurrency is how many calls of one account run at once.
 const DefaultConcurrency = 2
 
+// settingURL is the (hidden) setting of ump's Hetzner types that
+// overrides the API's base URL.
+const settingURL = "url"
+
 // Reasons of an Error, used as the reason of the account's Ready
 // condition.
 const (
@@ -63,6 +67,11 @@ type Options struct {
 	// Concurrency is how many calls of one account run at once;
 	// DefaultConcurrency when 0.
 	Concurrency int
+	// DefaultURLs, for development only, is the API base URL of a
+	// provider type for accounts whose Secret sets no url: hack/devserver
+	// points new accounts at its fake Hetzner APIs with it. The meshi
+	// binary never sets it, so accounts talk to the ISPs' real APIs.
+	DefaultURLs map[v1alpha1.ProviderType]string
 }
 
 // Cache builds and keeps the ump provider of each account, keyed by the
@@ -172,6 +181,9 @@ func (c *Cache) Get(ctx context.Context, acct *v1alpha1.MeshiAccount) (*Account,
 	settings, err := SettingsFromSecret(acct.Spec.Type, secret.Data)
 	if err != nil {
 		return nil, &Error{Reason: ReasonInvalidSecret, Err: fmt.Errorf("account %s: the credentials secret %s: %w", key, secretKey, err)}
+	}
+	if u := c.opts.DefaultURLs[acct.Spec.Type]; u != "" && settings[settingURL] == "" {
+		settings[settingURL] = u
 	}
 	p, err := provider.Build(string(acct.Spec.Type), acct.Name, settings, c.providerOptions(key))
 	if err != nil {

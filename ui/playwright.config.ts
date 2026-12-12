@@ -33,6 +33,9 @@ export default defineConfig({
     url: `${baseURL}/healthz`,
     reuseExistingServer: false,
     timeout: 180_000,
+    // SIGTERM lets the dev server stop meshi, envtest's kube-apiserver and
+    // etcd, and remove its temporary directory.
+    gracefulShutdown: { signal: 'SIGTERM', timeout: 30_000 },
     stdout: 'pipe',
     stderr: 'pipe',
   },

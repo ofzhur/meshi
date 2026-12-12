@@ -7,3 +7,6 @@
 export const PORT = 18080;
 export const ADMIN_TOKEN = 'e2e-admin-token';
 export const VIEWER_TOKEN = 'e2e-viewer-token';
+// The token the dev server's fake Hetzner Cloud API takes; accounts added
+// in the UI talk to that fake.
+export const CLOUD_TOKEN = 'e2e-cloud-token';

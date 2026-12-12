@@ -243,6 +243,9 @@ AccountCreate:
 
 - `namespace` defaults to `defaultNamespace`; `name` must be a DNS-1123
   subdomain of at most 40 characters (host names append the server ID).
+  When meshi watches some namespaces only (`--watch-namespaces`), a
+  namespace it does not watch is `422`, and reads of such a namespace
+  find nothing.
 - Exactly one of `credentials` and `existingSecret`. `credentials` keys
   must be fields of the type (`422` names an unknown or a missing
   required one); the API creates the Secret `<name>-credentials`

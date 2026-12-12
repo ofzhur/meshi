@@ -135,6 +135,48 @@ func TestCacheGet(t *testing.T) {
 	}
 }
 
+func TestCacheDefaultURLs(t *testing.T) {
+	cloud := fakehetzner.NewDefaultCloud("tok")
+	srv := httptest.NewServer(cloud)
+	defer srv.Close()
+	other := fakehetzner.NewDefaultCloud("tok")
+	otherSrv := httptest.NewServer(other)
+	defer otherSrv.Close()
+	c := fake.NewClientBuilder().WithScheme(scheme(t)).WithObjects(
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "no-url"}, Data: map[string][]byte{"token": []byte("tok")}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "own-url"}, Data: map[string][]byte{"token": []byte("tok"), "url": []byte(otherSrv.URL)}},
+	).Build()
+	cache := New(c, Options{DefaultURLs: map[v1alpha1.ProviderType]string{v1alpha1.ProviderHetznerCloud: srv.URL}})
+	ctx := context.Background()
+
+	// A Secret without url: the default URL is used.
+	a, err := cache.Get(ctx, account(v1alpha1.ProviderHetznerCloud, "no-url"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Provider.(provider.Inventory).List(ctx); err != nil {
+		t.Fatalf("listing through the default URL: %v", err)
+	}
+	if cloud.TotalRequests() == 0 {
+		t.Error("the default URL's fake got no request")
+	}
+
+	// A Secret with its own url keeps it.
+	acct := account(v1alpha1.ProviderHetznerCloud, "own-url")
+	acct.Name, acct.UID = "own", "uid-2"
+	b, err := cache.Get(ctx, acct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := cloud.TotalRequests()
+	if _, err := b.Provider.(provider.Inventory).List(ctx); err != nil {
+		t.Fatalf("listing through the Secret's URL: %v", err)
+	}
+	if other.TotalRequests() == 0 || cloud.TotalRequests() != before {
+		t.Errorf("the Secret's url was not used: its fake got %d requests, the default's %d more", other.TotalRequests(), cloud.TotalRequests()-before)
+	}
+}
+
 func TestCacheErrors(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme(t)).WithObjects(&corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "half"},
