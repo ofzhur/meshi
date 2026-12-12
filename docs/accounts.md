@@ -1,0 +1,769 @@
+<!--
+Copyright 2026 Oleg Zhurko
+Author: Oleg Zhurko <oleg@zhurko.de>
+SPDX-License-Identifier: Apache-2.0
+-->
+
+# ISP accounts
+
+A `MeshiAccount` (short name `macct`) is one set of credentials at one
+ISP: a Hetzner Robot web service user, or the API token of a Hetzner
+Cloud project. meshi lists the account's servers in the background and
+keeps one `MeshiHost` per server. Each account needs two objects in the
+same namespace:
+
+- a **Secret** with the credentials, under the keys of the account's
+  type, and
+- the **MeshiAccount**, which names the type and the Secret.
+
+This page covers each provider type's credentials and rate limits,
+creating and changing accounts, SSH inspection, and accounts in GitOps.
+[Concepts](concepts.md) explains how accounts, hosts and syncs fit
+together; [the resource reference](reference.md) lists every field.
+
+| Type | Lists | Secret keys | Where the credentials come from |
+|---|---|---|---|
+| `hetzner-robot` | the dedicated servers of a Robot account | `login`, `password` (optional `url`) | Robot: Settings → Web service and app settings |
+| `hetzner-cloud` | the servers of one Cloud project | `token` (optional `url`) | Cloud Console: the project → Security → API tokens |
+
+`spec.type` cannot change once the account exists. To move to another
+type, create a new account.
+
+## Hetzner Robot (`hetzner-robot`)
+
+### Create a web service user
+
+meshi talks to the Robot web service, not to the Robot web interface,
+so it needs the account's web service user rather than your Robot
+login:
+
+1. Sign in to Robot and open **Settings → Web service and app
+   settings**.
+2. Create the web service user, or set a new password for the existing
+   one. Its login looks like `#ws+AbCdEfGh`.
+3. Keep the login and the password for the Secret below.
+
+The web service user has the rights of the web service, which include
+resetting servers. Treat its password as you would the Robot account's
+own.
+
+### The Secret
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: robot-main-credentials
+  namespace: default
+type: Opaque
+stringData:
+  login: "#ws+AbCdEfGh"
+  password: "<web service password>"
+```
+
+Quote the login. In YAML an unquoted `#` starts a comment, and the
+login would be empty.
+
+### Rate limit and sync interval
+
+The Robot web service allows **200 requests per hour per account**.
+Every program that uses the same Robot account (meshi, ump, your own
+scripts) spends the same budget. Requests over the limit are refused
+with `RATE_LIMIT_EXCEEDED` until the hour's budget recovers.
+
+What meshi spends:
+
+| Work | Robot requests |
+|---|---|
+| One sync | 1 for the server list, plus 1 per ready server for its power state (cancelled servers and servers that are not ready are not asked) |
+| One refresh of a host | about 3: the server, its power and reset state, its rescue state |
+| The product catalog (hardware facts) | 1, at most once in 6 hours per account (again after meshi restarts, or after the account or its Secret changes) |
+| A power operation | about 3: read the power state, press the button or reset, read the power state again |
+| An inspection | none (SSH to the server) |
+
+A sync every `syncInterval` costs `(ready servers + 1) × 60 / interval
+in minutes` requests an hour. Keep syncs to about half of the budget, 100
+requests an hour, so that refreshes, operations and other programs have
+the rest:
+
+```
+syncInterval in minutes ≥ 0.6 × (ready servers + 1)
+```
+
+| Ready servers | Requests per sync | Per hour at the default 15m | Recommended `syncInterval` | Per hour then |
+|---|---|---|---|---|
+| 5 | 6 | 24 | `15m` (the default) | 24 |
+| 20 | 21 | 84 | `15m` (the default) | 84 |
+| 40 | 41 | 164 | `30m` | 82 |
+| 80 | 81 | 324 | `1h` | 81 |
+| 150 | 151 | 604 | `2h` | 76 |
+
+From about 190 ready servers on, one sync needs nearly the whole hour's
+budget, or more than it, whatever the interval. The listing itself still
+goes through, but Robot refuses the power-state requests over the limit:
+meshi stops asking at the first refusal, and the servers it did not ask
+keep Robot's status (`ready`) and show power `unknown`.
+
+**The first sync of a large account** also refreshes every new host,
+about 3 requests each. An account of 50 servers spends 51 requests on
+the listing and about 150 on refreshes, which is over the limit. A
+refresh that Robot refuses does not complete, and its host stays
+`Pending` until a later refresh gets through. Expect a large account to
+need an hour or two before all its hosts are `Available`; start it with
+a long `syncInterval` (`1h`) so that the refreshes get the budget, and
+shorten it afterwards.
+
+When a sync hits the limit, the account's `Synced` condition turns
+`False`, its hosts are left as they are, and meshi tries again in 5
+minutes. See [troubleshooting](troubleshooting.md#rate-limits).
+
+### Hardware facts
+
+Robot does not report a server's hardware. meshi reads it from Robot's
+product catalog by the server's product (`AX41-NVMe`): CPU model and
+cores, memory, a disk per drive. A server bought at the server auction,
+a product Hetzner no longer sells and drives added after the order are
+not in the catalog; such hosts have no or incomplete hardware facts
+until you [inspect them over SSH](#ssh-inspection).
+
+## Hetzner Cloud (`hetzner-cloud`)
+
+### Create an API token
+
+One account is one Cloud project. To create its token:
+
+1. In the Cloud Console, open the project, then **Security → API
+   tokens**, and generate a token.
+2. Choose the permission:
+   - **Read** is enough for the inventory: listing, refreshes, hardware
+     facts. Hetzner refuses power operations to such a token, and they
+     fail with Hetzner's error.
+   - **Read & Write** is needed for power operations (power on, power
+     off, reboot, reset).
+3. Copy the token; the Console shows it only once.
+
+A Read token is the safer choice when you want meshi to see the
+servers but never switch them: no one can power a server through meshi
+then, whatever meshi's own settings say.
+
+### The Secret
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: cloud-main-credentials
+  namespace: default
+type: Opaque
+stringData:
+  token: "<Hetzner Cloud API token>"
+```
+
+### Rate limit
+
+Hetzner Cloud limits API requests per project, and the limit is
+generous: Hetzner's API documentation gives 3600 requests an hour per
+project by default. All tokens of a project share it (meshi, the hcloud
+CLI, Terraform, the cloud controller manager). meshi spends little of
+it:
+
+| Work | Cloud requests |
+|---|---|
+| One sync | 1 per 50 servers (the list is paged); the power state comes with the list |
+| One refresh of a host | 2 |
+| A power operation | a few: the action, then its progress until it is done |
+
+The default `syncInterval` of 15m suits projects of any size. A
+project that hits the limit gets HTTP 429; meshi then waits 5 minutes,
+as for Robot.
+
+## The credentials Secret
+
+The Secret is in the account's namespace (`credentialsRef` names it,
+there is no namespace field). Its data keys are the settings of the
+account's type:
+
+| Type | Required keys | Optional keys |
+|---|---|---|
+| `hetzner-robot` | `login`, `password` | `url` |
+| `hetzner-cloud` | `token` | `url` |
+
+- Keys that are not settings of the type are ignored.
+- A required key that is missing, empty or only whitespace makes the
+  account `Ready=False` with a message naming the key.
+- One trailing newline is ignored (files written by an editor or
+  `echo` end with one). Other whitespace is part of the value.
+- meshi reads the Secret on every sync and every operation, so a
+  change is noticed without a restart.
+
+To create the Secret without writing the password into a file or your
+shell history:
+
+```console
+$ read -rs ROBOT_PASSWORD
+$ kubectl -n default create secret generic robot-main-credentials \
+    --from-literal=login='#ws+AbCdEfGh' \
+    --from-literal=password="$ROBOT_PASSWORD"
+$ unset ROBOT_PASSWORD
+```
+
+```console
+$ kubectl -n default create secret generic cloud-main-credentials \
+    --from-file=token=./cloud-main.token
+```
+
+### The `url` key
+
+`url` replaces the API's base URL. Leave it out to use Hetzner's:
+
+| Type | Default |
+|---|---|
+| `hetzner-robot` | `https://robot-ws.your-server.de` |
+| `hetzner-cloud` | `https://api.hetzner.cloud/v1` (keep the `/v1`) |
+
+Set it when meshi must reach Hetzner through a proxy or gateway of your
+own, and in tests: the local dev stack points accounts at fake Hetzner
+APIs this way ([development](development.md)). meshi sends the
+account's credentials to this URL, so whoever can write the Secret
+decides where they go; see [security](security.md#the-url-setting-and-outbound-requests).
+The UI's add-account form does not offer `url`.
+
+## Creating an account
+
+### With kubectl
+
+Apply the Secret and the account:
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: robot-main-credentials
+  namespace: default
+type: Opaque
+stringData:
+  login: "#ws+AbCdEfGh"
+  password: "<web service password>"
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+kind: MeshiAccount
+metadata:
+  name: robot-main
+  namespace: default
+spec:
+  type: hetzner-robot
+  credentialsRef:
+    name: robot-main-credentials
+  syncInterval: 30m
+  description: Dedicated servers of the platform team
+  hostLabels:
+    env: prod
+```
+
+```console
+$ kubectl apply -f robot-main.yaml
+$ kubectl -n default get macct
+NAME         TYPE            HOSTS   READY   SYNCED   LAST SYNC   AGE
+robot-main   hetzner-robot   12      True    True     40s         1m
+```
+
+Hosts are named `<account>-<server ID>`: `robot-main-2345678` for Robot
+server 2345678, `cloud-main-100001` for Cloud server 100001. Keep
+account names short so that host names stay readable; the API and the
+UI take names of up to 40 characters.
+
+### With the UI
+
+Open **Accounts → Add account**, choose the type, and fill in the name,
+the type's credentials and, if you like, a description, the sync
+interval, host labels and an SSH key for inspection. New accounts go
+into the UI's default namespace (the manager's `--default-namespace`,
+`default` unless you set it) unless you choose another. The UI stores
+the credentials in a Secret
+`<name>-credentials` and creates the account. The account appears at
+once; its hosts follow with the first sync. Adding accounts needs the
+`admin` role ([web UI](ui.md)).
+
+### With the API
+
+The UI uses `POST /api/v1/accounts` ([REST API](api.md#accounts)).
+Write the request to a file, so that the password does not end up in
+your shell history:
+
+```json
+{
+  "namespace": "default",
+  "name": "robot-main",
+  "type": "hetzner-robot",
+  "description": "Dedicated servers of the platform team",
+  "syncInterval": "30m",
+  "hostLabels": {"env": "prod"},
+  "credentials": {"login": "#ws+AbCdEfGh", "password": "<web service password>"}
+}
+```
+
+```console
+$ TOKEN=$(kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d)
+$ kubectl -n meshi-system port-forward svc/meshi 8080:80 &
+$ curl -sS -X POST http://localhost:8080/api/v1/accounts \
+    -H "Authorization: Bearer $TOKEN" \
+    -H 'Content-Type: application/json' \
+    --data-binary @robot-main.json
+$ rm robot-main.json
+```
+
+The answer is `201` with the account. The API creates the Secret
+`robot-main-credentials` from `credentials`, then the account.
+
+To use a Secret you created yourself, send `"existingSecret":
+"robot-main-credentials"` instead of `credentials`. Exactly one of the
+two is required.
+
+**Managed Secrets.** A Secret the API creates is labeled
+`meshi.zhurko.de/managed-by: meshi` and owned by the account: the API
+replaces its data when you rotate the credentials in the UI or the API,
+and Kubernetes deletes it with the account. A Secret you created
+yourself (`existingSecret`, or any account made with kubectl) is yours:
+meshi only reads it, never changes or deletes it, and the API refuses
+to rotate its credentials (`409`).
+
+## Account settings
+
+| Field | Default | What it does |
+|---|---|---|
+| `syncInterval` | `15m` (the manager's `--default-sync-interval`) | How often the servers are listed. A Go duration (`30m`, `1h`, `2h30m`); the API and the UI take `1m` or more, and meshi treats a shorter value set with kubectl as `1m`. For Robot, see [the rate limit](#rate-limit-and-sync-interval). |
+| `paused` | `false` | Stops the account's syncs and its hosts' operations. |
+| `description` | | Free text for the operators, up to 1024 characters. |
+| `hostLabels` | | Labels put on every host of the account, for selecting hosts. Keys under `meshi.zhurko.de/` are meshi's own: the API refuses them, and the sync worker does not apply them (nor invalid keys or values) when they are set with kubectl. |
+| `inspection` | | SSH inspection; see [below](#ssh-inspection). |
+
+A change to the spec starts a sync at once. Changes to `hostLabels`
+reach the hosts with that sync: new keys are set, and keys you removed
+from `hostLabels` are removed from the hosts.
+
+```console
+$ kubectl -n default patch macct robot-main --type merge \
+    -p '{"spec": {"syncInterval": "1h", "hostLabels": {"env": "prod", "team": "platform"}}}'
+```
+
+The same with the API (`PATCH` takes any of `description`, `paused`,
+`syncInterval`, `hostLabels`, `credentials`, `inspection`;
+`hostLabels` replaces the whole map):
+
+```console
+$ curl -sS -X PATCH http://localhost:8080/api/v1/accounts/default/robot-main \
+    -H "Authorization: Bearer $TOKEN" \
+    -H 'Content-Type: application/json' \
+    -d '{"syncInterval": "1h", "hostLabels": {"env": "prod", "team": "platform"}}'
+```
+
+## Checking an account
+
+```console
+$ kubectl -n default get macct -o wide
+NAME         TYPE            HOSTS   READY   SYNCED   LAST SYNC   PAUSED   AGE
+cloud-main   hetzner-cloud   2       True    True     4m          false    3d
+robot-main   hetzner-robot   12      True    True     11m         false    3d
+```
+
+- **Ready** is `True` when meshi read the Secret and built the
+  provider client. `False` means the Secret, a key or the type is
+  wrong; the condition's message says which.
+- **Synced** is `True` when the last listing went through. `False`
+  means it failed (credentials, rate limit, network) or the account is
+  paused.
+- `status.lastSyncTime` is the last successful listing,
+  `status.lastSyncAttempt` the last one at all, `status.lastSyncError`
+  the error of the last one (empty when it went through).
+- `status.hosts` is the number of servers the last successful listing
+  found,
+  `status.capabilities` what the provider can do (`inventory`,
+  `describe`, `power`, `hardware`, ...).
+
+```console
+$ kubectl -n default describe macct robot-main
+```
+
+[Troubleshooting](troubleshooting.md#accounts) explains each failure.
+
+## Syncing now
+
+A sync runs every `syncInterval`. To run one now, use **Sync now** on
+the account in the UI, the API:
+
+```console
+$ curl -sS -X POST http://localhost:8080/api/v1/accounts/default/robot-main/sync \
+    -H "Authorization: Bearer $TOKEN"
+```
+
+or set the `meshi.zhurko.de/sync-requested` annotation to a new value.
+Any new value asks for a sync; the time is a good one:
+
+```console
+$ kubectl -n default annotate macct robot-main --overwrite \
+    meshi.zhurko.de/sync-requested="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+```
+
+When the sync has run, `status.lastSyncRequest` holds the value it
+answered. A requested sync runs at once, even during the 5-minute wait
+after a rate limit, and a paused account ignores it. On a Robot account,
+every sync spends requests; see [the rate
+limit](#rate-limit-and-sync-interval).
+
+## Pausing an account
+
+```console
+$ kubectl -n default patch macct robot-main --type merge -p '{"spec": {"paused": true}}'
+```
+
+While an account is paused:
+
+- no sync runs; `Synced` is `False` with the reason `Paused`;
+- its hosts stay as they are: nothing becomes `Missing`;
+- operations wait: the API refuses them (`409`), and a request made by
+  annotation stays `Pending` with a message saying the account is
+  paused, until you resume it.
+
+Pause an account while you change its credentials at the ISP, during
+ISP maintenance, or to stop all operations on its servers. Set
+`paused` back to `false` (or choose **Resume** on the account in the
+UI) and a sync runs at once.
+
+## Rotating credentials
+
+meshi reads the Secret on every sync and operation and builds a new
+client when the Secret changed, so a rotation needs no restart: change
+the Secret and the next sync uses the new credentials.
+
+**Hetzner Cloud** (no gap: two tokens can be valid at once):
+
+1. Create a new token in the project (Security → API tokens).
+2. Put it into the Secret:
+
+   ```console
+   $ kubectl -n default create secret generic cloud-main-credentials \
+       --from-file=token=./cloud-main.token --dry-run=client -o yaml | kubectl apply -f -
+   ```
+
+3. [Sync now](#syncing-now) and check that `Synced` is `True`.
+4. Delete the old token in the Cloud Console.
+
+**Hetzner Robot** (the old password stops working when you set a new
+one, so be quick or pause the account first):
+
+1. Set a new password for the web service user in Robot (Settings →
+   Web service and app settings).
+2. Put it into the Secret:
+
+   ```console
+   $ read -rs ROBOT_PASSWORD
+   $ kubectl -n default create secret generic robot-main-credentials \
+       --from-literal=login='#ws+AbCdEfGh' --from-literal=password="$ROBOT_PASSWORD" \
+       --dry-run=client -o yaml | kubectl apply -f -
+   $ unset ROBOT_PASSWORD
+   ```
+
+3. Sync now and check that `Synced` is `True`.
+
+For an account whose Secret meshi manages (created in the UI or with
+`credentials` in the API), rotate in the UI (**Edit** on the account)
+or with the API. The API replaces all of the managed Secret's data with
+what you send, so send every key the account needs (`login` and
+`password` for Robot, and `url` if the account uses one). Put
+`{"credentials": {"token": "<new token>"}}` into a file and send it:
+
+```console
+$ curl -sS -X PATCH http://localhost:8080/api/v1/accounts/default/cloud-main \
+    -H "Authorization: Bearer $TOKEN" \
+    -H 'Content-Type: application/json' \
+    --data-binary @new-credentials.json
+$ rm new-credentials.json
+```
+
+## Deleting an account
+
+```console
+$ kubectl -n default delete macct robot-main
+```
+
+or **Delete** in the UI, or `DELETE /api/v1/accounts/default/robot-main`.
+
+- The account's hosts go with it: they are owned by the account, and
+  Kubernetes deletes them. Their labels, descriptions and operation
+  history go too.
+- A Secret meshi manages goes with the account. A Secret you created
+  stays; delete it yourself.
+- Nothing changes at the ISP: the servers keep running, and the
+  credentials stay valid until you revoke them there (delete the Cloud
+  token, change the Robot web service password).
+
+To stop syncing but keep the hosts, [pause](#pausing-an-account) the
+account instead.
+
+## SSH inspection
+
+The ISPs' APIs know a server's hardware only roughly (Robot's catalog)
+or not in detail (Cloud server types). An inspection logs in to the
+server over SSH with a key you provide, runs read-only commands and
+records what it finds: CPU model, cores and threads, memory, every disk
+with its size, type, model and serial number, and the network
+interfaces with their MAC addresses and speeds. Facts from an
+inspection (source `ssh`) take precedence over the provider's and are
+never replaced by a refresh.
+
+### 1. Generate a key
+
+Use a key for meshi alone, without a passphrase (meshi cannot enter
+one):
+
+```console
+$ ssh-keygen -t ed25519 -N '' -C meshi-inspect -f ./meshi-inspect
+```
+
+OpenSSH and PEM private keys of the types ed25519, ECDSA and RSA work.
+
+### 2. Authorize it on the servers
+
+meshi logs in at each host's IPv4 address, on port 22 unless you set
+another, as `root` unless you set another user.
+
+The inspection only reads files and runs commands that an ordinary
+user may read and run on common Linux systems, so it does not need
+root. A dedicated unprivileged user limits what the key can do if it
+ever leaks. (Should a fact come out empty for that user, a disk's serial
+number say, check what the user may read on that system.) To create the
+user on a server:
+
+```console
+# useradd -m -s /bin/sh meshi
+# install -d -m 700 -o meshi -g meshi /home/meshi/.ssh
+# echo 'restrict,from="198.51.100.7" ssh-ed25519 AAAAC3Nza... meshi-inspect' > /home/meshi/.ssh/authorized_keys
+# chown meshi:meshi /home/meshi/.ssh/authorized_keys && chmod 600 /home/meshi/.ssh/authorized_keys
+```
+
+`restrict` turns off forwarding and terminals, which the inspection
+does not use; `from=` admits the key only from your cluster's egress
+address (`198.51.100.7` here). Give the user no sudo rights. meshi runs
+`sh -s` and sends the script on its standard input, so the server needs
+`sh`, and the user's login shell must run commands (not `nologin`).
+
+To use root instead, add the public key to root's `authorized_keys`
+(`ssh-copy-id -i ./meshi-inspect.pub root@203.0.113.11`). For new
+servers, select the key when you order or create them (Robot's key
+management, the Cloud project's SSH keys), so that they have it from
+the start.
+
+Firewalls in front of the servers (the Robot firewall, Hetzner Cloud
+Firewalls, the servers' own) must let SSH in from the cluster's egress
+addresses.
+
+### 3. Store the key in a Secret
+
+The private key goes into a Secret of type `kubernetes.io/ssh-auth`,
+under the key `ssh-privatekey`, in the account's namespace:
+
+```console
+$ kubectl -n default create secret generic robot-main-ssh \
+    --type=kubernetes.io/ssh-auth \
+    --from-file=ssh-privatekey=./meshi-inspect
+```
+
+With the API you skip this step: it creates the Secret from the key you
+send (below).
+
+### 4. Turn inspection on
+
+```yaml
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+kind: MeshiAccount
+metadata:
+  name: robot-main
+  namespace: default
+spec:
+  type: hetzner-robot
+  credentialsRef:
+    name: robot-main-credentials
+  inspection:
+    sshKeyRef:
+      name: robot-main-ssh
+    user: meshi      # default: root
+    port: 22         # default: 22
+    auto: true       # inspect hosts by themselves; default: false
+```
+
+With the API, send the private key itself and the API creates the
+Secret `<name>-ssh` (it checks that the key parses and has no
+passphrase):
+
+```console
+$ jq -n --rawfile key ./meshi-inspect \
+    '{inspection: {sshPrivateKey: $key, user: "meshi", port: 22, auto: true}}' |
+  curl -sS -X PATCH http://localhost:8080/api/v1/accounts/default/robot-main \
+    -H "Authorization: Bearer $TOKEN" \
+    -H 'Content-Type: application/json' \
+    --data-binary @-
+```
+
+or name a Secret you created: `{"inspection": {"existingSecret":
+"robot-main-ssh", "user": "meshi"}}`. `{"inspection": null}` turns
+inspection off and deletes a Secret the API created for it.
+
+Once the key is in a Secret, delete the private key file
+(`rm ./meshi-inspect`); keep the public key to authorize it on new
+servers.
+
+### Running inspections
+
+- **On request:** the `inspect` operation, from the host's page in the
+  UI, `POST /api/v1/hosts/default/robot-main-2345678/actions` with
+  `{"action": "inspect"}`, or the operation annotation
+  ([hosts](hosts.md#with-kubectl-annotate)).
+- **By itself**, with `auto: true`: meshi inspects every host of the
+  account that is on, has an IPv4 address and has no facts from an
+  inspection yet. A host whose inspection failed is not tried again by
+  itself within the hour. The account's syncs ask for these
+  inspections, so they start with the next sync (at once when you have
+  just changed the account).
+
+A host without an IPv4 address cannot be inspected: meshi logs in at
+that address only.
+
+An inspection takes at most 60 seconds. Its outcome is in the host's
+`status.inspection` (`hostKey`, `lastInspected`, `lastError`), its
+`Inspected` condition and `status.lastOperation`.
+
+### What an inspection runs
+
+One POSIX shell script of read-only commands. It reads:
+
+- `uname -m` (the architecture),
+- `/proc/cpuinfo`, `nproc`, and `lscpu -J` where it is installed (the
+  CPU),
+- `/proc/meminfo` (the memory),
+- `lsblk -J -b -d -o NAME,SIZE,ROTA,TYPE,TRAN,MODEL,SERIAL` (the
+  disks; loop, RAM, ROM and zram devices are left out),
+- `/sys/class/net/*/address` and `/sys/class/net/*/speed` (the network
+  interfaces).
+
+It writes nothing, installs nothing and changes no setting. The script
+is `inspect.Script` in `internal/inspect/inspect.go`.
+
+### Host keys
+
+The first inspection of a host trusts the SSH host key the server
+presents and records its SHA256 fingerprint in
+`status.inspection.hostKey`. Every later inspection compares: a server
+that answers with another key is refused, never accepted, and the
+inspection fails with a message such as
+
+```
+inspecting 203.0.113.11:22: the SSH host key differs from the recorded one:
+the server answers with SHA256:Xb9..., the first inspection recorded SHA256:4fQ...;
+refusing to log in (if the server was reinstalled, clear status.inspection.hostKey of its MeshiHost)
+```
+
+A new host key is expected after a reinstall. Anything else (the same
+system, a different key) can mean that someone is between meshi and the
+server; find out before you trust the new key. To check the recorded
+fingerprint against the server, compare it with
+
+```console
+# for k in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$k"; done
+```
+
+on the server (through the ISP's console, or a connection you trust).
+When you trust the new key, clear the recorded one; the next inspection
+records the new key:
+
+```console
+$ kubectl -n default patch mhost robot-main-2345678 --subresource=status --type=json \
+    -p '[{"op": "remove", "path": "/status/inspection/hostKey"}]'
+```
+
+This is the only supported way to reset a host key. `--subresource`
+needs kubectl 1.24 or newer, and you need `patch` on
+`meshihosts/status`. The trust model is described in
+[security](security.md#ssh-inspection).
+
+## Accounts in GitOps
+
+A MeshiAccount is a plain custom resource and belongs in git like any
+other. Its Secret does not: keep the credentials in a secret manager or
+encrypt them, and let the cluster produce the Secret.
+
+**External Secrets Operator**, from a secret store you have configured:
+
+```yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: robot-main-credentials
+  namespace: default
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: vault
+  target:
+    name: robot-main-credentials
+  data:
+    - secretKey: login
+      remoteRef:
+        key: hetzner/robot-main
+        property: login
+    - secretKey: password
+      remoteRef:
+        key: hetzner/robot-main
+        property: password
+```
+
+**Sealed Secrets**: write the Secret as above, seal it with
+`kubeseal --format yaml < robot-main-credentials.yaml >
+robot-main-credentials.sealed.yaml`, and commit the sealed one only.
+SOPS-encrypted Secrets (Flux) work the same way.
+
+Then commit the account:
+
+```yaml
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+kind: MeshiAccount
+metadata:
+  name: robot-main
+  namespace: default
+spec:
+  type: hetzner-robot
+  credentialsRef:
+    name: robot-main-credentials
+  syncInterval: 30m
+  hostLabels:
+    env: prod
+  inspection:
+    sshKeyRef:
+      name: robot-main-ssh
+    user: meshi
+```
+
+The SSH key Secret (`kubernetes.io/ssh-auth`, key `ssh-privatekey`)
+comes from the secret manager the same way.
+
+- Rotation is a change in the secret manager. The operator updates the
+  Secret, and meshi uses it from the next sync on.
+- An account that git manages is changed in git. Changes made in the UI
+  or the API (pause, description, sync interval, host labels) to fields
+  that git sets are undone by your GitOps tool when it next applies the
+  account. Sync now only sets an annotation that git does not hold.
+- Do not create such accounts with `credentials` in the API: the
+  Secret it creates is meshi's, not your secret manager's.
+- Hosts are not in git: meshi creates them. Select them by the
+  account's `hostLabels` and the system labels ([hosts](hosts.md#finding-hosts)).
+
+## See also
+
+- [Hosts](hosts.md): the inventory, labels, operations.
+- [Security](security.md): who can read the credentials, the `url`
+  setting, the SSH trust model.
+- [Troubleshooting](troubleshooting.md): accounts that are not `Ready`
+  or not `Synced`, rate limits, failed inspections.
+- ump's [provider accounts](https://github.com/ofzhur/ump/blob/main/docs/providers.md)
+  and [ISP pages](https://github.com/ofzhur/ump/blob/main/docs/isps.md):
+  what each provider does in detail.

@@ -75,7 +75,7 @@ flowchart LR
   user(("operator"))
 
   acct --> sync
-  sync -- "list, describe (ump)" --> isp
+  sync -- "list (ump)" --> isp
   sync -- "create, update" --> host
   ops -- "power, describe (ump)" --> isp
   ops -. "inspect (SSH)" .-> srv
@@ -134,9 +134,9 @@ A minute later the account's servers are in the inventory:
 
 ```console
 $ kubectl get mhost
-NAME                ACCOUNT      SERVER      IPV4          PRODUCT   LOCATION   CORES   MEMORY   POWER   PHASE       AGE
-cloud-main-100001   cloud-main   web-01      203.0.113.11  cpx31     fsn1       4       8Gi      on      Available   1m
-cloud-main-100002   cloud-main   worker-01   203.0.113.12  ccx33     nbg1       8       32Gi     on      Available   1m
+NAME                ACCOUNT      SERVER      IPV4           PRODUCT   LOCATION   CORES   MEMORY   POWER   PHASE       AGE
+cloud-main-100001   cloud-main   web-01      203.0.113.11   cpx31     fsn1       4       8Gi      on      Available   1m
+cloud-main-100002   cloud-main   worker-01   203.0.113.12   ccx33     nbg1       8       32Gi     on      Available   1m
 ```
 
 [Getting started](docs/getting-started.md) walks through this with
