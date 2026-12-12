@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/auth/audit"
 )
 
 const (
@@ -60,6 +61,11 @@ type testEnv struct {
 	handler http.Handler
 	dir     string
 	clock   *fakeClock
+	// audit holds the events the server recorded (unless the test gave
+	// its own Recorder); logs its log lines, at V(1) too (unless the test
+	// gave its own Log).
+	audit *audit.MemoryRecorder
+	logs  *lineLog
 }
 
 type fakeClock struct {
@@ -127,10 +133,13 @@ func newEnvWith(t *testing.T, cfg envConfig, objs ...client.Object) *testEnv {
 		WithObjects(objs...).
 		WithInterceptorFuncs(funcs).
 		Build()
+	rec, logs := &audit.MemoryRecorder{}, &lineLog{}
 	opts := Options{
 		Client:    c,
 		TokensDir: dir,
 		Version:   "v0.1.0-test",
+		Recorder:  rec,
+		Log:       logs.logger(),
 	}
 	if cfg.opts != nil {
 		cfg.opts(&opts)
@@ -139,10 +148,10 @@ func newEnvWith(t *testing.T, cfg envConfig, objs ...client.Object) *testEnv {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	// What New made (the token store, the throttle) reads srv.now.
 	clock := &fakeClock{now: t0}
 	srv.now = clock.Now
-	srv.tokens.now = clock.Now
-	return &testEnv{t: t, srv: srv, client: c, handler: srv.Handler(), dir: dir, clock: clock}
+	return &testEnv{t: t, srv: srv, client: c, handler: srv.Handler(), dir: dir, clock: clock, audit: rec, logs: logs}
 }
 
 func writeFile(t testing.TB, path, content string) {
@@ -153,7 +162,8 @@ func writeFile(t testing.TB, path, content string) {
 }
 
 // do sends a request with a token ("" for none) and a body (a string is
-// sent as it is, anything else as JSON).
+// sent as it is, anything else as JSON). Without a token it sends the
+// CSRF header, as the UI does; with one it does not, as scripts do.
 func (e *testEnv) do(method, path, token string, body any) *httptest.ResponseRecorder {
 	e.t.Helper()
 	var r io.Reader
@@ -174,6 +184,8 @@ func (e *testEnv) do(method, path, token string, body any) *httptest.ResponseRec
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	} else {
+		req.Header.Set(CSRFHeader, "1")
 	}
 	rec := httptest.NewRecorder()
 	e.handler.ServeHTTP(rec, req)

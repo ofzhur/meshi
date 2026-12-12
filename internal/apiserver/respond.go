@@ -12,15 +12,22 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
+	"github.com/ofzhur/meshi/internal/auth/authz"
+	"github.com/ofzhur/meshi/internal/auth/ratelimit"
 )
 
 // maxBodyBytes is the largest request body the API reads.
 const maxBodyBytes = 1 << 20
 
-// Error codes of the API's error answers (docs/api.md).
+// Error codes of the API's error answers (docs/api.md). The codes of
+// authentication and authorization (invalid_token, session_ended,
+// too_many_failures, ...) are authz's Code constants.
 const (
 	CodeBadRequest       = "bad_request"
 	CodeUnauthorized     = "unauthorized"
@@ -33,11 +40,32 @@ const (
 	CodeUnavailable      = "unavailable"
 )
 
-// apiError is an error answer: its HTTP status, code and message.
+// apiError is an error answer: its HTTP status, code and message, and
+// what the answer adds for some codes.
 type apiError struct {
 	Status  int
 	Code    string
 	Message string
+	// Reason details the code of a 401: why a session ended.
+	Reason string
+	// Permission and Namespace name what a 403 lacks: the permission, and
+	// the namespace where the principal lacks it ("" when the route needs
+	// it in some namespace).
+	Permission string
+	Namespace  string
+	// RetryAfter, when set, becomes the Retry-After header (429, 503).
+	RetryAfter time.Duration
+
+	// denial makes the answer an access.denied audit event. A 404 for a
+	// namespace the principal cannot read carries one too, but shows
+	// nothing of it.
+	denial *denial
+}
+
+// denial is a refusal for a permission the principal lacks.
+type denial struct {
+	permission authz.Permission
+	namespace  string
 }
 
 func (e *apiError) Error() string { return e.Code + ": " + e.Message }
@@ -74,14 +102,31 @@ type errorBody struct {
 type errorDetail struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// Reason details a 401: why a session ended (idle, absolute, ...).
+	Reason string `json:"reason,omitempty"`
+	// Permission and Namespace name what a 403 lacks.
+	Permission string `json:"permission,omitempty"`
+	Namespace  string `json:"namespace,omitempty"`
 }
 
 // asAPIError maps an error to the answer it makes: an apiError as it is,
-// the Kubernetes API's refusals to their codes, anything else internal.
+// an authz.RuleError and an authz.AuthError with their status, code,
+// reason, permission and namespace, the Kubernetes API's refusals to
+// their codes, anything else internal.
 func asAPIError(err error) *apiError {
 	var ae *apiError
 	if errors.As(err, &ae) {
 		return ae
+	}
+	var re *authz.RuleError
+	if errors.As(err, &re) {
+		out := fromAuthError(&re.AuthError)
+		out.Permission, out.Namespace = string(re.Permission), re.Namespace
+		return out
+	}
+	var aue *authz.AuthError
+	if errors.As(err, &aue) {
+		return fromAuthError(aue)
 	}
 	var mbe *http.MaxBytesError
 	if errors.As(err, &mbe) {
@@ -98,6 +143,24 @@ func asAPIError(err error) *apiError {
 		return errBadRequest("%s", apiStatusMessage(err))
 	}
 	return newError(http.StatusInternalServerError, CodeInternal, "%s", err.Error())
+}
+
+// fromAuthError is the answer of a refused authentication or
+// authorization.
+func fromAuthError(e *authz.AuthError) *apiError {
+	status := e.Status
+	if status == 0 {
+		status = http.StatusUnauthorized
+	}
+	code := e.Code
+	if code == "" {
+		code = CodeUnauthorized
+	}
+	msg := e.Message
+	if msg == "" {
+		msg = http.StatusText(status)
+	}
+	return &apiError{Status: status, Code: code, Message: msg, Reason: e.Reason, RetryAfter: e.RetryAfter}
 }
 
 // apiStatusMessage is the message of a Kubernetes API error.
@@ -124,13 +187,23 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_, _ = w.Write(buf.Bytes())
 }
 
-// writeError answers an error as JSON.
+// writeError answers an error as JSON: a 401 with WWW-Authenticate, a
+// 429 or 503 that says when to come back with Retry-After (in seconds).
 func writeError(w http.ResponseWriter, err error) {
 	ae := asAPIError(err)
 	if ae.Status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="meshi"`)
 	}
-	writeJSON(w, ae.Status, errorBody{Error: errorDetail{Code: ae.Code, Message: ae.Message}})
+	if ae.RetryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(ae.RetryAfter)))
+	}
+	writeJSON(w, ae.Status, errorBody{Error: errorDetail{
+		Code:       ae.Code,
+		Message:    ae.Message,
+		Reason:     ae.Reason,
+		Permission: ae.Permission,
+		Namespace:  ae.Namespace,
+	}})
 }
 
 // decodeBody reads a JSON request body into v strictly: the content type
