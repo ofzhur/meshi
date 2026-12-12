@@ -53,10 +53,19 @@ type MeshiAccountSpec struct {
 	// base URL (a proxy, a test).
 	CredentialsRef SecretReference `json:"credentialsRef"`
 
-	// SyncInterval is how often the account's servers are listed. The
+	// No "format: duration" on SyncInterval: the API server's check of
+	// that format takes values such as 1d that metav1.Duration cannot
+	// decode, and one such account would break every typed list and
+	// watch of MeshiAccounts. The rule below takes what Go parses only.
+
+	// SyncInterval is how often the account's servers are listed: a Go
+	// duration (units h, m, s, ms, us, ns) of at least 1m, e.g. 15m or
+	// 1h30m. The
 	// default is the manager's (15m). Hetzner Robot allows 200 requests
 	// an hour per account; a listing costs one plus one per server.
-	// +kubebuilder:validation:Format=duration
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:XValidation:rule=`self.matches('^[+]?(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|ms|s|m|h))+$') && duration(self) >= duration('1m')`,message="must be a Go duration of at least 1m (e.g. 15m, 1h30m)"
 	// +optional
 	SyncInterval *metav1.Duration `json:"syncInterval,omitempty"`
 
@@ -70,14 +79,21 @@ type MeshiAccountSpec struct {
 	Description string `json:"description,omitempty"`
 
 	// HostLabels are put on every MeshiHost of the account, for host
-	// selectors. Keys under meshi.zhurko.de/ are meshi's own and refused.
+	// selectors: at most 64, each a valid label key and value. Keys
+	// under meshi.zhurko.de are meshi's own and refused. A value that is
+	// no valid label value is not put on the hosts (and taken off them).
+	// Changes reach the hosts with the next sync.
+	// +kubebuilder:validation:MaxProperties=64
+	// +kubebuilder:validation:XValidation:rule=`self.all(k, !k.matches('^([^/]*[.])?meshi[.]zhurko[.]de(/|$)'))`,message="keys under meshi.zhurko.de are meshi's own"
+	// +kubebuilder:validation:XValidation:rule=`self.all(k, k.size() <= 317 && k.matches('^([a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$'))`,message="keys must be label keys: an optional DNS subdomain and '/', then at most 63 letters, digits, '-', '_' or '.', beginning and ending with a letter or digit"
+	// +kubebuilder:validation:XValidation:rule=`self.all(k, self[k].size() <= 63)`,message="values must be at most 63 characters"
 	// +optional
 	HostLabels map[string]string `json:"hostLabels,omitempty"`
 
 	// Inspection, when set, lets meshi log in to the account's servers
 	// over SSH with a key and read what hardware they have (read-only
-	// commands: /proc, lsblk, ip). Hosts are inspected on request, and
-	// by themselves when Auto is set.
+	// commands: uname, nproc, lscpu, lsmem, lsblk, /proc and /sys). Hosts
+	// are inspected on request, and by themselves when Auto is set.
 	// +optional
 	Inspection *InspectionSpec `json:"inspection,omitempty"`
 }
@@ -100,20 +116,25 @@ type InspectionSpec struct {
 	// +optional
 	Port int32 `json:"port,omitempty"`
 
-	// Auto inspects, by itself, every running host of the account whose
-	// hardware no inspection has read yet.
+	// Auto has the sync worker ask for an inspection of every host of
+	// the account whose hardware no inspection has read yet: listed,
+	// powered on, with an IPv4 address and its details read, not claimed,
+	// with no operation asked for, and not within an hour of a failed
+	// inspection.
 	// +optional
 	Auto bool `json:"auto,omitempty"`
 }
 
 // MeshiAccountStatus is what the last syncs of the account found.
 type MeshiAccountStatus struct {
-	// ObservedGeneration is the generation the status is about.
+	// ObservedGeneration is the generation of the spec the last sync
+	// worked from.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
-	// Conditions: Ready (credentials resolved and the provider built) and
-	// Synced (the last listing went through).
+	// Conditions: Ready (credentials resolved, the provider built, and
+	// the provider did not refuse the credentials) and Synced (the last
+	// sync went through).
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -127,8 +148,8 @@ type MeshiAccountStatus struct {
 	// +optional
 	LastSyncAttempt *metav1.Time `json:"lastSyncAttempt,omitempty"`
 
-	// LastSyncError is the error of the last listing; empty when it went
-	// through.
+	// LastSyncError is the error of the last sync, at most 4096 bytes;
+	// empty when it went through.
 	// +optional
 	LastSyncError string `json:"lastSyncError,omitempty"`
 
@@ -142,7 +163,7 @@ type MeshiAccountStatus struct {
 	Hosts int32 `json:"hosts,omitempty"`
 
 	// Capabilities are what ump says the account's provider can do
-	// (inventory, describe, power, rescue, rename, rdns, hardware).
+	// (inventory, describe, rename, rdns, power, rescue, hardware).
 	// +optional
 	Capabilities []string `json:"capabilities,omitempty"`
 }
@@ -166,7 +187,8 @@ type MeshiAccount struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	Spec   MeshiAccountSpec   `json:"spec,omitempty"`
+	// +required
+	Spec   MeshiAccountSpec   `json:"spec"`
 	Status MeshiAccountStatus `json:"status,omitempty"`
 }
 

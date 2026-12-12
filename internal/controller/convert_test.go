@@ -86,6 +86,35 @@ func TestHostLabels(t *testing.T) {
 	}
 }
 
+// TestHostLabelsBecomeInvalid: a key of hostLabels whose value becomes
+// invalid is removed from the hosts like a key that left hostLabels; it
+// is not left behind with its old value and forgotten.
+func TestHostLabelsBecomeInvalid(t *testing.T) {
+	acct := testAccount()
+	m := provider.Machine{ID: "2345601"}
+	acct.Spec.HostLabels = map[string]string{"env": "prod", "pool": "general"}
+	labels, applied := hostLabels(map[string]string{"operator": "kept"}, acct, m, "", "")
+	if labels["env"] != "prod" || applied != "env,pool" {
+		t.Fatalf("labels %v, applied %q", labels, applied)
+	}
+
+	acct.Spec.HostLabels = map[string]string{"env": "has space", "pool": "general"}
+	labels, applied = hostLabels(labels, acct, m, "", applied)
+	if v, ok := labels["env"]; ok {
+		t.Errorf("env = %q kept although its value is now invalid (labels %v)", v, labels)
+	}
+	if labels["pool"] != "general" || labels["operator"] != "kept" || applied != "pool" {
+		t.Errorf("labels %v, applied %q", labels, applied)
+	}
+
+	// valid again: back on the hosts
+	acct.Spec.HostLabels = map[string]string{"env": "staging", "pool": "general"}
+	labels, applied = hostLabels(labels, acct, m, "", applied)
+	if labels["env"] != "staging" || applied != "env,pool" {
+		t.Errorf("labels %v, applied %q", labels, applied)
+	}
+}
+
 func TestSystemLabelsSanitized(t *testing.T) {
 	acct := testAccount()
 	m := provider.Machine{ID: "x/1", Location: "FSN1 DC14", Product: "Server Auction"}
@@ -118,8 +147,15 @@ func TestPowerReadSince(t *testing.T) {
 			at := metav1.NewTime(finished)
 			h.Status.LastOperation.FinishedAt = &at
 		}
+		if state == v1alpha1.OperationRunning {
+			at := metav1.NewTime(t0.Add(-time.Minute))
+			h.Status.LastOperation.StartedAt = &at
+		}
 		return h
 	}
+	// a Running record left by a meshi that stopped mid-operation
+	stale := op(v1alpha1.ActionPowerOff, v1alpha1.OperationRunning, time.Time{})
+	stale.Status.LastOperation.StartedAt.Time = t0.Add(-OperationTimeout - time.Minute)
 	cases := []struct {
 		name string
 		h    *v1alpha1.MeshiHost
@@ -128,6 +164,7 @@ func TestPowerReadSince(t *testing.T) {
 		{"no operation", &v1alpha1.MeshiHost{}, false},
 		{"refresh", op(v1alpha1.ActionRefresh, v1alpha1.OperationSucceeded, t0.Add(time.Minute)), false},
 		{"running power-off", op(v1alpha1.ActionPowerOff, v1alpha1.OperationRunning, time.Time{}), true},
+		{"power-off running for longer than an operation may", stale, false},
 		{"power-off after the listing", op(v1alpha1.ActionPowerOff, v1alpha1.OperationSucceeded, t0.Add(2*time.Second)), true},
 		{"power-off in the listing's second", op(v1alpha1.ActionPowerOff, v1alpha1.OperationSucceeded, t0), true},
 		{"power-off before the listing", op(v1alpha1.ActionPowerOff, v1alpha1.OperationSucceeded, t0.Add(-time.Second)), false},

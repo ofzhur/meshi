@@ -76,11 +76,6 @@ const RequestedBy = "meshi"
 // (client.MatchingFields{IndexHostAccount: name}).
 const IndexHostAccount = "spec.accountRef.name"
 
-// annotationHostLabels on a MeshiHost lists, comma-separated, the label
-// keys the sync worker put on it from its account's hostLabels, so that
-// it can remove those the account no longer has.
-const annotationHostLabels = v1alpha1.Domain + "/host-labels"
-
 // Clock tells the time.
 type Clock interface {
 	Now() time.Time

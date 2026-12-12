@@ -12,6 +12,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	_ "embed" // the recordings
+	"encoding/binary"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -59,6 +61,7 @@ type Server struct {
 	ln         net.Listener
 	mu         sync.Mutex
 	cfg        *ssh.ServerConfig
+	hostSigner ssh.Signer
 	hostKey    string
 	output     string
 	exitStatus uint32
@@ -111,6 +114,58 @@ func (s *Server) RotateHostKey() error {
 	if err != nil {
 		return fmt.Errorf("making the host key signer: %w", err)
 	}
+	cfg := s.config(signer)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cfg, s.hostSigner, s.hostKey = cfg, signer, ssh.FingerprintSHA256(signer.PublicKey())
+	return nil
+}
+
+// PresentCertificate makes the server offer, besides its host key, a
+// certificate of that key signed by a CA of its own, as sshd does with
+// HostCertificate; clients that prefer certificates get it. Every call
+// issues a new certificate (another serial, another validity) of the
+// same key, as a renewal does.
+func (s *Server) PresentCertificate() error {
+	_, caKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return fmt.Errorf("generating a CA key: %w", err)
+	}
+	ca, err := ssh.NewSignerFromKey(caKey)
+	if err != nil {
+		return fmt.Errorf("making the CA signer: %w", err)
+	}
+	s.mu.Lock()
+	hostSigner := s.hostSigner
+	s.mu.Unlock()
+	serial := make([]byte, 8)
+	if _, err := rand.Read(serial); err != nil {
+		return err
+	}
+	now := time.Now()
+	cert := &ssh.Certificate{
+		Key: hostSigner.PublicKey(), Serial: binary.BigEndian.Uint64(serial), CertType: ssh.HostCert,
+		KeyId: "inspecttest", ValidPrincipals: []string{s.Host},
+		ValidAfter: uint64(now.Add(-time.Minute).Unix()), ValidBefore: uint64(now.Add(time.Hour).Unix()),
+	}
+	if err := cert.SignCert(rand.Reader, ca); err != nil {
+		return fmt.Errorf("signing the host certificate: %w", err)
+	}
+	certSigner, err := ssh.NewCertSigner(cert, hostSigner)
+	if err != nil {
+		return fmt.Errorf("making the host certificate signer: %w", err)
+	}
+	cfg := s.config(hostSigner)
+	cfg.AddHostKey(certSigner)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cfg = cfg
+	return nil
+}
+
+// config is the server's configuration with a host key: it lets
+// ClientSigner's key in.
+func (s *Server) config(hostKey ssh.Signer) *ssh.ServerConfig {
 	allowed := s.ClientSigner.PublicKey().Marshal()
 	cfg := &ssh.ServerConfig{
 		PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
@@ -120,11 +175,8 @@ func (s *Server) RotateHostKey() error {
 			return nil, errors.New("unknown key")
 		},
 	}
-	cfg.AddHostKey(signer)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.cfg, s.hostKey = cfg, ssh.FingerprintSHA256(signer.PublicKey())
-	return nil
+	cfg.AddHostKey(hostKey)
+	return cfg
 }
 
 // HostKeyFingerprint is the SHA256 fingerprint of the server's host key.

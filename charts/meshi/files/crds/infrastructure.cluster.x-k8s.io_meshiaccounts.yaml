@@ -97,19 +97,35 @@ spec:
                   type: string
                 description: |-
                   HostLabels are put on every MeshiHost of the account, for host
-                  selectors. Keys under meshi.zhurko.de/ are meshi's own and refused.
+                  selectors: at most 64, each a valid label key and value. Keys
+                  under meshi.zhurko.de are meshi's own and refused. A value that is
+                  no valid label value is not put on the hosts (and taken off them).
+                  Changes reach the hosts with the next sync.
+                maxProperties: 64
                 type: object
+                x-kubernetes-validations:
+                - message: keys under meshi.zhurko.de are meshi's own
+                  rule: self.all(k, !k.matches('^([^/]*[.])?meshi[.]zhurko[.]de(/|$)'))
+                - message: 'keys must be label keys: an optional DNS subdomain and
+                    ''/'', then at most 63 letters, digits, ''-'', ''_'' or ''.'',
+                    beginning and ending with a letter or digit'
+                  rule: self.all(k, k.size() <= 317 && k.matches('^([a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$'))
+                - message: values must be at most 63 characters
+                  rule: self.all(k, self[k].size() <= 63)
               inspection:
                 description: |-
                   Inspection, when set, lets meshi log in to the account's servers
                   over SSH with a key and read what hardware they have (read-only
-                  commands: /proc, lsblk, ip). Hosts are inspected on request, and
-                  by themselves when Auto is set.
+                  commands: uname, nproc, lscpu, lsmem, lsblk, /proc and /sys). Hosts
+                  are inspected on request, and by themselves when Auto is set.
                 properties:
                   auto:
                     description: |-
-                      Auto inspects, by itself, every running host of the account whose
-                      hardware no inspection has read yet.
+                      Auto has the sync worker ask for an inspection of every host of
+                      the account whose hardware no inspection has read yet: listed,
+                      powered on, with an IPv4 address and its details read, not claimed,
+                      with no operation asked for, and not within an hour of a failed
+                      inspection.
                     type: boolean
                   port:
                     default: 22
@@ -142,11 +158,17 @@ spec:
                 type: boolean
               syncInterval:
                 description: |-
-                  SyncInterval is how often the account's servers are listed. The
+                  SyncInterval is how often the account's servers are listed: a Go
+                  duration (units h, m, s, ms, us, ns) of at least 1m, e.g. 15m or
+                  1h30m. The
                   default is the manager's (15m). Hetzner Robot allows 200 requests
                   an hour per account; a listing costs one plus one per server.
-                format: duration
+                maxLength: 64
                 type: string
+                x-kubernetes-validations:
+                - message: must be a Go duration of at least 1m (e.g. 15m, 1h30m)
+                  rule: self.matches('^[+]?(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|ms|s|m|h))+$')
+                    && duration(self) >= duration('1m')
               type:
                 description: Type is the ump provider type of the account.
                 enum:
@@ -167,14 +189,15 @@ spec:
               capabilities:
                 description: |-
                   Capabilities are what ump says the account's provider can do
-                  (inventory, describe, power, rescue, rename, rdns, hardware).
+                  (inventory, describe, rename, rdns, power, rescue, hardware).
                 items:
                   type: string
                 type: array
               conditions:
                 description: |-
-                  Conditions: Ready (credentials resolved and the provider built) and
-                  Synced (the last listing went through).
+                  Conditions: Ready (credentials resolved, the provider built, and
+                  the provider did not refuse the credentials) and Synced (the last
+                  sync went through).
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -245,8 +268,8 @@ spec:
                 type: string
               lastSyncError:
                 description: |-
-                  LastSyncError is the error of the last listing; empty when it went
-                  through.
+                  LastSyncError is the error of the last sync, at most 4096 bytes;
+                  empty when it went through.
                 type: string
               lastSyncRequest:
                 description: |-
@@ -258,10 +281,14 @@ spec:
                 format: date-time
                 type: string
               observedGeneration:
-                description: ObservedGeneration is the generation the status is about.
+                description: |-
+                  ObservedGeneration is the generation of the spec the last sync
+                  worked from.
                 format: int64
                 type: integer
             type: object
+        required:
+        - spec
         type: object
     served: true
     storage: true

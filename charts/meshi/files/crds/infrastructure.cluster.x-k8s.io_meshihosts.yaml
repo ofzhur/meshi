@@ -389,7 +389,8 @@ spec:
                   hostKey:
                     description: |-
                       HostKey is the SHA256 fingerprint of the SSH host key the first
-                      inspection saw; later inspections refuse another key.
+                      inspection saw (of a host certificate, the certificate's key);
+                      later inspections refuse another key.
                     type: string
                   lastError:
                     description: |-
@@ -519,6 +520,8 @@ spec:
                     type: string
                 type: object
             type: object
+        required:
+        - spec
         type: object
     served: true
     storage: true

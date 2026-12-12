@@ -97,10 +97,11 @@ func (r *AccountReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 	now := r.now()
 	if acct.Spec.Paused {
+		observed := acct.Generation
 		return ctrl.Result{}, patchStatus(ctx, r.patcher(), &acct, func(a *v1alpha1.MeshiAccount) {
-			a.Status.ObservedGeneration = a.Generation
+			a.Status.ObservedGeneration = observed
 			setCondition(&a.Status.Conditions, v1alpha1.ConditionSynced, metav1.ConditionFalse, ReasonPaused,
-				"the account is paused: no syncs, and its hosts' operations wait", a.Generation, now)
+				"the account is paused: no syncs, and its hosts' operations wait", observed, now)
 		})
 	}
 	interval := r.Options.syncInterval(&acct)
@@ -172,11 +173,15 @@ func (r *AccountReconciler) setFailures(key types.NamespacedName, n int) {
 	r.failures[key] = n
 }
 
-// sync lists the account's servers and brings its hosts up to date.
+// sync lists the account's servers and brings its hosts up to date. The
+// status records the generation the sync worked from: when the spec
+// changes meanwhile, the status patch is applied again to the new object,
+// which must not be recorded as observed (nextSync then syncs again).
 func (r *AccountReconciler) sync(ctx context.Context, acct *v1alpha1.MeshiAccount, interval time.Duration) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 	key := client.ObjectKeyFromObject(acct)
 	request := acct.Annotations[v1alpha1.AnnotationSyncRequested]
+	observed := acct.Generation
 
 	a, err := r.Options.Cache.Get(ctx, acct)
 	if err != nil {
@@ -190,13 +195,13 @@ func (r *AccountReconciler) sync(ctx context.Context, acct *v1alpha1.MeshiAccoun
 		recordEvent(r.Recorder, acct, nil, corev1.EventTypeWarning, reason, "Sync", "%s", err.Error())
 		now := r.now()
 		return ctrl.Result{RequeueAfter: delay}, patchStatus(ctx, r.patcher(), acct, func(a *v1alpha1.MeshiAccount) {
-			a.Status.ObservedGeneration = a.Generation
+			a.Status.ObservedGeneration = observed
 			a.Status.LastSyncAttempt = ptrTime(now)
-			a.Status.LastSyncError = err.Error()
+			a.Status.LastSyncError = truncate(err.Error(), maxSyncError)
 			a.Status.LastSyncRequest = request
-			setCondition(&a.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, reason, err.Error(), a.Generation, now)
+			setCondition(&a.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, reason, err.Error(), observed, now)
 			setCondition(&a.Status.Conditions, v1alpha1.ConditionSynced, metav1.ConditionFalse, ReasonProviderNotReady,
-				"no sync while the provider cannot be built", a.Generation, now)
+				"no sync while the provider cannot be built", observed, now)
 		})
 	}
 	caps := a.Capabilities()
@@ -206,11 +211,11 @@ func (r *AccountReconciler) sync(ctx context.Context, acct *v1alpha1.MeshiAccoun
 	if !ok {
 		now := r.now()
 		return ctrl.Result{}, patchStatus(ctx, r.patcher(), acct, func(a *v1alpha1.MeshiAccount) {
-			a.Status.ObservedGeneration = a.Generation
+			a.Status.ObservedGeneration = observed
 			a.Status.Capabilities = caps
-			setCondition(&a.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionTrue, ReasonProviderReady, readyMsg, a.Generation, now)
+			setCondition(&a.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionTrue, ReasonProviderReady, readyMsg, observed, now)
 			setCondition(&a.Status.Conditions, v1alpha1.ConditionSynced, metav1.ConditionFalse, ReasonNoInventory,
-				fmt.Sprintf("the %s provider cannot list servers", acct.Spec.Type), a.Generation, now)
+				fmt.Sprintf("the %s provider cannot list servers", acct.Spec.Type), observed, now)
 		})
 	}
 
@@ -236,18 +241,18 @@ func (r *AccountReconciler) sync(ctx context.Context, acct *v1alpha1.MeshiAccoun
 		log.Error(listErr, "listing the account's servers failed", "retryIn", delay)
 		recordEvent(r.Recorder, acct, nil, corev1.EventTypeWarning, reason, "Sync", "%s", msg)
 		return ctrl.Result{RequeueAfter: delay}, patchStatus(ctx, r.patcher(), acct, func(a *v1alpha1.MeshiAccount) {
-			a.Status.ObservedGeneration = a.Generation
+			a.Status.ObservedGeneration = observed
 			a.Status.LastSyncAttempt = ptrTime(now)
-			a.Status.LastSyncError = listErr.Error()
+			a.Status.LastSyncError = truncate(listErr.Error(), maxSyncError)
 			a.Status.LastSyncRequest = request
 			a.Status.Capabilities = caps
 			if reason == ReasonAuthenticationFailed {
 				setCondition(&a.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, reason,
-					fmt.Sprintf("the provider refused the credentials of secret %s: %v", acct.Spec.CredentialsRef.Name, listErr), a.Generation, now)
+					fmt.Sprintf("the provider refused the credentials of secret %s: %v", acct.Spec.CredentialsRef.Name, listErr), observed, now)
 			} else {
-				setCondition(&a.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionTrue, ReasonProviderReady, readyMsg, a.Generation, now)
+				setCondition(&a.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionTrue, ReasonProviderReady, readyMsg, observed, now)
 			}
-			setCondition(&a.Status.Conditions, v1alpha1.ConditionSynced, metav1.ConditionFalse, reason, msg, a.Generation, now)
+			setCondition(&a.Status.Conditions, v1alpha1.ConditionSynced, metav1.ConditionFalse, reason, msg, observed, now)
 		})
 	}
 
@@ -275,7 +280,7 @@ func (r *AccountReconciler) sync(ctx context.Context, acct *v1alpha1.MeshiAccoun
 		r.setFailures(key, 0)
 	}
 	return result, patchStatus(ctx, r.patcher(), acct, func(a *v1alpha1.MeshiAccount) {
-		a.Status.ObservedGeneration = a.Generation
+		a.Status.ObservedGeneration = observed
 		a.Status.LastSyncAttempt = ptrTime(now)
 		a.Status.LastSyncRequest = request
 		a.Status.Hosts = int32(len(machines))
@@ -284,12 +289,16 @@ func (r *AccountReconciler) sync(ctx context.Context, acct *v1alpha1.MeshiAccoun
 			a.Status.LastSyncTime = ptrTime(now)
 			a.Status.LastSyncError = ""
 		} else {
-			a.Status.LastSyncError = syncedMsg
+			a.Status.LastSyncError = truncate(syncedMsg, maxSyncError)
 		}
-		setCondition(&a.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionTrue, ReasonProviderReady, readyMsg, a.Generation, now)
-		setCondition(&a.Status.Conditions, v1alpha1.ConditionSynced, syncedStatus, syncedReason, syncedMsg, a.Generation, now)
+		setCondition(&a.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionTrue, ReasonProviderReady, readyMsg, observed, now)
+		setCondition(&a.Status.Conditions, v1alpha1.ConditionSynced, syncedStatus, syncedReason, syncedMsg, observed, now)
 	})
 }
+
+// maxSyncError is the most of an error an account's status keeps in
+// lastSyncError (the Synced condition's message keeps more).
+const maxSyncError = 4096
 
 func ptrTime(t time.Time) *metav1.Time {
 	mt := metav1.NewTime(t)
@@ -324,7 +333,9 @@ func (r *AccountReconciler) syncHosts(ctx context.Context, acct *v1alpha1.MeshiA
 				created++
 			}
 		}
-		if err := r.updateHost(ctx, acct, h, m, listedAt); err != nil {
+		// a host deleted meanwhile (an operator may) is created again by
+		// the next sync
+		if err := r.updateHost(ctx, acct, h, m, listedAt); err != nil && !apierrors.IsNotFound(err) {
 			errs = append(errs, err)
 		}
 	}
@@ -337,9 +348,12 @@ func (r *AccountReconciler) syncHosts(ctx context.Context, acct *v1alpha1.MeshiA
 			continue
 		}
 		became, err := r.markMissing(ctx, acct, h)
-		if err != nil {
+		switch {
+		case apierrors.IsNotFound(err):
+			// deleted meanwhile
+		case err != nil:
 			errs = append(errs, err)
-		} else if became {
+		case became:
 			missing++
 		}
 	}
@@ -353,7 +367,7 @@ func (r *AccountReconciler) createHost(ctx context.Context, acct *v1alpha1.Meshi
 	labels, applied := hostLabels(nil, acct, m, m.Arch, "")
 	annotations := map[string]string{v1alpha1.AnnotationOperation: operationRequest(v1alpha1.ActionRefresh, r.now()).String()}
 	if applied != "" {
-		annotations[annotationHostLabels] = applied
+		annotations[v1alpha1.AnnotationHostLabels] = applied
 	}
 	h := &v1alpha1.MeshiHost{
 		ObjectMeta: metav1.ObjectMeta{
@@ -395,16 +409,16 @@ func (r *AccountReconciler) updateHost(ctx context.Context, acct *v1alpha1.Meshi
 		if arch == "" && h.Status.Hardware != nil {
 			arch = h.Status.Hardware.Arch
 		}
-		labels, applied := hostLabels(h.Labels, acct, m, arch, h.Annotations[annotationHostLabels])
+		labels, applied := hostLabels(h.Labels, acct, m, arch, h.Annotations[v1alpha1.AnnotationHostLabels])
 		h.Labels = labels
-		if applied != "" || h.Annotations[annotationHostLabels] != "" {
+		if applied != "" || h.Annotations[v1alpha1.AnnotationHostLabels] != "" {
 			if h.Annotations == nil {
 				h.Annotations = map[string]string{}
 			}
 			if applied == "" {
-				delete(h.Annotations, annotationHostLabels)
+				delete(h.Annotations, v1alpha1.AnnotationHostLabels)
 			} else {
-				h.Annotations[annotationHostLabels] = applied
+				h.Annotations[v1alpha1.AnnotationHostLabels] = applied
 			}
 		}
 		if metav1.GetControllerOf(h) == nil {

@@ -82,16 +82,19 @@ func systemLabels(acct *v1alpha1.MeshiAccount, m provider.Machine, arch string) 
 // hostLabels computes a host's labels: current with the system labels
 // set (and removed where empty), the account's hostLabels set (never
 // over a system label, never invalid ones), and those of applied (the
-// keys an earlier sync put from hostLabels) the account no longer has
-// removed. It returns the labels and the keys now applied from
-// hostLabels, sorted and comma-separated.
+// keys an earlier sync put from hostLabels) the account no longer has,
+// or has with a value that is not valid, removed. It returns the labels
+// and the keys now applied from hostLabels, sorted and comma-separated.
 func hostLabels(current map[string]string, acct *v1alpha1.MeshiAccount, m provider.Machine, arch, applied string) (map[string]string, string) {
 	out := make(map[string]string, len(current)+len(systemLabelKeys)+len(acct.Spec.HostLabels))
 	for k, v := range current {
 		out[k] = v
 	}
 	for _, k := range strings.Split(applied, ",") {
-		if _, still := acct.Spec.HostLabels[k]; k != "" && !still && !v1alpha1.IsSystemLabel(k) {
+		if k == "" || v1alpha1.IsSystemLabel(k) {
+			continue
+		}
+		if v, still := acct.Spec.HostLabels[k]; !still || !validLabel(k, v) {
 			delete(out, k)
 		}
 	}
@@ -128,7 +131,9 @@ func powerFromStatus(status string) v1alpha1.PowerState {
 // powerReadSince says whether a power operation of the host is running,
 // or went through since a listing that started at listedAt (to the
 // second, as status times are kept): its reading of the power is then
-// newer than the listing's.
+// newer than the listing's. One recorded as Running for longer than an
+// operation may run is a record a meshi that stopped mid-operation left,
+// and counts as none.
 func powerReadSince(h *v1alpha1.MeshiHost, listedAt time.Time) bool {
 	op := h.Status.LastOperation
 	if op == nil || !v1alpha1.IsPowerAction(op.Action) {
@@ -136,7 +141,7 @@ func powerReadSince(h *v1alpha1.MeshiHost, listedAt time.Time) bool {
 	}
 	switch op.State {
 	case v1alpha1.OperationRunning:
-		return true
+		return op.StartedAt != nil && listedAt.Before(op.StartedAt.Add(OperationTimeout))
 	case v1alpha1.OperationSucceeded:
 		return op.FinishedAt != nil && !op.FinishedAt.Time.Before(listedAt.Truncate(time.Second))
 	}

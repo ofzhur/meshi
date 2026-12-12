@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -39,8 +40,10 @@ func cloudHost(id int) string { return v1alpha1.HostName("cloud-main", strconv.I
 func TestRobotAccountSync(t *testing.T) {
 	s := needSuite(t)
 	ns := s.namespace(t)
+	// (the API server refuses hostLabels under meshi's domain;
+	// TestHostLabels covers the sync worker's own check)
 	robot := s.robotAccount(t, ns, "robot-main", func(a *v1alpha1.MeshiAccount) {
-		a.Spec.HostLabels = map[string]string{"team": "platform", v1alpha1.LabelAccount: "forged"}
+		a.Spec.HostLabels = map[string]string{"team": "platform"}
 	})
 
 	acct := s.waitAccount(t, ns, "robot-main", "synced", func(a *v1alpha1.MeshiAccount) error {
@@ -625,5 +628,92 @@ func TestInspection(t *testing.T) {
 	}
 	if len(sshd.Commands()) != commands {
 		t.Error("a command ran on the server with the wrong host key")
+	}
+}
+
+// TestInterruptedOperations: a reboot or reset that was Running when
+// meshi stopped is not sent again (the provider may have received it);
+// an operation whose request was removed before it finished is closed.
+func TestInterruptedOperations(t *testing.T) {
+	s := needSuite(t)
+	ns := s.namespace(t)
+	robot := s.robotAccount(t, ns, "robot-main", nil)
+	s.waitSettled(t, ns, "robot-main", 10)
+	ctx := context.Background()
+	setLastOperation := func(name string, op v1alpha1.OperationStatus, power v1alpha1.PowerState) {
+		t.Helper()
+		h, err := s.getHost(ns, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Status.LastOperation = &op
+		if power != "" {
+			h.Status.Power = power
+		}
+		if err := s.c.Status().Update(ctx, h); err != nil {
+			t.Fatalf("writing the last operation of %s: %v", name, err)
+		}
+	}
+
+	// a reset that was Running when meshi stopped: its request is still
+	// there, the new leader finds it
+	name := robotHost(fakehetzner.RobotApp)
+	started := metav1.NewTime(time.Now().Add(-time.Minute).Truncate(time.Second))
+	req := v1alpha1.OperationRequest{ID: "interrupted-reset", Action: v1alpha1.ActionReset, RequestedBy: "admin", RequestedAt: started.Time}
+	setLastOperation(name, v1alpha1.OperationStatus{ID: req.ID, Action: req.Action, State: v1alpha1.OperationRunning, RequestedBy: "admin", StartedAt: &started}, "")
+	resets := len(robot.Resets(fakehetzner.RobotApp))
+	s.annotateOperation(t, ns, name, req.String())
+	h := s.waitOperation(t, ns, name, req)
+	if op := h.Status.LastOperation; op.State != v1alpha1.OperationFailed || !strings.Contains(op.Message, "interrupted") ||
+		op.StartedAt == nil || !op.StartedAt.Equal(&started) || op.FinishedAt == nil {
+		t.Errorf("interrupted reset: %+v", op)
+	}
+	if got := robot.Resets(fakehetzner.RobotApp); len(got) != resets {
+		t.Errorf("the interrupted reset was sent again: %v", got)
+	}
+
+	// a power-off that was Running when meshi stopped, whose request
+	// was removed before meshi came back: closed, and the listing's
+	// power is taken again
+	name = robotHost(fakehetzner.RobotWorker1)
+	started = metav1.NewTime(time.Now().Add(-OperationTimeout - time.Minute).Truncate(time.Second))
+	setLastOperation(name, v1alpha1.OperationStatus{ID: "gone-power-off", Action: v1alpha1.ActionPowerOff, State: v1alpha1.OperationRunning, StartedAt: &started}, v1alpha1.PowerOff)
+	h, _ = s.getHost(ns, name)
+	h.Spec.Description = "rack 12" // any change of the host reconciles it
+	if err := s.c.Update(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	s.waitHost(t, ns, name, "stale operation closed", func(h *v1alpha1.MeshiHost) error {
+		op := h.Status.LastOperation
+		if op == nil || op.ID != "gone-power-off" || op.State != v1alpha1.OperationFailed || op.FinishedAt == nil || !strings.Contains(op.Message, "removed") {
+			return fmt.Errorf("last operation %+v", op)
+		}
+		return nil
+	})
+	s.syncAndWait(t, ns, "robot-main")
+	s.waitHost(t, ns, name, "power from the listing", func(h *v1alpha1.MeshiHost) error {
+		if h.Status.Power != v1alpha1.PowerOn {
+			return fmt.Errorf("power %s", h.Status.Power)
+		}
+		return nil
+	})
+
+	// a request that waited (Pending) and was removed is closed too
+	name = robotHost(fakehetzner.RobotCI)
+	setLastOperation(name, v1alpha1.OperationStatus{ID: "gone-pending", Action: v1alpha1.ActionReboot, State: v1alpha1.OperationPending, Message: "waits"}, "")
+	h, _ = s.getHost(ns, name)
+	h.Spec.Maintenance = true
+	if err := s.c.Update(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	s.waitHost(t, ns, name, "pending operation closed", func(h *v1alpha1.MeshiHost) error {
+		op := h.Status.LastOperation
+		if op == nil || op.ID != "gone-pending" || op.State != v1alpha1.OperationFailed || !strings.Contains(op.Message, "removed") {
+			return fmt.Errorf("last operation %+v", op)
+		}
+		return nil
+	})
+	if got := robot.Resets(fakehetzner.RobotCI); len(got) != 0 {
+		t.Errorf("resets sent: %v", got)
 	}
 }

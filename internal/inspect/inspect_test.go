@@ -70,6 +70,44 @@ func TestRunTrustOnFirstUse(t *testing.T) {
 	}
 }
 
+// TestRunHostCertificate: a server that presents a host certificate is
+// pinned by the certificate's key, so a renewed certificate of the same
+// key is the same server.
+func TestRunHostCertificate(t *testing.T) {
+	srv := startServer(t, inspecttest.AMDRyzenNVMe)
+	if err := srv.PresentCertificate(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	target := Target{Address: srv.Host, Port: srv.Port, User: "root", Signer: srv.ClientSigner}
+	res, err := Run(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.HostKey != srv.HostKeyFingerprint() {
+		t.Errorf("recorded %q, want the fingerprint of the certificate's key %q", res.HostKey, srv.HostKeyFingerprint())
+	}
+
+	if err := srv.PresentCertificate(); err != nil {
+		t.Fatal(err)
+	}
+	target.KnownHostKey = res.HostKey
+	if _, err := Run(ctx, target); err != nil {
+		t.Errorf("after the certificate was renewed: %v", err)
+	}
+
+	// another key in a certificate is still refused
+	if err := srv.RotateHostKey(); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.PresentCertificate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(ctx, target); !errors.Is(err, ErrHostKeyMismatch) {
+		t.Errorf("another key: %v", err)
+	}
+}
+
 func TestRunFailures(t *testing.T) {
 	srv := startServer(t, inspecttest.AMDRyzenNVMe)
 	ctx := context.Background()

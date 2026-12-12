@@ -160,12 +160,22 @@ func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	if err != nil {
 		return r.reject(ctx, &h, value, err)
 	}
-	if last := h.Status.LastOperation; last != nil && last.ID == opReq.ID && isFinal(last.State) {
-		// ran already; only the annotation's removal did not go through
-		if err := removeOperation(ctx, r.Client, &h, value); err != nil {
-			return ctrl.Result{}, err
+	if last := h.Status.LastOperation; last != nil && last.ID == opReq.ID {
+		switch {
+		case isFinal(last.State):
+			// ran already; only the annotation's removal did not go through
+			if err := removeOperation(ctx, r.Client, &h, value); err != nil {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{}, r.syncPhase(ctx, &h)
+		case last.State == v1alpha1.OperationRunning && !repeatable(opReq.Action):
+			// meshi stopped while it ran, or could not record how it went:
+			// the provider may have taken it, and sending it again would
+			// reboot the server a second time
+			return r.finish(ctx, &h, value, opReq, last.StartedAt, failed(fmt.Errorf(
+				"interrupted: meshi stopped or lost its connection to the API server while the %s ran, after it may have reached the provider; "+
+					"check the server and ask again if it is still needed", opReq.Action)))
 		}
-		return ctrl.Result{}, r.syncPhase(ctx, &h)
 	}
 	return r.run(ctx, &h, value, opReq)
 }
@@ -174,14 +184,39 @@ func isFinal(s v1alpha1.OperationState) bool {
 	return s == v1alpha1.OperationSucceeded || s == v1alpha1.OperationFailed
 }
 
-// syncPhase recomputes the host's phase.
+// repeatable says whether an operation that was interrupted while it ran
+// may simply run again: the reads, and switching the power on or off
+// (the providers do nothing to a server already in that state); not a
+// reboot or reset, whose second run reboots the server again.
+func repeatable(action string) bool {
+	return action != v1alpha1.ActionReboot && action != v1alpha1.ActionReset
+}
+
+// syncPhase recomputes the host's phase, and closes a last operation that
+// is not done although its request is gone (removed while it waited, or
+// while a meshi that stopped mid-operation was away): no reconcile would
+// ever finish it.
 func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) error {
+	now := metav1.NewTime(r.now())
+	var closed *v1alpha1.OperationStatus
 	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+		closed = nil
+		if op := h.Status.LastOperation; op != nil && !isFinal(op.State) && h.Annotations[v1alpha1.AnnotationOperation] == "" {
+			msg := "cancelled: the request was removed before the operation ran"
+			if op.State == v1alpha1.OperationRunning {
+				msg = "interrupted: the request was removed while the operation ran and meshi was stopped; how it went is unknown"
+			}
+			op.State, op.Message, op.FinishedAt = v1alpha1.OperationFailed, msg, now.DeepCopy()
+			closed = op.DeepCopy()
+		}
 		h.Status.Phase = v1alpha1.ComputePhase(h)
 		h.Status.ObservedGeneration = h.Generation
 	})
 	if apierrors.IsNotFound(err) {
 		return nil
+	}
+	if err == nil && closed != nil {
+		r.event(h, nil, corev1.EventTypeWarning, EventOperationFailed, closed.Action, "%s failed: %s", closed.Action, closed.Message)
 	}
 	return err
 }
@@ -244,7 +279,8 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 	timedOut := errors.Is(opCtx.Err(), context.DeadlineExceeded)
 	cancel()
 	if ctx.Err() != nil {
-		// the manager stops: the request stays and runs again
+		// the manager stops: the request stays, and the next leader runs
+		// it again, or, for a reboot or reset, records it as interrupted
 		return ctrl.Result{}, ctx.Err()
 	}
 	if out.err != nil && timedOut {

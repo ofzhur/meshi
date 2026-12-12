@@ -21,8 +21,9 @@ import (
 const Domain = "meshi.zhurko.de"
 
 // System labels: the sync worker sets them on every MeshiHost and keeps
-// them current; operators cannot set or remove them (the API refuses
-// keys under Domain).
+// them current (the host controller also sets a missing LabelArch when
+// an operation finds the architecture); operators cannot set or remove
+// them (the API refuses keys under Domain).
 const (
 	LabelAccount  = Domain + "/account"
 	LabelProvider = Domain + "/provider"
@@ -31,8 +32,9 @@ const (
 	LabelLocation = Domain + "/location"
 	LabelProduct  = Domain + "/product"
 	LabelArch     = Domain + "/arch"
-	// LabelManagedBy marks a Secret the API created for an account; it
-	// is owned by the account and goes with it.
+	// LabelManagedBy (value meshi), with LabelAccount naming the
+	// account, marks a Secret the API created for an account; it is
+	// owned by the account and goes with it.
 	LabelManagedBy = Domain + "/managed-by"
 )
 
@@ -46,12 +48,18 @@ const (
 	// is an OperationRequest in JSON. The host controller runs it, records
 	// it in status.lastOperation and removes the annotation.
 	AnnotationOperation = Domain + "/operation"
+	// AnnotationHostLabels on a MeshiHost lists, sorted and
+	// comma-separated, the label keys the sync worker put on it from its
+	// account's hostLabels, so that it can remove those the account no
+	// longer has. Only the sync worker writes it.
+	AnnotationHostLabels = Domain + "/host-labels"
 )
 
 // Condition types.
 const (
-	// ConditionReady (MeshiAccount): the credentials resolved and the
-	// provider was built.
+	// ConditionReady (MeshiAccount): the credentials resolved, the
+	// provider was built, and the provider did not refuse the
+	// credentials (False with reason AuthenticationFailed when it did).
 	ConditionReady = "Ready"
 	// ConditionSynced (MeshiAccount): the last listing went through.
 	ConditionSynced = "Synced"

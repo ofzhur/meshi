@@ -10,8 +10,10 @@ package ispclient
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -225,7 +227,8 @@ func (c *Cache) providerOptions(key types.NamespacedName) provider.Options {
 // a provider type (provider.Type.Fields): a key that is a field's is
 // taken with one trailing newline trimmed (files written with an editor
 // end with one), other keys are ignored, and required fields that are
-// missing or empty are an error naming them.
+// missing or empty are an error naming them, as is a url that is no
+// absolute http or https URL.
 func SettingsFromSecret(t v1alpha1.ProviderType, data map[string][]byte) (map[string]string, error) {
 	if !Supported(t) {
 		return nil, fmt.Errorf("provider type %q is not supported (supported: %s)", t, supportedNames())
@@ -249,7 +252,27 @@ func SettingsFromSecret(t v1alpha1.ProviderType, data map[string][]byte) (map[st
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("%s needs %s: missing %s", t, keyList(typ), strings.Join(missing, ", "))
 	}
+	if u, ok := settings[settingURL]; ok {
+		if err := checkURL(u); err != nil {
+			return nil, err
+		}
+	}
 	return settings, nil
+}
+
+// checkURL says why a url setting is no absolute http or https URL with
+// a host; the error leaves the value out, which may hold credentials.
+func checkURL(raw string) error {
+	u, err := url.Parse(raw)
+	switch {
+	case err != nil:
+		return errors.New("url is no valid URL")
+	case u.Scheme != "http" && u.Scheme != "https":
+		return errors.New("url must be an http or https URL (e.g. https://proxy.example:8443)")
+	case u.Host == "" || u.Hostname() == "":
+		return errors.New("url has no host")
+	}
+	return nil
 }
 
 // keyList names the required keys of a type: "login and password".

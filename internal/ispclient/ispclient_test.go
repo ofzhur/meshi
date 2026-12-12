@@ -59,6 +59,25 @@ func TestSettingsFromSecret(t *testing.T) {
 	}
 }
 
+// TestSettingsFromSecretURL: url must be an absolute http or https URL,
+// refused before any request with an error that does not repeat it (it
+// may hold a proxy's credentials).
+func TestSettingsFromSecretURL(t *testing.T) {
+	for _, u := range []string{"https://proxy.example:8443/robot", "http://127.0.0.1:2", "http://[2001:db8::1]:8080"} {
+		if _, err := SettingsFromSecret(v1alpha1.ProviderHetznerCloud, map[string][]byte{"token": []byte("abc"), "url": []byte(u)}); err != nil {
+			t.Errorf("url %q: %v", u, err)
+		}
+	}
+	for _, u := range []string{"api.example.com", "ftp://files.example/robot", "https://", "https:///v1", "://x", "https://user:s3cret@proxy.example:%zz"} {
+		_, err := SettingsFromSecret(v1alpha1.ProviderHetznerCloud, map[string][]byte{"token": []byte("abc"), "url": []byte(u)})
+		if err == nil || !strings.Contains(err.Error(), "url") {
+			t.Errorf("url %q: %v", u, err)
+		} else if strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("the error repeats the url: %v", err)
+		}
+	}
+}
+
 func scheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	s := runtime.NewScheme()

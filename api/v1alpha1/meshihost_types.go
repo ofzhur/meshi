@@ -266,7 +266,8 @@ type OperationStatus struct {
 // InspectionStatus is the state of the SSH inspection of a host.
 type InspectionStatus struct {
 	// HostKey is the SHA256 fingerprint of the SSH host key the first
-	// inspection saw; later inspections refuse another key.
+	// inspection saw (of a host certificate, the certificate's key);
+	// later inspections refuse another key.
 	// +optional
 	HostKey string `json:"hostKey,omitempty"`
 	// LastInspected is when an inspection last went through.
@@ -363,7 +364,8 @@ type MeshiHost struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	Spec   MeshiHostSpec   `json:"spec,omitempty"`
+	// +required
+	Spec   MeshiHostSpec   `json:"spec"`
 	Status MeshiHostStatus `json:"status,omitempty"`
 }
 

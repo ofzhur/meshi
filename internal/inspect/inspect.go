@@ -116,6 +116,11 @@ func Run(ctx context.Context, t Target) (*Result, error) {
 		User: user,
 		Auth: []ssh.AuthMethod{ssh.PublicKeys(t.Signer)},
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			// a host certificate is pinned by its key: a renewed one
+			// (another serial, another validity) is the same server
+			if cert, ok := key.(*ssh.Certificate); ok {
+				key = cert.Key
+			}
 			seen = ssh.FingerprintSHA256(key)
 			if t.KnownHostKey != "" && seen != t.KnownHostKey {
 				mismatch = fmt.Errorf("inspecting %s: %w: the server answers with %s, the first inspection recorded %s; refusing to log in (if the server was reinstalled, clear status.inspection.hostKey of its MeshiHost)",
