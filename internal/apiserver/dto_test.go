@@ -111,3 +111,59 @@ func TestOptionalJSON(t *testing.T) {
 		t.Error("an unknown field inside an Optional was accepted")
 	}
 }
+
+// TestHostPendingOperation: a request the host controller has not taken
+// up yet is the host's lastOperation, Pending; once the status has it,
+// the status counts.
+func TestHostPendingOperation(t *testing.T) {
+	previous := &v1alpha1.OperationStatus{
+		ID: "1111111111111111", Action: "refresh", State: v1alpha1.OperationSucceeded, RequestedBy: "meshi",
+		RequestedAt: mtime(t0.Add(-time.Hour)), StartedAt: mtime(t0.Add(-time.Hour)), FinishedAt: mtime(t0.Add(-time.Hour)),
+	}
+	request := func(v string) func(*v1alpha1.MeshiHost) {
+		return func(h *v1alpha1.MeshiHost) { h.Annotations = map[string]string{v1alpha1.AnnotationOperation: v} }
+	}
+	reboot := v1alpha1.OperationRequest{ID: "2222222222222222", Action: "reboot", RequestedBy: "admin", RequestedAt: t0, Force: true}.String()
+	pending := &Operation{ID: "2222222222222222", Action: "reboot", State: "Pending", RequestedBy: "admin", RequestedAt: &t0}
+	for _, tt := range []struct {
+		name string
+		last *v1alpha1.OperationStatus
+		mod  func(*v1alpha1.MeshiHost)
+		want *Operation
+	}{
+		{"no request", previous, nil, newOperation(previous)},
+		{"no operation at all", nil, nil, nil},
+		{"a request after another operation", previous, request(reboot), pending},
+		{"a first request", nil, request(reboot), pending},
+		{"taken up", &v1alpha1.OperationStatus{ID: "2222222222222222", Action: "reboot", State: v1alpha1.OperationRunning, StartedAt: mtime(t0)}, request(reboot),
+			&Operation{ID: "2222222222222222", Action: "reboot", State: "Running", StartedAt: &t0}},
+		{"waiting for its account", &v1alpha1.OperationStatus{ID: "2222222222222222", Action: "reboot", State: v1alpha1.OperationPending, Message: "account robot-main is paused"}, request(reboot),
+			&Operation{ID: "2222222222222222", Action: "reboot", State: "Pending", Message: "account robot-main is paused"}},
+		{"done, the annotation not removed yet", &v1alpha1.OperationStatus{ID: "2222222222222222", Action: "reboot", State: v1alpha1.OperationSucceeded, FinishedAt: mtime(t0)}, request(reboot),
+			&Operation{ID: "2222222222222222", Action: "reboot", State: "Succeeded", FinishedAt: &t0}},
+		{"a request that cannot be read", previous, request(`{"id": "3333333333333333", "action": "reinstall"}`), newOperation(previous)},
+		{"malformed JSON", previous, request(`{"id": `), newOperation(previous)},
+		{"empty annotation", previous, request(""), newOperation(previous)},
+		{"kubectl request without a time or a note", previous, request(`{"id": "manual-1", "action": "power-on"}`),
+			&Operation{ID: "manual-1", Action: "power-on", State: "Pending"}},
+		{"another time zone", previous, request(`{"id": "4444444444444444", "action": "inspect", "requestedBy": "ops", "requestedAt": "2026-12-12T11:00:00+01:00"}`),
+			&Operation{ID: "4444444444444444", Action: "inspect", State: "Pending", RequestedBy: "ops", RequestedAt: &t0}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := robotHost("2345678")
+			h.Status.LastOperation = tt.last
+			if tt.mod != nil {
+				tt.mod(h)
+			}
+			got := NewHost(h).LastOperation
+			gotJSON, _ := json.Marshal(got)
+			wantJSON, _ := json.Marshal(tt.want)
+			if string(gotJSON) != string(wantJSON) {
+				t.Errorf("lastOperation %s\nwant %s", gotJSON, wantJSON)
+			}
+			if got != nil && got.RequestedAt != nil && got.RequestedAt.Location() != time.UTC {
+				t.Errorf("requestedAt %v is not UTC", got.RequestedAt)
+			}
+		})
+	}
+}

@@ -234,6 +234,13 @@ func TestPatchHost(t *testing.T) {
 	// An empty patch changes nothing.
 	rec = e.admin(http.MethodPatch, path, `{}`)
 	expectStatus(t, rec, http.StatusOK)
+	// The limit is in characters, as Kubernetes counts them, not bytes.
+	desc := strings.Repeat("ü", 1024)
+	rec = e.admin(http.MethodPatch, path, map[string]any{"description": desc})
+	expectStatus(t, rec, http.StatusOK)
+	if h := e.getHost("default", "robot-main-2345678"); h.Spec.Description != desc {
+		t.Errorf("stored description of %d bytes, want %d", len(h.Spec.Description), len(desc))
+	}
 
 	for _, tt := range []struct {
 		body   string
@@ -248,7 +255,8 @@ func TestPatchHost(t *testing.T) {
 		{`{"labels": {"ok": "bad value!"}}`, http.StatusUnprocessableEntity, CodeInvalid, "labels: value of \"ok\""},
 		{`{"labels": {"ok": "` + strings.Repeat("v", 64) + `"}}`, http.StatusUnprocessableEntity, CodeInvalid, "labels: value of \"ok\""},
 		{`{"maintenance": null}`, http.StatusUnprocessableEntity, CodeInvalid, "maintenance"},
-		{`{"description": "` + strings.Repeat("d", 1025) + `"}`, http.StatusUnprocessableEntity, CodeInvalid, "description"},
+		{`{"description": "` + strings.Repeat("d", 1025) + `"}`, http.StatusUnprocessableEntity, CodeInvalid, "description: must be at most 1024 characters, not 1025"},
+		{`{"description": "` + strings.Repeat("ü", 1025) + `"}`, http.StatusUnprocessableEntity, CodeInvalid, "description: must be at most 1024 characters, not 1025"},
 		{`{"phase": "Available"}`, http.StatusBadRequest, CodeBadRequest, `unknown field "phase"`},
 		{`{"labels": ["a"]}`, http.StatusBadRequest, CodeBadRequest, "labels"},
 		{`not json`, http.StatusBadRequest, CodeBadRequest, "malformed JSON"},
@@ -420,5 +428,45 @@ func TestActionRaceEndsInConflict(t *testing.T) {
 	expectError(t, rec, http.StatusConflict, CodeConflict, "a reset request (id aaaaaaaaaaaaaaaa)")
 	if v := e.getHost("default", "robot-main-1").Annotations[v1alpha1.AnnotationOperation]; !strings.Contains(v, "aaaaaaaaaaaaaaaa") {
 		t.Errorf("annotation %q, want the other request's", v)
+	}
+}
+
+// TestRequestedOperationShows: from the moment the API wrote a request,
+// the host shows it as its lastOperation as the answer had it, in the
+// detail, the list and the event stream, while the status keeps the
+// operation before until the host controller takes the request up.
+func TestRequestedOperationShows(t *testing.T) {
+	previous := &v1alpha1.OperationStatus{
+		ID: "1111111111111111", Action: "refresh", State: v1alpha1.OperationSucceeded, RequestedBy: "meshi",
+		RequestedAt: mtime(t0.Add(-time.Hour)), StartedAt: mtime(t0.Add(-time.Hour)), FinishedAt: mtime(t0.Add(-time.Hour)),
+	}
+	e := newEnv(t, robotAccount(), robotHost("1", func(h *v1alpha1.MeshiHost) { h.Status.LastOperation = previous }))
+	rec := e.admin(http.MethodPost, "/api/v1/hosts/default/robot-main-1/actions", map[string]any{"action": "reboot"})
+	expectStatus(t, rec, http.StatusAccepted)
+	answer := decode[OperationAnswer](t, rec).Operation
+	want, err := json.Marshal(answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rec = e.admin(http.MethodGet, "/api/v1/hosts/default/robot-main-1", nil)
+	expectStatus(t, rec, http.StatusOK)
+	if got, _ := json.Marshal(decode[HostDetail](t, rec).LastOperation); string(got) != string(want) {
+		t.Errorf("detail's lastOperation %s, want the answer's %s", got, want)
+	}
+	rec = e.admin(http.MethodGet, "/api/v1/hosts?q=robot-main-1", nil)
+	expectStatus(t, rec, http.StatusOK)
+	if items := decode[HostList](t, rec).Items; len(items) != 1 {
+		t.Fatalf("list %+v", items)
+	} else if got, _ := json.Marshal(items[0].LastOperation); string(got) != string(want) {
+		t.Errorf("list's lastOperation %s, want the answer's %s", got, want)
+	}
+	h := e.getHost("default", "robot-main-1")
+	if h.Status.LastOperation == nil || h.Status.LastOperation.ID != previous.ID {
+		t.Errorf("status.lastOperation %+v, want the previous one", h.Status.LastOperation)
+	}
+	data, ok := e.srv.encodeEvent(Event{Type: EventModified, Object: h})
+	if !ok || !strings.Contains(string(data), `"lastOperation":`+string(want)) {
+		t.Errorf("event %s, want lastOperation %s", data, want)
 	}
 }

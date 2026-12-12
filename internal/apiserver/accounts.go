@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/ofzhur/ump/pkg/provider"
 	"golang.org/x/crypto/ssh"
@@ -32,9 +33,13 @@ import (
 // Limits of an account's fields.
 const (
 	maxAccountNameLength = 40
+	// maxDescriptionLength is the CRDs' limit of a description, in
+	// characters as Kubernetes counts them (Unicode code points).
 	maxDescriptionLength = 1024
-	minSyncInterval      = time.Minute
-	maxInspectionUser    = 64
+	// maxHostLabels is the CRD's limit of an account's hostLabels.
+	maxHostLabels     = 64
+	minSyncInterval   = time.Minute
+	maxInspectionUser = 64
 	// managedByValue is the value of the managed-by label of the Secrets
 	// the API creates.
 	managedByValue = "meshi"
@@ -201,16 +206,23 @@ func checkLabelValue(p *problems, field, key, value string) {
 	}
 }
 
+// checkHostLabels checks an account's hostLabels against what the CRD
+// takes, and the values against what a label takes (the CRD checks only
+// their length).
 func checkHostLabels(p *problems, labels map[string]string) {
+	if len(labels) > maxHostLabels {
+		p.add("hostLabels", "must have at most %d entries, not %d", maxHostLabels, len(labels))
+	}
 	for _, k := range sortedKeys(labels) {
 		checkLabelKey(p, "hostLabels", k)
 		checkLabelValue(p, "hostLabels", k, labels[k])
 	}
 }
 
+// checkDescription checks a description's length as Kubernetes counts it.
 func checkDescription(p *problems, d string) {
-	if len(d) > maxDescriptionLength {
-		p.add("description", "must be at most %d bytes, not %d", maxDescriptionLength, len(d))
+	if n := utf8.RuneCountInString(d); n > maxDescriptionLength {
+		p.add("description", "must be at most %d characters, not %d", maxDescriptionLength, n)
 	}
 }
 

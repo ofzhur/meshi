@@ -393,8 +393,10 @@ paths:
       summary: Ask for an operation on a host.
       description: |
         Writes an operation request into the host's `meshi.zhurko.de/operation`
-        annotation; the host controller runs it and records its progress in
-        the host's `lastOperation`. Refused with 409 when the host has a
+        annotation; the host controller runs it and records its progress. The
+        host's `lastOperation` shows the request from then on: as the answer
+        has it (`Pending`) until the host controller takes it up, then as the
+        controller records it. Refused with 409 when the host has a
         request that is not done yet, for a power action on a claimed host
         without `force`, and when the account is paused; with 422 for
         `inspect` when the account has no inspection, and for an action whose
@@ -685,7 +687,8 @@ components:
       properties:
         id:
           type: string
-          pattern: "^[0-9a-f]+$"
+          description: The request's ID; 16 hexadecimal digits for the requests the API and meshi make, any other for one written with kubectl.
+          example: 6f1c0f3e9b2a4d1e
         action:
           $ref: "#/components/schemas/ActionName"
         state:
@@ -784,6 +787,13 @@ components:
         detailsUpdated:
           $ref: "#/components/schemas/NullableTime"
         lastOperation:
+          description: |
+            The last operation asked of the host. A request in the host's
+            `meshi.zhurko.de/operation` annotation that the host controller has
+            not taken up yet shows here at once, as `Pending` with the request's
+            `id`, `action`, `requestedBy` and `requestedAt`; the host's
+            `status.lastOperation` has it only once the controller records it.
+            null when no operation was ever asked for.
           oneOf:
             - $ref: "#/components/schemas/Operation"
             - type: "null"
@@ -865,6 +875,7 @@ components:
         description:
           type: [string, "null"]
           maxLength: 1024
+          description: At most 1024 characters (Unicode code points, as Kubernetes counts them).
         labels:
           type: object
           description: Merges into the labels; a value sets, null removes. Keys under meshi.zhurko.de/ are refused.
@@ -995,6 +1006,7 @@ components:
         description:
           type: string
           maxLength: 1024
+          description: At most 1024 characters (Unicode code points, as Kubernetes counts them).
         syncInterval:
           type: string
           description: A Go duration of at least 1m; "" is the manager's default.
@@ -1003,7 +1015,8 @@ components:
           type: boolean
         hostLabels:
           type: object
-          description: Labels put on every host of the account; keys under meshi.zhurko.de/ are refused.
+          maxProperties: 64
+          description: Labels put on every host of the account, at most 64. Keys must be label keys and values label values; keys under meshi.zhurko.de are refused.
           additionalProperties:
             type: string
         credentials:
@@ -1033,6 +1046,7 @@ components:
         description:
           type: [string, "null"]
           maxLength: 1024
+          description: At most 1024 characters (Unicode code points, as Kubernetes counts them).
         paused:
           type: boolean
           description: true or false; null is 422.
@@ -1041,7 +1055,8 @@ components:
           description: A Go duration of at least 1m; "" or null clears it (the manager's default).
         hostLabels:
           type: [object, "null"]
-          description: Replaces the map; null clears it.
+          maxProperties: 64
+          description: Replaces the map, checked as in create; null clears it.
           additionalProperties:
             type: string
         credentials:

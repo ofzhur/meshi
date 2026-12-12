@@ -101,8 +101,8 @@ status:
 | `credentialsRef` | [SecretReference](#secretreference) | | required | The Secret, in the account's namespace, whose data keys are the provider type's settings ([credentials Secret](#credentials-secret)). |
 | `syncInterval` | duration | the manager's `--default-sync-interval`, `15m` | a Go duration (units `h`, `m`, `s`, `ms`, `us`, `ns`, an optional leading `+`) of at least `1m`, at most 64 characters. Kubernetes refuses anything else (`1d`, `2w`, `3 days`, negative values, `30s`): `spec.syncInterval: Invalid value: "string": must be a Go duration of at least 1m (e.g. 15m, 1h30m)`. The sync worker treats a shorter value, which only an account stored before this check can hold, as `1m`. | How often the account's servers are listed. Hetzner Robot allows 200 requests an hour per account; a listing costs one plus one per server. |
 | `paused` | boolean | `false` | | Stops the account's syncs and its hosts' operations: the API refuses operations on its hosts, and requests written with kubectl wait until it is `false` again. |
-| `description` | string | `""` | at most 1024 characters; the API takes at most 1024 bytes | Free text for the operators. |
-| `hostLabels` | map | | at most 64 entries. Kubernetes refuses keys under `meshi.zhurko.de` ([reserved keys](#reserved-keys)): `keys under meshi.zhurko.de are meshi's own`; keys that are no label keys (an optional lower-case DNS subdomain and `/`, then a name of at most 63 characters); and values longer than 63 characters. A value with characters a label value may not hold (`has space`) passes kubectl, but the API refuses it and the sync worker does not apply it. | Labels the sync worker puts on every host of the account, for host selectors. A key removed from the map, or whose value is no longer a valid label value, is removed from the hosts at the next sync; a host's own label with the same key is overwritten. |
+| `description` | string | `""` | at most 1024 characters, in Kubernetes and the API; characters, not bytes (`é` is one) | Free text for the operators. |
+| `hostLabels` | map | | at most 64 entries. Kubernetes refuses keys under `meshi.zhurko.de` ([reserved keys](#reserved-keys)): `keys under meshi.zhurko.de are meshi's own`; keys that are no label keys (an optional lower-case DNS subdomain and `/`, then a name of at most 63 characters); and values longer than 63 characters. The API refuses all of these, more than 64 entries included, with a `422` naming the problem. A value with characters a label value may not hold (`has space`) passes kubectl, but the API refuses it and the sync worker does not apply it. | Labels the sync worker puts on every host of the account, for host selectors. A key removed from the map, or whose value is no longer a valid label value, is removed from the hosts at the next sync; a host's own label with the same key is overwritten. |
 | `inspection` | [InspectionSpec](#inspectionspec) | none: no SSH inspection | | Lets meshi log in to the account's servers over SSH with a key and read their hardware with read-only commands. Hosts are inspected on request, and by themselves when `auto` is set. |
 
 ### InspectionSpec
@@ -290,7 +290,7 @@ rest is the operators' and, in step 2, the provisioning controller's.
 | `accountRef` | [LocalReference](#localreference) | | required; immutable | The `MeshiAccount`, in the host's namespace, that lists the server. |
 | `serverID` | string | | required; at least 1 character; immutable | The provider's ID of the server: the Robot server number, the Cloud server ID. |
 | `maintenance` | boolean | `false` | | Takes the host out of provisioning; phase `Maintenance`. |
-| `description` | string | `""` | at most 1024 characters; the API takes at most 1024 bytes | Free text for the operators. |
+| `description` | string | `""` | at most 1024 characters, in Kubernetes and the API; characters, not bytes (`é` is one) | Free text for the operators. |
 | `consumerRef` | ObjectReference | | | The object that claimed the host for a cluster (a `MeshiMachine`), with `apiVersion`, `kind`, `namespace`, `name`, `uid`, `resourceVersion` and `fieldPath`; replaced as a whole. Set and cleared by step 2's provisioning controller; phase `Claimed`. |
 
 ### MeshiHost status
@@ -612,9 +612,12 @@ request in JSON:
 | `force` | boolean | | Lets a power action through on a `Claimed` host. |
 
 The host controller runs the request, records it in
-`status.lastOperation` and removes the annotation. A value that is not
-such a request (malformed JSON, an empty `id`, an unknown action) ends
-as a `Failed` operation with the error, and the annotation is removed.
+`status.lastOperation` and removes the annotation. Until the controller
+takes a request up, `status.lastOperation` holds the operation before
+it; the API shows the request at once as the host's `lastOperation`,
+`Pending` ([API](api.md#hosts)). A value that is not such a request
+(malformed JSON, an empty `id`, an unknown action) ends as a `Failed`
+operation with the error, and the annotation is removed.
 A request whose `id` is that of the finished `status.lastOperation` is
 removed without running again. [Hosts](hosts.md#with-kubectl-annotate)
 has a script that writes one.

@@ -5,6 +5,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
+import type { HostDetail } from '../../api/types';
 import { createMockState, mutations, takeUpOperation, VIEWER_TOKEN } from '../../test/mockApi';
 import { renderApp } from '../../test/render';
 import { server } from '../../test/server';
@@ -70,15 +71,14 @@ describe('host page', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Reboot' })).toBeDisabled());
   });
 
-  it('keeps a requested operation until the host controller takes it up', async () => {
-    // The API shows an operation request in lastOperation only once the
-    // host controller runs it; until then the host has its previous one.
+  it('shows a requested operation as Pending until the host controller takes it up', async () => {
+    // The API shows the request as the host's lastOperation from the start.
     const state = createMockState();
     const { user, queryClient } = await openHost(ROBOT, { state });
     await user.click(screen.getByRole('button', { name: 'Reboot' }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Reboot' }));
     await screen.findByText('Reboot requested');
-    // The host is read again at once, and shows no operation yet.
+    // The host is read again at once, and has the request.
     await waitFor(() => expect(state.requests.filter((r) => r.method === 'GET' && r.path === ROBOT_API).length).toBeGreaterThanOrEqual(2));
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(screen.getByTestId('last-operation')).toHaveAttribute('data-state', 'Pending');
@@ -92,6 +92,58 @@ describe('host page', () => {
     await queryClient.invalidateQueries({ queryKey: ['host'] });
     await waitFor(() => expect(screen.getByTestId('last-operation')).toHaveAttribute('data-state', 'Succeeded'));
     expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+  });
+
+  it('keeps a requested operation while a read answers with the host from before the request', async () => {
+    // A read under way when the request was made, or an API cache a
+    // moment behind, still has the host without the request.
+    const state = createMockState();
+    let before: HostDetail | null = null;
+    let readsFromBefore = 0;
+    const { user, queryClient } = await openHost(ROBOT, {
+      state,
+      overrides: [
+        http.get(`*${ROBOT_API}`, () => {
+          if (!before) return undefined;
+          readsFromBefore++;
+          return HttpResponse.json(before);
+        }),
+      ],
+    });
+    before = structuredClone(state.hosts.find((h) => h.name === 'robot-main-2345678') ?? null);
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+    await screen.findByText('Refresh requested');
+    // The host is read again at once.
+    await waitFor(() => expect(readsFromBefore).toBeGreaterThanOrEqual(1));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.getByTestId('last-operation')).toHaveAttribute('data-state', 'Pending');
+    expect(screen.getByRole('button', { name: 'Reboot' })).toBeDisabled();
+
+    // Once a read has it, the API's word counts.
+    before = null;
+    takeUpOperation(state, 'default', 'robot-main-2345678', 'Succeeded');
+    await queryClient.invalidateQueries({ queryKey: ['host'] });
+    await waitFor(() => expect(screen.getByTestId('last-operation')).toHaveAttribute('data-state', 'Succeeded'));
+  });
+
+  it('shows an operation requested elsewhere as Pending, with the actions disabled', async () => {
+    // In another tab, by another user or with kubectl: the API shows it.
+    const state = createMockState();
+    state.operationRequests['default/robot-main-2345678'] = {
+      id: '0123456789abcdef',
+      action: 'power-off',
+      state: 'Pending',
+      message: '',
+      requestedBy: 'kubectl',
+      requestedAt: '2026-12-12T10:00:00Z',
+      startedAt: null,
+      finishedAt: null,
+    };
+    await openHost(ROBOT, { state });
+    expect(screen.getByTestId('last-operation')).toHaveAttribute('data-state', 'Pending');
+    expect(screen.getByTestId('operation-state')).toHaveTextContent('Power off: Pending');
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Reboot' })).toBeDisabled();
   });
 
   it('asks before a reboot and sends it once confirmed', async () => {

@@ -108,8 +108,12 @@ export function storeHost(qc: QueryClient, fresh: HostDetail): void {
   });
 }
 
-/** How long a requested operation is shown while the API shows the host's previous one. */
-const REQUEST_GRACE_MS = 10 * 60_000;
+/**
+ * How long an operation requested in this page is kept while reads show
+ * the host without it: long enough for a read that was under way when
+ * the request was made, or answered from an API cache a moment behind.
+ */
+const REQUEST_GRACE_MS = 30_000;
 
 /** The operations requested in this page, by host, for each query client. */
 const requestedOps = new WeakMap<QueryClient, Map<string, { op: Operation; at: number }>>();
@@ -122,14 +126,15 @@ export function forgetRequestedOperation(qc: QueryClient, host: HostRef): void {
 }
 
 /**
- * The API keeps an operation request in an annotation and shows a host's
- * lastOperation from its status: a request shows there only once the
- * host controller takes it up (Running), which can take a while when the
- * controller is busy with other hosts. Until then the host carries its
- * previous operation, or none; this puts the operation requested in this
- * page in its place. The API's own operation counts once it is this one
- * or a newer one, and after ten minutes (a request removed before it ran
- * never shows up).
+ * The API shows an operation request as the host's lastOperation from
+ * the moment it wrote it: Pending until the host controller takes it up,
+ * in every tab and to every user. Only an answer that does not have the
+ * request yet (a read that was under way when it was made, an event of
+ * an earlier change, an API cache a moment behind) still carries the
+ * operation before it; this puts the operation requested in this page in
+ * its place then. The API's own operation counts once it is this one or
+ * a newer one, and after half a minute (a request removed at once never
+ * shows up).
  */
 export function withRequestedOperation<T extends Host>(qc: QueryClient, host: T): T {
   const ops = requestedOps.get(qc);

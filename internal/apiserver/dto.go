@@ -218,7 +218,7 @@ func NewHost(h *v1alpha1.MeshiHost) Host {
 		FirstSeen:      timePtr(st.FirstSeen),
 		LastSeen:       timePtr(st.LastSeen),
 		DetailsUpdated: timePtr(st.DetailsUpdated),
-		LastOperation:  newOperation(st.LastOperation),
+		LastOperation:  hostOperation(h),
 		Conditions:     newConditions(st.Conditions),
 		CreatedAt:      h.CreationTimestamp.UTC(),
 	}
@@ -372,6 +372,48 @@ func newConsumer(h *v1alpha1.MeshiHost) *Consumer {
 		ns = h.Namespace
 	}
 	return &Consumer{APIVersion: ref.APIVersion, Kind: ref.Kind, Namespace: ns, Name: ref.Name}
+}
+
+// hostOperation is a host's last operation: the request in its operation
+// annotation while the host controller has not taken it up, else its
+// status.lastOperation. The status shows a request only once the host
+// controller records it; until then it holds the operation before.
+func hostOperation(h *v1alpha1.MeshiHost) *Operation {
+	last := h.Status.LastOperation
+	if req := operationRequest(h); req != nil && (last == nil || last.ID != req.ID) {
+		return pendingOperation(req)
+	}
+	return newOperation(last)
+}
+
+// operationRequest is the request in a host's operation annotation; nil
+// without one, and for one that cannot be read (the host controller
+// records that as a failed operation).
+func operationRequest(h *v1alpha1.MeshiHost) *v1alpha1.OperationRequest {
+	v := h.Annotations[v1alpha1.AnnotationOperation]
+	if v == "" {
+		return nil
+	}
+	req, err := v1alpha1.ParseOperationRequest(v)
+	if err != nil {
+		return nil
+	}
+	return req
+}
+
+// pendingOperation is an operation request that has not started.
+func pendingOperation(req *v1alpha1.OperationRequest) *Operation {
+	op := &Operation{
+		ID:          req.ID,
+		Action:      req.Action,
+		State:       string(v1alpha1.OperationPending),
+		RequestedBy: req.RequestedBy,
+	}
+	if !req.RequestedAt.IsZero() {
+		at := req.RequestedAt.UTC()
+		op.RequestedAt = &at
+	}
+	return op
 }
 
 func newOperation(op *v1alpha1.OperationStatus) *Operation {

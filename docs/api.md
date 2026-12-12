@@ -127,6 +127,10 @@ Request bodies are at most 1 MiB; unknown JSON fields are `400`.
   Cloud servers have their server type's monthly net price at their
   location; Hetzner Robot states no price, so Robot hosts have `null`.
 - `consumer` is `{"apiVersion", "kind", "namespace", "name"}`.
+- `lastOperation` is the last operation asked of the host. A request
+  the host controller has not taken up yet shows here at once, as
+  `Pending` ([actions](#hosts)), although the host's
+  `status.lastOperation` still holds the operation before it.
 - `phase`: `Pending`, `Available`, `Maintenance`, `Claimed`, `Missing`.
 - `power`: `on`, `off`, `unknown`.
 - `hardware.source`: `catalog`, `api`, `ssh`.
@@ -272,10 +276,14 @@ AccountCreate:
   `kubernetes.io/ssh-auth`, labeled and owned as above); or it names an
   `existingSecret`.
 - `syncInterval` is a Go duration of at least `1m`.
-- `hostLabels`: keys under `meshi.zhurko.de` (the key itself, keys
-  under `meshi.zhurko.de/` and its subdomains' keys), keys that are no
-  label keys and values that are no label values are `422`; at most 64
-  entries (Kubernetes refuses more, `422` too).
+- `description` is at most 1024 characters. Characters, not bytes, as
+  Kubernetes counts them: `é` or `日` is one. More is `422`.
+- `hostLabels`: at most 64 entries. More is `422` (`hostLabels: must
+  have at most 64 entries, not 65`), and so are keys under
+  `meshi.zhurko.de` (the key itself, keys under `meshi.zhurko.de/` and
+  its subdomains' keys), keys that are no label keys and values that
+  are no label values. The API takes no `hostLabels` that Kubernetes
+  would refuse.
 
 AccountPatch: any of `description`, `paused` (`true` or `false`; `null`
 is `422`), `syncInterval` (`""` clears it), `hostLabels` (replaces the
@@ -313,7 +321,8 @@ HostPatch (all optional):
 ```
 
 `labels` merges: a value sets, `null` removes. Keys under
-`meshi.zhurko.de/` and invalid keys or values are `422`.
+`meshi.zhurko.de/` and invalid keys or values are `422`. `description`
+takes at most 1024 characters, as for accounts.
 
 Deleting a host removes it from the inventory only; if its account
 still lists the server, the next sync brings it back (`Pending`).
@@ -348,12 +357,18 @@ Operation:
  "requestedBy": "admin", "requestedAt": "2026-12-12T10:01:00Z", "startedAt": null, "finishedAt": null}
 ```
 
-Its progress shows in the host's `lastOperation` once the host
-controller takes the request up; until then `lastOperation` still
-shows the operation before it (compare the `id`). A `refresh` or power
+From then on the host's `lastOperation` in the API shows the request:
+as in the answer (`Pending`, the same `id`) until the host controller
+takes it up, then as the controller records it (`Running`, then
+`Succeeded` or `Failed`). This holds for requests written with kubectl
+too; one that is no valid request shows once the controller records
+it as `Failed`. The host's `status.lastOperation` in Kubernetes has a
+request only once the controller takes it up. A `refresh` or power
 operation that hits the provider's rate limit goes back to `Pending`
-there and runs again 5 minutes later; removing the annotation closes a
-`Pending` one as `Failed` (`cancelled: ...`).
+and runs again 5 minutes later. Removing the annotation withdraws a
+request: one the controller holds `Pending` ends `Failed` (`cancelled:
+...`); one it never took up is gone, and `lastOperation` shows the
+operation before it again.
 
 ### `GET /api/v1/events`
 

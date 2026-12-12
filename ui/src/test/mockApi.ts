@@ -34,9 +34,10 @@ export interface MockState {
   providerTypes: ProviderType[];
   requests: RecordedRequest[];
   /**
-   * Operation requests by "namespace/name" that the host controller has
-   * not taken up yet: the real API keeps them in an annotation and shows
-   * a host's lastOperation from its status only.
+   * Operation requests by "namespace/name", as the real API keeps them in
+   * an annotation until the host controller is done with them. Until the
+   * controller takes one up, the host shows it as its lastOperation,
+   * Pending.
    */
   operationRequests: Record<string, Operation>;
 }
@@ -47,8 +48,8 @@ export function createMockState(): MockState {
 
 /**
  * Does what the host controller does with a host's operation request:
- * takes it up (Running) or records how it ended; the host's lastOperation
- * shows it from then on. Returns the operation, or null without a request.
+ * takes it up (Running) or records how it ended, in the host's status.
+ * Returns the operation, or null without a request.
  */
 export function takeUpOperation(
   state: MockState,
@@ -70,6 +71,13 @@ export function takeUpOperation(
   h.lastOperation = op;
   if (opState === 'Succeeded' || opState === 'Failed') delete state.operationRequests[key];
   return op;
+}
+
+/** A host as the API shows it: with a request the host controller has not taken up as its lastOperation. */
+function shown(state: MockState, h: HostDetail): HostDetail {
+  const req = state.operationRequests[`${h.namespace}/${h.name}`];
+  if (!req || h.lastOperation?.id === req.id) return h;
+  return { ...h, lastOperation: req };
 }
 
 /** The requests that changed something, for assertions. */
@@ -265,7 +273,7 @@ export function handlers(state: MockState) {
           if (m === 'bad') return apiError(400, 'bad_request', `selector: unable to parse requirement: "${selector}"`);
           if (!m) continue;
         }
-        items.push(toHost(h));
+        items.push(toHost(shown(state, h)));
       }
       items.sort((a, b) => (a.namespace + '/' + a.name).localeCompare(b.namespace + '/' + b.name));
       return HttpResponse.json({ items, total: items.length });
@@ -277,7 +285,7 @@ export function handlers(state: MockState) {
       if (denied) return denied;
       const h = findHost(String(params.ns), String(params.name));
       if (!h) return apiError(404, 'not_found', `meshihost ${String(params.ns)}/${String(params.name)} not found`);
-      return HttpResponse.json(h);
+      return HttpResponse.json(shown(state, h));
     }),
 
     http.patch(`${API}/hosts/:ns/:name`, async ({ request, params }) => {
@@ -299,7 +307,7 @@ export function handlers(state: MockState) {
       }
       h.labels = { ...h.labels };
       h.phase = phaseOf(h);
-      return HttpResponse.json(structuredClone(h));
+      return HttpResponse.json(structuredClone(shown(state, h)));
     }),
 
     http.delete(`${API}/hosts/:ns/:name`, async ({ request, params }) => {
@@ -337,8 +345,8 @@ export function handlers(state: MockState) {
       if (body.action === 'inspect' && !h.inspectionConfigured) {
         return apiError(422, 'invalid', `action: inspect needs inspection settings (an SSH key) on ${h.account}`);
       }
-      // As the API: the request waits in an annotation; lastOperation
-      // shows it only once the host controller takes it up.
+      // As the API: the request waits in an annotation, and the host
+      // shows it as Pending until the host controller takes it up.
       const op = newOperation(body.action, roleOf(request) ?? 'admin');
       state.operationRequests[key] = op;
       return HttpResponse.json({ operation: op }, { status: 202 });

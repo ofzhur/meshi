@@ -441,13 +441,8 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	s.opts.Log.Info("operation requested", "host", ns+"/"+name, "action", req.Action, "id", req.ID, "force", req.Force, "by", req.RequestedBy)
-	at := req.RequestedAt
-	writeJSON(w, http.StatusAccepted, OperationAnswer{Operation: Operation{
-		ID:          req.ID,
-		Action:      req.Action,
-		State:       string(v1alpha1.OperationPending),
-		RequestedBy: req.RequestedBy,
-		RequestedAt: &at,
-	}})
+	// As the host's lastOperation shows the request until the host
+	// controller takes it up.
+	writeJSON(w, http.StatusAccepted, OperationAnswer{Operation: *pendingOperation(&req)})
 	return nil
 }

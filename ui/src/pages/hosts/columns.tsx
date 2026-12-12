@@ -115,7 +115,10 @@ export function buildHostColumns({ selectable }: { selectable: boolean }): Colum
             {h.maintenance && <Wrench className="size-3.5 shrink-0 text-amber-500" aria-label="In maintenance" />}
             {isOperationActive(h.lastOperation?.state) && (
               <span title={`${h.lastOperation?.action ?? ''}: ${h.lastOperation?.state ?? ''}`}>
-                <Spinner className="size-3.5 text-accent" label={`Operation ${h.lastOperation?.action ?? ''} running`} />
+                <Spinner
+                  className="size-3.5 text-accent"
+                  label={`Operation ${h.lastOperation?.action ?? ''} ${h.lastOperation?.state === 'Pending' ? 'pending' : 'running'}`}
+                />
               </span>
             )}
           </div>

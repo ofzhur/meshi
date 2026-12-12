@@ -24,7 +24,7 @@ const ours = op('op-2', 'Pending', '2026-12-12T10:00:00Z');
 describe('withRequestedOperation', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it('puts the requested operation in place of the previous one until the API shows it', () => {
+  it('puts the requested operation in place of the previous one until an answer has it', () => {
     const qc = new QueryClient();
     recordOperation(qc, host(), ours);
     expect(withRequestedOperation(qc, { ...host(), lastOperation: null }).lastOperation).toEqual(ours);
@@ -42,14 +42,16 @@ describe('withRequestedOperation', () => {
     expect(withRequestedOperation(qc, { ...host(), lastOperation: newer }).lastOperation).toEqual(newer);
   });
 
-  it('gives up after ten minutes, for a request removed before it ran', () => {
+  it('gives up after half a minute, for a request the API never shows (removed at once)', () => {
+    // The API shows a request from the moment it wrote it: only a read
+    // from before that, or from a cache a moment behind, lacks it.
     const qc = new QueryClient();
     const now = Date.now();
     vi.spyOn(Date, 'now').mockReturnValue(now);
     recordOperation(qc, host(), ours);
-    vi.spyOn(Date, 'now').mockReturnValue(now + 9 * 60_000);
+    vi.spyOn(Date, 'now').mockReturnValue(now + 25_000);
     expect(withRequestedOperation(qc, { ...host(), lastOperation: earlier }).lastOperation).toEqual(ours);
-    vi.spyOn(Date, 'now').mockReturnValue(now + 11 * 60_000);
+    vi.spyOn(Date, 'now').mockReturnValue(now + 31_000);
     expect(withRequestedOperation(qc, { ...host(), lastOperation: earlier }).lastOperation).toEqual(earlier);
   });
 

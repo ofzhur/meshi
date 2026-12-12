@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -258,7 +259,9 @@ func TestCreateAccountValidation(t *testing.T) {
 		{"system host label", with(func(b map[string]any) { b["hostLabels"] = map[string]string{"meshi.zhurko.de/account": "x"} }), http.StatusUnprocessableEntity, CodeInvalid, []string{"hostLabels:", "meshi's own"}},
 		{"bad host label key", with(func(b map[string]any) { b["hostLabels"] = map[string]string{"bad key": "x"} }), http.StatusUnprocessableEntity, CodeInvalid, []string{"hostLabels: key \"bad key\""}},
 		{"bad host label value", with(func(b map[string]any) { b["hostLabels"] = map[string]string{"env": "not ok"} }), http.StatusUnprocessableEntity, CodeInvalid, []string{"hostLabels: value of \"env\""}},
-		{"long description", with(func(b map[string]any) { b["description"] = strings.Repeat("x", 1025) }), http.StatusUnprocessableEntity, CodeInvalid, []string{"description: must be at most 1024"}},
+		{"long description", with(func(b map[string]any) { b["description"] = strings.Repeat("x", 1025) }), http.StatusUnprocessableEntity, CodeInvalid, []string{"description: must be at most 1024 characters, not 1025"}},
+		{"long description, not ASCII", with(func(b map[string]any) { b["description"] = strings.Repeat("é", 1025) }), http.StatusUnprocessableEntity, CodeInvalid, []string{"description: must be at most 1024 characters, not 1025"}},
+		{"too many host labels", with(func(b map[string]any) { b["hostLabels"] = manyLabels(65) }), http.StatusUnprocessableEntity, CodeInvalid, []string{"hostLabels: must have at most 64 entries, not 65"}},
 		{"inspection without key", with(func(b map[string]any) { b["inspection"] = map[string]any{"user": "root"} }), http.StatusUnprocessableEntity, CodeInvalid, []string{"inspection: give sshPrivateKey"}},
 		{"inspection with both", with(func(b map[string]any) {
 			b["inspection"] = map[string]any{"sshPrivateKey": "x", "existingSecret": "y"}
@@ -288,6 +291,46 @@ func TestCreateAccountValidation(t *testing.T) {
 				t.Errorf("a refused request left Secrets: %d", len(secrets.Items))
 			}
 		})
+	}
+}
+
+// manyLabels is n valid labels.
+func manyLabels(n int) map[string]string {
+	m := make(map[string]string, n)
+	for i := range n {
+		m[fmt.Sprintf("example.com/label-%d", i)] = "x"
+	}
+	return m
+}
+
+// TestAccountLimits: a description counts characters as Kubernetes does,
+// not bytes; hostLabels takes 64 entries and no more.
+func TestAccountLimits(t *testing.T) {
+	e := newEnv(t)
+	desc := strings.Repeat("é", 1024) // 2048 bytes
+	rec := e.admin(http.MethodPost, "/api/v1/accounts", map[string]any{
+		"name": "cloud-main", "type": "hetzner-cloud", "credentials": map[string]string{"token": "example-token"},
+		"description": desc, "hostLabels": manyLabels(64),
+	})
+	expectStatus(t, rec, http.StatusCreated)
+	acct := e.getAccount("default", "cloud-main")
+	if acct.Spec.Description != desc || len(acct.Spec.HostLabels) != 64 {
+		t.Errorf("stored description of %d bytes, %d host labels", len(acct.Spec.Description), len(acct.Spec.HostLabels))
+	}
+
+	path := "/api/v1/accounts/default/cloud-main"
+	rec = e.admin(http.MethodPatch, path, map[string]any{"hostLabels": manyLabels(65)})
+	expectError(t, rec, http.StatusUnprocessableEntity, CodeInvalid, "hostLabels: must have at most 64 entries, not 65")
+	rec = e.admin(http.MethodPatch, path, map[string]any{"description": strings.Repeat("€", 1025)})
+	expectError(t, rec, http.StatusUnprocessableEntity, CodeInvalid, "description: must be at most 1024 characters, not 1025")
+	if a := e.getAccount("default", "cloud-main"); a.Spec.Description != desc || len(a.Spec.HostLabels) != 64 {
+		t.Error("a refused patch changed the account")
+	}
+	desc = strings.Repeat("€", 1024) // 3072 bytes
+	rec = e.admin(http.MethodPatch, path, map[string]any{"description": desc, "hostLabels": map[string]string{"env": "prod"}})
+	expectStatus(t, rec, http.StatusOK)
+	if a := decode[Account](t, rec); a.Description != desc || len(a.HostLabels) != 1 {
+		t.Errorf("answer: description of %d bytes, host labels %v", len(a.Description), a.HostLabels)
 	}
 }
 

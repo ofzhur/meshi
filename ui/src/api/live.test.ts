@@ -117,7 +117,7 @@ describe('applyHostEvent', () => {
     const key = qk.host(detail.namespace, detail.name);
     const requested: Operation = { ...op('Pending'), action: 'reboot' };
     recordOperation(qc, detail, requested);
-    // The request's own write: the host still has its previous operation.
+    // An event of a change from before the request: the host still has its previous operation.
     applyHostEvent(qc, { type: 'MODIFIED', object: { ...toHost(detail), lastOperation: null } });
     expect(qc.getQueryData<HostDetail>(key)?.lastOperation).toEqual(requested);
     expect(listOf(qc)?.items.find((h) => h.name === detail.name)?.lastOperation).toEqual(requested);

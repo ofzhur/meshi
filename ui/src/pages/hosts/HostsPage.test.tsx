@@ -213,6 +213,28 @@ describe('hosts page', () => {
         { method: 'POST', path: '/api/v1/hosts/default/robot-main-2345678/actions', body: { action: 'power-off' } },
       ]),
     );
+    expect(await screen.findByRole('img', { name: 'Operation power-off pending' })).toBeInTheDocument();
+  });
+
+  it('marks a host whose operation request waits for the host controller', async () => {
+    // Asked for elsewhere (another tab, another user, kubectl): the API shows it.
+    const state = createMockState();
+    state.operationRequests['default/robot-main-2345678'] = {
+      id: '0123456789abcdef',
+      action: 'reboot',
+      state: 'Pending',
+      message: '',
+      requestedBy: 'kubectl',
+      requestedAt: '2026-12-12T10:00:00Z',
+      startedAt: null,
+      finishedAt: null,
+    };
+    renderApp({ state });
+    await waitForRows(5);
+    const row = screen.getAllByTestId('host-row').find((r) => within(r).queryByText('robot-main-2345678'));
+    if (!row) throw new Error('no row of robot-main-2345678');
+    expect(within(row).getByRole('img', { name: 'Operation reboot pending' })).toBeInTheDocument();
+    expect(screen.getAllByRole('img', { name: /^Operation / })).toHaveLength(1);
   });
 
   it('stays on its page when the hosts change', async () => {
