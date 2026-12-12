@@ -80,9 +80,10 @@ Request bodies are at most 1 MiB; unknown JSON fields are `400`.
   "hardware": {
     "source": "catalog",
     "arch": "amd64",
-    "cpu": {"model": "AMD Ryzen 5 3600", "cores": 6, "threads": 12, "type": ""},
+    "cpu": {"model": "AMD Ryzen 5 3600", "cores": 6, "threads": 0, "type": ""},
     "memoryBytes": 68719476736,
-    "disks": [{"name": "", "sizeBytes": 549755813888, "type": "nvme", "model": "", "serial": ""}],
+    "disks": [{"name": "", "sizeBytes": 512000000000, "type": "nvme", "model": "", "serial": ""},
+              {"name": "", "sizeBytes": 512000000000, "type": "nvme", "model": "", "serial": ""}],
     "nics": [],
     "description": ["AMD Ryzen 5 3600 Hexa-Core", "64 GB DDR4 RAM", "2 x 512 GB NVMe SSD"],
     "collectedAt": "2026-12-12T10:00:00Z"
@@ -117,6 +118,11 @@ Request bodies are at most 1 MiB; unknown JSON fields are `400`.
 - `phase`: `Pending`, `Available`, `Maintenance`, `Claimed`, `Missing`.
 - `power`: `on`, `off`, `unknown`.
 - `hardware.source`: `catalog`, `api`, `ssh`.
+- `hardware.memoryBytes` is 1024-based as RAM is sold (64 GB = 64 × 2^30);
+  disk sizes from the provider are 1000-based as drives are sold
+  (512 GB = 512 × 10^9), one entry per drive; an inspection reports
+  the sizes the kernel sees. `cpu.threads` is `0` when the source does
+  not state it (a catalog rarely does).
 
 **HostDetail** (`GET` of one host) is a Host plus
 

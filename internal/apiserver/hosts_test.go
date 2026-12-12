@@ -1,0 +1,424 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package apiserver
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	"github.com/ofzhur/meshi/api/v1alpha1"
+)
+
+// inventory is a mixed inventory for the list tests.
+func inventory() []client.Object {
+	return []client.Object{
+		robotAccount(),
+		cloudAccount("default", "cloud-main"),
+		cloudAccount("team-b", "cloud-b"),
+		robotHost("2345678"),
+		robotHost("2345679", func(h *v1alpha1.MeshiHost) {
+			h.Spec.Maintenance = true
+			h.Spec.Description = "Disk 2 replaced"
+			h.Status.Addresses.IPv4 = "192.0.2.18"
+			h.Status.Provider.Location = "hel1-dc2"
+		}),
+		robotHost("2345680", func(h *v1alpha1.MeshiHost) {
+			h.Status.Conditions = []metav1.Condition{condition(v1alpha1.ConditionListed, metav1.ConditionFalse, "NotListed", "")}
+			h.Status.Power = ""
+			h.Status.Hardware.CPU.Model = "Intel Xeon E-2276G"
+		}),
+		cloudHost("default", "cloud-main", "4711"),
+		cloudHost("team-b", "cloud-b", "4712", func(h *v1alpha1.MeshiHost) {
+			h.Spec.ConsumerRef = &corev1.ObjectReference{APIVersion: "infrastructure.cluster.x-k8s.io/v1alpha1", Kind: "MeshiMachine", Name: "md-0-abc"}
+		}),
+		bareHost("default", "cloud-main", "4713"),
+	}
+}
+
+func TestListHosts(t *testing.T) {
+	e := newEnv(t, inventory()...)
+	tests := []struct {
+		query string
+		want  []string
+	}{
+		{"", []string{"default/cloud-main-4711", "default/cloud-main-4713", "default/robot-main-2345678", "default/robot-main-2345679", "default/robot-main-2345680", "team-b/cloud-b-4712"}},
+		{"namespace=team-b", []string{"team-b/cloud-b-4712"}},
+		{"account=robot-main", []string{"default/robot-main-2345678", "default/robot-main-2345679", "default/robot-main-2345680"}},
+		{"phase=Available", []string{"default/cloud-main-4711", "default/robot-main-2345678"}},
+		{"phase=Maintenance,Missing", []string{"default/robot-main-2345679", "default/robot-main-2345680"}},
+		{"phase=Pending", []string{"default/cloud-main-4713"}},
+		{"phase=Claimed", []string{"team-b/cloud-b-4712"}},
+		{"phase=Available,,Claimed", []string{"default/cloud-main-4711", "default/robot-main-2345678", "team-b/cloud-b-4712"}},
+		{"provider=hetzner-cloud", []string{"default/cloud-main-4711", "team-b/cloud-b-4712"}},
+		{"provider=hetzner-robot,hetzner-cloud&namespace=team-b", []string{"team-b/cloud-b-4712"}},
+		{"location=hel1-dc2,nbg1", []string{"default/cloud-main-4711", "default/robot-main-2345679", "team-b/cloud-b-4712"}},
+		{"power=unknown", []string{"default/cloud-main-4713", "default/robot-main-2345680"}},
+		{"power=on&phase=Available", []string{"default/robot-main-2345678"}},
+		{"q=192.0.2.18", []string{"default/robot-main-2345679"}},
+		{"q=XEON", []string{"default/robot-main-2345680"}},
+		{"q=disk+2", []string{"default/robot-main-2345679"}},
+		{"q=edge-47", []string{"default/cloud-main-4711", "team-b/cloud-b-4712"}},
+		{"q=2001:DB8:20", []string{"default/cloud-main-4711", "team-b/cloud-b-4712"}},
+		{"q=cax21", []string{"default/cloud-main-4711", "team-b/cloud-b-4712"}},
+		{"q=4713", []string{"default/cloud-main-4713"}},
+		{"q=nothing-matches", nil},
+		{"selector=role%3Dworker", []string{"default/robot-main-2345678", "default/robot-main-2345679", "default/robot-main-2345680"}},
+		{"selector=env!%3Ddev", []string{"default/cloud-main-4713", "default/robot-main-2345678", "default/robot-main-2345679", "default/robot-main-2345680"}},
+		{"selector=meshi.zhurko.de/provider%3Dhetzner-cloud,env%3Ddev", []string{"default/cloud-main-4711", "team-b/cloud-b-4712"}},
+		{"selector=role+in+(worker),!env&q=2345680", []string{"default/robot-main-2345680"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.query, func(t *testing.T) {
+			e.t = t
+			rec := e.admin(http.MethodGet, "/api/v1/hosts?"+tt.query, nil)
+			expectStatus(t, rec, http.StatusOK)
+			list := decode[HostList](t, rec)
+			var got []string
+			for _, h := range list.Items {
+				got = append(got, h.Namespace+"/"+h.Name)
+			}
+			if strings.Join(got, " ") != strings.Join(tt.want, " ") {
+				t.Errorf("hosts %v, want %v", got, tt.want)
+			}
+			if list.Total != len(tt.want) {
+				t.Errorf("total %d, want %d", list.Total, len(tt.want))
+			}
+			if len(tt.want) == 0 && !strings.Contains(rec.Body.String(), `"items":[]`) {
+				t.Errorf("no hosts: %s, want items []", rec.Body.String())
+			}
+		})
+	}
+	e.t = t
+	rec := e.admin(http.MethodGet, "/api/v1/hosts?selector=role%3D%3D%3Dx", nil)
+	expectError(t, rec, http.StatusBadRequest, CodeBadRequest, "is not a label selector")
+}
+
+func TestHostDTO(t *testing.T) {
+	e := newEnv(t, inventory()...)
+	rec := e.admin(http.MethodGet, "/api/v1/hosts?q=2345678", nil)
+	expectStatus(t, rec, http.StatusOK)
+	h := decode[HostList](t, rec).Items[0]
+	want := Host{
+		Namespace: "default", Name: "robot-main-2345678", Account: "robot-main", Provider: "hetzner-robot",
+		ServerID: "2345678", ServerName: "worker-2345678", Kind: "bare-metal", Product: "AX41-NVMe",
+		Location: "fsn1-dc14", ProviderStatus: "running", Arch: "amd64", IPv4: "192.0.2.17", IPv6: "2001:db8:10:7::/64",
+		Power: "on", Phase: "Available",
+	}
+	if h.Namespace != want.Namespace || h.Name != want.Name || h.Account != want.Account || h.Provider != want.Provider ||
+		h.ServerID != want.ServerID || h.ServerName != want.ServerName || h.Kind != want.Kind || h.Product != want.Product ||
+		h.Location != want.Location || h.ProviderStatus != want.ProviderStatus || h.Arch != want.Arch || h.IPv4 != want.IPv4 ||
+		h.IPv6 != want.IPv6 || h.Power != want.Power || h.Phase != want.Phase {
+		t.Errorf("host %+v\nwant %+v", h, want)
+	}
+	if h.Hardware == nil || h.Hardware.MemoryBytes != 68719476736 || len(h.Hardware.Disks) != 2 || h.Hardware.Disks[0].SizeBytes != 549755813888 || h.Hardware.CPU.Threads != 12 || h.Hardware.Source != "catalog" {
+		t.Errorf("hardware %+v", h.Hardware)
+	}
+	if h.Price == nil || h.Price.Amount != 39 || h.Price.Currency != "EUR" || h.Price.Period != "month" {
+		t.Errorf("price %+v", h.Price)
+	}
+	if h.Labels["role"] != "worker" || h.FirstSeen == nil || !h.CreatedAt.Equal(t0.Add(-24*time.Hour)) {
+		t.Errorf("host %+v", h)
+	}
+	if len(h.Conditions) != 1 || h.Conditions[0].Type != "Listed" || h.Conditions[0].Status != "True" || h.Conditions[0].LastTransitionTime == nil {
+		t.Errorf("conditions %+v", h.Conditions)
+	}
+	if !strings.Contains(rec.Body.String(), `"collectedAt":"2026-12-12T10:00:00Z"`) || !strings.Contains(rec.Body.String(), `"nics":[]`) {
+		t.Errorf("hardware JSON %s", rec.Body.String())
+	}
+
+	// A host nothing is known of yet: nulls and empties.
+	rec = e.admin(http.MethodGet, "/api/v1/hosts?q=4713", nil)
+	expectStatus(t, rec, http.StatusOK)
+	var raw struct {
+		Items []map[string]json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	b := raw.Items[0]
+	for key, want := range map[string]string{
+		"hardware": "null", "price": "null", "consumer": "null", "lastOperation": "null",
+		"firstSeen": "null", "lastSeen": "null", "detailsUpdated": "null",
+		"labels": "{}", "conditions": "[]", "serverName": `""`, "ipv4": `""`, "provider": `""`,
+		"power": `"unknown"`, "phase": `"Pending"`, "maintenance": "false", "createdAt": `"2026-12-11T10:00:00Z"`,
+	} {
+		if got := string(b[key]); got != want {
+			t.Errorf("%s = %s, want %s", key, got, want)
+		}
+	}
+
+	// The consumer.
+	rec = e.admin(http.MethodGet, "/api/v1/hosts?phase=Claimed", nil)
+	if c := decode[HostList](t, rec).Items[0].Consumer; c == nil || *c != (Consumer{APIVersion: "infrastructure.cluster.x-k8s.io/v1alpha1", Kind: "MeshiMachine", Namespace: "team-b", Name: "md-0-abc"}) {
+		t.Errorf("consumer %+v", c)
+	}
+}
+
+func TestGetHost(t *testing.T) {
+	e := newEnv(t, append(inventory(), robotHost("2345681", func(h *v1alpha1.MeshiHost) {
+		h.Spec.AccountRef.Name = "gone"
+		h.Status.Inspection = &v1alpha1.InspectionStatus{HostKey: "SHA256:examplefingerprint", LastInspected: mtime(t0)}
+		h.Status.LastOperation = &v1alpha1.OperationStatus{
+			ID: "6f1c0f3e9b2a4d1e", Action: "reboot", State: v1alpha1.OperationSucceeded, RequestedBy: "admin",
+			RequestedAt: mtime(t0), StartedAt: mtime(t0.Add(time.Second)), FinishedAt: mtime(t0.Add(4 * time.Second)),
+		}
+	}))...)
+	rec := e.admin(http.MethodGet, "/api/v1/hosts/default/robot-main-2345678", nil)
+	expectStatus(t, rec, http.StatusOK)
+	d := decode[HostDetail](t, rec)
+	if d.Name != "robot-main-2345678" || len(d.Details) != 2 || d.Details[0].Fields[0] != (DetailField{Key: "paid_until", Label: "Paid until", Value: "2027-01-01"}) {
+		t.Errorf("detail %+v", d)
+	}
+	if strings.Join(d.AccountCapabilities, ",") != strings.Join(allCapabilities, ",") || d.InspectionConfigured {
+		t.Errorf("account part: %v %v", d.AccountCapabilities, d.InspectionConfigured)
+	}
+	if !strings.Contains(rec.Body.String(), `"inspection":null`) || !strings.Contains(rec.Body.String(), `{"name":"Empty","fields":[]}`) {
+		t.Errorf("detail JSON %s", rec.Body.String())
+	}
+
+	// A host whose account is gone; one with an inspection and an operation.
+	rec = e.admin(http.MethodGet, "/api/v1/hosts/default/robot-main-2345681", nil)
+	expectStatus(t, rec, http.StatusOK)
+	d = decode[HostDetail](t, rec)
+	if d.AccountCapabilities == nil || len(d.AccountCapabilities) != 0 || d.InspectionConfigured {
+		t.Errorf("account part %v %v, want [] false", d.AccountCapabilities, d.InspectionConfigured)
+	}
+	if d.Inspection == nil || d.Inspection.HostKey != "SHA256:examplefingerprint" || d.Inspection.LastInspected == nil {
+		t.Errorf("inspection %+v", d.Inspection)
+	}
+	if op := d.LastOperation; op == nil || op.ID != "6f1c0f3e9b2a4d1e" || op.State != "Succeeded" || op.FinishedAt == nil || !op.FinishedAt.Equal(t0.Add(4*time.Second)) {
+		t.Errorf("lastOperation %+v", d.LastOperation)
+	}
+
+	rec = e.admin(http.MethodGet, "/api/v1/hosts/default/nope", nil)
+	expectError(t, rec, http.StatusNotFound, CodeNotFound, "meshihost default/nope not found")
+}
+
+func TestPatchHost(t *testing.T) {
+	e := newEnv(t, robotAccount(), robotHost("2345678", func(h *v1alpha1.MeshiHost) { h.Labels["old"] = "x" }))
+	path := "/api/v1/hosts/default/robot-main-2345678"
+	rec := e.admin(http.MethodPatch, path, `{"maintenance": true, "description": "disk 2 replaced", "labels": {"role": "db", "old": null, "zone": "a"}}`)
+	expectStatus(t, rec, http.StatusOK)
+	d := decode[HostDetail](t, rec)
+	if !d.Maintenance || d.Phase != "Maintenance" || d.Description != "disk 2 replaced" || d.Labels["role"] != "db" || d.Labels["zone"] != "a" {
+		t.Errorf("answer %+v", d.Host)
+	}
+	if _, ok := d.Labels["old"]; ok {
+		t.Error("label old was not removed")
+	}
+	if d.Labels[v1alpha1.LabelAccount] != "robot-main" || len(d.AccountCapabilities) == 0 {
+		t.Errorf("labels %v capabilities %v: system labels must stay", d.Labels, d.AccountCapabilities)
+	}
+	h := e.getHost("default", "robot-main-2345678")
+	if !h.Spec.Maintenance || h.Spec.Description != "disk 2 replaced" || h.Labels["role"] != "db" || h.Labels["old"] != "" {
+		t.Errorf("stored host %+v %v", h.Spec, h.Labels)
+	}
+
+	rec = e.admin(http.MethodPatch, path, `{"maintenance": false, "description": null}`)
+	expectStatus(t, rec, http.StatusOK)
+	if d := decode[HostDetail](t, rec); d.Maintenance || d.Description != "" || d.Phase != "Available" || d.Labels["role"] != "db" {
+		t.Errorf("answer %+v", d.Host)
+	}
+	// An empty patch changes nothing.
+	rec = e.admin(http.MethodPatch, path, `{}`)
+	expectStatus(t, rec, http.StatusOK)
+
+	for _, tt := range []struct {
+		body   string
+		status int
+		code   string
+		part   string
+	}{
+		{`{"labels": {"meshi.zhurko.de/account": "other"}}`, http.StatusUnprocessableEntity, CodeInvalid, "labels: key \"meshi.zhurko.de/account\" is meshi's own"},
+		{`{"labels": {"meshi.zhurko.de/kind": null}}`, http.StatusUnprocessableEntity, CodeInvalid, "meshi's own"},
+		{`{"labels": {"sub.meshi.zhurko.de/x": "y"}}`, http.StatusUnprocessableEntity, CodeInvalid, "meshi's own"},
+		{`{"labels": {"bad key!": "y"}}`, http.StatusUnprocessableEntity, CodeInvalid, "labels: key \"bad key!\""},
+		{`{"labels": {"ok": "bad value!"}}`, http.StatusUnprocessableEntity, CodeInvalid, "labels: value of \"ok\""},
+		{`{"labels": {"ok": "` + strings.Repeat("v", 64) + `"}}`, http.StatusUnprocessableEntity, CodeInvalid, "labels: value of \"ok\""},
+		{`{"maintenance": null}`, http.StatusUnprocessableEntity, CodeInvalid, "maintenance"},
+		{`{"description": "` + strings.Repeat("d", 1025) + `"}`, http.StatusUnprocessableEntity, CodeInvalid, "description"},
+		{`{"phase": "Available"}`, http.StatusBadRequest, CodeBadRequest, `unknown field "phase"`},
+		{`{"labels": ["a"]}`, http.StatusBadRequest, CodeBadRequest, "labels"},
+		{`not json`, http.StatusBadRequest, CodeBadRequest, "malformed JSON"},
+	} {
+		rec := e.admin(http.MethodPatch, path, tt.body)
+		expectError(t, rec, tt.status, tt.code, tt.part)
+	}
+	rec = e.admin(http.MethodPatch, "/api/v1/hosts/default/nope", `{"maintenance": true}`)
+	expectError(t, rec, http.StatusNotFound, CodeNotFound, "meshihost default/nope not found")
+}
+
+func TestDeleteHost(t *testing.T) {
+	claimed := robotHost("2345679", func(h *v1alpha1.MeshiHost) {
+		h.Spec.ConsumerRef = &corev1.ObjectReference{Kind: "MeshiMachine", Namespace: "default", Name: "md-0-abc"}
+	})
+	e := newEnv(t, robotAccount(), robotHost("2345678"), claimed)
+	rec := e.admin(http.MethodDelete, "/api/v1/hosts/default/robot-main-2345678", nil)
+	expectStatus(t, rec, http.StatusNoContent)
+	rec = e.admin(http.MethodGet, "/api/v1/hosts/default/robot-main-2345678", nil)
+	expectStatus(t, rec, http.StatusNotFound)
+	rec = e.admin(http.MethodDelete, "/api/v1/hosts/default/robot-main-2345678", nil)
+	expectError(t, rec, http.StatusNotFound, CodeNotFound)
+	rec = e.admin(http.MethodDelete, "/api/v1/hosts/default/robot-main-2345679", nil)
+	expectError(t, rec, http.StatusConflict, CodeConflict, "is claimed by meshimachine default/md-0-abc")
+	e.getHost("default", "robot-main-2345679")
+}
+
+func TestDeleteHostClaimedMeanwhile(t *testing.T) {
+	// The host is claimed between the read and the delete: the delete's
+	// precondition fails and the fresh read refuses it.
+	claimedOnce := false
+	funcs := interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+		if h, ok := obj.(*v1alpha1.MeshiHost); ok && !claimedOnce {
+			claimedOnce = true
+			fresh := &v1alpha1.MeshiHost{}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(h), fresh); err != nil {
+				return err
+			}
+			fresh.Spec.ConsumerRef = &corev1.ObjectReference{Kind: "MeshiMachine", Namespace: "default", Name: "md-0-xyz"}
+			if err := c.Update(ctx, fresh); err != nil {
+				return err
+			}
+		}
+		return c.Delete(ctx, obj, opts...)
+	}}
+	e := newEnvWith(t, envConfig{interceptors: &funcs}, robotAccount(), robotHost("2345678"))
+	rec := e.admin(http.MethodDelete, "/api/v1/hosts/default/robot-main-2345678", nil)
+	expectError(t, rec, http.StatusConflict, CodeConflict, "claimed by meshimachine default/md-0-xyz")
+	e.getHost("default", "robot-main-2345678")
+}
+
+var operationID = regexp.MustCompile(`^[0-9a-f]{16}$`)
+
+func TestActions(t *testing.T) {
+	claimed := func(h *v1alpha1.MeshiHost) {
+		h.Spec.ConsumerRef = &corev1.ObjectReference{Kind: "MeshiMachine", Namespace: "default", Name: "md-0-abc"}
+	}
+	pending := func(h *v1alpha1.MeshiHost) {
+		h.Annotations = map[string]string{v1alpha1.AnnotationOperation: v1alpha1.OperationRequest{ID: "0123456789abcdef", Action: "refresh", RequestedAt: t0}.String()}
+	}
+	withInspection := func(a *v1alpha1.MeshiAccount) {
+		a.Spec.Inspection = &v1alpha1.InspectionSpec{SSHKeyRef: v1alpha1.SecretReference{Name: "robot-main-ssh"}}
+	}
+	tests := []struct {
+		name    string
+		account *v1alpha1.MeshiAccount
+		host    *v1alpha1.MeshiHost
+		body    any
+		token   string
+		status  int
+		code    string
+		part    string
+	}{
+		{"reboot", robotAccount(), robotHost("1"), map[string]any{"action": "reboot"}, adminToken, http.StatusAccepted, "", ""},
+		{"refresh", robotAccount(), robotHost("1"), map[string]any{"action": "refresh"}, adminToken, http.StatusAccepted, "", ""},
+		{"unknown action", robotAccount(), robotHost("1"), map[string]any{"action": "reinstall"}, adminToken, http.StatusUnprocessableEntity, CodeInvalid, "action: must be one of refresh, inspect"},
+		{"no action", robotAccount(), robotHost("1"), map[string]any{}, adminToken, http.StatusUnprocessableEntity, CodeInvalid, "action"},
+		{"unknown field", robotAccount(), robotHost("1"), map[string]any{"action": "reboot", "now": true}, adminToken, http.StatusBadRequest, CodeBadRequest, `unknown field "now"`},
+		{"pending request", robotAccount(), robotHost("1", pending), map[string]any{"action": "reboot"}, adminToken, http.StatusConflict, CodeConflict, "a refresh request (id 0123456789abcdef) that is not done yet"},
+		{"claimed power", robotAccount(), robotHost("1", claimed), map[string]any{"action": "power-off"}, adminToken, http.StatusConflict, CodeConflict, "claimed by meshimachine default/md-0-abc; power-off needs force"},
+		{"claimed power forced", robotAccount(), robotHost("1", claimed), map[string]any{"action": "reset", "force": true}, adminToken, http.StatusAccepted, "", ""},
+		{"claimed refresh", robotAccount(), robotHost("1", claimed), map[string]any{"action": "refresh"}, adminToken, http.StatusAccepted, "", ""},
+		{"inspect without inspection", robotAccount(), robotHost("1"), map[string]any{"action": "inspect"}, adminToken, http.StatusUnprocessableEntity, CodeInvalid, "inspect needs inspection settings"},
+		{"inspect", robotAccount(withInspection), robotHost("1"), map[string]any{"action": "inspect"}, adminToken, http.StatusAccepted, "", ""},
+		{"power not a capability", robotAccount(func(a *v1alpha1.MeshiAccount) { a.Status.Capabilities = []string{"inventory", "describe"} }), robotHost("1"), map[string]any{"action": "power-on"}, adminToken, http.StatusUnprocessableEntity, CodeInvalid, "needs the power capability"},
+		{"describe not a capability", robotAccount(func(a *v1alpha1.MeshiAccount) { a.Status.Capabilities = []string{"inventory", "power"} }), robotHost("1"), map[string]any{"action": "refresh"}, adminToken, http.StatusUnprocessableEntity, CodeInvalid, "needs the describe capability"},
+		{"never synced", robotAccount(func(a *v1alpha1.MeshiAccount) { a.Status = v1alpha1.MeshiAccountStatus{} }), robotHost("1"), map[string]any{"action": "power-off-hard"}, adminToken, http.StatusAccepted, "", ""},
+		{"paused", robotAccount(func(a *v1alpha1.MeshiAccount) { a.Spec.Paused = true }), robotHost("1"), map[string]any{"action": "reboot"}, adminToken, http.StatusConflict, CodeConflict, "meshiaccount default/robot-main is paused"},
+		{"account gone", nil, robotHost("1"), map[string]any{"action": "reboot"}, adminToken, http.StatusConflict, CodeConflict, "meshiaccount default/robot-main of meshihost default/robot-main-1 is not there"},
+		{"no host", robotAccount(), nil, map[string]any{"action": "reboot"}, adminToken, http.StatusNotFound, CodeNotFound, "meshihost default/robot-main-1 not found"},
+		{"viewer", robotAccount(), robotHost("1"), map[string]any{"action": "reboot"}, viewerToken, http.StatusForbidden, CodeForbidden, "viewer"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var objs []client.Object
+			if tt.account != nil {
+				objs = append(objs, tt.account)
+			}
+			if tt.host != nil {
+				objs = append(objs, tt.host)
+			}
+			e := newEnv(t, objs...)
+			rec := e.do(http.MethodPost, "/api/v1/hosts/default/robot-main-1/actions", tt.token, tt.body)
+			if tt.code != "" {
+				expectError(t, rec, tt.status, tt.code, tt.part)
+				if tt.host != nil {
+					h := e.getHost("default", "robot-main-1")
+					if h.Annotations[v1alpha1.AnnotationOperation] != tt.host.Annotations[v1alpha1.AnnotationOperation] {
+						t.Error("a refused action changed the operation annotation")
+					}
+				}
+				return
+			}
+			expectStatus(t, rec, tt.status)
+			op := decode[OperationAnswer](t, rec).Operation
+			body := tt.body.(map[string]any)
+			if !operationID.MatchString(op.ID) || op.Action != body["action"] || op.State != "Pending" || op.RequestedBy != "admin" ||
+				op.RequestedAt == nil || !op.RequestedAt.Equal(t0) || op.StartedAt != nil || op.FinishedAt != nil || op.Message != "" {
+				t.Errorf("operation %+v", op)
+			}
+			if !strings.Contains(rec.Body.String(), `"startedAt":null`) {
+				t.Errorf("answer %s, want startedAt null", rec.Body.String())
+			}
+			h := e.getHost("default", "robot-main-1")
+			req, err := v1alpha1.ParseOperationRequest(h.Annotations[v1alpha1.AnnotationOperation])
+			if err != nil {
+				t.Fatalf("annotation: %v", err)
+			}
+			force, _ := body["force"].(bool)
+			if req.ID != op.ID || req.Action != op.Action || req.RequestedBy != "admin" || !req.RequestedAt.Equal(t0) || req.Force != force {
+				t.Errorf("request %+v, operation %+v", req, op)
+			}
+		})
+	}
+}
+
+func TestActionIDsDiffer(t *testing.T) {
+	e := newEnv(t, robotAccount(), robotHost("1"), robotHost("2"))
+	a := decode[OperationAnswer](t, e.admin(http.MethodPost, "/api/v1/hosts/default/robot-main-1/actions", map[string]any{"action": "refresh"}))
+	b := decode[OperationAnswer](t, e.admin(http.MethodPost, "/api/v1/hosts/default/robot-main-2/actions", map[string]any{"action": "refresh"}))
+	if a.Operation.ID == b.Operation.ID {
+		t.Errorf("two operations with the ID %s", a.Operation.ID)
+	}
+	// The first is pending now.
+	rec := e.admin(http.MethodPost, "/api/v1/hosts/default/robot-main-1/actions", map[string]any{"action": "reboot"})
+	expectError(t, rec, http.StatusConflict, CodeConflict, "not done yet")
+}
+
+func TestActionRaceEndsInConflict(t *testing.T) {
+	// Another request writes its operation between this one's read and
+	// write: the optimistic lock fails, the fresh read sees the request.
+	raced := false
+	funcs := interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+		if h, ok := obj.(*v1alpha1.MeshiHost); ok && !raced {
+			raced = true
+			fresh := &v1alpha1.MeshiHost{}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(h), fresh); err != nil {
+				return err
+			}
+			fresh.Annotations = map[string]string{v1alpha1.AnnotationOperation: v1alpha1.OperationRequest{ID: "aaaaaaaaaaaaaaaa", Action: "reset", RequestedAt: t0}.String()}
+			if err := c.Update(ctx, fresh); err != nil {
+				return err
+			}
+		}
+		return c.Patch(ctx, obj, patch, opts...)
+	}}
+	e := newEnvWith(t, envConfig{interceptors: &funcs}, robotAccount(), robotHost("1"))
+	rec := e.admin(http.MethodPost, "/api/v1/hosts/default/robot-main-1/actions", map[string]any{"action": "reboot"})
+	expectError(t, rec, http.StatusConflict, CodeConflict, "a reset request (id aaaaaaaaaaaaaaaa)")
+	if v := e.getHost("default", "robot-main-1").Annotations[v1alpha1.AnnotationOperation]; !strings.Contains(v, "aaaaaaaaaaaaaaaa") {
+		t.Errorf("annotation %q, want the other request's", v)
+	}
+}

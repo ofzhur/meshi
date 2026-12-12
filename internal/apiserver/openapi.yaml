@@ -1,0 +1,1161 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+openapi: 3.1.0
+info:
+  title: meshi inventory API
+  version: v1
+  summary: The inventory of servers that ISP accounts hold, for CAPSHI (the Cluster API infrastructure provider meshi).
+  description: |
+    A JSON view of the MeshiAccount and MeshiHost custom resources: anything
+    the API shows is in them, anything it changes is a change to them.
+    Times are RFC 3339 in UTC, sizes are bytes as integers.
+
+    Objects follow these rules: unknown objects and times are `null`
+    (where the schema allows it); strings are `""`, lists `[]` and maps `{}`,
+    never `null`.
+
+    Every request under `/api/v1` but this document needs
+    `Authorization: Bearer <token>`. The `admin` role may do everything, the
+    `viewer` role only GET. Request bodies are JSON
+    (`Content-Type: application/json`), at most 1 MiB, and unknown fields are
+    refused. Changes a browser sends from another site
+    (`Sec-Fetch-Site: cross-site`) are refused with 403.
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+servers:
+  - url: /
+security:
+  - bearer: []
+tags:
+  - name: meta
+    description: The server, the caller and the provider types.
+  - name: accounts
+    description: ISP accounts (MeshiAccount).
+  - name: hosts
+    description: Servers of the accounts (MeshiHost).
+  - name: events
+    description: Live changes.
+paths:
+  /api/v1/openapi.yaml:
+    get:
+      operationId: getOpenAPI
+      tags: [meta]
+      summary: This document.
+      security: []
+      responses:
+        "200":
+          description: The OpenAPI description.
+          content:
+            application/yaml:
+              schema:
+                type: string
+  /api/v1/info:
+    get:
+      operationId: getInfo
+      tags: [meta]
+      summary: The server and the caller's role; the UI calls it to check a token.
+      responses:
+        "200":
+          description: The server's information.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Info"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /api/v1/provider-types:
+    get:
+      operationId: listProviderTypes
+      tags: [meta]
+      summary: The supported provider types and the settings their credentials hold.
+      description: From ump's registry, for the add-account form. Hidden settings (url) are left out.
+      responses:
+        "200":
+          description: The provider types, in display order.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ProviderType"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/v1/summary:
+    get:
+      operationId: getSummary
+      tags: [meta]
+      summary: Counts of hosts and accounts, capacity and monthly cost.
+      description: |
+        `capacity` and `monthlyCost` count the hosts that are not `Missing`.
+        `monthlyCost` sums prices per currency, hourly prices as 730 hours.
+        Every phase and power key is present (0 when none).
+      parameters:
+        - $ref: "#/components/parameters/NamespaceQuery"
+      responses:
+        "200":
+          description: The summary.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Summary"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /api/v1/accounts:
+    get:
+      operationId: listAccounts
+      tags: [accounts]
+      summary: The accounts, sorted by namespace and name.
+      parameters:
+        - $ref: "#/components/parameters/NamespaceQuery"
+      responses:
+        "200":
+          description: The accounts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/Internal"
+    post:
+      operationId: createAccount
+      tags: [accounts]
+      summary: Add an account.
+      description: |
+        With `credentials`, the API creates the Secret `<name>-credentials`
+        (labeled `meshi.zhurko.de/managed-by: meshi`, owned by the account),
+        then the account. With `inspection.sshPrivateKey` it creates
+        `<name>-ssh` (type `kubernetes.io/ssh-auth`) likewise.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AccountCreate"
+      responses:
+        "201":
+          description: The account was created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /api/v1/accounts/{namespace}/{name}:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Name"
+    get:
+      operationId: getAccount
+      tags: [accounts]
+      summary: One account.
+      responses:
+        "200":
+          description: The account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: patchAccount
+      tags: [accounts]
+      summary: Change an account.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AccountPatch"
+      responses:
+        "200":
+          description: The changed account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        "500":
+          $ref: "#/components/responses/Internal"
+    delete:
+      operationId: deleteAccount
+      tags: [accounts]
+      summary: Delete an account; its hosts and managed Secrets go with it.
+      responses:
+        "204":
+          description: The account is being deleted.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /api/v1/accounts/{namespace}/{name}/sync:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Name"
+    post:
+      operationId: syncAccount
+      tags: [accounts]
+      summary: Ask for a sync now.
+      description: Sets the account's `meshi.zhurko.de/sync-requested` annotation to the time.
+      responses:
+        "202":
+          description: The sync was asked for.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /api/v1/hosts:
+    get:
+      operationId: listHosts
+      tags: [hosts]
+      summary: The hosts, filtered, sorted by namespace and name.
+      description: |
+        Filters are exact matches and combine (AND); `phase`, `provider`,
+        `location` and `power` take comma-separated lists.
+      parameters:
+        - $ref: "#/components/parameters/NamespaceQuery"
+        - name: account
+          in: query
+          description: The account's name.
+          schema:
+            type: string
+        - name: phase
+          in: query
+          description: Phases, comma-separated.
+          schema:
+            type: string
+          example: Available,Pending
+        - name: provider
+          in: query
+          description: Provider types, comma-separated.
+          schema:
+            type: string
+          example: hetzner-robot
+        - name: location
+          in: query
+          description: Locations, comma-separated.
+          schema:
+            type: string
+        - name: power
+          in: query
+          description: Power states, comma-separated.
+          schema:
+            type: string
+          example: "on"
+        - name: q
+          in: query
+          description: |
+            A substring, case-insensitive, of the name, server name, server ID,
+            IPv4, IPv6, product, location, CPU model or description.
+          schema:
+            type: string
+        - name: selector
+          in: query
+          description: A Kubernetes label selector; a bad one is 400.
+          schema:
+            type: string
+          example: role=worker,env!=dev
+      responses:
+        "200":
+          description: The hosts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /api/v1/hosts/{namespace}/{name}:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Name"
+    get:
+      operationId: getHost
+      tags: [hosts]
+      summary: One host, with its details.
+      responses:
+        "200":
+          description: The host.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/Internal"
+    patch:
+      operationId: patchHost
+      tags: [hosts]
+      summary: Change a host's maintenance, description or labels.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostPatch"
+      responses:
+        "200":
+          description: The changed host.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostDetail"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        "500":
+          $ref: "#/components/responses/Internal"
+    delete:
+      operationId: deleteHost
+      tags: [hosts]
+      summary: Remove a host from the inventory.
+      description: If its account still lists the server, the next sync brings it back (Pending).
+      responses:
+        "204":
+          description: The host was deleted.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /api/v1/hosts/{namespace}/{name}/actions:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Name"
+    post:
+      operationId: requestAction
+      tags: [hosts]
+      summary: Ask for an operation on a host.
+      description: |
+        Writes an operation request into the host's `meshi.zhurko.de/operation`
+        annotation; the host controller runs it and records its progress in
+        the host's `lastOperation`. Refused with 409 when the host has a
+        request that is not done yet, for a power action on a claimed host
+        without `force`, and when the account is paused; with 422 for
+        `inspect` when the account has no inspection, and for an action whose
+        capability the account's provider lacks (`power` for the power
+        actions, `describe` for `refresh`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Action"
+      responses:
+        "202":
+          description: The operation was asked for.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperationAnswer"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /api/v1/events:
+    get:
+      operationId: streamEvents
+      tags: [events]
+      summary: Server-sent events of changes to hosts and accounts.
+      description: |
+        The first event is `event: ready` with `data: {}`; clients refetch
+        their lists then. Then `event: host` and `event: account` with data
+        `{"type": "ADDED"|"MODIFIED"|"DELETED", "object": Host|Account}`, and a
+        comment line (`: keepalive`) every 25 seconds. The stream ends when
+        the client falls too far behind; it should reconnect.
+      responses:
+        "200":
+          description: The event stream.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              example: |
+                event: ready
+                data: {}
+
+                event: host
+                data: {"type":"MODIFIED","object":{"namespace":"default","name":"robot-main-2345678"}}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: The token of the admin or the viewer role (files admin and viewer of --tokens-dir).
+  parameters:
+    Namespace:
+      name: namespace
+      in: path
+      required: true
+      schema:
+        type: string
+    Name:
+      name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    NamespaceQuery:
+      name: namespace
+      in: query
+      description: Only this namespace; all when left out.
+      schema:
+        type: string
+  responses:
+    BadRequest:
+      description: Malformed JSON, an unknown field, a bad query (code bad_request).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: No or an unknown token (code unauthorized).
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+          description: Bearer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: The viewer role asked for a change (code forbidden).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: No such object or endpoint (code not_found).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Conflict:
+      description: Already exists, an operation is not done yet, the host is claimed, the account is paused (code conflict).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Invalid:
+      description: Validation failed; the message names the field (code invalid).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Internal:
+      description: The server failed (code internal).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unavailable:
+      description: This server has no event stream (code unavailable).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, invalid, internal, unavailable]
+            message:
+              type: string
+      example:
+        error:
+          code: not_found
+          message: meshihost default/robot-main-2345678 not found
+    Time:
+      type: string
+      format: date-time
+    NullableTime:
+      type: [string, "null"]
+      format: date-time
+    StringMap:
+      type: object
+      additionalProperties:
+        type: string
+    Phase:
+      type: string
+      enum: [Pending, Available, Maintenance, Claimed, Missing]
+    Power:
+      type: string
+      enum: ["on", "off", unknown]
+    Condition:
+      type: object
+      required: [type, status, reason, message, lastTransitionTime]
+      properties:
+        type:
+          type: string
+        status:
+          type: string
+          enum: ["True", "False", Unknown]
+        reason:
+          type: string
+        message:
+          type: string
+        lastTransitionTime:
+          $ref: "#/components/schemas/NullableTime"
+    CPU:
+      type: object
+      required: [model, cores, threads, type]
+      properties:
+        model:
+          type: string
+        cores:
+          type: integer
+          description: Physical cores; a cloud server's vCPUs.
+        threads:
+          type: integer
+        type:
+          type: string
+          description: shared or dedicated for cloud vCPUs; "" otherwise.
+    Disk:
+      type: object
+      required: [name, sizeBytes, type, model, serial]
+      properties:
+        name:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+        type:
+          type: string
+          description: nvme, ssd, hdd or "" when unknown.
+        model:
+          type: string
+        serial:
+          type: string
+    NIC:
+      type: object
+      required: [name, mac, speedMbps]
+      properties:
+        name:
+          type: string
+        mac:
+          type: string
+        speedMbps:
+          type: integer
+    Hardware:
+      type: object
+      required: [source, arch, cpu, memoryBytes, disks, nics, description, collectedAt]
+      properties:
+        source:
+          type: string
+          enum: [catalog, api, ssh]
+        arch:
+          type: string
+        cpu:
+          $ref: "#/components/schemas/CPU"
+        memoryBytes:
+          type: integer
+          format: int64
+          description: 0 when unknown.
+        disks:
+          type: array
+          items:
+            $ref: "#/components/schemas/Disk"
+        nics:
+          type: array
+          items:
+            $ref: "#/components/schemas/NIC"
+        description:
+          type: array
+          items:
+            type: string
+        collectedAt:
+          $ref: "#/components/schemas/NullableTime"
+    Price:
+      type: object
+      required: [amount, currency, period]
+      properties:
+        amount:
+          type: number
+        currency:
+          type: string
+        period:
+          type: string
+          enum: [month, hour]
+    Consumer:
+      type: object
+      required: [apiVersion, kind, namespace, name]
+      properties:
+        apiVersion:
+          type: string
+        kind:
+          type: string
+        namespace:
+          type: string
+        name:
+          type: string
+    Operation:
+      type: object
+      required: [id, action, state, message, requestedBy, requestedAt, startedAt, finishedAt]
+      properties:
+        id:
+          type: string
+          pattern: "^[0-9a-f]+$"
+        action:
+          $ref: "#/components/schemas/ActionName"
+        state:
+          type: string
+          enum: [Pending, Running, Succeeded, Failed]
+        message:
+          type: string
+        requestedBy:
+          type: string
+        requestedAt:
+          $ref: "#/components/schemas/NullableTime"
+        startedAt:
+          $ref: "#/components/schemas/NullableTime"
+        finishedAt:
+          $ref: "#/components/schemas/NullableTime"
+    OperationAnswer:
+      type: object
+      required: [operation]
+      properties:
+        operation:
+          $ref: "#/components/schemas/Operation"
+    ActionName:
+      type: string
+      enum: [refresh, inspect, power-on, power-off, power-off-hard, reboot, reset]
+    Action:
+      type: object
+      required: [action]
+      additionalProperties: false
+      properties:
+        action:
+          $ref: "#/components/schemas/ActionName"
+        force:
+          type: boolean
+          default: false
+          description: Lets a power action through on a claimed host.
+    Host:
+      type: object
+      required: [namespace, name, account, provider, serverID, serverName, kind, product, location, providerStatus, arch,
+        ipv4, ipv6, power, phase, maintenance, description, labels, hardware, price, consumer, firstSeen, lastSeen,
+        detailsUpdated, lastOperation, conditions, createdAt]
+      properties:
+        namespace:
+          type: string
+        name:
+          type: string
+        account:
+          type: string
+        provider:
+          type: string
+          example: hetzner-robot
+        serverID:
+          type: string
+        serverName:
+          type: string
+        kind:
+          type: string
+          example: bare-metal
+        product:
+          type: string
+        location:
+          type: string
+        providerStatus:
+          type: string
+        arch:
+          type: string
+        ipv4:
+          type: string
+        ipv6:
+          type: string
+        power:
+          $ref: "#/components/schemas/Power"
+        phase:
+          $ref: "#/components/schemas/Phase"
+        maintenance:
+          type: boolean
+        description:
+          type: string
+        labels:
+          $ref: "#/components/schemas/StringMap"
+        hardware:
+          oneOf:
+            - $ref: "#/components/schemas/Hardware"
+            - type: "null"
+        price:
+          oneOf:
+            - $ref: "#/components/schemas/Price"
+            - type: "null"
+        consumer:
+          oneOf:
+            - $ref: "#/components/schemas/Consumer"
+            - type: "null"
+        firstSeen:
+          $ref: "#/components/schemas/NullableTime"
+        lastSeen:
+          $ref: "#/components/schemas/NullableTime"
+        detailsUpdated:
+          $ref: "#/components/schemas/NullableTime"
+        lastOperation:
+          oneOf:
+            - $ref: "#/components/schemas/Operation"
+            - type: "null"
+        conditions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Condition"
+        createdAt:
+          $ref: "#/components/schemas/Time"
+    DetailField:
+      type: object
+      required: [key, label, value]
+      properties:
+        key:
+          type: string
+        label:
+          type: string
+        value:
+          type: string
+    DetailSection:
+      type: object
+      required: [name, fields]
+      properties:
+        name:
+          type: string
+        fields:
+          type: array
+          items:
+            $ref: "#/components/schemas/DetailField"
+    Inspection:
+      type: object
+      required: [hostKey, lastInspected, lastError]
+      properties:
+        hostKey:
+          type: string
+          description: SHA256 fingerprint of the host key the first inspection saw.
+        lastInspected:
+          $ref: "#/components/schemas/NullableTime"
+        lastError:
+          type: string
+    HostDetail:
+      allOf:
+        - $ref: "#/components/schemas/Host"
+        - type: object
+          required: [details, inspection, accountCapabilities, inspectionConfigured]
+          properties:
+            details:
+              type: array
+              items:
+                $ref: "#/components/schemas/DetailSection"
+            inspection:
+              description: null before the first inspection.
+              oneOf:
+                - $ref: "#/components/schemas/Inspection"
+                - type: "null"
+            accountCapabilities:
+              type: array
+              items:
+                type: string
+              example: [inventory, describe, power, rescue, rename, rdns, hardware]
+            inspectionConfigured:
+              type: boolean
+    HostList:
+      type: object
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Host"
+        total:
+          type: integer
+    HostPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        maintenance:
+          type: boolean
+        description:
+          type: [string, "null"]
+          maxLength: 1024
+        labels:
+          type: object
+          description: Merges into the labels; a value sets, null removes. Keys under meshi.zhurko.de/ are refused.
+          additionalProperties:
+            type: [string, "null"]
+      example:
+        maintenance: true
+        description: disk 2 replaced
+        labels:
+          role: worker
+          old: null
+    AccountInspection:
+      type: object
+      required: [sshKeySecret, user, port, auto]
+      properties:
+        sshKeySecret:
+          type: string
+        user:
+          type: string
+        port:
+          type: integer
+        auto:
+          type: boolean
+    Account:
+      type: object
+      required: [namespace, name, type, description, paused, syncInterval, credentialsSecret, hostLabels, inspection,
+        ready, synced, message, lastSyncTime, lastSyncAttempt, lastSyncError, hosts, capabilities, conditions, createdAt]
+      properties:
+        namespace:
+          type: string
+        name:
+          type: string
+        type:
+          type: string
+          enum: [hetzner-robot, hetzner-cloud]
+        description:
+          type: string
+        paused:
+          type: boolean
+        syncInterval:
+          type: string
+          description: The effective interval (the account's or the manager's default), in Go's duration form.
+          example: 15m0s
+        credentialsSecret:
+          type: string
+        hostLabels:
+          $ref: "#/components/schemas/StringMap"
+        inspection:
+          description: null when not configured.
+          oneOf:
+            - $ref: "#/components/schemas/AccountInspection"
+            - type: "null"
+        ready:
+          type: boolean
+        synced:
+          type: boolean
+        message:
+          type: string
+          description: The message (or reason) of the first condition that is not True, else "".
+        lastSyncTime:
+          $ref: "#/components/schemas/NullableTime"
+        lastSyncAttempt:
+          $ref: "#/components/schemas/NullableTime"
+        lastSyncError:
+          type: string
+        hosts:
+          type: integer
+        capabilities:
+          type: array
+          items:
+            type: string
+        conditions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Condition"
+        createdAt:
+          $ref: "#/components/schemas/Time"
+    AccountList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Account"
+    InspectionInput:
+      type: object
+      additionalProperties: false
+      description: |
+        Give sshPrivateKey (the API checks it parses and stores it in the
+        Secret <name>-ssh) or existingSecret (a Secret holding the key under
+        ssh-privatekey). In a patch of an account that has inspection
+        settings, leaving both out keeps its key.
+      properties:
+        sshPrivateKey:
+          type: string
+          description: A private key without a passphrase, OpenSSH or PEM.
+        existingSecret:
+          type: string
+        user:
+          type: string
+          default: root
+        port:
+          type: integer
+          minimum: 0
+          maximum: 65535
+          default: 22
+          description: 0 is 22.
+        auto:
+          type: boolean
+          default: false
+    AccountCreate:
+      type: object
+      required: [name, type]
+      additionalProperties: false
+      description: Exactly one of credentials and existingSecret.
+      properties:
+        namespace:
+          type: string
+          description: Defaults to the server's default namespace.
+        name:
+          type: string
+          maxLength: 40
+          description: A DNS-1123 subdomain of at most 40 characters (host names append the server ID).
+        type:
+          type: string
+          enum: [hetzner-robot, hetzner-cloud]
+        description:
+          type: string
+          maxLength: 1024
+        syncInterval:
+          type: string
+          description: A Go duration of at least 1m; "" is the manager's default.
+          example: 15m
+        paused:
+          type: boolean
+        hostLabels:
+          type: object
+          description: Labels put on every host of the account; keys under meshi.zhurko.de/ are refused.
+          additionalProperties:
+            type: string
+        credentials:
+          type: object
+          description: The settings of the provider type (see /api/v1/provider-types); unknown keys and missing required ones are 422.
+          additionalProperties:
+            type: string
+        existingSecret:
+          type: string
+          description: A Secret in the namespace holding the settings as data keys.
+        inspection:
+          $ref: "#/components/schemas/InspectionInput"
+      example:
+        namespace: default
+        name: robot-main
+        type: hetzner-robot
+        syncInterval: 15m
+        hostLabels:
+          env: prod
+        credentials:
+          login: "#ws+example"
+          password: example-password
+    AccountPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        description:
+          type: [string, "null"]
+          maxLength: 1024
+        paused:
+          type: [boolean, "null"]
+        syncInterval:
+          type: [string, "null"]
+          description: A Go duration of at least 1m; "" or null clears it (the manager's default).
+        hostLabels:
+          type: [object, "null"]
+          description: Replaces the map; null clears it.
+          additionalProperties:
+            type: string
+        credentials:
+          type: object
+          description: Replaces the managed Secret's data (rotation); 409 for an account on an existing Secret.
+          additionalProperties:
+            type: string
+        inspection:
+          description: As in create, or null to remove it (a managed SSH Secret is deleted with it).
+          oneOf:
+            - $ref: "#/components/schemas/InspectionInput"
+            - type: "null"
+    Info:
+      type: object
+      required: [version, role, authMode, defaultNamespace, namespaces, readOnly]
+      properties:
+        version:
+          type: string
+        role:
+          type: string
+          enum: [admin, viewer]
+        authMode:
+          type: string
+          enum: [token, none]
+        defaultNamespace:
+          type: string
+        namespaces:
+          type: array
+          description: Namespaces with accounts or hosts, sorted, and the default one.
+          items:
+            type: string
+        readOnly:
+          type: boolean
+          description: True for viewers.
+    ProviderField:
+      type: object
+      required: [key, label, help, secret, required, default, choices]
+      properties:
+        key:
+          type: string
+        label:
+          type: string
+        help:
+          type: string
+        secret:
+          type: boolean
+        required:
+          type: boolean
+        default:
+          type: string
+        choices:
+          type: array
+          items:
+            type: string
+    ProviderType:
+      type: object
+      required: [name, description, kind, fields]
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        kind:
+          type: string
+          enum: [bare-metal, cloud, mixed]
+        fields:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProviderField"
+    Counts:
+      type: object
+      additionalProperties:
+        type: integer
+    Summary:
+      type: object
+      required: [hosts, capacity, monthlyCost, accounts]
+      properties:
+        hosts:
+          type: object
+          required: [total, byPhase, byProvider, byLocation, byPower]
+          properties:
+            total:
+              type: integer
+            byPhase:
+              $ref: "#/components/schemas/Counts"
+            byProvider:
+              $ref: "#/components/schemas/Counts"
+            byLocation:
+              $ref: "#/components/schemas/Counts"
+            byPower:
+              $ref: "#/components/schemas/Counts"
+        capacity:
+          type: object
+          required: [cores, threads, memoryBytes, diskBytes]
+          properties:
+            cores:
+              type: integer
+            threads:
+              type: integer
+            memoryBytes:
+              type: integer
+              format: int64
+            diskBytes:
+              type: integer
+              format: int64
+        monthlyCost:
+          type: array
+          items:
+            type: object
+            required: [currency, amount]
+            properties:
+              currency:
+                type: string
+              amount:
+                type: number
+        accounts:
+          type: object
+          required: [total, ready, failing]
+          properties:
+            total:
+              type: integer
+            ready:
+              type: integer
+            failing:
+              type: integer

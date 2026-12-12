@@ -1,0 +1,453 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package apiserver
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/ofzhur/ump/pkg/provider"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/ofzhur/meshi/api/v1alpha1"
+)
+
+// HostList is the answer of GET /api/v1/hosts.
+type HostList struct {
+	Items []Host `json:"items"`
+	Total int    `json:"total"`
+}
+
+// hostPatch is the body of PATCH /api/v1/hosts/{namespace}/{name}.
+type hostPatch struct {
+	Maintenance Optional[bool]     `json:"maintenance"`
+	Description Optional[string]   `json:"description"`
+	Labels      map[string]*string `json:"labels"`
+}
+
+// actionRequest is the body of POST .../actions.
+type actionRequest struct {
+	Action string `json:"action"`
+	Force  bool   `json:"force"`
+}
+
+// OperationAnswer is the answer of POST .../actions.
+type OperationAnswer struct {
+	Operation Operation `json:"operation"`
+}
+
+func hostRef(ns, name string) string { return "meshihost " + ns + "/" + name }
+
+func (s *Server) getHost(ctx context.Context, ns, name string) (*v1alpha1.MeshiHost, error) {
+	var h v1alpha1.MeshiHost
+	if err := s.opts.Client.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &h); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, errNotFound("%s not found", hostRef(ns, name))
+		}
+		return nil, fmt.Errorf("reading %s: %w", hostRef(ns, name), err)
+	}
+	return &h, nil
+}
+
+// freshHost reads a host past the cache, after a conflict.
+func (s *Server) freshHost(ctx context.Context, ns, name string) (*v1alpha1.MeshiHost, error) {
+	var h v1alpha1.MeshiHost
+	if err := s.reader.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &h); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, errNotFound("%s not found", hostRef(ns, name))
+		}
+		return nil, fmt.Errorf("reading %s: %w", hostRef(ns, name), err)
+	}
+	return &h, nil
+}
+
+// hostFilter is the query of GET /api/v1/hosts, past namespace and
+// selector (which the list itself applies).
+type hostFilter struct {
+	account   string
+	phases    []string
+	providers []string
+	locations []string
+	powers    []string
+	q         string
+}
+
+// commaList splits a comma-separated query value; nil for none.
+func commaList(v string) []string {
+	var out []string
+	for _, part := range strings.Split(v, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+func (f *hostFilter) match(h *Host) bool {
+	if f.account != "" && h.Account != f.account {
+		return false
+	}
+	if len(f.phases) > 0 && !slices.Contains(f.phases, h.Phase) {
+		return false
+	}
+	if len(f.providers) > 0 && !slices.Contains(f.providers, h.Provider) {
+		return false
+	}
+	if len(f.locations) > 0 && !slices.Contains(f.locations, h.Location) {
+		return false
+	}
+	if len(f.powers) > 0 && !slices.Contains(f.powers, h.Power) {
+		return false
+	}
+	if f.q != "" {
+		fields := []string{h.Name, h.ServerName, h.ServerID, h.IPv4, h.IPv6, h.Product, h.Location, h.Description}
+		if h.Hardware != nil {
+			fields = append(fields, h.Hardware.CPU.Model)
+		}
+		found := false
+		for _, v := range fields {
+			if strings.Contains(strings.ToLower(v), f.q) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) handleListHosts(w http.ResponseWriter, r *http.Request) error {
+	q := r.URL.Query()
+	var opts []client.ListOption
+	if ns := q.Get("namespace"); ns != "" {
+		opts = append(opts, client.InNamespace(ns))
+	}
+	if sel := strings.TrimSpace(q.Get("selector")); sel != "" {
+		selector, err := labels.Parse(sel)
+		if err != nil {
+			return errBadRequest("selector %q is not a label selector: %v", sel, err)
+		}
+		opts = append(opts, client.MatchingLabelsSelector{Selector: selector})
+	}
+	f := hostFilter{
+		account:   q.Get("account"),
+		phases:    commaList(q.Get("phase")),
+		providers: commaList(q.Get("provider")),
+		locations: commaList(q.Get("location")),
+		powers:    commaList(q.Get("power")),
+		q:         strings.ToLower(strings.TrimSpace(q.Get("q"))),
+	}
+	var list v1alpha1.MeshiHostList
+	if err := s.opts.Client.List(r.Context(), &list, opts...); err != nil {
+		return fmt.Errorf("listing meshihosts: %w", err)
+	}
+	sort.Slice(list.Items, func(i, j int) bool {
+		a, b := &list.Items[i], &list.Items[j]
+		if a.Namespace != b.Namespace {
+			return a.Namespace < b.Namespace
+		}
+		return a.Name < b.Name
+	})
+	out := HostList{Items: []Host{}}
+	for i := range list.Items {
+		h := NewHost(&list.Items[i])
+		if f.match(&h) {
+			out.Items = append(out.Items, h)
+		}
+	}
+	out.Total = len(out.Items)
+	writeJSON(w, http.StatusOK, out)
+	return nil
+}
+
+// hostDetail is a host's detail with its account (nil when the account
+// is gone).
+func (s *Server) hostDetail(ctx context.Context, h *v1alpha1.MeshiHost) (HostDetail, error) {
+	var acct v1alpha1.MeshiAccount
+	err := s.opts.Client.Get(ctx, types.NamespacedName{Namespace: h.Namespace, Name: h.Spec.AccountRef.Name}, &acct)
+	switch {
+	case apierrors.IsNotFound(err):
+		return NewHostDetail(h, nil), nil
+	case err != nil:
+		return HostDetail{}, fmt.Errorf("reading %s of %s: %w", accountRef(h.Namespace, h.Spec.AccountRef.Name), hostRef(h.Namespace, h.Name), err)
+	}
+	return NewHostDetail(h, &acct), nil
+}
+
+func (s *Server) handleGetHost(w http.ResponseWriter, r *http.Request) error {
+	h, err := s.getHost(r.Context(), r.PathValue("namespace"), r.PathValue("name"))
+	if err != nil {
+		return err
+	}
+	d, err := s.hostDetail(r.Context(), h)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, d)
+	return nil
+}
+
+func (s *Server) handlePatchHost(w http.ResponseWriter, r *http.Request) error {
+	ns, name := r.PathValue("namespace"), r.PathValue("name")
+	var in hostPatch
+	if err := decodeBody(w, r, &in); err != nil {
+		return err
+	}
+	var p problems
+	if in.Maintenance.Null {
+		p.add("maintenance", "must be true or false")
+	}
+	if in.Description.HasValue() {
+		checkDescription(&p, in.Description.Value)
+	}
+	for _, k := range sortedKeys(in.Labels) {
+		checkLabelKey(&p, "labels", k)
+		if v := in.Labels[k]; v != nil {
+			checkLabelValue(&p, "labels", k, *v)
+		}
+	}
+	if err := p.err(); err != nil {
+		return err
+	}
+	if _, err := s.getHost(r.Context(), ns, name); err != nil {
+		return err
+	}
+
+	// A merge patch of just what the request names: labels it does not
+	// name stay, so nothing needs reading first and nothing conflicts.
+	patch := map[string]any{}
+	if len(in.Labels) > 0 {
+		lbls := map[string]any{}
+		for k, v := range in.Labels {
+			if v == nil {
+				lbls[k] = nil
+			} else {
+				lbls[k] = *v
+			}
+		}
+		patch["metadata"] = map[string]any{"labels": lbls}
+	}
+	spec := map[string]any{}
+	if in.Maintenance.HasValue() {
+		spec["maintenance"] = in.Maintenance.Value
+	}
+	if in.Description.Set {
+		spec["description"] = in.Description.Value
+	}
+	if len(spec) > 0 {
+		patch["spec"] = spec
+	}
+	ctx, cancel := writeContext(r)
+	defer cancel()
+	h := &v1alpha1.MeshiHost{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
+	if len(patch) > 0 {
+		data, err := json.Marshal(patch)
+		if err != nil {
+			return fmt.Errorf("encoding the patch of %s: %w", hostRef(ns, name), err)
+		}
+		if err := s.opts.Client.Patch(ctx, h, client.RawPatch(types.MergePatchType, data)); err != nil {
+			if apierrors.IsNotFound(err) {
+				return errNotFound("%s not found", hostRef(ns, name))
+			}
+			return fmt.Errorf("patching %s: %w", hostRef(ns, name), err)
+		}
+	} else {
+		var err error
+		if h, err = s.getHost(ctx, ns, name); err != nil {
+			return err
+		}
+	}
+	d, err := s.hostDetail(ctx, h)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, d)
+	return nil
+}
+
+// claimedBy names a host's consumer.
+func claimedBy(h *v1alpha1.MeshiHost) string {
+	ref := h.Spec.ConsumerRef
+	ns := ref.Namespace
+	if ns == "" {
+		ns = h.Namespace
+	}
+	return strings.ToLower(ref.Kind) + " " + ns + "/" + ref.Name
+}
+
+func (s *Server) handleDeleteHost(w http.ResponseWriter, r *http.Request) error {
+	ns, name := r.PathValue("namespace"), r.PathValue("name")
+	h, err := s.getHost(r.Context(), ns, name)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := writeContext(r)
+	defer cancel()
+	attempt := 0
+	err = retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		if attempt > 0 {
+			fresh, ferr := s.freshHost(ctx, ns, name)
+			if ferr != nil {
+				return ferr
+			}
+			h = fresh
+		}
+		attempt++
+		if h.Spec.ConsumerRef != nil {
+			return errConflict("%s is claimed by %s; it cannot be deleted while claimed", hostRef(ns, name), claimedBy(h))
+		}
+		pre := client.Preconditions{ResourceVersion: &h.ResourceVersion}
+		if h.UID != "" {
+			pre.UID = &h.UID
+		}
+		return s.opts.Client.Delete(ctx, h, pre)
+	})
+	if err != nil {
+		switch {
+		case apierrors.IsNotFound(err):
+			return errNotFound("%s not found", hostRef(ns, name))
+		case apierrors.IsConflict(err):
+			return errConflict("%s keeps changing; try again", hostRef(ns, name))
+		}
+		return err
+	}
+	s.opts.Log.Info("host deleted from the inventory", "host", ns+"/"+name, "by", RoleFrom(r.Context()))
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+// newOperationID is a new random operation ID: 16 hex digits.
+func newOperationID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// actionCapability is the provider capability an action needs; "" for
+// none (an inspection is SSH, not the provider).
+func actionCapability(action string) provider.Capability {
+	switch {
+	case action == v1alpha1.ActionRefresh:
+		return provider.CapDescribe
+	case v1alpha1.IsPowerAction(action):
+		return provider.CapPower
+	}
+	return ""
+}
+
+// checkAction refuses an action the host or its account cannot take now.
+func (s *Server) checkAction(ctx context.Context, h *v1alpha1.MeshiHost, in *actionRequest) error {
+	if v, ok := h.Annotations[v1alpha1.AnnotationOperation]; ok {
+		what := "an operation request"
+		if req, err := v1alpha1.ParseOperationRequest(v); err == nil {
+			what = fmt.Sprintf("a %s request (id %s)", req.Action, req.ID)
+		}
+		return errConflict("%s has %s that is not done yet; wait for it", hostRef(h.Namespace, h.Name), what)
+	}
+	if v1alpha1.IsPowerAction(in.Action) && h.Spec.ConsumerRef != nil && !in.Force {
+		return errConflict("%s is claimed by %s; %s needs force", hostRef(h.Namespace, h.Name), claimedBy(h), in.Action)
+	}
+	acctName := h.Spec.AccountRef.Name
+	var acct v1alpha1.MeshiAccount
+	if err := s.opts.Client.Get(ctx, types.NamespacedName{Namespace: h.Namespace, Name: acctName}, &acct); err != nil {
+		if apierrors.IsNotFound(err) {
+			return errConflict("%s of %s is not there; nothing can run its operations", accountRef(h.Namespace, acctName), hostRef(h.Namespace, h.Name))
+		}
+		return fmt.Errorf("reading %s: %w", accountRef(h.Namespace, acctName), err)
+	}
+	if in.Action == v1alpha1.ActionInspect && acct.Spec.Inspection == nil {
+		return errInvalid("action: inspect needs inspection settings (an SSH key) on %s", accountRef(acct.Namespace, acct.Name))
+	}
+	// An account that never synced has no capabilities yet; the host
+	// controller has the last word then.
+	if need := actionCapability(in.Action); need != "" && len(acct.Status.Capabilities) > 0 && !slices.Contains(acct.Status.Capabilities, string(need)) {
+		return errInvalid("action: %s needs the %s capability, which the %s provider of %s lacks (it has: %s)",
+			in.Action, need, acct.Spec.Type, accountRef(acct.Namespace, acct.Name), strings.Join(acct.Status.Capabilities, ", "))
+	}
+	if acct.Spec.Paused {
+		return errConflict("%s is paused; its hosts take no operations until it is resumed", accountRef(acct.Namespace, acct.Name))
+	}
+	return nil
+}
+
+func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
+	ns, name := r.PathValue("namespace"), r.PathValue("name")
+	var in actionRequest
+	if err := decodeBody(w, r, &in); err != nil {
+		return err
+	}
+	if !slices.Contains(v1alpha1.Actions, in.Action) {
+		return errInvalid("action: must be one of %s, not %q", strings.Join(v1alpha1.Actions, ", "), in.Action)
+	}
+	h, err := s.getHost(r.Context(), ns, name)
+	if err != nil {
+		return err
+	}
+	req := v1alpha1.OperationRequest{
+		ID:          newOperationID(),
+		Action:      in.Action,
+		RequestedBy: string(RoleFrom(r.Context())),
+		RequestedAt: s.now().UTC().Truncate(time.Second),
+		Force:       in.Force,
+	}
+	ctx, cancel := writeContext(r)
+	defer cancel()
+	attempt := 0
+	err = retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		if attempt > 0 {
+			fresh, ferr := s.freshHost(ctx, ns, name)
+			if ferr != nil {
+				return ferr
+			}
+			h = fresh
+		}
+		attempt++
+		if err := s.checkAction(ctx, h, &in); err != nil {
+			return err
+		}
+		orig := h.DeepCopy()
+		if h.Annotations == nil {
+			h.Annotations = map[string]string{}
+		}
+		h.Annotations[v1alpha1.AnnotationOperation] = req.String()
+		// The lock makes two requests at once end in one operation and
+		// one conflict.
+		return s.opts.Client.Patch(ctx, h, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{}))
+	})
+	if err != nil {
+		switch {
+		case apierrors.IsNotFound(err):
+			return errNotFound("%s not found", hostRef(ns, name))
+		case apierrors.IsConflict(err):
+			return errConflict("%s keeps changing; try again", hostRef(ns, name))
+		}
+		return err
+	}
+	s.opts.Log.Info("operation requested", "host", ns+"/"+name, "action", req.Action, "id", req.ID, "force", req.Force, "by", req.RequestedBy)
+	at := req.RequestedAt
+	writeJSON(w, http.StatusAccepted, OperationAnswer{Operation: Operation{
+		ID:          req.ID,
+		Action:      req.Action,
+		State:       string(v1alpha1.OperationPending),
+		RequestedBy: req.RequestedBy,
+		RequestedAt: &at,
+	}})
+	return nil
+}
