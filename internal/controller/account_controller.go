@@ -1,0 +1,481 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+
+	"github.com/ofzhur/ump/pkg/provider"
+
+	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/ispclient"
+)
+
+// AccountReconciler is the sync worker: it lists each MeshiAccount's
+// servers through ump, every syncInterval and whenever the account's spec
+// or its sync-requested annotation changes, and keeps a MeshiHost per
+// server (docs/design.md, "Sync worker").
+type AccountReconciler struct {
+	client.Client
+	// APIReader reads from the API server, past the cache.
+	APIReader client.Reader
+	Scheme    *runtime.Scheme
+	Recorder  events.EventRecorder
+	Options   Options
+
+	mu       sync.Mutex
+	failures map[types.NamespacedName]int
+}
+
+// SetupWithManager registers the reconciler with the manager. It does
+// not own the hosts: their status changes must not start syncs.
+func (r *AccountReconciler) SetupWithManager(mgr ctrl.Manager, opts Options) error {
+	r.Options = opts.withDefaults(mgr)
+	if r.Client == nil {
+		r.Client = mgr.GetClient()
+	}
+	if r.APIReader == nil {
+		r.APIReader = mgr.GetAPIReader()
+	}
+	if r.Scheme == nil {
+		r.Scheme = mgr.GetScheme()
+	}
+	if r.Recorder == nil {
+		r.Recorder = mgr.GetEventRecorder(v1alpha1.Domain + "/sync-worker")
+	}
+	if err := indexHosts(context.Background(), mgr.GetFieldIndexer()); err != nil {
+		return err
+	}
+	return ctrl.NewControllerManagedBy(mgr).
+		Named("meshiaccount").
+		For(&v1alpha1.MeshiAccount{}, builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
+		WithOptions(controller.Options{MaxConcurrentReconciles: r.Options.MaxConcurrentSyncs}).
+		Complete(r)
+}
+
+func (r *AccountReconciler) patcher() patcher {
+	return patcher{c: r.Client, reader: r.APIReader}
+}
+
+func (r *AccountReconciler) now() time.Time { return r.Options.Clock.Now() }
+
+// Reconcile syncs an account when a sync is due and says when the next
+// one is.
+func (r *AccountReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var acct v1alpha1.MeshiAccount
+	if err := r.Get(ctx, req.NamespacedName, &acct); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.Options.Cache.Forget(req.NamespacedName)
+			r.setFailures(req.NamespacedName, 0)
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, fmt.Errorf("reading meshiaccount %s: %w", req.NamespacedName, err)
+	}
+	if !acct.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, nil
+	}
+	now := r.now()
+	if acct.Spec.Paused {
+		return ctrl.Result{}, patchStatus(ctx, r.patcher(), &acct, func(a *v1alpha1.MeshiAccount) {
+			a.Status.ObservedGeneration = a.Generation
+			setCondition(&a.Status.Conditions, v1alpha1.ConditionSynced, metav1.ConditionFalse, ReasonPaused,
+				"the account is paused: no syncs, and its hosts' operations wait", a.Generation, now)
+		})
+	}
+	interval := r.Options.syncInterval(&acct)
+	if next := r.nextSync(&acct, interval); now.Before(next) {
+		return ctrl.Result{RequeueAfter: next.Sub(now)}, nil
+	}
+	return r.sync(ctx, &acct, interval)
+}
+
+// nextSync is when an account's next sync is due: at once when its spec
+// changed or a new sync was requested; else an interval after the last
+// successful one, RateLimitDelay after a rate limit, and a doubling
+// backoff after other failures.
+func (r *AccountReconciler) nextSync(acct *v1alpha1.MeshiAccount, interval time.Duration) time.Time {
+	request := acct.Annotations[v1alpha1.AnnotationSyncRequested]
+	st := acct.Status
+	if st.ObservedGeneration != acct.Generation || (request != "" && request != st.LastSyncRequest) || st.LastSyncAttempt == nil {
+		return time.Time{}
+	}
+	last := st.LastSyncAttempt.Time
+	synced := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionSynced)
+	switch {
+	case synced != nil && synced.Status == metav1.ConditionTrue:
+		return last.Add(interval)
+	case synced != nil && synced.Reason == ReasonRateLimited:
+		return last.Add(RateLimitDelay)
+	}
+	return last.Add(r.backoff(client.ObjectKeyFromObject(acct), interval))
+}
+
+// backoff is the wait after an account's failed syncs: none before the
+// first failure this process saw, then failureBackoffBase doubling up to
+// the interval.
+func (r *AccountReconciler) backoff(key types.NamespacedName, interval time.Duration) time.Duration {
+	r.mu.Lock()
+	n := r.failures[key]
+	r.mu.Unlock()
+	if n == 0 {
+		return 0
+	}
+	d := failureBackoffBase
+	for i := 1; i < n && d < interval; i++ {
+		d *= 2
+	}
+	return min(d, interval)
+}
+
+// failed counts a failed sync and returns the wait before the next.
+func (r *AccountReconciler) failed(key types.NamespacedName, interval time.Duration) time.Duration {
+	r.mu.Lock()
+	if r.failures == nil {
+		r.failures = map[types.NamespacedName]int{}
+	}
+	r.failures[key]++
+	r.mu.Unlock()
+	return r.backoff(key, interval)
+}
+
+func (r *AccountReconciler) setFailures(key types.NamespacedName, n int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if n == 0 {
+		delete(r.failures, key)
+		return
+	}
+	if r.failures == nil {
+		r.failures = map[types.NamespacedName]int{}
+	}
+	r.failures[key] = n
+}
+
+// sync lists the account's servers and brings its hosts up to date.
+func (r *AccountReconciler) sync(ctx context.Context, acct *v1alpha1.MeshiAccount, interval time.Duration) (ctrl.Result, error) {
+	log := logf.FromContext(ctx)
+	key := client.ObjectKeyFromObject(acct)
+	request := acct.Annotations[v1alpha1.AnnotationSyncRequested]
+
+	a, err := r.Options.Cache.Get(ctx, acct)
+	if err != nil {
+		reason := ispclient.ReasonBuildFailed
+		var e *ispclient.Error
+		if errors.As(err, &e) {
+			reason = e.Reason
+		}
+		delay := r.failed(key, interval)
+		log.Error(err, "the provider of the account could not be built", "retryIn", delay)
+		recordEvent(r.Recorder, acct, nil, corev1.EventTypeWarning, reason, "Sync", "%s", err.Error())
+		now := r.now()
+		return ctrl.Result{RequeueAfter: delay}, patchStatus(ctx, r.patcher(), acct, func(a *v1alpha1.MeshiAccount) {
+			a.Status.ObservedGeneration = a.Generation
+			a.Status.LastSyncAttempt = ptrTime(now)
+			a.Status.LastSyncError = err.Error()
+			a.Status.LastSyncRequest = request
+			setCondition(&a.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, reason, err.Error(), a.Generation, now)
+			setCondition(&a.Status.Conditions, v1alpha1.ConditionSynced, metav1.ConditionFalse, ReasonProviderNotReady,
+				"no sync while the provider cannot be built", a.Generation, now)
+		})
+	}
+	caps := a.Capabilities()
+	readyMsg := fmt.Sprintf("the %s provider is built from secret %s", acct.Spec.Type, acct.Spec.CredentialsRef.Name)
+
+	inv, ok := a.Provider.(provider.Inventory)
+	if !ok {
+		now := r.now()
+		return ctrl.Result{}, patchStatus(ctx, r.patcher(), acct, func(a *v1alpha1.MeshiAccount) {
+			a.Status.ObservedGeneration = a.Generation
+			a.Status.Capabilities = caps
+			setCondition(&a.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionTrue, ReasonProviderReady, readyMsg, a.Generation, now)
+			setCondition(&a.Status.Conditions, v1alpha1.ConditionSynced, metav1.ConditionFalse, ReasonNoInventory,
+				fmt.Sprintf("the %s provider cannot list servers", acct.Spec.Type), a.Generation, now)
+		})
+	}
+
+	var machines []provider.Machine
+	listedAt := r.now()
+	listErr := a.Do(ctx, func(ctx context.Context) error {
+		var err error
+		machines, err = inv.List(ctx)
+		return err
+	})
+	if listErr != nil {
+		now := r.now()
+		reason, delay := ReasonListFailed, time.Duration(0)
+		switch {
+		case isRateLimited(listErr):
+			reason, delay = ReasonRateLimited, RateLimitDelay
+		case isAuthFailure(listErr):
+			reason, delay = ReasonAuthenticationFailed, r.failed(key, interval)
+		default:
+			delay = r.failed(key, interval)
+		}
+		msg := fmt.Sprintf("listing the servers failed: %v", listErr)
+		log.Error(listErr, "listing the account's servers failed", "retryIn", delay)
+		recordEvent(r.Recorder, acct, nil, corev1.EventTypeWarning, reason, "Sync", "%s", msg)
+		return ctrl.Result{RequeueAfter: delay}, patchStatus(ctx, r.patcher(), acct, func(a *v1alpha1.MeshiAccount) {
+			a.Status.ObservedGeneration = a.Generation
+			a.Status.LastSyncAttempt = ptrTime(now)
+			a.Status.LastSyncError = listErr.Error()
+			a.Status.LastSyncRequest = request
+			a.Status.Capabilities = caps
+			if reason == ReasonAuthenticationFailed {
+				setCondition(&a.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, reason,
+					fmt.Sprintf("the provider refused the credentials of secret %s: %v", acct.Spec.CredentialsRef.Name, listErr), a.Generation, now)
+			} else {
+				setCondition(&a.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionTrue, ReasonProviderReady, readyMsg, a.Generation, now)
+			}
+			setCondition(&a.Status.Conditions, v1alpha1.ConditionSynced, metav1.ConditionFalse, reason, msg, a.Generation, now)
+		})
+	}
+
+	// a listing that left out kinds of servers is no proof that a host is gone
+	complete := true
+	if p, ok := a.Provider.(provider.Partial); ok && len(p.Skipped()) > 0 {
+		complete = false
+	}
+	created, missing, errs := r.syncHosts(ctx, acct, machines, listedAt, complete)
+	now := r.now()
+	if created > 0 {
+		recordEvent(r.Recorder, acct, nil, corev1.EventTypeNormal, "HostsDiscovered", "Sync", "found %d new servers", created)
+	}
+	if missing > 0 {
+		recordEvent(r.Recorder, acct, nil, corev1.EventTypeWarning, "HostsMissing", "Sync", "%d servers are no longer listed", missing)
+	}
+	result := ctrl.Result{RequeueAfter: interval}
+	syncedStatus, syncedReason := metav1.ConditionTrue, ReasonSynced
+	syncedMsg := fmt.Sprintf("listed %d servers", len(machines))
+	if err := errors.Join(errs...); err != nil {
+		result.RequeueAfter = r.failed(key, interval)
+		syncedStatus, syncedReason, syncedMsg = metav1.ConditionFalse, ReasonHostUpdateFailed, "updating the hosts failed: "+err.Error()
+		log.Error(err, "updating the account's hosts failed", "retryIn", result.RequeueAfter)
+	} else {
+		r.setFailures(key, 0)
+	}
+	return result, patchStatus(ctx, r.patcher(), acct, func(a *v1alpha1.MeshiAccount) {
+		a.Status.ObservedGeneration = a.Generation
+		a.Status.LastSyncAttempt = ptrTime(now)
+		a.Status.LastSyncRequest = request
+		a.Status.Hosts = int32(len(machines))
+		a.Status.Capabilities = caps
+		if syncedStatus == metav1.ConditionTrue {
+			a.Status.LastSyncTime = ptrTime(now)
+			a.Status.LastSyncError = ""
+		} else {
+			a.Status.LastSyncError = syncedMsg
+		}
+		setCondition(&a.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionTrue, ReasonProviderReady, readyMsg, a.Generation, now)
+		setCondition(&a.Status.Conditions, v1alpha1.ConditionSynced, syncedStatus, syncedReason, syncedMsg, a.Generation, now)
+	})
+}
+
+func ptrTime(t time.Time) *metav1.Time {
+	mt := metav1.NewTime(t)
+	return &mt
+}
+
+// syncHosts creates and updates the hosts of the listed machines (a
+// listing that started at listedAt) and, when the listing is complete,
+// marks the account's other hosts missing. It returns how many hosts it
+// created and how many became missing.
+func (r *AccountReconciler) syncHosts(ctx context.Context, acct *v1alpha1.MeshiAccount, machines []provider.Machine, listedAt time.Time, complete bool) (created, missing int, errs []error) {
+	var list v1alpha1.MeshiHostList
+	if err := r.List(ctx, &list, client.InNamespace(acct.Namespace), client.MatchingFields{IndexHostAccount: acct.Name}); err != nil {
+		return 0, 0, []error{fmt.Errorf("listing the meshihosts of account %s: %w", acct.Name, err)}
+	}
+	byID := make(map[string]*v1alpha1.MeshiHost, len(list.Items))
+	for i := range list.Items {
+		byID[list.Items[i].Spec.ServerID] = &list.Items[i]
+	}
+	listed := make(map[string]bool, len(machines))
+	for _, m := range machines {
+		listed[m.ID] = true
+		h := byID[m.ID]
+		if h == nil {
+			var isNew bool
+			var err error
+			if h, isNew, err = r.createHost(ctx, acct, m); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if isNew {
+				created++
+			}
+		}
+		if err := r.updateHost(ctx, acct, h, m, listedAt); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if !complete {
+		return created, missing, errs
+	}
+	for i := range list.Items {
+		h := &list.Items[i]
+		if listed[h.Spec.ServerID] {
+			continue
+		}
+		became, err := r.markMissing(ctx, acct, h)
+		if err != nil {
+			errs = append(errs, err)
+		} else if became {
+			missing++
+		}
+	}
+	return created, missing, errs
+}
+
+// createHost creates the host of a machine, with its system labels, the
+// account's hostLabels, the account as its controller and a refresh
+// request; a host of that name that exists is read instead.
+func (r *AccountReconciler) createHost(ctx context.Context, acct *v1alpha1.MeshiAccount, m provider.Machine) (*v1alpha1.MeshiHost, bool, error) {
+	labels, applied := hostLabels(nil, acct, m, m.Arch, "")
+	annotations := map[string]string{v1alpha1.AnnotationOperation: operationRequest(v1alpha1.ActionRefresh, r.now()).String()}
+	if applied != "" {
+		annotations[annotationHostLabels] = applied
+	}
+	h := &v1alpha1.MeshiHost{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: acct.Namespace, Name: v1alpha1.HostName(acct.Name, m.ID),
+			Labels: labels, Annotations: annotations,
+		},
+		Spec: v1alpha1.MeshiHostSpec{AccountRef: v1alpha1.LocalReference{Name: acct.Name}, ServerID: m.ID},
+	}
+	if err := controllerutil.SetControllerReference(acct, h, r.Scheme); err != nil {
+		return nil, false, fmt.Errorf("setting the owner of meshihost %s: %w", h.Name, err)
+	}
+	err := r.Create(ctx, h)
+	if err == nil {
+		return h, true, nil
+	}
+	if !apierrors.IsAlreadyExists(err) {
+		return nil, false, fmt.Errorf("creating meshihost %s/%s for server %s: %w", h.Namespace, h.Name, m.ID, err)
+	}
+	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(h), h); err != nil {
+		return nil, false, fmt.Errorf("reading meshihost %s/%s: %w", h.Namespace, h.Name, err)
+	}
+	if h.Spec.AccountRef.Name != acct.Name || h.Spec.ServerID != m.ID {
+		return nil, false, fmt.Errorf("meshihost %s/%s exists for server %s of account %s, not for server %s",
+			h.Namespace, h.Name, h.Spec.ServerID, h.Spec.AccountRef.Name, m.ID)
+	}
+	return h, false, nil
+}
+
+// updateHost brings a listed host up to date: its labels and owner, a
+// refresh request while its details were never read, its status from the
+// listing, and an inspection request when one is due. The power a power
+// operation read while the listing was made is newer than the listing's
+// and stays.
+func (r *AccountReconciler) updateHost(ctx context.Context, acct *v1alpha1.MeshiAccount, h *v1alpha1.MeshiHost, m provider.Machine, listedAt time.Time) error {
+	now := r.now()
+	needsRefresh := false
+	err := patchMeta(ctx, r.patcher(), h, false, func(h *v1alpha1.MeshiHost) {
+		arch := m.Arch
+		if arch == "" && h.Status.Hardware != nil {
+			arch = h.Status.Hardware.Arch
+		}
+		labels, applied := hostLabels(h.Labels, acct, m, arch, h.Annotations[annotationHostLabels])
+		h.Labels = labels
+		if applied != "" || h.Annotations[annotationHostLabels] != "" {
+			if h.Annotations == nil {
+				h.Annotations = map[string]string{}
+			}
+			if applied == "" {
+				delete(h.Annotations, annotationHostLabels)
+			} else {
+				h.Annotations[annotationHostLabels] = applied
+			}
+		}
+		if metav1.GetControllerOf(h) == nil {
+			_ = controllerutil.SetControllerReference(acct, h, r.Scheme)
+		}
+		needsRefresh = h.Status.DetailsUpdated == nil && h.Annotations[v1alpha1.AnnotationOperation] == ""
+	})
+	if err != nil {
+		return err
+	}
+	if needsRefresh {
+		if _, err := requestOperation(ctx, r.patcher(), h, operationRequest(v1alpha1.ActionRefresh, now)); err != nil {
+			return err
+		}
+	}
+	err = patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+		st := &h.Status
+		status, power := m.Status, powerFromStatus(m.Status)
+		if powerReadSince(h, listedAt) {
+			status, power = st.Provider.Status, st.Power
+		}
+		st.Provider = v1alpha1.ProviderInfo{
+			Type: acct.Spec.Type, ServerName: m.Name, Kind: string(m.Kind), Product: m.Product,
+			Location: m.Location, Status: status, Arch: m.Arch, Labels: copyMap(m.Labels),
+		}
+		st.Addresses = v1alpha1.HostAddresses{IPv4: m.IPv4, IPv6: m.IPv6}
+		st.Power = power
+		st.Price = priceFrom(m.Price)
+		if st.FirstSeen == nil {
+			st.FirstSeen = ptrTime(now)
+		}
+		st.LastSeen = ptrTime(now)
+		setCondition(&st.Conditions, v1alpha1.ConditionListed, metav1.ConditionTrue, ReasonListed,
+			fmt.Sprintf("account %s lists server %s", acct.Name, m.ID), h.Generation, now)
+		st.Phase = v1alpha1.ComputePhase(h)
+	})
+	if err != nil {
+		return err
+	}
+	if acct.Spec.Inspection != nil && acct.Spec.Inspection.Auto && inspectionDue(h, now) {
+		if _, err := requestOperation(ctx, r.patcher(), h, operationRequest(v1alpha1.ActionInspect, now)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// markMissing records that the listing did not have a host's server; it
+// says whether the host was listed before.
+func (r *AccountReconciler) markMissing(ctx context.Context, acct *v1alpha1.MeshiAccount, h *v1alpha1.MeshiHost) (bool, error) {
+	was := !meta.IsStatusConditionFalse(h.Status.Conditions, v1alpha1.ConditionListed)
+	now := r.now()
+	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+		setCondition(&h.Status.Conditions, v1alpha1.ConditionListed, metav1.ConditionFalse, ReasonNotListed,
+			fmt.Sprintf("the last listing of account %s did not have server %s", acct.Name, h.Spec.ServerID), h.Generation, now)
+		h.Status.Phase = v1alpha1.ComputePhase(h)
+	})
+	if err == nil && was {
+		recordEvent(r.Recorder, h, acct, corev1.EventTypeWarning, ReasonNotListed, "Sync",
+			"account %s no longer lists server %s", acct.Name, h.Spec.ServerID)
+	}
+	return was, err
+}
+
+func copyMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}

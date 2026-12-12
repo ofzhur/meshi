@@ -1,0 +1,602 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	"github.com/ofzhur/ump/pkg/provider"
+
+	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/inspect"
+	"github.com/ofzhur/meshi/internal/ispclient"
+)
+
+// Event reasons of the host controller.
+const (
+	EventOperationStarted   = "OperationStarted"
+	EventOperationSucceeded = "OperationSucceeded"
+	EventOperationFailed    = "OperationFailed"
+	EventOperationWaiting   = "OperationWaiting"
+)
+
+// HostReconciler is the host controller: it runs the operations asked of
+// MeshiHosts through their operation annotation (refresh, inspect and the
+// power actions), one per host at a time, records how they went in
+// status.lastOperation and keeps the hosts' phase current
+// (docs/design.md, "Host controller").
+type HostReconciler struct {
+	client.Client
+	// APIReader reads from the API server, past the cache: the inspection
+	// Secrets (the manager does not cache Secrets) and a fresh copy of a
+	// host before an operation runs.
+	APIReader client.Reader
+	Scheme    *runtime.Scheme
+	Recorder  events.EventRecorder
+	Options   Options
+}
+
+// SetupWithManager registers the reconciler with the manager. Hosts are
+// reconciled when created and when their spec or annotations change; the
+// hosts of an account whose spec changed (paused, resumed) that have an
+// operation waiting are reconciled too.
+func (r *HostReconciler) SetupWithManager(mgr ctrl.Manager, opts Options) error {
+	r.Options = opts.withDefaults(mgr)
+	if r.Client == nil {
+		r.Client = mgr.GetClient()
+	}
+	if r.APIReader == nil {
+		r.APIReader = mgr.GetAPIReader()
+	}
+	if r.Scheme == nil {
+		r.Scheme = mgr.GetScheme()
+	}
+	if r.Recorder == nil {
+		r.Recorder = mgr.GetEventRecorder(v1alpha1.Domain + "/host-controller")
+	}
+	if err := indexHosts(context.Background(), mgr.GetFieldIndexer()); err != nil {
+		return err
+	}
+	return ctrl.NewControllerManagedBy(mgr).
+		Named("meshihost").
+		For(&v1alpha1.MeshiHost{}, builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
+		Watches(&v1alpha1.MeshiAccount{}, handler.EnqueueRequestsFromMapFunc(r.waitingHosts),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		WithOptions(controller.Options{MaxConcurrentReconciles: r.Options.MaxConcurrentOperations}).
+		Complete(r)
+}
+
+// waitingHosts are the hosts of an account that have an operation request.
+func (r *HostReconciler) waitingHosts(ctx context.Context, o client.Object) []reconcile.Request {
+	var list v1alpha1.MeshiHostList
+	if err := r.List(ctx, &list, client.InNamespace(o.GetNamespace()), client.MatchingFields{IndexHostAccount: o.GetName()}); err != nil {
+		logf.FromContext(ctx).Error(err, "listing the hosts of an account failed", "account", client.ObjectKeyFromObject(o))
+		return nil
+	}
+	var out []reconcile.Request
+	for i := range list.Items {
+		if list.Items[i].Annotations[v1alpha1.AnnotationOperation] != "" {
+			out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+		}
+	}
+	return out
+}
+
+func (r *HostReconciler) patcher() patcher {
+	return patcher{c: r.Client, reader: r.APIReader}
+}
+
+func (r *HostReconciler) now() time.Time { return r.Options.Clock.Now() }
+
+// outcome is how an operation went.
+type outcome struct {
+	// message says what the operation did; err why it failed.
+	message string
+	err     error
+	// wait, when set, puts the operation back: it stays requested
+	// (Pending, with message) and runs again after wait.
+	wait time.Duration
+	// mutate applies what the operation found to the host's status; it
+	// may run more than once (on a conflict, on a fresh copy).
+	mutate func(h *v1alpha1.MeshiHost)
+	// arch is the CPU architecture the operation found.
+	arch string
+}
+
+func failed(err error) outcome { return outcome{err: err} }
+
+// Reconcile runs the host's operation request, if it has one, and
+// recomputes its phase.
+func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var h v1alpha1.MeshiHost
+	if err := r.Get(ctx, req.NamespacedName, &h); err != nil {
+		if apierrors.IsNotFound(err) {
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, fmt.Errorf("reading meshihost %s: %w", req.NamespacedName, err)
+	}
+	if !h.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, nil
+	}
+	if h.Annotations[v1alpha1.AnnotationOperation] == "" {
+		return ctrl.Result{}, r.syncPhase(ctx, &h)
+	}
+	// The cache may not have this controller's last writes yet (the
+	// final status, the annotation's removal): decide on a fresh copy, so
+	// that a finished operation is never run twice.
+	if err := r.APIReader.Get(ctx, req.NamespacedName, &h); err != nil {
+		if apierrors.IsNotFound(err) {
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, fmt.Errorf("reading meshihost %s: %w", req.NamespacedName, err)
+	}
+	value := h.Annotations[v1alpha1.AnnotationOperation]
+	if value == "" {
+		return ctrl.Result{}, r.syncPhase(ctx, &h)
+	}
+	opReq, err := v1alpha1.ParseOperationRequest(value)
+	if err != nil {
+		return r.reject(ctx, &h, value, err)
+	}
+	if last := h.Status.LastOperation; last != nil && last.ID == opReq.ID && isFinal(last.State) {
+		// ran already; only the annotation's removal did not go through
+		if err := removeOperation(ctx, r.Client, &h, value); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{}, r.syncPhase(ctx, &h)
+	}
+	return r.run(ctx, &h, value, opReq)
+}
+
+func isFinal(s v1alpha1.OperationState) bool {
+	return s == v1alpha1.OperationSucceeded || s == v1alpha1.OperationFailed
+}
+
+// syncPhase recomputes the host's phase.
+func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) error {
+	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+		h.Status.Phase = v1alpha1.ComputePhase(h)
+		h.Status.ObservedGeneration = h.Generation
+	})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+// reject records a request that could not be read as failed, with as
+// much of it as could be read, and removes it.
+func (r *HostReconciler) reject(ctx context.Context, h *v1alpha1.MeshiHost, value string, parseErr error) (ctrl.Result, error) {
+	var raw struct {
+		ID          string    `json:"id"`
+		Action      string    `json:"action"`
+		RequestedBy string    `json:"requestedBy"`
+		RequestedAt time.Time `json:"requestedAt"`
+	}
+	_ = json.Unmarshal([]byte(value), &raw)
+	if raw.ID == "" {
+		raw.ID = newOperationID()
+	}
+	opReq := &v1alpha1.OperationRequest{ID: raw.ID, Action: raw.Action, RequestedBy: raw.RequestedBy, RequestedAt: raw.RequestedAt}
+	return r.finish(ctx, h, value, opReq, nil, failed(fmt.Errorf("the operation request cannot be run: %w", parseErr)))
+}
+
+// run runs an operation request: Pending while the account is paused,
+// else Running, then Succeeded or Failed.
+func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value string, opReq *v1alpha1.OperationRequest) (ctrl.Result, error) {
+	log := logf.FromContext(ctx).WithValues("operation", opReq.ID, "action", opReq.Action)
+	var acct v1alpha1.MeshiAccount
+	acctKey := types.NamespacedName{Namespace: h.Namespace, Name: h.Spec.AccountRef.Name}
+	if err := r.Get(ctx, acctKey, &acct); err != nil {
+		if apierrors.IsNotFound(err) {
+			return r.finish(ctx, h, value, opReq, nil, failed(fmt.Errorf("meshiaccount %s does not exist", acctKey)))
+		}
+		return ctrl.Result{}, fmt.Errorf("reading meshiaccount %s: %w", acctKey, err)
+	}
+	if acct.Spec.Paused {
+		return r.wait(ctx, h, opReq, fmt.Sprintf("account %s is paused: the operation waits until it is resumed", acct.Name), PausedRequeue)
+	}
+	if v1alpha1.IsPowerAction(opReq.Action) && h.Spec.ConsumerRef != nil && !opReq.Force {
+		c := h.Spec.ConsumerRef
+		return r.finish(ctx, h, value, opReq, nil, failed(fmt.Errorf(
+			"the host is claimed by %s %s/%s: a power action on it needs force", c.Kind, c.Namespace, c.Name)))
+	}
+
+	started := metav1.NewTime(r.now())
+	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+		h.Status.LastOperation = operationStatus(opReq, v1alpha1.OperationRunning, "", &started, nil)
+		h.Status.Phase = v1alpha1.ComputePhase(h)
+		h.Status.ObservedGeneration = h.Generation
+	})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, err
+	}
+	log.Info("running the operation")
+	r.event(h, nil, corev1.EventTypeNormal, EventOperationStarted, opReq.Action, "%s requested by %s", opReq.Action, requester(opReq))
+
+	opCtx, cancel := context.WithTimeout(ctx, OperationTimeout)
+	out := r.do(opCtx, h, &acct, opReq)
+	timedOut := errors.Is(opCtx.Err(), context.DeadlineExceeded)
+	cancel()
+	if ctx.Err() != nil {
+		// the manager stops: the request stays and runs again
+		return ctrl.Result{}, ctx.Err()
+	}
+	if out.err != nil && timedOut {
+		out.err = fmt.Errorf("the operation did not finish within %s: %w", OperationTimeout, out.err)
+	}
+	if out.wait > 0 {
+		return r.wait(ctx, h, opReq, out.message, out.wait)
+	}
+	if out.err != nil {
+		log.Info("the operation failed", "error", out.err.Error())
+	} else {
+		log.Info("the operation succeeded", "result", out.message)
+	}
+	return r.finish(ctx, h, value, opReq, &started, out)
+}
+
+// do runs the operation.
+func (r *HostReconciler) do(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) outcome {
+	if opReq.Action == v1alpha1.ActionInspect {
+		return r.inspect(ctx, h, acct)
+	}
+	a, err := r.Options.Cache.Get(ctx, acct)
+	if err != nil {
+		return failed(fmt.Errorf("the provider of account %s cannot be built: %w", acct.Name, err))
+	}
+	switch {
+	case opReq.Action == v1alpha1.ActionRefresh:
+		return r.refresh(ctx, h, a)
+	case v1alpha1.IsPowerAction(opReq.Action):
+		return r.power(ctx, h, a, opReq.Action)
+	}
+	return failed(fmt.Errorf("unknown action %q", opReq.Action))
+}
+
+// rateLimited puts an operation back for RateLimitDelay.
+func rateLimited(what string, err error) outcome {
+	return outcome{
+		wait:    RateLimitDelay,
+		message: fmt.Sprintf("%s hit the provider's rate limit (%v): the operation runs again in %s", what, err, RateLimitDelay),
+	}
+}
+
+// refresh reads the server's details and the provider's word on its
+// hardware.
+func (r *HostReconciler) refresh(ctx context.Context, h *v1alpha1.MeshiHost, a *ispclient.Account) outcome {
+	describer, canDescribe := a.Provider.(provider.Describer)
+	reporter, canReport := a.Provider.(provider.HardwareReporter)
+	if !canDescribe && !canReport {
+		return failed(fmt.Errorf("the %s provider can neither describe servers nor say what hardware they have", a.Type))
+	}
+	m := ispclient.Machine(h)
+	described := h.Status.DetailsUpdated != nil
+	refreshFailed := func(what string, err error) outcome {
+		if isRateLimited(err) {
+			return rateLimited(what, err)
+		}
+		err = fmt.Errorf("%s of server %s failed: %w", what, m.ID, err)
+		return outcome{err: err, mutate: func(h *v1alpha1.MeshiHost) {
+			if !described {
+				setCondition(&h.Status.Conditions, v1alpha1.ConditionDescribed, metav1.ConditionFalse, ReasonDescribeFailed,
+					err.Error(), h.Generation, r.now())
+			}
+		}}
+	}
+
+	var details *provider.Details
+	if canDescribe {
+		err := a.Do(ctx, func(ctx context.Context) error {
+			var err error
+			details, err = describer.Describe(ctx, m)
+			return err
+		})
+		if err != nil {
+			return refreshFailed("describing", err)
+		}
+		if details != nil && details.ID != "" {
+			// the provider's fresh word, e.g. the product the catalog needs
+			m = details.Machine
+		}
+	}
+
+	var hw *provider.Hardware
+	hwNote := ""
+	if canReport {
+		err := a.Do(ctx, func(ctx context.Context) error {
+			var err error
+			hw, err = reporter.Hardware(ctx, m)
+			return err
+		})
+		switch {
+		case errors.Is(err, provider.ErrHardwareUnknown):
+			hw, hwNote = nil, "the provider does not say what hardware it has"
+		case err != nil:
+			return refreshFailed("reading the hardware", err)
+		}
+	}
+
+	now := r.now()
+	var next *v1alpha1.HostHardware
+	if hw != nil {
+		next = hardwareFromProvider(hw, now)
+		hwNote = fmt.Sprintf("hardware from the %s: %s", map[string]string{
+			v1alpha1.HardwareSourceAPI: "API", v1alpha1.HardwareSourceCatalog: "catalog",
+		}[next.Source], hardwareSummary(next))
+	}
+	msg := "read the server's details"
+	if details == nil {
+		msg = "the provider has no details of servers"
+	}
+	if hwNote != "" {
+		msg += "; " + hwNote
+	}
+	return outcome{
+		message: msg,
+		arch:    archOf(next),
+		mutate: func(h *v1alpha1.MeshiHost) {
+			if details != nil {
+				h.Status.Details = renderSections(details.Sections)
+			}
+			h.Status.DetailsUpdated = ptrTime(now)
+			if next != nil {
+				h.Status.Hardware = mergeHardware(h.Status.Hardware, next.DeepCopy())
+			}
+			setCondition(&h.Status.Conditions, v1alpha1.ConditionDescribed, metav1.ConditionTrue, ReasonDescribed, msg, h.Generation, now)
+		},
+	}
+}
+
+func archOf(hw *v1alpha1.HostHardware) string {
+	if hw == nil {
+		return ""
+	}
+	return hw.Arch
+}
+
+// inspect logs in to the server over SSH and reads its hardware.
+func (r *HostReconciler) inspect(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) outcome {
+	out := r.runInspection(ctx, h, acct)
+	if out.err == nil {
+		return out
+	}
+	err := out.err
+	now := r.now()
+	reason := ReasonInspectionFailed
+	if errors.Is(err, inspect.ErrHostKeyMismatch) {
+		reason = ReasonHostKeyMismatch
+	}
+	out.mutate = func(h *v1alpha1.MeshiHost) {
+		if h.Status.Inspection == nil {
+			h.Status.Inspection = &v1alpha1.InspectionStatus{}
+		}
+		h.Status.Inspection.LastError = truncate(err.Error(), 4096)
+		setCondition(&h.Status.Conditions, v1alpha1.ConditionInspected, metav1.ConditionFalse, reason, err.Error(), h.Generation, now)
+	}
+	return out
+}
+
+func (r *HostReconciler) runInspection(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) outcome {
+	spec := acct.Spec.Inspection
+	if spec == nil {
+		return failed(fmt.Errorf("account %s has no inspection settings (spec.inspection)", acct.Name))
+	}
+	address := h.Status.Addresses.IPv4
+	if address == "" {
+		return failed(errors.New("the host has no IPv4 address to inspect"))
+	}
+	var secret corev1.Secret
+	key := types.NamespacedName{Namespace: acct.Namespace, Name: spec.SSHKeyRef.Name}
+	if err := r.APIReader.Get(ctx, key, &secret); err != nil {
+		return failed(fmt.Errorf("reading the inspection secret %s: %w", key, err))
+	}
+	pem := secret.Data[v1alpha1.SSHPrivateKey]
+	if len(pem) == 0 {
+		return failed(fmt.Errorf("the inspection secret %s has no %s", key, v1alpha1.SSHPrivateKey))
+	}
+	signer, err := ssh.ParsePrivateKey(pem)
+	if err != nil {
+		return failed(fmt.Errorf("the %s of secret %s is no usable private key (a key with a passphrase is not): %w", v1alpha1.SSHPrivateKey, key, err))
+	}
+	known := ""
+	if h.Status.Inspection != nil {
+		known = h.Status.Inspection.HostKey
+	}
+	res, err := r.Options.Inspect(ctx, inspect.Target{
+		Address: address, Port: int(spec.Port), User: spec.User, Signer: signer, KnownHostKey: known,
+	})
+	if err != nil {
+		return failed(err)
+	}
+	now := r.now()
+	hw := res.Hardware.DeepCopy()
+	hw.Source = v1alpha1.HardwareSourceSSH
+	hw.CollectedAt = ptrTime(now)
+	hostKey := res.HostKey
+	if hostKey == "" {
+		hostKey = known
+	}
+	summary := hardwareSummary(hw)
+	return outcome{
+		message: "inspected: " + summary,
+		arch:    hw.Arch,
+		mutate: func(h *v1alpha1.MeshiHost) {
+			h.Status.Hardware = hw.DeepCopy()
+			h.Status.Inspection = &v1alpha1.InspectionStatus{HostKey: hostKey, LastInspected: ptrTime(now)}
+			setCondition(&h.Status.Conditions, v1alpha1.ConditionInspected, metav1.ConditionTrue, ReasonInspected,
+				summary, h.Generation, now)
+		},
+	}
+}
+
+// power runs a power action and reads the power again.
+func (r *HostReconciler) power(ctx context.Context, h *v1alpha1.MeshiHost, a *ispclient.Account, action string) outcome {
+	pw, ok := a.Provider.(provider.Power)
+	if !ok {
+		return failed(fmt.Errorf("the %s provider cannot switch the power of servers", a.Type))
+	}
+	m := ispclient.Machine(h)
+	err := a.Do(ctx, func(ctx context.Context) error {
+		switch action {
+		case v1alpha1.ActionPowerOn:
+			return pw.PowerOn(ctx, m)
+		case v1alpha1.ActionPowerOff:
+			return pw.PowerOff(ctx, m, false)
+		case v1alpha1.ActionPowerOffHard:
+			return pw.PowerOff(ctx, m, true)
+		case v1alpha1.ActionReboot:
+			return pw.Reboot(ctx, m, provider.RebootSoft)
+		case v1alpha1.ActionReset:
+			return pw.Reboot(ctx, m, provider.RebootHard)
+		}
+		return fmt.Errorf("%q is no power action", action)
+	})
+	if err != nil {
+		if isRateLimited(err) {
+			return rateLimited(action, err)
+		}
+		return failed(fmt.Errorf("%s of server %s failed: %w", action, m.ID, err))
+	}
+	var state provider.PowerState
+	stateErr := a.Do(ctx, func(ctx context.Context) error {
+		var err error
+		state, err = pw.PowerState(ctx, m)
+		return err
+	})
+	if stateErr != nil {
+		return outcome{message: fmt.Sprintf("%s accepted by the provider; reading the power afterwards failed: %v", action, stateErr)}
+	}
+	return outcome{
+		message: fmt.Sprintf("%s accepted by the provider; the power is %s", action, state),
+		mutate: func(h *v1alpha1.MeshiHost) {
+			h.Status.Power = v1alpha1.PowerState(state)
+			// keep the listing's status in line until the next sync
+			switch {
+			case state == provider.PowerOn && h.Status.Provider.Status == "off":
+				h.Status.Provider.Status = "running"
+			case state == provider.PowerOff && h.Status.Provider.Status == "running":
+				h.Status.Provider.Status = "off"
+			}
+		},
+	}
+}
+
+// wait records that an operation waits (Pending) and asks to be run
+// again after a while; the request stays.
+func (r *HostReconciler) wait(ctx context.Context, h *v1alpha1.MeshiHost, opReq *v1alpha1.OperationRequest, msg string, after time.Duration) (ctrl.Result, error) {
+	last := h.Status.LastOperation
+	already := last != nil && last.ID == opReq.ID && last.State == v1alpha1.OperationPending && last.Message == msg
+	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+		h.Status.LastOperation = operationStatus(opReq, v1alpha1.OperationPending, msg, nil, nil)
+		h.Status.Phase = v1alpha1.ComputePhase(h)
+		h.Status.ObservedGeneration = h.Generation
+	})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, err
+	}
+	if !already {
+		r.event(h, nil, corev1.EventTypeNormal, EventOperationWaiting, opReq.Action, "%s waits: %s", opReq.Action, msg)
+	}
+	return ctrl.Result{RequeueAfter: after}, nil
+}
+
+// finish records how an operation went, applies what it found, and
+// removes the request.
+func (r *HostReconciler) finish(ctx context.Context, h *v1alpha1.MeshiHost, value string, opReq *v1alpha1.OperationRequest, started *metav1.Time, out outcome) (ctrl.Result, error) {
+	now := metav1.NewTime(r.now())
+	state, msg := v1alpha1.OperationSucceeded, out.message
+	if out.err != nil {
+		state, msg = v1alpha1.OperationFailed, out.err.Error()
+	}
+	msg = truncate(msg, 4096)
+	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+		if out.mutate != nil {
+			out.mutate(h)
+		}
+		h.Status.LastOperation = operationStatus(opReq, state, msg, started, &now)
+		h.Status.Phase = v1alpha1.ComputePhase(h)
+		h.Status.ObservedGeneration = h.Generation
+	})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, err
+	}
+	if arch := v1alpha1.LabelValue(out.arch); arch != "" && h.Labels[v1alpha1.LabelArch] == "" {
+		err := patchMeta(ctx, r.patcher(), h, false, func(h *v1alpha1.MeshiHost) {
+			if h.Labels == nil {
+				h.Labels = map[string]string{}
+			}
+			if h.Labels[v1alpha1.LabelArch] == "" {
+				h.Labels[v1alpha1.LabelArch] = arch
+			}
+		})
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	if state == v1alpha1.OperationSucceeded {
+		r.event(h, nil, corev1.EventTypeNormal, EventOperationSucceeded, opReq.Action, "%s: %s", opReq.Action, msg)
+	} else {
+		r.event(h, nil, corev1.EventTypeWarning, EventOperationFailed, opReq.Action, "%s failed: %s", opReq.Action, msg)
+	}
+	return ctrl.Result{}, removeOperation(ctx, r.Client, h, value)
+}
+
+// operationStatus is the status of an operation request.
+func operationStatus(opReq *v1alpha1.OperationRequest, state v1alpha1.OperationState, msg string, started, finished *metav1.Time) *v1alpha1.OperationStatus {
+	st := &v1alpha1.OperationStatus{
+		ID: opReq.ID, Action: opReq.Action, State: state, Message: msg, RequestedBy: opReq.RequestedBy,
+		StartedAt: started, FinishedAt: finished,
+	}
+	if !opReq.RequestedAt.IsZero() {
+		st.RequestedAt = ptrTime(opReq.RequestedAt)
+	}
+	return st
+}
+
+func requester(opReq *v1alpha1.OperationRequest) string {
+	if opReq.RequestedBy == "" {
+		return "someone"
+	}
+	return opReq.RequestedBy
+}
+
+// event records a Kubernetes event; the action is the operation's, or
+// "Operation" for a request that names none.
+func (r *HostReconciler) event(regarding, related runtime.Object, typ, reason, action, note string, args ...any) {
+	if action == "" || len(action) > 128 {
+		action = "Operation"
+	}
+	recordEvent(r.Recorder, regarding, related, typ, reason, action, note, args...)
+}
