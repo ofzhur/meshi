@@ -365,7 +365,11 @@ export function authHandlers(auth: MockAuth, record: Recorder) {
   };
   const invalid = () => {
     auth.step = null;
-    return apiError(401, 'invalid_credentials', 'The user name, password or code is not right.');
+    return apiError(
+      401,
+      'invalid_credentials',
+      `Sign-in failed. Check your user name, password${auth.mfaRequired ? ' and code' : ''}. After 10 failed attempts an account is locked for 30 minutes.`,
+    );
   };
   // A sign-in route: CSRF, sessions on, the store answering.
   const signInRoute = async (request: Request) => {
@@ -453,6 +457,10 @@ export function authHandlers(auth: MockAuth, record: Recorder) {
         const i = user.recoveryCodes.indexOf(recoveryCode);
         if (i < 0) return invalid();
         user.recoveryCodes.splice(i, 1);
+        const left = user.recoveryCodes.length;
+        const answer = afterSecondFactor(user);
+        const step = (await answer.json()) as { next: SignInNext };
+        return HttpResponse.json({ ...step, recoveryCodesLeft: left });
       } else if (code !== user.totp) {
         return invalid();
       }
@@ -518,9 +526,14 @@ export function authHandlers(auth: MockAuth, record: Recorder) {
       return HttpResponse.json(sessionAnswer(caller));
     }),
 
-    http.post(`${API}/session/activity`, async ({ request }) => {
-      const { refused, caller } = await selfRoute(request);
-      if (!caller) return refused;
+    // Activity is a keep-alive the UI sends on its own while the person
+    // works: counted in auth.activity, not recorded among the requests,
+    // so that tests of the pages see only what the person did.
+    http.post(`${API}/session/activity`, ({ request }) => {
+      const refused = csrfGuard(auth, request, { method: 'POST', path: '/api/v1/session/activity', body: undefined });
+      if (refused) return refused;
+      const caller = authenticate(auth, request);
+      if (caller instanceof Response) return caller;
       if (!caller.session) return apiError(404, 'not_found', 'a bearer token has no session');
       auth.activity++;
       const s = caller.session.info;

@@ -353,6 +353,11 @@ export type SignInNext = 'done' | 'mfa' | 'mfa-enrollment' | 'password-change';
 
 export interface SignInStep {
   next: SignInNext;
+  /**
+   * After a sign-in with a recovery code: how many unused codes are left.
+   * Absent otherwise, and from servers that do not say.
+   */
+  recoveryCodesLeft?: number;
 }
 
 /** A code from the authenticator app, or a recovery code. */

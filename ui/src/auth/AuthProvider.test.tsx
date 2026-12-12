@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse, type HttpHandler } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
@@ -78,6 +78,20 @@ function watchAuthorization(): { seen: (string | null)[]; stop: () => void } {
 }
 
 const hostsHeading = () => screen.findByRole('heading', { name: 'Hosts', level: 1 });
+
+/** Signs in with a token on the sign-in page, which shows the token form on request when sessions are on. */
+async function signInWithToken(user: ReturnType<typeof userEvent.setup>, token: string) {
+  await user.click(await screen.findByRole('button', { name: 'Use an API token' }));
+  const form = screen.getByRole('form', { name: 'Sign in with an API token' });
+  await user.type(within(form).getByLabelText('API token'), token);
+  await user.click(within(form).getByRole('button', { name: 'Sign in' }));
+}
+
+/** Signs out through the menu of the signed-in person. */
+async function signOutInMenu(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByTestId('user-menu'));
+  await user.click(screen.getByRole('menuitem', { name: 'Sign out' }));
+}
 
 describe('without sign-in sessions', () => {
   it('signs in with a token kept in sessionStorage, also on a server without /auth/methods', async () => {
@@ -173,8 +187,7 @@ describe('with sign-in sessions', () => {
   it('exchanges a typed token for a session and forgets the token; a reload keeps the session', async () => {
     const state = createMockState();
     const first = renderApp({ token: null, sessions: true, state });
-    await first.user.type(await screen.findByLabelText('API token'), ADMIN_TOKEN);
-    await first.user.click(screen.getByRole('button', { name: 'Sign in' }));
+    await signInWithToken(first.user, ADMIN_TOKEN);
     await hostsHeading();
     expect(window.sessionStorage.getItem(TOKEN_KEY)).toBeNull();
     expect(mutations(state)).toEqual([{ method: 'POST', path: '/api/v1/auth/login/token', body: { token: ADMIN_TOKEN } }]);
@@ -198,8 +211,7 @@ describe('with sign-in sessions', () => {
         ),
       ],
     });
-    await user.type(await screen.findByLabelText('API token'), ADMIN_TOKEN);
-    await user.click(screen.getByRole('button', { name: 'Sign in' }));
+    await signInWithToken(user, ADMIN_TOKEN);
     await hostsHeading();
     expect(window.sessionStorage.getItem(TOKEN_KEY)).toBeNull();
     expect(state.auth.cookie).toBeNull();
@@ -209,7 +221,7 @@ describe('with sign-in sessions', () => {
     const state = createMockState();
     const { user } = renderApp({ signedInAs: 'alice', state });
     await hostsHeading();
-    await user.click(screen.getByRole('button', { name: 'Sign out' }));
+    await signOutInMenu(user);
     expect(await screen.findByRole('form', { name: 'Sign in' })).toBeInTheDocument();
     expect(state.auth.cookie).toBeNull();
     expect(mutations(state)).toEqual([{ method: 'POST', path: '/api/v1/auth/logout', body: undefined }]);

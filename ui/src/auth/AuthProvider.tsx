@@ -5,9 +5,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CloudAlert } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ApiClient, errorMessage, isAuthUnavailable, isUnauthorized, retryAfterMs, type ApiError } from '../api/client';
+import { ApiClient, ApiError, errorMessage, isAuthUnavailable, isUnauthorized, retryAfterMs } from '../api/client';
 import { qk } from '../api/keys';
-import type { Info, Session } from '../api/types';
+import type { Session } from '../api/types';
 import { Mascot } from '../components/Mascot';
 import { Button } from '../components/ui/Button';
 import { Spinner } from '../components/ui/Spinner';
@@ -30,9 +30,11 @@ import {
   type SignInError,
   type SignInValue,
 } from './auth-context';
+import { openSessionChannel, type SessionChannel } from './idle';
 import { LoginPage } from './LoginPage';
 
 const UNAVAILABLE = 'meshi cannot check sign-ins right now; retrying';
+const SIGNED_OUT_ELSEWHERE = 'You signed out in another tab.';
 
 function openInBrowser(url: string): void {
   window.location.assign(url);
@@ -211,6 +213,21 @@ export function AuthProvider({ children, openExternal = openInBrowser }: AuthPro
   const sessionRefused = credential === 'session' && isUnauthorized(sessionQuery.error);
   const session = sessionQuery.data ?? null;
 
+  // The other tabs of this browser share the session cookie: a sign-out
+  // in one shows the sign-in page in all.
+  const channel = useRef<SessionChannel | null>(null);
+  useEffect(() => {
+    const ch = openSessionChannel((m) => {
+      if (m.type !== 'signed-out') return;
+      if (credentialRef.current === 'session' && shown.current) begin(null, SIGNED_OUT_ELSEWHERE, false);
+    });
+    channel.current = ch;
+    return () => {
+      channel.current = null;
+      ch?.close();
+    };
+  }, [begin]);
+
   const signOut = useCallback(() => {
     if (credentialRef.current !== 'session') {
       begin(null, null, false);
@@ -221,6 +238,7 @@ export function AuthProvider({ children, openExternal = openInBrowser }: AuthPro
     void publicClient.logout().then(
       (answer) => {
         begin(null, null, false);
+        channel.current?.post({ type: 'signed-out' });
         const url = answer?.providerLogoutURL;
         if (url && isWebAddress(url)) openExternal(url);
       },
@@ -268,27 +286,6 @@ export function AuthProvider({ children, openExternal = openInBrowser }: AuthPro
     if (value) shown.current = true;
   });
 
-  /** The legacy page's callback: the token is good (info answered with it). */
-  const tokenAccepted = useCallback(
-    (t: string, tokenInfo: Info) => {
-      if (methods?.sessions) {
-        void publicClient.loginToken(t).then(
-          () => void begin(null, null, false),
-          // No session now (503, 429): the token works as a bearer token,
-          // for this page only.
-          () => {
-            const n = begin(t, null, false);
-            queryClient.setQueryData(qk.info(t, n), tokenInfo);
-          },
-        );
-        return;
-      }
-      const n = begin(t, null, true);
-      queryClient.setQueryData(qk.info(t, n), tokenInfo);
-    },
-    [methods, publicClient, begin, queryClient],
-  );
-
   const signInValue = useMemo<SignInValue>(() => {
     // Why the session cookie this tab came with does not hold.
     const refusal = sessionRefused ? sessionQuery.error : infoQuery.error;
@@ -301,12 +298,19 @@ export function AuthProvider({ children, openExternal = openInBrowser }: AuthPro
       client: publicClient,
       signInWithToken: async (t: string) => {
         if (methods?.sessions) {
-          await publicClient.loginToken(t);
-          begin(null, null, false);
-          return;
+          try {
+            await publicClient.loginToken(t);
+            begin(null, null, false);
+            return;
+          } catch (err) {
+            // A token meshi does not know stays refused. Without a session
+            // now (503, 429), the token works as a bearer token, for this
+            // page only.
+            if (!(err instanceof ApiError) || err.status === 401 || err.status === 0) throw err;
+          }
         }
         const tokenInfo = await new ApiClient({ token: t }).info();
-        const n = begin(t, null, true);
+        const n = begin(t, null, !methods?.sessions);
         queryClient.setQueryData(qk.info(t, n), tokenInfo);
       },
       signedIn: () => void begin(null, null, false),
@@ -347,7 +351,7 @@ export function AuthProvider({ children, openExternal = openInBrowser }: AuthPro
 
   return (
     <SignInContext.Provider value={signInValue}>
-      <LoginPage notice={signInValue.notice} onSignedIn={tokenAccepted} />
+      <LoginPage />
     </SignInContext.Provider>
   );
 }
