@@ -136,10 +136,11 @@ Whichever option, a claim is a lease, not a flag:
   worker and the operations do not depend on where hosts are stored
   beyond writing them through the Kubernetes client, which a store
   interface can replace.
-- A host's identity is its provider type, account and server ID, not
-  its Kubernetes object name; step 2's provider ID
-  (`meshi://<type>/<account>/<server-id>` or similar) uses that
-  identity.
+- A host's identity is its provider type and its server ID at the
+  provider, not its Kubernetes object name nor the account meshi
+  reaches it through; step 2's provider ID
+  (`meshi://<type>/<server-id>`, such as `meshi://hetzner-robot/2345678`,
+  see the [roadmap](roadmap.md)) uses that identity.
 - Step 2 claims and releases hosts through one place in the code (a
   claim function over `consumerRef`), so a hub or a service can take
   it over.

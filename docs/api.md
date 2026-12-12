@@ -24,14 +24,22 @@ except `openapi.yaml`. Two roles:
 | Role | Token file | May |
 |---|---|---|
 | `admin` | `<tokens-dir>/admin` | everything |
-| `viewer` | `<tokens-dir>/viewer` | GET only |
+| `viewer` | `<tokens-dir>/viewer` | GET (and HEAD) only |
 
 Tokens are compared in constant time; an empty or missing file
-disables that role. With `--auth-mode none` every request is admin (for
-use behind an authenticating proxy only; `GET /api/v1/info` says so).
+disables that role. A token shorter than 32 characters works, but meshi
+logs a warning that it can be guessed. With `--auth-mode none` every
+request is admin (for use behind an authenticating proxy only;
+`GET /api/v1/info` says so).
 
-- no or unknown token: `401` with `WWW-Authenticate: Bearer`
+- no or unknown token: `401` with `WWW-Authenticate: Bearer realm="meshi"`
 - viewer asks for a change: `403`
+- a browser sends a change (any method but GET, HEAD and OPTIONS)
+  from a page of another origin, `Sec-Fetch-Site: cross-site` or
+  `same-site` (a sibling host name under the same site): `403` (`POST
+  /api/v1/... from another site is refused`). Requests without the
+  header (curl, scripts), the UI's own (`same-origin`) and ones the user
+  started (`none`) go through.
 
 ## Errors
 
@@ -47,9 +55,11 @@ Every error is
 | 401 | `unauthorized` |
 | 403 | `forbidden` |
 | 404 | `not_found` |
-| 409 | `conflict` (already exists, an operation is running, host claimed) |
+| 405 | `method_not_allowed` (a known path, another method; `Allow` names the methods it takes) |
+| 409 | `conflict` (already exists, an operation request is not done, a host is claimed, the account is paused or missing, the Secret is not meshi's) |
 | 422 | `invalid` (validation: the message names the field) |
 | 500 | `internal` |
+| 503 | `unavailable` (the event stream: none on this server, or too many open) |
 
 Request bodies are at most 1 MiB; unknown JSON fields are `400`.
 
@@ -88,7 +98,7 @@ Request bodies are at most 1 MiB; unknown JSON fields are `400`.
     "description": ["AMD Ryzen 5 3600 Hexa-Core", "64 GB DDR4 RAM", "2 x 512 GB NVMe SSD"],
     "collectedAt": "2026-12-12T10:00:00Z"
   },
-  "price": {"amount": 39.0, "currency": "EUR", "period": "month"},
+  "price": null,
   "consumer": null,
   "firstSeen": "2026-12-01T09:00:00Z",
   "lastSeen": "2026-12-12T10:00:00Z",
@@ -113,7 +123,9 @@ Request bodies are at most 1 MiB; unknown JSON fields are `400`.
 - `hardware`, `price`, `consumer`, `lastOperation`, the times other than
   `createdAt` are `null` when unknown; strings are `""`, lists `[]`,
   maps `{}` (never `null`).
-- `price.amount` is a number (the CRD keeps a decimal string).
+- `price.amount` is a number (the CRD keeps a decimal string). Hetzner
+  Cloud servers have their server type's monthly net price at their
+  location; Hetzner Robot states no price, so Robot hosts have `null`.
 - `consumer` is `{"apiVersion", "kind", "namespace", "name"}`.
 - `phase`: `Pending`, `Available`, `Maintenance`, `Claimed`, `Missing`.
 - `power`: `on`, `off`, `unknown`.
@@ -132,7 +144,7 @@ Request bodies are at most 1 MiB; unknown JSON fields are `400`.
     {"name": "Contract", "fields": [{"key": "paid_until", "label": "Paid until", "value": "2027-01-01"}]}
   ],
   "inspection": {"hostKey": "SHA256:...", "lastInspected": "2026-12-12T10:00:00Z", "lastError": ""},
-  "accountCapabilities": ["inventory", "describe", "power", "rescue", "rename", "rdns", "hardware"],
+  "accountCapabilities": ["inventory", "describe", "rename", "rdns", "power", "rescue", "hardware"],
   "inspectionConfigured": true
 }
 ```
@@ -159,7 +171,7 @@ Request bodies are at most 1 MiB; unknown JSON fields are `400`.
   "lastSyncAttempt": "2026-12-12T10:00:00Z",
   "lastSyncError": "",
   "hosts": 12,
-  "capabilities": ["inventory", "describe", "power", "rescue", "rename", "rdns", "hardware"],
+  "capabilities": ["inventory", "describe", "rename", "rdns", "power", "rescue", "hardware"],
   "conditions": [],
   "createdAt": "2026-12-01T09:00:00Z"
 }
@@ -221,7 +233,7 @@ power key is present (zero when none).
 | `POST /api/v1/accounts` | AccountCreate | `201` Account |
 | `GET /api/v1/accounts/{namespace}/{name}` | | Account |
 | `PATCH /api/v1/accounts/{namespace}/{name}` | AccountPatch | Account |
-| `DELETE /api/v1/accounts/{namespace}/{name}` | | `204`; its hosts go with it |
+| `DELETE /api/v1/accounts/{namespace}/{name}` | | `204`; its hosts go with it; `409` when one is claimed |
 | `POST /api/v1/accounts/{namespace}/{name}/sync` | | `202` Account; sets the sync-requested annotation |
 
 AccountCreate:
@@ -244,24 +256,38 @@ AccountCreate:
 - `namespace` defaults to `defaultNamespace`; `name` must be a DNS-1123
   subdomain of at most 40 characters (host names append the server ID).
   When meshi watches some namespaces only (`--watch-namespaces`), a
-  namespace it does not watch is `422`, and reads of such a namespace
-  find nothing.
+  namespace it does not watch is `422`, reads of such a namespace find
+  nothing, and changes or deletions of its objects are `404`.
 - Exactly one of `credentials` and `existingSecret`. `credentials` keys
-  must be fields of the type (`422` names an unknown or a missing
-  required one); the API creates the Secret `<name>-credentials`
-  (labeled `meshi.zhurko.de/managed-by: meshi`, owned by the account),
-  then the account.
+  must be the settings `GET /api/v1/provider-types` lists (`422` names
+  an unknown or a missing required one). Hidden settings are `422` too:
+  `url` sends the account's requests and credentials elsewhere, so set
+  it in the Secret with kubectl or GitOps (rights to write the Secret),
+  not with an API token. The API creates the Secret
+  `<name>-credentials` (labeled `meshi.zhurko.de/managed-by: meshi` and
+  `meshi.zhurko.de/account: <name>`, owned by the account), then the
+  account.
 - `inspection` is optional; with `sshPrivateKey` the API checks it
   parses (`422` if not) and creates `<name>-ssh` (type
-  `kubernetes.io/ssh-auth`); or it names an `existingSecret`.
+  `kubernetes.io/ssh-auth`, labeled and owned as above); or it names an
+  `existingSecret`.
 - `syncInterval` is a Go duration of at least `1m`.
-- `hostLabels` keys under `meshi.zhurko.de/` are `422`.
+- `hostLabels`: keys under `meshi.zhurko.de` (the key itself, keys
+  under `meshi.zhurko.de/` and its subdomains' keys), keys that are no
+  label keys and values that are no label values are `422`; at most 64
+  entries (Kubernetes refuses more, `422` too).
 
-AccountPatch: any of `description`, `paused`, `syncInterval` (`""`
-clears it), `hostLabels` (replaces the map), `credentials` (rotates: the
-managed Secret's data is replaced; for an account on an existing Secret
-`409`), `inspection` (as in create, or `null` to remove it; a managed
-SSH Secret is deleted with it).
+AccountPatch: any of `description`, `paused` (`true` or `false`; `null`
+is `422`), `syncInterval` (`""` clears it), `hostLabels` (replaces the
+map), `credentials` (rotates: the managed Secret's data is replaced with
+what you send, which must hold every setting the account needs, checked
+as in create; a `url` set in the Secret with kubectl stays; for an
+account on an existing Secret `409`), `inspection` (as in create, or
+`null` to remove it; the SSH Secret the API made, `<name>-ssh`, is
+deleted with it, a Secret named with `existingSecret` never).
+
+Deleting an account deletes its hosts, so it is `409` while one of them
+is claimed (`consumerRef`), as deleting the claimed host itself is.
 
 ### Hosts
 
@@ -307,9 +333,12 @@ the operation as `Pending`:
 - `409` when the host has an operation request that is not done yet
   (the annotation is there),
 - `409` for a power action on a claimed host without `force`,
+- `409` when the host's account does not exist (`... is not there;
+  nothing can run its operations`),
 - `422` for `inspect` when the account has no inspection, or an action
   whose capability the account's provider lacks (`power` for the power
-  actions, `describe` for `refresh`),
+  actions, `describe` for `refresh`); an account that has not synced
+  yet has no capabilities, and then the host controller checks,
 - `409` when the account is paused.
 
 Operation:
@@ -319,7 +348,12 @@ Operation:
  "requestedBy": "admin", "requestedAt": "2026-12-12T10:01:00Z", "startedAt": null, "finishedAt": null}
 ```
 
-Its progress shows in the host's `lastOperation`.
+Its progress shows in the host's `lastOperation` once the host
+controller takes the request up; until then `lastOperation` still
+shows the operation before it (compare the `id`). A `refresh` or power
+operation that hits the provider's rate limit goes back to `Pending`
+there and runs again 5 minutes later; removing the annotation closes a
+`Pending` one as `Failed` (`cancelled: ...`).
 
 ### `GET /api/v1/events`
 
@@ -336,9 +370,19 @@ data: {"type": "DELETED", "object": Account}
 ```
 
 `type` is `ADDED`, `MODIFIED` or `DELETED`. A comment line
-(`: keepalive`) every 25 seconds. The first event after connecting is
+(`: keepalive`) every 25 seconds. The answer carries `Cache-Control:
+no-store` and `X-Accel-Buffering: no` (nginx passes it on unbuffered). The first event after connecting is
 `event: ready` with `data: {}`; clients refetch their lists then, so
 nothing between their last fetch and the stream is lost.
+
+The stream ends, and the client should reconnect, when the client falls
+too far behind (256 events), when one write to it takes longer than 30
+seconds (a client that stopped reading), and when its token no longer
+holds: once a token is rotated or its role turned off, its open streams
+end within the token check (5 seconds) and the next keepalive, and the
+reconnect gets the `401`. At most 500 streams are open at once; past
+that the answer is `503` with `Retry-After: 30` (the UI polls the lists
+meanwhile). `HEAD` answers the headers only.
 
 ## Other endpoints (no `/api/v1`, no authentication)
 

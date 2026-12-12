@@ -107,7 +107,7 @@ turning a role off; upgrades keep whatever the Secret holds.
 | `defaultNamespace` | first watched, else `default` | Where the UI and the API put accounts that name no namespace. |
 | `defaultSyncInterval` | `15m` | The sync interval of accounts that set none. Hetzner Robot allows 200 requests an hour per account; a listing costs one plus one per server. |
 | `maxConcurrentOperations` | `4` | Host operations (refresh, inspect, power) at once. |
-| `api.auth.mode` | `token` | `none` only behind an authenticating proxy ([below](#behind-an-authenticating-proxy)). |
+| `api.auth.mode` | `token` | `none` only behind an authenticating proxy ([below](#behind-an-authenticating-proxy)); the chart then wants `networkPolicy.apiFrom` or `api.auth.allowUnrestrictedNone`. |
 | `api.auth.existingSecret` | | Your own Secret with the keys `admin` and `viewer`, instead of the chart's. Needed where the chart is rendered without the cluster (`helm template`, Argo CD). |
 | `ingress.*` | off | An Ingress for the UI and the API ([below](#an-ingress)). |
 | `metrics.serviceMonitor.enabled` | off | A ServiceMonitor for the Prometheus Operator; the metrics are on port 8082 either way. |
@@ -128,7 +128,8 @@ container's 8080). meshi serves plain HTTP; tokens, credentials and SSH
 keys travel in its requests, so it is reached only through TLS:
 
 - **port-forward**, as above: through the Kubernetes API server's TLS.
-  Enough for a few operators.
+  Enough for a few operators (in token mode; see
+  [below](#behind-an-authenticating-proxy) for `none`).
 - **An Ingress** that terminates TLS.
 - **An authenticating proxy** (single sign-on) in front.
 
@@ -191,9 +192,18 @@ networkPolicy:
           app.kubernetes.io/name: oauth2-proxy
 ```
 
+The chart refuses to render `mode: none` unless `networkPolicy.enabled`
+is on and `networkPolicy.apiFrom` names who may reach the API port. If
+something else limits who reaches meshi (a policy you manage yourself,
+a service mesh), say so with `api.auth.allowUnrestrictedNone: true`.
+
 Point the proxy's upstream at `http://meshi.meshi-system.svc.cluster.local:80/`
 and your Ingress at the proxy, not at meshi (leave the chart's
-`ingress.enabled` off). Restrict the proxy to the people who may operate
+`ingress.enabled` off). Open the UI through the proxy, not with
+`kubectl port-forward`: a port-forward skips the proxy, and while it
+runs every program on your machine, and any web page open in your
+browser (by DNS rebinding), can act as admin. The chart's notes say the
+same. Restrict the proxy to the people who may operate
 servers: there is no viewer in this mode. ingress-nginx's external
 authentication (`nginx.ingress.kubernetes.io/auth-url` pointing at
 oauth2-proxy) works as well; then the chart's Ingress may carry those
@@ -234,9 +244,11 @@ or with your values file instead of `--reuse-values`. An upgrade:
   which Helm would never update);
 - keeps the API tokens as the Secret holds them (rotated tokens and
   roles turned off included);
-- restarts meshi; the API is back as soon as the new pod is ready, and
-  an operation that was running when the leader stopped runs again
-  (operations are safe to repeat).
+- restarts meshi; the API is back as soon as the new pod is ready. A
+  refresh, inspection, power on or power off that was running when the
+  leader stopped runs again; a reboot or reset is not sent twice: it
+  ends Failed with `interrupted: ...`, and you ask again if it is still
+  needed ([operations](hosts.md#operations)).
 
 Read the release notes for changes to values. `helm rollback` returns to
 an earlier release, CRDs included; meshi's objects stay as they are.

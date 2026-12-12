@@ -35,9 +35,10 @@ only reads.
 
 ## What you need
 
-- **A Kubernetes cluster** and `kubectl` configured for it, with the
-  rights to install CRDs and cluster-wide RBAC (cluster-admin on a
-  cluster of your own). To try meshi, a local
+- **A Kubernetes cluster**, version 1.31 or later (the chart's
+  `kubeVersion`), and `kubectl` configured for it, with the rights to
+  install CRDs and cluster-wide RBAC (cluster-admin on a cluster of
+  your own). To try meshi, a local
   [kind](https://kind.sigs.k8s.io/) cluster is enough:
 
   ```console
@@ -279,8 +280,8 @@ sync costs one request plus one per ready server, and the first sync
 also refreshes every new host, about three requests each. For an
 account with more than a few dozen servers, add `syncInterval: 1h` to
 the spec before you apply it, so that the first refreshes get the
-budget; a host whose refresh Robot refused stays `Pending` until a
-later refresh gets through.
+budget; a refresh that hits the limit goes back to `Pending` and runs
+again five minutes later, so the hosts get their facts, only later.
 [ISP accounts](accounts.md#rate-limit-and-sync-interval) has the
 numbers.
 

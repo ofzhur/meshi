@@ -195,7 +195,10 @@ otherwise empty stage `ump`.
 | Image | the image for linux/amd64 and linux/arm64, not pushed |
 | UI end to end | Playwright against the dev stack, the report kept on failure |
 
-Actions are pinned to commit SHAs.
+Actions are pinned to commit SHAs. The workflow's token may only read
+the repository (`permissions: contents: read`), and checkouts do not
+keep it (`persist-credentials: false`), so a later step cannot push
+with it.
 
 ## Releasing
 

@@ -58,14 +58,23 @@ phase) are in `api/v1alpha1/meta.go`; use them, do not repeat them.
 An ISP account: `spec.type` (`hetzner-robot`, `hetzner-cloud`;
 immutable), `spec.credentialsRef` (a Secret in the same namespace whose
 data keys are ump's settings of the type: `login` and `password` for
-Robot, `token` for Cloud, optional `url`), `syncInterval` (default 15m),
-`paused`, `description`, `hostLabels`, and optional `inspection` (an
-SSH key Secret, user, port, `auto`).
+Robot, `token` for Cloud, optional `url`, an absolute http or https URL
+that only the Secret sets: the API refuses ump's hidden settings),
+`syncInterval` (default 15m; a Go duration of at least 1m, which the
+CRD enforces), `paused`, `description`, `hostLabels` (at most 64; the
+CRD refuses keys under `meshi.zhurko.de`), and optional `inspection`
+(an SSH key Secret, user, port, `auto`). Both CRDs require `spec`.
 
-Status: conditions `Ready` (credentials read, provider built) and
-`Synced` (last listing went through), `lastSyncTime`,
-`lastSyncAttempt`, `lastSyncError`, `lastSyncRequest`, `hosts`,
-`capabilities` (what ump says the provider can do).
+Status: conditions `Ready` (credentials read, provider built, and the
+provider took the credentials: a listing refused with HTTP 401 makes it
+False) and `Synced` (last listing went through), `observedGeneration`
+(the generation the last sync worked from), `lastSyncTime`,
+`lastSyncAttempt`, `lastSyncError` (at most 4096 bytes),
+`lastSyncRequest`, `hosts`, `capabilities` (what ump says the provider
+can do). The condition reasons are constants in `internal/ispclient`
+(why a provider could not be built) and `internal/controller`
+(`convert.go`); [reference](reference.md#meshiaccount-conditions)
+lists them.
 
 ### MeshiHost (`mhost`)
 
@@ -78,7 +87,11 @@ at creation by the sync worker), `maintenance`, `description`,
 `consumerRef` (set by step 2's controller). Labels: the operators', plus
 the **system labels** the sync worker sets and keeps
 (`meshi.zhurko.de/account`, `/provider`, `/server-id`, `/kind`,
-`/location`, `/product`, `/arch`) and the account's `hostLabels`.
+`/location`, `/product`, `/arch`; the host controller also sets a
+missing `/arch` when an operation finds the architecture) and the
+account's `hostLabels`, whose keys the sync worker records in the
+annotation `meshi.zhurko.de/host-labels` (`AnnotationHostLabels`) so
+that it can remove those the account drops or gives an invalid value.
 Host selectors of step 2 match on these.
 
 Status (observed): `phase`, `provider` (type, serverName, kind,
@@ -86,7 +99,10 @@ product, location, status, arch, labels), `addresses` (ipv4, ipv6),
 `power`, `price` (decimal string), `hardware`, `details` (ump's describe
 sections as text), `firstSeen`, `lastSeen`, `detailsUpdated`,
 `lastOperation`, `inspection`, conditions `Listed`, `Described`,
-`Inspected`.
+`Inspected`. The account's listings keep `power` and
+`provider.status` current, except while a power operation of the host
+has just read the power (it is newer); one recorded as `Running` for
+longer than the operation timeout does not hold them.
 
 Phase (`ComputePhase`): `Missing` when the last successful listing did
 not have it (condition Listed=False), else `Claimed` (consumerRef),
@@ -128,23 +144,36 @@ limit at once.
 ### Sync worker (MeshiAccount reconciler)
 
 On each reconcile (requeued after `syncInterval`, or at once when the
-`sync-requested` annotation has a new value, or when spec changes):
+`sync-requested` annotation has a new value, or when spec changes; at
+most two accounts sync at once, `MaxConcurrentSyncs`, which has no
+flag):
 
 1. Paused: set Synced=False/Paused, requeue nothing.
 2. Build the provider (Ready condition); on error Ready=False with the
-   message, requeue with backoff.
+   reason and message, Synced=False/ProviderNotReady, requeue with
+   backoff (10s doubling up to the interval).
 3. `List` the account's machines. On error: Synced=False,
    `lastSyncError`, requeue with backoff (5m for rate limits, HTTP 429
-   or Robot's `RATE_LIMIT_EXCEEDED`); hosts are left as they are.
+   or Robot's `RATE_LIMIT_EXCEEDED`); HTTP 401 also sets
+   Ready=False/AuthenticationFailed; hosts are left as they are.
 4. For every machine: create the MeshiHost if missing (spec, system
    labels, hostLabels, owner reference) and patch its status: provider
    info, addresses, power (from the machine's status: running -> on,
    off -> off, else unknown), price, lastSeen, firstSeen, Listed=True,
-   phase. A host whose details were never read gets a `refresh`
-   operation request (annotation) so the host controller reads them.
+   phase. hostLabels keys that are meshi's or invalid, and values that
+   are not valid label values, are not applied (and removed where an
+   earlier sync applied them). A host whose details were never read
+   gets a `refresh` operation request (annotation) so the host
+   controller reads them; with `inspection.auto`, a host that is due
+   gets an `inspect` request ([auto inspection](#host-controller-meshihost-reconciler)).
+   A host an operator deletes during the sync does not fail it; the
+   next sync creates it again.
 5. Every host of the account the listing did not have: Listed=False
-   (reason NotListed), phase Missing. Never deleted.
-6. Status: Synced=True, lastSyncTime, hosts, capabilities.
+   (reason NotListed), phase Missing. Never deleted. A listing that
+   says it left kinds of servers out (ump's `Partial`) marks none.
+6. Status: Synced=True, lastSyncTime, hosts, capabilities, and
+   `observedGeneration` the generation the sync started from: a spec
+   that changed during the sync is synced again at once.
 
 ### Host controller (MeshiHost reconciler)
 
@@ -161,18 +190,48 @@ Runs operation requests (`meshi.zhurko.de/operation` annotation, an
   `reset` (hard): ump `Power`. Refused on a claimed host unless
   `force`. The host's power is read again after the action.
 
+An operation that finds the architecture (a refresh's hardware, an
+inspection) sets the `meshi.zhurko.de/arch` label when the host has
+none.
+
 Flow: parse the request (bad request: Failed with the parse error,
 annotation removed); if `status.lastOperation.id` is the request's and
 its state is final, remove the annotation; else set Running (with
 startedAt), run with a timeout (10 minutes), set Succeeded or Failed
-with the message, then remove the annotation. A manager that restarts
-mid-operation runs it again (the operations are idempotent). Paused
-accounts: the request waits (requeue in 1 minute) with state Pending
-and a message saying so.
+with the message, then remove the annotation. Waits keep the request
+and set state Pending with a message saying why:
 
-Auto inspection: when the account's inspection has `auto` set, a host
-that is on, has an IPv4 address, has no `ssh` hardware and whose last
-inspection did not fail within the hour gets an `inspect` request.
+- Paused accounts: the request waits (requeue in 1 minute) until the
+  account is resumed.
+- Rate limits: a `refresh` or power operation the provider refuses for
+  its rate limit (HTTP 429, Robot's `RATE_LIMIT_EXCEEDED`) goes back to
+  Pending (`... hit the provider's rate limit (...): the operation runs
+  again in 5m0s`) and runs again after 5 minutes.
+
+A manager that stops mid-operation (a rolling upgrade, a lost leader
+lease, a crash), or cannot record the outcome, leaves the request and
+a `Running` lastOperation. When the request is taken up again (by the
+next leader, or after the failed write), `refresh`, `inspect`,
+`power-on`, `power-off` and `power-off-hard` run again (a second run
+does no harm). A `reboot` or `reset`, which may have reached the
+provider already, is not sent again: it is recorded as Failed (`interrupted:
+meshi stopped or lost its connection to the API server while the
+reboot ran, ...`; startedAt kept) and removes the annotation.
+
+A request whose annotation is removed before it finished is closed:
+a Pending lastOperation becomes Failed (`cancelled: the request was
+removed before the operation ran`), so removing the annotation
+withdraws a request waiting on a paused account or a rate limit; a
+Running one left by a stopped manager becomes Failed (`interrupted:
+the request was removed while the operation ran and meshi was stopped;
+how it went is unknown`). Both record an OperationFailed warning
+event. An operation that is running in this process runs to its end.
+
+Auto inspection: when the account's inspection has `auto` set, the
+sync worker, at each sync, asks for an `inspect` of every host that
+is listed, on, has an IPv4 address, has had its details read, has no
+`ssh` hardware, is not claimed, has no operation request, and whose
+last inspection did not fail within the hour.
 
 Every reconcile also recomputes `status.phase` (the operators change
 `maintenance`, step 2 sets `consumerRef`).
@@ -182,15 +241,21 @@ Every reconcile also recomputes `status.phase` (the operators change
 `inspect.Run(ctx, Target{Address, Port, User, Signer, KnownHostKey})`
 dials with `golang.org/x/crypto/ssh`, checks the host key (the first
 inspection records its SHA256 fingerprint in
-`status.inspection.hostKey`; a different key later is refused with an
-error saying so, never accepted), runs one POSIX shell script of
-read-only commands and parses its sections: `uname -m`,
-`/proc/cpuinfo`, `nproc`, `lscpu -J` where present, `/proc/meminfo`,
-`lsblk -J -b -d -o NAME,SIZE,ROTA,TYPE,TRAN,MODEL,SERIAL`,
-`/sys/class/net/*/{address,speed}`. Disks: type nvme (TRAN nvme or
-name nvme*), ssd (ROTA 0), hdd (ROTA 1); loop, ram, rom and zram devices
-are left out. Timeout 60s. Parsers are pure functions, tested on
-recorded outputs.
+`status.inspection.hostKey`, for a host certificate the fingerprint of
+the certificate's key, so a renewed certificate is the same server; a
+different key later is refused with an error saying so, never
+accepted), runs one POSIX shell script of read-only commands
+(`inspect.Script`, sent to `sh -s` on its standard input, in the C
+locale) and parses its sections: `uname -m`, `nproc` (or `getconf
+_NPROCESSORS_ONLN` where nproc is missing), `lscpu -J` where present,
+`/proc/cpuinfo`, `/proc/meminfo`, `lsmem -b --summary=only` (the
+memory installed; MemTotal of /proc/meminfo where lsmem is missing),
+`lsblk -J -b -d -o NAME,SIZE,ROTA,TYPE,TRAN,MODEL,SERIAL`, and
+`/sys/class/net/*/{address,speed}` of the interfaces that have a
+`device` (physical ones). Disks: lsblk's type disk; nvme (TRAN nvme or
+name nvme*), ssd (ROTA 0), hdd (ROTA 1); loop, ram, zram, nbd, sr, fd,
+md and dm- devices and empty ones are left out. Timeout 60s. Parsers
+are pure functions, tested on recorded outputs.
 
 ### API server
 
@@ -221,14 +286,16 @@ sessionStorage.
 | `--leader-elect` | false | leader election (the Helm chart turns it on) |
 | `--leader-election-namespace` | | where the lease is; in-cluster: the pod's namespace |
 | `--watch-namespaces` | all | comma-separated namespaces to watch |
-| `--default-namespace` | `default` | the UI's namespace for new accounts |
+| `--default-namespace` | `default`, or the first of `--watch-namespaces` | the namespace of new accounts that name none (the UI preselects it) |
 | `--default-sync-interval` | `15m` | an account's syncInterval when it sets none |
 | `--max-concurrent-operations` | `4` | host operations at once |
 | `--auth-mode` | `token` | `token` or `none` |
 | `--tokens-dir` | `/etc/meshi/tokens` | files `admin` and `viewer` |
 | `--ui-dir` | | serve the UI from a directory instead of the embedded files (development) |
 
-Version: `internal/version.Version`, stamped with `-ldflags -X`.
+Accounts sync two at once (`controller.DefaultMaxConcurrentSyncs`);
+there is no flag for it. Version: `internal/version.Version`, stamped
+with `-ldflags -X`.
 
 ## Testing
 
@@ -257,5 +324,7 @@ Author: Oleg Zhurko <oleg@zhurko.de>
 SPDX-License-Identifier: Apache-2.0
 ```
 
-in the file's comment syntax (JSON files have none). Go code is
+in the file's comment syntax (JSON files have none, nor do generated
+files such as the CRDs in `config/crd/bases`; generated Go code gets it
+from `hack/boilerplate.go.txt`). Go code is
 `gofmt`ed and `go vet` clean; errors say what failed and on what.

@@ -216,7 +216,7 @@ $ kubectl get mhost
 NAME                 ACCOUNT      SERVER      IPV4           PRODUCT     LOCATION    CORES   MEMORY   POWER   PHASE       AGE
 cloud-main-100001    cloud-main   web-01      203.0.113.11   cpx31       fsn1        4       8Gi      on      Available   1m
 cloud-main-100002    cloud-main   worker-01   203.0.113.12   ccx33       nbg1        8       32Gi     on      Available   1m
-robot-main-2345678   robot-main   db-01       198.51.100.7   AX41-NVMe   fsn1-dc14   6       64Gi     on      Available   1m
+robot-main-2345678   robot-main   worker-07   192.0.2.17     AX41-NVMe   fsn1-dc14   6       64Gi     on      Available   1m
 ```
 
 [Getting started](docs/getting-started.md) walks through this step by

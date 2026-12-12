@@ -33,6 +33,7 @@ $ kubectl explain meshihost.status.hardware --recursive
 | Categories | `cluster-api`, `meshi` | `cluster-api`, `meshi` |
 | Scope | namespaced | namespaced |
 | Status subresource | yes | yes |
+| `spec` | required | required |
 | Created by | you | the sync worker |
 
 Both CRDs carry the label `cluster.x-k8s.io/provider:
@@ -98,10 +99,10 @@ status:
 |---|---|---|---|---|
 | `type` | string | | required; `hetzner-robot` or `hetzner-cloud`; immutable | The ump provider type of the account. `hetzner-robot` is a Hetzner Robot web service user (dedicated servers), `hetzner-cloud` a Hetzner Cloud project. |
 | `credentialsRef` | [SecretReference](#secretreference) | | required | The Secret, in the account's namespace, whose data keys are the provider type's settings ([credentials Secret](#credentials-secret)). |
-| `syncInterval` | duration | the manager's `--default-sync-interval`, `15m` | a duration; the API takes `1m` or more, and the sync worker treats a shorter value as `1m` | How often the account's servers are listed. Hetzner Robot allows 200 requests an hour per account; a listing costs one plus one per server. |
+| `syncInterval` | duration | the manager's `--default-sync-interval`, `15m` | a Go duration (units `h`, `m`, `s`, `ms`, `us`, `ns`, an optional leading `+`) of at least `1m`, at most 64 characters. Kubernetes refuses anything else (`1d`, `2w`, `3 days`, negative values, `30s`): `spec.syncInterval: Invalid value: "string": must be a Go duration of at least 1m (e.g. 15m, 1h30m)`. The sync worker treats a shorter value, which only an account stored before this check can hold, as `1m`. | How often the account's servers are listed. Hetzner Robot allows 200 requests an hour per account; a listing costs one plus one per server. |
 | `paused` | boolean | `false` | | Stops the account's syncs and its hosts' operations: the API refuses operations on its hosts, and requests written with kubectl wait until it is `false` again. |
 | `description` | string | `""` | at most 1024 characters; the API takes at most 1024 bytes | Free text for the operators. |
-| `hostLabels` | map | | valid label keys and values; keys under `meshi.zhurko.de/` are meshi's: the API refuses them, and the sync worker leaves them and invalid ones out | Labels the sync worker puts on every host of the account, for host selectors. A key removed from the map is removed from the hosts at the next sync; a host's own label with the same key is overwritten. |
+| `hostLabels` | map | | at most 64 entries. Kubernetes refuses keys under `meshi.zhurko.de` ([reserved keys](#reserved-keys)): `keys under meshi.zhurko.de are meshi's own`; keys that are no label keys (an optional lower-case DNS subdomain and `/`, then a name of at most 63 characters); and values longer than 63 characters. A value with characters a label value may not hold (`has space`) passes kubectl, but the API refuses it and the sync worker does not apply it. | Labels the sync worker puts on every host of the account, for host selectors. A key removed from the map, or whose value is no longer a valid label value, is removed from the hosts at the next sync; a host's own label with the same key is overwritten. |
 | `inspection` | [InspectionSpec](#inspectionspec) | none: no SSH inspection | | Lets meshi log in to the account's servers over SSH with a key and read their hardware with read-only commands. Hosts are inspected on request, and by themselves when `auto` is set. |
 
 ### InspectionSpec
@@ -113,17 +114,17 @@ status:
 | `sshKeyRef` | [SecretReference](#secretreference) | | required | A Secret in the account's namespace holding the private key under `ssh-privatekey` ([SSH key Secret](#ssh-key-secret)). |
 | `user` | string | `root` | the API takes at most 64 characters without spaces | The login name. |
 | `port` | integer | `22` | 1 to 65535 | The SSH port. |
-| `auto` | boolean | `false` | | Inspect, without being asked, every host of the account that is on, has an IPv4 address and has no hardware from an inspection yet. A host whose last inspection failed is tried again after an hour. |
+| `auto` | boolean | `false` | | Inspect, without being asked, every host of the account that is listed, on, has an IPv4 address, has had its details read, has no hardware from an inspection yet, is not claimed and has no operation request. The account's syncs ask for these inspections. A host whose last inspection failed is tried again after an hour. |
 
 ### MeshiAccount status
 
 | Field | Type | Description |
 |---|---|---|
-| `observedGeneration` | integer (int64) | The generation of the spec the status is about. |
+| `observedGeneration` | integer (int64) | The generation of the spec the last sync (or pause) worked from. When the spec changes during a sync, it stays behind `metadata.generation`, and a new sync starts at once. |
 | `conditions` | list of [Condition](#conditions) | `Ready` and `Synced`; one per type. |
 | `lastSyncTime` | time | When the last successful sync finished. |
 | `lastSyncAttempt` | time | When the last sync, successful or not, finished. After a successful one, the next is due `syncInterval` later. |
-| `lastSyncError` | string | The error of the last sync (the provider could not be built, the listing failed, hosts could not be updated); empty after a sync that went through. |
+| `lastSyncError` | string | The error of the last sync (the provider could not be built, the listing failed, hosts could not be updated), cut to 4096 bytes (ending `...`; the `Synced` condition's message keeps up to 32 KiB); empty after a sync that went through. |
 | `lastSyncRequest` | string | The value of the [sync-requested](#meshizhurkodesync-requested) annotation that the last sync answered. |
 | `hosts` | integer | The number of servers the last successful listing found. |
 | `capabilities` | list of strings | What ump says the account's provider can do: `inventory`, `describe`, `rename`, `rdns`, `power`, `rescue`, `hardware`. meshi checks `describe` before a `refresh` and `power` before a power action. |
@@ -133,18 +134,20 @@ status:
 | Type | Status | Reason | When |
 |---|---|---|---|
 | `Ready` | `True` | `ProviderReady` | the credentials Secret was read and the provider was built |
+| `Ready` | `False` | `AuthenticationFailed` | the ISP refused the credentials (HTTP 401) when the last listing asked; `Synced` is `False` with the same reason |
 | `Ready` | `False` | `UnsupportedType` | the type is not one this version of meshi takes (CRDs newer than the running meshi) |
 | `Ready` | `False` | `SecretNotFound` | the credentials Secret does not exist in the account's namespace |
 | `Ready` | `False` | `SecretUnreadable` | reading the Secret failed, for example because meshi may not read Secrets in the namespace |
-| `Ready` | `False` | `InvalidSecret` | a required key is missing, empty or only whitespace; the message names it |
+| `Ready` | `False` | `InvalidSecret` | a required key is missing, empty or only whitespace (the message names it), or `url` is not an absolute http or https URL with a host (`url must be an http or https URL (e.g. https://proxy.example:8443)`, `url has no host`, `url is no valid URL`; the value is not repeated) |
 | `Ready` | `False` | `BuildFailed` | ump could not build the provider from the settings |
 | `Synced` | `True` | `Synced` | the last listing went through; the message says how many servers it had |
 | `Synced` | `False` | `Paused` | the account is paused |
 | `Synced` | `False` | `ProviderNotReady` | `Ready` is `False`; no listing was tried |
-| `Synced` | `False` | `AuthenticationFailed` | the ISP refused the credentials (HTTP 401) |
+| `Synced` | `False` | `AuthenticationFailed` | the ISP refused the credentials (HTTP 401); `Ready` is `False` too |
 | `Synced` | `False` | `RateLimited` | the ISP refused the listing for its rate limit; the next try is 5 minutes later |
 | `Synced` | `False` | `ListFailed` | any other failure of the listing: the network, the ISP's API |
-| `Synced` | `False` | `HostUpdateFailed` | the listing went through, but some hosts could not be created or updated in Kubernetes |
+| `Synced` | `False` | `HostUpdateFailed` | the listing went through, but some hosts could not be created or updated in Kubernetes (a host deleted during the sync does not count: the next sync creates it again) |
+| `Synced` | `False` | `NoInventory` | the provider cannot list servers (not the case for the Hetzner types) |
 
 The messages say what happened; a failed sync's error is also in
 `status.lastSyncError`.
@@ -287,7 +290,7 @@ rest is the operators' and, in step 2, the provisioning controller's.
 | `accountRef` | [LocalReference](#localreference) | | required; immutable | The `MeshiAccount`, in the host's namespace, that lists the server. |
 | `serverID` | string | | required; at least 1 character; immutable | The provider's ID of the server: the Robot server number, the Cloud server ID. |
 | `maintenance` | boolean | `false` | | Takes the host out of provisioning; phase `Maintenance`. |
-| `description` | string | `""` | at most 1024 characters | Free text for the operators. |
+| `description` | string | `""` | at most 1024 characters; the API takes at most 1024 bytes | Free text for the operators. |
 | `consumerRef` | ObjectReference | | | The object that claimed the host for a cluster (a `MeshiMachine`), with `apiVersion`, `kind`, `namespace`, `name`, `uid`, `resourceVersion` and `fieldPath`; replaced as a whole. Set and cleared by step 2's provisioning controller; phase `Claimed`. |
 
 ### MeshiHost status
@@ -337,11 +340,12 @@ rest is the operators' and, in step 2, the provisioning controller's.
 
 `status.price`, set from the listing where the provider states a price;
 for a Hetzner Cloud server the server type's monthly net price at the
-server's location. All three fields are required when `price` is set.
+server's location. Hetzner Robot states none, so Robot hosts have no
+`price`. All three fields are required when `price` is set.
 
 | Field | Type | Description |
 |---|---|---|
-| `amount` | string | The amount as a decimal string: `"39.00"`. (The API shows it as a number.) |
+| `amount` | string | The amount as a decimal string, with at least two decimals: `"15.90"`. (The API shows it as a number.) |
 | `currency` | string | `EUR`. |
 | `period` | string | `month` or `hour`. |
 
@@ -413,7 +417,7 @@ A DetailField:
 |---|---|---|---|
 | `id` | string | required | The operation request's ID. |
 | `action` | string | required | `refresh`, `inspect`, `power-on`, `power-off`, `power-off-hard`, `reboot` or `reset`. |
-| `state` | string | required; `Pending`, `Running`, `Succeeded` or `Failed` | Where the operation is. `Pending`: not started (it waits while the account is paused). `Running`: running. `Succeeded`, `Failed`: done. |
+| `state` | string | required; `Pending`, `Running`, `Succeeded` or `Failed` | Where the operation is. `Pending`: not started, or put back: it waits while the account is paused, and a `refresh` or power operation that hit the provider's rate limit runs again 5 minutes later; the message says which. `Running`: running. `Succeeded`, `Failed`: done; `Failed` also for a request that was withdrawn (`cancelled: ...`) or interrupted (`interrupted: ...`, see [the operation annotation](#meshizhurkodeoperation)). |
 | `message` | string | | What happened; the error when it failed. |
 | `requestedBy` | string | | Who asked: the API's role (`admin`), `meshi` for the requests meshi makes by itself, or the note of a request written with kubectl. |
 | `requestedAt` | time | | When it was asked for. |
@@ -426,7 +430,7 @@ A DetailField:
 
 | Field | Type | Description |
 |---|---|---|
-| `hostKey` | string | The SHA256 fingerprint of the SSH host key the first inspection saw (`SHA256:...`). Later inspections refuse a server that answers with another key. |
+| `hostKey` | string | The SHA256 fingerprint of the SSH host key the first inspection saw (`SHA256:...`; of a host certificate, the certificate's key, so a renewed certificate is the same server). Later inspections refuse a server that answers with another key. Hosts recorded before meshi pinned a certificate by its key get one `HostKeyMismatch`; clear the field once. |
 | `lastInspected` | time | When an inspection last went through. |
 | `lastError` | string | The error of the last inspection; empty when it went through. |
 
@@ -469,7 +473,10 @@ change. [Concepts](concepts.md#phases) has the transitions.
 `off` or `unknown`. A sync sets it from the server's status in the
 listing (`running` is `on`, `off` is `off`, anything else `unknown`),
 and a power action reads it again when it is done; a listing that
-started before that reading does not overwrite it.
+started before that reading, or while the power action runs, does not
+overwrite it (nor `status.provider.status`). A power operation
+recorded as `Running` for longer than an operation may take (10
+minutes) no longer holds them.
 
 ### MeshiHost printer columns
 
@@ -522,7 +529,9 @@ what happened. `lastTransitionTime` changes only when the status does.
 
 The sync worker sets these on every `MeshiHost` and keeps them current
 at every sync. Operators cannot set or remove them: the API refuses
-the keys, and the sync worker sets them back.
+the keys, and the sync worker sets them back. (It resets these seven
+keys only: another key under `meshi.zhurko.de/` set with kubectl stays
+on the host, though the API refuses it too.)
 
 | Label | Value | Example |
 |---|---|---|
@@ -540,9 +549,10 @@ cut to 63 characters, and leading and trailing `-`, `_` and `.` are
 dropped. A label whose value is not known is left out.
 `meshi.zhurko.de/arch` comes from the listing where the provider states
 the architecture (Hetzner Cloud, Robot's RX line), else from the
-host's hardware facts, so a Robot host gets it with its first refresh,
-or with its first inspection when its product is not in Robot's
-catalog.
+host's hardware facts: the host controller sets it when a refresh or an
+inspection finds the architecture and the host has none, so a Robot
+host gets it with its first refresh, or with its first inspection when
+its product is not in Robot's catalog.
 
 ### Labels of Secrets the API creates
 
@@ -564,9 +574,10 @@ created for an account; see [Secrets](#secrets).
 
 The domain `meshi.zhurko.de` is meshi's: the key `meshi.zhurko.de`,
 keys under `meshi.zhurko.de/`, and keys whose prefix is a subdomain of
-it (`x.meshi.zhurko.de/...`). The API refuses them in an account's
-`hostLabels` and in label changes of a host, and the sync worker does
-not apply them from `hostLabels`.
+it (`x.meshi.zhurko.de/...`). Kubernetes (the CRD) and the API refuse
+them in an account's `hostLabels`, the API refuses them in label
+changes of a host, and the sync worker does not apply them from
+`hostLabels` that an account stored before the CRD checked.
 
 ## Annotations
 
@@ -608,6 +619,26 @@ A request whose `id` is that of the finished `status.lastOperation` is
 removed without running again. [Hosts](hosts.md#with-kubectl-annotate)
 has a script that writes one.
 
+While a request waits (`Pending`: a paused account, a rate limit) the
+annotation stays. If meshi stops while an operation runs (a rolling
+upgrade, a lost leader lease, a crash), or cannot record how it went,
+the annotation stays too, and the request is taken up again: `refresh`,
+`inspect`, `power-on`, `power-off` and `power-off-hard` run again; a
+`reboot` or `reset`, which may already have reached the provider, is
+not sent again but ends `Failed` with `interrupted: meshi stopped or
+lost its connection to the API server while the reboot ran, after it
+may have reached the provider; check the server and ask again if it is
+still needed` (`startedAt` kept), and the annotation is removed.
+
+Removing the annotation withdraws a request that has not run:
+`status.lastOperation` becomes `Failed` with `cancelled: the request
+was removed before the operation ran`, and the host gets an
+`OperationFailed` warning event. This cancels a request that waits for
+its paused account or after a rate limit. An operation that is running
+runs to its end; one left `Running` by a meshi that stopped ends
+`Failed` with `interrupted: the request was removed while the
+operation ran and meshi was stopped; how it went is unknown`.
+
 ### meshi.zhurko.de/host-labels
 
 On a `MeshiHost`, kept by the sync worker: the label keys it put on the
@@ -630,9 +661,9 @@ its objects. The sync worker reports as
 | `MeshiAccount` | `HostsMissing` | Warning | servers are no longer listed |
 | `MeshiHost` | `NotListed` | Warning | the account's listing no longer has the server |
 | `MeshiHost` | `OperationStarted` | Normal | an operation started |
-| `MeshiHost` | `OperationWaiting` | Normal | an operation request waits, for example for its paused account |
+| `MeshiHost` | `OperationWaiting` | Normal | an operation request waits: for its paused account, or 5 minutes after a rate limit |
 | `MeshiHost` | `OperationSucceeded` | Normal | an operation went through |
-| `MeshiHost` | `OperationFailed` | Warning | an operation failed or was refused |
+| `MeshiHost` | `OperationFailed` | Warning | an operation failed, was refused, withdrawn (`cancelled`) or interrupted |
 
 `kubectl describe` shows an object's events. Kubernetes keeps events
 for about an hour by default.
@@ -656,8 +687,12 @@ type:
 Other keys are ignored, and one trailing newline of a value is dropped
 (files written with an editor end with one). A required key that is
 missing, empty or only whitespace makes the account `Ready=False` with
-reason `InvalidSecret`. meshi reads the Secret at every sync, so a changed
-Secret is used from the next sync on.
+reason `InvalidSecret`, and so does a `url` that is not an absolute
+`http` or `https` URL with a host (plain `http` is allowed). `url` is
+set in the Secret only, with kubectl or GitOps: the API refuses it in
+`credentials` ([security](security.md#the-url-setting-and-outbound-requests)).
+meshi reads the Secret at every sync, so a changed Secret is used from
+the next sync on.
 
 ```yaml
 apiVersion: v1
@@ -706,9 +741,11 @@ credentials or the key themselves, the API creates the Secrets:
 
 Both are labeled as [above](#labels-of-secrets-the-api-creates) and
 owned by the account. Changing the credentials through the API
-replaces the data of `<account>-credentials`; removing the inspection
-settings deletes `<account>-ssh`. An account that names an existing
-Secret instead keeps it as it is.
+replaces the settings it sends in `<account>-credentials` and keeps a
+`url` set there with kubectl; removing or moving the inspection
+settings deletes `<account>-ssh`, the Secret the API made, and never
+the credentials Secret, even when the inspection named it. An account
+that names an existing Secret instead keeps it as it is.
 
 ## Owner references and finalizers
 

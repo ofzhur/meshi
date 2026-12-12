@@ -51,8 +51,9 @@ meshi builds the account's provider with
 [ump](https://github.com/ofzhur/ump), the library that talks to the
 ISPs, and reports in the account's status:
 
-- condition `Ready`: the credentials were read and the provider was
-  built;
+- condition `Ready`: the credentials were read, the provider was
+  built, and the ISP did not refuse the credentials (a listing that
+  gets HTTP 401 makes it `False`, reason `AuthenticationFailed`);
 - condition `Synced`: the last listing went through;
 - `capabilities`: what ump says the provider can do (`inventory`,
   `describe`, `rename`, `rdns`, `power`, `rescue`, `hardware`). In step
@@ -96,11 +97,14 @@ account:
    credentials, a rate limit, the ISP's API down), the account becomes
    `Synced=False` with a reason (`AuthenticationFailed`, `RateLimited`
    or `ListFailed`) and the error in `status.lastSyncError`, and its
-   hosts are left exactly as they are.
+   hosts are left exactly as they are. Refused credentials (HTTP 401)
+   make `Ready=False` with reason `AuthenticationFailed` as well.
 3. For every server in the listing, creates its host if there is none,
    with the system labels, the account's `hostLabels` and an owner
    reference to the account. It then updates the host: its system
-   labels and `hostLabels`, and in its status the provider's facts,
+   labels and `hostLabels` (a key the account dropped, or whose value
+   is no valid label value, is removed), and in its status the
+   provider's facts,
    addresses, power, price, `lastSeen` (and `firstSeen` the first
    time), condition `Listed=True` and the phase. A host whose details
    were never read gets a `refresh` request, at every sync until one
@@ -113,7 +117,12 @@ account:
    The host is not deleted.
 5. Records the sync in the account's status: `Synced=True` (reason
    `Synced`), `lastSyncTime`, `lastSyncAttempt`, `hosts` (the number
-   of servers listed) and `capabilities`.
+   of servers listed), `capabilities`, and `observedGeneration`, the
+   generation of the spec the sync started from.
+
+A host you delete while its account syncs does not fail the sync; the
+next sync creates it again. At most two accounts sync at the same
+time.
 
 A sync only reads. Power comes from the server's status in the listing:
 `running` is `on`, `off` is `off`, anything else is `unknown`.
@@ -129,9 +138,9 @@ records.
 
 | Trigger | When |
 |---|---|
-| The schedule | `syncInterval` after the last successful sync: the account's `spec.syncInterval`, or else the manager's default of 15 minutes (`--default-sync-interval`); never more often than once a minute, whatever the account says |
+| The schedule | `syncInterval` after the last successful sync: the account's `spec.syncInterval`, or else the manager's default of 15 minutes (`--default-sync-interval`); never more often than once a minute (Kubernetes refuses a shorter `syncInterval`, and meshi treats one stored earlier as a minute) |
 | A sync request | at once, when the account's `meshi.zhurko.de/sync-requested` annotation gets a new value, even during the wait after a rate limit |
-| A change to the account's spec | at once; resuming a paused account is such a change |
+| A change to the account's spec | at once; resuming a paused account is such a change. A change made while a sync runs starts another sync as soon as that one ends. |
 | A failed sync | after a backoff: 10 seconds after the first failure, doubling with each further one, at most the sync interval; 5 minutes after a rate limit (HTTP 429, or Robot's `RATE_LIMIT_EXCEEDED`) |
 | A paused account | never; the account shows `Synced=False` with reason `Paused` until you resume it |
 
@@ -166,7 +175,10 @@ longer `syncInterval`; [ISP accounts](accounts.md#rate-limit-and-sync-interval)
 has the numbers per provider.
 
 meshi also runs at most two ISP calls of one account at a time, so a
-burst of operations does not use up a limit in a moment.
+burst of operations does not use up a limit in a moment. A `refresh`
+or power operation that the ISP refuses for its rate limit does not
+fail: it waits 5 minutes and runs again ([operation
+states](#operation-states)).
 
 ## Phases
 
@@ -265,17 +277,18 @@ stateDiagram-v2
   direction LR
   [*] --> Pending: requested
   Pending --> Running: started
+  Running --> Pending: rate limit, again in 5 minutes
   Running --> Succeeded
   Running --> Failed
-  Pending --> Failed: refused or malformed
+  Pending --> Failed: refused, malformed or withdrawn
 ```
 
 | State | Means |
 |---|---|
-| `Pending` | asked for, not started. The API answers a request with it. A request on a paused account waits in it, with a message saying so, until the account is resumed. |
+| `Pending` | asked for, not started. The API answers a request with it; the host's `status.lastOperation` shows the request once the host controller takes it up (until then the operation before it). A request on a paused account waits in it, with a message saying so, until the account is resumed; a `refresh` or power operation that hit the ISP's rate limit waits in it for 5 minutes and runs again. |
 | `Running` | the host controller is running it; `startedAt` is set |
 | `Succeeded` | it went through; `finishedAt` is set |
-| `Failed` | it did not go through, or it was refused; `message` says why |
+| `Failed` | it did not go through, it was refused, or it was withdrawn or interrupted; `message` says why |
 
 The rules:
 
@@ -290,8 +303,17 @@ The rules:
 - **A request is its ID.** When `status.lastOperation` already holds a
   finished operation with the request's ID, the host controller only
   removes the annotation. A new request needs a new ID.
-- **Restarts repeat.** If meshi restarts while an operation runs, it
-  runs the operation again; the operations are idempotent.
+- **Restarts repeat what is safe to repeat.** If meshi stops while an
+  operation runs (an upgrade, a new leader, a crash), the request is
+  still there and the next leader takes it up: `refresh`, `inspect`,
+  `power-on`, `power-off` and `power-off-hard` run again, as a second
+  run does no harm. A `reboot` or `reset` may already have reached the
+  ISP, and a second one would reboot the server again, so it is not
+  sent again: it ends `Failed` with a message beginning `interrupted:`.
+  Check the server and ask again if it is still needed.
+- **Withdrawing.** Removing the annotation of a request that has not
+  run ends it as `Failed` (`cancelled: the request was removed before
+  the operation ran`). An operation that is running runs to its end.
 - **Checks.** The host's account must exist; a power action on a
   `Claimed` host needs `force`; `inspect` needs inspection settings on
   the account and an IPv4 address on the host; `refresh` needs the
@@ -311,9 +333,10 @@ sync worker writes them as requests like anyone else's, with
   worker creates the host, and again at every sync until a refresh goes
   through. This moves new hosts from `Pending` to `Available`.
 - `inspect`, when the account's `spec.inspection.auto` is set, for a
-  host that is on, has an IPv4 address, has no hardware from an
-  inspection yet, and whose last inspection did not fail within the
-  last hour.
+  host that is listed, on, has an IPv4 address, has had its details
+  read, has no hardware from an inspection yet, is not claimed, and
+  whose last inspection did not fail within the last hour. Each sync
+  asks for the hosts that are due.
 
 ## Hardware facts
 
@@ -349,7 +372,7 @@ A host's labels come from three places:
 | Kind | Keys | Set by | Changed by |
 |---|---|---|---|
 | System labels | under `meshi.zhurko.de/` | the sync worker, at every sync | nobody else: the API refuses these keys, and the sync worker sets them back |
-| Account host labels | the keys of the account's `spec.hostLabels` | the sync worker, from the account, at every sync | changing the account: new keys are set at the next sync, and keys you remove from `hostLabels` are removed from the hosts |
+| Account host labels | the keys of the account's `spec.hostLabels` | the sync worker, from the account, at every sync | changing the account: new keys are set at the next sync, and keys you remove from `hostLabels` (or whose value is no valid label value) are removed from the hosts. The sync worker keeps the keys it applied in the host's `meshi.zhurko.de/host-labels` annotation. |
 | Operator labels | anything else | you, with `kubectl label`, the UI or the API | you |
 
 The system labels describe the server, so that selectors can find
@@ -367,15 +390,17 @@ hosts by what they are:
 
 A label whose value meshi does not know is left out. The architecture
 comes from the listing where the provider states it (Hetzner Cloud,
-Robot's RX line), else from the hardware facts, so a Robot host gets
-`meshi.zhurko.de/arch` with its first refresh, or, when its product is
-not in Robot's catalog, with its first inspection. The [resource
+Robot's RX line), else from the hardware facts (the host controller
+sets the label when an operation finds the architecture), so a Robot
+host gets `meshi.zhurko.de/arch` with its first refresh, or, when its
+product is not in Robot's catalog, with its first inspection. The [resource
 reference](reference.md#system-labels) says how values are made fit
 for labels.
 
-Keys under `meshi.zhurko.de/` are meshi's: the API refuses them in an
-account's `hostLabels` and in label changes of a host, and the sync
-worker does not apply them from `hostLabels`. Use `hostLabels` for a
+Keys under `meshi.zhurko.de/` are meshi's: Kubernetes and the API
+refuse them in an account's `hostLabels`, the API refuses them in
+label changes of a host, and the sync worker does not apply them from
+`hostLabels`. Use `hostLabels` for a
 label every host of an account should have (`env: prod`), and operator
 labels for single hosts (`role: worker`). Do not use the same key in
 both: at every sync the account's value replaces the host's.
@@ -384,11 +409,14 @@ both: at every sync the account's value replaces the host's.
 
 - Every host has an owner reference to its account, as the account's
   controller. Deleting an account makes the Kubernetes garbage
-  collector delete its hosts.
+  collector delete its hosts. The API and the UI refuse to delete an
+  account while one of its hosts is claimed (`409`); kubectl does not
+  check.
 - The Secrets the API or the UI created for an account
   (`<account>-credentials`, `<account>-ssh`, labeled
-  `meshi.zhurko.de/managed-by: meshi`) are owned by the account and go
-  with it. Secrets you created yourself stay.
+  `meshi.zhurko.de/managed-by: meshi` and `meshi.zhurko.de/account`)
+  are owned by the account and go with it. Secrets you created
+  yourself stay.
 - Nothing changes at the ISP: the servers keep running, the
   credentials stay valid. To stop syncing for a while without losing
   the inventory, pause the account instead.
@@ -439,6 +467,6 @@ What this means for the inventory today:
 - `Maintenance` keeps a host out of provisioning; `Pending`, `Missing`
   and `Claimed` hosts are not claimed either.
 - Power actions on a claimed host need `force`, and the API refuses to
-  delete a claimed host.
+  delete a claimed host, or an account with one.
 
 The [roadmap](roadmap.md) has what follows.

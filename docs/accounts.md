@@ -107,24 +107,36 @@ keep Robot's status (`ready`) and show power `unknown`.
 **The first sync of a large account** also refreshes every new host,
 about 3 requests each. An account of 50 servers spends 51 requests on
 the listing and about 150 on refreshes, which is over the limit. A
-refresh that Robot refuses does not complete, and its host stays
-`Pending` until a later refresh gets through. Expect a large account to
+refresh that Robot refuses for the limit waits: its operation goes
+back to `Pending` and runs again 5 minutes later, and its host stays
+`Pending` until a refresh gets through. Expect a large account to
 need an hour or two before all its hosts are `Available`; start it with
 a long `syncInterval` (`1h`) so that the refreshes get the budget, and
 shorten it afterwards.
 
 When a sync hits the limit, the account's `Synced` condition turns
 `False`, its hosts are left as they are, and meshi tries again in 5
-minutes. See [troubleshooting](troubleshooting.md#rate-limits).
+minutes. A refresh or power operation that hits it waits 5 minutes
+(`Pending`) and runs again. See
+[troubleshooting](troubleshooting.md#rate-limits).
 
 ### Hardware facts
 
 Robot does not report a server's hardware. meshi reads it from Robot's
 product catalog by the server's product (`AX41-NVMe`): CPU model and
 cores, memory, a disk per drive. A server bought at the server auction,
-a product Hetzner no longer sells and drives added after the order are
-not in the catalog; such hosts have no or incomplete hardware facts
-until you [inspect them over SSH](#ssh-inspection).
+a product Hetzner no longer sells, a product whose catalog entry names
+no CPU, memory or disk, and drives added after the order are not in
+the catalog; such hosts have no or incomplete hardware facts until you
+[inspect them over SSH](#ssh-inspection). Robot states no prices, so
+Robot hosts have none.
+
+meshi keeps the catalog for 6 hours. When it is due again and Robot
+fails for the moment (the rate limit, an error of Robot's, the network,
+no answer within 2 minutes), the catalog fetched before keeps serving
+and Robot is asked again a minute later. When Robot refuses the
+catalog (HTTP 401, 403 other than the rate limit, 404), the hosts'
+refreshes go on without hardware facts for 6 hours.
 
 ## Hetzner Cloud (`hetzner-cloud`)
 
@@ -222,11 +234,21 @@ $ kubectl -n default create secret generic cloud-main-credentials \
 | `hetzner-cloud` | `https://api.hetzner.cloud/v1` (keep the `/v1`) |
 
 Set it when meshi must reach Hetzner through a proxy or gateway of your
-own, and in tests: the local dev stack points accounts at fake Hetzner
-APIs this way ([development](development.md)). meshi sends the
-account's credentials to this URL, so whoever can write the Secret
-decides where they go; see [security](security.md#the-url-setting-and-outbound-requests).
-The UI's add-account form does not offer `url`.
+own, and in tests. It must be an absolute `http` or `https` URL with a
+host (`https://proxy.example:8443`); anything else makes the account
+`Ready=False` with reason `InvalidSecret` (`url must be an http or
+https URL (e.g. https://proxy.example:8443)`, `url has no host` or `url
+is no valid URL`; the message does not repeat the value, which may hold
+credentials). Plain `http` is allowed, for a gateway inside the
+cluster.
+
+meshi sends the account's credentials to this URL, so whoever can write
+the Secret decides where they go; see
+[security](security.md#the-url-setting-and-outbound-requests). That is
+why `url` is set in the Secret only, with kubectl or GitOps: the API
+refuses it in `credentials` (`422`), and the UI's add-account form does
+not offer it. A rotation through the API or the UI keeps a `url` that
+the Secret holds.
 
 ## Creating an account
 
@@ -320,9 +342,10 @@ To use a Secret you created yourself, send `"existingSecret":
 two is required.
 
 **Managed Secrets.** A Secret the API creates is labeled
-`meshi.zhurko.de/managed-by: meshi` and owned by the account: the API
-replaces its data when you rotate the credentials in the UI or the API,
-and Kubernetes deletes it with the account. A Secret you created
+`meshi.zhurko.de/managed-by: meshi` and `meshi.zhurko.de/account:
+<name>`, and owned by the account: the API replaces the settings you
+send when you rotate the credentials in the UI or the API, and
+Kubernetes deletes it with the account. A Secret you created
 yourself (`existingSecret`, or any account made with kubectl) is yours:
 meshi only reads it, never changes or deletes it, and the API refuses
 to rotate its credentials (`409`).
@@ -331,15 +354,16 @@ to rotate its credentials (`409`).
 
 | Field | Default | What it does |
 |---|---|---|
-| `syncInterval` | `15m` (the manager's `--default-sync-interval`) | How often the servers are listed. A Go duration (`30m`, `1h`, `2h30m`); the API and the UI take `1m` or more, and meshi treats a shorter value set with kubectl as `1m`. For Robot, see [the rate limit](#rate-limit-and-sync-interval). |
+| `syncInterval` | `15m` (the manager's `--default-sync-interval`) | How often the servers are listed. A Go duration (`30m`, `1h`, `2h30m`) of at least `1m`; Kubernetes refuses anything else, `1d` and `30s` included (`must be a Go duration of at least 1m (e.g. 15m, 1h30m)`). For Robot, see [the rate limit](#rate-limit-and-sync-interval). |
 | `paused` | `false` | Stops the account's syncs and its hosts' operations. |
-| `description` | | Free text for the operators, up to 1024 characters. |
-| `hostLabels` | | Labels put on every host of the account, for selecting hosts. Keys under `meshi.zhurko.de/` are meshi's own: the API refuses them, and the sync worker does not apply them (nor invalid keys or values) when they are set with kubectl. |
+| `description` | | Free text for the operators, up to 1024 characters (the API counts bytes, so fewer when they are not ASCII). |
+| `hostLabels` | | Labels put on every host of the account, for selecting hosts; at most 64. Keys under `meshi.zhurko.de` are meshi's own, and Kubernetes refuses them (`keys under meshi.zhurko.de are meshi's own`), as it refuses keys that are no label keys and values longer than 63 characters. A value with characters a label value may not hold (`has space`) passes kubectl, but the API refuses it and the sync worker does not put it on the hosts. |
 | `inspection` | | SSH inspection; see [below](#ssh-inspection). |
 
 A change to the spec starts a sync at once. Changes to `hostLabels`
 reach the hosts with that sync: new keys are set, and keys you removed
-from `hostLabels` are removed from the hosts.
+from `hostLabels`, or whose value is no longer a valid label value, are
+removed from the hosts.
 
 ```console
 $ kubectl -n default patch macct robot-main --type merge \
@@ -367,8 +391,10 @@ robot-main   hetzner-robot   12      True    True     11m         false    3d
 ```
 
 - **Ready** is `True` when meshi read the Secret and built the
-  provider client. `False` means the Secret, a key or the type is
-  wrong; the condition's message says which.
+  provider client, and the ISP did not refuse the credentials. `False`
+  means the Secret, a key or the type is wrong, or the ISP answered
+  the last listing with HTTP 401 (reason `AuthenticationFailed`); the
+  condition's message says which.
 - **Synced** is `True` when the last listing went through. `False`
   means it failed (credentials, rate limit, network) or the account is
   paused.
@@ -422,7 +448,8 @@ While an account is paused:
 - its hosts stay as they are: nothing becomes `Missing`;
 - operations wait: the API refuses them (`409`), and a request made by
   annotation stays `Pending` with a message saying the account is
-  paused, until you resume it.
+  paused, until you resume it or [withdraw
+  it](hosts.md#withdrawing-a-request).
 
 Pause an account while you change its credentials at the ISP, during
 ISP maintenance, or to stop all operations on its servers. Set
@@ -467,10 +494,11 @@ one, so be quick or pause the account first):
 
 For an account whose Secret meshi manages (created in the UI or with
 `credentials` in the API), rotate in the UI (**Edit** on the account)
-or with the API. The API replaces all of the managed Secret's data with
-what you send, so send every key the account needs (`login` and
-`password` for Robot, and `url` if the account uses one). Put
-`{"credentials": {"token": "<new token>"}}` into a file and send it:
+or with the API. Send every setting the account needs (`login` and
+`password` for Robot, `token` for Cloud): the API replaces those in the
+managed Secret and keeps a `url` set there with kubectl, which the API
+itself does not take. Put `{"credentials": {"token": "<new token>"}}`
+into a file and send it:
 
 ```console
 $ curl -sS -X PATCH http://localhost:8080/api/v1/accounts/default/cloud-main \
@@ -491,6 +519,10 @@ or **Delete** in the UI, or `DELETE /api/v1/accounts/default/robot-main`.
 - The account's hosts go with it: they are owned by the account, and
   Kubernetes deletes them. Their labels, descriptions and operation
   history go too.
+- The UI and the API refuse (`409`) while one of the account's hosts is
+  claimed by a cluster (`consumerRef`); the message names the host and
+  its consumer. kubectl does not check: do not delete such an account
+  with it.
 - A Secret meshi manages goes with the account. A Secret you created
   stays; delete it yourself.
 - Nothing changes at the ISP: the servers keep running, and the
@@ -619,11 +651,12 @@ servers.
   `{"action": "inspect"}`, or the operation annotation
   ([hosts](hosts.md#with-kubectl-annotate)).
 - **By itself**, with `auto: true`: meshi inspects every host of the
-  account that is on, has an IPv4 address and has no facts from an
-  inspection yet. A host whose inspection failed is not tried again by
-  itself within the hour. The account's syncs ask for these
-  inspections, so they start with the next sync (at once when you have
-  just changed the account).
+  account that is listed, on, has an IPv4 address, has had its details
+  read (it is not `Pending`), has no facts from an inspection yet, is
+  not claimed by a cluster and has no operation request waiting. A host
+  whose inspection failed is not tried again by itself within the
+  hour. The account's syncs ask for these inspections, so they start
+  with the next sync (at once when you have just changed the account).
 
 A host without an IPv4 address cannot be inspected: meshi logs in at
 that address only.
@@ -634,25 +667,34 @@ An inspection takes at most 60 seconds. Its outcome is in the host's
 
 ### What an inspection runs
 
-One POSIX shell script of read-only commands. It reads:
+One POSIX shell script of read-only commands, run in the C locale. It
+reads:
 
 - `uname -m` (the architecture),
-- `/proc/cpuinfo`, `nproc`, and `lscpu -J` where it is installed (the
-  CPU),
-- `/proc/meminfo` (the memory),
+- `nproc` (or `getconf _NPROCESSORS_ONLN` where `nproc` is missing),
+  `lscpu -J` where it is installed, and `/proc/cpuinfo` (the CPU),
+- `lsmem -b --summary=only` (the memory installed) and `/proc/meminfo`
+  (its `MemTotal`, used where `lsmem` is missing),
 - `lsblk -J -b -d -o NAME,SIZE,ROTA,TYPE,TRAN,MODEL,SERIAL` (the
-  disks; loop, RAM, ROM and zram devices are left out),
-- `/sys/class/net/*/address` and `/sys/class/net/*/speed` (the network
-  interfaces).
+  disks; loop, RAM, zram, network block, optical, floppy, software RAID
+  and device-mapper devices are left out),
+- `/sys/class/net/*/address` and `/sys/class/net/*/speed` of the
+  interfaces that have a `device` (the physical network interfaces).
 
-It writes nothing, installs nothing and changes no setting. The script
-is `inspect.Script` in `internal/inspect/inspect.go`.
+A command that is missing leaves its part empty. It writes nothing,
+installs nothing and changes no setting; it runs no `ip` and no
+`dmidecode`. The script is `inspect.Script` in
+`internal/inspect/inspect.go`.
 
 ### Host keys
 
 The first inspection of a host trusts the SSH host key the server
 presents and records its SHA256 fingerprint in
-`status.inspection.hostKey`. Every later inspection compares: a server
+`status.inspection.hostKey` (for a server that presents an SSH host
+certificate, the fingerprint of the certificate's key: a renewed
+certificate is the same server). Hosts whose certificate fingerprint
+was recorded by an earlier meshi get one `HostKeyMismatch` after the
+upgrade; clear the recorded fingerprint once, as below. Every later inspection compares: a server
 that answers with another key is refused, never accepted, and the
 inspection fails with a message such as
 

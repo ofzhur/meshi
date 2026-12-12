@@ -176,7 +176,9 @@ addresses, product, location, CPU model or description.
 
 The hosts table has the same search and filters, sorts by any column
 and lets you choose the columns; the summary cards above it count hosts
-by phase. See [web UI](ui.md).
+by phase. The filters and the page (`?page=2`) are in the page's
+address, so a link or the browser's Back returns to the same view. See
+[web UI](ui.md).
 
 ## Maintenance
 
@@ -318,10 +320,18 @@ as `Pending`, with a message saying so, and runs once you resume the
 account. An `inspect` of a host without an IPv4 address passes the API
 and fails when it runs: meshi logs in at that address only.
 
+A `refresh` or power operation that the ISP refuses for its rate limit
+is not failed either: it goes back to `Pending` with a message such as
+`reboot hit the provider's rate limit (...): the operation runs again
+in 5m0s`, and runs again 5 minutes later. Its annotation stays until
+then, so the API refuses other requests for the host meanwhile.
+
 ### From the UI or the API
 
 In the UI, the host's page has the operations, and the hosts table runs
 `refresh`, `power-on`, `power-off` and `reboot` on the selected hosts.
+When the API refuses a power action, its dialog stays open with the
+reason; on a claimed host, tick **Force it** there and confirm again.
 With the API:
 
 ```console
@@ -383,6 +393,15 @@ Use a new ID every time. A request whose ID is the one of the last
 finished operation is taken as already done: the host controller
 removes the annotation and runs nothing.
 
+If meshi stops while an operation runs (an upgrade, a new leader, a
+crash), the annotation stays and the next leader takes the request up
+again. `refresh`, `inspect`, `power-on`, `power-off` and
+`power-off-hard` simply run again. A `reboot` or `reset` is not sent a
+second time, since the first may have reached the ISP: it ends
+`Failed` with `interrupted: meshi stopped or lost its connection to
+the API server while the reboot ran, after it may have reached the
+provider; check the server and ask again if it is still needed`.
+
 To annotate hosts you need `patch` on `meshihosts` in their namespace;
 [security](security.md#what-rights-on-meshis-objects-mean) has the RBAC.
 
@@ -406,8 +425,9 @@ NAME:.metadata.name,ACTION:.status.lastOperation.action,STATE:.status.lastOperat
 ```
 
 Until the host controller has taken your request up, `lastOperation`
-still shows the operation before it. To wait for your own request in a
-script, compare the ID (`$id` from the script above):
+still shows the operation before it (the UI shows the request it sent
+as `Pending` meanwhile). To wait for your own request in a script,
+compare the ID (`$id` from the script above):
 
 ```sh
 until kubectl -n "$ns" get mhost "$host" -o jsonpath='{.status.lastOperation.id} {.status.lastOperation.state}' \
@@ -433,9 +453,10 @@ lists the usual failures.
 ### Events
 
 meshi records Kubernetes events on a host as its operations go:
-`OperationStarted`, `OperationWaiting` (the request waits, for example
-for its paused account), `OperationSucceeded`, and `OperationFailed`
-as a warning, each with the action and the message. A host that drops
+`OperationStarted`, `OperationWaiting` (the request waits for its
+paused account, or after a rate limit), `OperationSucceeded`, and
+`OperationFailed` as a warning (also for a withdrawn or interrupted
+request), each with the action and the message. A host that drops
 out of its account's listing gets a `NotListed` warning. The host
 controller reports as `meshi.zhurko.de/host-controller`, the sync
 worker as `meshi.zhurko.de/sync-worker`.
@@ -453,16 +474,23 @@ operation until the next one replaces it.
 
 A request that has not started yet can be withdrawn by removing the
 annotation, for example one that waits for its paused account to be
-resumed:
+resumed, or one that waits after a rate limit:
 
 ```console
 $ kubectl annotate mhost robot-main-2345678 meshi.zhurko.de/operation-
 ```
 
+`status.lastOperation` then ends as `Failed` with the message
+`cancelled: the request was removed before the operation ran`, and the
+host gets an `OperationFailed` warning event. A request the host
+controller had not taken up yet leaves `lastOperation` as it was.
+
 Removing the annotation does not stop an operation that is already
-`Running`; that one runs to its end. `status.lastOperation` is not
-updated for a withdrawn request: it keeps what it showed (a waiting
-request stays `Pending`) until the next operation replaces it.
+`Running`; that one runs to its end and records how it went. (If
+`lastOperation` shows `Running` because meshi stopped during the
+operation, removing the annotation ends it as `Failed` with
+`interrupted: the request was removed while the operation ran and
+meshi was stopped; how it went is unknown`.)
 
 ## Hardware facts
 
@@ -499,9 +527,11 @@ $ kubectl get mhost robot-main-2345678 -o yaml
 ```
 
 The catalog describes the product as Hetzner sells it, not the server:
-a drive added later is not in it, and a server from the server auction
-or of a product no longer sold has no hardware at all. An inspection
-reads the server itself.
+a drive added later is not in it, and a server from the server auction,
+of a product no longer sold, or of a product whose catalog entry names
+no CPU, memory or disk has no hardware at all (the refresh succeeds and
+says that the provider does not say what hardware the server has). An
+inspection reads the server itself.
 
 ### Getting facts over SSH
 
@@ -513,9 +543,10 @@ reads the server itself.
 2. Ask for an inspection: `inspect` from the UI, the API or kubectl
    ([operations](#operations)). Or set `auto: true` in the account's
    inspection settings, and meshi inspects by itself every host that
-   is on, has an IPv4 address, has no facts from an inspection yet and
-   whose last inspection did not fail within the hour; the account's
-   syncs ask for these inspections.
+   is listed, on, has an IPv4 address, has had its details read, has no
+   facts from an inspection yet, is not claimed, has no request waiting
+   and whose last inspection did not fail within the hour; the
+   account's syncs ask for these inspections.
 3. The inspection logs in to the host's IPv4 address, runs one shell
    script of read-only commands ([what it
    runs](accounts.md#what-an-inspection-runs)) within 60 seconds, and
@@ -550,14 +581,19 @@ reads the server itself.
 ```
 
 Disks are `nvme`, `ssd` or `hdd`, one entry per whole disk; loop, RAM,
-ROM and zram devices are left out. NICs are the physical interfaces,
-with the link speed when the link is up.
+zram, network block, optical, floppy, software RAID (`md`) and
+device-mapper devices are left out. Memory is what `lsmem` counts
+installed (`MemTotal` of `/proc/meminfo`, a little less, where `lsmem`
+is missing). NICs are the physical interfaces (those with a device in
+`/sys/class/net`), with the link speed when the link is up.
 
 The first inspection of a host records the SHA256 fingerprint of the
-server's SSH host key in `status.inspection.hostKey`. Later inspections
-refuse a server that answers with another key, and say so in the
-operation's message and `status.inspection.lastError`; meshi never
-accepts the new key by itself. After a reinstall, check the new key and
+server's SSH host key in `status.inspection.hostKey` (for a server that
+presents a host certificate, the fingerprint of the certificate's key,
+so renewing the certificate changes nothing). Later inspections refuse
+a server that answers with another key, and say so in the operation's
+message and `status.inspection.lastError`; meshi never accepts the new
+key by itself. After a reinstall, check the new key and
 clear the recorded one as [ISP accounts](accounts.md#host-keys) shows;
 [security](security.md#ssh-inspection) explains the trust model.
 

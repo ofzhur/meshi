@@ -18,7 +18,7 @@ README](../charts/meshi/README.md) lists every value.
 | Object | Name (release `meshi`) | When |
 |---|---|---|
 | CustomResourceDefinition | `meshiaccounts.infrastructure.cluster.x-k8s.io`, `meshihosts.infrastructure.cluster.x-k8s.io` | `crds.install` (default) |
-| ServiceAccount | `meshi` | `serviceAccount.create` (default) |
+| ServiceAccount | `meshi` | `serviceAccount.create` (default); with `create: false`, `serviceAccount.name` names yours |
 | ClusterRole and ClusterRoleBinding | `meshi-manager` | `rbac.create`, without `watchNamespaces` (or `rbac.scope: cluster`) |
 | Role and RoleBinding in each watched namespace | `meshi-manager` | `rbac.create` with `watchNamespaces` (or `rbac.scope: namespaced`) |
 | Role and RoleBinding in the release's namespace | `meshi-leader-election` | `rbac.create` |
@@ -90,8 +90,9 @@ In token mode, meshi reads the files `admin` and `viewer` from
 `/etc/meshi/tokens`: the keys of the tokens Secret. On the first
 install the chart makes `<fullname>-api-tokens` with 48 random
 characters per role. On every upgrade it looks the Secret up and keeps
-what it holds: a token you rotated with `kubectl patch`, a role you
-turned off with an empty key. Deleting the Secret and upgrading makes
+it exactly as it is: a token you rotated with `kubectl patch`, a role
+you turned off by emptying its key or by removing the key (an upgrade
+makes no new token for it). Deleting the Secret and upgrading makes
 new tokens.
 
 The lookup needs the cluster. Where the chart is rendered without one
@@ -117,7 +118,12 @@ sealed secrets can provide it.
 
 With `api.auth.mode: none` there is no Secret and no mount; see
 [installation](install.md#behind-an-authenticating-proxy) before using
-it.
+it. The chart refuses to render that mode unless `networkPolicy.enabled`
+is set and `networkPolicy.apiFrom` names who may reach the API port
+(your authenticating proxy), or `api.auth.allowUnrestrictedNone: true`
+says that something else limits who reaches meshi. Its notes then tell
+you to open the UI through the proxy, not through a port-forward,
+which would skip it.
 
 ## Rights
 
@@ -136,6 +142,10 @@ plus `rbac.extraRules`. meshi reads the Secrets accounts name by name,
 past its cache, and never lists or watches Secrets. In the release's
 namespace, `meshi-leader-election` grants the Lease (`coordination.k8s.io`
 `leases`: get, list, watch, create, update, patch, delete) and events.
+The bindings name the chart's ServiceAccount, or `serviceAccount.name`
+with `serviceAccount.create: false`; without a name the chart refuses
+to render rather than bind meshi's rights to the namespace's `default`
+ServiceAccount.
 [Security](security.md#kubernetes-rbac) explains what each right is for
 and what rights on meshi's objects mean for your servers.
 

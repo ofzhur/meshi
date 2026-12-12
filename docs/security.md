@@ -44,6 +44,11 @@ $ kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}
 Anyone who can read Secrets in `meshi-system` can read the tokens.
 Keep that right to the people who administer meshi.
 
+A token of your own should be random and long: meshi takes a shorter
+one, but logs `WARNING: the token is short and can be guessed` for a
+token of fewer than 32 characters (`openssl rand -hex 24` makes one of
+48).
+
 ### Rotating a token
 
 Replace the token in the Secret:
@@ -55,18 +60,28 @@ $ kubectl -n meshi-system patch secret meshi-api-tokens --type merge \
 
 Kubernetes updates the mounted file within a minute or two, and meshi
 re-reads token files when they change: no restart is needed. From then
-on the old token is refused with `401`; the UI asks for the new one.
+on the old token is refused with `401`, and open event streams
+(`GET /api/v1/events`) of the old token end too, within the 5-second
+token check and the stream's next write or keepalive (25 seconds at
+most); their reconnect gets the `401`. The UI then says `The API did
+not accept the token any more. Sign in again.` and asks for the new
+one.
 Rotate when someone who knew the token leaves, and when a token may
 have been exposed (pasted into a ticket, a terminal recording, a log).
 
 ### Turning a role off
 
 An empty or missing file turns that role off: every token is refused
-for it. To turn off the viewer role:
+for it, and its open event streams end as after a rotation. To turn
+off the viewer role, empty its key or remove it:
 
 ```console
 $ kubectl -n meshi-system patch secret meshi-api-tokens --type merge -p '{"stringData": {"viewer": ""}}'
+$ kubectl -n meshi-system patch secret meshi-api-tokens --type json -p '[{"op": "remove", "path": "/data/viewer"}]'
 ```
+
+A chart upgrade keeps the Secret exactly as it is, so a role turned off
+either way stays off ([the chart](helm.md#the-api-tokens)).
 
 With both roles off, the API refuses every request; meshi says so in
 its log at startup.
@@ -101,7 +116,17 @@ you would read access to an asset list.
 and `GET /api/v1/info` answers `"authMode": "none"`. Use it **only**
 behind a proxy that authenticates people (single sign-on), and make
 sure nothing but that proxy can reach meshi. Without the second part,
-any pod in the cluster can call meshi's Service as admin.
+any pod in the cluster can call meshi's Service as admin. The chart
+holds you to it: with `api.auth.mode: none` it refuses to render
+unless `networkPolicy.enabled` is set and `networkPolicy.apiFrom` names
+who may reach the API port (your proxy), or you set
+`api.auth.allowUnrestrictedNone: true` because something else (a
+service mesh's policy) limits who reaches meshi.
+
+Do not port-forward to meshi in this mode: a port-forward skips the
+proxy, and while it runs every program on your machine, and any web
+page open in your browser (by DNS rebinding), can act as admin. The
+chart's notes say to open the UI through the proxy.
 
 A sketch with [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/)
 in front of meshi:
@@ -167,14 +192,19 @@ accepts the identity provider's tokens with `--skip-jwt-bearer-tokens`).
 
 A proxy that signs people in with a cookie can, depending on the
 cookie's `SameSite` setting, let the browser send that cookie with
-requests that a page on another site makes. meshi refuses changes (any
-method but `GET`, `HEAD` and `OPTIONS`) that the browser marks as
-coming from another site (`Sec-Fetch-Site: cross-site`), with `403`.
-Reads are not refused, but meshi sends no CORS headers, so a page on
-another site cannot read the answers, and the CSP and `X-Frame-Options`
-below keep it from framing the UI. Browsers too old to send
-`Sec-Fetch-Site` get no such check: keep the proxy's cookie
-`SameSite=Lax` or `Strict` (oauth2-proxy: `--cookie-samesite=lax`).
+requests that a page on another site makes. `SameSite` does not help
+against sibling host names: a page on `wiki.example.com` is the same
+site as `meshi.example.com`, and the browser sends a `SameSite=Lax` or
+`Strict` cookie with its requests. So meshi refuses itself changes
+(any method but `GET`, `HEAD` and `OPTIONS`) that the browser marks as
+coming from another origin, `Sec-Fetch-Site: cross-site` or
+`same-site`, with `403`. Reads are not refused, but meshi sends no CORS
+headers, so a page on another origin cannot read the answers, and the
+CSP and `X-Frame-Options` below keep it from framing the UI. Browsers
+too old to send `Sec-Fetch-Site` get no such check: keep the proxy's
+cookie `SameSite=Lax` or `Strict` (oauth2-proxy:
+`--cookie-samesite=lax`), and give meshi a host name whose siblings
+you trust.
 
 You can also keep token mode behind the proxy: the proxy decides who
 reaches meshi, the token what they may do. Then the proxy must pass the
@@ -261,7 +291,15 @@ The flag narrows what meshi looks at, not what its ServiceAccount may
 do: rights come from RBAC. To narrow those as well, grant meshi's rules
 with a Role and RoleBinding in each watched namespace (and the lease
 rule in `meshi-system`) instead of a ClusterRole. The [chart's
-values](../charts/meshi/README.md) say what the chart does.
+values](../charts/meshi/README.md) say what the chart does: with
+`watchNamespaces`, it makes those Roles by itself. The API, too, keeps
+to the watched namespaces: reads elsewhere find nothing, and changes,
+deletions, syncs and actions on objects there answer `404`.
+
+The chart grants these rights to the ServiceAccount it makes, or, with
+`serviceAccount.create: false`, to the one `serviceAccount.name` names;
+it refuses to render without a name rather than grant meshi's rights,
+Secrets included, to the namespace's `default` ServiceAccount.
 
 ### What rights on meshi's objects mean
 
@@ -310,9 +348,11 @@ rules:
   the credentials they carry; it never logs Secret data or private
   keys.
 - **Managed Secrets.** Secrets the API creates are labeled
-  `meshi.zhurko.de/managed-by: meshi` and owned by their account; they
-  are deleted with it. Secrets you create are never changed or deleted
-  by meshi.
+  `meshi.zhurko.de/managed-by: meshi` and `meshi.zhurko.de/account`, and
+  owned by their account; they are deleted with it. Removing an
+  account's inspection through the API deletes only the `<name>-ssh`
+  Secret the API made, never the credentials Secret. Secrets you create
+  are never changed or deleted by meshi.
 - **Least privilege at the ISP.** For Hetzner Cloud accounts that only
   need the inventory, use a token with Read permission: power
   operations through meshi are then impossible, whatever happens to
@@ -331,12 +371,17 @@ your internal network. Error messages from the answers can show up in
 the account's status (`lastSyncError`), where whoever can read the
 account sees them.
 
-`url` can be set by anyone who can write an account's Secret, by anyone
-who can create an account and a Secret in a namespace meshi watches,
-and through the API by the `admin` role (the UI does not offer it). So:
+`url` can be set by anyone who can write an account's Secret, and by
+anyone who can create an account and a Secret in a namespace meshi
+watches. It cannot be set through the API: `credentials` take only the
+settings the provider type lists (`credentials.url: is not a setting of
+provider type hetzner-cloud (settings: token)`, `422`), and the UI does
+not offer it, so the admin token does not decide where meshi sends
+requests. A rotation through the API keeps a `url` the Secret holds.
+meshi takes only an absolute `http` or `https` URL with a host. So:
 
 - Give create and update rights on Secrets and `MeshiAccount` objects
-  in watched namespaces, and the admin token, to trusted people only.
+  in watched namespaces to trusted people only.
 - Restrict meshi's outbound traffic to what it needs: DNS, the
   Kubernetes API, HTTPS to the ISP APIs (`robot-ws.your-server.de`,
   `api.hetzner.cloud`), and SSH to your servers' addresses on the
@@ -353,7 +398,10 @@ read-only commands ([what it runs](accounts.md#what-an-inspection-runs)).
 **Host keys: trust on first use.** meshi has no list of the servers'
 host keys. The first inspection of a host accepts the key the server
 presents and records its SHA256 fingerprint in
-`status.inspection.hostKey`. Every later inspection requires that key:
+`status.inspection.hostKey` (for an SSH host certificate, the
+fingerprint of the certificate's key, so a renewed certificate is the
+same server; meshi does not check the certificate's signer). Every
+later inspection requires that key:
 a server answering with another one is refused, never accepted, and
 the inspection fails saying so. The weak moment is the first
 connection; someone between meshi and the server at that moment would
@@ -406,7 +454,12 @@ to many hosts at once. meshi's safety rails:
 - **Confirmation in the UI.** The UI asks before it switches a server
   off or reboots it, and for `power-off-hard` and `reset` you type the
   host's name. It asks before every bulk power action, and before it
-  sends `force` for a claimed host.
+  sends `force` for a claimed host. The dialogs that switch off or
+  reboot open with the focus on **Cancel**, so a stray Enter closes
+  them instead of confirming.
+- **No second reboot.** A `reboot` or `reset` that meshi was running
+  when it stopped is not sent again by the next leader; it ends
+  `Failed` (`interrupted: ...`) for you to check the server.
 - **The viewer role** cannot request anything. Hand the admin token only
   to people who may switch servers.
 - **Paused accounts** run no operations.
