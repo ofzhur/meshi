@@ -22,6 +22,8 @@ Service and the Secret with the API tokens. There are two ways:
 > `MeshiCluster` or `MeshiMachine` objects, and Cluster API does not use
 > meshi's hosts until step 2 ([roadmap](roadmap.md)). Installing it next
 > to Cluster API is safe: it touches nothing of Cluster API's.
+> [Cluster API](cluster-api.md) walks through a management cluster with
+> meshi and shows what step 2 will add.
 
 The examples use the release `meshi` in the namespace `meshi-system`.
 The chart's every value, with its default, is in
@@ -268,6 +270,10 @@ Deleting the CRDs first deletes every account and host at once.
 
 ## clusterctl
 
+This is the reference; [Cluster API](cluster-api.md) is the
+walkthrough, from an empty cluster to a management cluster with Cluster
+API and meshi, with the clusterctl version you need.
+
 meshi is not in clusterctl's built-in provider list; tell clusterctl
 where its releases are, in `~/.cluster-api/clusterctl.yaml`:
 
@@ -318,6 +324,8 @@ API, the ISP APIs and your servers.
 
 ## See also
 
+- [Cluster API](cluster-api.md): meshi in a Cluster API management
+  cluster, today and in step 2.
 - [The chart](helm.md): what it renders, the CRDs and tokens across
   upgrades, accounts from values, GitOps.
 - [Chart values](../charts/meshi/README.md): every value.

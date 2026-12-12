@@ -9,7 +9,9 @@ SPDX-License-Identifier: Apache-2.0
 meshi (CAPSHI) is the Cluster API infrastructure provider `meshi`. This
 is the map of its documentation: what each document is for and where
 it lives. Start with [getting started](getting-started.md) if you are
-new, with [concepts](concepts.md) if you want to know how meshi thinks.
+new, with [Cluster API](cluster-api.md) if you manage providers with
+clusterctl, with [concepts](concepts.md) if you want to know how meshi
+thinks.
 
 ## Using meshi
 
@@ -18,6 +20,7 @@ For operators who install meshi and keep its inventory.
 | Document | What it covers |
 |---|---|
 | [Getting started](getting-started.md) | A tutorial: install the chart, sign in to the UI, add a Hetzner Cloud account in the UI and a Hetzner Robot account with YAML, see the hosts, put one in maintenance, run a refresh and follow it, label hosts, clean up. |
+| [Cluster API](cluster-api.md) | A management cluster with meshi: clusterctl's configuration, `clusterctl init --infrastructure meshi`, the API tokens, accounts, preparing hosts, upgrading and removing, Helm instead, a build that is not released; what works today, and how clusters will be made from the inventory in step 2. |
 | [Concepts](concepts.md) | Accounts and hosts, the sync worker and when it syncs, phases, operations and how they are requested, the requests meshi makes by itself, hardware sources and their precedence, labels, ownership and deletion, what meshi never does by itself, what step 2 will do with hosts. |
 | [Installation](install.md) | Helm install, upgrade and uninstall; the values that matter; namespaces; exposing the UI (port-forward, Ingress, an authenticating proxy); clusterctl's provider configuration. |
 | [ISP accounts](accounts.md) | Per provider: which credentials, how to create them, the Secret's keys, rate limits and sync intervals, hardware facts. Creating accounts (kubectl, the UI, the API), their settings, checking them, syncing now, pausing, rotating credentials, deleting; setting up SSH inspection and host keys; accounts in GitOps. |

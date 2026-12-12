@@ -122,6 +122,8 @@ for (see the [Cluster API book](https://cluster-api.sigs.k8s.io/)).
 What you can do now to be ready: label your hosts the way you will
 want to select them, and put the servers that must never become
 cluster machines in maintenance ([hosts](hosts.md)).
+[Cluster API](cluster-api.md) sets up the management cluster today and
+sketches the step 2 flow and objects.
 
 ## Step 3: more providers
 

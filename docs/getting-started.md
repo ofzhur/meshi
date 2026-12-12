@@ -17,6 +17,14 @@ their details and records what it finds; maintenance and labels are
 kept in meshi's own objects, and the one operation you run, a refresh,
 only reads.
 
+> **With Cluster API.** This tutorial installs meshi with Helm. To add
+> it to a Cluster API management cluster with `clusterctl init
+> --infrastructure meshi` instead, follow [Cluster API](cluster-api.md)
+> for the install, then continue here at
+> [2. Sign in to the UI](#2-sign-in-to-the-ui). meshi v0.1 keeps the
+> inventory; workload clusters on its hosts come with the roadmap's
+> [step 2](roadmap.md#step-2-provisioning).
+
 > **Try it without an ISP account.** In a checkout of the repository,
 > `make dev` runs meshi on your machine against a local Kubernetes API
 > server and fake Hetzner Robot and Cloud APIs that serve made-up
@@ -513,6 +521,8 @@ If you only tried meshi:
 
 ## Next steps
 
+- [Cluster API](cluster-api.md): meshi in a management cluster with
+  clusterctl, and how clusters will be made from these hosts.
 - [ISP accounts](accounts.md): credentials per provider, rate limits
   and sync intervals, pausing, rotating credentials, SSH inspection for
   exact hardware facts, accounts in GitOps.

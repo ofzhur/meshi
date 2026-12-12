@@ -24,7 +24,9 @@ become a meshi provider.
 > **Status: step 1, the inventory.** meshi keeps the inventory and
 > operates hosts (refresh, hardware inspection, power). Provisioning
 > hosts into clusters (`MeshiCluster`, `MeshiMachine`,
-> `MeshiMachineTemplate`) is step 2. See the [roadmap](docs/roadmap.md).
+> `MeshiMachineTemplate`) is step 2: until then Cluster API installs
+> meshi, but cannot create workload clusters on its hosts. See
+> [Cluster API](docs/cluster-api.md) and the [roadmap](docs/roadmap.md).
 
 ## What it does
 
@@ -102,7 +104,38 @@ the contract the UI and your scripts use.
 
 ## Quick start
 
-Install the chart into your management cluster:
+Install meshi into your management cluster with clusterctl or with
+Helm.
+
+### With clusterctl
+
+Add meshi to clusterctl's configuration, `~/.cluster-api/clusterctl.yaml`:
+
+```yaml
+providers:
+  - name: meshi
+    type: InfrastructureProvider
+    url: https://github.com/ofzhur/meshi/releases/latest/infrastructure-components.yaml
+```
+
+Then initialise the management cluster (Cluster API's core and kubeadm
+providers come with it if they are not there yet) and give meshi its
+API tokens, which a published release cannot carry:
+
+```console
+$ clusterctl init --infrastructure meshi
+$ kubectl -n meshi-system create secret generic meshi-api-tokens \
+    --from-literal=admin="$(openssl rand -hex 32)" \
+    --from-literal=viewer="$(openssl rand -hex 32)"
+```
+
+[Cluster API](docs/cluster-api.md) walks through it: clusterctl 1.11
+or later, what `init` installs, upgrades, and how clusters on meshi's
+hosts will work in step 2.
+
+### With Helm
+
+Install the chart:
 
 ```console
 $ helm install meshi oci://ghcr.io/ofzhur/charts/meshi \
@@ -114,6 +147,8 @@ or from a checkout of this repository:
 ```console
 $ helm install meshi charts/meshi --namespace meshi-system --create-namespace
 ```
+
+### Sign in and add accounts
 
 Get the admin token and open the UI:
 
@@ -185,10 +220,10 @@ robot-main-2345678   robot-main   db-01       198.51.100.7   AX41-NVMe   fsn1-dc
 ```
 
 [Getting started](docs/getting-started.md) walks through this step by
-step; [installation](docs/install.md) covers the chart's options,
-exposing the UI, upgrades and clusterctl
-(`clusterctl init --infrastructure meshi` with meshi in your
-`clusterctl.yaml`); [the chart](docs/helm.md) explains what it
+step; [Cluster API](docs/cluster-api.md) does the same with clusterctl
+and says what Cluster API can do with meshi today;
+[installation](docs/install.md) covers the chart's options, exposing
+the UI and upgrades; [the chart](docs/helm.md) explains what it
 installs and how it fits GitOps.
 
 ## Documentation
@@ -197,6 +232,7 @@ installs and how it fits GitOps.
 |---|---|
 | [Getting started](docs/getting-started.md) | install, first account, first hosts |
 | [Concepts](docs/concepts.md) | accounts, hosts, phases, syncs, operations, hardware sources |
+| [Cluster API](docs/cluster-api.md) | a management cluster with `clusterctl init --infrastructure meshi`, what works today, clusters from the inventory (step 2) |
 | [Installation](docs/install.md) | Helm, upgrades, clusterctl, exposing the UI |
 | [The Helm chart](docs/helm.md) | what the chart installs, CRDs and tokens across upgrades, accounts from values, GitOps ([values](charts/meshi/README.md)) |
 | [ISP accounts](docs/accounts.md) | Hetzner Robot and Cloud credentials, sync intervals, rate limits, SSH inspection |
