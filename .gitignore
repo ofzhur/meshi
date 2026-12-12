@@ -1,0 +1,30 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# build output
+/bin/
+/dist/
+/meshi
+*.test
+*.out
+cover.html
+
+# UI
+node_modules/
+/ui/dist/*
+!/ui/dist/.gitkeep
+/ui/test-results/
+/ui/playwright-report/
+/ui/coverage/
+*.tsbuildinfo
+
+# charts
+/charts/*.tgz
+
+# editors and operating systems
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~
