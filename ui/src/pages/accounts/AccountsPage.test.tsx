@@ -190,7 +190,7 @@ describe('accounts page', () => {
     const { user } = await openAccounts({ state });
     await user.click(within(card('robot-main')).getByRole('button', { name: 'Edit' }));
     const dialog = screen.getByRole('dialog', { name: 'Edit robot-main' });
-    expect(within(dialog).getByLabelText(/Sync interval/)).toHaveValue('15m0s');
+    expect(within(dialog).getByLabelText(/Sync interval/)).toHaveValue('15m');
     await user.clear(within(dialog).getByLabelText('Description'));
     await user.type(within(dialog).getByLabelText('Description'), 'Main project');
     await user.clear(within(dialog).getByLabelText(/Sync interval/));

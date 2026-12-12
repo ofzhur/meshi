@@ -11,6 +11,11 @@ import { cn } from '../../lib/util';
 import type { InspectionForm } from './accountForm';
 
 /** A password input with a show/hide toggle. */
+/** ump writes help texts in lower case for its CLI; the form shows them as sentences. */
+function sentence(text: string): string | undefined {
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : undefined;
+}
+
 export function SecretInput({
   id,
   value,
@@ -77,7 +82,7 @@ export function CredentialFields({
         const value = values[f.key] ?? '';
         const set = (v: string) => onChange({ ...values, [f.key]: v });
         return (
-          <Field key={f.key} id={id} label={f.label || f.key} required={f.required} error={error} help={f.help || undefined}>
+          <Field key={f.key} id={id} label={f.label || f.key} required={f.required} error={error} help={sentence(f.help)}>
             {f.choices.length > 0 ? (
               <Select {...fieldAria(id, error, f.help)} value={value} onChange={(e) => set(e.target.value)}>
                 {!f.required && <option value="">—</option>}

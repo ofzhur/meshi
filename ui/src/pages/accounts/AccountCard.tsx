@@ -99,7 +99,7 @@ export function AccountCard({
         </div>
       </dl>
 
-      <div className="mx-4 mt-3 space-y-1.5 text-xs">
+      <div className="mx-4 mb-3 mt-3 space-y-1.5 text-xs">
         {account.capabilities.length > 0 && (
           <div className="flex flex-wrap items-center gap-1" aria-label="Capabilities">
             <span className="mr-1 text-muted">Can</span>
@@ -134,7 +134,7 @@ export function AccountCard({
         </p>
       </div>
 
-      <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border px-4 py-2.5 pt-2.5">
+      <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border px-4 py-2.5">
         {!readOnly ? (
           <>
             <Button

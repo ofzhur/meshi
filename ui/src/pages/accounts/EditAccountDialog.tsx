@@ -13,7 +13,7 @@ import { Dialog } from '../../components/ui/Dialog';
 import { fieldAria } from '../../components/ui/field';
 import { Checkbox, Field, Input, Textarea } from '../../components/ui/form';
 import { useToast } from '../../components/ui/toast-context';
-import { formatGoDuration } from '../../lib/format';
+import { compactGoDuration, formatGoDuration } from '../../lib/format';
 import {
   checkInspection,
   checkInterval,
@@ -46,7 +46,10 @@ function EditAccount({ account, onClose }: { account: Account; onClose: () => vo
   const managedSecret = account.credentialsSecret === `${account.name}-credentials`;
 
   const [description, setDescription] = useState(account.description);
-  const [syncInterval, setSyncInterval] = useState(account.syncInterval);
+  // The stored interval as the user would write it ("15m", not "15m0s");
+  // it is sent only when the user changes it.
+  const shownInterval = compactGoDuration(account.syncInterval);
+  const [syncInterval, setSyncInterval] = useState(shownInterval);
   const [labels, setLabels] = useState<KeyValueRow[]>(() => rowsFromMap(account.hostLabels));
   const [rotate, setRotate] = useState(false);
   const [credentials, setCredentials] = useState<Record<string, string>>({});
@@ -72,7 +75,7 @@ function EditAccount({ account, onClose }: { account: Account; onClose: () => vo
     // Only a description the user changed: a stored one may have white
     // space around it (a YAML block scalar ends in a line break).
     if (description !== account.description && description.trim() !== account.description) p.description = description.trim();
-    if (syncInterval.trim() !== account.syncInterval) {
+    if (syncInterval.trim() !== shownInterval) {
       const problem = checkInterval(syncInterval.trim());
       if (problem) problems.syncInterval = problem;
       p.syncInterval = syncInterval.trim();

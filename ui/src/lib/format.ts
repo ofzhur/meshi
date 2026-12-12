@@ -180,6 +180,22 @@ export function formatGoDuration(d: string): string {
   return parts.length ? parts.join(' ') : '0s';
 }
 
+/**
+ * A Go duration as a person writes it, still a valid Go duration:
+ * "15m0s" -> "15m", "1h30m0s" -> "1h30m". For form fields that start
+ * with the stored value. Anything it does not recognise comes back
+ * unchanged.
+ */
+export function compactGoDuration(d: string): string {
+  const m = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?$/.exec(d);
+  if (!d || !m || (!m[1] && !m[2] && !m[3])) return d;
+  const parts: string[] = [];
+  if (m[1] && m[1] !== '0') parts.push(`${m[1]}h`);
+  if (m[2] && m[2] !== '0') parts.push(`${m[2]}m`);
+  if (m[3] && Number(m[3]) !== 0) parts.push(`${m[3]}s`);
+  return parts.length ? parts.join('') : '0s';
+}
+
 /** A count with its noun: "1 host", "3 hosts". */
 export function plural(n: number, singular: string, pluralForm = `${singular}s`): string {
   return `${n} ${n === 1 ? singular : pluralForm}`;

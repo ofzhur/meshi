@@ -9,6 +9,7 @@ import {
   formatDiskSize,
   formatDuration,
   formatGoDuration,
+  compactGoDuration,
   formatMemory,
   formatMoney,
   formatPrice,
@@ -138,6 +139,14 @@ describe('durations', () => {
     expect(formatGoDuration('45s')).toBe('45s');
     expect(formatGoDuration('weird')).toBe('weird');
     expect(formatGoDuration('')).toBe('—');
+  });
+  it('compacts Go durations for form fields', () => {
+    expect(compactGoDuration('15m0s')).toBe('15m');
+    expect(compactGoDuration('1h30m0s')).toBe('1h30m');
+    expect(compactGoDuration('1m30s')).toBe('1m30s');
+    expect(compactGoDuration('2h0m0s')).toBe('2h');
+    expect(compactGoDuration('weird')).toBe('weird');
+    expect(compactGoDuration('')).toBe('');
   });
 });
 
