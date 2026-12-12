@@ -50,20 +50,27 @@ exposing the UI and clusterctl.
   them deletes every account and host. `crds.install: false` leaves them
   to you (`files/crds/`).
 - **API tokens.** The chart creates `<fullname>-api-tokens` with a random
-  token for the roles `admin` and `viewer`, and keeps what it holds across
-  upgrades (rotated tokens and roles turned off included). Where the chart
+  token for the roles `admin` and `viewer`, and keeps it exactly as it is
+  across upgrades: rotated tokens stay, and a role turned off by emptying
+  or removing its key stays off. Where the chart
   is rendered without access to the cluster (`helm template`, Argo CD),
   it cannot look the Secret up and would make new tokens on every render:
   create the Secret yourself and name it in `api.auth.existingSecret`.
 - **`api.auth.mode: none`** turns authentication off: every request is
   admin's. Only behind an authenticating proxy, with
   `networkPolicy.enabled` and `networkPolicy.apiFrom` letting only the
-  proxy in.
+  proxy in; the chart refuses to render the mode without them, unless
+  `api.auth.allowUnrestrictedNone: true` says that something else limits
+  who reaches meshi. Open the UI through the proxy then, not with a
+  port-forward.
 - **Rights.** Without `watchNamespaces`, meshi's rights on its resources,
   Secrets and events are granted cluster-wide (a ClusterRole). With
   `watchNamespaces`, a Role in each of them instead (`rbac.scope`).
   meshi reads Secrets by name and never lists them. Leader election's
-  Lease is in the release's namespace.
+  Lease is in the release's namespace. With `serviceAccount.create:
+  false`, name the ServiceAccount meshi runs as in `serviceAccount.name`;
+  the chart refuses to bind meshi's rights to the namespace's `default`
+  one.
 - **Accounts from values** (`accounts`) are for GitOps: each names a
   credentials Secret that exists. Helm cannot create objects of a CRD it
   installs in the same release, so they are rendered once the cluster
@@ -146,6 +153,7 @@ accounts:
 | extraEnv | list | `[]` | Further environment variables of meshi's container. |
 | api.auth.mode | string | `"token"` | `token`: the API and the UI take bearer tokens of two roles, `admin` and `viewer` (`--auth-mode token`). `none`: no authentication, every request is admin's (`--auth-mode none`): only behind an authenticating proxy that nothing can go around (see `networkPolicy.apiFrom`). |
 | api.auth.existingSecret | string | `""` | An existing Secret, in the release's namespace, holding the tokens under the keys `admin` and `viewer` (an empty or missing key turns that role off). Empty: the chart creates `<fullname>-api-tokens` with a random token per role and keeps them across upgrades. Set it when the chart is rendered without access to the cluster (`helm template`, Argo CD), where kept tokens cannot be looked up. |
+| api.auth.allowUnrestrictedNone | bool | `false` | With `mode` `none`, render even without a NetworkPolicy that lets only your proxy reach meshi's API port (`networkPolicy.enabled` and `networkPolicy.apiFrom`); the chart refuses that otherwise. Without one, every pod in the cluster can call meshi as admin: set it only when something else limits who reaches meshi (a service mesh's policy). |
 | service.type | string | `"ClusterIP"` | The type of the Service of the API and the UI. |
 | service.port | int | `80` | The Service's port of the API and the UI (named `http`, to the container's 8080). |
 | service.annotations | object | `{}` | Annotations of the Service. |
@@ -164,7 +172,7 @@ accounts:
 | ingress.hosts | list | `[{"host":"meshi.example.com","paths":[{"path":"/","pathType":"Prefix"}]}]` | Host names and their paths. |
 | ingress.tls | list | `[]` | TLS of the Ingress (`[{secretName: meshi-tls, hosts: [meshi.example.com]}]`). |
 | serviceAccount.create | bool | `true` | Make meshi's ServiceAccount. |
-| serviceAccount.name | string | `""` | The ServiceAccount's name; the full name when empty (and `default` when `create` is false). |
+| serviceAccount.name | string | `""` | The ServiceAccount's name; the full name when empty. With `create` false, name the ServiceAccount meshi runs as (required with `rbac.create`: the chart does not grant meshi's rights to the namespace's `default` ServiceAccount). |
 | serviceAccount.annotations | object | `{}` | Annotations of the ServiceAccount. |
 | rbac.create | bool | `true` | Grant meshi's rights: its custom resources, Secrets and events where accounts are, Leases and events in the release's namespace. |
 | rbac.scope | string | `"auto"` | `auto`: a Role in each of `watchNamespaces` when it has any, else a ClusterRole. `cluster`: a ClusterRole always. `namespaced`: a Role in each of `watchNamespaces` (which must then have some). |

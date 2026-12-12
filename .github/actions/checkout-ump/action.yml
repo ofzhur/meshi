@@ -37,6 +37,9 @@ runs:
     - if: steps.check.outputs.replaced == 'true'
       uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       with:
+        # No job pushes: keep the token out of .git/config (and out of
+        # build contexts and caches).
+        persist-credentials: false
         repository: ofzhur/ump
         ref: ${{ inputs.ref }}
         path: ump

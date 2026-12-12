@@ -21,6 +21,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -39,6 +40,12 @@ const (
 	DefaultSyncInterval        = 15 * time.Minute
 	defaultKeepalive           = 25 * time.Second
 	defaultShutdownGracePeriod = 15 * time.Second
+	// defaultMaxEventStreams bounds the event streams open at once (the UI
+	// opens one per browser tab).
+	defaultMaxEventStreams = 500
+	// defaultStreamWriteTimeout is how long one write of an event stream
+	// may take before the stream ends.
+	defaultStreamWriteTimeout = 30 * time.Second
 )
 
 // Options configure the API server.
@@ -88,6 +95,13 @@ type Server struct {
 	now func() time.Time
 	// keepalive is how often an idle event stream gets a comment.
 	keepalive time.Duration
+	// maxStreams is how many event streams may be open at once; streams
+	// counts them.
+	maxStreams int
+	streams    atomic.Int64
+	// streamWriteTimeout is how long one write of an event stream may
+	// take.
+	streamWriteTimeout time.Duration
 
 	addrMu sync.Mutex
 	addr   net.Addr
@@ -166,7 +180,7 @@ func New(opts Options) (*Server, error) {
 	if len(opts.WatchNamespaces) > 0 {
 		opts.Client = watchedClient{Client: opts.Client, namespaces: opts.WatchNamespaces}
 	}
-	s := &Server{opts: opts, reader: opts.APIReader, now: time.Now, keepalive: defaultKeepalive}
+	s := &Server{opts: opts, reader: opts.APIReader, now: time.Now, keepalive: defaultKeepalive, maxStreams: defaultMaxEventStreams, streamWriteTimeout: defaultStreamWriteTimeout}
 	if s.reader == nil {
 		s.reader = opts.Client
 	}

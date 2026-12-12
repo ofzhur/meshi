@@ -86,7 +86,8 @@
             "mode": { "enum": ["token", "none"] },
             "existingSecret": {
               "anyOf": [{ "const": "" }, { "$ref": "#/definitions/secretName" }]
-            }
+            },
+            "allowUnrestrictedNone": { "type": "boolean" }
           }
         }
       }

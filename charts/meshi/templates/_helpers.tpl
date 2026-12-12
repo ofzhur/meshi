@@ -150,6 +150,12 @@ Checks of values that the schema cannot express. Included by the
 Deployment, so they run once per render.
 */}}
 {{- define "meshi.validate" -}}
+{{- if and (eq .Values.api.auth.mode "none") (not .Values.api.auth.allowUnrestrictedNone) (not (and .Values.networkPolicy.enabled .Values.networkPolicy.apiFrom)) }}
+{{- fail "api.auth.mode none makes every request to meshi's API port an admin's: set networkPolicy.enabled and networkPolicy.apiFrom so that only your authenticating proxy reaches it (or api.auth.allowUnrestrictedNone when something else limits who does)" }}
+{{- end }}
+{{- if and .Values.rbac.create (not .Values.serviceAccount.create) (not .Values.serviceAccount.name) }}
+{{- fail "serviceAccount.create is false and serviceAccount.name is empty: name the ServiceAccount meshi runs as; the chart does not grant meshi's rights (Secrets included) to the namespace's default ServiceAccount" }}
+{{- end }}
 {{- $ns := include "meshi.defaultNamespace" . }}
 {{- if and .Values.watchNamespaces (not (has $ns .Values.watchNamespaces)) }}
 {{- fail (printf "defaultNamespace %q is not one of watchNamespaces %v: meshi would not see the accounts added there" $ns .Values.watchNamespaces) }}

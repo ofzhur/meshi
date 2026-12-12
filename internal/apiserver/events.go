@@ -222,6 +222,9 @@ func (h informerHandler) publish(t EventType, obj any) {
 	}
 }
 
+// errTokenRevoked ends a stream whose token no longer holds.
+var errTokenRevoked = errors.New("the stream's token is no longer valid")
+
 // streamEvent is the data of one server-sent event.
 type streamEvent struct {
 	Type   EventType `json:"type"`
@@ -255,23 +258,51 @@ func (s *Server) encodeEvent(e Event) ([]byte, bool) {
 	return b.Bytes(), true
 }
 
+// streamRetryAfter is the Retry-After, in seconds, of a stream refused
+// for the limit.
+const streamRetryAfter = "30"
+
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) error {
 	if s.opts.Events == nil {
 		return newError(http.StatusServiceUnavailable, CodeUnavailable, "this server has no event stream; poll the lists instead")
 	}
-	rc := http.NewResponseController(w)
-	// The stream lasts: no deadlines of the server's.
-	_ = rc.SetReadDeadline(time.Time{})
-	_ = rc.SetWriteDeadline(time.Time{})
-
-	ctx := r.Context()
-	events := s.opts.Events.Subscribe(ctx)
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Accel-Buffering", "no")
+	// HEAD has no body to stream.
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return nil
+	}
+	if n := s.streams.Add(1); int(n) > s.maxStreams {
+		s.streams.Add(-1)
+		h.Del("Content-Type")
+		h.Set("Retry-After", streamRetryAfter)
+		return newError(http.StatusServiceUnavailable, CodeUnavailable, "too many event streams are open (%d); poll the lists, and try again later", s.maxStreams)
+	}
+	defer s.streams.Add(-1)
+
+	rc := http.NewResponseController(w)
+	// The stream lasts: no read deadline of the server's. Each write has
+	// its own deadline instead, so a client that stops reading does not
+	// hold the stream for good.
+	_ = rc.SetReadDeadline(time.Time{})
+
+	ctx := r.Context()
+	events := s.opts.Events.Subscribe(ctx)
 	w.WriteHeader(http.StatusOK)
+	// The token is checked again before every write: a stream ends once
+	// its token is rotated away or its role turned off, as new requests
+	// get a 401 then.
+	token, role := bearerToken(r), RoleFrom(ctx)
 	write := func(b []byte) error {
+		if s.opts.AuthMode == AuthModeToken {
+			if got, ok := s.tokens.authenticate(token); !ok || got != role {
+				return errTokenRevoked
+			}
+		}
+		_ = rc.SetWriteDeadline(time.Now().Add(s.streamWriteTimeout))
 		if _, err := w.Write(b); err != nil {
 			return err
 		}
@@ -302,6 +333,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) error {
 			}
 		case <-keepalive.C:
 			if err := write([]byte(": keepalive\n\n")); err != nil {
+				if errors.Is(err, errTokenRevoked) {
+					s.opts.Log.V(1).Info("event stream ended", "error", err.Error())
+				}
 				return nil
 			}
 		}

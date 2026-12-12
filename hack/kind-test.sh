@@ -118,13 +118,17 @@ code=$(api -H "Authorization: Bearer $admin" "$url")
 code=$(api "$url")
 [[ $code == 401 ]] || fail "GET /api/v1/info without a token: $code, want 401"
 
-step "helm upgrade with accounts: the tokens stay, the accounts come"
+step "helm upgrade with accounts: the tokens stay, a role turned off stays off, the accounts come"
+# Turn the viewer role off by removing its key: the upgrade must not
+# bring a new viewer token.
+kubectl -n "$NS" patch secret "$RELEASE-api-tokens" --type json -p '[{"op":"remove","path":"/data/viewer"}]' >/dev/null
 kubectl -n default create secret generic kind-test-credentials \
 	--from-literal=login=kind-test --from-literal=password=not-a-real-password \
 	--dry-run=client -o yaml | kubectl apply -f - >/dev/null
 "$HELM" upgrade "$RELEASE" "$CHART" "${install_args[@]}" \
 	--set 'accounts[0].name=kind-test,accounts[0].type=hetzner-robot,accounts[0].existingSecret=kind-test-credentials,accounts[0].paused=true'
 [[ $(token admin) == "$admin" ]] || fail "helm upgrade changed the admin token"
+[[ -z $(token viewer) ]] || fail "helm upgrade turned the viewer role back on"
 kubectl -n default get meshiaccount kind-test >/dev/null || fail "the account from values was not created"
 
 step "helm uninstall: the CRDs stay"

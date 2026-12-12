@@ -20,8 +20,8 @@ info:
     `Authorization: Bearer <token>`. The `admin` role may do everything, the
     `viewer` role only GET. Request bodies are JSON
     (`Content-Type: application/json`), at most 1 MiB, and unknown fields are
-    refused. Changes a browser sends from another site
-    (`Sec-Fetch-Site: cross-site`) are refused with 403.
+    refused. Changes a browser sends from a page of another origin
+    (`Sec-Fetch-Site` `cross-site` or `same-site`) are refused with 403.
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -213,6 +213,7 @@ paths:
       operationId: deleteAccount
       tags: [accounts]
       summary: Delete an account; its hosts and managed Secrets go with it.
+      description: Refused (409) while one of the account's hosts is claimed, as deleting a claimed host is.
       responses:
         "204":
           description: The account is being deleted.
@@ -222,6 +223,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/Internal"
   /api/v1/accounts/{namespace}/{name}/sync:
@@ -434,7 +437,11 @@ paths:
         their lists then. Then `event: host` and `event: account` with data
         `{"type": "ADDED"|"MODIFIED"|"DELETED", "object": Host|Account}`, and a
         comment line (`: keepalive`) every 25 seconds. The stream ends when
-        the client falls too far behind; it should reconnect.
+        the client falls too far behind, when a write to it takes longer
+        than 30 seconds, or when its token no longer holds (rotated, or its
+        role turned off); the client should reconnect. HEAD answers the
+        headers only. Past 500 streams open at once the answer is 503 with
+        `Retry-After`.
       responses:
         "200":
           description: The event stream.
@@ -496,7 +503,7 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     Forbidden:
-      description: The viewer role asked for a change (code forbidden).
+      description: The viewer role asked for a change, or a browser sent a change from a page of another origin (code forbidden).
       content:
         application/json:
           schema:
@@ -526,7 +533,7 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     Unavailable:
-      description: This server has no event stream (code unavailable).
+      description: This server has no event stream, or too many streams are open (code unavailable; then with Retry-After).
       content:
         application/json:
           schema:
@@ -1001,7 +1008,7 @@ components:
             type: string
         credentials:
           type: object
-          description: The settings of the provider type (see /api/v1/provider-types); unknown keys and missing required ones are 422.
+          description: The settings of the provider type (see /api/v1/provider-types); unknown keys, hidden settings (url) and missing required ones are 422.
           additionalProperties:
             type: string
         existingSecret:
@@ -1027,7 +1034,8 @@ components:
           type: [string, "null"]
           maxLength: 1024
         paused:
-          type: [boolean, "null"]
+          type: boolean
+          description: true or false; null is 422.
         syncInterval:
           type: [string, "null"]
           description: A Go duration of at least 1m; "" or null clears it (the manager's default).
@@ -1038,7 +1046,7 @@ components:
             type: string
         credentials:
           type: object
-          description: Replaces the managed Secret's data (rotation); 409 for an account on an existing Secret.
+          description: Replaces the managed Secret's data (rotation), as in create (hidden settings such as url are 422; a url set in the Secret with kubectl stays); 409 for an account on an existing Secret.
           additionalProperties:
             type: string
         inspection:

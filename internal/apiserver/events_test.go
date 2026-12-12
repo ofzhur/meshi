@@ -8,8 +8,13 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -334,5 +339,190 @@ func waitFor(t *testing.T, cond func() bool) {
 			t.Fatal("condition not met within 5s")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// openStream opens GET /api/v1/events on a test server with a token.
+func openStream(t *testing.T, url, token string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, url+"/api/v1/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	return resp
+}
+
+// expectStreamEnd fails unless the stream's body ends within 5s.
+func expectStreamEnd(t *testing.T, resp *http.Response, why string) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the stream went on: %s", why)
+	}
+}
+
+// A stream ends once its token no longer holds (rotated, or its role
+// turned off), as a new request would get a 401; the client reconnects
+// and gets it.
+func TestEventStreamEndsWhenTokenRevoked(t *testing.T) {
+	for _, tt := range []struct{ name, content string }{
+		{"rotated", "rotated-viewer-token-000000000000000"},
+		{"role off", "\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			hub := NewHub(10)
+			e := newEnvWith(t, envConfig{opts: func(o *Options) { o.Events = hub }})
+			e.srv.keepalive = 20 * time.Millisecond
+			ts := httptest.NewServer(e.handler)
+			// Before the streams' cleanups (which close them), so after.
+			t.Cleanup(ts.Close)
+			viewer := openStream(t, ts.URL, viewerToken)
+			admin := openStream(t, ts.URL, adminToken)
+			r := &sseReader{t: t, r: bufio.NewReader(viewer.Body)}
+			if ev, _ := r.next(); ev != "ready" {
+				t.Fatalf("first event %q, want ready", ev)
+			}
+			if ev, _ := r.next(); ev != "comment" {
+				t.Fatalf("second event %q, want the keepalive", ev)
+			}
+
+			path := filepath.Join(e.dir, "viewer")
+			writeFile(t, path, tt.content)
+			later := time.Now().Add(time.Minute)
+			if err := os.Chtimes(path, later, later); err != nil {
+				t.Fatal(err)
+			}
+			e.clock.Add(tokenCheckInterval)
+			expectStreamEnd(t, viewer, "its token was revoked")
+
+			// Other tokens' streams go on.
+			ar := &sseReader{t: t, r: bufio.NewReader(admin.Body)}
+			ar.next()
+			for range 3 {
+				if ev, _ := ar.next(); ev != "comment" {
+					t.Fatalf("admin stream: %q, want keepalives", ev)
+				}
+			}
+		})
+	}
+}
+
+// HEAD has no body to stream: the headers, and the request is done.
+func TestEventStreamHead(t *testing.T) {
+	hub := NewHub(10)
+	e := newEnvWith(t, envConfig{opts: func(o *Options) { o.Events = hub }})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req := httptest.NewRequest(http.MethodHead, "/api/v1/events", nil).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+viewerToken)
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		e.handler.ServeHTTP(rec, req)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		cancel()
+		<-done
+		t.Fatal("HEAD /api/v1/events did not return")
+	}
+	expectStatus(t, rec, http.StatusOK)
+	if ct := rec.Header().Get("Content-Type"); ct != "text/event-stream" {
+		t.Errorf("Content-Type %q", ct)
+	}
+	if rec.Body.Len() != 0 || hub.Subscribers() != 0 {
+		t.Errorf("HEAD subscribed or wrote a body: %q, %d subscribers", rec.Body.String(), hub.Subscribers())
+	}
+}
+
+// The streams open at once are bounded; past the bound the answer is 503
+// with Retry-After (the UI polls and retries).
+func TestEventStreamLimit(t *testing.T) {
+	hub := NewHub(10)
+	e := newEnvWith(t, envConfig{opts: func(o *Options) { o.Events = hub }})
+	e.srv.maxStreams = 2
+	ts := httptest.NewServer(e.handler)
+	t.Cleanup(ts.Close)
+	first := openStream(t, ts.URL, viewerToken)
+	second := openStream(t, ts.URL, adminToken)
+	for _, resp := range []*http.Response{first, second} {
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status %d, want 200", resp.StatusCode)
+		}
+	}
+	resp := openStream(t, ts.URL, adminToken)
+	if resp.StatusCode == http.StatusOK {
+		t.Fatal("a stream past the limit was opened")
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") == "" || !strings.Contains(string(body), CodeUnavailable) {
+		t.Fatalf("a stream past the limit: status %d, Retry-After %q, body %s", resp.StatusCode, resp.Header.Get("Retry-After"), body)
+	}
+
+	// A stream that ends frees its place.
+	first.Body.Close()
+	waitFor(t, func() bool {
+		resp := openStream(t, ts.URL, viewerToken)
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			return false
+		}
+		return true
+	})
+}
+
+// A client that stops reading does not hold its stream (a goroutine, a
+// connection and its buffers) for good: a write that cannot go out ends
+// the stream after the write timeout.
+func TestEventStreamWriteTimeout(t *testing.T) {
+	hub := NewHub(10)
+	e := newEnvWith(t, envConfig{opts: func(o *Options) { o.Events = hub }})
+	e.srv.streamWriteTimeout = 200 * time.Millisecond
+	returned := make(chan struct{}, 1)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		e.handler.ServeHTTP(w, r)
+		returned <- struct{}{}
+	}))
+	defer ts.Close()
+	conn, err := net.Dial("tcp", ts.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.(*net.TCPConn).SetReadBuffer(4096); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintf(conn, "GET /api/v1/events HTTP/1.1\r\nHost: meshi.example.com\r\nAuthorization: Bearer %s\r\n\r\n", viewerToken)
+	waitFor(t, func() bool { return hub.Subscribers() == 1 })
+
+	// Large events until the server's writes block and the hub drops the
+	// subscriber.
+	big := robotHost("2345678", func(h *v1alpha1.MeshiHost) { h.Spec.Description = strings.Repeat("x", 64<<10) })
+	deadline := time.Now().Add(30 * time.Second)
+	for hub.Dropped() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the server's writes never blocked")
+		}
+		hub.Publish(Event{Type: EventModified, Object: big})
+		time.Sleep(time.Millisecond)
+	}
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a stream whose client reads nothing stayed open")
 	}
 }

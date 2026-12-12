@@ -35,7 +35,9 @@ charts/meshi/files/crds/*.yaml of this version yourself.{{ end }}
    (networkPolicy.enabled and networkPolicy.apiFrom{{ if not .Values.networkPolicy.enabled }}, which are not set{{ end }}).
 {{- end }}
 
-2. Open the UI{{ if eq .Values.api.auth.mode "token" }} and sign in with the token{{ end }}:
+{{- if eq .Values.api.auth.mode "token" }}
+
+2. Open the UI and sign in with the token:
 {{- if .Values.ingress.enabled }}
 {{- range .Values.ingress.hosts }}
 
@@ -47,6 +49,19 @@ charts/meshi/files/crds/*.yaml of this version yourself.{{ end }}
 
   kubectl -n {{ $ns }} port-forward svc/{{ $fullname }} 8080:{{ .Values.service.port }}
   # then browse to http://localhost:8080
+{{- else }}
+
+2. Open the UI through your authenticating proxy{{ if .Values.ingress.enabled }}:
+{{- range .Values.ingress.hosts }}
+
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ .host }}/
+{{- end }}
+{{- else }}.{{ end }}
+
+   Do not port-forward to meshi in this mode: a port-forward skips the proxy,
+   so while it runs every program on your machine, and any web page open in
+   your browser (by DNS rebinding), can act as admin.
+{{- end }}
 
 3. Add an ISP account (Hetzner Robot or Hetzner Cloud) in the UI under Accounts,
    or as a MeshiAccount and its credentials Secret with kubectl; then watch the

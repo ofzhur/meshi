@@ -45,6 +45,10 @@ const (
 // for changes.
 const tokenCheckInterval = 5 * time.Second
 
+// minTokenLength is the length below which a token is logged as weak (the
+// chart makes tokens of 48 characters).
+const minTokenLength = 32
+
 // roles are the roles with token files, in the order they are checked.
 var roles = []Role{RoleAdmin, RoleViewer}
 
@@ -119,6 +123,9 @@ func (t *tokenStore) refresh() {
 		*f = tokenFile{path: f.path, exists: true, modTime: fi.ModTime(), size: fi.Size(), enabled: len(token) > 0, sum: sha256.Sum256(token)}
 		if f.enabled {
 			t.log.Info("token loaded", "role", r, "path", f.path)
+			if len(token) < minTokenLength {
+				t.log.Info("WARNING: the token is short and can be guessed; use a random one of at least 32 characters (openssl rand -hex 24)", "role", r, "path", f.path, "length", len(token))
+			}
 		} else {
 			t.log.Info("token file is empty; role disabled", "role", r, "path", f.path)
 		}
@@ -187,6 +194,20 @@ func isSafeMethod(m string) bool {
 	return m == http.MethodGet || m == http.MethodHead || m == http.MethodOptions
 }
 
+// fromOtherOrigin says whether a browser sent a request from a page of
+// another origin (Fetch Metadata). same-site is another origin too: a
+// sibling host name under the same site, whose requests carry the
+// cookies of an authenticating proxy, SameSite ones included. Only
+// same-origin (the UI), none (typed, a bookmark) and no header (not a
+// browser, or an old one) pass.
+func fromOtherOrigin(r *http.Request) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "", "same-origin", "none":
+		return false
+	}
+	return true
+}
+
 // authenticate wraps an API handler: it finds the caller's role, refuses
 // unknown callers (401) and viewers' changes (403), and refuses changes a
 // browser sends from another site (a defense when an authenticating proxy
@@ -209,7 +230,7 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 				writeError(w, errForbidden("role %s may only read; %s %s needs the admin role", role, r.Method, r.URL.Path))
 				return
 			}
-			if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+			if fromOtherOrigin(r) {
 				writeError(w, errForbidden("%s %s from another site is refused", r.Method, r.URL.Path))
 				return
 			}

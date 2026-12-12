@@ -77,6 +77,13 @@ api:
     # the chart is rendered without access to the cluster (`helm template`,
     # Argo CD), where kept tokens cannot be looked up.
     existingSecret: ""
+    # -- With `mode` `none`, render even without a NetworkPolicy that lets
+    # only your proxy reach meshi's API port (`networkPolicy.enabled` and
+    # `networkPolicy.apiFrom`); the chart refuses that otherwise. Without
+    # one, every pod in the cluster can call meshi as admin: set it only
+    # when something else limits who reaches meshi (a service mesh's
+    # policy).
+    allowUnrestrictedNone: false
 
 service:
   # -- The type of the Service of the API and the UI.
@@ -137,8 +144,10 @@ ingress:
 serviceAccount:
   # -- Make meshi's ServiceAccount.
   create: true
-  # -- The ServiceAccount's name; the full name when empty (and `default`
-  # when `create` is false).
+  # -- The ServiceAccount's name; the full name when empty. With `create`
+  # false, name the ServiceAccount meshi runs as (required with
+  # `rbac.create`: the chart does not grant meshi's rights to the
+  # namespace's `default` ServiceAccount).
   name: ""
   # -- Annotations of the ServiceAccount.
   annotations: {}

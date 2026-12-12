@@ -215,10 +215,13 @@ func checkDescription(p *problems, d string) {
 }
 
 // checkCredentials checks credentials against the type's settings: every
-// key a setting of the type, every required one there.
+// key a setting of the type the API takes, every required one there.
+// Hidden settings (url, the API's base URL) are not the API's: whoever
+// sets url decides where meshi sends the account's requests and
+// credentials, so only those who may write the Secret set it.
 func checkCredentials(p *problems, t provider.Type, creds map[string]string) {
 	for _, k := range sortedKeys(creds) {
-		if _, ok := t.Field(k); !ok {
+		if f, ok := t.Field(k); !ok || f.Hidden {
 			p.add("credentials."+k, "is not a setting of provider type %s (settings: %s)", t.Name, fieldKeys(t))
 		}
 	}
@@ -234,10 +237,13 @@ func checkCredentials(p *problems, t provider.Type, creds map[string]string) {
 	}
 }
 
+// fieldKeys lists the settings of a type the API takes.
 func fieldKeys(t provider.Type) string {
 	keys := make([]string, 0, len(t.Fields))
 	for _, f := range t.Fields {
-		keys = append(keys, f.Key)
+		if !f.Hidden {
+			keys = append(keys, f.Key)
+		}
 	}
 	return strings.Join(keys, ", ")
 }
@@ -509,6 +515,9 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 	if in.Description.HasValue() {
 		checkDescription(&p, in.Description.Value)
 	}
+	if in.Paused.Null {
+		p.add("paused", "must be true or false")
+	}
 	var interval *metav1.Duration
 	if in.SyncInterval.HasValue() {
 		interval = checkSyncInterval(&p, in.SyncInterval.Value)
@@ -588,7 +597,9 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
-	if dropKey != "" {
+	// Only the SSH key Secret the API makes goes: a managed Secret named
+	// as the key Secret may be the account's credentials.
+	if dropKey != "" && dropKey == sshSecretName(patched.Name) && dropKey != patched.Spec.CredentialsRef.Name {
 		s.deleteManagedSecret(ctx, patched, dropKey)
 	}
 	writeJSON(w, http.StatusOK, NewAccount(patched, s.opts.DefaultSyncInterval))
@@ -631,9 +642,11 @@ func (s *Server) patchAccount(ctx context.Context, acct *v1alpha1.MeshiAccount, 
 }
 
 // rotateCredentials replaces the data of the account's managed
-// credentials Secret.
+// credentials Secret. Hidden settings (url), which the API does not
+// take, stay as whoever wrote the Secret set them.
 func (s *Server) rotateCredentials(ctx context.Context, acct *v1alpha1.MeshiAccount, creds map[string]string) error {
 	key := types.NamespacedName{Namespace: acct.Namespace, Name: acct.Spec.CredentialsRef.Name}
+	t, _ := supportedType(string(acct.Spec.Type))
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		var sec corev1.Secret
 		if err := s.reader.Get(ctx, key, &sec); err != nil {
@@ -645,7 +658,13 @@ func (s *Server) rotateCredentials(ctx context.Context, acct *v1alpha1.MeshiAcco
 		if !isManagedSecret(&sec, acct) {
 			return errConflict("%s uses the existing %s, which meshi does not manage; change that Secret instead", accountRef(acct.Namespace, acct.Name), secretRef(key.Namespace, key.Name))
 		}
-		sec.Data = bytesMap(creds)
+		data := bytesMap(creds)
+		for _, f := range t.Fields {
+			if v, ok := sec.Data[f.Key]; ok && f.Hidden {
+				data[f.Key] = v
+			}
+		}
+		sec.Data = data
 		sec.StringData = nil
 		if err := s.opts.Client.Update(ctx, &sec); err != nil {
 			if apierrors.IsConflict(err) {
@@ -711,12 +730,36 @@ func (s *Server) deleteManagedSecret(ctx context.Context, acct *v1alpha1.MeshiAc
 
 func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) error {
 	ns, name := r.PathValue("namespace"), r.PathValue("name")
-	acct := &v1alpha1.MeshiAccount{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
+	// Read first: what the API cannot read (a namespace meshi does not
+	// watch) it does not delete.
+	acct, err := s.getAccount(r.Context(), ns, name)
+	if err != nil {
+		return err
+	}
+	// The account's hosts go with it; a claimed host cannot be deleted,
+	// so neither can its account.
+	var hosts v1alpha1.MeshiHostList
+	if err := s.opts.Client.List(r.Context(), &hosts, client.InNamespace(ns)); err != nil {
+		return fmt.Errorf("listing the meshihosts of %s: %w", accountRef(ns, name), err)
+	}
+	for i := range hosts.Items {
+		h := &hosts.Items[i]
+		if h.Spec.AccountRef.Name == name && h.Spec.ConsumerRef != nil {
+			return errConflict("%s is claimed by %s; %s cannot be deleted while one of its hosts is claimed", hostRef(ns, h.Name), claimedBy(h), accountRef(ns, name))
+		}
+	}
 	ctx, cancel := writeContext(r)
 	defer cancel()
-	if err := s.opts.Client.Delete(ctx, acct, client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil {
+	opts := []client.DeleteOption{client.PropagationPolicy(metav1.DeletePropagationBackground)}
+	if acct.UID != "" {
+		opts = append(opts, client.Preconditions{UID: &acct.UID})
+	}
+	if err := s.opts.Client.Delete(ctx, acct, opts...); err != nil {
 		if apierrors.IsNotFound(err) {
 			return errNotFound("%s not found", accountRef(ns, name))
+		}
+		if apierrors.IsConflict(err) {
+			return errConflict("%s was replaced meanwhile; try again", accountRef(ns, name))
 		}
 		return fmt.Errorf("deleting %s: %w", accountRef(ns, name), err)
 	}

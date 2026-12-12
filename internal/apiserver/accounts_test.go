@@ -571,3 +571,100 @@ func TestSyncAccount(t *testing.T) {
 	rec = e.admin(http.MethodPost, "/api/v1/accounts/default/nope/sync", nil)
 	expectError(t, rec, http.StatusNotFound, CodeNotFound)
 }
+
+// Hidden settings (url) are not the API's to set: an admin token must not
+// let its holder send meshi's requests, with the account's credentials,
+// to an address of their choosing. A url set with kubectl stays when the
+// credentials are rotated through the API.
+func TestCredentialsRefuseHiddenSettings(t *testing.T) {
+	e := newEnv(t)
+	rec := e.admin(http.MethodPost, "/api/v1/accounts", map[string]any{
+		"name": "cloud-x", "type": "hetzner-cloud",
+		"credentials": map[string]string{"token": "example-token", "url": "http://192.0.2.10:9999"},
+	})
+	expectError(t, rec, http.StatusUnprocessableEntity, CodeInvalid, "credentials.url: is not a setting of provider type hetzner-cloud (settings: token)")
+	if _, ok := e.getSecret("default", "cloud-x-credentials"); ok {
+		t.Error("a refused account left its credentials Secret")
+	}
+	rec = e.admin(http.MethodPost, "/api/v1/accounts", map[string]any{
+		"name": "robot-x", "type": "hetzner-robot",
+		"credentials": map[string]string{"login": "#ws+example", "password": "example-password", "url": "http://198.51.100.5/"},
+	})
+	expectError(t, rec, http.StatusUnprocessableEntity, CodeInvalid, "credentials.url: is not a setting of provider type hetzner-robot (settings: login, password)")
+
+	acct := cloudAccount("default", "cloud-y")
+	e = newEnv(t, acct, managedSecret("default", "cloud-y-credentials", acct, map[string]string{"token": "old-token", "url": "http://198.51.100.7:8080"}))
+	rec = e.admin(http.MethodPatch, "/api/v1/accounts/default/cloud-y", map[string]any{
+		"credentials": map[string]string{"token": "new-token", "url": "http://203.0.113.5/"},
+	})
+	expectError(t, rec, http.StatusUnprocessableEntity, CodeInvalid, "credentials.url: is not a setting")
+	sec, _ := e.getSecret("default", "cloud-y-credentials")
+	if string(sec.Data["token"]) != "old-token" || string(sec.Data["url"]) != "http://198.51.100.7:8080" {
+		t.Errorf("a refused rotation changed the Secret: %v", sec.Data)
+	}
+	rec = e.admin(http.MethodPatch, "/api/v1/accounts/default/cloud-y", map[string]any{"credentials": map[string]string{"token": "new-token"}})
+	expectStatus(t, rec, http.StatusOK)
+	sec, _ = e.getSecret("default", "cloud-y-credentials")
+	if string(sec.Data["token"]) != "new-token" || string(sec.Data["url"]) != "http://198.51.100.7:8080" || len(sec.Data) != 2 {
+		t.Errorf("rotation: secret data %v, want the new token and the url kept", sec.Data)
+	}
+}
+
+// Removing an inspection whose key Secret is the account's credentials
+// Secret must not delete the credentials.
+func TestPatchAccountInspectionKeepsCredentialsSecret(t *testing.T) {
+	e := newEnv(t)
+	rec := e.admin(http.MethodPost, "/api/v1/accounts", map[string]any{
+		"name": "cloud-y", "type": "hetzner-cloud", "credentials": map[string]string{"token": "example-token"},
+		"inspection": map[string]any{"existingSecret": "cloud-y-credentials"},
+	})
+	expectStatus(t, rec, http.StatusCreated)
+	rec = e.admin(http.MethodPatch, "/api/v1/accounts/default/cloud-y", `{"inspection":null}`)
+	expectStatus(t, rec, http.StatusOK)
+	if _, ok := e.getSecret("default", "cloud-y-credentials"); !ok {
+		t.Fatal("removing the inspection deleted the account's credentials Secret")
+	}
+	rec = e.admin(http.MethodPatch, "/api/v1/accounts/default/cloud-y", map[string]any{"credentials": map[string]string{"token": "new-token"}})
+	expectStatus(t, rec, http.StatusOK)
+
+	// Moving the inspection off it keeps it as well.
+	rec = e.admin(http.MethodPatch, "/api/v1/accounts/default/cloud-y", map[string]any{"inspection": map[string]any{"existingSecret": "cloud-y-credentials"}})
+	expectStatus(t, rec, http.StatusOK)
+	rec = e.admin(http.MethodPatch, "/api/v1/accounts/default/cloud-y", map[string]any{"inspection": map[string]any{"existingSecret": "shared-ssh-key"}})
+	expectStatus(t, rec, http.StatusOK)
+	if _, ok := e.getSecret("default", "cloud-y-credentials"); !ok {
+		t.Fatal("moving the inspection to another Secret deleted the account's credentials Secret")
+	}
+}
+
+// paused: null would unpause an account by accident; like maintenance on
+// hosts, it must be true or false.
+func TestPatchAccountPausedNull(t *testing.T) {
+	e := newEnv(t, robotAccount(func(a *v1alpha1.MeshiAccount) { a.Spec.Paused = true }))
+	rec := e.admin(http.MethodPatch, "/api/v1/accounts/default/robot-main", `{"description":"x","paused":null}`)
+	expectError(t, rec, http.StatusUnprocessableEntity, CodeInvalid, "paused: must be true or false")
+	if a := e.getAccount("default", "robot-main"); !a.Spec.Paused || a.Spec.Description != "" {
+		t.Errorf("a refused patch changed the account: %+v", a.Spec)
+	}
+}
+
+// Deleting an account deletes its hosts, so it is refused while one of
+// them is claimed, as deleting the claimed host itself is.
+func TestDeleteAccountWithClaimedHost(t *testing.T) {
+	claimed := robotHost("2345678", func(h *v1alpha1.MeshiHost) {
+		h.Spec.ConsumerRef = &corev1.ObjectReference{Kind: "MeshiMachine", Namespace: ns, Name: "workers-abcde"}
+	})
+	e := newEnv(t, robotAccount(), claimed, robotHost("2345679"), cloudHost(ns, "cloud-main", "4711"))
+	expectError(t, e.admin(http.MethodDelete, "/api/v1/hosts/default/robot-main-2345678", nil), http.StatusConflict, CodeConflict, "claimed")
+	rec := e.admin(http.MethodDelete, "/api/v1/accounts/default/robot-main", nil)
+	expectError(t, rec, http.StatusConflict, CodeConflict, "meshihost default/robot-main-2345678 is claimed by meshimachine default/workers-abcde")
+	e.getAccount("default", "robot-main")
+
+	// Unclaimed, it goes.
+	h := e.getHost(ns, "robot-main-2345678")
+	h.Spec.ConsumerRef = nil
+	if err := e.client.Update(context.Background(), h); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, e.admin(http.MethodDelete, "/api/v1/accounts/default/robot-main", nil), http.StatusNoContent)
+}

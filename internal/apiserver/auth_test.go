@@ -9,10 +9,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 )
 
 func TestAuthentication(t *testing.T) {
@@ -121,6 +123,23 @@ func TestCrossSiteChangeRefused(t *testing.T) {
 	rec = httptest.NewRecorder()
 	e.handler.ServeHTTP(rec, req)
 	expectStatus(t, rec, http.StatusAccepted)
+
+	// A sibling host name (another app under the same site) is another
+	// origin: cookies of an authenticating proxy still go with it, even
+	// SameSite ones, so it is refused too. A request the user typed
+	// (none) and one without the header (no browser) go through.
+	for site, want := range map[string]int{"same-site": http.StatusForbidden, "none": http.StatusAccepted, "": http.StatusAccepted} {
+		req = httptest.NewRequest(http.MethodPost, "/api/v1/accounts/default/robot-main/sync", strings.NewReader("a=b"))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if site != "" {
+			req.Header.Set("Sec-Fetch-Site", site)
+		}
+		rec = httptest.NewRecorder()
+		e.handler.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Errorf("Sec-Fetch-Site %q: status %d, want %d; body %s", site, rec.Code, want, rec.Body.String())
+		}
+	}
 }
 
 func TestTokenFilesReload(t *testing.T) {
@@ -224,5 +243,28 @@ func TestNewRefusesBadOptions(t *testing.T) {
 	}
 	if s.NeedLeaderElection() {
 		t.Error("NeedLeaderElection is true")
+	}
+}
+
+// A short token still works (turning a role off is the operator's call),
+// but the log says it can be guessed.
+func TestShortTokenWarned(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "admin"), "changeme\n")
+	writeFile(t, filepath.Join(dir, "viewer"), viewerToken)
+	var lines []string
+	log := funcr.New(func(_, args string) { lines = append(lines, args) }, funcr.Options{})
+	ts := newTokenStore(dir, time.Now, log)
+	if role, ok := ts.authenticate("changeme"); !ok || role != RoleAdmin {
+		t.Fatalf("the short admin token: %q %v", role, ok)
+	}
+	var warned []string
+	for _, l := range lines {
+		if strings.Contains(l, "WARNING") {
+			warned = append(warned, l)
+		}
+	}
+	if len(warned) != 1 || !strings.Contains(warned[0], `"role"="admin"`) || !strings.Contains(warned[0], `"length"=8`) {
+		t.Errorf("warnings %q, want one for the admin token", warned)
 	}
 }
