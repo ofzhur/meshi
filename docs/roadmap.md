@@ -59,10 +59,20 @@ them. [Design](design.md) describes how.
 - **A REST API.** `/api/v1` with an `admin` and a `viewer` token,
   `--auth-mode none` for use behind an authenticating proxy, a live
   event stream, and an OpenAPI description ([REST API](api.md)).
+- **Sign-in and roles.** People sign in as themselves once
+  `publicURL` is set: through an identity provider (Google, GitHub,
+  Microsoft Entra ID, GitLab, Okta, Keycloak, Auth0 or any OpenID
+  Connect provider), or as local users with a password and TOTP. Four
+  roles (`viewer`, `operator`, `admin`, `user-admin`) are given per
+  namespace by role bindings; sessions, lockout, throttles and an audit
+  log of sign-ins and changes come with it. Without `publicURL` meshi
+  works with the two shared tokens as before
+  ([authentication](authentication.md), [security](security.md)).
 - **A web UI.** The hosts table with search, filters, sorting and bulk
   actions; the host page with hardware, addresses, provider details,
   labels, operations and conditions; accounts; summary cards of hosts
-  by phase, cores, memory and monthly cost; light and dark
+  by phase, cores, memory and monthly cost; the sign-in page and the
+  administration of users, role bindings and sessions; light and dark
   ([web UI](ui.md)).
 - **One binary, one chart.** The controllers, the API and the UI in one
   process, installed with Helm or clusterctl
@@ -72,6 +82,32 @@ Step 1 does not provision anything. The fields step 2 needs are in the
 types already: a host's `spec.consumerRef` and the phase `Claimed`.
 Nothing sets them yet, but the API refuses to delete a claimed host
 and power actions on one need `force`.
+
+## Next: secrets in Vault
+
+Planned, as the next piece of work. meshi keeps ISP credentials, SSH
+keys and its sign-in secrets in Kubernetes Secrets today. Vault (HashiCorp
+Vault or OpenBao) becomes a second place for them, in phases:
+
+1. **The Vault backend.** An account names a secret in Vault
+   (`credentialsRef: {vault: {path: ...}}`) or a Secret, as today; meshi
+   writes only below a `managed/` part of the namespace's tree, with
+   check-and-set; it logs in with its ServiceAccount token, with no
+   static Vault token; `meshi vault-config` prints the policy it needs.
+   Vault runs in the management cluster as a release of its own, or by
+   side. The chart's default stays Kubernetes Secrets.
+2. **Vault by default.** Vault in the cluster becomes the default of the
+   chart and the clusterctl components together; the sign-in secrets and
+   the shared API tokens move there.
+3. **Vault enforces namespaces**, with a Vault identity per namespace,
+   for installations whose namespaces belong to different teams.
+4. **SSH certificates** from Vault instead of stored keys, and the
+   secrets of step 2.
+
+Until then: encryption at rest for Secrets with a KMS provider, few
+people with `get` and `list` on Secrets, meshi's rights narrowed with
+`watchNamespaces` and `rbac.scope`, and `sha256:` verifiers in the token
+files ([security](security.md#secrets)).
 
 ## Step 2: provisioning
 
@@ -166,10 +202,18 @@ it is planned.
   sums them per month today. Reports over time, per cluster, per
   account or per label, need a history that the custom resources do
   not keep.
-- **Multi-tenancy.** Pools of hosts per team or tenant, and API tokens
-  that see and change only some accounts and hosts. Today Kubernetes
-  RBAC can split namespaces for kubectl, but an API token sees the
-  whole inventory ([security](security.md)).
+- **Multi-tenancy.** Roles per namespace exist: a person sees and
+  changes only the namespaces their bindings name. What is left: pools
+  of hosts per team or tenant across namespaces, and Vault enforcing
+  the namespace boundary as well (phase 3 above). The shared tokens
+  still see the whole inventory ([security](security.md)).
+- **Passkeys and WebAuthn** for local users, next to TOTP.
+- **Personal API tokens** for automation, so that scripts act as a
+  person or a named service with their own roles, instead of the shared
+  tokens or a proxy.
+- **SCIM provisioning**, and group lookups through Microsoft Graph or
+  the Google Directory API, so that users and groups follow the
+  identity provider between sign-ins.
 - **Webhooks.** Admission webhooks, so that kubectl and GitOps get the
   checks the API makes today (deleting a claimed host, changing system
   labels, a malformed operation request); and perhaps notifications to
@@ -183,6 +227,8 @@ it is planned.
 ## See also
 
 - [Design](design.md): how step 1 is built.
+- [Authentication](authentication.md) and [security](security.md):
+  sign-in, roles, and what protects them.
 - [Concepts](concepts.md#step-2-hosts-for-clusters): what step 2 means
   for the inventory today.
 - [Multi-cluster inventory](multi-cluster-inventory.md): the problem,

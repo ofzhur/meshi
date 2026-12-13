@@ -8,9 +8,12 @@ SPDX-License-Identifier: Apache-2.0
 
 meshi holds the credentials of your ISP accounts, which can reset and
 switch off your servers, optionally an SSH key that logs in to them,
-and API tokens that let whoever has them do the same through meshi. A
-flaw in it can matter a lot. Please report one privately, never in a
-public issue, pull request or discussion.
+and API tokens that let whoever has them do the same through meshi.
+With sign-in turned on it also holds the sessions of the people who use
+it, the password hashes and second factors of its local users, and the
+keyring that signs the sessions. A flaw in it can matter a lot. Please
+report one privately, never in a public issue, pull request or
+discussion.
 
 ## Reporting a vulnerability
 
@@ -62,6 +65,10 @@ In scope is what this repository ships:
 - the `meshi` binary: the controllers (the sync worker, the host
   operations, SSH inspection), the REST API with its authentication and
   event stream, and the web UI it serves;
+- sign-in, when `publicURL` turns it on: the sessions and their
+  cookies, sign-in with identity providers, local users (passwords,
+  TOTP, recovery codes, lockout, resets), roles and role bindings, the
+  keyring and the audit log;
 - the Helm chart (`charts/meshi`): its RBAC, the tokens Secret, its
   defaults;
 - the container image built from this repository.
@@ -71,9 +78,16 @@ What counts is anything that lets someone, against what the
 
 - read ISP credentials, SSH keys or API tokens, through the API, the
   UI, logs, events or the objects' status;
-- change anything, or run an operation on a server, without the
-  `admin` role or the Kubernetes rights it needs, or with the `viewer`
-  token;
+- change anything, or run an operation on a server, without a role
+  that allows it in that namespace or the Kubernetes rights it needs,
+  or with the `viewer` token;
+- sign in as someone else, keep using a session after sign-out, a
+  password reset, a disabled user or the end of its limits, or get past
+  the second factor or the lockout;
+- gain a role or a namespace that no binding gives, or create or change
+  a role binding beyond what the API's escalation rules allow;
+- read session secrets, password hashes, TOTP seeds, recovery codes or
+  the keyring, or find any secret in the audit log;
 - make meshi log in to a server whose SSH host key differs from the
   recorded one, or run anything on a server beyond the inspection's
   read-only commands;
@@ -91,9 +105,11 @@ Out of scope here:
   policy](https://github.com/ofzhur/ump/blob/main/SECURITY.md) says.
   If you are not sure which of the two a flaw is in, report it here.
 - **Rights that are documented to give that power.** Whoever has the
-  `admin` token, may patch `MeshiHost` objects, or may write the
-  Secrets of an account's namespace can do what
-  [security](docs/security.md) says they can; running with
+  `admin` token, may patch `MeshiHost` objects, may write the Secrets
+  of an account's namespace, holds the `user-admin` role, or holds the
+  [rights in meshi's namespace](docs/security.md#rights-in-meshis-namespace)
+  that equal full control can do what [security](docs/security.md) says
+  they can; running with
   `--auth-mode none` without an authenticating proxy in front leaves
   the API open, as documented.
 - **Kubernetes and third-party dependencies:** report their flaws to
