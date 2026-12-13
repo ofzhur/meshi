@@ -19,7 +19,9 @@ If you want to move an item forward, open an issue first
 
 ## Order of work
 
-The stages as they follow each other today:
+The stages in the order this page plans them. The clusters UI and the
+add-ons wait for step 2 but not for each other, and step 3 does not
+wait for them:
 
 | Stage | What | Status |
 |---|---|---|
@@ -106,8 +108,9 @@ Vault](#then-secrets-in-vault) and [step 2](#step-2-provisioning).
 Nothing of it is built yet. Three changes to the inventory:
 
 - a host becomes `Available` only after meshi has examined the server
-  itself, its **acquisition**, unless the account says that every host
-  nobody holds is `Available`;
+  itself, its **acquisition**, through the ISP's rescue system and SSH,
+  unless meshi is set to treat every host nobody holds as `Available`,
+  as today;
 - SSH with a **user and a password**, besides a key, for that
   examination;
 - **installing an operating system** on a host from the UI or the API,
@@ -141,45 +144,48 @@ What changes:
   found nothing that rules it out. Until then it stays `Pending`, or in
   a phase of its own. Step 2 claims only `Available` hosts, so this gate
   decides what clusters get.
-- **A setting.** Each account chooses: acquisition first, or today's
-  way, where every described host that nobody has claimed and that is
-  not in maintenance is `Available`. Maintenance stays the way to keep a
-  single host out.
-- **Two ways in.** Through the running system, as `inspect` does today,
-  which restarts nothing. Or through the ISP's rescue system, for a
-  server whose running system meshi cannot enter: meshi arms the rescue
-  system with ump's `Rescue`, which Hetzner Robot and Cloud offer,
-  resets the server, logs in, collects, disarms the rescue system and
+- **A setting.** Acquisition first, or today's way, where every
+  described host that nobody has claimed and that is not in maintenance
+  is `Available`. Maintenance stays the way to keep a single host out.
+  Whether the setting is per account or for all of meshi is open.
+- **Through the rescue system.** meshi arms the ISP's rescue system
+  with ump's `Rescue`, which Hetzner Robot and Cloud offer, restarts
+  the server, logs in over SSH, collects, disarms the rescue system and
   boots the server back into its own system. ump's `EnableRescue` only
-  arms the rescue system; the reset is the caller's
+  arms the rescue system; the restart is the caller's
   ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/internal/provider/rescue.go#L70-L78)).
-  A rescue system also reads what an unprivileged user on the running
-  system cannot, such as DMI data, disk serials and firmware, as the
-  report of ump's own rescue image shows
+  In a rescue system meshi is root and can read more than today's
+  inspection, which runs no `dmidecode` ([what an inspection
+  runs](accounts.md#what-an-inspection-runs)): the report of ump's own
+  rescue image has DMI data (vendor, model, serial numbers), disk WWNs,
+  the firmware and IPMI
   ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/images/rescue/overlay/usr/local/sbin/ump-pxe#L125-L156)).
-- **Never a server in use, by itself.** A rescue boot is a hard reset:
+  Whether a login to the running system, as `inspect` does today
+  without a restart, may acquire a host too is open.
+
+Design points and risks:
+
+- **A restart of a server in use.** A rescue boot restarts the server,
+  and ump's own command does that with a hard reset
+  ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/internal/cli/image.go#L482)):
   an outage of whatever runs on the server, and a new account's servers
   are often in production. Today meshi switches power only on someone's
   request and touches no rescue system ([what meshi never does by
   itself](concepts.md#what-meshi-never-does-by-itself), [safety
-  rails](security.md#operations-blast-radius-and-safety-rails)). So the
-  rescue way runs on request, with the confirmation the UI asks for
-  `reset`, and by itself only where the account turns that on
-  explicitly.
-
-Design points and risks:
-
-- **Changes at the ISP.** Before it arms a rescue system, ump registers
-  meshi's public key in the Robot account or the Cloud project, and the
-  ISP keeps it there
+  rails](security.md#operations-blast-radius-and-safety-rails)).
+  Whether acquisition boots a rescue system by itself, or only on
+  request with the confirmation the UI asks for `reset`, is open.
+- **Changes at the ISP.** When it arms a rescue system with a key, ump
+  first registers the key in the Robot account or the Cloud project,
+  and the ISP keeps it there
   ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/internal/provider/hetznerrobot/hetznerrobot.go#L281-L309),
   [keys](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/keys.md#L70-L74)).
 - **Many steps, minutes long.** An operation today runs once, for at
   most 10 minutes, and a `reset` is never sent again after meshi
   restarts ([operation states](concepts.md#operation-states)).
   Acquisition through a rescue system needs a state on the host that
-  survives a restart and says which step comes next, as step 2's
-  installation does.
+  survives a restart and says which step comes next, as step 2 plans
+  for its installation.
 - **Rate limits.** Robot allows 200 requests an hour per account
   ([accounts](accounts.md#rate-limit-and-sync-interval)). One
   acquisition costs several (keys, arming, the reset, power reads), so
@@ -198,17 +204,21 @@ Design points and risks:
 Today meshi logs in with a key only: one key, one user and one port per
 account, in a Secret, without a passphrase. meshi makes no key; you
 generate it and authorize it on the servers ([SSH
-inspection](accounts.md#ssh-inspection)). ump, too, logs in with keys
-only, and prints the root password Hetzner returns for a rescue system
+inspection](accounts.md#ssh-inspection)). ump's unattended logins, too,
+take keys only
+([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/internal/cli/image.go#L107-L110)),
+and ump prints the root password Hetzner returns for a rescue system
 without using it
 ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/internal/cli/image.go#L497-L499)).
 
 What changes:
 
-- **A password as a second way to log in**, for acquisition and for
-  `inspect`. Go's SSH package, which meshi uses already, has password
-  and keyboard-interactive logins
-  ([x/crypto](https://github.com/golang/crypto/blob/v0.58.0/ssh/client_auth.go#L228-L236)).
+- **A password as a second way to log in**, besides the key, for
+  acquisition. Go's SSH package, which meshi uses already, has password
+  ([x/crypto](https://github.com/golang/crypto/blob/v0.58.0/ssh/client_auth.go#L228-L236))
+  and keyboard-interactive
+  ([x/crypto](https://github.com/golang/crypto/blob/v0.58.0/ssh/client_auth.go#L564))
+  logins.
 - **Two kinds of password.** The root password of a rescue system,
   which Hetzner gives out for a rescue boot (Hetzner Cloud always,
   Robot when no key is given) and ump passes on: meshi uses it for that
@@ -222,8 +232,9 @@ What changes:
 
 Design points and risks:
 
-- **Weaker than a key.** A key can be tied to meshi's addresses and to
-  no shell with `from=` and `restrict` in `authorized_keys`
+- **Weaker than a key.** A key can be limited to meshi's addresses,
+  without forwarding or a terminal, with `from=` and `restrict` in
+  `authorized_keys`
   ([security](security.md#ssh-inspection)); a password cannot, and one
   password for a whole account opens every server that has it.
 - **The first connection.** meshi trusts a server's host key on first
@@ -264,17 +275,17 @@ What changes:
 - **One installation for both.** The standalone install comes first,
   and step 2 calls the same code with bootstrap data, so it is built and
   tested once.
-- **The host is held.** While it installs, and afterwards while it runs
-  the new system for you, no `MeshiMachine` may claim it: the install
-  holds it as a consumer, or a phase of its own does, until someone
-  releases it.
+- **The host is held while it installs.** No `MeshiMachine` may claim
+  it then: the install holds it as a consumer, or a phase of its own
+  does. Whether it stays held afterwards, while it runs the new system
+  for you, is open.
 - **Guarded more than a reset.** An installation erases every disk
   ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/concepts.md#L150)).
-  It gets a permission of its own, beyond what `operator` holds for
-  power actions; the UI asks for the host's name typed out, as for
-  `reset`; it is refused on a `Claimed` host; and it is recorded like
-  every operation, with who asked, when and how it went, on the host and
-  in the audit log ([safety
+  It needs more than what `operator` holds for power actions (which
+  right exactly is open); the UI asks for the host's name typed out,
+  as for `reset`; it is refused on a `Claimed` host; and it is recorded
+  like every operation, with who asked, when and how it went, on the
+  host and in the audit log ([safety
   rails](security.md#operations-blast-radius-and-safety-rails)). ump's
   library asks for no confirmation; the program that calls it has to
   ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/library.md#L125-L129)).
@@ -282,9 +293,9 @@ What changes:
   an operation has today. meshi reports its steps on the host and goes
   on where it stopped after a restart, as step 2 plans.
 - **OS profiles in meshi.** A UI that offers profiles needs them as
-  objects meshi lists, as `ump config` lists ump's, so step 2's question
-  where your own profiles live ([open questions](#open-questions)) has
-  to be answered for this already.
+  objects meshi lists, as `ump config os` lists ump's, so step 2's
+  question where your own profiles live ([open
+  questions](#open-questions)) has to be answered for this already.
 
 What ump adds for it: the installation library meshi can call, already
 on step 2's list. Today the installation lives in ump's command-line
@@ -296,13 +307,16 @@ The server must reach ump's storage for the installer and the image.
 
 - **The phase**: `Pending` until acquired, with a condition that says
   why, or a phase of its own?
-- **The default**: acquisition first for new accounts, and today's way
-  for the accounts that exist when meshi is upgraded?
-- **Rescue by itself**: never, or, where an account allows it, only for
-  hosts that are off, or that appeared after the setting was turned on?
-- **What acquisition records** beyond today's inspection (DMI data, disk
-  serials and WWNs, firmware, IPMI, disk health), and what rules a host
-  out (a failing disk, less memory than the catalog says).
+- **The setting**: per account, for all of meshi, or both; and its
+  default: acquisition first for new accounts, and today's way for the
+  accounts that exist when meshi is upgraded?
+- **The running system as a way in**: may a login to it, as `inspect`
+  does without a restart, acquire a host, or only a rescue boot?
+- **Rescue by itself**: never, or, where allowed, only for hosts that
+  are off, or that appeared after the setting was turned on?
+- **What acquisition records** beyond today's inspection (DMI data,
+  disk WWNs, firmware, IPMI, disk health), and what rules a host out
+  (a failing disk, less memory than the catalog says).
 - **Credentials per host**: one user and password per account, as with
   the key, or per host as well?
 - **meshi's key after a password login**: keep using the password, or
@@ -723,11 +737,12 @@ UI, a lighter tool than Rancher for clusters on meshi hosts.
 - **Objects, not calls.** The UI writes Cluster API objects as `kubectl
   apply` would, so GitOps and kubectl see the same clusters
   ([principles](design.md#principles)).
-- **New rights.** The UI talks only to meshi's API
-  ([UI](design.md#ui)): every cluster action needs a route and a
-  permission of its own, and meshi's ServiceAccount needs rights on
-  Cluster API's kinds and on those of the control plane and bootstrap
-  providers, which it does not have today
+- **New rights.** The UI works through meshi's API, where every route
+  names the permission it needs ([API server](design.md#api-server)):
+  every cluster action needs a route and a permission of its own, and
+  meshi's ServiceAccount needs rights on Cluster API's kinds and on
+  those of the control plane and bootstrap providers, which it does not
+  have today
   ([RBAC](security.md#what-meshis-serviceaccount-may-do)). A kubeconfig
   is full access to its cluster: handing one out is a permission of its
   own, recorded in the audit log.
@@ -742,9 +757,11 @@ Today the docs say to install a CNI by hand once a cluster is up;
 Kamaji brings CoreDNS, kube-proxy and konnectivity and nothing else
 ([Cluster API](cluster-api.md#step-2-a-cluster-from-the-inventory-planned)).
 The plan: meshi installs, configures, upgrades and removes add-ons on
-its clusters: the CNI, DNS (external-dns), authentication, backups
-(Velero), ingress controllers, certificates and Cloudflare
-(cert-manager, Cloudflare tunnels), and the cloud controller manager.
+its clusters: the CNI, DNS, authentication, backups, ingress
+controllers and Cloudflare, and others such as certificates and the
+cloud controller manager. Which project fills each, external-dns,
+Velero, cert-manager or Cloudflare's tunnels for example, is to be
+chosen.
 
 - **On top of what exists.** Cluster API's ClusterResourceSet applies
   manifests to matching clusters, but never deletes and corrects no
@@ -752,9 +769,10 @@ its clusters: the CNI, DNS (external-dns), authentication, backups
   ([proposal](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/docs/proposals/20200220-cluster-resource-set.md#L340-L349)):
   enough for a first CNI, not for a lifecycle. Cluster API's add-on
   provider for Helm installs, upgrades and uninstalls charts on the
-  clusters a selector matches, with no order between charts, no health
-  checks and no rollout cluster by cluster
-  ([types](https://github.com/kubernetes-sigs/cluster-api-addon-provider-helm/blob/3a3de42fb523c1c4f7113236259308df9475fa61/api/v1alpha1/helmchartproxy_types.go#L36-L98)).
+  clusters a selector matches, with no order between charts, no
+  rollout cluster by cluster, and no health check beyond Helm's own
+  wait
+  ([types](https://github.com/kubernetes-sigs/cluster-api-addon-provider-helm/blob/3a3de42fb523c1c4f7113236259308df9475fa61/api/v1alpha1/helmchartproxy_types.go#L36-L112)).
   Sveltos has those
   ([spec](https://github.com/projectsveltos/addon-controller/blob/c6d09ae5a75c02ee119d893578533dc21d831e41/api/v1beta1/spec.go#L1061-L1196)),
   at the price of another project. Kamaji's own guide installs Cilium
@@ -770,17 +788,19 @@ its clusters: the CNI, DNS (external-dns), authentication, backups
   kube-proxy off, which is to be tested.
 - **Pinned versions.** An add-on is upgraded when someone changes its
   version, not when a chart changes upstream; the Helm provider follows
-  the newest chart when no version is set. Upgrading add-ons together
-  with Kubernetes needs Cluster API's lifecycle hooks, behind the alpha
-  `RuntimeSDK` feature gate
+  the newest chart when no version is set. Cluster API's own plan
+  upgrades add-ons together with Kubernetes through its lifecycle hooks
+  ([proposal](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/docs/proposals/20220712-cluster-api-addon-orchestration.md#L97)),
+  which sit behind the alpha `RuntimeSDK` feature gate
   ([features](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/pkg/features/features.go#L123)).
 - **The CNI comes with the cluster.** Nodes are not Ready without it,
   so it is part of creating a cluster, not a later step for a person.
-- **Sign-in is not an add-on.** OIDC for a cluster's API server is a
-  control plane setting, flags or an authentication configuration file
+- **Authentication is partly the control plane's.** OIDC for a
+  cluster's API server is a control plane setting, flags or an
+  authentication configuration file
   ([Kubernetes](https://github.com/kubernetes/website/blob/9ae9a382993e4ff3809b32d7882189455fd7ec24/content/en/docs/reference/access-authn-authz/authentication.md#L519-L532)),
-  so it goes into the control plane template; an identity broker such
-  as Dex runs as an add-on.
+  so that part goes into the control plane template; an identity
+  broker such as Dex runs as an add-on.
 - **Secrets.** Cloudflare API and tunnel tokens, backup bucket
   credentials and the cloud controller manager's Hetzner token belong in
   [Vault](#then-secrets-in-vault); meshi copies into a cluster only what
@@ -876,7 +896,7 @@ Today nothing writes such a firewall. ump reads a Robot server's
 firewall only to warn, before a rescue boot, when it drops DNS answers
 ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/isps.md#L53-L60)).
 ump's [firewall
-profiles](https://github.com/ofzhur/ump/blob/main/docs/firewalls.md)
+profiles](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/firewalls.md#L1-L6)
 are the installed system's nftables or pf rules, which is what step 2's
 "firewall profiles for the ports a cluster needs" means. meshi reaches
 ISPs only through ump, so ump needs a firewall capability first.
