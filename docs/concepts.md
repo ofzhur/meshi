@@ -465,8 +465,10 @@ The two requests it makes by itself, `refresh` for new hosts and
 
 Step 2 changes servers: it boots a host into a rescue system, writes a
 new operating system over its disks and restarts it. It is planned to
-do so only to hosts a `MeshiMachine` has claimed, and hosts in
-maintenance are never claimed.
+do that only to a host that a `MeshiMachine` of one of your clusters
+has claimed, and a host in maintenance is never claimed. Nothing of
+this is to run while the cluster is paused, and a host whose machine
+has gone is not to be released by itself.
 
 ## Step 2: hosts for clusters
 
@@ -474,10 +476,10 @@ Step 2 adds `MeshiCluster`, `MeshiMachine` and `MeshiMachineTemplate`,
 the objects Cluster API works with. A `MeshiMachine` claims an
 `Available` host by setting the host's `spec.consumerRef`, with the API
 server's optimistic concurrency, so that two machines cannot claim the
-same host; the host becomes `Claimed`. ump installs on it the
-operating system the machine template names, Talos or Ubuntu for
-example, and meshi hands over the bootstrap data that the cluster's
-bootstrap provider wrote, whichever provider that is. Machines find
+same host; the host becomes `Claimed`. ump installs the operating
+system that the machine template names, Talos or Ubuntu for example,
+and meshi hands over the bootstrap data that the cluster's bootstrap
+provider wrote, whichever provider that is. Machines find
 hosts with label selectors on the hosts' labels: the system labels
 (`meshi.zhurko.de/location`, `/product`, `/arch`, ...), the accounts'
 `hostLabels` and your own.
