@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect, type Locator, type Page } from '@playwright/test';
+import { submitCode, submitPassword, type LocalUser } from './auth';
 import { ADMIN_TOKEN } from './env';
 
 /** Signs in with a token through the login page and waits for the shell. */
@@ -11,6 +12,18 @@ export async function signIn(page: Page, token: string = ADMIN_TOKEN, path = '/'
   await page.getByLabel('API token').fill(token);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page.getByTestId('role-badge')).toBeVisible();
+}
+
+/**
+ * Signs a local user in through the sign-in page of a server with
+ * sessions (the sign-in suites): the password, then a fresh code of the
+ * user's TOTP secret. Waits for the user menu.
+ */
+export async function signInAs(page: Page, user: LocalUser, path = '/'): Promise<void> {
+  await page.goto(path);
+  await submitPassword(page, user.name, user.password);
+  if (user.secret) await submitCode(page, user.secret);
+  await expect(page.getByTestId('user-menu')).toBeVisible();
 }
 
 /** The rows of the hosts table, once it has some. */
