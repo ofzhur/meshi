@@ -45,6 +45,7 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/authz"
 	"github.com/ofzhur/meshi/internal/auth/config"
 	"github.com/ofzhur/meshi/internal/auth/keyring"
+	"github.com/ofzhur/meshi/internal/auth/ratelimit"
 	"github.com/ofzhur/meshi/internal/auth/token"
 )
 
@@ -152,6 +153,9 @@ type Store struct {
 	rand   io.Reader
 	limits atomic.Pointer[Limits]
 	live   *liveReads
+	// macWarnings limits the WARNING of records that fail their MAC to
+	// one a minute (MACWarningInterval).
+	macWarnings ratelimit.LogLimiter
 
 	// activity is the last activity this replica wrote per session, until
 	// the cache shows it.

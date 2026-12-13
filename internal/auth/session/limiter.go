@@ -28,3 +28,8 @@ func newLiveReads(now func() time.Time) *liveReads {
 
 // allow takes one live read, and says whether there was one.
 func (l *liveReads) allow() bool { return l.bucket.Allow("live").Allowed }
+
+// MACWarningInterval is how often, at most, a replica logs the WARNING
+// for session records that fail their MAC. Each such request is still
+// recorded as session.mac_invalid; the line says how many it held back.
+const MACWarningInterval = ratelimit.LogInterval

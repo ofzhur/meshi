@@ -815,6 +815,51 @@ func TestRequestLog(t *testing.T) {
 	}
 }
 
+// A 503 auth_unavailable answers every request while the keyring or the
+// cache cannot be read; its ERROR line comes at most once a minute, with
+// the count of the ones held back, so a polling UI does not flood the
+// log. Other server errors are logged each time.
+func TestUnavailableLoggedOnceAMinute(t *testing.T) {
+	unavailable := authz.AuthenticatorFunc(func(r *http.Request) (*authz.Principal, error) {
+		switch r.Header.Get(sessionHeader) {
+		case "":
+			return nil, authz.ErrNoCredentials
+		case "s-broken":
+			return nil, io.ErrUnexpectedEOF
+		}
+		return nil, &authz.AuthError{Status: http.StatusServiceUnavailable, Code: authz.CodeAuthUnavailable, Message: "try again", RetryAfter: authz.UnavailableRetryAfter}
+	})
+	e := newEnvWith(t, envConfig{opts: func(o *Options) { o.Authenticator = unavailable }})
+	failed := func() []string {
+		var out []string
+		for _, l := range e.logs.all() {
+			if strings.Contains(l, "API request failed") {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+	for range 5 {
+		expectError(t, e.as("s-1", http.MethodGet, "/api/v1/info", nil), http.StatusServiceUnavailable, authz.CodeAuthUnavailable)
+		e.clock.Add(10 * time.Second)
+	}
+	if got := failed(); len(got) != 1 || !strings.Contains(got[0], `"skipped"=0`) {
+		t.Fatalf("ERROR lines %q, want one", got)
+	}
+	e.clock.Add(20 * time.Second)
+	expectError(t, e.as("s-1", http.MethodGet, "/api/v1/info", nil), http.StatusServiceUnavailable, authz.CodeAuthUnavailable)
+	if got := failed(); len(got) != 2 || !strings.Contains(got[1], `"skipped"=4`) {
+		t.Errorf("ERROR lines %q, want a second a minute later with skipped 4", got)
+	}
+	// Within that minute, every other server error has its line.
+	for range 3 {
+		expectError(t, e.as("s-broken", http.MethodGet, "/api/v1/info", nil), http.StatusInternalServerError, CodeInternal)
+	}
+	if got := failed(); len(got) != 5 || strings.Contains(got[4], `"skipped"`) {
+		t.Errorf("ERROR lines %q, want one for each 500", got)
+	}
+}
+
 // Options.Authenticator replaces the shared tokens: its answers are the
 // API's, a 503 with Retry-After included.
 func TestAuthenticatorOption(t *testing.T) {

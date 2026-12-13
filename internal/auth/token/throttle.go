@@ -94,6 +94,36 @@ func ParsePeer(remoteAddr string) (netip.Addr, bool) {
 	return netip.Addr{}, false
 }
 
+// nat64 is the well-known NAT64 prefix (RFC 6052): its addresses embed an
+// IPv4 client in their last 32 bits.
+var nat64 = netip.MustParsePrefix("64:ff9b::/96")
+
+// ThrottleKey is what the throttles per address count an address under:
+// an IPv4 address alone, an IPv6 address by its /64 ("2001:db8:1:2::/64"),
+// since one IPv6 client usually holds a whole /64. An address in the
+// well-known NAT64 prefix 64:ff9b::/96 counts as the IPv4 address it
+// embeds; other NAT64 prefixes, such as 64:ff9b:1::/48, by /64. Anything
+// that is no address is its own key.
+func ThrottleKey(address string) string {
+	a, err := netip.ParseAddr(address)
+	if err != nil {
+		return address
+	}
+	a = a.Unmap().WithZone("")
+	if nat64.Contains(a) {
+		b := a.As16()
+		a = netip.AddrFrom4([4]byte(b[12:]))
+	}
+	if a.Is4() {
+		return a.String()
+	}
+	p, err := a.Prefix(64)
+	if err != nil {
+		return a.String()
+	}
+	return p.String()
+}
+
 // ThrottleOptions configure a Throttle.
 type ThrottleOptions struct {
 	// Limit is the most failed authentications of one address in Window;
@@ -115,7 +145,9 @@ type ThrottleOptions struct {
 }
 
 // Throttle counts failed authentications per source address, in memory,
-// per replica: bearer tokens, session cookies, passwords and codes. Past
+// per replica: bearer tokens, session cookies, passwords and codes. An
+// IPv6 address counts with its /64, one in 64:ff9b::/96 as its IPv4
+// address (ThrottleKey). Past
 // Limit failures in Window, the address gets 429 too_many_failures with
 // Retry-After until it has not failed for long enough. Requests with
 // valid credentials are not throttled: the throttle slows guessing and
@@ -181,7 +213,7 @@ func (t *Throttle) Limit() int { return int(t.limit.Load()) }
 // Password and code attempts call it first, and are refused without being
 // checked.
 func (t *Throttle) Check(ctx context.Context, o Origin) error {
-	res := t.failures.Load().Check(o.Address)
+	res := t.failures.Load().Check(ThrottleKey(o.Address))
 	if res.Allowed {
 		return nil
 	}
@@ -193,7 +225,7 @@ func (t *Throttle) Check(ctx context.Context, o Origin) error {
 // to answer instead. A refused request counts too, so an address that
 // goes on failing stays refused.
 func (t *Throttle) Fail(ctx context.Context, o Origin) error {
-	res := t.failures.Load().Add(o.Address)
+	res := t.failures.Load().Add(ThrottleKey(o.Address))
 	if res.Allowed {
 		return nil
 	}
@@ -202,7 +234,7 @@ func (t *Throttle) Fail(ctx context.Context, o Origin) error {
 
 func (t *Throttle) refuse(ctx context.Context, o Origin, retryAfter time.Duration) error {
 	CountThrottled(ThrottleAddress)
-	t.refusals.Record(ctx, o.Address, audit.Event{
+	t.refusals.Record(ctx, ThrottleKey(o.Address), audit.Event{
 		Event:     audit.Throttled,
 		Outcome:   audit.Failure,
 		Actor:     audit.ActorOf(nil),

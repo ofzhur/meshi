@@ -32,6 +32,7 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/audit"
 	"github.com/ofzhur/meshi/internal/auth/authz"
 	"github.com/ofzhur/meshi/internal/auth/config"
+	"github.com/ofzhur/meshi/internal/auth/ratelimit"
 	"github.com/ofzhur/meshi/internal/auth/token"
 )
 
@@ -205,6 +206,9 @@ type Server struct {
 
 	// now is the clock; tests replace it.
 	now func() time.Time
+	// unavailableLog limits the ERROR line of 503 auth_unavailable
+	// answers to one a minute.
+	unavailableLog ratelimit.LogLimiter
 	// keepalive is how often an idle event stream gets a comment.
 	keepalive time.Duration
 	// readTimeout is the http.Server's ReadTimeout.

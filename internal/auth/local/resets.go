@@ -120,10 +120,17 @@ func (s *Service) setPassword(ctx context.Context, set Settings, u *authv1alpha1
 		expires = &e
 	}
 	done, err := s.writeStatus(ctx, u, func(n *authv1alpha1.MeshiUser) error {
+		if n.Status.CredentialGeneration != u.Status.CredentialGeneration {
+			// A reset came after the new password's write: it holds.
+			return errUserChanged
+		}
 		n.Status.CredentialGeneration++
 		n.Status.Password = &authv1alpha1.PasswordStatus{ChangedAt: &changed, ExpiresAt: expires}
 		return nil
 	})
+	if errors.Is(err, errUserChanged) {
+		return nil, nil, stale
+	}
 	if err != nil {
 		s.log.Error(err, "the new password of a local user is set, but not its status; its sessions go on until the next change", "user", u.Name)
 		return nil, nil, errWriteFailed

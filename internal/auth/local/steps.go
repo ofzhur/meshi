@@ -367,6 +367,37 @@ func (s *Service) password(ctx context.Context, set Settings, name string, in Pa
 		s.countFailure(ctx, u, set, in.Origin)
 		return s.passwordFailed(ctx, set, in.Origin, name, u, reasonWrongPassword)
 	}
+	// The cache may be behind what another replica wrote: a reset, a
+	// lockout, a disable. Once the password is right, the sign-in goes on
+	// with the user as the API server has it, whose credential generation
+	// the step and the session record.
+	live, err := s.liveUser(ctx, u.Name)
+	switch {
+	case err != nil:
+		s.log.Error(err, "a user could not be read", "user", u.Name)
+		return nil, errWriteFailed
+	case live == nil || live.UID != u.UID || live.Spec.Type != authv1alpha1.UserLocal || !live.DeletionTimestamp.IsZero():
+		return s.passwordFailed(ctx, set, in.Origin, name, nil, reasonUnknownUser)
+	case locked(live, now):
+		return s.passwordFailed(ctx, set, in.Origin, name, live, reasonLocked)
+	case temporaryExpired(live, now):
+		return s.passwordFailed(ctx, set, in.Origin, name, live, reasonExpired)
+	}
+	if live.Status.CredentialGeneration != u.Status.CredentialGeneration {
+		// The generation moved since the cache's copy, maybe after the
+		// credentials were read: the step records it only for the
+		// credentials the password was checked against.
+		again, err := s.readCredentials(ctx, live)
+		switch {
+		case errors.Is(err, errNoSecret):
+			return nil, errStepInvalid
+		case err != nil:
+			return nil, s.storeError(ctx, err, live, in.Origin)
+		case again.meta.Version != c.meta.Version:
+			return nil, errStepInvalid
+		}
+	}
+	u = live
 	if rehash {
 		c = s.rehash(ctx, u, c, in.Password)
 	}
@@ -452,13 +483,17 @@ func (s *Service) advance(ctx context.Context, set Settings, origin token.Origin
 // sign-in is recorded in the user's status and the audit log. The write
 // is a check-and-set on the user as the factors' checks read it: when
 // attempts that ran at the same time locked the user since, the sign-in
-// fails as a locked user's does.
+// fails as a locked user's does; when a reset or a disable came since,
+// the sign-in starts again.
 func (s *Service) complete(ctx context.Context, set Settings, origin token.Origin, u *authv1alpha1.MeshiUser, mfa bool, res *Result) (*Result, error) {
 	now := s.now()
 	at := metav1.NewTime(now)
 	done, err := s.writeStatus(ctx, u, func(n *authv1alpha1.MeshiUser) error {
-		if locked(n, now) {
+		switch {
+		case locked(n, now):
 			return errLockedNow
+		case n.Status.CredentialGeneration != u.Status.CredentialGeneration || n.Spec.Disabled:
+			return errUserChanged
 		}
 		n.Status.FailedAttempts = 0
 		n.Status.LastSignIn = &authv1alpha1.SignInRecord{Time: at, Method: authv1alpha1.MethodLocal, Address: audit.Truncate(origin.Address, 64)}
@@ -555,6 +590,11 @@ func (s *Service) MFA(ctx context.Context, in MFAInput) (*Result, error) {
 	}
 	if !f.ok {
 		return nil, s.factorFailed(ctx, set, f.user, in.Origin, f.reason, s.invalid(set, true))
+	}
+	if f.user.Status.CredentialGeneration != st.Gen {
+		// The code's write read the user again after another replica
+		// raised the generation: the sign-in starts again.
+		return nil, errStepInvalid
 	}
 	st.MFA = 1
 	res := &Result{}
@@ -829,10 +869,17 @@ func (s *Service) enroll(ctx context.Context, u *authv1alpha1.MeshiUser, st *ste
 	}
 	enrolled := metav1.NewTime(now)
 	u2, err := s.writeStatus(ctx, u, func(n *authv1alpha1.MeshiUser) error {
+		if n.Status.CredentialGeneration != u.Status.CredentialGeneration {
+			// A reset came after the enrolment's write: it holds.
+			return errUserChanged
+		}
 		n.Status.CredentialGeneration++
 		n.Status.MFA = &authv1alpha1.MFAStatus{TOTP: true, EnrolledAt: &enrolled, LastStep: stepNo, RecoveryCodesLeft: int32(recovery.Count)}
 		return nil
 	})
+	if errors.Is(err, errUserChanged) {
+		return nil, nil, nil, stale
+	}
 	if err != nil {
 		s.log.Error(err, "the TOTP enrolment of a local user is written, but not its status", "user", u.Name)
 		return nil, nil, nil, errWriteFailed

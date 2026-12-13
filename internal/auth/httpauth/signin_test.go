@@ -6,7 +6,10 @@ package httpauth
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	dto "github.com/prometheus/client_model/go"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -28,6 +32,7 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/local/totp"
 	"github.com/ofzhur/meshi/internal/auth/session"
 	"github.com/ofzhur/meshi/internal/auth/session/ulid"
+	"github.com/ofzhur/meshi/internal/auth/token"
 )
 
 func ptr[T any](v T) *T { return &v }
@@ -752,6 +757,87 @@ func TestProviderUserStates(t *testing.T) {
 	}
 }
 
+// staleUsers is the cache of a replica that has not seen the last
+// writes to some users yet: Get and List give the copies it holds for
+// them, even of users deleted since. Writes go to the API server.
+type staleUsers struct {
+	client.Client
+	held map[string]*authv1alpha1.MeshiUser
+}
+
+func (c *staleUsers) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if u, ok := obj.(*authv1alpha1.MeshiUser); ok && c.held[key.Name] != nil {
+		c.held[key.Name].DeepCopyInto(u)
+		return nil
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+func (c *staleUsers) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	l, ok := list.(*authv1alpha1.MeshiUserList)
+	if !ok {
+		return c.Client.List(ctx, list, opts...)
+	}
+	if err := c.Client.List(ctx, l, opts...); err != nil {
+		return err
+	}
+	l.Items = slices.DeleteFunc(l.Items, func(u authv1alpha1.MeshiUser) bool { return c.held[u.Name] != nil })
+	index := map[string]func(client.Object) []string{ExternalIndex: ExternalValues, PinnedEmailIndex: PinnedEmailValues}
+	for _, h := range c.held {
+		keep := true
+		for _, o := range opts {
+			if mf, ok := o.(client.MatchingFields); ok {
+				for field, value := range mf {
+					keep = keep && index[field] != nil && slices.Contains(index[field](h), value)
+				}
+			}
+		}
+		if keep {
+			l.Items = append(l.Items, *h.DeepCopy())
+		}
+	}
+	return nil
+}
+
+// A provider sign-in on a replica whose cache is behind a disable or a
+// delete made elsewhere: the user is read past the cache once the
+// identity is verified. A disabled user gets no session; a deleted one
+// is made again, as at a first sign-in.
+func TestProviderUserStaleCache(t *testing.T) {
+	h := newHarness(t, options{publicURL: publicHTTPS})
+	redirect(t, h.browser().providerSignIn("corp", "bob", ""))
+	stale := &staleUsers{Client: h.api, held: map[string]*authv1alpha1.MeshiUser{"corp-bob": h.user("corp-bob")}}
+	h.svc.client = stale
+
+	u := h.user("corp-bob")
+	u.Spec.Disabled = true
+	if err := h.api.Update(h.ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	signInError(t, h.browser().providerSignIn("corp", "bob", ""), authz.SignInUserDisabled)
+	if n := len(h.sessionRecords()); n != 1 {
+		t.Errorf("%d sessions, want the first sign-in's only", n)
+	}
+
+	old := h.user("corp-bob")
+	stale.held["corp-bob"] = old.DeepCopy()
+	stale.held["corp-bob"].Spec.Disabled = false
+	if err := h.api.Delete(h.ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	b := h.browser()
+	redirect(t, b.providerSignIn("corp", "bob", ""))
+	now := h.user("corp-bob")
+	if now == nil || now.UID == old.UID {
+		t.Fatalf("the deleted user was not made again: %+v", now)
+	}
+	recs := h.sessionRecords()
+	ofNew := slices.IndexFunc(recs, func(r authv1alpha1.MeshiSession) bool { return r.Spec.User != nil && r.Spec.User.UID == now.UID })
+	if len(recs) != 2 || ofNew < 0 {
+		t.Fatalf("%d sessions, want a second one of the new user %s", len(recs), now.UID)
+	}
+}
+
 func TestCallbackChecks(t *testing.T) {
 	h := newHarness(t, options{publicURL: publicHTTPS})
 
@@ -926,6 +1012,35 @@ func TestLoginStart(t *testing.T) {
 		h.clock.Add(time.Minute)
 		redirect(t, b.get("/auth/login/strict"))
 	})
+}
+
+// The throttle of provider sign-in starts counts an IPv6 address with
+// its /64, an IPv4 address alone.
+func TestStartThrottleGroupsIPv6By64(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 5, 1, 10, 0, 30, 0, time.UTC)
+	th := newStartThrottle(audit.NopRecorder{}, logr.Discard(), func() time.Time { return now })
+	for i := range ProviderStartsPerMinute {
+		a := fmt.Sprintf("2001:db8:7:1::%x", i+1)
+		if err := th.allow(ctx, token.Origin{Address: a}); err != nil {
+			t.Fatalf("start %d from %s: %v", i+1, a, err)
+		}
+	}
+	var ae *authz.AuthError
+	if err := th.allow(ctx, token.Origin{Address: "2001:db8:7:1:ffff::1"}); !errors.As(err, &ae) || ae.Code != authz.CodeTooManyFailures {
+		t.Errorf("another address of the /64: %v, want too_many_failures", err)
+	}
+	if err := th.allow(ctx, token.Origin{Address: "2001:db8:7:2::1"}); err != nil {
+		t.Errorf("an address of the next /64: %v", err)
+	}
+	for i := range ProviderStartsPerMinute {
+		if err := th.allow(ctx, token.Origin{Address: "192.0.2.50"}); err != nil {
+			t.Fatalf("IPv4 start %d: %v", i+1, err)
+		}
+	}
+	if err := th.allow(ctx, token.Origin{Address: "192.0.2.51"}); err != nil {
+		t.Errorf("IPv4 addresses share a count: %v", err)
+	}
 }
 
 func TestLoginStartWithoutSessions(t *testing.T) {

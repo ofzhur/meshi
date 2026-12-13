@@ -12,6 +12,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,7 +29,8 @@ import (
 //
 // The checks of the provider's answer come first, and the first that
 // fails ends the exchange (invalid_token): the ID token through go-oidc,
-// the nonce, azp, iat, the subject and userinfo's sub. The checks of the
+// the nonce, azp, iat, the subject, userinfo's sub, and the iss and aud
+// of a signed userinfo answer. The checks of the
 // person follow, each recorded, and the first that fails is the error:
 // auth_time (auth_too_old), amr and acr (mfa_required), Google's domains
 // (restricted) and email_verified (email_unverified), Entra's tenant
@@ -192,18 +194,44 @@ func (p *Provider) fetchUserinfo(ctx context.Context, accessToken string) (claim
 	case len(body) > idp.MaxResponseSize:
 		return nil, fail(authz.SignInProviderError, fmt.Sprintf("userinfo's answer is larger than %d bytes", idp.MaxResponseSize), resp.StatusCode)
 	}
+	signed := false
 	if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mt == "application/jwt" {
 		payload, err := p.keys.VerifySignature(ctx, strings.TrimSpace(string(body)))
 		if err != nil {
 			return nil, fail(authz.SignInInvalidToken, "userinfo's JWT is not signed with the provider's keys", resp.StatusCode)
 		}
-		body = payload
+		body, signed = payload, true
 	}
 	c, err := parseClaims(body)
 	if err != nil {
 		return nil, fail(authz.SignInProviderError, "userinfo's answer is not a JSON object", resp.StatusCode)
 	}
+	if signed {
+		if msg := p.checkSignedUserinfo(c); msg != "" {
+			return nil, fail(authz.SignInInvalidToken, msg, resp.StatusCode)
+		}
+	}
 	return c, nil
+}
+
+// checkSignedUserinfo checks the iss and aud of a signed userinfo answer
+// (OpenID Connect Core 5.3.2): iss, when it is there, is the issuer
+// exactly; aud, when it is there, names meshi's client ID. A claim that
+// is missing is accepted. It returns what is wrong, or "".
+func (p *Provider) checkSignedUserinfo(c claims) string {
+	if c.has("iss") {
+		iss, ok := c.str("iss")
+		if !ok {
+			return "userinfo's JWT has an iss that is not a string"
+		}
+		if iss != p.p.Issuer {
+			return fmt.Sprintf("userinfo's JWT has iss %q, not the issuer", idp.Clip(idp.Printable(iss), 128))
+		}
+	}
+	if c.has("aud") && !slices.Contains(c.strs("aud"), p.p.ClientID) {
+		return "userinfo's JWT has an aud without meshi's client ID"
+	}
+	return ""
 }
 
 // merge is the ID token's claims with userinfo's for what the ID token

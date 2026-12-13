@@ -173,3 +173,92 @@ func TestTooManyFailures(t *testing.T) {
 		t.Errorf("TooManyFailures: %+v", ae)
 	}
 }
+
+func TestThrottleKey(t *testing.T) {
+	for in, want := range map[string]string{
+		"192.0.2.1":                  "192.0.2.1",
+		"::ffff:192.0.2.1":           "192.0.2.1",
+		"2001:db8:1:2::1":            "2001:db8:1:2::/64",
+		"2001:db8:1:2:ffff:ffff:0:1": "2001:db8:1:2::/64",
+		"fe80::1%eth0":               "fe80::/64",
+		"::1":                        "::/64",
+		// The well-known NAT64 prefix (RFC 6052) embeds an IPv4 client.
+		"64:ff9b::192.0.2.1":      "192.0.2.1",
+		"64:ff9b::c000:202":       "192.0.2.2",
+		"64:ff9b::192.0.2.1%eth0": "192.0.2.1",
+		// Outside the /96, and the local-use prefix (RFC 8215): by /64.
+		"64:ff9b::1:c000:201":  "64:ff9b::/64",
+		"64:ff9b:1::192.0.2.1": "64:ff9b:1::/64",
+		"not an address":       "not an address",
+		"":                     "",
+	} {
+		if got := ThrottleKey(in); got != want {
+			t.Errorf("ThrottleKey(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// An IPv6 client usually holds a whole /64: its addresses share one
+// count. IPv4 addresses count one by one.
+func TestThrottleGroupsIPv6By64(t *testing.T) {
+	ctx := context.Background()
+	th, _, rec, _ := newTestThrottle(t, 3)
+	for i, a := range []string{"2001:db8:1:2::1", "2001:db8:1:2::2", "2001:db8:1:2:abcd::3"} {
+		if err := th.Fail(ctx, Origin{Address: a}); err != nil {
+			t.Fatalf("failure %d: %v", i+1, err)
+		}
+	}
+	ae := asAuthError(t, th.Check(ctx, Origin{Address: "2001:db8:1:2:ffff::9"}))
+	if ae.Status != http.StatusTooManyRequests {
+		t.Errorf("another address of the /64: %+v, want 429", ae)
+	}
+	if err := th.Check(ctx, Origin{Address: "2001:db8:1:3::1"}); err != nil {
+		t.Errorf("an address of the next /64: %v", err)
+	}
+	// The event names the address that was refused, not the prefix.
+	if ev := rec.Named(audit.Throttled); len(ev) != 1 || ev[0].Source.Address != "2001:db8:1:2:ffff::9" {
+		t.Errorf("auth.throttled %+v, want one with the refused address", ev)
+	}
+	// A refusal of another address of the /64 is counted, not recorded.
+	if th.Check(ctx, Origin{Address: "2001:db8:1:2::77"}) == nil {
+		t.Error("a third address of the /64 passed")
+	}
+	if ev := rec.Named(audit.Throttled); len(ev) != 1 {
+		t.Errorf("auth.throttled %d events, want one per /64 and window", len(ev))
+	}
+
+	for i, a := range []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"} {
+		if err := th.Fail(ctx, Origin{Address: a}); err != nil {
+			t.Fatalf("IPv4 failure %d: %v", i+1, err)
+		}
+	}
+	if err := th.Check(ctx, Origin{Address: "192.0.2.4"}); err != nil {
+		t.Errorf("IPv4 addresses share a count: %v", err)
+	}
+}
+
+// Behind a NAT64 gateway, IPv4 clients come in 64:ff9b::/96: each counts
+// as its IPv4 address, not with the gateway's /64.
+func TestThrottleKeysNAT64ByIPv4(t *testing.T) {
+	ctx := context.Background()
+	th, _, rec, _ := newTestThrottle(t, 3)
+	for i := range 3 {
+		if err := th.Fail(ctx, Origin{Address: "64:ff9b::192.0.2.1"}); err != nil {
+			t.Fatalf("failure %d: %v", i+1, err)
+		}
+	}
+	if err := th.Check(ctx, Origin{Address: "64:ff9b::192.0.2.2"}); err != nil {
+		t.Errorf("another IPv4 client of the gateway: %v", err)
+	}
+	if th.Check(ctx, Origin{Address: "64:ff9b::192.0.2.1"}) == nil {
+		t.Error("the throttled client passed")
+	}
+	// The event names the full address that was refused.
+	if ev := rec.Named(audit.Throttled); len(ev) != 1 || ev[0].Source.Address != "64:ff9b::192.0.2.1" {
+		t.Errorf("auth.throttled %+v, want one with the refused address", ev)
+	}
+	// The embedded client shares its count with itself over IPv4.
+	if th.Check(ctx, Origin{Address: "192.0.2.1"}) == nil {
+		t.Error("the throttled client passed over IPv4")
+	}
+}

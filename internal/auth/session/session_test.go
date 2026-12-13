@@ -753,6 +753,52 @@ func TestChangedRecordIsRefused(t *testing.T) {
 	}
 }
 
+// A record that fails its MAC is recorded on every request, and logged
+// at most once a minute, with the count of the lines held back.
+func TestMACWarningOnceAMinute(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	alice := e.user(t, "alice")
+	_, c, err := e.store.Create(ctx, NewSession{User: alice, Method: authv1alpha1.MethodLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := e.record(t, c.Name)
+	rec.Spec.Groups = []string{"admins"}
+	if err := e.api.Update(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	warnings := func() []string {
+		var out []string
+		for _, l := range e.logs.all() {
+			if strings.Contains(l, "a session record fails its MAC") {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+	for range 5 {
+		if _, err := e.check(c); err == nil {
+			t.Fatal("a changed record passed")
+		}
+		e.clock.Add(10 * time.Second)
+	}
+	if n := len(e.rec.Named(audit.SessionMACInvalid)); n != 5 {
+		t.Errorf("%d session.mac_invalid events, want one per request", n)
+	}
+	if w := warnings(); len(w) != 1 || !strings.Contains(w[0], `"skipped"=0`) {
+		t.Fatalf("WARNING lines %q, want one", w)
+	}
+	e.clock.Add(20 * time.Second)
+	if _, err := e.check(c); err == nil {
+		t.Fatal("a changed record passed")
+	}
+	w := warnings()
+	if len(w) != 2 || !strings.Contains(w[1], `"skipped"=4`) || !strings.Contains(w[1], c.Name) {
+		t.Errorf("WARNING lines %q, want a second a minute later with skipped 4", w)
+	}
+}
+
 // --- create
 
 func TestCreateUserSession(t *testing.T) {

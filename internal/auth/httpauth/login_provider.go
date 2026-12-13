@@ -82,9 +82,10 @@ func emailKey(provider, email string) string {
 // address may start in a minute.
 const ProviderStartsPerMinute = 30
 
-// startThrottle limits the provider sign-ins an address starts: a start
-// sets a login cookie and sends the browser to the provider, and costs
-// the provider a request.
+// startThrottle limits the provider sign-ins an address starts (an IPv6
+// address with its /64, token.ThrottleKey): a start sets a login cookie
+// and sends the browser to the provider, and costs the provider a
+// request.
 type startThrottle struct {
 	window   *ratelimit.Window
 	refusals *audit.Aggregator
@@ -108,13 +109,14 @@ func newStartThrottle(rec audit.Recorder, log logr.Logger, now func() time.Time)
 // too_many_failures error (the start redirects to the sign-in page with
 // that code).
 func (t *startThrottle) allow(ctx context.Context, o token.Origin) error {
-	res := t.window.Allow(o.Address)
+	key := token.ThrottleKey(o.Address)
+	res := t.window.Allow(key)
 	if res.Allowed {
 		return nil
 	}
 	token.CountThrottled(token.ThrottleProviderStart)
 	retry := fmt.Sprintf("%ds", ratelimit.RetryAfterSeconds(res.RetryAfter))
-	t.refusals.Record(ctx, o.Address, audit.Event{
+	t.refusals.Record(ctx, key, audit.Event{
 		Event:     audit.Throttled,
 		Outcome:   audit.Failure,
 		Actor:     audit.ActorOf(nil),
@@ -277,7 +279,7 @@ func (s *Service) handleCallback(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		// A forged cookie with a key ID newer than the ring ends here
 		// too, so the line is limited to one a minute.
-		if ok, held := s.unopened.allow(s.now()); ok {
+		if ok, held := s.unopened.Allow(s.now()); ok {
 			s.log.Error(err, "the login cookie could not be opened", "provider", id, "requestID", s.origin(r).RequestID, "skipped", held)
 		}
 		s.redirectSignInError(w, r, authz.CodeAuthUnavailable)
@@ -481,7 +483,9 @@ func userPrincipal(u *authv1alpha1.MeshiUser, id *idp.Identity) *authz.Principal
 // error when it may not: no_access (no binding names the person, and
 // nothing is written), identity_conflict (another subject of the
 // provider holds the pinned email), user_disabled, user_inactive. err is
-// a failure to read or write.
+// a failure to read or write. The user the cache finds is read past the
+// cache, which may be behind a disable or a delete made elsewhere; one
+// that is gone there is made again, as at a first sign-in.
 func (s *Service) providerUser(ctx context.Context, r *http.Request, c *config.Config, id *idp.Identity) (*authv1alpha1.MeshiUser, *idp.Error, error) {
 	now := s.now()
 	snap := s.snapshot()
@@ -491,8 +495,11 @@ func (s *Service) providerUser(ctx context.Context, r *http.Request, c *config.C
 	}
 	var u *authv1alpha1.MeshiUser
 	if len(users) > 0 {
-		u = &users[0]
-	} else {
+		if u, err = s.ownProviderUser(ctx, users[0].Name, id); err != nil {
+			return nil, nil, err
+		}
+	}
+	if u == nil {
 		if snap == nil || len(snap.Matching(identityPrincipal(id), now)) == 0 {
 			return nil, s.noAccess(id), nil
 		}

@@ -9,7 +9,8 @@
 // function, for tests, and keep at most a fixed number of keys: when one
 // more comes, the least recently used key is forgotten, and starts afresh
 // when it comes back. The cap bounds memory, not guessing: someone with
-// many addresses can push their own out of the table.
+// many addresses can push their own out of the table. A LogLimiter lets a
+// log line through once a minute and counts the rest.
 package ratelimit
 
 import (

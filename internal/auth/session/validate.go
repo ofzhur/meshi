@@ -104,7 +104,10 @@ type CheckOptions struct {
 //     session_ended, absolute or idle);
 //   - the user exists with the UID of the record, is enabled and active,
 //     and has the credential generation of the record (401 session_ended,
-//     user_deleted, user_disabled or credentials_changed); a token
+//     user_deleted, user_disabled or credentials_changed); for a name
+//     under 60 seconds old, a user the cache lacks or holds as it was
+//     before the sign-in (another UID, a lower generation) is read on the
+//     API server, within the live-read limit; a token
 //     session's token has the fingerprint of the record (401
 //     session_ended, token_rotated).
 //
@@ -129,7 +132,11 @@ func (s *Store) Check(ctx context.Context, value string, opts CheckOptions) (*Se
 		return nil, keyError(err)
 	}
 	if !macEqual(rec.Spec.MAC, RecordMAC(macKey, rec.Name, &rec.Spec)) {
-		s.log.Info("WARNING: a session record fails its MAC; it was not written by meshi", "session", rec.Name)
+		// A forged or copied record can be sent on every request: the
+		// line is limited to one a minute, the audit event is not.
+		if ok, held := s.macWarnings.Allow(now); ok {
+			s.log.Info("WARNING: a session record fails its MAC; it was not written by meshi", "session", rec.Name, "skipped", held)
+		}
 		s.rec.Record(ctx, audit.Event{
 			Event: audit.SessionMACInvalid, Outcome: audit.Failure,
 			Actor:  audit.Actor{Name: authz.NameAnonymous, Kind: string(authz.KindAnonymous)},
@@ -215,10 +222,12 @@ func (s *Store) getSession(ctx context.Context, name string, live bool) (*authv1
 	return nil, ended(authz.ReasonRevoked, nil)
 }
 
-// getUser reads a session's user from the cache; when it is not there
-// and live (a user made at this sign-in on another replica), from the
-// API server within the live-read limit. A user that is gone is
-// session_ended, user_deleted.
+// getUser reads a session's user from the cache; when it is not there,
+// or is there as it was before the sign-in (another UID, a lower
+// credential generation: the sign-in on another replica made the user
+// or raised its generation a moment ago), and live, from the API server
+// within the live-read limit. A user that is gone is session_ended,
+// user_deleted.
 func (s *Store) getUser(ctx context.Context, rec *authv1alpha1.MeshiSession, live bool) (*authv1alpha1.MeshiUser, error) {
 	ref := rec.Spec.User
 	if ref == nil {
@@ -228,9 +237,10 @@ func (s *Store) getUser(ctx context.Context, rec *authv1alpha1.MeshiSession, liv
 	key := client.ObjectKey{Namespace: s.ns, Name: ref.Name}
 	err := s.client.Get(ctx, key, u)
 	if err == nil {
-		return u, nil
-	}
-	if !apierrors.IsNotFound(err) {
+		if !live || s.api == nil || (u.UID == ref.UID && u.Status.CredentialGeneration >= rec.Spec.CredentialGeneration) {
+			return u, nil
+		}
+	} else if !apierrors.IsNotFound(err) {
 		s.log.Error(err, "cannot read a user from the cache", "user", ref.Name)
 		return nil, unavailable()
 	}

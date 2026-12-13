@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -321,6 +322,55 @@ func TestUserinfoAsJWT(t *testing.T) {
 	}
 	if id == nil || id.Passed() {
 		t.Error("the failed check is not recorded")
+	}
+}
+
+// A signed userinfo answer that holds iss must hold the issuer's, and
+// one that holds aud must name meshi's client ID (OpenID Connect Core
+// 5.3.2). Without them it is accepted, as is a JSON answer.
+func TestUserinfoJWTIssuerAndAudience(t *testing.T) {
+	m := newMini(t, nil)
+	p := m.build(t, m.provider())
+	base := m.srv.URL
+	for _, tc := range []struct {
+		name   string
+		claims map[string]any
+		jwt    bool
+		ok     bool
+	}{
+		{"no iss, no aud", map[string]any{}, true, true},
+		{"the issuer and meshi", map[string]any{"iss": base, "aud": "meshi"}, true, true},
+		{"meshi among audiences", map[string]any{"iss": base, "aud": []string{"other", "meshi"}}, true, true},
+		{"a null aud", map[string]any{"aud": nil}, true, true},
+		{"another issuer", map[string]any{"iss": "https://evil.example"}, true, false},
+		{"the issuer with a slash", map[string]any{"iss": base + "/"}, true, false},
+		{"a number as iss", map[string]any{"iss": 7}, true, false},
+		{"another audience", map[string]any{"aud": "other"}, true, false},
+		{"audiences without meshi", map[string]any{"aud": []string{"other", "third"}}, true, false},
+		{"an empty audience list", map[string]any{"aud": []string{}}, true, false},
+		{"JSON with another issuer", map[string]any{"iss": "https://evil.example", "aud": "other"}, false, true},
+	} {
+		m.update(func(m *mini) {
+			m.userinfo = map[string]any{"groups": []string{"meshi-users"}}
+			maps.Copy(m.userinfo, tc.claims)
+			m.userinfoJWT = tc.jwt
+		})
+		id, err := m.exchange(t, p)
+		if tc.ok {
+			if err != nil {
+				t.Errorf("%s: %v", tc.name, err)
+			} else if !slices.Equal(id.Groups, []string{"meshi-users"}) {
+				t.Errorf("%s: groups %q, want userinfo's", tc.name, id.Groups)
+			}
+			continue
+		}
+		var e *idp.Error
+		if !errors.As(err, &e) || e.Code != authz.SignInInvalidToken || e.Check != "userinfo" {
+			t.Errorf("%s: %v, want invalid_token at the userinfo check", tc.name, err)
+		}
+		if id == nil || id.Passed() {
+			t.Errorf("%s: the failed check is not recorded", tc.name)
+		}
 	}
 }
 

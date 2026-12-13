@@ -207,10 +207,19 @@ func principalName(p *authz.Principal) string {
 }
 
 // answer answers a handler's error: logged when it is the server's
-// fault, recorded as access.denied when it refuses a permission.
+// fault, recorded as access.denied when it refuses a permission. A 503
+// auth_unavailable answers every request while the keyring or the cache
+// cannot be read, and the keyring logs why: its line comes at most once a
+// minute, with the count of the ones held back.
 func (s *Server) answer(w http.ResponseWriter, r *http.Request, err error) {
 	ae := asAPIError(err)
-	if ae.Status >= http.StatusInternalServerError {
+	switch {
+	case ae.Status < http.StatusInternalServerError:
+	case ae.Code == authz.CodeAuthUnavailable:
+		if ok, skipped := s.unavailableLog.Allow(s.now()); ok {
+			s.opts.Log.Error(err, "API request failed", "method", r.Method, "path", r.URL.Path, "requestID", requestID(r), "skipped", skipped)
+		}
+	default:
 		s.opts.Log.Error(err, "API request failed", "method", r.Method, "path", r.URL.Path, "requestID", requestID(r))
 	}
 	if ae.denial != nil || ae.Status == http.StatusForbidden {
