@@ -50,8 +50,9 @@ diff -r config/crd/bases "$CHART/files/crds" >/dev/null ||
 step "JSON schemas of the CRDs for kubeconform"
 go run ./hack/crdschema -out "$work/schemas" config/crd/bases/*.yaml
 
+# command: with KUBECONFORM=kubeconform, the function must not call itself.
 kubeconform() {
-	"$KUBECONFORM" -strict -ignore-missing-schemas -summary \
+	command "$KUBECONFORM" -strict -ignore-missing-schemas -summary \
 		-kubernetes-version "$K8S_VERSION" \
 		-schema-location default \
 		-schema-location "$work/schemas/{{ .ResourceKind }}_{{ .ResourceAPIVersion }}.json" \

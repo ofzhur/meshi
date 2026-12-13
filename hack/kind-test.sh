@@ -46,7 +46,8 @@ fail() {
 	echo "kind-test: $*" >&2
 	exit 1
 }
-kubectl() { $KUBECTL "$@"; }
+# command: with KUBECTL=kubectl, the function must not call itself.
+kubectl() { command $KUBECTL "$@"; }
 
 created=
 cleanup() {
