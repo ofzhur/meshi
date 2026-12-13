@@ -274,7 +274,6 @@ docs/                documentation
 ## Development
 
 ```console
-$ git clone https://github.com/ofzhur/ump.git     # go.mod replaces ump with ../ump for now
 $ git clone https://github.com/ofzhur/meshi.git && cd meshi
 $ make ui-deps ui-build   # the web UI, embedded into the binary
 $ make test               # Go tests, envtest suites included

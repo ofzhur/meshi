@@ -4,12 +4,10 @@ go 1.26.0
 
 toolchain go1.26.9
 
-replace github.com/ofzhur/ump => ../ump
-
 require (
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/go-logr/logr v1.4.3
-	github.com/ofzhur/ump v0.0.0-00010101000000-000000000000
+	github.com/ofzhur/ump v0.10.1-0.20261213065212-65bcb278285c
 	github.com/prometheus/client_golang v1.24.0
 	github.com/prometheus/client_model v0.6.2
 	go.uber.org/zap v1.27.1

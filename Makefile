@@ -152,9 +152,11 @@ chart-package: tool-helm ## Package the chart into out/ (version: RELEASE_VERSIO
 release-manifests: tool-helm ## Render clusterctl's infrastructure-components.yaml and metadata.yaml into out/.
 	HELM=$(HELM) VERSION=$(RELEASE_VERSION) hack/release-manifests.sh
 
+# The kind test's image has no attestation manifests: kind load cannot
+# import an image index whose attestation blobs docker save leaves out.
 .PHONY: kind-test
 kind-test: tool-helm ## Build the image, install the chart into a kind cluster and check it (hack/kind-test.sh).
-	$(MAKE) $(if $(UMP_REPLACED),docker-build-dev,docker-build) IMG=$(KIND_IMG)
+	BUILDX_NO_DEFAULT_ATTESTATIONS=1 $(MAKE) $(if $(UMP_REPLACED),docker-build-dev,docker-build) IMG=$(KIND_IMG)
 	HELM=$(HELM) KIND=$(KIND) IMG=$(KIND_IMG) hack/kind-test.sh
 
 .PHONY: help

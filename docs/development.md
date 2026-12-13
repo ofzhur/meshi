@@ -28,25 +28,30 @@ tools.
 ### ump next to meshi
 
 meshi talks to ISPs through [ump](https://github.com/ofzhur/ump)'s
-provider layer (`github.com/ofzhur/ump/pkg/provider`). While both are
-developed together, `go.mod` replaces the module with a checkout next to
-meshi's:
+provider layer (`github.com/ofzhur/ump/pkg/provider`). `go.mod` requires
+ump like any other module; until ump tags a release with that layer, the
+requirement is a pseudo-version of ump's `main`.
 
-```
-replace github.com/ofzhur/ump => ../ump
-```
-
-so check both out side by side:
+To change both at once, check ump out next to meshi and replace the
+module with it for as long as you work on both:
 
 ```console
 $ git clone https://github.com/ofzhur/ump.git
 $ git clone https://github.com/ofzhur/meshi.git
 $ cd meshi
+$ go mod edit -replace github.com/ofzhur/ump=../ump
 ```
 
-CI does the same (`.github/actions/checkout-ump`; the repository variable
-`UMP_REF` picks ump's branch). Before a release the replace goes and
-`go.mod` requires a released ump ([releasing](#releasing)).
+CI follows such a replace (`.github/actions/checkout-ump` checks ump out
+next to meshi; the repository variable `UMP_REF` picks ump's branch).
+Before merging, require the ump commit or release instead:
+
+```console
+$ go mod edit -dropreplace=github.com/ofzhur/ump
+$ go get github.com/ofzhur/ump@<commit or vA.B.C> && go mod tidy
+```
+
+A release needs a released ump ([releasing](#releasing)).
 
 ## Make targets
 
@@ -286,19 +291,19 @@ image on `gcr.io/distroless/static:nonroot` as user 65532. Multi-arch:
 $ docker buildx build --platform linux/amd64,linux/arm64 -t <registry>/meshi:dev .
 ```
 
-While `go.mod` replaces ump, `make docker-build` refuses to build (a
-release image builds against a published ump); `make docker-build-dev`
-passes `--build-context ump=../ump`, which fills the Dockerfile's
-otherwise empty stage `ump`.
+While `go.mod` replaces ump with `../ump`, `make docker-build` refuses
+to build (a release image builds against a published ump); `make
+docker-build-dev` passes `--build-context ump=../ump`, which fills the
+Dockerfile's otherwise empty stage `ump`.
 
 The base images (`node:22-alpine`, `golang:1.26`,
 `gcr.io/distroless/static:nonroot`) are pinned by the digest of their
 multi-arch index, so a build uses the same images until the `Dockerfile`
 changes. Dependabot (`.github/dependabot.yml`) opens weekly pull
-requests with new digests, and with updates of the actions and the UI's
-npm packages. A new Go or Node.js version, and the Go modules (which
-Dependabot cannot resolve while `go.mod` replaces ump), are updated by
-hand.
+requests with new digests, and with updates of the actions, the Go
+modules and the UI's npm packages. A new Go or Node.js version is
+updated by hand. Dependabot cannot resolve the Go modules while `go.mod`
+replaces ump with `../ump`.
 
 ## CI
 
