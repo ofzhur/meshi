@@ -1,0 +1,35 @@
+{{/*
+Copyright 2026 Oleg Zhurko
+Author: Oleg Zhurko <oleg@zhurko.de>
+SPDX-License-Identifier: Apache-2.0
+
+The API and the UI (http), and the metrics when asked for or scraped by
+the ServiceMonitor.
+*/}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "meshi.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "meshi.labels" . | nindent 4 }}
+    app.kubernetes.io/component: manager
+  {{- with .Values.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.type }}
+  selector:
+    {{- include "meshi.managerSelectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http
+      protocol: TCP
+    {{- if and .Values.metrics.enabled (or .Values.metrics.service.enabled .Values.metrics.serviceMonitor.enabled) }}
+    - name: metrics
+      port: 8082
+      targetPort: metrics
+      protocol: TCP
+    {{- end }}

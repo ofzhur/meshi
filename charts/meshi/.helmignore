@@ -1,0 +1,19 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# Patterns to leave out of the packaged chart.
+.DS_Store
+.git/
+.gitignore
+*.swp
+*.bak
+*.tmp
+*.orig
+*~
+.idea/
+.vscode/
+# helm-docs' template; the rendered README.md is packaged.
+README.md.gotmpl
+# value sets the CI renders the chart with
+ci/

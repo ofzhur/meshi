@@ -1,0 +1,472 @@
+<!--
+Copyright 2026 Oleg Zhurko
+Author: Oleg Zhurko <oleg@zhurko.de>
+SPDX-License-Identifier: Apache-2.0
+-->
+
+# Concepts
+
+meshi keeps an inventory of the servers your ISP accounts hold. This
+page explains the model behind it: the two kinds of object, who changes
+what, when meshi talks to an ISP, how operations are asked for and
+recorded, where hardware facts come from, and what meshi never does by
+itself. The tasks are in [ISP accounts](accounts.md) and
+[hosts](hosts.md); every field is in the [resource
+reference](reference.md).
+
+## Accounts and hosts
+
+meshi has two custom resources, both namespaced, in the API group
+`infrastructure.cluster.x-k8s.io`, version `v1alpha1`:
+
+| Kind | Short name | One per | Created by | Holds |
+|---|---|---|---|---|
+| `MeshiAccount` | `macct` | ISP account | you: kubectl, GitOps, the UI or the API | the provider type, the credentials Secret's name, the sync interval, labels for its hosts, SSH inspection settings |
+| `MeshiHost` | `mhost` | server of an account | meshi's sync worker | what the provider says of the server, its hardware, its phase, its last operation; your labels, maintenance flag and description |
+
+Kubernetes is the database; there is no other store. `kubectl get
+mhost` is the inventory, the UI and the [REST API](api.md) show and
+change the same objects, and Kubernetes RBAC and audit logging apply to
+all of it.
+
+### Accounts
+
+An account is one set of credentials for one provider:
+
+- `hetzner-robot`: a Robot web service user. The account lists the
+  dedicated servers of that Robot account.
+- `hetzner-cloud`: an API token of one Hetzner Cloud project. The
+  account lists the servers of that project; for several projects you
+  create one account each.
+
+The credentials are in a Secret in the account's namespace, named by
+`spec.credentialsRef`; the account refers to it and never copies it.
+meshi reads the Secret at every sync and before every operation, so
+new credentials are used from then on. `spec.type` is fixed when the
+account is created.
+[ISP accounts](accounts.md) explains how to create the credentials, the
+Secret and the account.
+
+meshi builds the account's provider with
+[ump](https://github.com/ofzhur/ump), the library that talks to the
+ISPs, and reports in the account's status:
+
+- condition `Ready`: the credentials were read, the provider was
+  built, and the ISP did not refuse the credentials (a listing that
+  gets HTTP 401 makes it `False`, reason `AuthenticationFailed`);
+- condition `Synced`: the last listing went through;
+- `capabilities`: what ump says the provider can do (`inventory`,
+  `describe`, `rename`, `rdns`, `power`, `rescue`, `hardware`). In step
+  1 meshi uses `inventory`, `describe`, `hardware` and `power`.
+
+### Hosts
+
+A host is one server of one account, in the account's namespace. Its
+name is the account's name and the server's ID joined by a hyphen:
+`robot-main-2345678` is Robot server number 2345678 of the account
+`robot-main`, `cloud-main-100001` is Cloud server 100001 of
+`cloud-main`. The server's name at the provider (`worker-07`) is in
+`status.provider.serverName`; it can change and need not be unique,
+while the ID stays the same for the server's life at the provider.
+
+The spec is intent, the status is observation:
+
+- `spec.accountRef` and `spec.serverID` say which server the host is.
+  The sync worker sets them when it creates the host; they cannot
+  change afterwards.
+- `spec.maintenance` and `spec.description` are yours.
+- `spec.consumerRef` belongs to the provisioning controller of
+  [step 2](#step-2-hosts-for-clusters).
+- `status` is meshi's: what the provider's listing says (server name,
+  product, location, provider status, addresses, power, price), the
+  hardware, the provider's details, when the server was first and last
+  seen, the last operation, the state of the SSH inspection, the
+  conditions `Listed`, `Described` and `Inspected`, and the phase.
+
+## The sync worker
+
+The sync worker keeps each account's hosts current. A sync of an
+account:
+
+1. Builds the account's provider, or reuses the one it built before if
+   neither the account nor its Secret changed. If that fails (the
+   Secret is missing, unreadable or lacks a key), the account becomes
+   `Ready=False` with a reason and a message naming the problem, and
+   `Synced=False` with reason `ProviderNotReady`; the sync stops there.
+2. Lists the account's servers through ump. If the listing fails (bad
+   credentials, a rate limit, the ISP's API down), the account becomes
+   `Synced=False` with a reason (`AuthenticationFailed`, `RateLimited`
+   or `ListFailed`) and the error in `status.lastSyncError`, and its
+   hosts are left exactly as they are. Refused credentials (HTTP 401)
+   make `Ready=False` with reason `AuthenticationFailed` as well.
+3. For every server in the listing, creates its host if there is none,
+   with the system labels, the account's `hostLabels` and an owner
+   reference to the account. It then updates the host: its system
+   labels and `hostLabels` (a key the account dropped, or whose value
+   is no valid label value, is removed), and in its status the
+   provider's facts,
+   addresses, power, price, `lastSeen` (and `firstSeen` the first
+   time), condition `Listed=True` and the phase. A host whose details
+   were never read gets a `refresh` request, at every sync until one
+   goes through, so that the host controller reads its details and
+   hardware. With the account's `spec.inspection.auto` set, a host may
+   also get an `inspect` request
+   ([below](#requests-meshi-makes-by-itself)).
+4. For every host of the account that the listing did not have: sets
+   condition `Listed=False` (reason `NotListed`) and phase `Missing`.
+   The host is not deleted.
+5. Records the sync in the account's status: `Synced=True` (reason
+   `Synced`), `lastSyncTime`, `lastSyncAttempt`, `hosts` (the number
+   of servers listed), `capabilities`, and `observedGeneration`, the
+   generation of the spec the sync started from.
+
+A host you delete while its account syncs does not fail the sync; the
+next sync creates it again. At most two accounts sync at the same
+time.
+
+A sync only reads. Power comes from the server's status in the listing:
+`running` is `on`, `off` is `off`, anything else is `unknown`.
+
+The sync worker records Kubernetes events on the account when a sync
+fails (with the condition's reason), when it finds new servers
+(`HostsDiscovered`) and when servers are no longer listed
+(`HostsMissing`), and on each host that goes missing (`NotListed`).
+The [resource reference](reference.md#events) lists every event meshi
+records.
+
+### When a sync runs
+
+| Trigger | When |
+|---|---|
+| The schedule | `syncInterval` after the last successful sync: the account's `spec.syncInterval`, or else the manager's default of 15 minutes (`--default-sync-interval`); never more often than once a minute (Kubernetes refuses a shorter `syncInterval`, and meshi treats one stored earlier as a minute) |
+| A sync request | at once, when the account's `meshi.zhurko.de/sync-requested` annotation gets a new value, even during the wait after a rate limit |
+| A change to the account's spec | at once; resuming a paused account is such a change. A change made while a sync runs starts another sync as soon as that one ends. |
+| A failed sync | after a backoff: 10 seconds after the first failure, doubling with each further one, at most the sync interval; 5 minutes after a rate limit (HTTP 429, or Robot's `RATE_LIMIT_EXCEEDED`) |
+| A paused account | never; the account shows `Synced=False` with reason `Paused` until you resume it |
+
+The account's status keeps when the last sync ran
+(`lastSyncAttempt`), so a restart of meshi does not reset the
+schedule.
+
+### Sync requests
+
+To sync an account now, give its `meshi.zhurko.de/sync-requested`
+annotation a new value. Any value that differs from the last one does;
+the current time is a good one:
+
+```console
+$ kubectl annotate macct robot-main --overwrite \
+    meshi.zhurko.de/sync-requested="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+```
+
+**Sync now** in the UI and the API's `POST
+/api/v1/accounts/{namespace}/{name}/sync` write the same annotation.
+`status.lastSyncRequest` records the value the last sync answered, so
+you can tell whether your request has been served.
+
+### Rate limits and intervals
+
+Each sync costs requests at the ISP. Hetzner Robot allows 200 requests
+an hour per account, and a Robot listing costs one request plus one per
+ready server: at the default 15 minutes, an account with 40 servers
+spends 164 requests an hour on listings alone. Refreshes and power operations
+spend Robot requests too, a few each. Give large Robot accounts a
+longer `syncInterval`; [ISP accounts](accounts.md#rate-limit-and-sync-interval)
+has the numbers per provider.
+
+meshi also runs at most two ISP calls of one account at a time, so a
+burst of operations does not use up a limit in a moment. A `refresh`
+or power operation that the ISP refuses for its rate limit does not
+fail: it waits 5 minutes and runs again ([operation
+states](#operation-states)).
+
+## Phases
+
+A host's phase says where it is in its life in the inventory. meshi
+computes it; you change it only through what it is computed from
+(`spec.maintenance`, and in step 2 `spec.consumerRef`).
+
+```mermaid
+stateDiagram-v2
+  direction LR
+  [*] --> Pending: first listed
+  Pending --> Available: details read
+  Pending --> Maintenance: maintenance on
+  Available --> Maintenance: maintenance on
+  Maintenance --> Available: maintenance off
+  Maintenance --> Pending: maintenance off, details never read
+  Available --> Claimed: consumerRef set (step 2)
+  Claimed --> Available: consumerRef cleared
+  Pending --> Missing: not listed
+  Available --> Missing: not listed
+  Maintenance --> Missing: not listed
+  Claimed --> Missing: not listed
+  Missing --> Available: listed again
+  Missing --> [*]: deleted
+```
+
+| Phase | Means | Entered when | Left when |
+|---|---|---|---|
+| `Pending` | listed, details not read yet | the sync worker creates the host | the first `refresh` succeeds (`status.detailsUpdated` is set), maintenance is turned on, or a listing lacks it |
+| `Available` | listed and described, free to be provisioned | the first refresh succeeded; maintenance is turned off; a consumer releases the host; a missing host is listed again | maintenance is turned on, the host is claimed, or a listing lacks it |
+| `Maintenance` | taken out of provisioning by an operator | you set `spec.maintenance: true` | you set it to `false`, or a listing lacks it |
+| `Claimed` | a consumer (in step 2 a `MeshiMachine`) holds the host | `spec.consumerRef` is set | `spec.consumerRef` is cleared, or a listing lacks it |
+| `Missing` | the account's last successful listing did not have the server | a successful sync does not list it (`Listed=False`) | a later sync lists it again, or you delete the host |
+
+The phase is the first of these that applies:
+
+1. `Missing` when condition `Listed` is `False`;
+2. `Claimed` when `spec.consumerRef` is set;
+3. `Maintenance` when `spec.maintenance` is true;
+4. `Pending` when the details were never read;
+5. `Available` otherwise.
+
+So a host that is listed again returns to whatever the rest says
+(`Maintenance` if you had put it in maintenance), maintenance on a
+claimed host leaves it `Claimed`, and maintenance on a host that was
+never described is `Maintenance`, then `Pending` again when you turn
+it off. Only a successful listing makes a host `Missing`: a sync that
+fails leaves every host as it was.
+
+meshi writes the phase to `status.phase` whenever it updates the
+host's status and whenever the host's spec changes. The API and the UI
+compute it from the object when they answer, so right after you change
+`spec.maintenance` they can be a moment ahead of `kubectl get`.
+
+## Operations
+
+Anything that changes a server, or reads more of it than the listing
+does, is an operation:
+
+| Action | Does |
+|---|---|
+| `refresh` | reads the provider's details of the server and the hardware the provider states |
+| `inspect` | logs in over SSH and reads the hardware (read-only commands) |
+| `power-on` | switches the server on |
+| `power-off` | asks the operating system to shut down (ACPI) |
+| `power-off-hard` | cuts the power |
+| `reboot` | asks the operating system to reboot (ACPI) |
+| `reset` | resets the server (hard) |
+
+What each does per provider, and when it is refused, is in
+[hosts](hosts.md#operations).
+
+### Requests in annotations
+
+An operation is asked for by writing an operation request, a small JSON
+object, into the host's `meshi.zhurko.de/operation` annotation:
+
+```json
+{"id": "6f1c0f3e9b2a4d1e", "action": "reboot", "requestedBy": "admin", "requestedAt": "2026-12-12T10:01:00Z", "force": false}
+```
+
+The UI, the API and `kubectl annotate` all do this. The host
+controller, which runs in the elected leader only, picks the request
+up, runs it through ump (or over SSH for `inspect`), records how it
+went in the host's `status.lastOperation`, and removes the annotation.
+
+This keeps operations out of HTTP handlers: any replica of the API can
+take a request and the leader runs it once; the request and its outcome
+are in the object, where kubectl, the UI and the audit log see them;
+and a restart of meshi does not lose a request.
+
+### Operation states
+
+```mermaid
+stateDiagram-v2
+  direction LR
+  [*] --> Pending: requested
+  Pending --> Running: started
+  Running --> Pending: rate limit, again in 5 minutes
+  Running --> Succeeded
+  Running --> Failed
+  Pending --> Failed: refused, malformed or withdrawn
+```
+
+| State | Means |
+|---|---|
+| `Pending` | asked for, not started. The API answers a request with it, and shows it as the host's `lastOperation` at once; the host's `status.lastOperation` shows the request once the host controller takes it up (until then the operation before it). A request on a paused account waits in it, with a message saying so, until the account is resumed; a `refresh` or power operation that hit the ISP's rate limit waits in it for 5 minutes and runs again. |
+| `Running` | the host controller is running it; `startedAt` is set |
+| `Succeeded` | it went through; `finishedAt` is set |
+| `Failed` | it did not go through, it was refused, or it was withdrawn or interrupted; `message` says why |
+
+The rules:
+
+- **One request per host at a time.** While a host has the annotation,
+  the API refuses another request (`409`), and `kubectl annotate`
+  without `--overwrite` refuses too.
+- **Several hosts at once.** Up to `--max-concurrent-operations` (4 by
+  default) operations run at the same time, each on its own host, and
+  at most two ISP calls of one account at a time.
+- **A time limit.** An operation may take 10 minutes, an SSH
+  inspection 60 seconds of it.
+- **A request is its ID.** When `status.lastOperation` already holds a
+  finished operation with the request's ID, the host controller only
+  removes the annotation. A new request needs a new ID.
+- **Restarts repeat what is safe to repeat.** If meshi stops while an
+  operation runs (an upgrade, a new leader, a crash), the request is
+  still there and the next leader takes it up: `refresh`, `inspect`,
+  `power-on`, `power-off` and `power-off-hard` run again, as a second
+  run does no harm. A `reboot` or `reset` may already have reached the
+  ISP, and a second one would reboot the server again, so it is not
+  sent again: it ends `Failed` with a message beginning `interrupted:`.
+  Check the server and ask again if it is still needed.
+- **Withdrawing.** Removing the annotation of a request that has not
+  run ends it as `Failed` (`cancelled: the request was removed before
+  the operation ran`). An operation that is running runs to its end.
+- **Checks.** The host's account must exist; a power action on a
+  `Claimed` host needs `force`; `inspect` needs inspection settings on
+  the account and an IPv4 address on the host; `refresh` needs the
+  provider's `describe` capability and the power actions its `power`
+  capability. The API refuses such a request at once (all but the
+  missing IPv4 address, which fails the inspection); a request written
+  with kubectl is checked by the host controller and ends as `Failed`
+  with a message.
+
+### Requests meshi makes by itself
+
+meshi asks for two operations on its own, and both only read. The
+sync worker writes them as requests like anyone else's, with
+`requestedBy: meshi`, and only on a host that has no request waiting:
+
+- `refresh` for a host whose details were never read: when the sync
+  worker creates the host, and again at every sync until a refresh goes
+  through. This moves new hosts from `Pending` to `Available`.
+- `inspect`, when the account's `spec.inspection.auto` is set, for a
+  host that is listed, on, has an IPv4 address, has had its details
+  read, has no hardware from an inspection yet, is not claimed, and
+  whose last inspection did not fail within the last hour. Each sync
+  asks for the hosts that are due.
+
+## Hardware facts
+
+`status.hardware` holds what meshi knows of a host's hardware: the
+architecture, the CPU (model, cores, threads, type), the memory, the
+disks, the network interfaces, the provider's text the facts were read
+from, when they were collected, and their source:
+
+| Source | Read from | For | Knows |
+|---|---|---|---|
+| `catalog` | the provider's product catalog | `hetzner-robot` | the CPU model and cores, the memory, a disk per drive with size and type, the architecture (`arm64` for the RX line, else `amd64`), the product's description lines |
+| `api` | the provider's API | `hetzner-cloud` | the server type's vCPUs and their type (`shared`, `dedicated`), the memory, the architecture, the local disk (NVMe, at the size of the server's primary disk); Hetzner names no CPU model |
+| `ssh` | an SSH inspection of the server | any account with inspection settings | the architecture, the CPU model, cores and threads, the memory installed, every disk with its kernel name, size, type, model and serial, the physical network interfaces with MAC address and link speed |
+
+The sources rank `ssh` over `api` over `catalog`. A `refresh` never
+replaces facts of a higher source; an inspection replaces any. Once a
+host has been inspected, its hardware changes only with the next
+inspection.
+
+The catalog describes a product as it is sold: a drive added to a
+server after it was ordered is not in it, and a server bought at
+Hetzner's server auction, or one of a product no longer sold, is not
+in the catalog at all. Such a host has no hardware until it is
+inspected; its `refresh` still succeeds. The catalog and the API count
+memory in 1024-based units (`64Gi`) and disk sizes in 1000-based units
+as drives are sold (`512G`); an inspection records the sizes in bytes
+as the kernel reports them.
+
+## Labels
+
+A host's labels come from three places:
+
+| Kind | Keys | Set by | Changed by |
+|---|---|---|---|
+| System labels | under `meshi.zhurko.de/` | the sync worker, at every sync | nobody else: the API refuses these keys, and the sync worker sets them back |
+| Account host labels | the keys of the account's `spec.hostLabels` | the sync worker, from the account, at every sync | changing the account: new keys are set at the next sync, and keys you remove from `hostLabels` (or whose value is no valid label value) are removed from the hosts. The sync worker keeps the keys it applied in the host's `meshi.zhurko.de/host-labels` annotation. |
+| Operator labels | anything else | you, with `kubectl label`, the UI or the API | you |
+
+The system labels describe the server, so that selectors can find
+hosts by what they are:
+
+| Label | Value | Example |
+|---|---|---|
+| `meshi.zhurko.de/account` | the account's name | `robot-main` |
+| `meshi.zhurko.de/provider` | the provider type | `hetzner-robot` |
+| `meshi.zhurko.de/server-id` | the server's ID at the provider | `2345678` |
+| `meshi.zhurko.de/kind` | `bare-metal` or `cloud` | `bare-metal` |
+| `meshi.zhurko.de/location` | the datacenter or location, lower-cased | `fsn1-dc14` |
+| `meshi.zhurko.de/product` | the product or server type | `AX41-NVMe` |
+| `meshi.zhurko.de/arch` | the CPU architecture | `amd64` |
+
+A label whose value meshi does not know is left out. The architecture
+comes from the listing where the provider states it (Hetzner Cloud,
+Robot's RX line), else from the hardware facts (the host controller
+sets the label when an operation finds the architecture), so a Robot
+host gets `meshi.zhurko.de/arch` with its first refresh, or, when its
+product is not in Robot's catalog, with its first inspection. The [resource
+reference](reference.md#system-labels) says how values are made fit
+for labels.
+
+Keys under `meshi.zhurko.de/` are meshi's: Kubernetes and the API
+refuse them in an account's `hostLabels`, the API refuses them in
+label changes of a host, and the sync worker does not apply them from
+`hostLabels`. Use `hostLabels` for a
+label every host of an account should have (`env: prod`), and operator
+labels for single hosts (`role: worker`). Do not use the same key in
+both: at every sync the account's value replaces the host's.
+
+## Ownership and deletion
+
+- Every host has an owner reference to its account, as the account's
+  controller. Deleting an account makes the Kubernetes garbage
+  collector delete its hosts. The API and the UI refuse to delete an
+  account while one of its hosts is claimed (`409`); kubectl does not
+  check.
+- The Secrets the API or the UI created for an account
+  (`<account>-credentials`, `<account>-ssh`, labeled
+  `meshi.zhurko.de/managed-by: meshi` and `meshi.zhurko.de/account`)
+  are owned by the account and go with it. Secrets you created
+  yourself stay.
+- Nothing changes at the ISP: the servers keep running, the
+  credentials stay valid. To stop syncing for a while without losing
+  the inventory, pause the account instead.
+- Deleting a single host removes it from the inventory, nothing more.
+  If its account still lists the server, the next sync creates the
+  host again, as a new object: `Pending`, without your labels,
+  description and maintenance flag, its last operation and its
+  recorded SSH host key. See [hosts](hosts.md#removing-a-host).
+- meshi puts no finalizers on its objects in step 1; deleting an
+  account or a host is not held up by meshi.
+
+## What meshi never does by itself
+
+- **Delete a host.** A server that is gone from its account's listing
+  makes its host `Missing`; only you delete hosts, or the garbage
+  collector when you delete the account.
+- **Switch power.** A sync only reads the power state. Power changes
+  only on an operation request that someone made.
+- **Change a server.** An inspection logs in and runs read-only
+  commands, and only on request or when the account's `auto` is set.
+  It never accepts an SSH host key that differs from the one it
+  recorded first.
+- **Change anything at the ISP during a sync.** Renaming, reverse DNS,
+  rescue systems, reinstalling, cancelling: ump can do some of these
+  for its own commands, meshi's step 1 does none of them.
+- **Touch what is yours.** Your labels, descriptions and maintenance
+  flags, and Secrets you created, are left as they are. The one
+  exception is a label whose key the account's `hostLabels` also sets:
+  the account's value wins.
+
+The two requests it makes by itself, `refresh` for new hosts and
+`inspect` with `auto`, only read.
+
+## Step 2: hosts for clusters
+
+Step 2 adds `MeshiCluster`, `MeshiMachine` and `MeshiMachineTemplate`,
+the objects Cluster API works with. A `MeshiMachine` claims an
+`Available` host by setting the host's `spec.consumerRef`, with the API
+server's optimistic concurrency, so that two machines cannot claim the
+same host; the host becomes `Claimed` and ump installs it. Machines
+find hosts with label selectors on the hosts' labels: the system labels
+(`meshi.zhurko.de/location`, `/product`, `/arch`, ...), the accounts'
+`hostLabels` and your own.
+
+What this means for the inventory today:
+
+- Label hosts the way you will want to select them.
+- `Maintenance` keeps a host out of provisioning; `Pending`, `Missing`
+  and `Claimed` hosts are not claimed either.
+- Power actions on a claimed host need `force`, and the API refuses to
+  delete a claimed host, or an account with one.
+
+The [roadmap](roadmap.md) has what follows.

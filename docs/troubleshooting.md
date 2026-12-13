@@ -1,0 +1,604 @@
+<!--
+Copyright 2026 Oleg Zhurko
+Author: Oleg Zhurko <oleg@zhurko.de>
+SPDX-License-Identifier: Apache-2.0
+-->
+
+# Troubleshooting
+
+Symptoms, their causes and what to do about them. The examples use the
+account `robot-main` (Hetzner Robot) and `cloud-main` (Hetzner Cloud)
+in the namespace `default`, and meshi installed as the Helm release
+`meshi` in `meshi-system`. Messages are examples: the exact wording
+can differ between versions.
+
+## Where to look
+
+meshi writes what it knows into the objects themselves. Start there,
+then go to the log.
+
+**The objects.** The table columns show the state; `describe` shows
+the conditions with their reasons and messages, and the object's events
+at the end:
+
+```console
+$ kubectl -n default get macct
+$ kubectl -n default get mhost
+$ kubectl -n default describe macct robot-main
+$ kubectl -n default describe mhost robot-main-2345678
+```
+
+The fields that answer most questions:
+
+| Object | Field | Says |
+|---|---|---|
+| MeshiAccount | `status.conditions` `Ready`, `Synced` | whether the credentials work (`Ready` is also `False` when the ISP refused them), whether the last listing went through, and why not |
+| MeshiAccount | `status.lastSyncError`, `lastSyncTime`, `lastSyncAttempt` | the last listing's error, the last success, the last try |
+| MeshiHost | `status.phase` | `Pending`, `Available`, `Maintenance`, `Claimed`, `Missing` |
+| MeshiHost | `status.lastOperation` | the last operation: action, state, message, who, when |
+| MeshiHost | `status.inspection` | the recorded host key, the last inspection, its error |
+| MeshiHost | `status.conditions` `Listed`, `Described`, `Inspected` | whether the last listing had the server, whether its details and its inspection went through |
+
+```console
+$ kubectl -n default get macct robot-main \
+    -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'
+$ kubectl -n default get mhost robot-main-2345678 -o jsonpath='{.status.lastOperation}{"\n"}'
+```
+
+**Events** of an object, and of a namespace:
+
+```console
+$ kubectl -n default get events --field-selector involvedObject.name=robot-main
+$ kubectl -n default get events --sort-by=.lastTimestamp
+```
+
+meshi records events on accounts when a sync fails, finds new servers
+or no longer finds some, and on hosts when a server is no longer listed
+and when an operation starts, waits, succeeds or fails; the [resource
+reference](reference.md#events) lists their reasons. Kubernetes keeps
+events for about an hour by default.
+
+**meshi's log:**
+
+```console
+$ kubectl logs deploy/meshi -n meshi-system
+$ kubectl logs deploy/meshi -n meshi-system --previous    # the container before its last restart
+```
+
+The chart runs meshi with leader election: the sync worker and the
+host operations run in the leader only, the API in every replica. With
+more than one replica, read the leader's log; `kubectl -n meshi-system
+get lease` shows the holder.
+
+**Metrics** (Prometheus format, on `--metrics-bind-address`, `:8082`):
+
+```console
+$ kubectl -n meshi-system port-forward deploy/meshi 8082:8082
+$ curl -s http://localhost:8082/metrics | grep -E 'controller_runtime_reconcile_errors_total|workqueue_depth'
+```
+
+The controllers are named `meshiaccount` (the sync worker) and
+`meshihost` (the host controller). Reconcile errors mean that meshi
+could not read or write its objects in the Kubernetes API; failed syncs
+and failed operations do not count as reconcile errors, they are in the
+objects' status. A deep `meshihost` work queue means operations waiting
+their turn.
+
+**The API** gives each account's state in one field, `message`, the
+message of its first condition that is not `True`:
+
+```console
+$ curl -sS -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/accounts \
+    | jq -r '.items[] | "\(.namespace)/\(.name) ready=\(.ready) synced=\(.synced) \(.message)"'
+```
+
+## Accounts
+
+### Ready is False
+
+meshi could not read the account's credentials or build its provider
+client, or the ISP refused the credentials. Nothing is listed, the
+account's hosts are left as they are, and meshi tries again with a
+growing delay. The condition's reason and message say what is wrong:
+
+| Reason | Message, for example | Cause | Fix |
+|---|---|---|---|
+| `SecretNotFound` | `account default/robot-main: the credentials secret default/robot-main-credentials does not exist` | `credentialsRef` names a Secret that is not there, or is in another namespace. | Create the Secret in the account's namespace ([ISP accounts](accounts.md#the-credentials-secret)), or correct `credentialsRef.name`. |
+| `InvalidSecret` | `account default/robot-main: the credentials secret default/robot-main-credentials: hetzner-robot needs the keys login and password: missing password` | A required key is missing, empty or only whitespace. | Add the key. Check its spelling (`token`, not `api_token`), and for Robot that the login is quoted in YAML: an unquoted `#ws+...` is a comment, and the login is empty. |
+| `InvalidSecret` | `... the credentials secret default/robot-main-credentials: url must be an http or https URL (e.g. https://proxy.example:8443)`, or `url has no host`, `url is no valid URL` | The Secret's `url` is not an absolute `http` or `https` URL with a host (the message leaves the value out). | Correct `url` ([the url key](accounts.md#the-url-key)), or remove it to use Hetzner's API. |
+| `AuthenticationFailed` | `the provider refused the credentials of secret robot-main-credentials: hetzner-robot: authentication failed ...` | The ISP answered the last listing with HTTP 401; `Synced` is `False` with the same reason. | See [bad credentials](#bad-credentials-http-401). |
+| `SecretUnreadable` | `account default/robot-main: reading the credentials secret default/robot-main-credentials: secrets "robot-main-credentials" is forbidden: ...` | meshi's ServiceAccount may not read Secrets in this namespace. | Grant meshi's rights in the namespace, or move the account into a namespace meshi serves ([security](security.md#restricting-meshi-to-namespaces)). |
+| `UnsupportedType` | `account default/robot-main: provider type "ovh" is not supported (supported: hetzner-robot, hetzner-cloud)` | The account's type is not one this meshi takes. The CRD refuses unknown types when an account is created, so this happens when the installed CRDs are newer than the running meshi (CRDs upgraded, meshi not, or a downgrade). | Run a meshi as new as its CRDs. |
+| `BuildFailed` | `account default/robot-main: building the hetzner-robot provider: ...` | ump could not build a client from the Secret's settings. | Correct the value the message names. |
+
+Once you fixed the Secret, the next attempt picks it up; to try at once,
+[sync now](accounts.md#syncing-now).
+
+### Synced is False
+
+The credentials were read, but the last listing failed, or the account
+is paused. `status.lastSyncError` holds the error; the hosts are left as
+they were (nothing becomes `Missing` because of a failed listing). The
+condition's reason says which case it is:
+
+| Reason | Meaning | See |
+|---|---|---|
+| `Paused` | The account is paused. | [below](#the-account-is-paused) |
+| `AuthenticationFailed` | The ISP refused the credentials (HTTP 401); `Ready` is `False` too. | [bad credentials](#bad-credentials-http-401) |
+| `RateLimited` | The ISP refused the listing for its rate limit. | [rate limits](#rate-limits) |
+| `ListFailed` | Any other failure of the listing: the network, the ISP's API. | [network](#network) |
+| `ProviderNotReady` | `Ready` is `False`; no listing was tried. | [Ready is False](#ready-is-false) |
+| `HostUpdateFailed` | The listing went through, but meshi could not create or update some hosts in Kubernetes. (A host deleted during the sync is not such a failure; the next sync creates it again.) | meshi's log; its RBAC ([security](security.md#kubernetes-rbac)) |
+
+#### The account is paused
+
+Reason `Paused`. Paused accounts do not sync. Set `spec.paused` to
+`false`, or choose **Resume** on the account in the UI
+([pausing](accounts.md#pausing-an-account)).
+
+#### Bad credentials (HTTP 401)
+
+The account is `Ready=False` and `Synced=False`, both with reason
+`AuthenticationFailed`. `status.lastSyncError` starts with one of
+these, followed by the ISP's error code, if it sent one, and `HTTP
+401`:
+
+```
+hetzner-robot: authentication failed (check the web service login and password)
+hetzner-cloud: authentication failed (check the API token)
+```
+
+meshi tries again with a growing delay, up to the sync interval.
+
+- **Robot:** the login must be the web service user (`#ws+...`), not
+  your Robot login or customer number, and the password that web
+  service user's. A password changed in Robot (Settings → Web service
+  and app settings) must be changed in the Secret too.
+- **Cloud:** the token was deleted in the Cloud Console, or is not a
+  Cloud API token at all.
+- **Both:** whitespace around the value. meshi ignores one trailing
+  newline and nothing else; a trailing space or a second newline is
+  sent as part of the password or token. To see the value's last two
+  characters only:
+
+  ```console
+  $ kubectl -n default get secret robot-main-credentials -o jsonpath='{.data.password}' \
+      | base64 -d | tail -c 2 | od -An -c
+  ```
+
+  A `\n` at the end is fine (meshi drops it, and a `\r` right before
+  it); a space, a tab or another `\n` before it is sent as part of the
+  password.
+
+Fix the Secret ([rotating credentials](accounts.md#rotating-credentials))
+and sync now.
+
+#### Rate limits
+
+```
+hetzner-robot: rate limit exceeded (the Robot API allows 200 requests per hour) (RATE_LIMIT_EXCEEDED, HTTP 403)
+hetzner-cloud: rate limit exceeded (rate_limit_exceeded, HTTP 429)
+```
+
+The ISP refused requests over its limit. meshi waits **5 minutes** and
+tries again; until a listing goes through, the hosts stay as they are.
+A `refresh` or power operation that hits the limit does not fail
+either: it goes back to `Pending` (`... hit the provider's rate limit
+(...): the operation runs again in 5m0s`) and runs again 5 minutes
+later. If Hetzner Cloud accepted the action and only waiting for it
+hit the limit, the operation ends `Failed` (`... was accepted, but
+waiting for it to finish failed ...; meshi does not send it again`):
+look at the host's power before you ask again.
+Nothing needs fixing for a one-off, but a limit hit again and again
+means the account asks for more than its budget:
+
+- **Robot** allows 200 requests per hour per account, shared by every
+  program that uses the account's web service (meshi, ump, scripts, a
+  second meshi). A sync costs one request plus one per ready server;
+  refreshes and power operations about three each. Lengthen the
+  account's `syncInterval` ([the arithmetic](accounts.md#rate-limit-and-sync-interval)),
+  find the other programs using the same account, and avoid bulk
+  refreshes of many hosts at once. The budget recovers within the hour.
+- **Hetzner Cloud** limits requests per project, shared by every token
+  of the project (Terraform, the hcloud CLI, the cloud controller
+  manager). meshi's share is small; look for the other users.
+
+Sync now spends requests too: pressing it repeatedly on a Robot account
+makes things worse.
+
+#### Network
+
+```
+hetzner-robot: Get "https://robot-ws.your-server.de/server": dial tcp: lookup robot-ws.your-server.de: no such host
+hetzner-cloud: Get "https://api.hetzner.cloud/v1/servers?page=1&per_page=50": dial tcp 203.0.113.80:443: i/o timeout
+hetzner-cloud: Get "https://api.hetzner.cloud/v1/servers?page=1&per_page=50": context deadline exceeded (Client.Timeout exceeded while awaiting headers)
+```
+
+meshi's pod cannot reach the ISP's API: DNS does not resolve, an
+egress NetworkPolicy or a firewall blocks HTTPS, or the cluster reaches
+the internet only through a proxy. Check from inside the cluster:
+
+```console
+$ kubectl -n meshi-system run nettest --rm -it --restart=Never --image=curlimages/curl -- \
+    curl -sS -o /dev/null -w '%{http_code}\n' https://api.hetzner.cloud/v1/servers
+401
+```
+
+`401` means the network is fine (the request had no token). Run the
+test with the labels of meshi's pods if your NetworkPolicies select by
+them. If the account has a `url` key, the error names that URL: check
+that it is right and reachable.
+
+If the cluster reaches the internet only through an HTTP proxy, give
+meshi's container the `HTTPS_PROXY` variable, and `NO_PROXY` with the
+addresses it must reach directly: the Kubernetes API (its Service
+address and `.svc`, `.cluster.local`), which meshi's Kubernetes client
+would otherwise send through the proxy too. SSH inspections do not use
+the proxy. Or point the accounts' `url` at a gateway of your own
+([ISP accounts](accounts.md#the-url-key)).
+
+### Sync now does nothing
+
+Compare the annotation with what the last sync answered:
+
+```console
+$ kubectl -n default get macct robot-main \
+    -o jsonpath='{.metadata.annotations.meshi\.zhurko\.de/sync-requested}{"\n"}{.status.lastSyncRequest}{"\n"}'
+```
+
+- **They differ, for minutes:** no sync ran. The account is paused, or
+  meshi's leader is not running: check the pods and the lease in
+  `meshi-system`, and the log.
+- **They are equal, but nothing changed:** the sync ran. Look at
+  `Synced` and `lastSyncError`. A requested sync runs at once even
+  during the 5-minute wait after a rate limit, so on an account that
+  has just hit its limit it may have failed again for the same reason.
+- **The annotation is unchanged:** the request did not arrive. A
+  `kubectl annotate` without `--overwrite` fails when the annotation is
+  already there; give it `--overwrite` and a new value.
+
+## Hosts
+
+### Hosts stay Pending
+
+`Pending` means the host was listed but its details were never read:
+its first `refresh` has not gone through. Look at the host's
+`status.lastOperation` and its `Described` condition.
+
+| What you see | Cause | Fix |
+|---|---|---|
+| `lastOperation` is a `refresh` in state `Pending` whose message says it hit the provider's rate limit and runs again in 5m0s | A Robot account's first sync: it refreshes every new host, about three requests each, and a large account runs over the 200 an hour. | Wait: the refresh runs again every 5 minutes until it gets through, and a large account settles within an hour or two. A long `syncInterval` at first leaves the budget to the refreshes ([accounts](accounts.md#rate-limit-and-sync-interval)). |
+| `lastOperation` is a `refresh` in state `Failed`, with another message | The provider refused the refresh: see [an operation failed](#an-operation-failed). | Fix the cause, then request a refresh (UI, API or annotation) or wait for the next sync. |
+| `lastOperation` is a `refresh` in state `Pending`, saying the account is paused | Operations of a paused account wait. | Resume the account. |
+| The host's `meshi.zhurko.de/operation` annotation holds a `refresh`, and `lastOperation` does not show it yet or shows it `Running` for long | The host controller is busy with other operations (`--max-concurrent-operations`, 4 by default, and at most 2 ISP calls per account at once), or it is not running. | Wait for the queue; check that meshi's leader runs ([an operation stays Pending](#an-operation-stays-pending)). |
+| No `lastOperation` and no operation annotation | No sync has requested a refresh yet. | Check that the account is `Synced`; check meshi's log. |
+
+### Hosts are Missing
+
+`Missing` means the account's last successful listing did not have the
+server (condition `Listed=False`, reason `NotListed`). meshi never
+deletes a host by itself; `status.lastSeen` says when a listing last
+had it.
+
+| Cause | What to do |
+|---|---|
+| The server was cancelled and has ended, or was deleted (Cloud). Robot keeps listing a cancelled server, with the status `cancelled`, until the cancellation takes effect. | Delete the host when you no longer need its record. |
+| The server now belongs to another account. If that account is in meshi too, the server appears there as a new host under a new name (`<account>-<server ID>`); the old host stays `Missing`. | Delete the old host; labels and descriptions do not move with it, set them on the new one. |
+| The Secret holds the credentials of another account or project (a Cloud token of the wrong project after a rotation): every host is `Missing`, and the other project's servers appear. | Put the right credentials back and sync now: the hosts return to their phase. Delete the hosts the wrong listing created. |
+| A listing left the server out once. | Nothing: the next listing that has the server sets `Listed=True` again. |
+
+Delete a host with `kubectl -n default delete mhost robot-main-2345679`,
+**Delete** on its page in the UI, or `DELETE
+/api/v1/hosts/default/robot-main-2345679`. A claimed host cannot be
+deleted through the API (`409`).
+
+### A deleted host comes back
+
+Deleting a host removes it from the inventory only. While its account
+lists the server, the next sync creates the host again (`Pending`, then
+`Available`). To keep a server away from provisioning, put its host in
+maintenance instead ([hosts](hosts.md#maintenance)).
+
+### Robot hosts show power unknown
+
+A Robot listing asks for each ready server's power state separately,
+and stops asking at Robot's first refusal: a sync that ran into the
+rate limit leaves the rest of the servers with Robot's contract status
+(`ready`) and power `unknown`. Servers Robot is still setting up
+(`in process`) and cancelled ones are not asked at all. Lengthen the
+`syncInterval` so that a whole listing fits in the budget
+([accounts](accounts.md#rate-limit-and-sync-interval)); the next sync
+that gets through fills the power in. From about 190 ready servers on,
+no interval makes a whole listing fit, and some hosts keep showing
+`unknown`.
+
+### A host has no hardware facts
+
+- **Robot:** meshi reads a server's hardware from Robot's product
+  catalog by its product. Servers bought at the server auction and
+  products Hetzner no longer sells are not in the catalog, so their
+  refresh succeeds without hardware; drives added after the order are
+  not in it either. [Inspect](accounts.md#ssh-inspection) such hosts
+  over SSH.
+- **Robot, every host at once:** Robot refused the catalog to the web
+  service user (HTTP 401, 403 other than the rate limit, 404): the
+  refreshes succeed without hardware for 6 hours before meshi asks
+  again; refresh the hosts after that, or inspect them. A rate limit or
+  another failure of the first fetch is kept for a minute (a refresh
+  that hit the rate limit waits 5 minutes and runs again). Once meshi
+  has the catalog, a failure for the moment keeps the catalog it has.
+- **Robot, one product:** the catalog lists the product, but its
+  description names no CPU, memory or disk. The refresh succeeds and
+  says that the provider does not say what hardware it has.
+- **Cloud:** facts come from the server type with every refresh; a host
+  without them has not been refreshed yet (it is `Pending`).
+
+## Operations
+
+### The API refuses an operation
+
+| Answer | Cause | Fix |
+|---|---|---|
+| `409` `conflict`, an operation is not done yet | The host has an operation request that is not done (its `meshi.zhurko.de/operation` annotation is there), running or waiting. | Wait until the annotation is gone; `status.lastOperation` then shows the outcome. |
+| `409` `conflict`, the host is claimed | A power operation on a host a cluster machine holds. | Make sure you mean it, then send `"force": true`. |
+| `409` `conflict`, the account is paused | Paused accounts run no operations. | Resume the account. |
+| `409` `conflict`, the account `is not there; nothing can run its operations` | The host's account does not exist (a host created by hand, or one whose account is being deleted). | Delete the host. |
+| `422` `invalid` for `inspect` | The account has no inspection settings. | [Set up SSH inspection](accounts.md#ssh-inspection). |
+| `422` `invalid` for another action | The account's provider lacks the capability (`power` for the power actions, `describe` for `refresh`); `status.capabilities` of the account lists what it has. | None within meshi; the provider cannot do it. |
+| `403` `forbidden` | The request was made with the viewer token. | Use the admin token. |
+
+### An operation stays Pending
+
+The API answers a request with the operation as `Pending`. The request
+itself is the host's `meshi.zhurko.de/operation` annotation, until the
+host controller has run it; `status.lastOperation` shows it once the
+controller has taken it up (until then it may still show the previous
+operation):
+
+```console
+$ kubectl -n default get mhost robot-main-2345678 \
+    -o jsonpath='{.metadata.annotations.meshi\.zhurko\.de/operation}{"\n"}{.status.lastOperation.state}: {.status.lastOperation.message}{"\n"}'
+```
+
+- **The account is paused:** `lastOperation` is `Pending` with the
+  message `account robot-main is paused: the operation waits until it
+  is resumed`; the request runs when the account is resumed.
+- **A rate limit:** `lastOperation` is `Pending` with a message such as
+  `refresh hit the provider's rate limit (...): the operation runs
+  again in 5m0s`; it runs again by itself ([rate limits](#rate-limits)).
+- **Others are ahead of it:** at most `--max-concurrent-operations`
+  (4) operations run at once, and at most two ISP calls per account. A
+  bulk action on many hosts takes its time.
+- **No host controller runs:** meshi is down or has no leader. Check
+  `kubectl -n meshi-system get pods,lease` and the log. Requests wait in
+  their annotations and run when meshi is back.
+
+To withdraw a request that has not run yet, see
+[hosts](hosts.md#withdrawing-a-request).
+
+### An operation failed
+
+`status.lastOperation.message` holds the error. Common ones:
+
+| Message contains | Cause | Fix |
+|---|---|---|
+| `the operation request cannot be run: operation request: unknown action "restart" (known: refresh, inspect, power-on, power-off, power-off-hard, reboot, reset)` | An annotation written by hand with a wrong action, a missing `id` (`id is empty`) or JSON that does not parse. The annotation is removed. | Write the request again ([hosts](hosts.md#with-kubectl-annotate)). |
+| `the host is claimed by MeshiMachine default/...: a power action on it needs force` | A power action requested by annotation on a claimed host, without `"force": true`. | Make sure you mean it, then request it again with `force`. |
+| `cancelled: the request was removed before the operation ran` | Someone removed the request's annotation while it waited (a paused account, a rate limit). | Ask again if it is still needed. |
+| `interrupted: meshi stopped or lost its connection to the API server while the reboot ran, after it may have reached the provider; ...` | meshi stopped (an upgrade, a new leader, a crash) or could not record the outcome while a `reboot` or `reset` ran. meshi does not send these twice. | Look at the server; ask again if it did not reboot. |
+| `interrupted: the request was removed while the operation ran and meshi was stopped; how it went is unknown` | The annotation was removed while meshi was down during an operation. | Look at the server; ask again if needed. |
+| `authentication failed` | The account's credentials stopped working. | The account's `Ready` and `Synced` turn `False` at its next sync; see [bad credentials](#bad-credentials-http-401). |
+| `power-off of server 100001 failed: hetzner-cloud: ...` with Hetzner's permission error | The Hetzner Cloud project token has Read permission only. | Use a Read & Write token ([accounts](accounts.md#create-an-api-token)), or accept that this account is inventory only. |
+| `the server is locked by another action; try again later` | Hetzner Cloud is running another action on the server (a backup, an action from the Console). | Retry when it is done. |
+| `a manual reset is already in progress` | Robot: a reset that a technician carries out is pending for the server. | Wait for it; see the server in Robot. |
+| `the reset failed at Hetzner; try again or contact support` | Robot could not reset the server. | Retry; if it fails again, Hetzner's support. |
+| `the hetzner-robot provider cannot switch the power of servers` | The account's provider lacks the capability (requested by annotation; the API refuses such a request). | None within meshi. |
+| `the provider of account robot-main cannot be built: ...` | The account is not `Ready`. | See [Ready is False](#ready-is-false). |
+| `meshiaccount default/robot-main does not exist` | The host names an account that is not there: a host created by hand, or one whose account is being deleted. | Delete the host. |
+| `the operation did not finish within 10m0s` | The operation took longer than 10 minutes (an ISP that did not answer, an action that never completed). | Check the server at the ISP, then retry. |
+| An inspection error | See [inspections](#inspections). | |
+
+A refused request changes nothing at the server. A request meshi ran
+until a timeout, or an interrupted one, may have reached the ISP: look
+at the server before you repeat a power operation. A rate limit does
+not fail an operation; it waits ([an operation stays
+Pending](#an-operation-stays-pending)).
+
+### power-off succeeded, but the host is still on
+
+`power-off` and `reboot` ask the operating system to shut down or to
+reboot (ACPI); [hosts](hosts.md#what-each-action-does) has what each
+action is at Hetzner. The operation succeeds when the ISP took the
+request; the system shuts down when it is ready, or not at all if it
+ignores ACPI. meshi reads the power right after the request, so the
+message is often `power-off accepted by the provider; the power is on`,
+and reads it again with each sync. If the server stays on, use
+`power-off-hard`, which cuts the power.
+
+### A reboot switched a Robot server on
+
+A Robot reset does nothing to a server that is off, so a `reboot` or
+`reset` of such a server switches it on instead (ump's behavior for
+Robot). Check `status.power` before you reboot a server you expect to be
+off.
+
+## Inspections
+
+An inspection's error is in the host's `status.inspection.lastError`,
+its `Inspected` condition and `status.lastOperation`.
+
+### The host key changed
+
+```
+inspecting 203.0.113.11:22: the SSH host key differs from the recorded one:
+the server answers with SHA256:Xb9..., the first inspection recorded SHA256:4fQ...;
+refusing to log in (if the server was reinstalled, clear status.inspection.hostKey of its MeshiHost)
+```
+
+The server presents another SSH host key than at its first
+inspection. meshi refuses it every time; it never accepts a changed
+key by itself.
+
+- **The server was reinstalled** (by you, by ump, from Robot or the
+  Cloud Console): a new key is expected. Check it on the server through
+  a channel you trust (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`
+  and the other `ssh_host_*_key.pub` files; the fingerprint meshi shows
+  is one of them).
+- **Nothing was reinstalled:** do not go on. Something may be between
+  meshi and the server; find out what.
+
+When you trust the new key, delete the recorded fingerprint, the only
+supported way to reset it, and inspect again:
+
+```console
+$ kubectl -n default patch mhost robot-main-2345678 --subresource=status --type=json \
+    -p '[{"op": "remove", "path": "/status/inspection/hostKey"}]'
+$ curl -sS -X POST http://localhost:8080/api/v1/hosts/default/robot-main-2345678/actions \
+    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"action": "inspect"}'
+```
+
+`--subresource` needs kubectl 1.24 or newer. The next inspection
+records the key it finds.
+
+For a server that presents an SSH host certificate, meshi records the
+fingerprint of the certificate's key, so renewing the certificate
+causes no mismatch. A host whose certificate fingerprint an earlier
+meshi recorded gets one `HostKeyMismatch` after the upgrade: check the
+key and clear the recorded one once.
+
+### The inspection fails
+
+| Message contains | Cause | Fix |
+|---|---|---|
+| `connecting: dial tcp 203.0.113.11:22: connect: connection refused` | Nothing listens on the port: SSH on another port, or the server is in a rescue system or off. | Set `inspection.port`; check the server. |
+| `connecting: dial tcp 203.0.113.11:22: i/o timeout` | A firewall drops the connection (the Robot firewall, a Cloud Firewall, the server's own), or the server is off. | Allow SSH from the cluster's egress addresses. |
+| `logging in as meshi: ssh: handshake failed: ssh: unable to authenticate, attempted methods [none publickey], no supported methods remain` | The server does not accept the key for that user: the public key is not in the user's `authorized_keys`, the user is another one, or a `from=` restriction does not match the address meshi comes from (behind NAT, the NAT's address). | Authorize the key for the user `inspection.user` names ([setup](accounts.md#2-authorize-it-on-the-servers)); check the server's `sshd` log for the reason. |
+| `no SSH handshake in time` | Something accepted the connection but did not speak SSH within 60 seconds. | Check what listens on the port. |
+| `the inspection script did not finish in time` | The commands took more than 60 seconds (a hung disk can stall `lsblk`). | Look at the server. |
+| `the host has no IPv4 address to inspect` | meshi logs in at the host's IPv4 address only; an IPv6-only server cannot be inspected. | None within meshi. |
+| `account robot-main has no inspection settings (spec.inspection)` | An `inspect` requested by annotation on an account without inspection (the API refuses such a request with `422`). | [Set up SSH inspection](accounts.md#ssh-inspection). |
+
+Problems with the key fail every inspection of the account:
+
+| Message contains | Cause | Fix |
+|---|---|---|
+| `reading the inspection secret default/robot-main-ssh: secrets "robot-main-ssh" not found` | `inspection.sshKeyRef` names a Secret that is not in the account's namespace. | Create it, or correct the name. |
+| `the inspection secret default/robot-main-ssh has no ssh-privatekey` | The Secret holds the key under another name. | Store it under `ssh-privatekey` ([SSH inspection](accounts.md#3-store-the-key-in-a-secret)). |
+| `the ssh-privatekey of secret default/robot-main-ssh is no usable private key (a key with a passphrase is not)` | The key has a passphrase, or is not a private key meshi can read. | Store a key without a passphrase. |
+
+The API refuses a key with a passphrase when you send it; a Secret you
+create yourself is checked only when an inspection reads it.
+
+### Auto inspection skips a host
+
+With `inspection.auto`, meshi inspects a host by itself only when it is
+listed, on, has an IPv4 address, has had its details read (it is not
+`Pending`), has no facts from an inspection yet, is not claimed, has no
+operation request waiting, and its last inspection did not fail within
+the hour. The account's syncs ask for these inspections, so a host that
+meets the conditions is inspected after the next sync. A host without an IPv4 address (an IPv6-only Cloud
+server) cannot be inspected at all. For a host whose last inspection
+failed, request an inspection by hand to see the error at once rather
+than in an hour.
+
+## API and UI
+
+### The UI does not sign in
+
+Test the token outside the browser first:
+
+```console
+$ TOKEN=$(kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d)
+$ curl -sS -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/info
+{"version":"v0.1.0","role":"admin","authMode":"token","defaultNamespace":"default","namespaces":["default"],"readOnly":false}
+```
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `401` with the token from the Secret | The token was pasted still base64-encoded (without `base64 -d`), with extra characters, from another installation, or it was rotated since. | Read it again with the command above. |
+| `401` with every token | The role's token file is empty or missing: the role is off. meshi logs `token file not found; role disabled` or `token file is empty; role disabled`, and at startup `no API token is set; every API request is refused until one is`. | Check that the Secret `meshi-api-tokens` has non-empty `admin` and `viewer` keys and is mounted at `--tokens-dir`. |
+| `401` right after a rotation | Kubernetes updates the mounted Secret within a minute or two. | Wait, then try the new token. |
+| The UI says `The API did not accept the token any more. Sign in again.` | The token was rotated or its role turned off while the UI was open: the event stream ended and its reconnect got `401`. | Sign in with the current token. |
+| No answer, or a connection error | The port-forward ended, or the Ingress does not reach meshi. | Start the port-forward again; check the Ingress and its Service. |
+| The UI asks for the token in every new tab | The token is kept per tab (`sessionStorage`) and goes when the tab closes. | Nothing: that is on purpose. |
+| A page says the web UI was not built into this binary | A development build made without `make ui-build`. | Use a release image, or build the UI first ([development](development.md)). |
+
+### Changes are refused with 403
+
+```json
+{"error": {"code": "forbidden", "message": "role viewer may only read; PATCH /api/v1/hosts/default/robot-main-2345678 needs the admin role"}}
+```
+
+You signed in with the viewer token. Sign out and use the admin token.
+
+```json
+{"error": {"code": "forbidden", "message": "POST /api/v1/hosts/default/robot-main-2345678/actions from another site is refused"}}
+```
+
+The browser marked the request as coming from another site or a
+sibling host name of the same site (`Sec-Fetch-Site: cross-site` or
+`same-site`): a page elsewhere tried to change something in meshi, or a
+tool of yours sets that header. meshi refuses such changes
+([security](security.md#behind-an-authenticating-proxy)). Serve the UI
+from meshi's own host name and use it there.
+
+### The UI does not update live
+
+The UI follows changes through the event stream `GET /api/v1/events`
+and falls back to polling when the stream does not work, so changes
+appear late instead of at once. The usual cause is a proxy between the
+browser and meshi that buffers the answer or closes idle connections.
+Check the stream through the same address the browser uses:
+
+```console
+$ curl -sSN -H "Authorization: Bearer $TOKEN" https://meshi.example.com/api/v1/events
+event: ready
+data: {}
+
+: keepalive
+```
+
+`event: ready` must come at once and `: keepalive` every 25 seconds. If
+nothing comes until the connection ends, the proxy buffers; if the
+connection ends after a fixed time, the proxy's timeout cut it.
+
+- **nginx, ingress-nginx:** meshi sends `X-Accel-Buffering: no` on the
+  stream, which nginx honors. If you changed the defaults, set
+  `proxy_buffering off;` and a `proxy_read_timeout` well above 25
+  seconds (ingress-nginx: the annotations
+  `nginx.ingress.kubernetes.io/proxy-buffering: "off"` and
+  `nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"`).
+- **Other proxies and load balancers:** turn off response buffering
+  and compression for `/api/v1/events`, and set the idle timeout above
+  25 seconds.
+
+### The UI is blank behind an Ingress
+
+meshi serves the UI at the root path, and the UI loads its files from
+`/assets/` and calls `/api/v1/`. Under a path prefix
+(`https://ops.example.com/meshi/`) those requests miss. Give meshi a
+host name of its own and route `/` to the Service `meshi`, port 80
+([installation](install.md)).
+
+## Asking for help
+
+When you open an issue, include:
+
+- meshi's version: `GET /api/v1/info`, or the image tag
+  (`kubectl -n meshi-system get deploy meshi -o jsonpath='{.spec.template.spec.containers[0].image}'`);
+- the account and host as YAML (`kubectl get macct,mhost -o yaml`),
+  their conditions and events;
+- meshi's log around the time of the problem.
+
+Never include Secrets, tokens, SSH keys, or real server names and
+addresses: replace them with made-up ones. Report security problems as
+[SECURITY.md](../SECURITY.md) says, not in issues.
+
+## See also
+
+- [ISP accounts](accounts.md): credentials, rate limits, SSH
+  inspection.
+- [Hosts](hosts.md): phases, operations, deleting hosts.
+- [Security](security.md): tokens, RBAC, host keys.
+- [REST API](api.md#errors): error codes.

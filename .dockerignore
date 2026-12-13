@@ -1,0 +1,28 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# What the image build does not need. The UI is built in the image (its
+# stage "ui"), so local builds and dependencies stay out.
+.git
+.github
+.dockerignore
+Dockerfile
+bin/
+out/
+dist/
+docs/
+charts/
+*.test
+*.out
+cover.html
+ui/node_modules/
+ui/dist/
+ui/test-results/
+ui/playwright-report/
+ui/coverage/
+**/*.tsbuildinfo
+.DS_Store
+.idea/
+.vscode/
+*.swp

@@ -1,0 +1,292 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+// Made-up test data: documentation address ranges, invented names and IDs.
+
+import type { Account, HostDetail, Info, ProviderType } from '../api/types';
+
+export const NOW = '2026-12-12T10:00:00Z';
+const GiB = 1024 ** 3;
+
+export const providerTypes: ProviderType[] = [
+  {
+    name: 'hetzner-robot',
+    description: 'Hetzner dedicated servers (Robot web service)',
+    kind: 'bare-metal',
+    fields: [
+      { key: 'login', label: 'Web service login', help: 'The Robot web service user, not the account login', secret: false, required: true, default: '', choices: [] },
+      { key: 'password', label: 'Web service password', help: '', secret: true, required: true, default: '', choices: [] },
+    ],
+  },
+  {
+    name: 'hetzner-cloud',
+    description: 'Hetzner Cloud servers',
+    kind: 'cloud',
+    fields: [{ key: 'token', label: 'API token', help: 'A read and write token of the Cloud project', secret: true, required: true, default: '', choices: [] }],
+  },
+];
+
+export function info(role: 'admin' | 'viewer' = 'admin'): Info {
+  return {
+    version: 'v0.1.0-test',
+    role,
+    authMode: 'token',
+    defaultNamespace: 'default',
+    namespaces: ['default', 'lab'],
+    readOnly: role === 'viewer',
+  };
+}
+
+function systemLabels(account: string, provider: string, serverID: string, kind: string, location: string, product: string) {
+  return {
+    'meshi.zhurko.de/account': account,
+    'meshi.zhurko.de/provider': provider,
+    'meshi.zhurko.de/server-id': serverID,
+    'meshi.zhurko.de/kind': kind,
+    'meshi.zhurko.de/location': location,
+    'meshi.zhurko.de/product': product,
+    'meshi.zhurko.de/arch': 'amd64',
+  };
+}
+
+const listed = (status: 'True' | 'False' = 'True') => ({
+  type: 'Listed',
+  status,
+  reason: status === 'True' ? 'Listed' : 'NotListed',
+  message: status === 'True' ? '' : 'the last listing did not have the server',
+  lastTransitionTime: '2026-12-01T09:00:00Z',
+});
+
+const base = {
+  description: '',
+  consumer: null,
+  firstSeen: '2026-12-01T09:00:00Z',
+  lastSeen: '2026-12-12T09:58:00Z',
+  detailsUpdated: '2026-12-12T09:00:00Z',
+  lastOperation: null,
+  createdAt: '2026-12-01T09:00:00Z',
+  details: [],
+  inspection: null,
+  maintenance: false,
+};
+
+export function hosts(): HostDetail[] {
+  return [
+    {
+      ...base,
+      namespace: 'default',
+      name: 'robot-main-2345678',
+      account: 'robot-main',
+      provider: 'hetzner-robot',
+      serverID: '2345678',
+      serverName: 'worker-07',
+      kind: 'bare-metal',
+      product: 'AX41-NVMe',
+      location: 'fsn1-dc14',
+      providerStatus: 'ready',
+      arch: 'amd64',
+      ipv4: '192.0.2.17',
+      ipv6: '2001:db8:10:7::/64',
+      power: 'on',
+      phase: 'Available',
+      labels: { ...systemLabels('robot-main', 'hetzner-robot', '2345678', 'bare-metal', 'fsn1-dc14', 'AX41-NVMe'), role: 'worker', env: 'prod' },
+      hardware: {
+        source: 'catalog',
+        arch: 'amd64',
+        cpu: { model: 'AMD Ryzen 5 3600', cores: 6, threads: 0, type: '' },
+        memoryBytes: 64 * GiB,
+        disks: [
+          { name: '', sizeBytes: 512e9, type: 'nvme', model: '', serial: '' },
+          { name: '', sizeBytes: 512e9, type: 'nvme', model: '', serial: '' },
+        ],
+        nics: [],
+        description: ['AMD Ryzen 5 3600 Hexa-Core', '64 GB DDR4 RAM', '2 x 512 GB NVMe SSD'],
+        collectedAt: '2026-12-12T09:00:00Z',
+      },
+      price: { amount: 39, currency: 'EUR', period: 'month' },
+      conditions: [listed(), { type: 'Described', status: 'True', reason: 'Described', message: '', lastTransitionTime: '2026-12-12T09:00:00Z' }],
+      details: [
+        {
+          name: 'Contract',
+          fields: [
+            { key: 'paid_until', label: 'Paid until', value: '2027-01-01' },
+            { key: 'cancelled', label: 'Cancelled', value: 'no' },
+          ],
+        },
+      ],
+      accountCapabilities: ['inventory', 'describe', 'power', 'rescue', 'hardware'],
+      inspectionConfigured: true,
+    },
+    {
+      ...base,
+      namespace: 'default',
+      name: 'robot-main-2345679',
+      account: 'robot-main',
+      provider: 'hetzner-robot',
+      serverID: '2345679',
+      serverName: 'db-01',
+      kind: 'bare-metal',
+      product: 'EX101',
+      location: 'nbg1-dc3',
+      providerStatus: 'ready',
+      arch: 'amd64',
+      ipv4: '192.0.2.18',
+      ipv6: '2001:db8:10:8::/64',
+      power: 'off',
+      phase: 'Maintenance',
+      maintenance: true,
+      description: 'disk 2 replaced',
+      labels: { ...systemLabels('robot-main', 'hetzner-robot', '2345679', 'bare-metal', 'nbg1-dc3', 'EX101'), storage: 'fast' },
+      hardware: {
+        source: 'ssh',
+        arch: 'amd64',
+        cpu: { model: 'Intel Core i9-13900', cores: 24, threads: 32, type: '' },
+        memoryBytes: 128 * GiB,
+        disks: [
+          { name: 'nvme0n1', sizeBytes: 1.92e12, type: 'nvme', model: 'Example NVMe 1920', serial: 'EXAMPLE0001' },
+          { name: 'nvme1n1', sizeBytes: 1.92e12, type: 'nvme', model: 'Example NVMe 1920', serial: 'EXAMPLE0002' },
+        ],
+        nics: [{ name: 'eth0', mac: '02:00:00:00:00:01', speedMbps: 1000 }],
+        description: [],
+        collectedAt: '2026-12-12T08:00:00Z',
+      },
+      price: { amount: 104.3, currency: 'EUR', period: 'month' },
+      conditions: [listed()],
+      inspection: { hostKey: 'SHA256:examplehostkeyfingerprint', lastInspected: '2026-12-12T08:00:00Z', lastError: '' },
+      accountCapabilities: ['inventory', 'describe', 'power', 'rescue', 'hardware'],
+      inspectionConfigured: true,
+    },
+    {
+      ...base,
+      namespace: 'default',
+      name: 'cloud-main-41000001',
+      account: 'cloud-main',
+      provider: 'hetzner-cloud',
+      serverID: '41000001',
+      serverName: 'api-1',
+      kind: 'cloud',
+      product: 'cpx31',
+      location: 'hel1-dc2',
+      providerStatus: 'running',
+      arch: 'amd64',
+      ipv4: '198.51.100.10',
+      ipv6: '2001:db8:20::/64',
+      power: 'on',
+      phase: 'Available',
+      labels: { ...systemLabels('cloud-main', 'hetzner-cloud', '41000001', 'cloud', 'hel1-dc2', 'cpx31'), role: 'control-plane' },
+      hardware: {
+        source: 'api',
+        arch: 'amd64',
+        cpu: { model: 'AMD EPYC', cores: 4, threads: 0, type: 'shared' },
+        memoryBytes: 8 * GiB,
+        disks: [{ name: '', sizeBytes: 160e9, type: 'ssd', model: '', serial: '' }],
+        nics: [],
+        description: ['CPX 31'],
+        collectedAt: '2026-12-12T09:00:00Z',
+      },
+      price: { amount: 0.0238, currency: 'EUR', period: 'hour' },
+      conditions: [listed()],
+      accountCapabilities: ['inventory', 'describe', 'power', 'rescue', 'hardware'],
+      inspectionConfigured: false,
+    },
+    {
+      ...base,
+      namespace: 'default',
+      name: 'cloud-main-41000002',
+      account: 'cloud-main',
+      provider: 'hetzner-cloud',
+      serverID: '41000002',
+      serverName: 'edge-1',
+      kind: 'cloud',
+      product: 'cax11',
+      location: 'fsn1-dc14',
+      providerStatus: 'running',
+      arch: 'arm64',
+      ipv4: '203.0.113.5',
+      ipv6: '',
+      power: 'on',
+      phase: 'Pending',
+      detailsUpdated: null,
+      labels: { ...systemLabels('cloud-main', 'hetzner-cloud', '41000002', 'cloud', 'fsn1-dc14', 'cax11') },
+      hardware: null,
+      price: { amount: 0.0063, currency: 'EUR', period: 'hour' },
+      conditions: [listed()],
+      accountCapabilities: ['inventory', 'describe', 'power', 'rescue', 'hardware'],
+      inspectionConfigured: false,
+    },
+    {
+      ...base,
+      namespace: 'lab',
+      name: 'robot-lab-777001',
+      account: 'robot-lab',
+      provider: 'hetzner-robot',
+      serverID: '777001',
+      serverName: 'old-box',
+      kind: 'bare-metal',
+      product: 'EX42',
+      location: 'fsn1-dc1',
+      providerStatus: '',
+      arch: 'amd64',
+      ipv4: '192.0.2.99',
+      ipv6: '',
+      power: 'unknown',
+      phase: 'Missing',
+      labels: { ...systemLabels('robot-lab', 'hetzner-robot', '777001', 'bare-metal', 'fsn1-dc1', 'EX42') },
+      hardware: null,
+      price: null,
+      conditions: [listed('False')],
+      accountCapabilities: ['inventory', 'describe', 'power'],
+      inspectionConfigured: false,
+    },
+  ];
+}
+
+export function accounts(): Account[] {
+  const acct = (a: Partial<Account> & Pick<Account, 'namespace' | 'name' | 'type'>): Account => ({
+    description: '',
+    paused: false,
+    syncInterval: '15m0s',
+    credentialsSecret: `${a.name}-credentials`,
+    hostLabels: {},
+    inspection: null,
+    ready: true,
+    synced: true,
+    message: '',
+    lastSyncTime: '2026-12-12T09:58:00Z',
+    lastSyncAttempt: '2026-12-12T09:58:00Z',
+    lastSyncError: '',
+    hosts: 0,
+    capabilities: ['inventory', 'describe', 'power', 'rescue', 'hardware'],
+    conditions: [],
+    createdAt: '2026-12-01T09:00:00Z',
+    ...a,
+  });
+  return [
+    acct({
+      namespace: 'default',
+      name: 'cloud-main',
+      type: 'hetzner-cloud',
+      hosts: 2,
+      hostLabels: { env: 'prod' },
+    }),
+    acct({
+      namespace: 'default',
+      name: 'robot-main',
+      type: 'hetzner-robot',
+      hosts: 2,
+      description: 'Dedicated servers of the main project',
+      inspection: { sshKeySecret: 'robot-main-ssh', user: 'root', port: 22, auto: false },
+    }),
+    acct({
+      namespace: 'lab',
+      name: 'robot-lab',
+      type: 'hetzner-robot',
+      hosts: 1,
+      ready: true,
+      synced: false,
+      message: 'listing servers: 401 Unauthorized',
+      lastSyncError: 'listing servers: 401 Unauthorized',
+    }),
+  ];
+}

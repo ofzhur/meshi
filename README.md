@@ -6,6 +6,282 @@ SPDX-License-Identifier: Apache-2.0
 
 # meshi
 
-CAPSHI, the Cluster API infrastructure provider `meshi`: servers rented
-from ISPs, kept in an inventory and provisioned into Cluster API clusters
-with [ump](https://github.com/ofzhur/ump).
+**CAPSHI** is the Cluster API infrastructure provider `meshi`. It turns
+servers you already rent from ISPs into machines that
+[Cluster API](https://cluster-api.sigs.k8s.io/) operates:
+
+```console
+$ clusterctl init --infrastructure meshi
+```
+
+meshi finds the servers in your ISP accounts, learns what hardware they
+have, keeps them in an inventory in your management cluster, and lets
+you see and operate them from a web UI, a REST API or `kubectl`. Talking
+to the ISPs is [ump](https://github.com/ofzhur/ump)'s job: meshi uses
+ump's provider layer as a library, so every provider ump supports can
+become a meshi provider.
+
+> **Status: step 1, the inventory.** meshi keeps the inventory and
+> operates hosts (refresh, hardware inspection, power). Provisioning
+> hosts into clusters (`MeshiCluster`, `MeshiMachine`,
+> `MeshiMachineTemplate`) is step 2: until then Cluster API installs
+> meshi, but cannot create workload clusters on its hosts. See
+> [Cluster API](docs/cluster-api.md) and the [roadmap](docs/roadmap.md).
+
+## What it does
+
+- **Finds your servers.** Add an ISP account once (a Hetzner Robot web
+  service user, a Hetzner Cloud project token); meshi lists its servers
+  in the background, every 15 minutes by default, and keeps one
+  `MeshiHost` per server. New servers appear, servers that are gone are
+  marked `Missing`, never deleted behind your back.
+- **Knows the hardware.** CPU, cores, memory and disks from the
+  provider's API (Hetzner Cloud server types), from its product catalog
+  (Hetzner Robot), or read from the server itself over SSH with a key you
+  provide (read-only commands).
+- **Operates hosts.** Refresh, inspect, power on, power off, reboot and
+  reset, from the UI, the API or a `kubectl annotate`. Every operation
+  is recorded on the host with who asked, when, and how it went.
+- **Is Kubernetes-native.** Accounts and hosts are custom resources:
+  `kubectl get mhost` is the inventory table, labels select hosts, GitOps
+  creates accounts, RBAC and audit logs apply. There is no other
+  database.
+- **Has a UI.** A fast, simple web UI to search, filter and sort hosts,
+  see their hardware and provider details, label them, put them in
+  maintenance and run operations; light and dark.
+- **Installs with Helm** (or clusterctl), as one small deployment.
+
+| Provider | Type | Servers | Hardware facts |
+|---|---|---|---|
+| Hetzner Robot | `hetzner-robot` | dedicated servers | product catalog, SSH inspection |
+| Hetzner Cloud | `hetzner-cloud` | the servers of a project | server type, SSH inspection |
+
+More of ump's providers (OVHcloud, DigitalOcean, Linode, Vultr, PXE) follow.
+
+![The hosts page: summary cards and the table of a Hetzner Robot and a Hetzner Cloud account's servers](docs/images/hosts.png)
+
+![A host's page: its hardware from the Robot catalog, its server facts and the last operation](docs/images/host.png)
+
+The screenshots are of `make dev`: the fake Hetzner APIs' made-up servers.
+
+## How it works
+
+```mermaid
+flowchart LR
+  subgraph mgmt["Management cluster"]
+    direction TB
+    acct["MeshiAccount<br/>(ISP account + Secret)"]
+    host["MeshiHost<br/>(one per server)"]
+    subgraph pod["meshi (one binary)"]
+      sync["sync worker"]
+      ops["host operations"]
+      api["REST API + UI"]
+    end
+  end
+  isp[("ISP APIs<br/>Hetzner Robot, Cloud")]
+  srv["servers"]
+  user(("operator"))
+
+  acct --> sync
+  sync -- "list (ump)" --> isp
+  sync -- "create, update" --> host
+  ops -- "power, describe (ump)" --> isp
+  ops -. "inspect (SSH)" .-> srv
+  user -- "browser, curl" --> api
+  user -- kubectl --> host
+  api -- "read, annotate" --> host
+  host -- "operation requests" --> ops
+```
+
+The sync worker lists each account's servers through ump and keeps the
+`MeshiHost` objects current. Changes to a server (power, inspection)
+are requested by annotating its host; the host controller runs them
+through ump and records the outcome. The API and the UI are a view of
+these objects. It is all one binary, one Deployment: the controllers
+run in the leader, the API and the UI in every replica.
+[Design](docs/design.md) has the details, [the REST API](docs/api.md)
+the contract the UI and your scripts use.
+
+## Quick start
+
+Install meshi into your management cluster with clusterctl or with
+Helm.
+
+### With clusterctl
+
+Add meshi to clusterctl's configuration, `~/.cluster-api/clusterctl.yaml`:
+
+```yaml
+providers:
+  - name: meshi
+    type: InfrastructureProvider
+    url: https://github.com/ofzhur/meshi/releases/latest/infrastructure-components.yaml
+```
+
+Then initialise the management cluster (Cluster API's core and kubeadm
+providers come with it if they are not there yet) and give meshi its
+API tokens, which a published release cannot carry:
+
+```console
+$ clusterctl init --infrastructure meshi
+$ kubectl -n meshi-system create secret generic meshi-api-tokens \
+    --from-literal=admin="$(openssl rand -hex 32)" \
+    --from-literal=viewer="$(openssl rand -hex 32)"
+```
+
+[Cluster API](docs/cluster-api.md) walks through it: clusterctl 1.11
+or later, what `init` installs, upgrades, and how clusters on meshi's
+hosts will work in step 2.
+
+### With Helm
+
+Install the chart:
+
+```console
+$ helm install meshi oci://ghcr.io/ofzhur/charts/meshi \
+    --namespace meshi-system --create-namespace
+```
+
+or from a checkout of this repository:
+
+```console
+$ helm install meshi charts/meshi --namespace meshi-system --create-namespace
+```
+
+### Sign in and add accounts
+
+Get the admin token and open the UI:
+
+```console
+$ kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d; echo
+$ kubectl -n meshi-system port-forward svc/meshi 8080:80
+```
+
+Browse to <http://localhost:8080>, paste the token, and add an account
+under **Accounts → Add account**. Or declare it, a Secret with the
+credentials and the account that names it. A Hetzner Cloud project
+(its API token):
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: cloud-main-credentials
+  namespace: default
+stringData:
+  token: "<Hetzner Cloud API token>"
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+kind: MeshiAccount
+metadata:
+  name: cloud-main
+  namespace: default
+spec:
+  type: hetzner-cloud
+  credentialsRef:
+    name: cloud-main-credentials
+```
+
+A Hetzner Robot account (a web service user, made in Robot under
+**Settings → Web service and app settings**):
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: robot-main-credentials
+  namespace: default
+stringData:
+  login: "#ws+example"
+  password: "<web service password>"
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+kind: MeshiAccount
+metadata:
+  name: robot-main
+  namespace: default
+spec:
+  type: hetzner-robot
+  credentialsRef:
+    name: robot-main-credentials
+  syncInterval: 30m
+  hostLabels:
+    env: prod
+```
+
+A minute later the accounts' servers are in the inventory:
+
+```console
+$ kubectl get mhost
+NAME                 ACCOUNT      SERVER      IPV4           PRODUCT     LOCATION    CORES   MEMORY   POWER   PHASE       AGE
+cloud-main-100001    cloud-main   web-01      203.0.113.11   cpx31       fsn1        4       8Gi      on      Available   1m
+cloud-main-100002    cloud-main   worker-01   203.0.113.12   ccx33       nbg1        8       32Gi     on      Available   1m
+robot-main-2345678   robot-main   worker-07   192.0.2.17     AX41-NVMe   fsn1-dc14   6       64Gi     on      Available   1m
+```
+
+[Getting started](docs/getting-started.md) walks through this step by
+step; [Cluster API](docs/cluster-api.md) does the same with clusterctl
+and says what Cluster API can do with meshi today;
+[installation](docs/install.md) covers the chart's options, exposing
+the UI and upgrades; [the chart](docs/helm.md) explains what it
+installs and how it fits GitOps.
+
+## Documentation
+
+| | |
+|---|---|
+| [Getting started](docs/getting-started.md) | install, first account, first hosts |
+| [Concepts](docs/concepts.md) | accounts, hosts, phases, syncs, operations, hardware sources |
+| [Cluster API](docs/cluster-api.md) | a management cluster with `clusterctl init --infrastructure meshi`, what works today, clusters from the inventory (step 2) |
+| [Installation](docs/install.md) | Helm, upgrades, clusterctl, exposing the UI |
+| [The Helm chart](docs/helm.md) | what the chart installs, CRDs and tokens across upgrades, accounts from values, GitOps ([values](charts/meshi/README.md)) |
+| [ISP accounts](docs/accounts.md) | Hetzner Robot and Cloud credentials, sync intervals, rate limits, SSH inspection |
+| [Hosts](docs/hosts.md) | the inventory, labels, maintenance, operations, kubectl |
+| [Web UI](docs/ui.md) | a tour of the UI |
+| [REST API](docs/api.md) | the API the UI uses, for scripts and integrations |
+| [Resource reference](docs/reference.md) | every field of `MeshiAccount` and `MeshiHost` |
+| [Security](docs/security.md) | tokens and roles, RBAC, secrets, SSH host keys |
+| [Troubleshooting](docs/troubleshooting.md) | accounts that do not sync, missing hosts, failed operations |
+| [Design](docs/design.md) | architecture and decisions |
+| [Development](docs/development.md) | building, testing, the local dev stack, releasing |
+| [Roadmap](docs/roadmap.md) | what comes after the inventory |
+
+All of it is indexed in [docs/](docs/README.md).
+
+## Repository
+
+```
+api/v1alpha1/        MeshiAccount and MeshiHost (CRD types)
+cmd/meshi/           the binary: controllers, API, UI
+internal/            controllers, ump adapter, SSH inspection, API server
+ui/                  the web UI (React, TypeScript), embedded into the binary
+charts/meshi/        the Helm chart
+config/              generated CRDs and RBAC
+hack/                development tools: the local dev stack, chart checks, release scripts
+docs/                documentation
+```
+
+## Development
+
+```console
+$ git clone https://github.com/ofzhur/ump.git     # go.mod replaces ump with ../ump for now
+$ git clone https://github.com/ofzhur/meshi.git && cd meshi
+$ make ui-deps ui-build   # the web UI, embedded into the binary
+$ make test               # Go tests, envtest suites included
+$ make dev                # meshi on your machine: a local API server and fake Hetzner APIs
+$ make chart-check        # lint the chart and validate what it renders
+```
+
+[Development](docs/development.md) has the toolchain, every `make`
+target, the UI's dev server, the tests (unit, envtest, Playwright,
+Helm, kind), the image and how releases are cut.
+
+## Contributing
+
+Issues and pull requests are welcome; see
+[CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities as
+[SECURITY.md](SECURITY.md) says, not in issues.
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE).

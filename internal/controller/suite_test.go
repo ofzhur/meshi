@@ -1,0 +1,411 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
+	corev1 "k8s.io/api/core/v1"
+	eventsv1 "k8s.io/api/events/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/config"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+
+	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/fakehetzner"
+)
+
+// The envtest suite runs both reconcilers in a manager against a real
+// kube-apiserver and etcd (KUBEBUILDER_ASSETS, e.g. bin/k8s/1.34.1) and
+// fake Hetzner APIs. Set MESHI_TEST_LOG=1 to see the controllers' logs.
+
+var (
+	// suite is the running environment; nil when skipped (skipReason).
+	suite      *testSuite
+	skipReason string
+)
+
+type testSuite struct {
+	env    *envtest.Environment
+	c      client.Client // reads and writes the API server directly
+	cancel context.CancelFunc
+	done   chan error
+}
+
+func TestMain(m *testing.M) {
+	flag.Parse()
+	os.Exit(runTests(m))
+}
+
+func runTests(m *testing.M) int {
+	switch {
+	case testing.Short():
+		skipReason = "the envtest suite does not run with -short"
+	case os.Getenv("KUBEBUILDER_ASSETS") == "":
+		skipReason = "KUBEBUILDER_ASSETS is not set: the envtest suite needs kube-apiserver and etcd (make test sets it to bin/k8s/<version>)"
+	default:
+		s, err := startSuite()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "starting the envtest suite:", err)
+			return 1
+		}
+		suite = s
+		defer s.stop()
+	}
+	return m.Run()
+}
+
+func startSuite() (*testSuite, error) {
+	log := logr.Discard()
+	if os.Getenv("MESHI_TEST_LOG") != "" {
+		log = funcr.New(func(prefix, args string) { fmt.Fprintln(os.Stderr, prefix, args) }, funcr.Options{Verbosity: 1})
+	}
+	ctrl.SetLogger(log)
+
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		return nil, err
+	}
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		return nil, err
+	}
+	env := &envtest.Environment{
+		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases")},
+		ErrorIfCRDPathMissing: true,
+		Scheme:                scheme,
+	}
+	cfg, err := env.Start()
+	if err != nil {
+		return nil, err
+	}
+	s := &testSuite{env: env, done: make(chan error, 1)}
+	fail := func(err error) (*testSuite, error) {
+		_ = env.Stop()
+		return nil, err
+	}
+	if s.c, err = client.New(cfg, client.Options{Scheme: scheme}); err != nil {
+		return fail(err)
+	}
+	skip := true
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+		Scheme:                 scheme,
+		Logger:                 log,
+		Metrics:                metricsserver.Options{BindAddress: "0"},
+		HealthProbeBindAddress: "0",
+		Controller:             config.Controller{SkipNameValidation: &skip},
+	})
+	if err != nil {
+		return fail(err)
+	}
+	if err := Setup(mgr, Options{DefaultSyncInterval: time.Hour, MaxConcurrentOperations: 6}); err != nil {
+		return fail(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.cancel = cancel
+	go func() { s.done <- mgr.Start(ctx) }()
+	return s, nil
+}
+
+func (s *testSuite) stop() {
+	s.cancel()
+	select {
+	case err := <-s.done:
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "the manager stopped:", err)
+		}
+	case <-time.After(30 * time.Second):
+		fmt.Fprintln(os.Stderr, "the manager did not stop in time")
+	}
+	if err := s.env.Stop(); err != nil {
+		fmt.Fprintln(os.Stderr, "stopping envtest:", err)
+	}
+}
+
+// needSuite skips a test without the envtest suite.
+func needSuite(t *testing.T) *testSuite {
+	t.Helper()
+	if suite == nil {
+		t.Skip(skipReason)
+	}
+	return suite
+}
+
+const waitTimeout = 30 * time.Second
+
+// eventually calls check until it returns nil, and fails the test with
+// its last error when that does not happen within waitTimeout.
+func eventually(t *testing.T, what string, check func() error) {
+	t.Helper()
+	deadline := time.Now().Add(waitTimeout)
+	for {
+		err := check()
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: %v", what, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// namespace creates a namespace for one test.
+func (s *testSuite) namespace(t *testing.T) string {
+	t.Helper()
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "meshi-test-"}}
+	if err := s.c.Create(context.Background(), ns); err != nil {
+		t.Fatalf("creating a namespace: %v", err)
+	}
+	return ns.Name
+}
+
+func (s *testSuite) secret(t *testing.T, ns, name string, data map[string]string) {
+	t.Helper()
+	sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}, StringData: data}
+	if err := s.c.Create(context.Background(), sec); err != nil {
+		t.Fatalf("creating secret %s: %v", name, err)
+	}
+}
+
+func (s *testSuite) updateSecret(t *testing.T, ns, name string, data map[string]string) {
+	t.Helper()
+	var sec corev1.Secret
+	if err := s.c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: name}, &sec); err != nil {
+		t.Fatalf("reading secret %s: %v", name, err)
+	}
+	sec.Data = nil
+	sec.StringData = data
+	if err := s.c.Update(context.Background(), &sec); err != nil {
+		t.Fatalf("updating secret %s: %v", name, err)
+	}
+}
+
+// account creates a MeshiAccount with a sync interval of an hour, so
+// that only the test asks for syncs.
+func (s *testSuite) account(t *testing.T, ns, name string, typ v1alpha1.ProviderType, secret string, mutate func(*v1alpha1.MeshiAccount)) *v1alpha1.MeshiAccount {
+	t.Helper()
+	acct := &v1alpha1.MeshiAccount{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
+		Spec: v1alpha1.MeshiAccountSpec{
+			Type:           typ,
+			CredentialsRef: v1alpha1.SecretReference{Name: secret},
+			SyncInterval:   &metav1.Duration{Duration: time.Hour},
+		},
+	}
+	if mutate != nil {
+		mutate(acct)
+	}
+	if err := s.c.Create(context.Background(), acct); err != nil {
+		t.Fatalf("creating meshiaccount %s: %v", name, err)
+	}
+	return acct
+}
+
+// newServer serves h over HTTP for the length of the test and returns
+// its URL.
+func newServer(t *testing.T, h http.Handler) string {
+	t.Helper()
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// robotAccount starts a fake Robot with the default fleet and creates an
+// account of it.
+func (s *testSuite) robotAccount(t *testing.T, ns, name string, mutate func(*v1alpha1.MeshiAccount)) *fakehetzner.Robot {
+	t.Helper()
+	robot := fakehetzner.NewDefaultRobot("#ws+meshitest", "robot-password")
+	s.secret(t, ns, name+"-credentials", map[string]string{"login": "#ws+meshitest", "password": "robot-password", "url": newServer(t, robot)})
+	s.account(t, ns, name, "hetzner-robot", name+"-credentials", mutate)
+	return robot
+}
+
+// cloudAccount starts a fake Cloud project with servers (the default
+// project when nil) and creates an account of it.
+func (s *testSuite) cloudAccount(t *testing.T, ns, name string, servers []fakehetzner.CloudServer, mutate func(*v1alpha1.MeshiAccount)) *fakehetzner.Cloud {
+	t.Helper()
+	if servers == nil {
+		servers = fakehetzner.DefaultCloud()
+	}
+	cloud := fakehetzner.NewCloud("cloud-token-meshitest", servers)
+	cloud.SetActionDuration(0)
+	s.secret(t, ns, name+"-credentials", map[string]string{"token": "cloud-token-meshitest", "url": newServer(t, cloud)})
+	s.account(t, ns, name, "hetzner-cloud", name+"-credentials", mutate)
+	return cloud
+}
+
+func (s *testSuite) getAccount(ns, name string) (*v1alpha1.MeshiAccount, error) {
+	var acct v1alpha1.MeshiAccount
+	err := s.c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: name}, &acct)
+	return &acct, err
+}
+
+func (s *testSuite) getHost(ns, name string) (*v1alpha1.MeshiHost, error) {
+	var h v1alpha1.MeshiHost
+	err := s.c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: name}, &h)
+	return &h, err
+}
+
+// waitAccount waits until check accepts the account.
+func (s *testSuite) waitAccount(t *testing.T, ns, name, what string, check func(*v1alpha1.MeshiAccount) error) *v1alpha1.MeshiAccount {
+	t.Helper()
+	var acct *v1alpha1.MeshiAccount
+	eventually(t, "account "+name+": "+what, func() error {
+		var err error
+		if acct, err = s.getAccount(ns, name); err != nil {
+			return err
+		}
+		return check(acct)
+	})
+	return acct
+}
+
+// waitHost waits until check accepts the host.
+func (s *testSuite) waitHost(t *testing.T, ns, name, what string, check func(*v1alpha1.MeshiHost) error) *v1alpha1.MeshiHost {
+	t.Helper()
+	var h *v1alpha1.MeshiHost
+	eventually(t, "host "+name+": "+what, func() error {
+		var err error
+		if h, err = s.getHost(ns, name); err != nil {
+			return err
+		}
+		return check(h)
+	})
+	return h
+}
+
+// hosts lists the hosts of an account.
+func (s *testSuite) hosts(ns, account string) ([]v1alpha1.MeshiHost, error) {
+	var list v1alpha1.MeshiHostList
+	err := s.c.List(context.Background(), &list, client.InNamespace(ns), client.MatchingLabels{v1alpha1.LabelAccount: account})
+	return list.Items, err
+}
+
+// waitSettled waits until the account has n hosts and every one ran its
+// operations (no request pending).
+func (s *testSuite) waitSettled(t *testing.T, ns, account string, n int) []v1alpha1.MeshiHost {
+	t.Helper()
+	var hosts []v1alpha1.MeshiHost
+	eventually(t, "hosts of "+account+" settled", func() error {
+		var err error
+		if hosts, err = s.hosts(ns, account); err != nil {
+			return err
+		}
+		if len(hosts) != n {
+			return fmt.Errorf("%d hosts, want %d", len(hosts), n)
+		}
+		for _, h := range hosts {
+			if v := h.Annotations[v1alpha1.AnnotationOperation]; v != "" {
+				return fmt.Errorf("host %s has a pending operation %s", h.Name, v)
+			}
+			if h.Status.DetailsUpdated == nil {
+				return fmt.Errorf("host %s was not refreshed yet", h.Name)
+			}
+		}
+		return nil
+	})
+	return hosts
+}
+
+// requestSync sets the account's sync-requested annotation and returns
+// its value.
+func (s *testSuite) requestSync(t *testing.T, ns, name string) string {
+	t.Helper()
+	value := time.Now().UTC().Format(time.RFC3339Nano)
+	acct := &v1alpha1.MeshiAccount{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
+	patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:%q}}}`, v1alpha1.AnnotationSyncRequested, value)
+	if err := s.c.Patch(context.Background(), acct, client.RawPatch(types.MergePatchType, []byte(patch))); err != nil {
+		t.Fatalf("requesting a sync of %s: %v", name, err)
+	}
+	return value
+}
+
+// syncAndWait requests a sync and waits until the account answered it.
+func (s *testSuite) syncAndWait(t *testing.T, ns, name string) *v1alpha1.MeshiAccount {
+	t.Helper()
+	value := s.requestSync(t, ns, name)
+	return s.waitAccount(t, ns, name, "sync "+value+" answered", func(a *v1alpha1.MeshiAccount) error {
+		if a.Status.LastSyncRequest != value {
+			return fmt.Errorf("lastSyncRequest %q", a.Status.LastSyncRequest)
+		}
+		return nil
+	})
+}
+
+// requestOperation asks for an operation on a host the way the API does
+// and returns the request.
+func (s *testSuite) requestOperation(t *testing.T, ns, host, action string, force bool) v1alpha1.OperationRequest {
+	t.Helper()
+	req := v1alpha1.OperationRequest{ID: newOperationID(), Action: action, RequestedBy: "admin", RequestedAt: time.Now().UTC(), Force: force}
+	s.annotateOperation(t, ns, host, req.String())
+	return req
+}
+
+func (s *testSuite) annotateOperation(t *testing.T, ns, host, value string) {
+	t.Helper()
+	h := &v1alpha1.MeshiHost{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: host}}
+	patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:%q}}}`, v1alpha1.AnnotationOperation, value)
+	if err := s.c.Patch(context.Background(), h, client.RawPatch(types.MergePatchType, []byte(patch))); err != nil {
+		t.Fatalf("annotating host %s: %v", host, err)
+	}
+}
+
+// waitOperation waits until the host's last operation is req's in a
+// final state and its annotation is gone.
+func (s *testSuite) waitOperation(t *testing.T, ns, host string, req v1alpha1.OperationRequest) *v1alpha1.MeshiHost {
+	t.Helper()
+	return s.waitHost(t, ns, host, req.Action+" finished", func(h *v1alpha1.MeshiHost) error {
+		op := h.Status.LastOperation
+		switch {
+		case op == nil || op.ID != req.ID:
+			return fmt.Errorf("last operation %+v", op)
+		case !isFinal(op.State):
+			return fmt.Errorf("operation %s", op.State)
+		case h.Annotations[v1alpha1.AnnotationOperation] != "":
+			return errors.New("the request is still there")
+		}
+		return nil
+	})
+}
+
+// waitEvent waits for an event of reason about an object.
+func (s *testSuite) waitEvent(t *testing.T, ns, regarding, reason string) eventsv1.Event {
+	t.Helper()
+	var found eventsv1.Event
+	eventually(t, "event "+reason+" of "+regarding, func() error {
+		var list eventsv1.EventList
+		if err := s.c.List(context.Background(), &list, client.InNamespace(ns)); err != nil {
+			return err
+		}
+		var seen []string
+		for _, e := range list.Items {
+			if e.Regarding.Name == regarding && e.Reason == reason {
+				found = e
+				return nil
+			}
+			seen = append(seen, e.Regarding.Name+"/"+e.Reason)
+		}
+		return fmt.Errorf("events: %s", strings.Join(seen, ", "))
+	})
+	return found
+}

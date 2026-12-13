@@ -1,0 +1,483 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package apiserver
+
+import (
+	"math"
+	"strconv"
+	"strings"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/ofzhur/meshi/api/v1alpha1"
+)
+
+// The API's objects (docs/api.md). Unknown objects and times are null;
+// strings are "", lists [] and maps {}, never null.
+
+// Host is a MeshiHost as the API shows it.
+type Host struct {
+	Namespace      string            `json:"namespace"`
+	Name           string            `json:"name"`
+	Account        string            `json:"account"`
+	Provider       string            `json:"provider"`
+	ServerID       string            `json:"serverID"`
+	ServerName     string            `json:"serverName"`
+	Kind           string            `json:"kind"`
+	Product        string            `json:"product"`
+	Location       string            `json:"location"`
+	ProviderStatus string            `json:"providerStatus"`
+	Arch           string            `json:"arch"`
+	IPv4           string            `json:"ipv4"`
+	IPv6           string            `json:"ipv6"`
+	Power          string            `json:"power"`
+	Phase          string            `json:"phase"`
+	Maintenance    bool              `json:"maintenance"`
+	Description    string            `json:"description"`
+	Labels         map[string]string `json:"labels"`
+	Hardware       *Hardware         `json:"hardware"`
+	Price          *Price            `json:"price"`
+	Consumer       *Consumer         `json:"consumer"`
+	FirstSeen      *time.Time        `json:"firstSeen"`
+	LastSeen       *time.Time        `json:"lastSeen"`
+	DetailsUpdated *time.Time        `json:"detailsUpdated"`
+	LastOperation  *Operation        `json:"lastOperation"`
+	Conditions     []Condition       `json:"conditions"`
+	CreatedAt      time.Time         `json:"createdAt"`
+}
+
+// HostDetail is a Host with what only its own page shows.
+type HostDetail struct {
+	Host
+	Details              []DetailSection `json:"details"`
+	Inspection           *Inspection     `json:"inspection"`
+	AccountCapabilities  []string        `json:"accountCapabilities"`
+	InspectionConfigured bool            `json:"inspectionConfigured"`
+}
+
+// Hardware is what is known of a host's hardware.
+type Hardware struct {
+	Source      string     `json:"source"`
+	Arch        string     `json:"arch"`
+	CPU         CPU        `json:"cpu"`
+	MemoryBytes int64      `json:"memoryBytes"`
+	Disks       []Disk     `json:"disks"`
+	NICs        []NIC      `json:"nics"`
+	Description []string   `json:"description"`
+	CollectedAt *time.Time `json:"collectedAt"`
+}
+
+// CPU is a host's processor.
+type CPU struct {
+	Model   string `json:"model"`
+	Cores   int32  `json:"cores"`
+	Threads int32  `json:"threads"`
+	Type    string `json:"type"`
+}
+
+// Disk is one local disk.
+type Disk struct {
+	Name      string `json:"name"`
+	SizeBytes int64  `json:"sizeBytes"`
+	Type      string `json:"type"`
+	Model     string `json:"model"`
+	Serial    string `json:"serial"`
+}
+
+// NIC is one network interface.
+type NIC struct {
+	Name      string `json:"name"`
+	MAC       string `json:"mac"`
+	SpeedMbps int32  `json:"speedMbps"`
+}
+
+// Price is what a host costs per period.
+type Price struct {
+	Amount   float64 `json:"amount"`
+	Currency string  `json:"currency"`
+	Period   string  `json:"period"`
+}
+
+// Consumer is the object that claimed a host.
+type Consumer struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Namespace  string `json:"namespace"`
+	Name       string `json:"name"`
+}
+
+// Operation is an operation asked of a host.
+type Operation struct {
+	ID          string     `json:"id"`
+	Action      string     `json:"action"`
+	State       string     `json:"state"`
+	Message     string     `json:"message"`
+	RequestedBy string     `json:"requestedBy"`
+	RequestedAt *time.Time `json:"requestedAt"`
+	StartedAt   *time.Time `json:"startedAt"`
+	FinishedAt  *time.Time `json:"finishedAt"`
+}
+
+// Condition is a Kubernetes condition.
+type Condition struct {
+	Type               string     `json:"type"`
+	Status             string     `json:"status"`
+	Reason             string     `json:"reason"`
+	Message            string     `json:"message"`
+	LastTransitionTime *time.Time `json:"lastTransitionTime"`
+}
+
+// DetailSection is a group of the provider's facts of a host.
+type DetailSection struct {
+	Name   string        `json:"name"`
+	Fields []DetailField `json:"fields"`
+}
+
+// DetailField is one fact.
+type DetailField struct {
+	Key   string `json:"key"`
+	Label string `json:"label"`
+	Value string `json:"value"`
+}
+
+// Inspection is the state of a host's SSH inspection.
+type Inspection struct {
+	HostKey       string     `json:"hostKey"`
+	LastInspected *time.Time `json:"lastInspected"`
+	LastError     string     `json:"lastError"`
+}
+
+// Account is a MeshiAccount as the API shows it. Credentials are never
+// in it.
+type Account struct {
+	Namespace         string             `json:"namespace"`
+	Name              string             `json:"name"`
+	Type              string             `json:"type"`
+	Description       string             `json:"description"`
+	Paused            bool               `json:"paused"`
+	SyncInterval      string             `json:"syncInterval"`
+	CredentialsSecret string             `json:"credentialsSecret"`
+	HostLabels        map[string]string  `json:"hostLabels"`
+	Inspection        *AccountInspection `json:"inspection"`
+	Ready             bool               `json:"ready"`
+	Synced            bool               `json:"synced"`
+	Message           string             `json:"message"`
+	LastSyncTime      *time.Time         `json:"lastSyncTime"`
+	LastSyncAttempt   *time.Time         `json:"lastSyncAttempt"`
+	LastSyncError     string             `json:"lastSyncError"`
+	Hosts             int32              `json:"hosts"`
+	Capabilities      []string           `json:"capabilities"`
+	Conditions        []Condition        `json:"conditions"`
+	CreatedAt         time.Time          `json:"createdAt"`
+}
+
+// AccountInspection is an account's inspection settings.
+type AccountInspection struct {
+	SSHKeySecret string `json:"sshKeySecret"`
+	User         string `json:"user"`
+	Port         int32  `json:"port"`
+	Auto         bool   `json:"auto"`
+}
+
+// Defaults of an account's inspection.
+const (
+	defaultInspectionUser = "root"
+	defaultInspectionPort = 22
+)
+
+// NewHost converts a MeshiHost.
+func NewHost(h *v1alpha1.MeshiHost) Host {
+	st := &h.Status
+	out := Host{
+		Namespace:      h.Namespace,
+		Name:           h.Name,
+		Account:        h.Spec.AccountRef.Name,
+		Provider:       string(st.Provider.Type),
+		ServerID:       h.Spec.ServerID,
+		ServerName:     st.Provider.ServerName,
+		Kind:           st.Provider.Kind,
+		Product:        st.Provider.Product,
+		Location:       st.Provider.Location,
+		ProviderStatus: st.Provider.Status,
+		Arch:           st.Provider.Arch,
+		IPv4:           st.Addresses.IPv4,
+		IPv6:           st.Addresses.IPv6,
+		Power:          hostPower(h),
+		Phase:          string(v1alpha1.ComputePhase(h)),
+		Maintenance:    h.Spec.Maintenance,
+		Description:    h.Spec.Description,
+		Labels:         copyMap(h.Labels),
+		Hardware:       newHardware(st.Hardware),
+		Price:          newPrice(st.Price),
+		Consumer:       newConsumer(h),
+		FirstSeen:      timePtr(st.FirstSeen),
+		LastSeen:       timePtr(st.LastSeen),
+		DetailsUpdated: timePtr(st.DetailsUpdated),
+		LastOperation:  hostOperation(h),
+		Conditions:     newConditions(st.Conditions),
+		CreatedAt:      h.CreationTimestamp.UTC(),
+	}
+	if out.Provider == "" {
+		out.Provider = h.Labels[v1alpha1.LabelProvider]
+	}
+	if out.Arch == "" && st.Hardware != nil {
+		out.Arch = st.Hardware.Arch
+	}
+	return out
+}
+
+// NewHostDetail converts a MeshiHost with what its account (nil when it
+// is gone) says.
+func NewHostDetail(h *v1alpha1.MeshiHost, account *v1alpha1.MeshiAccount) HostDetail {
+	out := HostDetail{
+		Host:                NewHost(h),
+		Details:             []DetailSection{},
+		AccountCapabilities: []string{},
+	}
+	for _, s := range h.Status.Details {
+		sec := DetailSection{Name: s.Name, Fields: []DetailField{}}
+		for _, f := range s.Fields {
+			sec.Fields = append(sec.Fields, DetailField{Key: f.Key, Label: f.Label, Value: f.Value})
+		}
+		out.Details = append(out.Details, sec)
+	}
+	if in := h.Status.Inspection; in != nil {
+		out.Inspection = &Inspection{HostKey: in.HostKey, LastInspected: timePtr(in.LastInspected), LastError: in.LastError}
+	}
+	if account != nil {
+		out.AccountCapabilities = append(out.AccountCapabilities, account.Status.Capabilities...)
+		out.InspectionConfigured = account.Spec.Inspection != nil
+	}
+	return out
+}
+
+// NewAccount converts a MeshiAccount; defaultSyncInterval is the
+// manager's, for an account that sets none.
+func NewAccount(a *v1alpha1.MeshiAccount, defaultSyncInterval time.Duration) Account {
+	out := Account{
+		Namespace:         a.Namespace,
+		Name:              a.Name,
+		Type:              string(a.Spec.Type),
+		Description:       a.Spec.Description,
+		Paused:            a.Spec.Paused,
+		SyncInterval:      effectiveSyncInterval(a, defaultSyncInterval).String(),
+		CredentialsSecret: a.Spec.CredentialsRef.Name,
+		HostLabels:        copyMap(a.Spec.HostLabels),
+		Ready:             conditionTrue(a.Status.Conditions, v1alpha1.ConditionReady),
+		Synced:            conditionTrue(a.Status.Conditions, v1alpha1.ConditionSynced),
+		Message:           firstNotTrueMessage(a.Status.Conditions),
+		LastSyncTime:      timePtr(a.Status.LastSyncTime),
+		LastSyncAttempt:   timePtr(a.Status.LastSyncAttempt),
+		LastSyncError:     a.Status.LastSyncError,
+		Hosts:             a.Status.Hosts,
+		Capabilities:      append([]string{}, a.Status.Capabilities...),
+		Conditions:        newConditions(a.Status.Conditions),
+		CreatedAt:         a.CreationTimestamp.UTC(),
+	}
+	if in := a.Spec.Inspection; in != nil {
+		out.Inspection = &AccountInspection{SSHKeySecret: in.SSHKeyRef.Name, User: in.User, Port: in.Port, Auto: in.Auto}
+		if out.Inspection.User == "" {
+			out.Inspection.User = defaultInspectionUser
+		}
+		if out.Inspection.Port == 0 {
+			out.Inspection.Port = defaultInspectionPort
+		}
+	}
+	return out
+}
+
+// effectiveSyncInterval is the account's sync interval, or the default.
+func effectiveSyncInterval(a *v1alpha1.MeshiAccount, def time.Duration) time.Duration {
+	if a.Spec.SyncInterval != nil && a.Spec.SyncInterval.Duration > 0 {
+		return a.Spec.SyncInterval.Duration
+	}
+	return def
+}
+
+// hostPower is a host's power; unknown when the provider did not say.
+func hostPower(h *v1alpha1.MeshiHost) string {
+	if h.Status.Power == "" {
+		return string(v1alpha1.PowerUnknown)
+	}
+	return string(h.Status.Power)
+}
+
+func newHardware(hw *v1alpha1.HostHardware) *Hardware {
+	if hw == nil {
+		return nil
+	}
+	out := &Hardware{
+		Source:      hw.Source,
+		Arch:        hw.Arch,
+		CPU:         CPU{Model: hw.CPU.Model, Cores: hw.CPU.Cores, Threads: hw.CPU.Threads, Type: hw.CPU.Type},
+		MemoryBytes: quantityBytes(hw.Memory),
+		Disks:       []Disk{},
+		NICs:        []NIC{},
+		Description: append([]string{}, hw.Description...),
+		CollectedAt: timePtr(hw.CollectedAt),
+	}
+	for i := range hw.Disks {
+		d := &hw.Disks[i]
+		out.Disks = append(out.Disks, Disk{Name: d.Name, SizeBytes: quantityBytes(&d.Size), Type: d.Type, Model: d.Model, Serial: d.Serial})
+	}
+	for _, n := range hw.NICs {
+		out.NICs = append(out.NICs, NIC{Name: n.Name, MAC: n.MAC, SpeedMbps: n.SpeedMbps})
+	}
+	return out
+}
+
+// quantityBytes is a size in bytes; 0 for none.
+func quantityBytes(q *resource.Quantity) int64 {
+	if q == nil {
+		return 0
+	}
+	return q.Value()
+}
+
+// newPrice converts a price; nil when there is none or its amount is not
+// a number.
+func newPrice(p *v1alpha1.Price) *Price {
+	if p == nil {
+		return nil
+	}
+	amount, ok := parseAmount(p.Amount)
+	if !ok {
+		return nil
+	}
+	return &Price{Amount: amount, Currency: p.Currency, Period: p.Period}
+}
+
+// parseAmount reads a decimal amount ("39.00", "0,0532").
+func parseAmount(s string) (float64, bool) {
+	s = strings.ReplaceAll(strings.TrimSpace(s), ",", ".")
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, false
+	}
+	return f, true
+}
+
+func newConsumer(h *v1alpha1.MeshiHost) *Consumer {
+	ref := h.Spec.ConsumerRef
+	if ref == nil {
+		return nil
+	}
+	ns := ref.Namespace
+	if ns == "" {
+		ns = h.Namespace
+	}
+	return &Consumer{APIVersion: ref.APIVersion, Kind: ref.Kind, Namespace: ns, Name: ref.Name}
+}
+
+// hostOperation is a host's last operation: the request in its operation
+// annotation while the host controller has not taken it up, else its
+// status.lastOperation. The status shows a request only once the host
+// controller records it; until then it holds the operation before.
+func hostOperation(h *v1alpha1.MeshiHost) *Operation {
+	last := h.Status.LastOperation
+	if req := operationRequest(h); req != nil && (last == nil || last.ID != req.ID) {
+		return pendingOperation(req)
+	}
+	return newOperation(last)
+}
+
+// operationRequest is the request in a host's operation annotation; nil
+// without one, and for one that cannot be read (the host controller
+// records that as a failed operation).
+func operationRequest(h *v1alpha1.MeshiHost) *v1alpha1.OperationRequest {
+	v := h.Annotations[v1alpha1.AnnotationOperation]
+	if v == "" {
+		return nil
+	}
+	req, err := v1alpha1.ParseOperationRequest(v)
+	if err != nil {
+		return nil
+	}
+	return req
+}
+
+// pendingOperation is an operation request that has not started.
+func pendingOperation(req *v1alpha1.OperationRequest) *Operation {
+	op := &Operation{
+		ID:          req.ID,
+		Action:      req.Action,
+		State:       string(v1alpha1.OperationPending),
+		RequestedBy: req.RequestedBy,
+	}
+	if !req.RequestedAt.IsZero() {
+		at := req.RequestedAt.UTC()
+		op.RequestedAt = &at
+	}
+	return op
+}
+
+func newOperation(op *v1alpha1.OperationStatus) *Operation {
+	if op == nil {
+		return nil
+	}
+	return &Operation{
+		ID:          op.ID,
+		Action:      op.Action,
+		State:       string(op.State),
+		Message:     op.Message,
+		RequestedBy: op.RequestedBy,
+		RequestedAt: timePtr(op.RequestedAt),
+		StartedAt:   timePtr(op.StartedAt),
+		FinishedAt:  timePtr(op.FinishedAt),
+	}
+}
+
+func newConditions(cs []metav1.Condition) []Condition {
+	out := make([]Condition, 0, len(cs))
+	for i := range cs {
+		c := &cs[i]
+		out = append(out, Condition{
+			Type:               c.Type,
+			Status:             string(c.Status),
+			Reason:             c.Reason,
+			Message:            c.Message,
+			LastTransitionTime: timePtr(&c.LastTransitionTime),
+		})
+	}
+	return out
+}
+
+func conditionTrue(cs []metav1.Condition, t string) bool {
+	return meta.IsStatusConditionTrue(cs, t)
+}
+
+// firstNotTrueMessage is the message (or, without one, the reason) of the
+// first condition that is not True.
+func firstNotTrueMessage(cs []metav1.Condition) string {
+	for _, c := range cs {
+		if c.Status != metav1.ConditionTrue {
+			if c.Message != "" {
+				return c.Message
+			}
+			return c.Reason
+		}
+	}
+	return ""
+}
+
+// timePtr is t in UTC, nil when unset.
+func timePtr(t *metav1.Time) *time.Time {
+	if t == nil || t.IsZero() {
+		return nil
+	}
+	u := t.UTC()
+	return &u
+}
+
+func copyMap(m map[string]string) map[string]string {
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}

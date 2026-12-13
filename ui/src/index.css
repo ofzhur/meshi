@@ -1,0 +1,167 @@
+/*
+Copyright 2026 Oleg Zhurko
+Author: Oleg Zhurko <oleg@zhurko.de>
+SPDX-License-Identifier: Apache-2.0
+*/
+
+@import 'tailwindcss';
+
+/* Dark mode follows the .dark class on <html> (src/lib/theme.ts sets it
+   from the system preference or the user's choice). */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Semantic colors from the brand (docs/brand.md): warm stone neutrals and
+   Benihime's ginger as the accent in the light theme; the control room at
+   night (blue-black, ginger, console cyan) in the dark theme. Text on the
+   accent is dark: white on ginger is too faint. Status colors use
+   Tailwind's palette directly (emerald, sky, amber, violet, rose). */
+:root {
+  --c-bg: #f7f4ef;
+  --c-surface: #fffdf9;
+  --c-surface-2: #f3efe8;
+  --c-surface-3: #e7e1d7;
+  --c-border: #e7e1d7;
+  --c-border-strong: #d6cec1;
+  --c-fg: #1f1b16;
+  --c-muted: #6b655c;
+  --c-subtle: #a39e96;
+  --c-accent: #de8431;
+  --c-accent-hover: #c76f2a;
+  --c-accent-soft: #fbeedd;
+  --c-accent-fg: #1f1b16;
+  --c-accent-text: #9a5520;
+  --c-ring: #2f8a94;
+  color-scheme: light;
+}
+
+.dark {
+  --c-bg: #0f1117;
+  --c-surface: #171a22;
+  --c-surface-2: #1e222c;
+  --c-surface-3: #2c3240;
+  --c-border: #262b36;
+  --c-border-strong: #3d4556;
+  --c-fg: #ece9e4;
+  --c-muted: #9aa1ad;
+  --c-subtle: #5d6678;
+  --c-accent: #eb9137;
+  --c-accent-hover: #f9b559;
+  --c-accent-soft: #2b2013;
+  --c-accent-fg: #1a1614;
+  --c-accent-text: #f9b559;
+  --c-ring: #5fd4d0;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-bg: var(--c-bg);
+  --color-surface: var(--c-surface);
+  --color-surface-2: var(--c-surface-2);
+  --color-surface-3: var(--c-surface-3);
+  --color-border: var(--c-border);
+  --color-border-strong: var(--c-border-strong);
+  --color-fg: var(--c-fg);
+  --color-muted: var(--c-muted);
+  --color-subtle: var(--c-subtle);
+  --color-accent: var(--c-accent);
+  --color-accent-hover: var(--c-accent-hover);
+  --color-accent-soft: var(--c-accent-soft);
+  --color-accent-fg: var(--c-accent-fg);
+  --color-accent-text: var(--c-accent-text);
+  --color-ring: var(--c-ring);
+}
+
+@theme {
+  --font-sans:
+    'Inter var', Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial,
+    sans-serif;
+  --font-mono:
+    'JetBrains Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+  --animate-fade-in: fade-in 120ms ease-out;
+  --animate-slide-up: slide-up 160ms ease-out;
+
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  @keyframes slide-up {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+}
+
+@layer base {
+  *,
+  ::before,
+  ::after {
+    border-color: var(--c-border);
+  }
+
+  html {
+    background: var(--c-bg);
+    color: var(--c-fg);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    font-feature-settings: 'cv11', 'ss01';
+  }
+
+  body {
+    min-height: 100vh;
+    font-size: 0.875rem;
+    line-height: 1.45;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--c-ring);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--c-accent) 25%, transparent);
+  }
+
+  /* Native dialogs: centered, with a dimmed backdrop. */
+  dialog {
+    margin: auto;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    max-width: calc(100vw - 2rem);
+    max-height: calc(100vh - 2rem);
+    overflow: visible;
+  }
+  dialog::backdrop {
+    background: rgb(15 17 23 / 0.5);
+    backdrop-filter: blur(1px);
+  }
+
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Pixel art (the logo, Benihime): scaled by whole numbers, never smoothed. */
+  .pixelated {
+    image-rendering: pixelated;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

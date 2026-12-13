@@ -1,0 +1,8 @@
+{
+  "name": "infrastructure-meshi",
+  "config": {
+    "componentsFile": "infrastructure-components.yaml",
+    "configFolder": "out",
+    "nextVersion": "v0.1.99"
+  }
+}

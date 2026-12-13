@@ -1,0 +1,429 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+import { screen, waitFor, within } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
+import { describe, expect, it } from 'vitest';
+import type { HostDetail } from '../../api/types';
+import { createMockState, mutations, takeUpOperation, VIEWER_TOKEN } from '../../test/mockApi';
+import { renderApp } from '../../test/render';
+import { server } from '../../test/server';
+
+const ROBOT = '/hosts/default/robot-main-2345678';
+const INSPECTED = '/hosts/default/robot-main-2345679';
+const ROBOT_API = '/api/v1/hosts/default/robot-main-2345678';
+
+async function openHost(path: string, opts: Parameters<typeof renderApp>[0] = {}) {
+  const r = renderApp({ path, ...opts });
+  await screen.findByRole('heading', { level: 1, name: path.split('/').pop() });
+  return r;
+}
+
+describe('host page', () => {
+  it('shows the hardware, addresses, provider details and conditions', async () => {
+    await openHost(INSPECTED);
+    expect(screen.getByTestId('phase-badge')).toHaveTextContent('Maintenance');
+    expect(screen.getByTestId('power-badge')).toHaveTextContent('power off');
+
+    const hw = screen.getByTestId('hardware-panel');
+    expect(within(hw).getByTestId('hardware-source')).toHaveTextContent('SSH inspection');
+    expect(within(hw).getByText('Intel Core i9-13900')).toBeInTheDocument();
+    expect(within(hw).getByText('24c / 32t')).toBeInTheDocument();
+    expect(within(hw).getByText('128 GiB')).toBeInTheDocument();
+    expect(within(hw).getByText('2 × 1.92 TB NVMe')).toBeInTheDocument();
+    const disks = within(hw).getByRole('table', { name: 'Disks' });
+    expect(within(disks).getAllByRole('row')).toHaveLength(3);
+    expect(within(disks).getByText('EXAMPLE0002')).toBeInTheDocument();
+    const nics = within(hw).getByRole('table', { name: 'Network interfaces' });
+    expect(within(nics).getByText('02:00:00:00:00:01')).toBeInTheDocument();
+    expect(within(nics).getByText('1 Gbit/s')).toBeInTheDocument();
+
+    const overview = screen.getByTestId('overview-panel');
+    expect(within(overview).getByText('192.0.2.18')).toBeInTheDocument();
+    expect(within(overview).getByRole('button', { name: 'Copy IPv4 address' })).toBeInTheDocument();
+    expect(within(overview).getByText('2001:db8:10:8::/64')).toBeInTheDocument();
+
+    expect(screen.getByText('SHA256:examplehostkeyfingerprint')).toBeInTheDocument();
+    expect(screen.getByRole('table', { name: 'Conditions' })).toHaveTextContent('Listed');
+    expect(screen.getByLabelText('Description')).toHaveValue('disk 2 replaced');
+  });
+
+  it("shows the catalog's description lines and the provider's details", async () => {
+    await openHost(ROBOT);
+    expect(screen.getByTestId('hardware-source')).toHaveTextContent('catalog');
+    expect(screen.getByTestId('hardware-description')).toHaveTextContent('64 GB DDR4 RAM');
+    const details = screen.getByTestId('details-panel');
+    expect(within(details).getByRole('region', { name: 'Contract' })).toHaveTextContent('Paid until');
+    expect(within(details).getByText('2027-01-01')).toBeInTheDocument();
+  });
+
+  it('runs a refresh right away and shows the pending operation', async () => {
+    const state = createMockState();
+    const { user } = await openHost(ROBOT, { state });
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('Refresh requested')).toBeInTheDocument();
+    expect(mutations(state)).toEqual([{ method: 'POST', path: '/api/v1/hosts/default/robot-main-2345678/actions', body: { action: 'refresh' } }]);
+    const op = await screen.findByTestId('last-operation');
+    expect(op).toHaveAttribute('data-state', 'Pending');
+    expect(within(op).getByTestId('operation-state')).toHaveTextContent('Refresh: Pending');
+    // While it runs, no other operation can start.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Reboot' })).toBeDisabled());
+  });
+
+  it('shows a requested operation as Pending until the host controller takes it up', async () => {
+    // The API shows the request as the host's lastOperation from the start.
+    const state = createMockState();
+    const { user, queryClient } = await openHost(ROBOT, { state });
+    await user.click(screen.getByRole('button', { name: 'Reboot' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Reboot' }));
+    await screen.findByText('Reboot requested');
+    // The host is read again at once, and has the request.
+    await waitFor(() => expect(state.requests.filter((r) => r.method === 'GET' && r.path === ROBOT_API).length).toBeGreaterThanOrEqual(2));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.getByTestId('last-operation')).toHaveAttribute('data-state', 'Pending');
+    expect(screen.getByTestId('operation-state')).toHaveTextContent('Reboot: Pending');
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled();
+
+    takeUpOperation(state, 'default', 'robot-main-2345678');
+    await queryClient.invalidateQueries({ queryKey: ['host'] });
+    await waitFor(() => expect(screen.getByTestId('last-operation')).toHaveAttribute('data-state', 'Running'));
+    takeUpOperation(state, 'default', 'robot-main-2345678', 'Succeeded');
+    await queryClient.invalidateQueries({ queryKey: ['host'] });
+    await waitFor(() => expect(screen.getByTestId('last-operation')).toHaveAttribute('data-state', 'Succeeded'));
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+  });
+
+  it('keeps a requested operation while a read answers with the host from before the request', async () => {
+    // A read under way when the request was made, or an API cache a
+    // moment behind, still has the host without the request.
+    const state = createMockState();
+    let before: HostDetail | null = null;
+    let readsFromBefore = 0;
+    const { user, queryClient } = await openHost(ROBOT, {
+      state,
+      overrides: [
+        http.get(`*${ROBOT_API}`, () => {
+          if (!before) return undefined;
+          readsFromBefore++;
+          return HttpResponse.json(before);
+        }),
+      ],
+    });
+    before = structuredClone(state.hosts.find((h) => h.name === 'robot-main-2345678') ?? null);
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+    await screen.findByText('Refresh requested');
+    // The host is read again at once.
+    await waitFor(() => expect(readsFromBefore).toBeGreaterThanOrEqual(1));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.getByTestId('last-operation')).toHaveAttribute('data-state', 'Pending');
+    expect(screen.getByRole('button', { name: 'Reboot' })).toBeDisabled();
+
+    // Once a read has it, the API's word counts.
+    before = null;
+    takeUpOperation(state, 'default', 'robot-main-2345678', 'Succeeded');
+    await queryClient.invalidateQueries({ queryKey: ['host'] });
+    await waitFor(() => expect(screen.getByTestId('last-operation')).toHaveAttribute('data-state', 'Succeeded'));
+  });
+
+  it('shows an operation requested elsewhere as Pending, with the actions disabled', async () => {
+    // In another tab, by another user or with kubectl: the API shows it.
+    const state = createMockState();
+    state.operationRequests['default/robot-main-2345678'] = {
+      id: '0123456789abcdef',
+      action: 'power-off',
+      state: 'Pending',
+      message: '',
+      requestedBy: 'kubectl',
+      requestedAt: '2026-12-12T10:00:00Z',
+      startedAt: null,
+      finishedAt: null,
+    };
+    await openHost(ROBOT, { state });
+    expect(screen.getByTestId('last-operation')).toHaveAttribute('data-state', 'Pending');
+    expect(screen.getByTestId('operation-state')).toHaveTextContent('Power off: Pending');
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Reboot' })).toBeDisabled();
+  });
+
+  it('asks before a reboot and sends it once confirmed', async () => {
+    const state = createMockState();
+    const { user } = await openHost(ROBOT, { state });
+    await user.click(screen.getByRole('button', { name: 'Reboot' }));
+    const dialog = screen.getByRole('dialog', { name: 'Reboot robot-main-2345678?' });
+    expect(within(dialog).getByText(/restart \(ACPI\)/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(mutations(state)).toHaveLength(0);
+
+    await user.click(screen.getByRole('button', { name: 'Reboot' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Reboot' }));
+    await waitFor(() => expect(mutations(state)).toHaveLength(1));
+    expect(mutations(state)[0]?.body).toEqual({ action: 'reboot' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('puts the focus on Cancel, not on the power action, when its dialog opens', async () => {
+    const state = createMockState();
+    const { user } = await openHost(ROBOT, { state });
+    await user.click(screen.getByRole('button', { name: 'Reboot' }));
+    const dialog = screen.getByRole('dialog', { name: 'Reboot robot-main-2345678?' });
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    // A second Enter, or a held one, closes the dialog instead of rebooting.
+    await user.keyboard('{Enter}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(mutations(state)).toHaveLength(0);
+  });
+
+  it('shows a refused power action in its dialog, where the user can force it', async () => {
+    const state = createMockState();
+    const h = state.hosts.find((x) => x.name === 'robot-main-2345678');
+    if (h) {
+      h.consumer = { apiVersion: 'infrastructure.cluster.x-k8s.io/v1beta2', kind: 'MeshiMachine', namespace: 'default', name: 'example-md-0-abcde' };
+      h.phase = 'Claimed';
+    }
+    const { user } = await openHost(ROBOT, { state });
+    await user.click(screen.getByRole('button', { name: 'Reboot' }));
+    const dialog = screen.getByRole('dialog', { name: 'Reboot robot-main-2345678?' });
+    await user.click(within(dialog).getByRole('button', { name: 'Reboot' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(/is claimed by MeshiMachine default\/example-md-0-abcde; reboot needs force/);
+    await user.click(within(dialog).getByRole('checkbox', { name: /Force it/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Reboot' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(mutations(state).map((r) => r.body)).toEqual([{ action: 'reboot' }, { action: 'reboot', force: true }]);
+  });
+
+  it('needs the host name typed for a hard reset', async () => {
+    const state = createMockState();
+    const { user } = await openHost(ROBOT, { state });
+    await user.click(screen.getByRole('button', { name: 'More actions' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Reset…' }));
+    const dialog = screen.getByRole('dialog', { name: 'Reset robot-main-2345678?' });
+    const confirm = within(dialog).getByRole('button', { name: 'Reset' });
+    expect(confirm).toBeDisabled();
+    await user.type(within(dialog).getByRole('textbox', { name: /to confirm/ }), 'robot-main-234567');
+    expect(confirm).toBeDisabled();
+    await user.type(within(dialog).getByRole('textbox', { name: /to confirm/ }), '8');
+    expect(confirm).toBeEnabled();
+    await user.click(confirm);
+    await waitFor(() => expect(mutations(state)[0]?.body).toEqual({ action: 'reset' }));
+  });
+
+  it('offers a hard power off in the danger menu with a typed confirmation', async () => {
+    const state = createMockState();
+    const { user } = await openHost(ROBOT, { state });
+    await user.click(screen.getByRole('button', { name: 'More actions' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Power off (hard)…' }));
+    const dialog = screen.getByRole('dialog', { name: 'Power off (hard) robot-main-2345678?' });
+    await user.type(within(dialog).getByRole('textbox', { name: /to confirm/ }), 'robot-main-2345678{Enter}');
+    await waitFor(() => expect(mutations(state)[0]?.body).toEqual({ action: 'power-off-hard' }));
+  });
+
+  it('shows a refused action with the API message', async () => {
+    const { user } = await openHost(ROBOT, {
+      overrides: [
+        http.post('*/api/v1/hosts/:ns/:name/actions', () =>
+          HttpResponse.json({ error: { code: 'conflict', message: 'meshiaccount default/robot-main is paused' } }, { status: 409 }),
+        ),
+      ],
+    });
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('Refresh was refused')).toBeInTheDocument();
+    expect(screen.getByText('meshiaccount default/robot-main is paused')).toBeInTheDocument();
+  });
+
+  it('offers Inspect only when the account has inspection settings', async () => {
+    await openHost(ROBOT);
+    expect(screen.getByRole('button', { name: 'Inspect' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Power on' })).not.toBeInTheDocument();
+  });
+
+  it('hides Inspect without inspection settings and offers Power on for a host that is off', async () => {
+    const state = createMockState();
+    const h = state.hosts.find((x) => x.name === 'cloud-main-41000001');
+    if (h) h.power = 'off';
+    await openHost('/hosts/default/cloud-main-41000001', { state });
+    expect(screen.queryByRole('button', { name: 'Inspect' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Power on' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Power off' })).not.toBeInTheDocument();
+  });
+
+  it('switches maintenance on', async () => {
+    const state = createMockState();
+    const { user } = await openHost(ROBOT, { state });
+    const sw = screen.getByRole('switch', { name: 'Maintenance' });
+    expect(sw).toHaveAttribute('aria-checked', 'false');
+    await user.click(sw);
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Maintenance' })).toHaveAttribute('aria-checked', 'true'));
+    expect(screen.getByTestId('phase-badge')).toHaveTextContent('Maintenance');
+    expect(mutations(state)).toEqual([{ method: 'PATCH', path: '/api/v1/hosts/default/robot-main-2345678', body: { maintenance: true } }]);
+  });
+
+  it('saves the description', async () => {
+    const state = createMockState();
+    const { user } = await openHost(ROBOT, { state });
+    await user.type(screen.getByLabelText('Description'), 'rack 4');
+    await user.click(screen.getByRole('button', { name: 'Save description' }));
+    expect(await screen.findByText('Description saved')).toBeInTheDocument();
+    expect(mutations(state)[0]?.body).toEqual({ description: 'rack 4' });
+  });
+
+  it('deletes the host from the inventory and goes back to the list', async () => {
+    const state = createMockState();
+    const { user, router } = await openHost(ROBOT, { state });
+    await user.click(screen.getByRole('button', { name: 'Delete from inventory' }));
+    const dialog = screen.getByRole('dialog', { name: 'Delete robot-main-2345678 from the inventory?' });
+    expect(within(dialog).getByText(/next sync adds it again/)).toBeInTheDocument();
+    await user.type(within(dialog).getByRole('textbox', { name: /to confirm/ }), 'robot-main-2345678');
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/'));
+    expect(mutations(state)).toEqual([{ method: 'DELETE', path: '/api/v1/hosts/default/robot-main-2345678', body: undefined }]);
+  });
+
+  it('explains a 409 when the host was claimed meanwhile', async () => {
+    const { user, router } = await openHost(ROBOT, {
+      overrides: [
+        http.delete('*/api/v1/hosts/:ns/:name', () =>
+          HttpResponse.json(
+            { error: { code: 'conflict', message: 'meshihost default/robot-main-2345678 is claimed by a machine' } },
+            { status: 409 },
+          ),
+        ),
+      ],
+    });
+    await user.click(screen.getByRole('button', { name: 'Delete from inventory' }));
+    const dialog = screen.getByRole('dialog');
+    await user.type(within(dialog).getByRole('textbox', { name: /to confirm/ }), 'robot-main-2345678');
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    expect(await screen.findByText('Could not delete the host')).toBeInTheDocument();
+    expect(screen.getByText(/is claimed by a machine \(a claimed host stays\)/)).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe(ROBOT);
+  });
+
+  it('says when a host is not in the inventory', async () => {
+    renderApp({ path: '/hosts/default/nothing-here' });
+    expect(await screen.findByText('Host not found')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Back to the hosts' })).toBeInTheDocument();
+  });
+
+  it('says so when the host leaves the inventory while its page is open', async () => {
+    const state = createMockState();
+    const { queryClient } = await openHost(ROBOT, { state });
+    // Another admin deletes it (or its account).
+    state.hosts = state.hosts.filter((h) => h.name !== 'robot-main-2345678');
+    await queryClient.invalidateQueries({ queryKey: ['host'] });
+    expect(await screen.findByText('Host not found')).toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'Host actions' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save labels' })).not.toBeInTheDocument();
+  });
+
+  it('keeps showing the host with a warning when it cannot be read again', async () => {
+    const { queryClient } = await openHost(ROBOT);
+    server.use(
+      http.get('*/api/v1/hosts/:ns/:name', () =>
+        HttpResponse.json({ error: { code: 'unavailable', message: 'the Kubernetes API is not reachable' } }, { status: 503 }),
+      ),
+    );
+    await queryClient.invalidateQueries({ queryKey: ['host'] });
+    expect(await screen.findByText(/Could not read the host again/)).toBeInTheDocument();
+    expect(screen.getByText(/the Kubernetes API is not reachable/)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'robot-main-2345678' })).toBeInTheDocument();
+  });
+
+  it('announces the state of the last operation, not its ticking time', async () => {
+    const state = createMockState();
+    const h = state.hosts.find((x) => x.name === 'robot-main-2345678');
+    if (h) {
+      h.lastOperation = {
+        id: 'abc',
+        action: 'reboot',
+        state: 'Running',
+        message: '',
+        requestedBy: 'admin',
+        requestedAt: '2026-12-12T10:01:00Z',
+        startedAt: '2026-12-12T10:01:01Z',
+        finishedAt: null,
+      };
+    }
+    await openHost(ROBOT, { state });
+    const strip = screen.getByTestId('last-operation');
+    expect(strip).not.toHaveAttribute('aria-live');
+    const regions = strip.querySelectorAll('[aria-live]');
+    expect(regions).toHaveLength(1);
+    expect(regions[0]?.querySelector('time')).toBeNull();
+    expect(regions[0]).toHaveTextContent('Reboot: Running');
+  });
+
+  it('shows a viewer the host without any control', async () => {
+    await openHost(ROBOT, { token: VIEWER_TOKEN });
+    expect(screen.queryByRole('group', { name: 'Host actions' })).not.toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'Maintenance' })).toBeDisabled();
+    expect(screen.queryByRole('textbox', { name: 'New label key' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Delete from inventory' })).not.toBeInTheDocument();
+    expect(screen.getAllByText('read-only').length).toBeGreaterThan(0);
+  });
+
+  it('shows a running operation with its state and disables actions', async () => {
+    const state = createMockState();
+    const h = state.hosts.find((x) => x.name === 'robot-main-2345678');
+    if (h) {
+      h.lastOperation = {
+        id: 'abc',
+        action: 'reboot',
+        state: 'Running',
+        message: '',
+        requestedBy: 'admin',
+        requestedAt: '2026-12-12T10:01:00Z',
+        startedAt: '2026-12-12T10:01:01Z',
+        finishedAt: null,
+      };
+    }
+    await openHost(ROBOT, { state });
+    expect(screen.getByTestId('last-operation')).toHaveAttribute('data-state', 'Running');
+    expect(screen.getByTestId('operation-state')).toHaveTextContent('Reboot: Running');
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'More actions' })).toBeDisabled();
+  });
+
+  it('shows Benihime at the rack while an inspection runs', async () => {
+    const state = createMockState();
+    const h = state.hosts.find((x) => x.name === 'robot-main-2345679');
+    if (h) {
+      h.lastOperation = {
+        id: 'def',
+        action: 'inspect',
+        state: 'Running',
+        message: '',
+        requestedBy: 'admin',
+        requestedAt: '2026-12-12T10:01:00Z',
+        startedAt: '2026-12-12T10:01:01Z',
+        finishedAt: null,
+      };
+    }
+    await openHost(INSPECTED, { state });
+    expect(screen.getByText(/logged in over SSH and reads the hardware/)).toBeInTheDocument();
+    expect(document.querySelector('[data-mood="inspecting"]')).not.toBeNull();
+  });
+
+  it('shows a failed operation with its message', async () => {
+    const state = createMockState();
+    const h = state.hosts.find((x) => x.name === 'robot-main-2345678');
+    if (h) {
+      h.lastOperation = {
+        id: 'abc',
+        action: 'power-off',
+        state: 'Failed',
+        message: 'robot: 409 server is locked',
+        requestedBy: 'admin',
+        requestedAt: '2026-12-12T10:01:00Z',
+        startedAt: '2026-12-12T10:01:01Z',
+        finishedAt: '2026-12-12T10:01:04Z',
+      };
+    }
+    await openHost(ROBOT, { state });
+    const op = screen.getByTestId('last-operation');
+    expect(op).toHaveTextContent('Power off: Failed');
+    expect(op).toHaveTextContent('robot: 409 server is locked');
+    expect(op).toHaveTextContent('took 3s');
+  });
+});

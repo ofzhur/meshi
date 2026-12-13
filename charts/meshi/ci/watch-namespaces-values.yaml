@@ -1,0 +1,18 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# meshi watches two namespaces; its rights are Roles there, not a
+# ClusterRole. The tokens come from a Secret of your own.
+watchNamespaces:
+  - infra
+  - team-a
+defaultNamespace: team-a
+replicaCount: 2
+api:
+  auth:
+    existingSecret: meshi-tokens
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: ScheduleAnyway

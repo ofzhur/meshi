@@ -1,0 +1,234 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+import { CircleAlert } from 'lucide-react';
+import { useId, useState } from 'react';
+import { ApiError, errorMessage } from '../../api/client';
+import { usePatchAccount, useProviderTypes } from '../../api/queries';
+import type { Account, AccountPatch } from '../../api/types';
+import { KeyValueEditor, type KeyValueRow } from '../../components/KeyValueEditor';
+import { Button } from '../../components/ui/Button';
+import { Dialog } from '../../components/ui/Dialog';
+import { fieldAria } from '../../components/ui/field';
+import { Checkbox, Field, Input, Textarea } from '../../components/ui/form';
+import { useToast } from '../../components/ui/toast-context';
+import { compactGoDuration, formatGoDuration } from '../../lib/format';
+import {
+  checkInspection,
+  checkInterval,
+  emptyInspection,
+  inspectionInput,
+  labelsFromRows,
+  rowsFromMap,
+  type InspectionForm,
+} from './accountForm';
+import { CredentialFields, InspectionFields, RadioRow } from './fields';
+
+type InspectionMode = 'keep' | 'change' | 'remove';
+
+function sameMap(a: Record<string, string>, b: Record<string, string>): boolean {
+  const ka = Object.keys(a);
+  return ka.length === Object.keys(b).length && ka.every((k) => a[k] === b[k]);
+}
+
+export function EditAccountDialog({ account, onClose }: { account: Account | null; onClose: () => void }) {
+  if (!account) return null;
+  return <EditAccount account={account} onClose={onClose} />;
+}
+
+function EditAccount({ account, onClose }: { account: Account; onClose: () => void }) {
+  const id = useId();
+  const toast = useToast();
+  const types = useProviderTypes();
+  const patch = usePatchAccount();
+  const type = types.data?.find((t) => t.name === account.type);
+  const managedSecret = account.credentialsSecret === `${account.name}-credentials`;
+
+  const [description, setDescription] = useState(account.description);
+  // The stored interval as the user would write it ("15m", not "15m0s");
+  // it is sent only when the user changes it.
+  const shownInterval = compactGoDuration(account.syncInterval);
+  const [syncInterval, setSyncInterval] = useState(shownInterval);
+  const [labels, setLabels] = useState<KeyValueRow[]>(() => rowsFromMap(account.hostLabels));
+  const [rotate, setRotate] = useState(false);
+  const [credentials, setCredentials] = useState<Record<string, string>>({});
+  const [inspMode, setInspMode] = useState<InspectionMode>('keep');
+  const [insp, setInsp] = useState<InspectionForm>(() =>
+    account.inspection
+      ? {
+          ...emptyInspection(),
+          enabled: true,
+          keyMode: 'keep',
+          user: account.inspection.user,
+          port: String(account.inspection.port),
+          auto: account.inspection.auto,
+        }
+      : { ...emptyInspection(), enabled: true },
+  );
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [general, setGeneral] = useState<string | null>(null);
+
+  const buildPatch = (): { patch: AccountPatch; problems: Record<string, string> } => {
+    const p: AccountPatch = {};
+    const problems: Record<string, string> = {};
+    // Only a description the user changed: a stored one may have white
+    // space around it (a YAML block scalar ends in a line break).
+    if (description !== account.description && description.trim() !== account.description) p.description = description.trim();
+    if (syncInterval.trim() !== shownInterval) {
+      const problem = checkInterval(syncInterval.trim());
+      if (problem) problems.syncInterval = problem;
+      p.syncInterval = syncInterval.trim();
+    }
+    const { labels: map, errors: rowErrors } = labelsFromRows(labels);
+    const labelProblem = rowErrors.find(Boolean);
+    if (labelProblem) problems.hostLabels = labelProblem;
+    if (!sameMap(map, account.hostLabels)) p.hostLabels = map;
+    if (rotate) {
+      const creds: Record<string, string> = {};
+      for (const f of type?.fields ?? []) {
+        const v = (credentials[f.key] ?? '').trim();
+        if (v) creds[f.key] = v;
+        else if (f.required) problems[`credentials.${f.key}`] = 'is required';
+      }
+      p.credentials = creds;
+    }
+    if (inspMode === 'remove') p.inspection = null;
+    if (inspMode === 'change') {
+      Object.assign(problems, checkInspection(insp));
+      p.inspection = inspectionInput(insp);
+    }
+    return { patch: p, problems };
+  };
+
+  const submit = () => {
+    const { patch: body, problems } = buildPatch();
+    setErrors(problems);
+    setGeneral(null);
+    if (Object.keys(problems).length > 0) return;
+    if (Object.keys(body).length === 0) {
+      onClose();
+      return;
+    }
+    patch.mutate(
+      { account, patch: body },
+      {
+        onSuccess: () => {
+          toast.success('Account saved', `${account.namespace}/${account.name}`);
+          onClose();
+        },
+        onError: (err) => {
+          if (err instanceof ApiError && err.status === 422 && Object.keys(err.fieldErrors).length > 0) {
+            setErrors(err.fieldErrors);
+            setGeneral('Some settings were not accepted; see the fields below.');
+          } else {
+            setGeneral(errorMessage(err));
+          }
+        },
+      },
+    );
+  };
+
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      busy={patch.isPending}
+      title={`Edit ${account.name}`}
+      description={`${account.namespace} · ${account.type}`}
+      onSubmit={submit}
+      footer={
+        <>
+          <Button onClick={onClose} disabled={patch.isPending}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="primary" loading={patch.isPending}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <div className="grid gap-4">
+        {general && (
+          <p role="alert" className="flex items-start gap-2 rounded-md bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:bg-rose-500/10 dark:text-rose-300">
+            <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+            {general}
+          </p>
+        )}
+        <Field id={`${id}-desc`} label="Description" error={errors.description}>
+          <Textarea {...fieldAria(`${id}-desc`, errors.description)} rows={2} value={description} onChange={(e) => setDescription(e.target.value)} />
+        </Field>
+        <Field
+          id={`${id}-interval`}
+          label="Sync interval"
+          error={errors.syncInterval}
+          help={`Now ${formatGoDuration(account.syncInterval)}. At least 1m; empty: the manager's default.`}
+        >
+          <Input {...fieldAria(`${id}-interval`, errors.syncInterval, true)} mono className="w-40" value={syncInterval} onChange={(e) => setSyncInterval(e.target.value)} />
+        </Field>
+        <div>
+          <p className="mb-1 text-xs font-medium">Host labels</p>
+          <p className="mb-2 text-xs text-muted">Replace the labels the account puts on its hosts.</p>
+          <KeyValueEditor
+            label="Host label"
+            rows={labels}
+            onChange={setLabels}
+            errors={errors.hostLabels ? labelsFromRows(labels).errors : undefined}
+          />
+          {errors.hostLabels && <p className="mt-1 text-xs text-rose-600 dark:text-rose-400">{errors.hostLabels}</p>}
+        </div>
+
+        <section aria-label="Credentials" className="grid gap-3 rounded-lg border border-border p-3">
+          <label className="flex cursor-pointer items-start gap-2 text-sm">
+            <Checkbox checked={rotate} onChange={(e) => setRotate(e.target.checked)} disabled={!managedSecret} className="mt-0.5" />
+            <span>
+              <span className="font-medium">Rotate credentials</span>
+              <span className="block text-xs text-muted">
+                {managedSecret ? (
+                  <>
+                    Replaces the data of the Secret <span className="font-mono">{account.credentialsSecret}</span>.
+                  </>
+                ) : (
+                  <>
+                    The account reads the Secret <span className="font-mono">{account.credentialsSecret}</span>; change that
+                    Secret instead.
+                  </>
+                )}
+              </span>
+            </span>
+          </label>
+          {errors.credentials && <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">{errors.credentials}</p>}
+          {rotate && type && (
+            <CredentialFields fields={type.fields} values={credentials} onChange={setCredentials} errors={errors} idPrefix={id} rotate />
+          )}
+        </section>
+
+        <section aria-label="SSH inspection" className="grid gap-3 rounded-lg border border-border p-3">
+          <p className="text-sm font-medium">SSH inspection</p>
+          <p className="-mt-2 text-xs text-muted">
+            {account.inspection
+              ? `Now: ${account.inspection.user}@:${account.inspection.port} with the key in ${account.inspection.sshKeySecret}${account.inspection.auto ? ', automatic' : ''}.`
+              : 'Not set up.'}
+          </p>
+          <RadioRow
+            name={`${id}-insp`}
+            label="SSH inspection"
+            value={inspMode}
+            onChange={setInspMode}
+            options={[
+              { value: 'keep', label: account.inspection ? 'Keep' : 'Leave off' },
+              { value: 'change', label: account.inspection ? 'Change' : 'Set up' },
+              ...(account.inspection ? [{ value: 'remove' as const, label: 'Remove' }] : []),
+            ]}
+          />
+          {inspMode === 'change' && (
+            <InspectionFields value={insp} onChange={setInsp} errors={errors} canKeep={Boolean(account.inspection)} showToggle={false} />
+          )}
+          {inspMode === 'remove' && (
+            <p className="text-xs text-muted">The inspection settings go; a key Secret meshi made for the account is deleted.</p>
+          )}
+        </section>
+      </div>
+    </Dialog>
+  );
+}

@@ -1,0 +1,86 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+import { expect, test } from '@playwright/test';
+import { openFirstHost, signIn } from './helpers';
+
+// Operations run against the fake Hetzner APIs in the background.
+const OPERATION_TIMEOUT = 45_000;
+
+test.beforeEach(async ({ page }) => {
+  await signIn(page);
+});
+
+test('a host shows its hardware, addresses and provider details', async ({ page }) => {
+  await openFirstHost(page, { Provider: 'hetzner-robot' });
+  const hardware = page.getByTestId('hardware-panel');
+  await expect(hardware).toBeVisible();
+  await expect(hardware.getByTestId('hardware-source')).toBeVisible({ timeout: OPERATION_TIMEOUT });
+  await expect(hardware.getByText('Memory', { exact: true })).toBeVisible();
+  await expect(hardware.getByText('CPU', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('overview-panel')).toBeVisible();
+  await expect(page.getByTestId('details-panel')).toBeVisible();
+  await expect(page.getByRole('table', { name: 'Conditions' })).toBeVisible();
+});
+
+test('maintenance goes on and off', async ({ page }) => {
+  await openFirstHost(page, { Provider: 'hetzner-robot' });
+  const toggle = page.getByRole('switch', { name: 'Maintenance' });
+  const was = (await toggle.getAttribute('aria-checked')) === 'true';
+
+  await toggle.click();
+  await expect(page.getByText(was ? 'Maintenance off' : 'Maintenance on', { exact: true })).toBeVisible();
+  await expect(toggle).toHaveAttribute('aria-checked', String(!was));
+  await page.reload();
+  await expect(page.getByRole('switch', { name: 'Maintenance' })).toHaveAttribute('aria-checked', String(!was));
+
+  await page.getByRole('switch', { name: 'Maintenance' }).click();
+  await expect(page.getByRole('switch', { name: 'Maintenance' })).toHaveAttribute('aria-checked', String(was));
+});
+
+test('Refresh runs and succeeds', async ({ page }) => {
+  await openFirstHost(page, { Provider: 'hetzner-robot' });
+  await page.getByRole('group', { name: 'Host actions' }).getByRole('button', { name: 'Refresh' }).click();
+  await expect(page.getByText('Refresh requested')).toBeVisible();
+  const op = page.getByTestId('last-operation');
+  await expect(op).toBeVisible();
+  await expect(op).toHaveAttribute('data-state', 'Succeeded', { timeout: OPERATION_TIMEOUT });
+  await expect(page.getByTestId('operation-state')).toContainText('Refresh');
+});
+
+test('power off turns a running server off', async ({ page }) => {
+  const name = await openFirstHost(page, { Provider: 'hetzner-cloud', Power: 'on' });
+  await expect(page.getByTestId('power-badge')).toHaveText('power on');
+
+  await page.getByRole('group', { name: 'Host actions' }).getByRole('button', { name: 'Power off' }).click();
+  const dialog = page.getByRole('dialog', { name: `Power off ${name}?` });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Power off', exact: true }).click();
+  await expect(dialog).toBeHidden();
+
+  await expect(page.getByTestId('last-operation')).toHaveAttribute('data-state', 'Succeeded', { timeout: OPERATION_TIMEOUT });
+  await expect(page.getByTestId('power-badge')).toHaveText('power off', { timeout: OPERATION_TIMEOUT });
+
+  // Back on, for the tests after this one.
+  await page.getByRole('group', { name: 'Host actions' }).getByRole('button', { name: 'Power on' }).click();
+  await expect(page.getByTestId('power-badge')).toHaveText('power on', { timeout: OPERATION_TIMEOUT });
+});
+
+test('a label is added, kept, and removed', async ({ page }) => {
+  await openFirstHost(page, { Provider: 'hetzner-cloud' });
+  const labels = page.getByTestId('labels-panel');
+  await labels.getByLabel('New label key').fill('e2e-check');
+  await labels.getByLabel('New label value').fill('yes');
+  await labels.getByRole('button', { name: 'Add label' }).click();
+  await labels.getByRole('button', { name: 'Save labels' }).click();
+  await expect(labels.getByRole('button', { name: 'Save labels' })).toBeHidden();
+
+  await page.reload();
+  const value = page.getByTestId('labels-panel').getByLabel('Value of label e2e-check');
+  await expect(value).toHaveValue('yes');
+
+  await page.getByTestId('labels-panel').getByRole('button', { name: 'Remove label e2e-check' }).click();
+  await page.getByTestId('labels-panel').getByRole('button', { name: 'Save labels' }).click();
+  await expect(page.getByTestId('labels-panel').getByLabel('Value of label e2e-check')).toHaveCount(0);
+});

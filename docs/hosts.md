@@ -1,0 +1,670 @@
+<!--
+Copyright 2026 Oleg Zhurko
+Author: Oleg Zhurko <oleg@zhurko.de>
+SPDX-License-Identifier: Apache-2.0
+-->
+
+# Hosts
+
+Every server of your ISP accounts is a `MeshiHost` (short name
+`mhost`), created and kept current by meshi's sync worker. This page is
+about working with them: reading the inventory, finding hosts, putting
+them in maintenance, describing and labeling them, running operations,
+getting hardware facts, and dealing with hosts that went missing. How
+meshi thinks about hosts is in [concepts](concepts.md); every field is
+in the [resource reference](reference.md).
+
+The examples use the accounts `robot-main` (`hetzner-robot`) and
+`cloud-main` (`hetzner-cloud`) in the namespace `default`. Add `-n
+<namespace>` for another namespace, `-A` for all of them.
+
+The API examples assume meshi installed as the Helm release `meshi` in
+`meshi-system`, a port-forward to its Service and the admin token in
+`$TOKEN`:
+
+```sh
+kubectl -n meshi-system port-forward svc/meshi 8080:80 &
+TOKEN=$(kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d)
+API=http://localhost:8080/api/v1
+```
+
+The `viewer` token is enough for the requests that only read. The API
+itself is described in [REST API](api.md).
+
+## Listing hosts
+
+```console
+$ kubectl get mhost
+NAME                 ACCOUNT      SERVER      IPV4           PRODUCT     LOCATION    CORES   MEMORY   POWER     PHASE         AGE
+cloud-main-100001    cloud-main   web-01      203.0.113.11   cpx31       fsn1        4       8Gi      on        Available     12d
+cloud-main-100002    cloud-main   worker-01   203.0.113.12   ccx33       nbg1        8       32Gi     on        Available     12d
+robot-main-2345678   robot-main   worker-07   192.0.2.17     AX41-NVMe   fsn1-dc14   6       64Gi     on        Available     12d
+robot-main-2345679   robot-main   db-01       192.0.2.18     AX102       nbg1-dc3    16      128Gi    on        Maintenance   12d
+robot-main-2345680   robot-main   arm-01      192.0.2.19     RX170       fsn1-dc14   80      128Gi    on        Available     12d
+robot-main-2345681   robot-main   build-01    192.0.2.20     EX44        hel1-dc2    14      64Gi     off       Available     12d
+robot-main-2345682   robot-main   legacy-01   192.0.2.21     EX44        hel1-dc2    14      64Gi     unknown   Missing       12d
+```
+
+| Column | Field | Notes |
+|---|---|---|
+| NAME | `metadata.name` | the account's name and the server's ID |
+| ACCOUNT | `spec.accountRef.name` | |
+| SERVER | `status.provider.serverName` | the server's name at the provider |
+| IPV4 | `status.addresses.ipv4` | the primary public IPv4 address |
+| PRODUCT | `status.provider.product` | the Robot product, the Cloud server type |
+| LOCATION | `status.provider.location` | the datacenter or location, lower-cased |
+| CORES | `status.hardware.cpu.cores` | physical cores; a cloud server's vCPUs |
+| MEMORY | `status.hardware.memory` | |
+| POWER | `status.power` | `on`, `off` or `unknown` |
+| PHASE | `status.phase` | `Pending`, `Available`, `Maintenance`, `Claimed` or `Missing` |
+| TYPE | `status.provider.type` | with `-o wide` only: `hetzner-robot` or `hetzner-cloud` |
+| AGE | `metadata.creationTimestamp` | since the sync worker created the host |
+
+CORES and MEMORY have no value until meshi knows the hardware: a
+`Pending` host's details have not been read yet, and a Robot server
+whose product is not in Robot's catalog has no hardware until it is
+inspected ([hardware facts](#hardware-facts)).
+
+`-o wide` adds the provider type:
+
+```console
+$ kubectl get mhost -o wide
+NAME                 ACCOUNT      SERVER      IPV4           PRODUCT     LOCATION    CORES   MEMORY   POWER     PHASE         TYPE            AGE
+cloud-main-100001    cloud-main   web-01      203.0.113.11   cpx31       fsn1        4       8Gi      on        Available     hetzner-cloud   12d
+robot-main-2345678   robot-main   worker-07   192.0.2.17     AX41-NVMe   fsn1-dc14   6       64Gi     on        Available     hetzner-robot   12d
+...
+```
+
+Other ways to list:
+
+- `kubectl get mhost -w` keeps the table open and prints hosts as they
+  change.
+- `kubectl get meshi` lists accounts and hosts together; `kubectl get
+  cluster-api` lists them with every other Cluster API object.
+- `kubectl get mhost --show-labels` adds the labels.
+
+## Looking at one host
+
+```console
+$ kubectl describe mhost robot-main-2345678
+$ kubectl get mhost robot-main-2345678 -o yaml
+```
+
+`describe` shows the labels, spec, status, conditions and, at the end,
+the host's Kubernetes events; `-o yaml` is the whole object, field by
+field in the [resource reference](reference.md#meshihost). Single
+parts with jsonpath:
+
+```console
+$ kubectl get mhost robot-main-2345678 -o jsonpath='{.status.hardware}{"\n"}'
+$ kubectl get mhost robot-main-2345678 -o jsonpath='{.status.lastOperation}{"\n"}'
+$ kubectl get mhost robot-main-2345678 \
+    -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'
+```
+
+`status.details` holds what the provider reports of the server beyond
+the listing, in named sections for display: for a Robot server its
+contract (product, traffic, paid until, cancellation), hardware,
+addresses, features, power state and reset types, and rescue system;
+for a Cloud server its server record, type, image, location, networks,
+traffic and protection. The UI shows all of it on the host's
+page; the API's `GET $API/hosts/default/robot-main-2345678` returns it
+with the host.
+
+## Finding hosts
+
+### By system label
+
+The sync worker labels every host with what the server is (the
+[system labels](concepts.md#labels)), so label selectors find hosts by
+account, provider, ID, kind, location, product and architecture:
+
+```console
+$ kubectl get mhost -l meshi.zhurko.de/account=robot-main
+$ kubectl get mhost -l meshi.zhurko.de/provider=hetzner-cloud
+$ kubectl get mhost -l meshi.zhurko.de/server-id=2345678
+$ kubectl get mhost -l meshi.zhurko.de/kind=bare-metal
+$ kubectl get mhost -l 'meshi.zhurko.de/location in (fsn1-dc14,nbg1-dc3)'
+$ kubectl get mhost -l meshi.zhurko.de/product=AX41-NVMe
+$ kubectl get mhost -l meshi.zhurko.de/arch=arm64
+```
+
+Label values are case-sensitive: the product is as the provider spells
+it (`AX41-NVMe`), the location lower-case.
+
+### By your own labels
+
+Your labels and the accounts' `hostLabels` select the same way, and
+everything combines:
+
+```console
+$ kubectl get mhost -l role=worker
+$ kubectl get mhost -l 'env=prod,role!=db'
+$ kubectl get mhost -l 'meshi.zhurko.de/arch=amd64,role=worker,!dedicated'
+```
+
+### By phase, power and other status
+
+Phase, power and the other status fields are not labels, so `-l` does
+not reach them. Filter the list instead:
+
+```console
+$ kubectl get mhost -o json | jq -r '.items[] | select(.status.phase == "Missing") | .metadata.name'
+$ kubectl get mhost -o json | jq -r '.items[] | select(.status.power == "off") | .metadata.name'
+```
+
+or ask the API, which filters by phase, power, provider, location and
+account itself.
+
+### With the API
+
+`GET /api/v1/hosts` takes exact filters (comma-separated lists where
+it makes sense), a search and a label selector, all combined:
+
+```console
+$ curl -s -H "Authorization: Bearer $TOKEN" "$API/hosts?namespace=default&phase=Missing,Pending" | jq -r '.items[].name'
+$ curl -s -H "Authorization: Bearer $TOKEN" "$API/hosts?provider=hetzner-robot&power=off" | jq -r '.items[].name'
+$ curl -s -G -H "Authorization: Bearer $TOKEN" "$API/hosts" \
+    --data-urlencode 'selector=meshi.zhurko.de/arch=arm64,role=worker' | jq -r '.items[].name'
+$ curl -s -G -H "Authorization: Bearer $TOKEN" "$API/hosts" --data-urlencode 'q=ryzen' | jq -r '.items[].name'
+```
+
+`q` matches, ignoring case, part of the name, server name, server ID,
+addresses, product, location, CPU model or description.
+
+### In the UI
+
+The hosts table has the same search and filters, sorts by any column
+and lets you choose the columns; the summary cards above it count hosts
+by phase. The filters and the page (`?page=2`) are in the page's
+address, so a link or the browser's Back returns to the same view. See
+[web UI](ui.md).
+
+## Maintenance
+
+Maintenance takes a host out of provisioning: its phase becomes
+`Maintenance` (unless it is `Missing` or `Claimed`), and step 2's
+machines will not claim it. It does not switch the server off, stop the
+host's syncs or refuse operations; you can reboot a host in maintenance
+as any other. Put a host in maintenance while you work on it, or to keep
+a server you use otherwise out of clusters.
+
+```console
+$ kubectl patch mhost robot-main-2345679 --type merge -p '{"spec":{"maintenance":true}}'
+$ kubectl patch mhost robot-main-2345679 --type merge -p '{"spec":{"maintenance":false}}'
+```
+
+`--type merge` is needed: custom resources take no strategic merge
+patches. For all hosts that match a selector:
+
+```console
+$ kubectl get mhost -l meshi.zhurko.de/location=hel1-dc2 -o name \
+    | xargs -I{} kubectl patch {} --type merge -p '{"spec":{"maintenance":true}}'
+```
+
+With the API:
+
+```console
+$ curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"maintenance": true}' "$API/hosts/default/robot-main-2345679" | jq .phase
+"Maintenance"
+```
+
+In the UI, the host's page switches maintenance on and off, and the
+hosts table does it for the selected hosts.
+
+## Descriptions
+
+`spec.description` is free text for the operators, up to 1024
+characters (characters, not bytes: `é` is one):
+why a host is in maintenance, what it is used for. The UI shows it and
+the API's search finds it.
+
+```console
+$ kubectl patch mhost robot-main-2345679 --type merge \
+    -p '{"spec":{"description":"disk 2 replaced on 2026-12-10, burn-in until 2026-12-14"}}'
+$ curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"description": ""}' "$API/hosts/default/robot-main-2345679" > /dev/null
+```
+
+The second command clears it again.
+
+## Labels
+
+Label hosts the way you will want to select them, here and for step
+2's host selectors:
+
+```console
+$ kubectl label mhost robot-main-2345678 role=worker
+$ kubectl label mhost robot-main-2345678 role=db --overwrite
+$ kubectl label mhost robot-main-2345678 role-
+$ kubectl label mhost -l meshi.zhurko.de/product=AX41-NVMe role=worker
+```
+
+The last command labels every host the selector matches. The API
+merges label changes: a value sets a label, `null` removes it, labels
+you do not name stay.
+
+```console
+$ curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"labels": {"role": "worker", "old": null}}' "$API/hosts/default/robot-main-2345678" | jq .labels
+```
+
+- Keys under `meshi.zhurko.de/` are meshi's [system
+  labels](concepts.md#labels). The API refuses them (`422`). Do not set
+  or remove them with kubectl either: the sync worker sets them back to
+  what it observes at the next sync.
+- A label every host of an account should have belongs in the
+  account's `spec.hostLabels` ([ISP
+  accounts](accounts.md#account-settings)), not on each host. Do not
+  use the same key there and on single hosts: at every sync the
+  account's value replaces the host's. The sync worker notes the keys
+  it put from `hostLabels` in the host's `meshi.zhurko.de/host-labels`
+  annotation, so that it can remove those the account no longer has;
+  leave that annotation alone.
+- Labels you set are part of the host object: [deleting a
+  host](#removing-a-host) loses them, even if the next sync brings the
+  host back.
+
+## Operations
+
+An operation is a request written into the host's
+`meshi.zhurko.de/operation` annotation; meshi's host controller runs
+it, records the outcome in `status.lastOperation` and removes the
+annotation ([concepts](concepts.md#operations)).
+
+### What each action does
+
+| Action | `hetzner-robot` | `hetzner-cloud` | Needs |
+|---|---|---|---|
+| `refresh` | reads the server's record from Robot (contract, addresses, features, power state and reset types, rescue system) and its product's hardware from Robot's product catalog | reads the server from the Cloud API (type, image, location, networks, traffic, protection) and its server type's hardware | the provider's `describe` capability |
+| `inspect` | logs in over SSH and reads the hardware with read-only commands ([hardware facts](#hardware-facts)) | the same | inspection settings on the account |
+| `power-on` | presses the power button; nothing when the server is on | the `poweron` action | the `power` capability |
+| `power-off` | presses the power button, which asks the operating system to shut down (ACPI); nothing when the server is off | the `shutdown` action (ACPI) | the `power` capability |
+| `power-off-hard` | holds the power button, which cuts the power; nothing when the server is off | the `poweroff` action, which cuts the power | the `power` capability |
+| `reboot` | Robot's software reset (`sw`), which asks the operating system to reboot; a server that is off is switched on instead | the `reboot` action (ACPI) | the `power` capability |
+| `reset` | Robot's hardware reset (`hw`); a server that is off is switched on instead | the `reset` action (hard) | the `power` capability |
+
+Both Hetzner providers have the `describe` and `power` capabilities
+(see the account's `status.capabilities`). A [Hetzner Cloud
+token](accounts.md#create-an-api-token) needs Read & Write permission
+for the power actions; with a read-only token the account lists and
+refreshes, and power actions fail.
+
+Robot accepts a power action and returns, and the server then takes its
+time; on Hetzner Cloud meshi follows the action until Hetzner reports it
+finished. After a power action meshi reads the server's power again; if
+a Robot server has not changed yet, the next sync shows where it ended.
+
+`refresh` and `inspect` only read. Power actions act on the server
+whatever runs on it: `power-off-hard` and `reset` do not let the
+operating system shut down.
+
+### When an operation is refused
+
+The API refuses a request at once:
+
+| Answer | When |
+|---|---|
+| `409` | the host has a request that is not done yet (its annotation is there) |
+| `409` | a power action on a `Claimed` host without `force` |
+| `409` | the host's account is paused, or does not exist |
+| `422` | an action that is not one of the seven |
+| `422` | `inspect` on a host whose account has no inspection settings |
+| `422` | an action whose capability the account's provider lacks (`describe` for `refresh`, `power` for the power actions); checked once the account has synced and reported its capabilities |
+
+A request written with kubectl skips these checks; the host controller
+makes them, and a request it refuses ends as `Failed` with a message
+saying why. The exception is a paused account: there the request waits
+as `Pending`, with a message saying so, and runs once you resume the
+account. An `inspect` of a host without an IPv4 address passes the API
+and fails when it runs: meshi logs in at that address only.
+
+A `refresh` or power operation that the ISP refuses for its rate limit
+is not failed either: it goes back to `Pending` with a message such as
+`reboot hit the provider's rate limit (...): the operation runs again
+in 5m0s`, and runs again 5 minutes later. Its annotation stays until
+then, so the API refuses other requests for the host meanwhile.
+
+The one exception is an action the ISP accepted where only checking on
+it hit the limit (Hetzner Cloud runs reboot, reset and power actions
+in the background, and meshi polls until they finish). Sending it again
+could reboot the server twice, so the operation ends `Failed` instead,
+with a message such as `hetzner-cloud: action reboot was accepted, but
+waiting for it to finish failed: ...; meshi does not send it again:
+check the power before asking again`.
+
+### From the UI or the API
+
+In the UI, the host's page has the operations, and the hosts table runs
+`refresh`, `power-on`, `power-off` and `reboot` on the selected hosts.
+When the API refuses a power action, its dialog stays open with the
+reason; on a claimed host, tick **Force it** there and confirm again.
+With the API:
+
+```console
+$ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"action": "reboot"}' "$API/hosts/default/robot-main-2345678/actions" | jq .
+{
+  "operation": {
+    "id": "6f1c0f3e9b2a4d1e",
+    "action": "reboot",
+    "state": "Pending",
+    "message": "",
+    "requestedBy": "admin",
+    "requestedAt": "2026-12-12T10:01:00Z",
+    "startedAt": null,
+    "finishedAt": null
+  }
+}
+```
+
+The API answers `202` with the operation as `Pending` and the ID it
+gave the request; `requestedBy` is the role of the token. Add `"force":
+true` to run a power action on a claimed host.
+
+### With kubectl annotate
+
+Write the request yourself as the value of the annotation. Its fields:
+
+| Field | Required | Value |
+|---|---|---|
+| `id` | yes | a new ID for every request; the API uses 16 random hexadecimal digits |
+| `action` | yes | `refresh`, `inspect`, `power-on`, `power-off`, `power-off-hard`, `reboot` or `reset` |
+| `requestedBy` | no | who asked, free text; it shows in `status.lastOperation` |
+| `requestedAt` | no, but give it | when, in RFC 3339 (`2026-12-12T10:01:00Z`); it shows in `status.lastOperation` |
+| `force` | no | `true` lets a power action through on a `Claimed` host |
+
+Ready to paste; set the host, the action and your note in the first
+lines:
+
+```sh
+ns=default
+host=robot-main-2345678
+action=reboot   # refresh, inspect, power-on, power-off, power-off-hard, reboot or reset
+by=kubectl      # free text for requestedBy
+id=$(openssl rand -hex 8)
+request=$(printf '{"id":"%s","action":"%s","requestedBy":"%s","requestedAt":"%s"}' \
+  "$id" "$action" "$by" "$(date -u +%Y-%m-%dT%H:%M:%SZ)")
+kubectl -n "$ns" annotate mhost "$host" "meshi.zhurko.de/operation=$request"
+```
+
+Without `openssl`, `id=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')`
+makes the same kind of ID. For a power action on a claimed host, add
+`,"force":true` before the closing brace of the format.
+
+Do not use `--overwrite`. `kubectl annotate` refuses to replace an
+annotation that is there, and an annotation that is there is a request
+that is not done yet: wait for it, as the API would make you.
+
+Use a new ID every time. A request whose ID is the one of the last
+finished operation is taken as already done: the host controller
+removes the annotation and runs nothing.
+
+If meshi stops while an operation runs (an upgrade, a new leader, a
+crash), the annotation stays and the next leader takes the request up
+again. `refresh`, `inspect`, `power-on`, `power-off` and
+`power-off-hard` simply run again. A `reboot` or `reset` is not sent a
+second time, since the first may have reached the ISP: it ends
+`Failed` with `interrupted: meshi stopped or lost its connection to
+the API server while the reboot ran, after it may have reached the
+provider; check the server and ask again if it is still needed`.
+
+To annotate hosts you need `patch` on `meshihosts` in their namespace;
+[security](security.md#what-rights-on-meshis-objects-mean) has the RBAC.
+
+### Following an operation
+
+`status.lastOperation` is the last operation asked of the host:
+
+| Field | |
+|---|---|
+| `id`, `action` | the request's |
+| `state` | `Pending`, `Running`, `Succeeded` or `Failed` |
+| `message` | what happened; the error when it failed |
+| `requestedBy`, `requestedAt` | the request's |
+| `startedAt`, `finishedAt` | when it ran |
+
+Watch it change:
+
+```console
+$ kubectl get mhost robot-main-2345678 -w -o custom-columns=\
+NAME:.metadata.name,ACTION:.status.lastOperation.action,STATE:.status.lastOperation.state,MESSAGE:.status.lastOperation.message
+```
+
+Until the host controller has taken your request up,
+`status.lastOperation` still shows the operation before it. The API
+and the UI show the request as `Pending` at once, whoever made it (the
+UI, another user, or kubectl): they read it from the annotation. To
+wait for your own request in a script that reads the host with
+kubectl, compare the ID (`$id` from the script above):
+
+```sh
+until kubectl -n "$ns" get mhost "$host" -o jsonpath='{.status.lastOperation.id} {.status.lastOperation.state}' \
+    | grep -Eq "^$id (Succeeded|Failed)\$"; do sleep 2; done
+kubectl -n "$ns" get mhost "$host" -o jsonpath='{.status.lastOperation.state}: {.status.lastOperation.message}{"\n"}'
+```
+
+Other places to follow it:
+
+- The UI shows the operation on the host's page as it runs.
+- `GET $API/hosts/default/robot-main-2345678` has it as `lastOperation`;
+  the API's event stream (`curl -sN -H "Authorization: Bearer $TOKEN"
+  "$API/events"`) sends the host each time it changes.
+- `kubectl describe mhost robot-main-2345678` shows it with the
+  conditions and the host's [events](#events).
+
+A `refresh` that went through sets condition `Described` and
+`status.detailsUpdated`; an `inspect` sets `Inspected` and
+`status.inspection.lastInspected`, or `status.inspection.lastError`
+when it failed. [Troubleshooting](troubleshooting.md#an-operation-failed)
+lists the usual failures.
+
+### Events
+
+meshi records Kubernetes events on a host as its operations go:
+`OperationStarted`, `OperationWaiting` (the request waits for its
+paused account, or after a rate limit), `OperationSucceeded`, and
+`OperationFailed` as a warning (also for a withdrawn or interrupted
+request), each with the action and the message. A host that drops
+out of its account's listing gets a `NotListed` warning. The host
+controller reports as `meshi.zhurko.de/host-controller`, the sync
+worker as `meshi.zhurko.de/sync-worker`.
+
+```console
+$ kubectl describe mhost robot-main-2345678
+$ kubectl get events --field-selector involvedObject.kind=MeshiHost,involvedObject.name=robot-main-2345678
+```
+
+`describe` lists the events at the end. Kubernetes keeps events for
+about an hour by default; `status.lastOperation` keeps the last
+operation until the next one replaces it.
+
+### Withdrawing a request
+
+A request that has not started yet can be withdrawn by removing the
+annotation, for example one that waits for its paused account to be
+resumed, or one that waits after a rate limit:
+
+```console
+$ kubectl annotate mhost robot-main-2345678 meshi.zhurko.de/operation-
+```
+
+`status.lastOperation` then ends as `Failed` with the message
+`cancelled: the request was removed before the operation ran`, and the
+host gets an `OperationFailed` warning event. A request the host
+controller had not taken up yet leaves `lastOperation` as it was.
+
+Removing the annotation does not stop an operation that is already
+`Running`; that one runs to its end and records how it went. (If
+`lastOperation` shows `Running` because meshi stopped during the
+operation, removing the annotation ends it as `Failed` with
+`interrupted: the request was removed while the operation ran and
+meshi was stopped; how it went is unknown`.)
+
+## Hardware facts
+
+`status.hardware` is what meshi knows of the server's hardware, and
+`status.hardware.source` says where it comes from: `catalog` (Robot's
+product catalog), `api` (the Hetzner Cloud API) or `ssh` (an
+inspection). An inspection's facts rank above the API's, and the API's
+above the catalog's; a `refresh` never replaces facts of a higher
+source. [Concepts](concepts.md#hardware-facts) has what each source
+knows.
+
+A Robot host's hardware from the catalog:
+
+```console
+$ kubectl get mhost robot-main-2345678 -o yaml
+...
+  hardware:
+    arch: amd64
+    collectedAt: "2026-12-01T09:00:05Z"
+    cpu:
+      cores: 6
+      model: AMD Ryzen 5 3600
+    description:
+    - AMD Ryzen 5 3600 Hexa-Core
+    - 64 GB DDR4 RAM
+    - 2 x 512 GB NVMe SSD
+    disks:
+    - size: 512G
+      type: nvme
+    - size: 512G
+      type: nvme
+    memory: 64Gi
+    source: catalog
+```
+
+The catalog describes the product as Hetzner sells it, not the server:
+a drive added later is not in it, and a server from the server auction,
+of a product no longer sold, or of a product whose catalog entry names
+no CPU, memory or disk has no hardware at all (the refresh succeeds and
+says that the provider does not say what hardware the server has). An
+inspection reads the server itself.
+
+### Getting facts over SSH
+
+1. Give the account inspection settings: a Secret with an SSH private
+   key without a passphrase (key `ssh-privatekey`), and the account's
+   `spec.inspection` naming it, with the login user (`root` by default)
+   and port (22). Authorize the matching public key for that user on
+   the servers. [ISP accounts](accounts.md#ssh-inspection) walks through it.
+2. Ask for an inspection: `inspect` from the UI, the API or kubectl
+   ([operations](#operations)). Or set `auto: true` in the account's
+   inspection settings, and meshi inspects by itself every host that
+   is listed, on, has an IPv4 address, has had its details read, has no
+   facts from an inspection yet, is not claimed, has no request waiting
+   and whose last inspection did not fail within the hour; the
+   account's syncs ask for these inspections.
+3. The inspection logs in to the host's IPv4 address, runs one shell
+   script of read-only commands ([what it
+   runs](accounts.md#what-an-inspection-runs)) within 60 seconds, and
+   replaces the host's hardware with what it found (a host without a
+   `meshi.zhurko.de/arch` label gets one too):
+
+```yaml
+  hardware:
+    arch: amd64
+    collectedAt: "2026-12-12T10:05:12Z"
+    cpu:
+      cores: 6
+      model: AMD Ryzen 5 3600 6-Core Processor
+      threads: 12
+    disks:
+    - model: SAMSUNG MZVL2512HCJQ-00B00
+      name: nvme0n1
+      serial: S675NX0T100001
+      size: "512110190592"
+      type: nvme
+    - model: SAMSUNG MZVL2512HCJQ-00B00
+      name: nvme1n1
+      serial: S675NX0T100002
+      size: "512110190592"
+      type: nvme
+    memory: 64Gi
+    nics:
+    - mac: 00:00:5e:00:53:11
+      name: enp35s0
+      speedMbps: 1000
+    source: ssh
+```
+
+Disks are `nvme`, `ssd` or `hdd`, one entry per whole disk; loop, RAM,
+zram, network block, optical, floppy, software RAID (`md`) and
+device-mapper devices are left out. Memory is what `lsmem` counts
+installed (`MemTotal` of `/proc/meminfo`, a little less, where `lsmem`
+is missing). NICs are the physical interfaces (those with a device in
+`/sys/class/net`), with the link speed when the link is up.
+
+The first inspection of a host records the SHA256 fingerprint of the
+server's SSH host key in `status.inspection.hostKey` (for a server that
+presents a host certificate, the fingerprint of the certificate's key,
+so renewing the certificate changes nothing). Later inspections refuse
+a server that answers with another key, and say so in the operation's
+message and `status.inspection.lastError`; meshi never accepts the new
+key by itself. After a reinstall, check the new key and
+clear the recorded one as [ISP accounts](accounts.md#host-keys) shows;
+[security](security.md#ssh-inspection) explains the trust model.
+
+## Missing hosts
+
+A host is `Missing` when the last successful listing of its account did
+not have the server: condition `Listed` is `False` with reason
+`NotListed`. meshi keeps the host with everything it knew (addresses,
+power, hardware, labels) as it was last seen; `status.lastSeen` says
+when a listing last had the server, and the `Listed` condition's
+`lastTransitionTime` when it went missing. The sync worker records a
+`NotListed` warning event on the host and a `HostsMissing` event on
+the account. A `Missing` host is not counted in the inventory's
+capacity and is never claimed.
+
+Only a successful listing makes a host `Missing`. When an account
+cannot sync (wrong credentials, a rate limit, the ISP's API down), its
+hosts stay as they were, and the account shows `Synced=False` instead.
+
+What to do:
+
+1. Check the account: `kubectl get macct robot-main`. The host went
+   missing at a sync that went through; look at what changed at the ISP
+   since `status.lastSeen`.
+2. Look for the server at the ISP. It may have been cancelled and
+   removed, deleted (Cloud), or moved to another Robot account or Cloud
+   project. A Robot server you cancelled stays in Robot's listing, with
+   the provider status `cancelled`, until the cancellation takes
+   effect; only then does its host become `Missing`.
+3. If the server moved to another account that meshi also syncs, that
+   account has its own host for it, under its own name; the old host
+   stays `Missing`.
+4. If the server is gone for good, or now belongs to another account,
+   [remove the host](#removing-a-host).
+5. If the server was missing from a listing only for a while, there is
+   nothing to do: the next sync that lists it makes the host `Listed`
+   again, and its phase returns to what it was.
+
+[Troubleshooting](troubleshooting.md#hosts) has more on hosts stuck
+`Pending` or `Missing`.
+
+## Removing a host
+
+Deleting a host removes it from the inventory and changes nothing at
+the ISP:
+
+```console
+$ kubectl delete mhost robot-main-2345682
+$ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" "$API/hosts/default/robot-main-2345682"
+```
+
+The API refuses to delete a `Claimed` host (`409`); kubectl does not
+check, so do not delete claimed hosts with it.
+
+If the account still lists the server, the next sync creates the host
+again, as a new object: `Pending` until its details are read, and
+without what you had given it (labels, description, maintenance), its
+last operation and its recorded SSH host key. meshi has no setting that
+leaves single servers of an account out of the inventory. To keep a
+server out of clusters, put its host in [maintenance](#maintenance)
+instead of deleting it.
+
+Deleting an account deletes all of its hosts
+([concepts](concepts.md#ownership-and-deletion)).

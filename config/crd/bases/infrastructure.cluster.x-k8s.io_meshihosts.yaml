@@ -1,0 +1,529 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  labels:
+    cluster.x-k8s.io/provider: infrastructure-meshi
+  name: meshihosts.infrastructure.cluster.x-k8s.io
+spec:
+  group: infrastructure.cluster.x-k8s.io
+  names:
+    categories:
+    - cluster-api
+    - meshi
+    kind: MeshiHost
+    listKind: MeshiHostList
+    plural: meshihosts
+    shortNames:
+    - mhost
+    singular: meshihost
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.accountRef.name
+      name: Account
+      type: string
+    - jsonPath: .status.provider.serverName
+      name: Server
+      type: string
+    - jsonPath: .status.addresses.ipv4
+      name: IPv4
+      type: string
+    - jsonPath: .status.provider.product
+      name: Product
+      type: string
+    - jsonPath: .status.provider.location
+      name: Location
+      type: string
+    - jsonPath: .status.hardware.cpu.cores
+      name: Cores
+      type: integer
+    - jsonPath: .status.hardware.memory
+      name: Memory
+      type: string
+    - jsonPath: .status.power
+      name: Power
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.provider.type
+      name: Type
+      priority: 1
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          MeshiHost is one server of an ISP account in meshi's inventory. The
+          sync worker creates it when the account's listing first has the
+          server and keeps its status current; operators label it, put it in
+          maintenance and ask operations of it; Cluster API machines claim it.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              MeshiHostSpec is what operators and controllers want of a host. The
+              sync worker creates the host with AccountRef and ServerID; the rest is
+              the operators'.
+            properties:
+              accountRef:
+                description: |-
+                  AccountRef names the MeshiAccount, in the host's namespace, that
+                  lists the server.
+                properties:
+                  name:
+                    description: Name of the object.
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+              consumerRef:
+                description: |-
+                  ConsumerRef is the object that claimed the host for a cluster (a
+                  MeshiMachine). Set and cleared by the provisioning controller.
+                properties:
+                  apiVersion:
+                    description: API version of the referent.
+                    type: string
+                  fieldPath:
+                    description: |-
+                      If referring to a piece of an object instead of an entire object, this string
+                      should contain a valid JSON/Go field access statement, such as desiredState.manifest.containers[2].
+                      For example, if the object reference is to a container within a pod, this would take on a value like:
+                      "spec.containers{name}" (where "name" refers to the name of the container that triggered
+                      the event) or if no container name is specified "spec.containers[2]" (container with
+                      index 2 in this pod). This syntax is chosen only to have some well-defined way of
+                      referencing a part of an object.
+                    type: string
+                  kind:
+                    description: |-
+                      Kind of the referent.
+                      More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+                    type: string
+                  name:
+                    description: |-
+                      Name of the referent.
+                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                    type: string
+                  namespace:
+                    description: |-
+                      Namespace of the referent.
+                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/namespaces/
+                    type: string
+                  resourceVersion:
+                    description: |-
+                      Specific resourceVersion to which this reference is made, if any.
+                      More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#concurrency-control-and-consistency
+                    type: string
+                  uid:
+                    description: |-
+                      UID of the referent.
+                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#uids
+                    type: string
+                type: object
+                x-kubernetes-map-type: atomic
+              description:
+                description: Description is free text for the operators.
+                maxLength: 1024
+                type: string
+              maintenance:
+                description: Maintenance takes the host out of provisioning.
+                type: boolean
+              serverID:
+                description: |-
+                  ServerID is the provider's ID of the server: the Robot server
+                  number, the Cloud server ID.
+                minLength: 1
+                type: string
+            required:
+            - accountRef
+            - serverID
+            type: object
+            x-kubernetes-validations:
+            - message: accountRef is immutable
+              rule: self.accountRef == oldSelf.accountRef
+            - message: serverID is immutable
+              rule: self.serverID == oldSelf.serverID
+          status:
+            description: MeshiHostStatus is what meshi observed of the host.
+            properties:
+              addresses:
+                description: Addresses are the server's public addresses.
+                properties:
+                  ipv4:
+                    description: IPv4 is the primary public IPv4 address.
+                    type: string
+                  ipv6:
+                    description: IPv6 is the primary public IPv6 address or prefix.
+                    type: string
+                type: object
+              conditions:
+                description: |-
+                  Conditions: Listed (the last listing had the server), Described
+                  (its details were read), Inspected (an inspection went through).
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              details:
+                description: Details are the provider's facts of the server, by section.
+                items:
+                  description: |-
+                    DetailSection is a named group of facts the provider reports of the
+                    server (ump's describe), for display.
+                  properties:
+                    fields:
+                      items:
+                        description: DetailField is one fact, rendered as text.
+                        properties:
+                          key:
+                            type: string
+                          label:
+                            type: string
+                          value:
+                            type: string
+                        required:
+                        - key
+                        - label
+                        type: object
+                      type: array
+                    name:
+                      type: string
+                  required:
+                  - name
+                  type: object
+                type: array
+              detailsUpdated:
+                description: |-
+                  DetailsUpdated is when Details and the provider's hardware were
+                  last read.
+                format: date-time
+                type: string
+              firstSeen:
+                description: FirstSeen is when a listing first had the server.
+                format: date-time
+                type: string
+              hardware:
+                description: Hardware is what meshi knows of the server's hardware.
+                properties:
+                  arch:
+                    description: 'Arch is the CPU architecture: amd64, arm64.'
+                    type: string
+                  collectedAt:
+                    description: CollectedAt is when the facts were read.
+                    format: date-time
+                    type: string
+                  cpu:
+                    description: CPU is the processor.
+                    properties:
+                      cores:
+                        description: Cores is the number of physical cores; for a
+                          cloud server its vCPUs.
+                        format: int32
+                        type: integer
+                      model:
+                        description: Model, e.g. "AMD Ryzen 7 3700X".
+                        type: string
+                      threads:
+                        description: Threads is the number of hardware threads.
+                        format: int32
+                        type: integer
+                      type:
+                        description: Type is shared or dedicated for cloud vCPUs.
+                        type: string
+                    type: object
+                  description:
+                    description: Description is the provider's text the facts were
+                      read from.
+                    items:
+                      type: string
+                    type: array
+                  disks:
+                    description: Disks are the local disks.
+                    items:
+                      description: HostDisk is one local disk.
+                      properties:
+                        model:
+                          description: Model is the disk's model when inspected.
+                          type: string
+                        name:
+                          description: Name is the kernel's name (nvme0n1, sda) when
+                            inspected.
+                          type: string
+                        serial:
+                          description: Serial is the disk's serial number when inspected.
+                          type: string
+                        size:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          description: Size is the capacity.
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        type:
+                          description: Type is nvme, ssd or hdd where known.
+                          type: string
+                      required:
+                      - size
+                      type: object
+                    type: array
+                  memory:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: Memory is the RAM.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  nics:
+                    description: NICs are the network interfaces (from an inspection).
+                    items:
+                      description: HostNIC is one network interface.
+                      properties:
+                        mac:
+                          description: MAC is the hardware address.
+                          type: string
+                        name:
+                          description: Name is the interface's name.
+                          type: string
+                        speedMbps:
+                          description: SpeedMbps is the link speed where the kernel
+                            says.
+                          format: int32
+                          type: integer
+                      required:
+                      - name
+                      type: object
+                    type: array
+                  source:
+                    description: |-
+                      Source is where the facts come from: catalog (the provider's
+                      product catalog), api (the provider's API) or ssh (an inspection).
+                    enum:
+                    - catalog
+                    - api
+                    - ssh
+                    type: string
+                required:
+                - source
+                type: object
+              inspection:
+                description: Inspection is the state of the SSH inspection.
+                properties:
+                  hostKey:
+                    description: |-
+                      HostKey is the SHA256 fingerprint of the SSH host key the first
+                      inspection saw (of a host certificate, the certificate's key);
+                      later inspections refuse another key.
+                    type: string
+                  lastError:
+                    description: |-
+                      LastError is the error of the last inspection; empty when it went
+                      through.
+                    type: string
+                  lastInspected:
+                    description: LastInspected is when an inspection last went through.
+                    format: date-time
+                    type: string
+                type: object
+              lastOperation:
+                description: LastOperation is the last operation asked of the host.
+                properties:
+                  action:
+                    description: |-
+                      Action is one of refresh, inspect, power-on, power-off,
+                      power-off-hard, reboot, reset.
+                    type: string
+                  finishedAt:
+                    format: date-time
+                    type: string
+                  id:
+                    description: ID is the operation request's ID.
+                    type: string
+                  message:
+                    description: Message says what happened, the error when it failed.
+                    type: string
+                  requestedAt:
+                    format: date-time
+                    type: string
+                  requestedBy:
+                    description: RequestedBy is who asked (the API's role, a kubectl
+                      user's note).
+                    type: string
+                  startedAt:
+                    format: date-time
+                    type: string
+                  state:
+                    description: State is Pending, Running, Succeeded or Failed.
+                    enum:
+                    - Pending
+                    - Running
+                    - Succeeded
+                    - Failed
+                    type: string
+                required:
+                - action
+                - id
+                - state
+                type: object
+              lastSeen:
+                description: LastSeen is when a listing last had the server.
+                format: date-time
+                type: string
+              observedGeneration:
+                description: ObservedGeneration is the generation the status is about.
+                format: int64
+                type: integer
+              phase:
+                description: Phase is Pending, Available, Maintenance, Claimed or
+                  Missing.
+                enum:
+                - Pending
+                - Available
+                - Maintenance
+                - Claimed
+                - Missing
+                type: string
+              power:
+                description: Power is the provider's word on the server's power.
+                enum:
+                - "on"
+                - "off"
+                - unknown
+                type: string
+              price:
+                description: Price is what the server costs, where the provider says.
+                properties:
+                  amount:
+                    description: Amount, e.g. "39.00".
+                    type: string
+                  currency:
+                    description: Currency, e.g. EUR.
+                    type: string
+                  period:
+                    description: Period is month or hour.
+                    type: string
+                required:
+                - amount
+                - currency
+                - period
+                type: object
+              provider:
+                description: Provider is what the provider's listing says of the server.
+                properties:
+                  arch:
+                    description: Arch is the CPU architecture where the provider says.
+                    type: string
+                  kind:
+                    description: Kind is bare-metal or cloud.
+                    type: string
+                  labels:
+                    additionalProperties:
+                      type: string
+                    description: Labels are the provider-side labels or tags.
+                    type: object
+                  location:
+                    description: Location is the datacenter, region or zone, lower-cased.
+                    type: string
+                  product:
+                    description: Product is the server model or the cloud server type.
+                    type: string
+                  serverName:
+                    description: ServerName is the server's name at the provider.
+                    type: string
+                  status:
+                    description: |-
+                      Status is the provider's status of the server, lower-cased
+                      (running, off, ready, in process, initializing...).
+                    type: string
+                  type:
+                    description: Type is the ump provider type.
+                    enum:
+                    - hetzner-robot
+                    - hetzner-cloud
+                    type: string
+                type: object
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

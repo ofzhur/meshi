@@ -1,0 +1,139 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+import { CircleAlert, Plus } from 'lucide-react';
+import { useState } from 'react';
+import { errorMessage } from '../../api/client';
+import { useAccounts, useDeleteAccount } from '../../api/queries';
+import type { Account } from '../../api/types';
+import { useAuth } from '../../auth/auth-context';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { Mascot } from '../../components/Mascot';
+import { Button } from '../../components/ui/Button';
+import { Card, EmptyState, Skeleton } from '../../components/ui/misc';
+import { useToast } from '../../components/ui/toast-context';
+import { plural } from '../../lib/format';
+import { useNamespace } from '../../lib/namespace';
+import { AccountCard } from './AccountCard';
+import { AddAccountDialog } from './AddAccountDialog';
+import { EditAccountDialog } from './EditAccountDialog';
+
+export function AccountsPage() {
+  const { readOnly } = useAuth();
+  const [ns] = useNamespace();
+  const accounts = useAccounts(ns);
+  const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState<Account | null>(null);
+  const [deleting, setDeleting] = useState<Account | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const del = useDeleteAccount();
+  const toast = useToast();
+
+  const items = accounts.data?.items ?? [];
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-lg font-semibold tracking-tight">Accounts</h1>
+          <p className="text-xs text-muted">
+            ISP accounts meshi lists servers of{ns ? ` in namespace ${ns}` : ' in all namespaces'}
+          </p>
+        </div>
+        {!readOnly && (
+          <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => setAdding(true)}>
+            Add account
+          </Button>
+        )}
+      </div>
+
+      {accounts.error && (
+        <div role="alert" className="flex items-start gap-2 rounded-lg bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:bg-rose-500/10 dark:text-rose-300">
+          <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
+          <div>
+            <p className="font-medium">Could not load the accounts</p>
+            <p className="text-xs">{errorMessage(accounts.error)}</p>
+          </div>
+        </div>
+      )}
+
+      {accounts.isPending ? (
+        <div className="grid gap-4 xl:grid-cols-2">
+          {[0, 1].map((i) => (
+            <Card key={i} className="space-y-3 p-4">
+              <Skeleton className="h-5 w-40" />
+              <Skeleton className="h-3 w-64" />
+              <Skeleton className="h-10 w-full" />
+            </Card>
+          ))}
+        </div>
+      ) : items.length === 0 && !accounts.error ? (
+        <Card>
+          <EmptyState
+            illustration={
+              <div className="flex items-end gap-2">
+                <Mascot mood="inspecting" />
+                <Mascot mood="cloud" />
+              </div>
+            }
+            title="No accounts yet"
+            description="Add a Hetzner Robot or Hetzner Cloud account: meshi lists its servers, reads their hardware and keeps them in the inventory."
+            action={
+              !readOnly && (
+                <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => setAdding(true)}>
+                  Add account
+                </Button>
+              )
+            }
+          />
+        </Card>
+      ) : (
+        <div className="grid gap-4 xl:grid-cols-2" data-testid="accounts-list">
+          {items.map((a) => (
+            <AccountCard
+              key={`${a.namespace}/${a.name}`}
+              account={a}
+              readOnly={readOnly}
+              onEdit={() => setEditing(a)}
+              onDelete={() => {
+                setDeleteError(null);
+                setDeleting(a);
+              }}
+            />
+          ))}
+        </div>
+      )}
+
+      <AddAccountDialog open={adding} onClose={() => setAdding(false)} namespace={ns} />
+      <EditAccountDialog account={editing} onClose={() => setEditing(null)} />
+      {deleting && (
+        <ConfirmDialog
+          open
+          danger
+          busy={del.isPending}
+          error={deleteError}
+          onClose={() => setDeleting(null)}
+          title={`Delete account ${deleting.name}?`}
+          confirmLabel="Delete account"
+          typeToConfirm={deleting.name}
+          onConfirm={() => {
+            setDeleteError(null);
+            del.mutate(deleting, {
+              onSuccess: () => {
+                toast.success('Account deleted', `${deleting.namespace}/${deleting.name}`);
+                setDeleting(null);
+              },
+              onError: (err) => setDeleteError(`Could not delete the account: ${errorMessage(err)}`),
+            });
+          }}
+        >
+          <p>
+            Its {plural(deleting.hosts, 'host')} are removed from the inventory with it, and so are the Secrets meshi made for
+            it. The servers at the provider are not touched.
+          </p>
+        </ConfirmDialog>
+      )}
+    </div>
+  );
+}

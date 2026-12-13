@@ -1,0 +1,85 @@
+{{/*
+Copyright 2026 Oleg Zhurko
+Author: Oleg Zhurko <oleg@zhurko.de>
+SPDX-License-Identifier: Apache-2.0
+*/}}
+{{- $fullname := include "meshi.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+meshi {{ .Chart.AppVersion }} (CAPSHI, the Cluster API infrastructure provider meshi) is
+{{ if .Release.IsUpgrade }}upgraded{{ else }}installed{{ end }} in the namespace {{ $ns }}. Step 1: the inventory of your ISP
+accounts' servers, with a REST API and a web UI.
+
+Wait until it runs:
+
+  kubectl -n {{ $ns }} rollout status deploy/{{ $fullname }}
+
+CRDs: {{ if .Values.crds.install }}MeshiAccount (macct) and MeshiHost (mhost), installed and upgraded with
+the release{{ if .Values.crds.keep }}, and kept when it is uninstalled (delete them yourself to
+remove every account and host){{ end }}.{{ else }}not installed by the release (crds.install is false); apply
+charts/meshi/files/crds/*.yaml of this version yourself.{{ end }}
+
+{{- if eq .Values.api.auth.mode "token" }}
+
+1. Read the admin token (the key "viewer" holds the read-only one):
+
+  kubectl -n {{ $ns }} get secret {{ include "meshi.tokensSecretName" . }} -o jsonpath='{.data.admin}' | base64 -d; echo
+{{- if .Values.api.auth.existingSecret }}
+
+   The Secret {{ .Values.api.auth.existingSecret }} is yours (api.auth.existingSecret); until it exists
+   with the keys admin and viewer, the API refuses every request.
+{{- end }}
+{{- else }}
+
+1. Authentication is OFF (api.auth.mode none): every request to meshi's port is
+   admin's. Make sure only your authenticating proxy reaches it
+   (networkPolicy.enabled and networkPolicy.apiFrom{{ if not .Values.networkPolicy.enabled }}, which are not set{{ end }}).
+{{- end }}
+
+{{- if eq .Values.api.auth.mode "token" }}
+
+2. Open the UI and sign in with the token:
+{{- if .Values.ingress.enabled }}
+{{- range .Values.ingress.hosts }}
+
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ .host }}/
+{{- end }}
+
+   or through a port-forward:
+{{- end }}
+
+  kubectl -n {{ $ns }} port-forward svc/{{ $fullname }} 8080:{{ .Values.service.port }}
+  # then browse to http://localhost:8080
+{{- else }}
+
+2. Open the UI through your authenticating proxy{{ if .Values.ingress.enabled }}:
+{{- range .Values.ingress.hosts }}
+
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ .host }}/
+{{- end }}
+{{- else }}.{{ end }}
+
+   Do not port-forward to meshi in this mode: a port-forward skips the proxy,
+   so while it runs every program on your machine, and any web page open in
+   your browser (by DNS rebinding), can act as admin.
+{{- end }}
+
+3. Add an ISP account (Hetzner Robot or Hetzner Cloud) in the UI under Accounts,
+   or as a MeshiAccount and its credentials Secret with kubectl; then watch the
+   inventory fill:
+
+  kubectl get macct,mhost -A
+{{- if .Values.accounts }}
+{{- if not (.Capabilities.APIVersions.Has "infrastructure.cluster.x-k8s.io/v1alpha1/MeshiAccount") }}
+
+NOTE: the {{ len .Values.accounts }} account(s) in the values were NOT created: the cluster did not
+serve the MeshiAccount API yet when Helm rendered the release (a first install
+brings the CRDs). Run an upgrade once more to create them:
+
+  helm upgrade {{ .Release.Name }} <chart> -n {{ $ns }} --reuse-values
+{{- else }}
+
+Accounts from the values: {{ range $i, $a := .Values.accounts }}{{ if $i }}, {{ end }}{{ default (include "meshi.defaultNamespace" $) $a.namespace }}/{{ $a.name }}{{ end }}.
+{{- end }}
+{{- end }}
+
+Documentation: https://github.com/ofzhur/meshi/tree/main/docs

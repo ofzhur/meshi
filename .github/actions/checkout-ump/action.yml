@@ -1,0 +1,45 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+name: Check out ump next to meshi
+description: >-
+  While meshi's go.mod replaces github.com/ofzhur/ump with ../ump
+  (development), check out ofzhur/ump into ump/, next to the meshi checkout
+  in meshi/. Does nothing once the replace is gone.
+inputs:
+  ref:
+    description: The ump branch, tag or commit to check out.
+    default: main
+outputs:
+  replaced:
+    description: '"true" when go.mod replaces ump with ../ump and ump/ was checked out.'
+    value: ${{ steps.check.outputs.replaced }}
+  build-contexts:
+    description: The Docker build context "ump" for docker/build-push-action, or empty.
+    value: ${{ steps.check.outputs.build-contexts }}
+runs:
+  using: composite
+  steps:
+    - id: check
+      name: Does go.mod replace ump with ../ump?
+      shell: bash
+      working-directory: meshi
+      run: |
+        if grep -Eq '^[[:space:]]*(replace[[:space:]]+)?github\.com/ofzhur/ump[[:space:]]+=>[[:space:]]+\.\./ump[[:space:]]*$' go.mod; then
+          echo "replaced=true" >>"$GITHUB_OUTPUT"
+          echo "build-contexts=ump=${GITHUB_WORKSPACE}/ump" >>"$GITHUB_OUTPUT"
+          echo "go.mod replaces github.com/ofzhur/ump with ../ump: checking out ofzhur/ump"
+        else
+          echo "replaced=false" >>"$GITHUB_OUTPUT"
+          echo "build-contexts=" >>"$GITHUB_OUTPUT"
+        fi
+    - if: steps.check.outputs.replaced == 'true'
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      with:
+        # No job pushes: keep the token out of .git/config (and out of
+        # build contexts and caches).
+        persist-credentials: false
+        repository: ofzhur/ump
+        ref: ${{ inputs.ref }}
+        path: ump

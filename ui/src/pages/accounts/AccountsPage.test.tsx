@@ -1,0 +1,312 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+import { screen, waitFor, within } from '@testing-library/react';
+import type { UserEvent } from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
+import { describe, expect, it } from 'vitest';
+import { createMockState, mutations, VIEWER_TOKEN } from '../../test/mockApi';
+import { renderApp } from '../../test/render';
+
+const EXAMPLE_KEY = '-----BEGIN OPENSSH PRIVATE KEY-----\nexample-not-a-real-key\n-----END OPENSSH PRIVATE KEY-----';
+
+async function openAccounts(opts: Parameters<typeof renderApp>[0] = {}) {
+  const r = renderApp({ path: '/accounts', ...opts });
+  await screen.findByRole('heading', { level: 1, name: 'Accounts' });
+  await waitFor(() => expect(screen.getAllByTestId('account-card').length).toBeGreaterThan(0));
+  return r;
+}
+
+function card(name: string): HTMLElement {
+  return screen.getByRole('region', { name: `Account ${name}` });
+}
+
+async function startAdd(user: UserEvent, typeLabel: RegExp) {
+  await user.click(screen.getByRole('button', { name: 'Add account' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Add an ISP account' });
+  await user.click(await within(dialog).findByRole('radio', { name: typeLabel }));
+  await user.click(within(dialog).getByRole('button', { name: 'Next' }));
+  return screen.getByRole('dialog');
+}
+
+describe('accounts page', () => {
+  it('shows each account with its state, hosts, sync and settings', async () => {
+    await openAccounts();
+    expect(screen.getAllByTestId('account-card')).toHaveLength(3);
+    const robot = card('robot-main');
+    expect(within(robot).getByTestId('account-state')).toHaveTextContent('Synced');
+    expect(within(robot).getByText('Hetzner Robot', { exact: false })).toBeInTheDocument();
+    expect(within(robot).getByRole('link', { name: '2 hosts of robot-main' })).toHaveAttribute(
+      'href',
+      '/?namespace=default&account=robot-main',
+    );
+    expect(within(robot).getByText('15m')).toBeInTheDocument();
+    expect(within(robot).getByText(/root, port 22/)).toBeInTheDocument();
+    expect(within(robot).getByText('robot-main-credentials')).toBeInTheDocument();
+
+    const lab = card('robot-lab');
+    expect(within(lab).getByTestId('account-state')).toHaveTextContent('Sync failing');
+    expect(within(lab).getByRole('alert')).toHaveTextContent('listing servers: 401 Unauthorized');
+
+    expect(within(card('cloud-main')).getByText('env=prod')).toBeInTheDocument();
+  });
+
+  it('adds a Hetzner Cloud account with a token', async () => {
+    const state = createMockState();
+    const { user } = await openAccounts({ state });
+    const dialog = await startAdd(user, /Hetzner Cloud/);
+    expect(within(dialog).getByRole('heading', { name: 'Add a Hetzner Cloud account' })).toBeInTheDocument();
+    const token = within(dialog).getByLabelText(/API token/);
+    expect(token).toHaveAttribute('type', 'password');
+    expect(within(dialog).queryByLabelText(/Web service login/)).not.toBeInTheDocument();
+
+    await user.type(within(dialog).getByLabelText(/^Name\*?$/), 'cloud-new');
+    await user.type(token, 'example-cloud-token');
+    await user.click(within(dialog).getByRole('button', { name: 'Add label' }));
+    await user.type(within(dialog).getByRole('textbox', { name: 'Host label 1 key' }), 'env');
+    await user.type(within(dialog).getByRole('textbox', { name: 'Host label 1 value' }), 'staging');
+    await user.click(within(dialog).getByRole('button', { name: 'Add account' }));
+
+    expect(await screen.findByText('Account added')).toBeInTheDocument();
+    expect(mutations(state)).toEqual([
+      {
+        method: 'POST',
+        path: '/api/v1/accounts',
+        body: {
+          namespace: 'default',
+          name: 'cloud-new',
+          type: 'hetzner-cloud',
+          hostLabels: { env: 'staging' },
+          credentials: { token: 'example-cloud-token' },
+        },
+      },
+    ]);
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Account cloud-new' })).toBeInTheDocument());
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it("renders the chosen type's fields: login and password for Robot", async () => {
+    const { user } = await openAccounts();
+    const dialog = await startAdd(user, /Hetzner Robot/);
+    expect(within(dialog).getByLabelText(/Web service login/)).not.toHaveAttribute('type', 'password');
+    expect(within(dialog).getByLabelText(/Web service password/)).toHaveAttribute('type', 'password');
+    expect(within(dialog).getByText('The Robot web service user, not the account login')).toBeInTheDocument();
+    // Back to the types and on to Cloud: the fields follow.
+    await user.click(within(dialog).getByRole('button', { name: 'Back' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('radio', { name: /Hetzner Cloud/ }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Next' }));
+    expect(within(screen.getByRole('dialog')).getByLabelText(/API token/)).toBeInTheDocument();
+    expect(within(screen.getByRole('dialog')).queryByLabelText(/Web service login/)).not.toBeInTheDocument();
+  });
+
+  it('checks the form before sending it', async () => {
+    const state = createMockState();
+    const { user } = await openAccounts({ state });
+    const dialog = await startAdd(user, /Hetzner Robot/);
+    await user.type(within(dialog).getByLabelText(/^Name\*?$/), 'Robot Main');
+    await user.type(within(dialog).getByLabelText(/Sync interval/), '10s');
+    await user.click(within(dialog).getByRole('button', { name: 'Add account' }));
+    expect(within(dialog).getByLabelText(/^Name\*?$/)).toHaveAttribute('aria-invalid', 'true');
+    expect(within(dialog).getByText(/lower-case letters/)).toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/Web service login/)).toHaveAccessibleDescription('is required');
+    expect(within(dialog).getByText('must be at least 1m')).toBeInTheDocument();
+    expect(mutations(state)).toHaveLength(0);
+  });
+
+  it("puts the API's 422 problems on their fields", async () => {
+    const state = createMockState();
+    const { user } = await openAccounts({ state });
+    const dialog = await startAdd(user, /Hetzner Cloud/);
+    await user.type(within(dialog).getByLabelText(/^Name\*?$/), 'cloud-bad');
+    await user.type(within(dialog).getByLabelText(/API token/), 'bad-token');
+    await user.click(within(dialog).getByRole('button', { name: 'Add account' }));
+    const token = await within(dialog).findByLabelText(/API token/);
+    await waitFor(() => expect(token).toHaveAttribute('aria-invalid', 'true'));
+    expect(token).toHaveAccessibleDescription('is not a token the provider accepts');
+    expect(within(dialog).getByText('is not a token the provider accepts')).toHaveAttribute('role', 'alert');
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('shows problems of fields the form does not have at the top', async () => {
+    const { user } = await openAccounts({
+      overrides: [
+        http.post('*/api/v1/accounts', () =>
+          HttpResponse.json(
+            { error: { code: 'invalid', message: 'name: must be at most 40 characters; spec.something: is odd' } },
+            { status: 422 },
+          ),
+        ),
+      ],
+    });
+    const dialog = await startAdd(user, /Hetzner Cloud/);
+    await user.type(within(dialog).getByLabelText(/^Name\*?$/), 'cloud-x');
+    await user.type(within(dialog).getByLabelText(/API token/), 'example-token');
+    await user.click(within(dialog).getByRole('button', { name: 'Add account' }));
+    await waitFor(() => expect(within(dialog).getByLabelText(/^Name\*?$/)).toHaveAccessibleDescription('must be at most 40 characters'));
+    expect(within(dialog).getByText('spec.something: is odd')).toBeInTheDocument();
+  });
+
+  it('adds an account on an existing Secret with SSH inspection', async () => {
+    const state = createMockState();
+    const { user } = await openAccounts({ state });
+    const dialog = await startAdd(user, /Hetzner Robot/);
+    await user.type(within(dialog).getByLabelText(/^Name\*?$/), 'robot-two');
+    await user.click(within(dialog).getByRole('radio', { name: 'Use an existing Secret' }));
+    await user.type(within(dialog).getByLabelText(/Secret name/), 'robot-two-secret');
+    await user.click(within(dialog).getByRole('checkbox', { name: /Inspect hardware over SSH/ }));
+    await user.type(within(dialog).getByLabelText(/SSH private key/), EXAMPLE_KEY);
+    await user.clear(within(dialog).getByLabelText('Port'));
+    await user.type(within(dialog).getByLabelText('Port'), '2222');
+    await user.click(within(dialog).getByRole('checkbox', { name: /Inspect automatically/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Add account' }));
+    await screen.findByText('Account added');
+    expect(mutations(state)[0]?.body).toEqual({
+      namespace: 'default',
+      name: 'robot-two',
+      type: 'hetzner-robot',
+      existingSecret: 'robot-two-secret',
+      inspection: { user: 'root', port: 2222, auto: true, sshPrivateKey: `${EXAMPLE_KEY}\n` },
+    });
+  });
+
+  it('syncs now and pauses an account', async () => {
+    const state = createMockState();
+    const { user } = await openAccounts({ state });
+    await user.click(within(card('robot-main')).getByRole('button', { name: 'Sync now' }));
+    expect(await screen.findByText('Sync requested')).toBeInTheDocument();
+    await user.click(within(card('robot-main')).getByRole('button', { name: 'Pause' }));
+    await waitFor(() => expect(within(card('robot-main')).getByTestId('account-state')).toHaveTextContent('Paused'));
+    expect(within(card('robot-main')).getByRole('button', { name: 'Sync now' })).toBeDisabled();
+    expect(within(card('robot-main')).getByRole('button', { name: 'Resume' })).toBeInTheDocument();
+    expect(mutations(state)).toEqual([
+      { method: 'POST', path: '/api/v1/accounts/default/robot-main/sync', body: undefined },
+      { method: 'PATCH', path: '/api/v1/accounts/default/robot-main', body: { paused: true } },
+    ]);
+  });
+
+  it('edits an account and sends only what changed', async () => {
+    const state = createMockState();
+    const { user } = await openAccounts({ state });
+    await user.click(within(card('robot-main')).getByRole('button', { name: 'Edit' }));
+    const dialog = screen.getByRole('dialog', { name: 'Edit robot-main' });
+    expect(within(dialog).getByLabelText(/Sync interval/)).toHaveValue('15m');
+    await user.clear(within(dialog).getByLabelText('Description'));
+    await user.type(within(dialog).getByLabelText('Description'), 'Main project');
+    await user.clear(within(dialog).getByLabelText(/Sync interval/));
+    await user.type(within(dialog).getByLabelText(/Sync interval/), '1h');
+    await user.click(within(dialog).getByRole('radio', { name: 'Remove' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await screen.findByText('Account saved');
+    expect(mutations(state)).toEqual([
+      {
+        method: 'PATCH',
+        path: '/api/v1/accounts/default/robot-main',
+        body: { description: 'Main project', syncInterval: '1h', inspection: null },
+      },
+    ]);
+  });
+
+  it('rotates credentials and changes inspection settings keeping the key', async () => {
+    const state = createMockState();
+    const { user } = await openAccounts({ state });
+    await user.click(within(card('robot-main')).getByRole('button', { name: 'Edit' }));
+    const dialog = screen.getByRole('dialog', { name: 'Edit robot-main' });
+    await user.click(within(dialog).getByRole('checkbox', { name: /Rotate credentials/ }));
+    await user.type(within(dialog).getByLabelText(/Web service login/), 'example-login');
+    await user.type(within(dialog).getByLabelText(/Web service password/), 'example-password');
+    await user.click(within(dialog).getByRole('radio', { name: 'Change' }));
+    expect(within(dialog).getByRole('radio', { name: 'Keep the current key' })).toBeChecked();
+    await user.click(within(dialog).getByRole('checkbox', { name: /Inspect automatically/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await screen.findByText('Account saved');
+    expect(mutations(state)[0]?.body).toEqual({
+      credentials: { login: 'example-login', password: 'example-password' },
+      inspection: { user: 'root', port: 22, auto: true },
+    });
+  });
+
+  it('deletes an account after its name is typed, warning about its hosts', async () => {
+    const state = createMockState();
+    const { user } = await openAccounts({ state });
+    await user.click(within(card('cloud-main')).getByRole('button', { name: 'Delete' }));
+    const dialog = screen.getByRole('dialog', { name: 'Delete account cloud-main?' });
+    expect(within(dialog).getByText(/Its 2 hosts are removed from the inventory/)).toBeInTheDocument();
+    const confirm = within(dialog).getByRole('button', { name: 'Delete account' });
+    expect(confirm).toBeDisabled();
+    await user.type(within(dialog).getByRole('textbox', { name: /to confirm/ }), 'cloud-main');
+    await user.click(confirm);
+    await screen.findByText('Account deleted');
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Account cloud-main' })).not.toBeInTheDocument());
+    expect(mutations(state)).toEqual([{ method: 'DELETE', path: '/api/v1/accounts/default/cloud-main', body: undefined }]);
+  });
+
+  it('shows a refused deletion in its dialog', async () => {
+    const { user } = await openAccounts({
+      overrides: [
+        http.delete('*/api/v1/accounts/:ns/:name', () =>
+          HttpResponse.json(
+            {
+              error: {
+                code: 'conflict',
+                message:
+                  'meshihost default/cloud-main-41000001 is claimed by MeshiMachine default/example-md-0-abcde; meshiaccount default/cloud-main cannot be deleted while one of its hosts is claimed',
+              },
+            },
+            { status: 409 },
+          ),
+        ),
+      ],
+    });
+    await user.click(within(card('cloud-main')).getByRole('button', { name: 'Delete' }));
+    const dialog = screen.getByRole('dialog', { name: 'Delete account cloud-main?' });
+    await user.type(within(dialog).getByRole('textbox', { name: /to confirm/ }), 'cloud-main');
+    await user.click(within(dialog).getByRole('button', { name: 'Delete account' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(/cannot be deleted while one of its hosts is claimed/);
+  });
+
+  it('leaves a description alone that the user did not change, also one ending in a line break', async () => {
+    const state = createMockState();
+    const robot = state.accounts.find((a) => a.name === 'robot-main');
+    if (robot) robot.description = 'GPU nodes\n';
+    const { user } = await openAccounts({ state });
+    await user.click(within(card('robot-main')).getByRole('button', { name: 'Edit' }));
+    const dialog = screen.getByRole('dialog', { name: 'Edit robot-main' });
+    await user.click(within(dialog).getByRole('button', { name: 'Add label' }));
+    await user.type(within(dialog).getByRole('textbox', { name: 'Host label 1 key' }), 'gpu');
+    await user.type(within(dialog).getByRole('textbox', { name: 'Host label 1 value' }), 'true');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await screen.findByText('Account saved');
+    expect(mutations(state)).toEqual([
+      { method: 'PATCH', path: '/api/v1/accounts/default/robot-main', body: { hostLabels: { gpu: 'true' } } },
+    ]);
+  });
+
+  it('offers the namespace of an account added in a new namespace', async () => {
+    const state = createMockState();
+    const { user } = await openAccounts({ state });
+    const namespaces = () => within(screen.getByRole('combobox', { name: 'Namespace' }));
+    expect(namespaces().queryByRole('option', { name: 'team-b' })).not.toBeInTheDocument();
+    const dialog = await startAdd(user, /Hetzner Cloud/);
+    await user.type(within(dialog).getByLabelText(/^Name\*?$/), 'cloud-b');
+    await user.clear(within(dialog).getByLabelText(/^Namespace\*?$/));
+    await user.type(within(dialog).getByLabelText(/^Namespace\*?$/), 'team-b');
+    await user.type(within(dialog).getByLabelText(/API token/), 'example-cloud-token');
+    await user.click(within(dialog).getByRole('button', { name: 'Add account' }));
+    await screen.findByText('Account added');
+    await waitFor(() => expect(namespaces().getByRole('option', { name: 'team-b' })).toBeInTheDocument());
+  });
+
+  it('lists the accounts of the chosen namespace', async () => {
+    const { user } = await openAccounts();
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Namespace' }), 'lab');
+    await waitFor(() => expect(screen.getAllByTestId('account-card')).toHaveLength(1));
+    expect(card('robot-lab')).toBeInTheDocument();
+  });
+
+  it('gives a viewer no controls', async () => {
+    await openAccounts({ token: VIEWER_TOKEN });
+    expect(screen.queryByRole('button', { name: 'Add account' })).not.toBeInTheDocument();
+    expect(within(card('robot-main')).queryByRole('button')).not.toBeInTheDocument();
+  });
+});

@@ -1,0 +1,383 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package v1alpha1
+
+import (
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// HostPhase is where a host is in its life in the inventory.
+//
+// +kubebuilder:validation:Enum=Pending;Available;Maintenance;Claimed;Missing
+type HostPhase string
+
+const (
+	// HostPending: listed by its account, its details not read yet.
+	HostPending HostPhase = "Pending"
+	// HostAvailable: listed, described, free to be provisioned.
+	HostAvailable HostPhase = "Available"
+	// HostMaintenance: taken out of provisioning by an operator.
+	HostMaintenance HostPhase = "Maintenance"
+	// HostClaimed: a consumer (a MeshiMachine) holds the host.
+	HostClaimed HostPhase = "Claimed"
+	// HostMissing: the account's last successful listing did not have it.
+	HostMissing HostPhase = "Missing"
+)
+
+// PowerState is the provider's word on a host's power.
+//
+// +kubebuilder:validation:Enum=on;off;unknown
+type PowerState string
+
+const (
+	PowerOn      PowerState = "on"
+	PowerOff     PowerState = "off"
+	PowerUnknown PowerState = "unknown"
+)
+
+// MeshiHostSpec is what operators and controllers want of a host. The
+// sync worker creates the host with AccountRef and ServerID; the rest is
+// the operators'.
+//
+// +kubebuilder:validation:XValidation:rule="self.accountRef == oldSelf.accountRef",message="accountRef is immutable"
+// +kubebuilder:validation:XValidation:rule="self.serverID == oldSelf.serverID",message="serverID is immutable"
+type MeshiHostSpec struct {
+	// AccountRef names the MeshiAccount, in the host's namespace, that
+	// lists the server.
+	AccountRef LocalReference `json:"accountRef"`
+
+	// ServerID is the provider's ID of the server: the Robot server
+	// number, the Cloud server ID.
+	// +kubebuilder:validation:MinLength=1
+	ServerID string `json:"serverID"`
+
+	// Maintenance takes the host out of provisioning.
+	// +optional
+	Maintenance bool `json:"maintenance,omitempty"`
+
+	// Description is free text for the operators.
+	// +kubebuilder:validation:MaxLength=1024
+	// +optional
+	Description string `json:"description,omitempty"`
+
+	// ConsumerRef is the object that claimed the host for a cluster (a
+	// MeshiMachine). Set and cleared by the provisioning controller.
+	// +optional
+	ConsumerRef *corev1.ObjectReference `json:"consumerRef,omitempty"`
+}
+
+// ProviderInfo is what the provider's listing says of the server.
+type ProviderInfo struct {
+	// Type is the ump provider type.
+	Type ProviderType `json:"type,omitempty"`
+	// ServerName is the server's name at the provider.
+	ServerName string `json:"serverName,omitempty"`
+	// Kind is bare-metal or cloud.
+	Kind string `json:"kind,omitempty"`
+	// Product is the server model or the cloud server type.
+	Product string `json:"product,omitempty"`
+	// Location is the datacenter, region or zone, lower-cased.
+	Location string `json:"location,omitempty"`
+	// Status is the provider's status of the server, lower-cased
+	// (running, off, ready, in process, initializing...).
+	Status string `json:"status,omitempty"`
+	// Arch is the CPU architecture where the provider says.
+	Arch string `json:"arch,omitempty"`
+	// Labels are the provider-side labels or tags.
+	// +optional
+	Labels map[string]string `json:"labels,omitempty"`
+}
+
+// HostAddresses are a host's public addresses.
+type HostAddresses struct {
+	// IPv4 is the primary public IPv4 address.
+	// +optional
+	IPv4 string `json:"ipv4,omitempty"`
+	// IPv6 is the primary public IPv6 address or prefix.
+	// +optional
+	IPv6 string `json:"ipv6,omitempty"`
+}
+
+// Price is what a server costs per period. Amount is a decimal string.
+type Price struct {
+	// Amount, e.g. "39.00".
+	Amount string `json:"amount"`
+	// Currency, e.g. EUR.
+	Currency string `json:"currency"`
+	// Period is month or hour.
+	Period string `json:"period"`
+}
+
+// Hardware sources, in increasing precedence: an inspection's facts are
+// never replaced by the provider's.
+const (
+	HardwareSourceCatalog = "catalog"
+	HardwareSourceAPI     = "api"
+	HardwareSourceSSH     = "ssh"
+)
+
+// HostHardware is what meshi knows of a host's hardware.
+type HostHardware struct {
+	// Source is where the facts come from: catalog (the provider's
+	// product catalog), api (the provider's API) or ssh (an inspection).
+	// +kubebuilder:validation:Enum=catalog;api;ssh
+	Source string `json:"source"`
+	// Arch is the CPU architecture: amd64, arm64.
+	// +optional
+	Arch string `json:"arch,omitempty"`
+	// CPU is the processor.
+	// +optional
+	CPU HostCPU `json:"cpu,omitempty"`
+	// Memory is the RAM.
+	// +optional
+	Memory *resource.Quantity `json:"memory,omitempty"`
+	// Disks are the local disks.
+	// +optional
+	Disks []HostDisk `json:"disks,omitempty"`
+	// NICs are the network interfaces (from an inspection).
+	// +optional
+	NICs []HostNIC `json:"nics,omitempty"`
+	// Description is the provider's text the facts were read from.
+	// +optional
+	Description []string `json:"description,omitempty"`
+	// CollectedAt is when the facts were read.
+	// +optional
+	CollectedAt *metav1.Time `json:"collectedAt,omitempty"`
+}
+
+// HostCPU describes the processor.
+type HostCPU struct {
+	// Model, e.g. "AMD Ryzen 7 3700X".
+	// +optional
+	Model string `json:"model,omitempty"`
+	// Cores is the number of physical cores; for a cloud server its vCPUs.
+	// +optional
+	Cores int32 `json:"cores,omitempty"`
+	// Threads is the number of hardware threads.
+	// +optional
+	Threads int32 `json:"threads,omitempty"`
+	// Type is shared or dedicated for cloud vCPUs.
+	// +optional
+	Type string `json:"type,omitempty"`
+}
+
+// HostDisk is one local disk.
+type HostDisk struct {
+	// Name is the kernel's name (nvme0n1, sda) when inspected.
+	// +optional
+	Name string `json:"name,omitempty"`
+	// Size is the capacity.
+	Size resource.Quantity `json:"size"`
+	// Type is nvme, ssd or hdd where known.
+	// +optional
+	Type string `json:"type,omitempty"`
+	// Model is the disk's model when inspected.
+	// +optional
+	Model string `json:"model,omitempty"`
+	// Serial is the disk's serial number when inspected.
+	// +optional
+	Serial string `json:"serial,omitempty"`
+}
+
+// HostNIC is one network interface.
+type HostNIC struct {
+	// Name is the interface's name.
+	Name string `json:"name"`
+	// MAC is the hardware address.
+	// +optional
+	MAC string `json:"mac,omitempty"`
+	// SpeedMbps is the link speed where the kernel says.
+	// +optional
+	SpeedMbps int32 `json:"speedMbps,omitempty"`
+}
+
+// DetailSection is a named group of facts the provider reports of the
+// server (ump's describe), for display.
+type DetailSection struct {
+	Name string `json:"name"`
+	// +optional
+	Fields []DetailField `json:"fields,omitempty"`
+}
+
+// DetailField is one fact, rendered as text.
+type DetailField struct {
+	Key   string `json:"key"`
+	Label string `json:"label"`
+	// +optional
+	Value string `json:"value,omitempty"`
+}
+
+// Operation actions.
+const (
+	ActionRefresh      = "refresh"
+	ActionInspect      = "inspect"
+	ActionPowerOn      = "power-on"
+	ActionPowerOff     = "power-off"
+	ActionPowerOffHard = "power-off-hard"
+	ActionReboot       = "reboot"
+	ActionReset        = "reset"
+)
+
+// Actions are every operation action, in display order.
+var Actions = []string{ActionRefresh, ActionInspect, ActionPowerOn, ActionPowerOff, ActionPowerOffHard, ActionReboot, ActionReset}
+
+// PowerActions are the actions that change a host's power.
+var PowerActions = []string{ActionPowerOn, ActionPowerOff, ActionPowerOffHard, ActionReboot, ActionReset}
+
+// OperationState is where an operation is.
+//
+// +kubebuilder:validation:Enum=Pending;Running;Succeeded;Failed
+type OperationState string
+
+const (
+	OperationPending   OperationState = "Pending"
+	OperationRunning   OperationState = "Running"
+	OperationSucceeded OperationState = "Succeeded"
+	OperationFailed    OperationState = "Failed"
+)
+
+// OperationStatus is the last operation asked of a host and how it went.
+type OperationStatus struct {
+	// ID is the operation request's ID.
+	ID string `json:"id"`
+	// Action is one of refresh, inspect, power-on, power-off,
+	// power-off-hard, reboot, reset.
+	Action string `json:"action"`
+	// State is Pending, Running, Succeeded or Failed.
+	State OperationState `json:"state"`
+	// Message says what happened, the error when it failed.
+	// +optional
+	Message string `json:"message,omitempty"`
+	// RequestedBy is who asked (the API's role, a kubectl user's note).
+	// +optional
+	RequestedBy string `json:"requestedBy,omitempty"`
+	// +optional
+	RequestedAt *metav1.Time `json:"requestedAt,omitempty"`
+	// +optional
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+	// +optional
+	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
+}
+
+// InspectionStatus is the state of the SSH inspection of a host.
+type InspectionStatus struct {
+	// HostKey is the SHA256 fingerprint of the SSH host key the first
+	// inspection saw (of a host certificate, the certificate's key);
+	// later inspections refuse another key.
+	// +optional
+	HostKey string `json:"hostKey,omitempty"`
+	// LastInspected is when an inspection last went through.
+	// +optional
+	LastInspected *metav1.Time `json:"lastInspected,omitempty"`
+	// LastError is the error of the last inspection; empty when it went
+	// through.
+	// +optional
+	LastError string `json:"lastError,omitempty"`
+}
+
+// MeshiHostStatus is what meshi observed of the host.
+type MeshiHostStatus struct {
+	// Phase is Pending, Available, Maintenance, Claimed or Missing.
+	// +optional
+	Phase HostPhase `json:"phase,omitempty"`
+
+	// Provider is what the provider's listing says of the server.
+	// +optional
+	Provider ProviderInfo `json:"provider,omitempty"`
+
+	// Addresses are the server's public addresses.
+	// +optional
+	Addresses HostAddresses `json:"addresses,omitempty"`
+
+	// Power is the provider's word on the server's power.
+	// +optional
+	Power PowerState `json:"power,omitempty"`
+
+	// Price is what the server costs, where the provider says.
+	// +optional
+	Price *Price `json:"price,omitempty"`
+
+	// Hardware is what meshi knows of the server's hardware.
+	// +optional
+	Hardware *HostHardware `json:"hardware,omitempty"`
+
+	// Details are the provider's facts of the server, by section.
+	// +optional
+	Details []DetailSection `json:"details,omitempty"`
+
+	// FirstSeen is when a listing first had the server.
+	// +optional
+	FirstSeen *metav1.Time `json:"firstSeen,omitempty"`
+	// LastSeen is when a listing last had the server.
+	// +optional
+	LastSeen *metav1.Time `json:"lastSeen,omitempty"`
+	// DetailsUpdated is when Details and the provider's hardware were
+	// last read.
+	// +optional
+	DetailsUpdated *metav1.Time `json:"detailsUpdated,omitempty"`
+
+	// LastOperation is the last operation asked of the host.
+	// +optional
+	LastOperation *OperationStatus `json:"lastOperation,omitempty"`
+
+	// Inspection is the state of the SSH inspection.
+	// +optional
+	Inspection *InspectionStatus `json:"inspection,omitempty"`
+
+	// Conditions: Listed (the last listing had the server), Described
+	// (its details were read), Inspected (an inspection went through).
+	// +listType=map
+	// +listMapKey=type
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
+	// ObservedGeneration is the generation the status is about.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+}
+
+// MeshiHost is one server of an ISP account in meshi's inventory. The
+// sync worker creates it when the account's listing first has the
+// server and keeps its status current; operators label it, put it in
+// maintenance and ask operations of it; Cluster API machines claim it.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:path=meshihosts,scope=Namespaced,categories=cluster-api;meshi,shortName=mhost
+// +kubebuilder:metadata:labels="cluster.x-k8s.io/provider=infrastructure-meshi"
+// +kubebuilder:printcolumn:name="Account",type=string,JSONPath=`.spec.accountRef.name`
+// +kubebuilder:printcolumn:name="Server",type=string,JSONPath=`.status.provider.serverName`
+// +kubebuilder:printcolumn:name="IPv4",type=string,JSONPath=`.status.addresses.ipv4`
+// +kubebuilder:printcolumn:name="Product",type=string,JSONPath=`.status.provider.product`
+// +kubebuilder:printcolumn:name="Location",type=string,JSONPath=`.status.provider.location`
+// +kubebuilder:printcolumn:name="Cores",type=integer,JSONPath=`.status.hardware.cpu.cores`
+// +kubebuilder:printcolumn:name="Memory",type=string,JSONPath=`.status.hardware.memory`
+// +kubebuilder:printcolumn:name="Power",type=string,JSONPath=`.status.power`
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Type",type=string,JSONPath=`.status.provider.type`,priority=1
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+type MeshiHost struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// +required
+	Spec   MeshiHostSpec   `json:"spec"`
+	Status MeshiHostStatus `json:"status,omitempty"`
+}
+
+// MeshiHostList is a list of MeshiHosts.
+//
+// +kubebuilder:object:root=true
+type MeshiHostList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []MeshiHost `json:"items"`
+}
+
+func init() {
+	SchemeBuilder.Register(&MeshiHost{}, &MeshiHostList{})
+}

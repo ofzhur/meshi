@@ -1,0 +1,296 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  labels:
+    cluster.x-k8s.io/provider: infrastructure-meshi
+  name: meshiaccounts.infrastructure.cluster.x-k8s.io
+spec:
+  group: infrastructure.cluster.x-k8s.io
+  names:
+    categories:
+    - cluster-api
+    - meshi
+    kind: MeshiAccount
+    listKind: MeshiAccountList
+    plural: meshiaccounts
+    shortNames:
+    - macct
+    singular: meshiaccount
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.type
+      name: Type
+      type: string
+    - jsonPath: .status.hosts
+      name: Hosts
+      type: integer
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Synced")].status
+      name: Synced
+      type: string
+    - jsonPath: .status.lastSyncTime
+      name: Last Sync
+      type: date
+    - jsonPath: .spec.paused
+      name: Paused
+      priority: 1
+      type: boolean
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          MeshiAccount is an ISP account (a Hetzner Robot web service user, a
+          Hetzner Cloud project) whose servers meshi lists into its inventory as
+          MeshiHosts.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              MeshiAccountSpec is an ISP account whose servers meshi keeps in its
+              inventory.
+            properties:
+              credentialsRef:
+                description: |-
+                  CredentialsRef names the Secret, in the account's namespace, whose
+                  data keys are the settings of the provider type: login and password
+                  for hetzner-robot, token for hetzner-cloud; url overrides the API's
+                  base URL (a proxy, a test).
+                properties:
+                  name:
+                    description: Name of the Secret.
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+              description:
+                description: Description is free text for the operators.
+                maxLength: 1024
+                type: string
+              hostLabels:
+                additionalProperties:
+                  type: string
+                description: |-
+                  HostLabels are put on every MeshiHost of the account, for host
+                  selectors: at most 64, each a valid label key and value. Keys
+                  under meshi.zhurko.de are meshi's own and refused. A value that is
+                  no valid label value is not put on the hosts (and taken off them).
+                  Changes reach the hosts with the next sync.
+                maxProperties: 64
+                type: object
+                x-kubernetes-validations:
+                - message: keys under meshi.zhurko.de are meshi's own
+                  rule: self.all(k, !k.matches('^([^/]*[.])?meshi[.]zhurko[.]de(/|$)'))
+                - message: 'keys must be label keys: an optional DNS subdomain and
+                    ''/'', then at most 63 letters, digits, ''-'', ''_'' or ''.'',
+                    beginning and ending with a letter or digit'
+                  rule: self.all(k, k.size() <= 317 && k.matches('^([a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$'))
+                - message: values must be at most 63 characters
+                  rule: self.all(k, self[k].size() <= 63)
+              inspection:
+                description: |-
+                  Inspection, when set, lets meshi log in to the account's servers
+                  over SSH with a key and read what hardware they have (read-only
+                  commands: uname, nproc, lscpu, lsmem, lsblk, /proc and /sys). Hosts
+                  are inspected on request, and by themselves when Auto is set.
+                properties:
+                  auto:
+                    description: |-
+                      Auto has the sync worker ask for an inspection of every host of
+                      the account whose hardware no inspection has read yet: listed,
+                      powered on, with an IPv4 address and its details read, not claimed,
+                      with no operation asked for, and not within an hour of a failed
+                      inspection.
+                    type: boolean
+                  port:
+                    default: 22
+                    description: Port is the SSH port; 22 by default.
+                    format: int32
+                    maximum: 65535
+                    minimum: 1
+                    type: integer
+                  sshKeyRef:
+                    description: |-
+                      SSHKeyRef names a Secret in the account's namespace holding the
+                      private key under ssh-privatekey (type kubernetes.io/ssh-auth).
+                    properties:
+                      name:
+                        description: Name of the Secret.
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  user:
+                    default: root
+                    description: User is the login name; root by default.
+                    type: string
+                required:
+                - sshKeyRef
+                type: object
+              paused:
+                description: Paused stops the account's syncs and its hosts' operations.
+                type: boolean
+              syncInterval:
+                description: |-
+                  SyncInterval is how often the account's servers are listed: a Go
+                  duration (units h, m, s, ms, us, ns) of at least 1m, e.g. 15m or
+                  1h30m. The
+                  default is the manager's (15m). Hetzner Robot allows 200 requests
+                  an hour per account; a listing costs one plus one per server.
+                maxLength: 64
+                type: string
+                x-kubernetes-validations:
+                - message: must be a Go duration of at least 1m (e.g. 15m, 1h30m)
+                  rule: self.matches('^[+]?(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|ms|s|m|h))+$')
+                    && duration(self) >= duration('1m')
+              type:
+                description: Type is the ump provider type of the account.
+                enum:
+                - hetzner-robot
+                - hetzner-cloud
+                type: string
+            required:
+            - credentialsRef
+            - type
+            type: object
+            x-kubernetes-validations:
+            - message: type is immutable
+              rule: '!has(oldSelf.type) || self.type == oldSelf.type'
+          status:
+            description: MeshiAccountStatus is what the last syncs of the account
+              found.
+            properties:
+              capabilities:
+                description: |-
+                  Capabilities are what ump says the account's provider can do
+                  (inventory, describe, rename, rdns, power, rescue, hardware).
+                items:
+                  type: string
+                type: array
+              conditions:
+                description: |-
+                  Conditions: Ready (credentials resolved, the provider built, and
+                  the provider did not refuse the credentials) and Synced (the last
+                  sync went through).
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              hosts:
+                description: Hosts is the number of servers the last successful listing
+                  found.
+                format: int32
+                type: integer
+              lastSyncAttempt:
+                description: LastSyncAttempt is when the last listing, successful
+                  or not, finished.
+                format: date-time
+                type: string
+              lastSyncError:
+                description: |-
+                  LastSyncError is the error of the last sync, at most 4096 bytes;
+                  empty when it went through.
+                type: string
+              lastSyncRequest:
+                description: |-
+                  LastSyncRequest is the value of the sync-requested annotation the
+                  last sync answered.
+                type: string
+              lastSyncTime:
+                description: LastSyncTime is when the last successful listing finished.
+                format: date-time
+                type: string
+              observedGeneration:
+                description: |-
+                  ObservedGeneration is the generation of the spec the last sync
+                  worked from.
+                format: int64
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

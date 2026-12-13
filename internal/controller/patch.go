@@ -1,0 +1,134 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/util/retry"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/ofzhur/meshi/api/v1alpha1"
+)
+
+// conflictBackoff is how often a patch is tried again after a conflict.
+var conflictBackoff = wait.Backoff{Steps: 8, Duration: 10 * time.Millisecond, Factor: 2, Jitter: 0.1}
+
+// patcher writes objects: to the API server through c, reading fresh
+// copies through reader after a conflict.
+type patcher struct {
+	c      client.Client
+	reader client.Reader
+}
+
+// patchStatus applies mutate to obj and merge-patches the difference of
+// its status, locked to the resourceVersion obj had: when another writer
+// came first, obj is read again, mutate applied again, and the patch
+// tried again. Nothing is sent when mutate changed nothing. obj is the
+// API server's answer afterwards.
+func patchStatus[T client.Object](ctx context.Context, p patcher, obj T, mutate func(T)) error {
+	return patchWith(ctx, p, obj, mutate, true, true)
+}
+
+// patchMeta is patchStatus for the object's metadata and spec; lock
+// false sends the difference without a resourceVersion (a merge of
+// labels and annotations needs none).
+func patchMeta[T client.Object](ctx context.Context, p patcher, obj T, lock bool, mutate func(T)) error {
+	return patchWith(ctx, p, obj, mutate, false, lock)
+}
+
+func patchWith[T client.Object](ctx context.Context, p patcher, obj T, mutate func(T), status, lock bool) error {
+	key := client.ObjectKeyFromObject(obj)
+	err := retry.RetryOnConflict(conflictBackoff, func() error {
+		base := obj.DeepCopyObject().(T)
+		mutate(obj)
+		data, err := client.MergeFrom(base).Data(obj)
+		if err != nil {
+			return err
+		}
+		if string(data) == "{}" {
+			return nil
+		}
+		var patch client.Patch = client.MergeFrom(base)
+		if lock {
+			patch = client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})
+		}
+		if status {
+			err = p.c.Status().Patch(ctx, obj, patch)
+		} else {
+			err = p.c.Patch(ctx, obj, patch)
+		}
+		if apierrors.IsConflict(err) {
+			if rerr := p.reader.Get(ctx, key, obj); rerr != nil {
+				return rerr
+			}
+		}
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("patching %s %s: %w", kindOf(obj), key, err)
+	}
+	return nil
+}
+
+func kindOf(obj client.Object) string {
+	switch obj.(type) {
+	case *v1alpha1.MeshiHost:
+		return "meshihost"
+	case *v1alpha1.MeshiAccount:
+		return "meshiaccount"
+	}
+	return fmt.Sprintf("%T", obj)
+}
+
+// removeOperation removes a host's operation annotation if it still has
+// the value that was run: a JSON patch that tests the value first, so a
+// newer request that replaced it is kept.
+func removeOperation(ctx context.Context, c client.Client, h *v1alpha1.MeshiHost, value string) error {
+	path := "/metadata/annotations/" + strings.NewReplacer("~", "~0", "/", "~1").Replace(v1alpha1.AnnotationOperation)
+	ops := []map[string]any{
+		{"op": "test", "path": path, "value": value},
+		{"op": "remove", "path": path},
+	}
+	data, err := json.Marshal(ops)
+	if err != nil {
+		return err
+	}
+	err = c.Patch(ctx, h, client.RawPatch(types.JSONPatchType, data))
+	switch {
+	case err == nil, apierrors.IsNotFound(err):
+		return nil
+	case apierrors.IsInvalid(err), apierrors.IsConflict(err), apierrors.IsBadRequest(err):
+		// the annotation is gone or holds another request: that one's
+		// change brings its own reconcile
+		return nil
+	}
+	return fmt.Errorf("removing the operation annotation of meshihost %s: %w", client.ObjectKeyFromObject(h), err)
+}
+
+// requestOperation puts an operation request on a host that has none
+// pending; false when it had one (which stays).
+func requestOperation(ctx context.Context, p patcher, h *v1alpha1.MeshiHost, req v1alpha1.OperationRequest) (bool, error) {
+	added := false
+	err := patchMeta(ctx, p, h, true, func(h *v1alpha1.MeshiHost) {
+		added = false
+		if h.Annotations[v1alpha1.AnnotationOperation] != "" {
+			return
+		}
+		if h.Annotations == nil {
+			h.Annotations = map[string]string{}
+		}
+		h.Annotations[v1alpha1.AnnotationOperation] = req.String()
+		added = true
+	})
+	return added, err
+}

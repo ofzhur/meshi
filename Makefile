@@ -1,0 +1,152 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# meshi: CAPSHI, the Cluster API infrastructure provider "meshi".
+
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+IMG ?= ghcr.io/ofzhur/meshi:$(VERSION)
+LDFLAGS := -s -w -X github.com/ofzhur/meshi/internal/version.Version=$(VERSION)
+
+CONTROLLER_GEN_VERSION ?= v0.23.0
+ENVTEST_K8S_VERSION ?= 1.34.1
+BIN := $(CURDIR)/bin
+CONTROLLER_GEN := go run sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_GEN_VERSION)
+SETUP_ENVTEST := go run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.22
+
+# Helm and the chart's tools: the ones on PATH, else built into bin/ with
+# go install on first use.
+HELM_VERSION ?= v4.3.3
+KUBECONFORM_VERSION ?= v0.8.0
+HELM_DOCS_VERSION ?= v1.15.1
+HELM ?= $(or $(shell command -v helm 2>/dev/null),$(BIN)/helm)
+KUBECONFORM ?= $(or $(shell command -v kubeconform 2>/dev/null),$(BIN)/kubeconform)
+HELM_DOCS ?= $(or $(shell command -v helm-docs 2>/dev/null),$(BIN)/helm-docs)
+# The Kubernetes version the chart's manifests are validated against.
+KUBERNETES_VERSION ?= 1.34.0
+# The version of a release's chart and manifests: VERSION when it is a
+# semantic version (a tag, v0.1.0), else the chart's own.
+RELEASE_VERSION ?= $(shell echo '$(VERSION)' | grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$$')
+# While go.mod replaces ump with a local checkout, images build with that
+# checkout as the build context "ump" (make docker-build-dev).
+UMP_DIR ?= ../ump
+# kind and the image make kind-test builds and installs.
+KIND ?= kind
+KIND_IMG ?= meshi:kind-test
+UMP_REPLACED := $(shell grep -Eq '^[[:space:]]*(replace[[:space:]]+)?github\.com/ofzhur/ump[[:space:]]+=>' go.mod && echo yes)
+
+.PHONY: all
+all: build
+
+##@ Development
+
+.PHONY: generate
+generate: ## Generate deepcopy code, the CRDs and the RBAC role, and copy the CRDs into the chart.
+	$(CONTROLLER_GEN) object:headerFile=hack/boilerplate.go.txt paths=./api/...
+	$(CONTROLLER_GEN) crd rbac:roleName=meshi-manager paths=./api/... paths=./internal/... output:crd:artifacts:config=config/crd/bases output:rbac:artifacts:config=config/rbac
+	mkdir -p charts/meshi/files/crds && cp config/crd/bases/*.yaml charts/meshi/files/crds/
+
+.PHONY: fmt
+fmt: ## gofmt the Go code.
+	gofmt -w $$(git ls-files '*.go' 2>/dev/null || find . -name '*.go' -not -path './ui/*')
+
+.PHONY: vet
+vet: ## go vet.
+	go vet ./...
+
+.PHONY: envtest
+envtest: ## Download the envtest binaries (kube-apiserver, etcd) into bin/k8s.
+	@test -x $(BIN)/k8s/$(ENVTEST_K8S_VERSION)/kube-apiserver || $(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(BIN)/k8s -p path >/dev/null
+	@test -x $(BIN)/k8s/$(ENVTEST_K8S_VERSION)/kube-apiserver || { d=$$(ls -d $(BIN)/k8s/k8s/$(ENVTEST_K8S_VERSION)-* 2>/dev/null | head -1); mkdir -p $(BIN)/k8s/$(ENVTEST_K8S_VERSION) && cp $$d/* $(BIN)/k8s/$(ENVTEST_K8S_VERSION)/; }
+
+.PHONY: test
+test: envtest ## Run the Go tests, envtest ones included.
+	KUBEBUILDER_ASSETS=$(BIN)/k8s/$(ENVTEST_K8S_VERSION) go test ./... -race -count=1
+
+.PHONY: test-short
+test-short: ## Run the Go unit tests only (no envtest).
+	go test ./... -short -count=1
+
+##@ UI
+
+.PHONY: ui-deps
+ui-deps: ## Install the UI's dependencies.
+	cd ui && npm ci
+
+.PHONY: ui-build
+ui-build: ## Build the UI into ui/dist (embedded into the binary).
+	cd ui && npm run build
+
+.PHONY: ui-test
+ui-test: ## Lint, type-check and unit-test the UI.
+	cd ui && npm run lint && npm run typecheck && npm test
+
+.PHONY: ui-e2e
+ui-e2e: ui-build envtest ## Run the UI's Playwright tests against the dev server (which embeds ui/dist).
+	cd ui && KUBEBUILDER_ASSETS=$(BIN)/k8s/$(ENVTEST_K8S_VERSION) npm run e2e
+
+##@ Build
+
+.PHONY: build
+build: ## Build bin/meshi (with whatever ui/dist holds).
+	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)/meshi ./cmd/meshi
+
+.PHONY: dev
+dev: envtest ## Run meshi locally against an envtest API server and fake Hetzner APIs.
+	KUBEBUILDER_ASSETS=$(BIN)/k8s/$(ENVTEST_K8S_VERSION) go run ./hack/devserver
+
+.PHONY: docker-build
+docker-build: ## Build the container image (from a go.mod that does not replace ump).
+	@if [ -n "$(UMP_REPLACED)" ]; then \
+		echo "docker-build: go.mod replaces github.com/ofzhur/ump with a local directory; a release image builds against a published ump." >&2; \
+		echo "  Drop the replace: go mod edit -dropreplace=github.com/ofzhur/ump && go get github.com/ofzhur/ump@<version>" >&2; \
+		echo "  or build with the checkout in UMP_DIR ($(UMP_DIR)): make docker-build-dev" >&2; \
+		exit 1; \
+	fi
+	docker build --build-arg VERSION=$(VERSION) -t $(IMG) .
+
+.PHONY: docker-build-dev
+docker-build-dev: ## Build the container image with the ump checkout in UMP_DIR (while go.mod replaces ump).
+	@test -f $(UMP_DIR)/go.mod || { echo "docker-build-dev: no ump checkout in UMP_DIR=$(UMP_DIR)" >&2; exit 1; }
+	docker build --build-context ump=$(UMP_DIR) --build-arg VERSION=$(VERSION) -t $(IMG) .
+
+##@ Helm and releases
+
+# go-install-tool: go install $(2) into bin/ unless the command $(1) runs.
+define go-install-tool
+@command -v $(1) >/dev/null 2>&1 || { echo "installing $(2) into $(BIN)"; GOBIN=$(BIN) go install $(2); }
+endef
+
+.PHONY: tool-helm tool-kubeconform tool-helm-docs
+tool-helm:
+	$(call go-install-tool,$(HELM),helm.sh/helm/v4/cmd/helm@$(HELM_VERSION))
+tool-kubeconform:
+	$(call go-install-tool,$(KUBECONFORM),github.com/yannh/kubeconform/cmd/kubeconform@$(KUBECONFORM_VERSION))
+tool-helm-docs:
+	$(call go-install-tool,$(HELM_DOCS),github.com/norwoodj/helm-docs/cmd/helm-docs@$(HELM_DOCS_VERSION))
+
+.PHONY: chart-check
+chart-check: tool-helm tool-kubeconform ## Lint the chart and validate what it renders (kubeconform); CRDs in sync.
+	HELM=$(HELM) KUBECONFORM=$(KUBECONFORM) K8S_VERSION=$(KUBERNETES_VERSION) hack/chart-check.sh
+
+.PHONY: chart-docs
+chart-docs: tool-helm-docs ## Write the chart's README (values table) from values.yaml.
+	$(HELM_DOCS) --chart-search-root charts --template-files README.md.gotmpl --sort-values-order file
+
+.PHONY: chart-package
+chart-package: tool-helm ## Package the chart into out/ (version: RELEASE_VERSION, else the chart's).
+	mkdir -p out && printf '*\n' >out/.gitignore
+	$(HELM) package charts/meshi -d out $(if $(RELEASE_VERSION),--version $(patsubst v%,%,$(RELEASE_VERSION)) --app-version $(patsubst v%,%,$(RELEASE_VERSION)))
+
+.PHONY: release-manifests
+release-manifests: tool-helm ## Render clusterctl's infrastructure-components.yaml and metadata.yaml into out/.
+	HELM=$(HELM) VERSION=$(RELEASE_VERSION) hack/release-manifests.sh
+
+.PHONY: kind-test
+kind-test: tool-helm ## Build the image, install the chart into a kind cluster and check it (hack/kind-test.sh).
+	$(MAKE) $(if $(UMP_REPLACED),docker-build-dev,docker-build) IMG=$(KIND_IMG)
+	HELM=$(HELM) KIND=$(KIND) IMG=$(KIND_IMG) hack/kind-test.sh
+
+.PHONY: help
+help: ## Show this help.
+	@awk 'BEGIN {FS = ":.*##"} /^[a-zA-Z_-]+:.*?##/ { printf "  %-18s %s\n", $$1, $$2 } /^##@/ { printf "\n%s\n", substr($$0, 5) }' $(MAKEFILE_LIST)

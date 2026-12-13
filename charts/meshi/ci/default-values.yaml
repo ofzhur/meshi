@@ -1,0 +1,6 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# The chart's defaults, as `helm install` without values renders them.
+{}
