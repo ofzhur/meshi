@@ -6,6 +6,13 @@ SPDX-License-Identifier: Apache-2.0
 meshi's rights: the manager rules (meshi.managerRules) cluster-wide with a
 ClusterRole, or with a Role in each watched namespace (rbac.scope); and
 leader election's Lease and events in the release's namespace.
+
+When meshi can turn sign-in sessions on (auth mode token with publicURL or
+existingConfigMap), also the Role <fullname>-auth in the release's
+namespace: its users, role bindings and sessions, and the Secrets it
+keeps there (read by name with GET, never listed). And three
+ClusterRoles for people, to bind in that namespace with RoleBindings of
+their own: <fullname>-auth-admin, -viewer and -binding-editor.
 */}}
 {{- if .Values.rbac.create }}
 {{- $fullname := include "meshi.fullname" . }}
@@ -98,4 +105,91 @@ subjects:
   - kind: ServiceAccount
     name: {{ $sa }}
     namespace: {{ .Release.Namespace }}
+{{- if include "meshi.authSessions" . }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fullname }}-auth
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "meshi.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["auth.meshi.zhurko.de"]
+    resources: ["meshiusers", "meshirolebindings", "meshisessions"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["auth.meshi.zhurko.de"]
+    resources: ["meshiusers/status", "meshisessions/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["auth.meshi.zhurko.de"]
+    resources: ["meshiusers/finalizers"]
+    verbs: ["update"]
+  # The keyring, local users' credentials, the bootstrap and reset
+  # passwords, and the client secrets people write. The names of users'
+  # Secrets hold their UIDs, and create cannot be limited by name.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fullname }}-auth
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "meshi.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $fullname }}-auth
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ .Release.Namespace }}
+---
+# For people who manage meshi's access with kubectl: bind it in
+# {{ .Release.Namespace }} with a RoleBinding. Reading a reset's temporary
+# password (meshi-auth-resets-<uid>) needs get on every Secret there,
+# which this role does not give.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $fullname }}-auth-admin
+  labels:
+    {{- include "meshi.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["auth.meshi.zhurko.de"]
+    resources: ["meshiusers", "meshirolebindings", "meshisessions"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["meshi-auth-keyring", "meshi-auth-bootstrap"]
+    verbs: ["get", "delete"]
+---
+# Read meshi's users and role bindings with kubectl.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $fullname }}-auth-viewer
+  labels:
+    {{- include "meshi.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["auth.meshi.zhurko.de"]
+    resources: ["meshiusers", "meshirolebindings"]
+    verbs: ["get", "list", "watch"]
+---
+# Write meshi's role bindings with kubectl. Kubernetes does not check
+# what meshi's API checks (nobody grants more than they hold), so this
+# role equals full control of meshi's access.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $fullname }}-auth-binding-editor
+  labels:
+    {{- include "meshi.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["auth.meshi.zhurko.de"]
+    resources: ["meshirolebindings"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+{{- end }}
 {{- end }}

@@ -63,19 +63,31 @@ extraArgs: []
 extraEnv: []
 
 api:
+  # -- Host names the API answers (`--allowed-hosts`), besides the ones the
+  # chart adds: the Service's names, `localhost`, `127.0.0.1`, `::1`, the
+  # Ingress hosts and the host of `api.auth.publicURL`. A request for
+  # another host gets `421`. Host names and IP addresses, without scheme,
+  # port or path.
+  allowedHosts: []
+  # -- Proxies in front of meshi (CIDRs or addresses, `--trusted-proxies`),
+  # such as the Ingress controller's pods: meshi takes the client's address
+  # from their `X-Forwarded-For`, for the audit log and the throttles.
+  # Empty: every client is the proxy's address.
+  trustedProxies: []
   auth:
-    # -- `token`: the API and the UI take bearer tokens of two roles, `admin`
-    # and `viewer` (`--auth-mode token`). `none`: no authentication, every
-    # request is admin's (`--auth-mode none`): only behind an
-    # authenticating proxy that nothing can go around (see
-    # `networkPolicy.apiFrom`).
+    # -- `token`: every request authenticates: shared bearer tokens of the
+    # roles `admin` and `viewer`, and sign-in sessions when `publicURL` is
+    # set (`--auth-mode token`). `none`: no authentication, every request is
+    # admin's (`--auth-mode none`): only behind an authenticating proxy
+    # that nothing can go around (see `networkPolicy.apiFrom`).
     mode: token
     # -- An existing Secret, in the release's namespace, holding the tokens
     # under the keys `admin` and `viewer` (an empty or missing key turns
-    # that role off). Empty: the chart creates `<fullname>-api-tokens` with
-    # a random token per role and keeps them across upgrades. Set it when
-    # the chart is rendered without access to the cluster (`helm template`,
-    # Argo CD), where kept tokens cannot be looked up.
+    # that role off; a token shorter than 32 characters is refused). Empty:
+    # the chart creates `<fullname>-api-tokens` with a random token per
+    # role and keeps them across upgrades. Set it when the chart is
+    # rendered without access to the cluster (`helm template`, Argo CD),
+    # where kept tokens cannot be looked up.
     existingSecret: ""
     # -- With `mode` `none`, render even without a NetworkPolicy that lets
     # only your proxy reach meshi's API port (`networkPolicy.enabled` and
@@ -84,6 +96,124 @@ api:
     # when something else limits who reaches meshi (a service mesh's
     # policy).
     allowUnrestrictedNone: false
+    # -- With `mode` `none`: the request header in which the proxy names the
+    # person (`X-Auth-Request-Email` from oauth2-proxy), for the audit log
+    # (`--proxy-user-header`). It gives no role. meshi reads it only from
+    # `api.trustedProxies`, which must be set; refused with
+    # `allowUnrestrictedNone`.
+    proxyUserHeader: ""
+    tokens:
+      # -- Mount the shared tokens `admin` and `viewer`. false: no shared
+      # tokens (`--tokens-dir=`); then `publicURL` and a provider or local
+      # users are needed.
+      enabled: true
+      # -- Show the token field on the sign-in page when sessions are on.
+      # Tokens work as bearer tokens for scripts either way.
+      uiSignIn: true
+    # -- meshi's address in people's browsers, such as
+    # `https://meshi.example.com` (plain `http://` only on `localhost`,
+    # `127.0.0.1` or `[::1]`, for a port-forward). Turns on sign-in
+    # sessions; needed for identity providers and local users. The chart
+    # then renders `auth.yaml` from the values below into the ConfigMap
+    # `<fullname>-auth`. Empty: shared tokens only, as in the quick start.
+    publicURL: ""
+    # -- A ConfigMap in the release's namespace with the key `auth.yaml` (an
+    # AuthConfig, docs/authentication.md) to use instead of the one the
+    # chart renders; `publicURL` and everything below are then left to that
+    # file. Mounted as optional: until it exists, shared tokens only.
+    existingConfigMap: ""
+    sessions:
+      # -- Sign out after this long without activity (1m-8h; PCI DSS 8.2.8
+      # asks for 15m at most).
+      idleTimeout: 15m
+      # -- Sign out this long after signing in, active or not (15m-24h).
+      absoluteTimeout: 8h
+      # -- Sessions per user (1-50); the oldest ends when one more starts.
+      maxPerUser: 5
+      # -- A new session signing key this often (24h-8760h). Sessions go on
+      # across a rotation.
+      keyRotationInterval: 720h
+    users:
+      # -- Deactivate users without a sign-in for this long (7 to 365 days,
+      # or 0s for never; PCI DSS 8.2.6 asks for 90 days at most).
+      inactiveAfter: 2160h
+    throttle:
+      # -- Failed authentications per client address in 10 minutes (5-1000);
+      # more get `429`.
+      failuresPerAddress: 30
+    local:
+      # -- Local users, with passwords and TOTP, managed in the UI.
+      enabled: false
+      bootstrap:
+        # -- Create this user as the first administrator (`user-admin` and
+        # `admin` in all namespaces), with a one-time password in the Secret
+        # `meshi-auth-bootstrap`, on an installation without local users.
+        # Remove it once real role bindings exist.
+        username: ""
+      mfa:
+        # -- Require TOTP for local users (PCI DSS 8.4).
+        required: true
+      password:
+        # -- The shortest password (8-64; 12 with MFA, 15 without, as the
+        # floors).
+        minLength: 12
+        # -- The longest password (64-1024).
+        maxLength: 128
+        # -- `letters-and-digits` (PCI DSS 8.3.6) or `none` (NIST SP
+        # 800-63B: the length alone).
+        composition: letters-and-digits
+        # -- Earlier passwords a new one may not repeat (0-24).
+        history: 4
+        # -- Passwords expire after this long (1 to 365 days); 0s: never,
+        # which needs MFA to meet PCI DSS 8.3.9.
+        maxAge: 0s
+        # -- How long a temporary password from a reset or the bootstrap
+        # works (1h-168h).
+        temporaryLifetime: 24h
+      lockout:
+        # -- Failed sign-ins in a row that lock a user (1-100).
+        attempts: 10
+        # -- How long a lock lasts (1m-24h).
+        duration: 30m
+      hash:
+        # -- `argon2id`, or `pbkdf2-sha256` where only FIPS-approved
+        # algorithms may be used.
+        algorithm: argon2id
+    # -- Identity providers: `{id, displayName, <preset>: {...}, clientID,
+    # clientSecretRef: {name, key}, clientSecretExpires, requireMFA,
+    # requireACR, maxAuthAge, logout, extraScopes, extraAuthParams,
+    # caConfigMap: {name, key}}`, with exactly one preset of `google`,
+    # `github`, `entra`, `gitlab`, `okta`, `keycloak` and `oidc`
+    # (docs/identity-providers.md). The client secret is a Secret in the
+    # release's namespace; `caConfigMap` names a ConfigMap there with the CA
+    # bundle of a provider with a private CA. The redirect URI to register
+    # at the provider is `<publicURL>/auth/callback/<id>`.
+    identityProviders: []
+    # - id: corp
+    #   displayName: Example Corp
+    #   entra:
+    #     tenantID: 5b1d7c2a-3e4f-4a6b-8c9d-0e1f2a3b4c5d
+    #     groupsFrom: groups
+    #   clientID: 6731de76-14a6-49ae-97bc-6eba6914391e
+    #   clientSecretRef:
+    #     name: meshi-idp-corp
+    #     key: client-secret
+    #   clientSecretExpires: "2027-06-30"
+    #   maxAuthAge: 15m
+    # -- Role bindings in the configuration: `{name, role, namespaces,
+    # subjects: [{kind, provider, name}], description}`. `role` is
+    # `viewer`, `operator`, `admin` or `user-admin`; `kind` is `User`,
+    # `Group`, `Email` or `Subject`. Shown read-only in the UI.
+    roleBindings: []
+    # - name: platform-admins
+    #   role: user-admin
+    #   namespaces: ["*"]
+    #   subjects:
+    #     - {kind: Group, provider: corp, name: 0b6f3c1e-5d43-4c2c-9a3e-0c0f4c5e2a11}
+    audit:
+      # -- Also record every authenticated read in the audit log (meshi's
+      # stderr, JSON lines). Changes are always recorded.
+      reads: false
 
 service:
   # -- The type of the Service of the API and the UI.
@@ -164,13 +294,14 @@ rbac:
   extraRules: []
 
 crds:
-  # -- Install and upgrade the CRDs `MeshiAccount` and `MeshiHost` with the
-  # release. They are templates, not in `crds/`, so `helm upgrade`
-  # updates them.
+  # -- Install and upgrade the CRDs with the release: `MeshiAccount` and
+  # `MeshiHost`, and `MeshiUser`, `MeshiRoleBinding` and `MeshiSession` of
+  # sign-in. They are templates, not in `crds/`, so `helm upgrade` updates
+  # them.
   install: true
   # -- Keep the CRDs when the release is uninstalled
   # (`helm.sh/resource-policy: keep`); deleting a CRD deletes every
-  # account and host.
+  # account and host, or every user, role binding and session.
   keep: true
 
 # -- Accounts to create with the release, for GitOps. Each names a Secret

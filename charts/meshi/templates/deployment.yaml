@@ -7,7 +7,10 @@ meshi: the controllers (in the leader), the API and the UI (in every
 replica). Flags: docs/design.md#flags-meshi.
 */}}
 {{- include "meshi.validate" . }}
-{{- $token := eq .Values.api.auth.mode "token" }}
+{{- $auth := .Values.api.auth }}
+{{- $token := eq $auth.mode "token" }}
+{{- $tokens := and $token $auth.tokens.enabled }}
+{{- $authConfig := include "meshi.authConfig" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -32,8 +35,11 @@ spec:
         {{- end }}
       annotations:
         kubectl.kubernetes.io/default-container: manager
-        {{- if $token }}
+        {{- if $tokens }}
         checksum/tokens: {{ include (print $.Template.BasePath "/secret-tokens.yaml") . | sha256sum }}
+        {{- end }}
+        {{- if $auth.publicURL }}
+        checksum/auth: {{ include (print $.Template.BasePath "/configmap-auth.yaml") . | sha256sum }}
         {{- end }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
@@ -75,9 +81,28 @@ spec:
             {{- end }}
             - --default-sync-interval={{ .Values.defaultSyncInterval }}
             - --max-concurrent-operations={{ .Values.maxConcurrentOperations }}
-            - --auth-mode={{ .Values.api.auth.mode }}
-            {{- if $token }}
+            - --auth-mode={{ $auth.mode }}
+            {{- if $tokens }}
             - --tokens-dir=/etc/meshi/tokens
+            {{- else if $token }}
+            # No shared tokens (api.auth.tokens.enabled false).
+            - --tokens-dir=
+            {{- end }}
+            # The Host header check: the Service's names, the loopback names,
+            # the Ingress hosts, publicURL's host and api.allowedHosts.
+            - --allowed-hosts={{ include "meshi.allowedHosts" . }}
+            {{- with .Values.api.trustedProxies }}
+            - --trusted-proxies={{ join "," . }}
+            {{- end }}
+            {{- with $auth.proxyUserHeader }}
+            - --proxy-user-header={{ . }}
+            {{- end }}
+            {{- if $authConfig }}
+            - --auth-config=/etc/meshi/auth/auth.yaml
+            # Where users, role bindings, sessions and sign-in Secrets live:
+            # the pod's namespace, also without the service account's
+            # namespace file.
+            - --system-namespace=$(POD_NAMESPACE)
             {{- end }}
             {{- range .Values.extraArgs }}
             - {{ . | quote }}
@@ -119,10 +144,22 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
-            {{- if $token }}
+            {{- if $tokens }}
             - name: api-tokens
               mountPath: /etc/meshi/tokens
               readOnly: true
+            {{- end }}
+            {{- if $authConfig }}
+            - name: auth-config
+              mountPath: /etc/meshi/auth
+              readOnly: true
+            {{- end }}
+            {{- range $auth.identityProviders }}
+            {{- if .caConfigMap }}
+            - name: auth-ca-{{ .id }}
+              mountPath: /etc/meshi/auth-ca/{{ .id }}
+              readOnly: true
+            {{- end }}
             {{- end }}
             {{- with .Values.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
@@ -131,15 +168,42 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: 64Mi
-        {{- if $token }}
+        {{- if $tokens }}
         - name: api-tokens
           secret:
             secretName: {{ include "meshi.tokensSecretName" . }}
             defaultMode: 0440
-            {{- if .Values.api.auth.existingSecret }}
+            {{- if $auth.existingSecret }}
             # Created by you; until it is, the API refuses every request.
             optional: true
             {{- end }}
+        {{- end }}
+        {{- if $authConfig }}
+        - name: auth-config
+          configMap:
+            name: {{ include "meshi.authConfigMapName" . }}
+            items:
+              - key: auth.yaml
+                path: auth.yaml
+            {{- if $auth.existingConfigMap }}
+            # Created by you, also after the pod: the kubelet fills the
+            # volume on its next sync, and meshi reads the file within 10
+            # seconds. Until then, shared tokens only.
+            optional: true
+            {{- end }}
+        {{- end }}
+        {{- range $auth.identityProviders }}
+        {{- if .caConfigMap }}
+        # The CA bundle of the provider {{ .id }}. Optional: without it the
+        # provider is not ready (meshi says why), and the rest works.
+        - name: auth-ca-{{ .id }}
+          configMap:
+            name: {{ .caConfigMap.name }}
+            items:
+              - key: {{ .caConfigMap.key | quote }}
+                path: ca.crt
+            optional: true
+        {{- end }}
         {{- end }}
         {{- with .Values.extraVolumes }}
         {{- toYaml . | nindent 8 }}

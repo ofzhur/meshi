@@ -1,0 +1,36 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# Local users only, through a port-forward on localhost: the first
+# administrator from local.bootstrap, no shared tokens, and a password
+# policy after NIST SP 800-63B (length alone), which NOTES lists below its
+# PCI DSS floor.
+watchNamespaces:
+  - infra
+  - team-a
+defaultNamespace: infra
+api:
+  auth:
+    publicURL: http://127.0.0.1:8080
+    tokens:
+      enabled: false
+    sessions:
+      maxPerUser: 3
+    users:
+      inactiveAfter: 0s
+    throttle:
+      failuresPerAddress: 20
+    local:
+      enabled: true
+      bootstrap:
+        username: admin
+      password:
+        minLength: 15
+        composition: none
+        history: 6
+      lockout:
+        attempts: 5
+        duration: 1h
+      hash:
+        algorithm: pbkdf2-sha256

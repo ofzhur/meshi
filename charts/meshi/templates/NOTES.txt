@@ -5,6 +5,10 @@ SPDX-License-Identifier: Apache-2.0
 */}}
 {{- $fullname := include "meshi.fullname" . -}}
 {{- $ns := .Release.Namespace -}}
+{{- $auth := .Values.api.auth -}}
+{{- $token := eq $auth.mode "token" -}}
+{{- $tokens := and $token $auth.tokens.enabled -}}
+{{- $portForward := printf "kubectl -n %s port-forward svc/%s 8080:%v" $ns $fullname .Values.service.port -}}
 meshi {{ .Chart.AppVersion }} (CAPSHI, the Cluster API infrastructure provider meshi) is
 {{ if .Release.IsUpgrade }}upgraded{{ else }}installed{{ end }} in the namespace {{ $ns }}. Step 1: the inventory of your ISP
 accounts' servers, with a REST API and a web UI.
@@ -13,29 +17,100 @@ Wait until it runs:
 
   kubectl -n {{ $ns }} rollout status deploy/{{ $fullname }}
 
-CRDs: {{ if .Values.crds.install }}MeshiAccount (macct) and MeshiHost (mhost), installed and upgraded with
+CRDs: {{ if .Values.crds.install }}MeshiAccount (macct) and MeshiHost (mhost), and MeshiUser (muser),
+MeshiRoleBinding (mrb) and MeshiSession (msess) of sign-in, installed and upgraded with
 the release{{ if .Values.crds.keep }}, and kept when it is uninstalled (delete them yourself to
-remove every account and host){{ end }}.{{ else }}not installed by the release (crds.install is false); apply
+remove every account, host and user){{ end }}.{{ else }}not installed by the release (crds.install is false); apply
 charts/meshi/files/crds/*.yaml of this version yourself.{{ end }}
 
-{{- if eq .Values.api.auth.mode "token" }}
+{{- if and $token $auth.publicURL }}
+{{- $url := trimSuffix "/" $auth.publicURL }}
+{{- $u := urlParse $auth.publicURL }}
+{{- $port := regexFind ":[0-9]+$" $u.host | trimPrefix ":" | default (ternary "443" "80" (eq $u.scheme "https")) }}
+
+1. Sign in at {{ $url }}/ with:
+{{- with $auth.identityProviders }}
+
+   - an identity provider. Register these redirect URIs at the providers:
+{{ range . }}
+       {{ $url }}/auth/callback/{{ .id }}{{ with .displayName }} ({{ . }}){{ end }}
+{{- end }}
+
+     and put their client secrets into Secrets in {{ $ns }}:
+{{ $keys := dict }}
+{{- $names := list }}
+{{- range . }}
+{{- if not (hasKey $keys .clientSecretRef.name) }}
+{{- $names = append $names .clientSecretRef.name }}
+{{- $_ := set $keys .clientSecretRef.name list }}
+{{- end }}
+{{- $_ := set $keys .clientSecretRef.name (append (get $keys .clientSecretRef.name) .clientSecretRef.key | uniq) }}
+{{- end }}
+{{- range $names }}
+  kubectl -n {{ $ns }} create secret generic {{ . }}{{ range get $keys . }} --from-literal={{ . }}='<client secret>'{{ end }}
+{{- end }}
+{{- end }}
+{{- if $auth.local.enabled }}
+
+   - a local user's name and password{{ if $auth.local.mfa.required }}, and a TOTP code{{ end }}.
+{{- with $auth.local.bootstrap.username }}
+     The first administrator is {{ . }}: once meshi runs, read the one-time
+     password (valid for {{ $auth.local.password.temporaryLifetime }}; you choose a new one{{ if $auth.local.mfa.required }} and set up TOTP{{ end }} at the
+     first sign-in):
+
+  kubectl -n {{ $ns }} get secret meshi-auth-bootstrap -o jsonpath='{.data.password}' | base64 -d; echo
+
+     Give people their roles (role bindings), then remove
+     api.auth.local.bootstrap.username.
+{{- end }}
+{{- end }}
+{{- if $tokens }}
+
+   - the shared admin token{{ if not $auth.tokens.uiSignIn }}, for scripts only (api.auth.tokens.uiSignIn is false:
+     the sign-in page has no token field){{ end }}:
+
+  kubectl -n {{ $ns }} get secret {{ include "meshi.tokensSecretName" . }} -o jsonpath='{.data.admin}' | base64 -d; echo
+{{- end }}
+{{- if $auth.roleBindings }}
+
+   Role bindings of the values: {{ range $i, $b := $auth.roleBindings }}{{ if $i }}, {{ end }}{{ $b.name }} ({{ $b.role }}){{ end }}.
+   People whom no binding names get no role.
+{{- else if $auth.identityProviders }}
+
+   No role binding is in the values: people who sign in through a provider
+   get no role until a binding names them (api.auth.roleBindings{{ if $auth.local.bootstrap.username }}, or the
+   UI as the first administrator{{ end }}).
+{{- end }}
+
+2. Open {{ $url }}/
+{{- if eq $u.scheme "http" }} through a port-forward on its port:
+
+  kubectl -n {{ $ns }} port-forward svc/{{ $fullname }} {{ $port }}:{{ .Values.service.port }}
+{{- else }}
+{{- if not .Values.ingress.enabled }}
+   once meshi is reachable there (ingress.enabled, or a load balancer of your own).
+{{- end }}
+   Through a port-forward meshi takes shared tokens only: sign-in sessions
+   belong to the host {{ $u.host }}.
+{{- end }}
+{{- else if $token }}
 
 1. Read the admin token (the key "viewer" holds the read-only one):
 
   kubectl -n {{ $ns }} get secret {{ include "meshi.tokensSecretName" . }} -o jsonpath='{.data.admin}' | base64 -d; echo
-{{- if .Values.api.auth.existingSecret }}
+{{- if $auth.existingSecret }}
 
-   The Secret {{ .Values.api.auth.existingSecret }} is yours (api.auth.existingSecret); until it exists
+   The Secret {{ $auth.existingSecret }} is yours (api.auth.existingSecret); until it exists
    with the keys admin and viewer, the API refuses every request.
 {{- end }}
-{{- else }}
+{{- with $auth.existingConfigMap }}
 
-1. Authentication is OFF (api.auth.mode none): every request to meshi's port is
-   admin's. Make sure only your authenticating proxy reaches it
-   (networkPolicy.enabled and networkPolicy.apiFrom{{ if not .Values.networkPolicy.enabled }}, which are not set{{ end }}).
+   Sign-in settings come from the ConfigMap {{ . }} (key auth.yaml) in {{ $ns }},
+   which you create (api.auth.existingConfigMap). Until it exists and sets
+   publicURL, the shared tokens are the only way in{{ if not $tokens }}, and they are off
+   (api.auth.tokens.enabled is false){{ end }}. meshi reads the file within a
+   minute or two of a change.
 {{- end }}
-
-{{- if eq .Values.api.auth.mode "token" }}
 
 2. Open the UI and sign in with the token:
 {{- if .Values.ingress.enabled }}
@@ -47,9 +122,17 @@ charts/meshi/files/crds/*.yaml of this version yourself.{{ end }}
    or through a port-forward:
 {{- end }}
 
-  kubectl -n {{ $ns }} port-forward svc/{{ $fullname }} 8080:{{ .Values.service.port }}
+  {{ $portForward }}
   # then browse to http://localhost:8080
 {{- else }}
+
+1. Authentication is OFF (api.auth.mode none): every request to meshi's port is
+   admin's. Make sure only your authenticating proxy reaches it
+   (networkPolicy.enabled and networkPolicy.apiFrom{{ if not .Values.networkPolicy.enabled }}, which are not set{{ end }}).
+{{- with $auth.proxyUserHeader }}
+   The audit log names the person from the header {{ . }} of requests from
+   api.trustedProxies ({{ join ", " $.Values.api.trustedProxies }}).
+{{- end }}
 
 2. Open the UI through your authenticating proxy{{ if .Values.ingress.enabled }}:
 {{- range .Values.ingress.hosts }}
@@ -79,6 +162,64 @@ brings the CRDs). Run an upgrade once more to create them:
 {{- else }}
 
 Accounts from the values: {{ range $i, $a := .Values.accounts }}{{ if $i }}, {{ end }}{{ default (include "meshi.defaultNamespace" $) $a.namespace }}/{{ $a.name }}{{ end }}.
+{{- end }}
+{{- end }}
+{{- if .Release.IsUpgrade }}
+
+NOTE: meshi answers only the host names in --allowed-hosts (the Service's names,
+localhost, the Ingress hosts{{ if $auth.publicURL }}, publicURL's host{{ end }} and api.allowedHosts); a request for another
+name gets 421.{{ if $tokens }} Shared tokens shorter than 32 characters no longer work
+(the chart makes 48): meshi logs an ERROR that names the file.{{ end }}
+{{- end }}
+{{- if .Values.ingress.enabled }}
+{{- range .Values.ingress.hosts }}
+{{- if contains "*" (toString .host) }}
+
+NOTE: the Ingress host {{ .host }} is a wildcard, which --allowed-hosts cannot hold:
+list the names people use in api.allowedHosts, or they get 421.
+{{- end }}
+{{- end }}
+{{- if not .Values.api.trustedProxies }}
+
+WARNING: the Ingress is on and api.trustedProxies is empty: every request
+seems to come from the Ingress controller, so the audit log names its address
+and the throttle of failed sign-ins counts all clients as one. Set
+api.trustedProxies to the controller pods' range.
+{{- end }}
+{{- end }}
+{{- if and $token $auth.publicURL }}
+{{- $floors := list }}
+{{- range splitList "\n" (include "meshi.authBelowFloor" .) }}
+{{- if trim . }}
+{{- $floors = append $floors (trim .) }}
+{{- end }}
+{{- end }}
+{{- if $floors }}
+
+WARNING: settings weaker than their floor (meshi accepts them, logs a WARNING
+and lists them in /api/v1/info):
+{{- range $floors }}
+  {{ . }}
+{{- end }}
+{{- end }}
+{{- $noAge := list }}
+{{- range $auth.identityProviders }}
+{{- if and (not .github) (not .maxAuthAge) (ne (lower (toString (dig "prompt" "" (default dict .extraAuthParams)))) "login") }}
+{{- $noAge = append $noAge .id }}
+{{- end }}
+{{- end }}
+{{- if $noAge }}
+
+NOTE: no maxAuthAge for the provider(s) {{ join ", " $noAge }}: when meshi's session
+ends, the provider may sign people in again from its own session without
+asking anything. Set maxAuthAge (such as 15m) or extraAuthParams: {prompt: login}
+where idle sessions must end with a new sign-in (PCI DSS 8.2.8).
+{{- end }}
+{{- if and $auth.identityProviders .Values.networkPolicy.enabled .Values.networkPolicy.egress.enabled }}
+
+NOTE: networkPolicy.egress is on: meshi must reach each identity provider
+(HTTPS on port 443 to networkPolicy.egress.to; other ports or addresses through
+networkPolicy.egress.extraRules), or the provider stays not ready.
 {{- end }}
 {{- end }}
 
