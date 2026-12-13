@@ -463,16 +463,29 @@ both: at every sync the account's value replaces the host's.
 The two requests it makes by itself, `refresh` for new hosts and
 `inspect` with `auto`, only read.
 
+Step 2 changes servers: it boots a host into a rescue system, writes a
+new operating system over its disks and restarts it. It is planned to
+do so only to hosts a `MeshiMachine` has claimed, and hosts in
+maintenance are never claimed.
+
 ## Step 2: hosts for clusters
 
 Step 2 adds `MeshiCluster`, `MeshiMachine` and `MeshiMachineTemplate`,
 the objects Cluster API works with. A `MeshiMachine` claims an
 `Available` host by setting the host's `spec.consumerRef`, with the API
 server's optimistic concurrency, so that two machines cannot claim the
-same host; the host becomes `Claimed` and ump installs it. Machines
-find hosts with label selectors on the hosts' labels: the system labels
+same host; the host becomes `Claimed`. ump installs on it the
+operating system the machine template names, Talos or Ubuntu for
+example, and meshi hands over the bootstrap data that the cluster's
+bootstrap provider wrote, whichever provider that is. Machines find
+hosts with label selectors on the hosts' labels: the system labels
 (`meshi.zhurko.de/location`, `/product`, `/arch`, ...), the accounts'
 `hostLabels` and your own.
+
+Hosts become control plane machines only where the control plane runs
+on machines, as with kubeadm or Talos. With a control plane that runs
+as pods in the management cluster, as Kamaji's does, every host of the
+cluster is a worker.
 
 What this means for the inventory today:
 
