@@ -5,7 +5,6 @@
 package apiserver
 
 import (
-	"context"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -17,18 +16,6 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/audit"
 	"github.com/ofzhur/meshi/internal/auth/authz"
 	"github.com/ofzhur/meshi/internal/auth/token"
-)
-
-// Role is what a caller may do, for the handlers that still ask for one
-// role (RoleFrom).
-type Role string
-
-// Roles.
-const (
-	// RoleAdmin may do everything.
-	RoleAdmin Role = Role(authz.RoleAdmin)
-	// RoleViewer may only read.
-	RoleViewer Role = Role(authz.RoleViewer)
 )
 
 // Auth modes.
@@ -43,30 +30,6 @@ const (
 
 // maxProxyUserLength is the longest name the proxy user header may give.
 const maxProxyUserLength = 256
-
-// RoleFrom returns the role of an authenticated request's context, for
-// the handlers that still name one role (GET /api/v1/info, requestedBy,
-// log lines): a shared token's role, else the highest of admin, operator
-// and viewer the principal holds in some namespace; "" without a
-// principal or a role.
-func RoleFrom(ctx context.Context) Role {
-	p, ok := authz.FromContext(ctx)
-	if !ok {
-		return ""
-	}
-	if p.TokenRole != "" {
-		return Role(p.TokenRole)
-	}
-	g := p.Grants()
-	for _, role := range []authz.Role{authz.RoleAdmin, authz.RoleOperator, authz.RoleViewer} {
-		for _, rg := range g.Roles {
-			if rg.Role == role && len(rg.Namespaces) > 0 {
-				return Role(role)
-			}
-		}
-	}
-	return ""
-}
 
 // authenticate finds who sent r and what they hold, and returns r with
 // the principal in its context. In auth mode token the authenticator
@@ -281,6 +244,28 @@ func (s *Server) recordDenied(r *http.Request, ae *apiError) {
 		Target:    targetOf(r),
 		Reason:    ae.Code,
 		Details:   details,
+	})
+}
+
+// recordCSRFDenied records access.denied for an unsafe request the CSRF
+// guard refused (code forbidden for another origin, csrf_header_missing
+// without X-Meshi-CSRF): per source address, the first
+// audit.DefaultAggregateLimit a minute one by one, then their count. The
+// guard runs before authentication, so the actor is the principal only
+// when an earlier step found one, and anonymous otherwise.
+func (s *Server) recordCSRFDenied(r *http.Request, code string) {
+	p, _ := authz.FromContext(r.Context())
+	o := RequestOrigin(r)
+	s.csrfDenials.Record(r.Context(), o.Address, audit.Event{
+		Time:      s.now(),
+		Event:     audit.AccessDenied,
+		Outcome:   audit.Failure,
+		Actor:     audit.ActorOf(p),
+		Source:    o.Source(),
+		RequestID: o.RequestID,
+		Target:    targetOf(r),
+		Reason:    code,
+		Details:   map[string]string{"method": r.Method, "path": r.URL.Path, "status": strconv.Itoa(http.StatusForbidden)},
 	})
 }
 

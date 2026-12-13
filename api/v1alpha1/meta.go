@@ -32,11 +32,16 @@ const (
 	LabelLocation = Domain + "/location"
 	LabelProduct  = Domain + "/product"
 	LabelArch     = Domain + "/arch"
-	// LabelManagedBy (value meshi), with LabelAccount naming the
-	// account, marks a Secret the API created for an account; it is
+	// LabelManagedBy (value ManagedByMeshi), with LabelAccount naming
+	// the account, marks a Secret meshi created for an account; it is
 	// owned by the account and goes with it.
 	LabelManagedBy = Domain + "/managed-by"
 )
+
+// ManagedByMeshi is the value of LabelManagedBy on the Secrets meshi
+// creates for accounts (the API's <account>-credentials and
+// <account>-ssh).
+const ManagedByMeshi = "meshi"
 
 // Annotations.
 const (
@@ -92,7 +97,9 @@ type OperationRequest struct {
 	ID string `json:"id"`
 	// Action is one of Actions.
 	Action string `json:"action"`
-	// RequestedBy is who asked.
+	// RequestedBy is who asked: the API writes the principal's name
+	// ("user:alice", "token:admin", "proxy:alice@example.com",
+	// "anonymous"); kubectl users write what they like.
 	RequestedBy string `json:"requestedBy,omitempty"`
 	// RequestedAt is when, RFC 3339.
 	RequestedAt time.Time `json:"requestedAt"`

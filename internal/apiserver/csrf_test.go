@@ -5,11 +5,14 @@
 package apiserver
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/ofzhur/meshi/internal/auth/audit"
 	"github.com/ofzhur/meshi/internal/auth/authz"
 )
 
@@ -93,13 +96,21 @@ func TestCSRFMatrix(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			g := newCSRFGuard(tt.mode)
+			var denied []string
+			g.denied = func(_ *http.Request, code string) { denied = append(denied, code) }
 			rec := httptest.NewRecorder()
 			g.wrap(okHandler).ServeHTTP(rec, csrfRequest(tt.method, tt.path, tt.site, tt.origin, tt.csrf, tt.authorization))
 			if tt.want == "" {
 				if rec.Code != ok {
 					t.Fatalf("status %d, want %d; body %s", rec.Code, ok, rec.Body.String())
 				}
+				if len(denied) != 0 {
+					t.Errorf("a request that passed was reported refused: %v", denied)
+				}
 				return
+			}
+			if len(denied) != 1 || denied[0] != tt.want {
+				t.Errorf("refusals reported %v, want [%s]", denied, tt.want)
 			}
 			d := checkErrorAnswer(t, rec, http.StatusForbidden, tt.want)
 			switch tt.want {
@@ -190,5 +201,45 @@ func TestOriginOf(t *testing.T) {
 		if got, err := originOf(bad); err == nil {
 			t.Errorf("originOf(%q) = %q, want an error", bad, got)
 		}
+	}
+}
+
+// A refusal of the CSRF guard is an access.denied in the audit log, as
+// other 403s are. The guard runs before authentication, so anyone can
+// cause them: per source address the first ten a minute are recorded one
+// by one, then their count.
+func TestCSRFRefusalsRecorded(t *testing.T) {
+	e := newEnv(t)
+	send := func(site, origin string) {
+		r := csrfRequest(http.MethodPost, "/api/v1/accounts/default/robot-main/sync", site, origin, "", "")
+		r.Host = "example.com"
+		expectStatus(t, serve(e, r), http.StatusForbidden)
+	}
+	send("same-origin", "")
+	send("cross-site", "https://evil.example")
+	denied := e.audit.Named(audit.AccessDenied)
+	if len(denied) != 2 {
+		t.Fatalf("%d access.denied events, want 2: %+v", len(denied), denied)
+	}
+	for i, want := range []string{authz.CodeCSRFHeaderMissing, CodeForbidden} {
+		d := denied[i]
+		if d.Reason != want || d.Outcome != audit.Failure || d.Actor.Name != authz.NameAnonymous ||
+			d.Details["method"] != http.MethodPost || d.Details["path"] != "/api/v1/accounts/default/robot-main/sync" ||
+			d.Details["status"] != "403" || d.Target == nil || d.Target.Kind != "MeshiAccount" || d.RequestID == "" || d.Source.Address != "192.0.2.1" {
+			t.Errorf("access.denied %d: %+v", i, d)
+		}
+	}
+
+	for range audit.DefaultAggregateLimit + 5 {
+		send("same-origin", "")
+	}
+	if n := len(e.audit.Named(audit.AccessDenied)); n != audit.DefaultAggregateLimit {
+		t.Fatalf("%d access.denied events in one minute, want %d", n, audit.DefaultAggregateLimit)
+	}
+	e.clock.Add(time.Minute)
+	e.srv.csrfDenials.Flush(context.Background())
+	all := e.audit.Named(audit.AccessDenied)
+	if len(all) != audit.DefaultAggregateLimit+1 || all[len(all)-1].Details["count"] != "7" {
+		t.Errorf("after the minute: %d events, the last %+v; want one more with count 7", len(all), all[len(all)-1])
 	}
 }

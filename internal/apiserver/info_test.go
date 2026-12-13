@@ -7,6 +7,7 @@ package apiserver
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -14,6 +15,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/auth/authz"
+	"github.com/ofzhur/meshi/internal/auth/config"
 )
 
 func TestInfo(t *testing.T) {
@@ -25,6 +28,12 @@ func TestInfo(t *testing.T) {
 	if info.Version != want.Version || info.Role != want.Role || info.AuthMode != want.AuthMode || info.DefaultNamespace != want.DefaultNamespace ||
 		strings.Join(info.Namespaces, ",") != strings.Join(want.Namespaces, ",") || info.ReadOnly {
 		t.Errorf("info %+v, want %+v", info, want)
+	}
+	if p := info.Principal; p.Name != "token:admin" || p.Kind != "Token" || p.Method != "token" || p.User != "" || p.AuthTime != nil {
+		t.Errorf("principal %+v, want the admin token", p)
+	}
+	if a := info.Auth; a.Sessions || strings.Join(a.Methods, ",") != "token" || a.BelowFloor != nil {
+		t.Errorf("auth %+v, want tokens only", a)
 	}
 	// An empty cluster still has the default namespace.
 	e = newEnv(t)
@@ -159,5 +168,109 @@ func TestSummaryCurrencies(t *testing.T) {
 	s := summarize([]v1alpha1.MeshiHost{*robotHost("1"), *usd, *bad}, nil)
 	if len(s.MonthlyCost) != 2 || s.MonthlyCost[0] != (Cost{Currency: "EUR", Amount: 39}) || s.MonthlyCost[1] != (Cost{Currency: "USD", Amount: 10.5}) {
 		t.Errorf("monthlyCost %+v, want EUR 39 and USD 10.5 in order", s.MonthlyCost)
+	}
+}
+
+// Info for principals with roles in some namespaces: the namespaces they
+// read, their highest role, and readOnly without any write permission.
+func TestInfoPerPrincipal(t *testing.T) {
+	ts := newTestSessions()
+	ts.add("s-alice", "alice",
+		authz.RoleGrant{Role: authz.RoleOperator, Namespaces: []string{"team-a"}},
+		authz.RoleGrant{Role: authz.RoleViewer, Namespaces: []string{"team-b", "team-z"}})
+	ts.add("s-vera", "vera", authz.RoleGrant{Role: authz.RoleViewer, Namespaces: []string{"team-b"}})
+	ts.add("s-carol", "carol", authz.RoleGrant{Role: authz.RoleUserAdmin, Namespaces: []string{authz.AllNamespaces}})
+	ts.add("s-root", "root",
+		authz.RoleGrant{Role: authz.RoleViewer, Namespaces: []string{authz.AllNamespaces}},
+		authz.RoleGrant{Role: authz.RoleAdmin, Namespaces: []string{"team-b"}})
+	ts.add("s-nobody", "nobody")
+	e := newEnvWith(t, envConfig{opts: func(o *Options) {
+		withSessions(ts)(o)
+		o.WatchNamespaces = []string{"default", "team-a", "team-b"}
+	}}, inventory()...)
+	for _, tt := range []struct {
+		session, role string
+		namespaces    []string
+		readOnly      bool
+	}{
+		{"s-alice", "operator", []string{"team-a", "team-b"}, false},
+		{"s-vera", "viewer", []string{"team-b"}, true},
+		{"s-carol", "user-admin", nil, false},
+		{"s-root", "admin", []string{"default", "team-b"}, false},
+		{"s-nobody", "", nil, true},
+	} {
+		rec := e.as(tt.session, http.MethodGet, "/api/v1/info", nil)
+		expectStatus(t, rec, http.StatusOK)
+		if !strings.Contains(rec.Body.String(), `"namespaces":[`) {
+			t.Errorf("%s: namespaces are not a list: %s", tt.session, rec.Body.String())
+		}
+		info := decode[Info](t, rec)
+		if info.Role != tt.role || info.ReadOnly != tt.readOnly || strings.Join(info.Namespaces, ",") != strings.Join(tt.namespaces, ",") {
+			t.Errorf("%s: role %q readOnly %v namespaces %v, want %q %v %v", tt.session, info.Role, info.ReadOnly, info.Namespaces, tt.role, tt.readOnly, tt.namespaces)
+		}
+		user := strings.TrimPrefix(tt.session, "s-")
+		if p := info.Principal; p.Name != "user:"+user || p.Kind != "User" || p.User != user || p.Method != "local" {
+			t.Errorf("%s: principal %+v", tt.session, p)
+		}
+	}
+}
+
+// Info's auth: the sign-in methods, sessions on publicURL's host only,
+// and the settings below their floor for principals with access.read.
+func TestInfoAuth(t *testing.T) {
+	ts := newTestSessions()
+	ts.add("s-alice", "alice", authz.RoleGrant{Role: authz.RoleAdmin, Namespaces: []string{authz.AllNamespaces}})
+	ts.add("s-carol", "carol", authz.RoleGrant{Role: authz.RoleUserAdmin, Namespaces: []string{authz.AllNamespaces}})
+	conf := parseConfig(t, "publicURL: https://meshi.example.com\n")
+	conf.File.Local.Enabled = true
+	conf.Providers = []config.ResolvedProvider{{ID: "corp", Preset: config.PresetOIDC}, {ID: "gh", Preset: config.PresetGitHub}}
+	conf.BelowFloor = []config.BelowFloor{{Setting: "local.lockout.attempts", Value: "20", Floor: "10", Source: "PCI DSS 8.3.4"}}
+	cfg := &testConfig{conf: conf}
+	routes := []Route{{Method: http.MethodGet, Path: "/api/v1/session", Permission: authz.Authenticated, Handler: okHandler}}
+	e := newEnvWith(t, envConfig{opts: func(o *Options) {
+		withSessions(ts)(o)
+		o.AuthConfig = cfg
+		o.AuthRoutes = routes
+	}})
+	info := func(session, host string) Info {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/info", nil)
+		r.Host = host
+		r.Header.Set(sessionHeader, session)
+		rec := serve(e, r)
+		expectStatus(t, rec, http.StatusOK)
+		return decode[Info](t, rec)
+	}
+
+	a := info("s-alice", "meshi.example.com").Auth
+	if !a.Sessions || strings.Join(a.Methods, ",") != "token,local,oidc,github" || a.BelowFloor != nil {
+		t.Errorf("auth for an admin %+v, want sessions, every method, no belowFloor", a)
+	}
+	a = info("s-carol", "meshi.example.com:443").Auth
+	if !a.Sessions || len(a.BelowFloor) != 1 || a.BelowFloor[0] != conf.BelowFloor[0] {
+		t.Errorf("auth for a user-admin %+v, want the setting below its floor", a)
+	}
+	// Another host has no sessions: tokens only.
+	a = info("s-alice", "meshi.internal.example").Auth
+	if a.Sessions || strings.Join(a.Methods, ",") != "token" {
+		t.Errorf("auth on another host %+v, want tokens only", a)
+	}
+
+	// Without the sign-in routes there are no sessions either.
+	e = newEnvWith(t, envConfig{opts: func(o *Options) {
+		withSessions(ts)(o)
+		o.AuthConfig = cfg
+	}})
+	if a := info("s-alice", "meshi.example.com").Auth; a.Sessions || strings.Join(a.Methods, ",") != "token" {
+		t.Errorf("auth without the sign-in routes %+v, want tokens only", a)
+	}
+
+	// Auth mode none: the proxy in front signs people in.
+	e = newEnvWith(t, envConfig{opts: func(o *Options) { o.AuthMode = AuthModeNone; o.TokensDir = "" }})
+	rec := e.do(http.MethodGet, "/api/v1/info", "", nil)
+	expectStatus(t, rec, http.StatusOK)
+	got := decode[Info](t, rec)
+	if got.Auth.Sessions || strings.Join(got.Auth.Methods, ",") != "none" || got.Principal.Name != "anonymous" || got.Principal.Kind != "Anonymous" {
+		t.Errorf("auth mode none: auth %+v principal %+v", got.Auth, got.Principal)
 	}
 }

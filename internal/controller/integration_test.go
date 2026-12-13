@@ -16,10 +16,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/fakehetzner"
 	"github.com/ofzhur/meshi/internal/inspect/inspecttest"
+	"github.com/ofzhur/meshi/internal/ispclient"
+	"github.com/ofzhur/meshi/internal/secrets"
 )
 
 // cond checks a condition's status and reason.
@@ -628,6 +631,27 @@ func TestInspection(t *testing.T) {
 	}
 	if len(sshd.Commands()) != commands {
 		t.Error("a command ran on the server with the wrong host key")
+	}
+
+	// a key Secret that meshi writes for itself is refused before any login
+	var sec corev1.Secret
+	if err := s.c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: "inspection-key"}, &sec); err != nil {
+		t.Fatal(err)
+	}
+	sec.Labels = map[string]string{secrets.LabelSystemSecret: secrets.SystemSecretValue}
+	if err := s.c.Update(context.Background(), &sec); err != nil {
+		t.Fatal(err)
+	}
+	req = s.requestOperation(t, ns, name, v1alpha1.ActionInspect, false)
+	h = s.waitOperation(t, ns, name, req)
+	if op := h.Status.LastOperation; op.State != v1alpha1.OperationFailed || !strings.Contains(op.Message, "system-secret") {
+		t.Errorf("inspection with a system Secret: %+v", op)
+	}
+	if err := cond(h.Status.Conditions, v1alpha1.ConditionInspected, metav1.ConditionFalse, ispclient.ReasonSecretNotAllowed); err != nil {
+		t.Error(err)
+	}
+	if len(sshd.Commands()) != commands {
+		t.Error("a command ran on the server with a system Secret's key")
 	}
 }
 

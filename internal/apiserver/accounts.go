@@ -28,6 +28,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/auth/authz"
+	"github.com/ofzhur/meshi/internal/secrets"
 )
 
 // Limits of an account's fields.
@@ -40,9 +42,6 @@ const (
 	maxHostLabels     = 64
 	minSyncInterval   = time.Minute
 	maxInspectionUser = 64
-	// managedByValue is the value of the managed-by label of the Secrets
-	// the API creates.
-	managedByValue = "meshi"
 	// writeTimeout bounds the writes of one request, which go on when the
 	// caller goes away (no half-made account).
 	writeTimeout = 30 * time.Second
@@ -108,13 +107,11 @@ type AccountList struct {
 	Items []Account `json:"items"`
 }
 
+// handleListAccounts answers the accounts of the namespaces where the
+// principal holds inventory.read.
 func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) error {
-	var opts []client.ListOption
-	if ns := r.URL.Query().Get("namespace"); ns != "" {
-		opts = append(opts, client.InNamespace(ns))
-	}
 	var list v1alpha1.MeshiAccountList
-	if err := s.opts.Client.List(r.Context(), &list, opts...); err != nil {
+	if err := listScope(r).list(r.Context(), s.opts.Client, &list); err != nil {
 		return fmt.Errorf("listing meshiaccounts: %w", err)
 	}
 	sort.Slice(list.Items, func(i, j int) bool {
@@ -309,24 +306,96 @@ func inspectionSpec(in *inspectionInput, keyName string) *v1alpha1.InspectionSpe
 
 // managedLabels are the labels of a Secret the API makes for an account.
 func managedLabels(account string) map[string]string {
-	return map[string]string{v1alpha1.LabelManagedBy: managedByValue, v1alpha1.LabelAccount: v1alpha1.LabelValue(account)}
+	return map[string]string{v1alpha1.LabelManagedBy: v1alpha1.ManagedByMeshi, v1alpha1.LabelAccount: v1alpha1.LabelValue(account)}
 }
 
-// isManagedSecret says whether a Secret is one the API made for the
-// account: labeled so and, when it has owners, owned by the account.
+// isManagedSecret says whether a Secret is one meshi made for the
+// account, so that the API may replace or delete it: labeled managed-by
+// meshi, with the account label naming this account, without meshi's
+// system-secret label, and, when it has owners, owned by the account (its
+// UID too, when the account has one). A Secret labeled for another
+// account, or one without owners whose account label names another
+// account, is not.
 func isManagedSecret(sec *corev1.Secret, a *v1alpha1.MeshiAccount) bool {
-	if sec.Labels[v1alpha1.LabelManagedBy] != managedByValue {
+	if sec.Labels[v1alpha1.LabelManagedBy] != v1alpha1.ManagedByMeshi || isSystemSecret(sec) {
+		return false
+	}
+	if sec.Labels[v1alpha1.LabelAccount] != v1alpha1.LabelValue(a.Name) {
 		return false
 	}
 	if len(sec.OwnerReferences) == 0 {
 		return true
 	}
 	for _, ref := range sec.OwnerReferences {
-		if ref.Kind == "MeshiAccount" && ref.Name == a.Name && ref.UID == a.UID {
+		if ref.Kind == "MeshiAccount" && ref.Name == a.Name && (a.UID == "" || ref.UID == a.UID) {
 			return true
 		}
 	}
 	return false
+}
+
+// isSystemSecret says whether a Secret is one meshi writes for itself
+// (the label secrets.LabelSystemSecret): the session keyring, a user's
+// password hashes. No account may use one.
+func isSystemSecret(sec *corev1.Secret) bool {
+	_, ok := sec.Labels[secrets.LabelSystemSecret]
+	return ok
+}
+
+// checkAccountSecret adds a problem when the Secret an account names
+// (existingSecret, inspection.existingSecret) is a Secret meshi writes
+// for itself. A Secret that is not there passes: the account controller
+// reports it.
+func (s *Server) checkAccountSecret(ctx context.Context, p *problems, field, ns, name string) error {
+	var sec corev1.Secret
+	if err := s.reader.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &sec); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("reading %s: %w", secretRef(ns, name), err)
+	}
+	if isSystemSecret(&sec) {
+		p.add(field, "%s is a Secret meshi writes for itself (label %s); an account cannot use it", secretRef(ns, name), secrets.LabelSystemSecret)
+	}
+	return nil
+}
+
+// checkSystemNamespace adds a problem when a new account would be in
+// meshi's own namespace while sign-in sessions are on: that namespace
+// holds the users' credentials and the session keyring, and whoever
+// writes accounts must not get near them. Accounts that are there already
+// keep working (meshi logs a warning that names them).
+func (s *Server) checkSystemNamespace(p *problems, ns string) {
+	if sys := s.opts.SystemNamespace; sys != "" && ns == sys && s.site.Load().publicURL != "" {
+		p.add("namespace", "%q is meshi's own namespace, which holds its sign-in data while sign-in sessions are on (publicURL); create the account in another namespace", ns)
+	}
+}
+
+// warnSystemAccounts logs a warning that names the accounts in meshi's
+// own namespace while sign-in sessions are on: the API creates no new
+// ones there, and they should move to another namespace.
+func (s *Server) warnSystemAccounts(ctx context.Context) {
+	sys := s.opts.SystemNamespace
+	if sys == "" || s.site.Load().publicURL == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
+	defer cancel()
+	var list v1alpha1.MeshiAccountList
+	if err := s.opts.Client.List(ctx, &list, client.InNamespace(sys)); err != nil {
+		s.opts.Log.Error(err, "listing the accounts in meshi's own namespace", "namespace", sys)
+		return
+	}
+	if len(list.Items) == 0 {
+		return
+	}
+	names := make([]string, 0, len(list.Items))
+	for i := range list.Items {
+		names = append(names, list.Items[i].Name)
+	}
+	sort.Strings(names)
+	s.opts.Log.Info("WARNING: accounts in meshi's own namespace, which holds its sign-in data while sign-in sessions are on; they keep working, but move them to another namespace (the API creates no new ones there)",
+		"namespace", sys, "accounts", strings.Join(names, ", "))
 }
 
 func secretRef(ns, name string) string { return "secret " + ns + "/" + name }
@@ -362,6 +431,11 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 	if in.Namespace == "" {
 		in.Namespace = s.opts.DefaultNamespace
 	}
+	// The route needs accounts.write in some namespace; the account needs
+	// it in its own.
+	if err := s.require(r, authz.AccountsWrite, in.Namespace); err != nil {
+		return err
+	}
 	var p problems
 	for _, msg := range validation.IsDNS1123Label(in.Namespace) {
 		p.add("namespace", "%q is not a namespace name: %s", in.Namespace, msg)
@@ -369,6 +443,7 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 	if w := s.opts.WatchNamespaces; len(w) > 0 && !slices.Contains(w, in.Namespace) {
 		p.add("namespace", "meshi does not watch namespace %q (it watches %s)", in.Namespace, strings.Join(w, ", "))
 	}
+	s.checkSystemNamespace(&p, in.Namespace)
 	switch {
 	case in.Name == "":
 		p.add("name", "is required")
@@ -401,6 +476,19 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 	}
 	if in.Inspection != nil {
 		checkInspection(&p, in.Inspection, false)
+	}
+	if err := p.err(); err != nil {
+		return err
+	}
+	if in.ExistingSecret != "" {
+		if err := s.checkAccountSecret(r.Context(), &p, "existingSecret", in.Namespace, in.ExistingSecret); err != nil {
+			return err
+		}
+	}
+	if in.Inspection != nil && in.Inspection.ExistingSecret != "" {
+		if err := s.checkAccountSecret(r.Context(), &p, "inspection.existingSecret", in.Namespace, in.Inspection.ExistingSecret); err != nil {
+			return err
+		}
 	}
 	if err := p.err(); err != nil {
 		return err
@@ -489,7 +577,7 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 			return fmt.Errorf("making %s the owner of %s: %w", accountRef(acct.Namespace, acct.Name), secretRef(sec.Namespace, sec.Name), err)
 		}
 	}
-	s.opts.Log.Info("account created", "account", acct.Namespace+"/"+acct.Name, "type", acct.Spec.Type, "by", RoleFrom(r.Context()))
+	s.opts.Log.Info("account created", "account", acct.Namespace+"/"+acct.Name, "type", acct.Spec.Type, "by", principalOf(r))
 	writeJSON(w, http.StatusCreated, NewAccount(acct, s.opts.DefaultSyncInterval))
 	return nil
 }
@@ -556,6 +644,14 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 	}
 	if err := p.err(); err != nil {
 		return err
+	}
+	if in.Inspection.HasValue() && in.Inspection.Value.ExistingSecret != "" {
+		if err := s.checkAccountSecret(r.Context(), &p, "inspection.existingSecret", ns, in.Inspection.Value.ExistingSecret); err != nil {
+			return err
+		}
+		if err := p.err(); err != nil {
+			return err
+		}
 	}
 
 	ctx, cancel := writeContext(r)
@@ -775,7 +871,7 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) err
 		}
 		return fmt.Errorf("deleting %s: %w", accountRef(ns, name), err)
 	}
-	s.opts.Log.Info("account deleted", "account", ns+"/"+name, "by", RoleFrom(r.Context()))
+	s.opts.Log.Info("account deleted", "account", ns+"/"+name, "by", principalOf(r))
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }

@@ -750,31 +750,6 @@ func TestRequire(t *testing.T) {
 	}
 }
 
-func TestRoleFrom(t *testing.T) {
-	ctxOf := func(p *authz.Principal, g authz.Grants) context.Context {
-		p.SetGrants(g)
-		return authz.WithPrincipal(context.Background(), p)
-	}
-	for _, tt := range []struct {
-		name string
-		ctx  context.Context
-		want Role
-	}{
-		{"none", context.Background(), ""},
-		{"viewer token", ctxOf(authz.NewTokenPrincipal(authz.RoleViewer), authz.FixedGrants(authz.RoleViewer)), RoleViewer},
-		{"admin token", ctxOf(authz.NewTokenPrincipal(authz.RoleAdmin), authz.FixedGrants(authz.RoleAdmin)), RoleAdmin},
-		{"anonymous in mode none", ctxOf(&authz.Principal{Name: "anonymous", Kind: authz.KindAnonymous}, authz.FixedGrants(authz.RoleAdmin)), RoleAdmin},
-		{"operator somewhere", ctxOf(&authz.Principal{Name: "user:a", Kind: authz.KindUser}, authz.Grants{Roles: []authz.RoleGrant{
-			{Role: authz.RoleViewer, Namespaces: []string{"*"}}, {Role: authz.RoleOperator, Namespaces: []string{"team-a"}},
-		}}), "operator"},
-		{"user-admin only", ctxOf(&authz.Principal{Name: "user:a", Kind: authz.KindUser}, authz.Grants{Roles: []authz.RoleGrant{{Role: authz.RoleUserAdmin, Namespaces: []string{"*"}}}}), ""},
-	} {
-		if got := RoleFrom(tt.ctx); got != tt.want {
-			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
-		}
-	}
-}
-
 // Every write to accounts and hosts by a principal is recorded as
 // api.write, whatever its outcome; reads only with audit.reads.
 func TestRequestsAudited(t *testing.T) {

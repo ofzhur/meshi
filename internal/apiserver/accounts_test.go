@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/auth/authz"
+	"github.com/ofzhur/meshi/internal/secrets"
 )
 
 // testKey is an SSH private key, OpenSSH form; with a passphrase when one
@@ -710,4 +713,206 @@ func TestDeleteAccountWithClaimedHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectStatus(t, e.admin(http.MethodDelete, "/api/v1/accounts/default/robot-main", nil), http.StatusNoContent)
+}
+
+// systemSecret is a Secret meshi writes for itself (the session keyring).
+func systemSecret(namespace, name string) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, Labels: map[string]string{secrets.LabelSystemSecret: secrets.SystemSecretValue}},
+		Data:       map[string][]byte{"token": []byte("system-value-1")},
+	}
+}
+
+// An account cannot name a Secret meshi writes for itself, neither as its
+// credentials nor as its inspection key.
+func TestAccountRefusesSystemSecrets(t *testing.T) {
+	e := newEnv(t, robotAccount(), systemSecret("default", "meshi-keyring"))
+	for _, tt := range []struct {
+		name  string
+		body  map[string]any
+		field string
+	}{
+		{"credentials", map[string]any{"name": "cloud-x", "type": "hetzner-cloud", "existingSecret": "meshi-keyring"}, "existingSecret"},
+		{"inspection key", map[string]any{
+			"name": "cloud-x", "type": "hetzner-cloud", "credentials": map[string]string{"token": "example-token"},
+			"inspection": map[string]any{"existingSecret": "meshi-keyring"},
+		}, "inspection.existingSecret"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e.t = t
+			rec := e.admin(http.MethodPost, "/api/v1/accounts", tt.body)
+			expectError(t, rec, http.StatusUnprocessableEntity, CodeInvalid,
+				tt.field+": secret default/meshi-keyring is a Secret meshi writes for itself (label meshi.zhurko.de/system-secret)")
+			if strings.Contains(rec.Body.String(), "system-value-1") {
+				t.Error("the answer shows the Secret's data")
+			}
+			if _, ok := e.getSecret("default", "cloud-x-credentials"); ok {
+				t.Error("a refused account left its Secret")
+			}
+			var list v1alpha1.MeshiAccountList
+			if err := e.client.List(context.Background(), &list); err != nil || len(list.Items) != 1 {
+				t.Errorf("accounts %d (%v), want robot-main only", len(list.Items), err)
+			}
+		})
+	}
+	e.t = t
+	rec := e.admin(http.MethodPatch, "/api/v1/accounts/default/robot-main", `{"inspection":{"existingSecret":"meshi-keyring"}}`)
+	expectError(t, rec, http.StatusUnprocessableEntity, CodeInvalid, "inspection.existingSecret: secret default/meshi-keyring is a Secret meshi writes for itself")
+	if e.getAccount("default", "robot-main").Spec.Inspection != nil {
+		t.Error("the refused inspection was set")
+	}
+	// A Secret that is not there yet passes: the account controller
+	// reports it.
+	rec = e.admin(http.MethodPatch, "/api/v1/accounts/default/robot-main", `{"inspection":{"existingSecret":"later-key"}}`)
+	expectStatus(t, rec, http.StatusOK)
+}
+
+// When the Secret cannot be read, the request fails rather than skip the
+// check.
+func TestAccountSecretCheckUnreadable(t *testing.T) {
+	failSecrets := interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(*corev1.Secret); ok && key.Name == "my-token" {
+			return errors.New("injected failure")
+		}
+		return c.Get(ctx, key, obj, opts...)
+	}}
+	e := newEnvWith(t, envConfig{interceptors: &failSecrets})
+	rec := e.admin(http.MethodPost, "/api/v1/accounts", map[string]any{"name": "cloud-x", "type": "hetzner-cloud", "existingSecret": "my-token"})
+	expectError(t, rec, http.StatusInternalServerError, CodeInternal)
+	var list v1alpha1.MeshiAccountList
+	if err := e.client.List(context.Background(), &list); err != nil || len(list.Items) != 0 {
+		t.Errorf("accounts %d (%v), want none", len(list.Items), err)
+	}
+}
+
+// Creating an account needs accounts.write in its namespace: a namespace
+// the principal cannot read answers 404, one it reads without the
+// permission 403 naming both.
+func TestCreateAccountPerNamespace(t *testing.T) {
+	ts := newTestSessions()
+	ts.add("s-alice", "alice",
+		authz.RoleGrant{Role: authz.RoleAdmin, Namespaces: []string{"team-b"}},
+		authz.RoleGrant{Role: authz.RoleOperator, Namespaces: []string{"team-a"}})
+	e := newEnvWith(t, envConfig{opts: withSessions(ts)})
+	body := func(ns string) map[string]any {
+		return map[string]any{"namespace": ns, "name": "cloud-x", "type": "hetzner-cloud", "credentials": map[string]string{"token": "example-token"}}
+	}
+	rec := e.as("s-alice", http.MethodPost, "/api/v1/accounts", body("team-a"))
+	expectError(t, rec, http.StatusForbidden, CodeForbidden, "user:alice does not hold the permission accounts.write in")
+	if d := decode[errorBody](t, rec).Error; d.Permission != "accounts.write" || d.Namespace != "team-a" {
+		t.Errorf("permission %q namespace %q, want accounts.write team-a", d.Permission, d.Namespace)
+	}
+	for _, ns := range []string{"default", ""} {
+		rec = e.as("s-alice", http.MethodPost, "/api/v1/accounts", body(ns))
+		expectError(t, rec, http.StatusNotFound, CodeNotFound, "namespace default not found")
+	}
+	var list v1alpha1.MeshiAccountList
+	if err := e.client.List(context.Background(), &list); err != nil || len(list.Items) != 0 {
+		t.Fatalf("accounts %d (%v) after refusals", len(list.Items), err)
+	}
+	if _, ok := e.getSecret("team-a", "cloud-x-credentials"); ok {
+		t.Error("a refused account left its Secret")
+	}
+	rec = e.as("s-alice", http.MethodPost, "/api/v1/accounts", body("team-b"))
+	expectStatus(t, rec, http.StatusCreated)
+	if got := e.logs.all(); !slices.ContainsFunc(got, func(l string) bool {
+		return strings.Contains(l, "account created") && strings.Contains(l, "user:alice")
+	}) {
+		t.Errorf("log %q, want the account created by user:alice", got)
+	}
+}
+
+// While sign-in sessions are on (publicURL), no account is created in
+// meshi's own namespace, and those there are named in a warning.
+func TestAccountsInSystemNamespace(t *testing.T) {
+	cfg := &testConfig{conf: parseConfig(t, "")}
+	e := newEnvWith(t, envConfig{opts: func(o *Options) {
+		o.SystemNamespace = "meshi-system"
+		o.AuthConfig = cfg
+	}}, cloudAccount("meshi-system", "cloud-old"), cloudAccount("meshi-system", "cloud-older"))
+	body := func(name string) map[string]any {
+		return map[string]any{"namespace": "meshi-system", "name": name, "type": "hetzner-cloud", "credentials": map[string]string{"token": "example-token"}}
+	}
+	warnings := func() []string {
+		var out []string
+		for _, l := range e.logs.all() {
+			if strings.Contains(l, "WARNING: accounts in meshi's own namespace") {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+
+	// Without publicURL, as today.
+	expectStatus(t, e.admin(http.MethodPost, "/api/v1/accounts", body("cloud-a")), http.StatusCreated)
+	e.srv.warnSystemAccounts(context.Background())
+	if w := warnings(); len(w) != 0 {
+		t.Errorf("warnings without publicURL: %q", w)
+	}
+
+	cfg.set(parseConfig(t, "publicURL: https://meshi.example.com\n"))
+	rec := e.admin(http.MethodPost, "/api/v1/accounts", body("cloud-b"))
+	expectError(t, rec, http.StatusUnprocessableEntity, CodeInvalid, `namespace: "meshi-system" is meshi's own namespace`)
+	if _, ok := e.getSecret("meshi-system", "cloud-b-credentials"); ok {
+		t.Error("a refused account left its Secret")
+	}
+	// Other namespaces are fine.
+	rec = e.admin(http.MethodPost, "/api/v1/accounts", map[string]any{"namespace": "team-a", "name": "cloud-b", "type": "hetzner-cloud", "credentials": map[string]string{"token": "example-token"}})
+	expectStatus(t, rec, http.StatusCreated)
+	// Accounts that are there keep working.
+	expectStatus(t, e.admin(http.MethodPatch, "/api/v1/accounts/meshi-system/cloud-old", `{"paused":true}`), http.StatusOK)
+
+	e.srv.warnSystemAccounts(context.Background())
+	w := warnings()
+	if len(w) != 1 || !strings.Contains(w[0], "cloud-a, cloud-old, cloud-older") || !strings.Contains(w[0], "meshi-system") {
+		t.Errorf("warnings %q, want one naming cloud-a, cloud-old, cloud-older", w)
+	}
+
+	// A running server warns when publicURL comes, not on every change.
+	e.srv.started.Store(true)
+	cfg.set(parseConfig(t, ""))
+	cfg.set(parseConfig(t, "publicURL: https://meshi.example.com\n"))
+	deadline := time.Now().Add(5 * time.Second)
+	for len(warnings()) == 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cfg.set(parseConfig(t, "publicURL: https://meshi.example.com\nallowedHosts: [meshi.internal.example]\n"))
+	time.Sleep(50 * time.Millisecond)
+	if w := warnings(); len(w) != 2 {
+		t.Errorf("warnings %q, want another one when publicURL was set", w)
+	}
+}
+
+// isManagedSecret takes only a Secret meshi made for this very account.
+func TestIsManagedSecret(t *testing.T) {
+	acct := robotAccount()
+	other := cloudAccount("default", "cloud-main")
+	owned := managedSecret("default", "robot-main-ssh", acct, nil)
+	for _, tt := range []struct {
+		name string
+		mod  func(*corev1.Secret)
+		want bool
+	}{
+		{"made for the account", func(*corev1.Secret) {}, true},
+		{"no owners", func(s *corev1.Secret) { s.OwnerReferences = nil }, true},
+		{"not managed", func(s *corev1.Secret) { delete(s.Labels, v1alpha1.LabelManagedBy) }, false},
+		{"managed by another", func(s *corev1.Secret) { s.Labels[v1alpha1.LabelManagedBy] = "helm" }, false},
+		{"labeled for another account", func(s *corev1.Secret) { s.Labels[v1alpha1.LabelAccount] = other.Name }, false},
+		{"no owners, labeled for another account", func(s *corev1.Secret) {
+			s.OwnerReferences = nil
+			s.Labels[v1alpha1.LabelAccount] = other.Name
+		}, false},
+		{"no account label", func(s *corev1.Secret) { delete(s.Labels, v1alpha1.LabelAccount) }, false},
+		{"owned by another account", func(s *corev1.Secret) {
+			s.OwnerReferences[0].Name, s.OwnerReferences[0].UID = other.Name, other.UID
+		}, false},
+		{"owned by an earlier account of the name", func(s *corev1.Secret) { s.OwnerReferences[0].UID = "uid-old" }, false},
+		{"a system Secret", func(s *corev1.Secret) { s.Labels[secrets.LabelSystemSecret] = secrets.SystemSecretValue }, false},
+	} {
+		sec := owned.DeepCopy()
+		tt.mod(sec)
+		if got := isManagedSecret(sec, acct); got != tt.want {
+			t.Errorf("%s: %v, want %v", tt.name, got, tt.want)
+		}
+	}
 }

@@ -28,6 +28,7 @@ import (
 	_ "github.com/ofzhur/ump/pkg/provider/all" // registers ump's provider types
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/secrets"
 )
 
 // DefaultConcurrency is how many calls of one account run at once.
@@ -45,6 +46,10 @@ const (
 	ReasonSecretUnreadable = "SecretUnreadable"
 	ReasonInvalidSecret    = "InvalidSecret"
 	ReasonBuildFailed      = "BuildFailed"
+	// ReasonSecretNotAllowed: the credentials Secret is one meshi writes
+	// for itself (label secrets.LabelSystemSecret: the session keyring,
+	// a user's password); an account cannot use it.
+	ReasonSecretNotAllowed = "SecretNotAllowed"
 )
 
 // Error says why the provider of an account could not be built.
@@ -174,6 +179,9 @@ func (c *Cache) Get(ctx context.Context, acct *v1alpha1.MeshiAccount) (*Account,
 		}
 		return nil, &Error{Reason: ReasonSecretUnreadable, Err: fmt.Errorf("account %s: reading the credentials secret %s: %w", key, secretKey, err)}
 	}
+	if err := CheckAccountSecret(&secret); err != nil {
+		return nil, &Error{Reason: ReasonSecretNotAllowed, Err: fmt.Errorf("account %s: the credentials secret %s: %w", key, secretKey, err)}
+	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -202,6 +210,20 @@ func (c *Cache) Get(ctx context.Context, acct *v1alpha1.MeshiAccount) (*Account,
 	}
 	c.accounts[key] = a
 	return a, nil
+}
+
+// ErrSystemSecret is CheckAccountSecret's error.
+var ErrSystemSecret = errors.New("it is a Secret meshi writes for itself (label " + secrets.LabelSystemSecret + "); an account cannot use it")
+
+// CheckAccountSecret refuses a Secret an account may not read: one meshi
+// writes for itself, with the label secrets.LabelSystemSecret (whatever
+// its value). The account's credentials Secret and its inspection key
+// are read only after it.
+func CheckAccountSecret(sec *corev1.Secret) error {
+	if _, ok := sec.Labels[secrets.LabelSystemSecret]; ok {
+		return ErrSystemSecret
+	}
+	return nil
 }
 
 // Forget drops the provider of an account (one that was deleted).

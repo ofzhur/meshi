@@ -6,6 +6,7 @@ package apiserver
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/auth/authz"
 )
 
 func TestParseAmount(t *testing.T) {
@@ -165,5 +167,30 @@ func TestHostPendingOperation(t *testing.T) {
 				t.Errorf("requestedAt %v is not UTC", got.RequestedAt)
 			}
 		})
+	}
+}
+
+func TestPrincipalInfoOf(t *testing.T) {
+	if got := principalInfoOf(nil); !reflect.DeepEqual(got, PrincipalInfo{Name: "anonymous", Kind: "Anonymous", Method: "none"}) {
+		t.Errorf("nil: %+v", got)
+	}
+	signedIn := time.Date(2026, 12, 12, 11, 0, 0, 0, time.FixedZone("CET", 3600))
+	p := &authz.Principal{
+		Name: "user:alice", Kind: authz.KindUser, User: "alice", DisplayName: "Alice", Method: authz.MethodOIDC,
+		Provider: "corp", Groups: []string{"ops"}, MFA: true, AuthTime: signedIn, SessionID: "s-1",
+	}
+	got := principalInfoOf(p)
+	if got.Name != "user:alice" || got.Kind != "User" || got.User != "alice" || got.DisplayName != "Alice" || got.Method != "oidc" ||
+		got.Provider != "corp" || len(got.Groups) != 1 || got.Groups[0] != "ops" || !got.MFA || got.AuthTime == nil ||
+		!got.AuthTime.Equal(signedIn) || got.AuthTime.Location() != time.UTC {
+		t.Errorf("principal %+v", got)
+	}
+	got.Groups[0] = "changed"
+	if p.Groups[0] != "ops" {
+		t.Error("PrincipalInfo shares the principal's groups")
+	}
+	// A shared token has no sign-in time.
+	if got := principalInfoOf(&authz.Principal{Name: "token:viewer", Kind: authz.KindToken, Method: authz.MethodToken}); got.AuthTime != nil {
+		t.Errorf("token: authTime %v", got.AuthTime)
 	}
 }

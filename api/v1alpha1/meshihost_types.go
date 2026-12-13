@@ -252,7 +252,8 @@ type OperationStatus struct {
 	// Message says what happened, the error when it failed.
 	// +optional
 	Message string `json:"message,omitempty"`
-	// RequestedBy is who asked (the API's role, a kubectl user's note).
+	// RequestedBy is who asked: the principal's name for requests of the
+	// API ("user:alice", "token:admin"), a kubectl user's note otherwise.
 	// +optional
 	RequestedBy string `json:"requestedBy,omitempty"`
 	// +optional

@@ -331,9 +331,18 @@ func TestMountedRoutes(t *testing.T) {
 	if d := decode[errorBody](t, rec).Error; d.Permission != "access.read" {
 		t.Errorf("403 of a mounted route: %+v", d)
 	}
-	denied := e.audit.Named(audit.AccessDenied)
-	if len(denied) != 3 || denied[0].Details["permission"] != "access.read" || denied[0].Actor.Name != "user:alice" {
-		t.Errorf("access.denied events %+v", denied)
+	// The sign-in without the CSRF header is recorded too.
+	var forbidden []audit.Event
+	csrf := 0
+	for _, ev := range e.audit.Named(audit.AccessDenied) {
+		if ev.Reason == authz.CodeCSRFHeaderMissing {
+			csrf++
+			continue
+		}
+		forbidden = append(forbidden, ev)
+	}
+	if csrf != 1 || len(forbidden) != 3 || forbidden[0].Details["permission"] != "access.read" || forbidden[0].Actor.Name != "user:alice" {
+		t.Errorf("access.denied events: %d of the CSRF check, others %+v", csrf, forbidden)
 	}
 }
 
@@ -399,12 +408,12 @@ func TestPipelineCSRFPublicURL(t *testing.T) {
 	}
 }
 
-// Start runs the token authenticator and the throttle New made, and stops
-// them with the server.
+// Start runs the token authenticator, the throttle and the aggregator of
+// CSRF refusals New made, and stops them with the server.
 func TestStartRunsWhatNewMade(t *testing.T) {
 	e := newEnvWith(t, envConfig{opts: func(o *Options) { o.BindAddress = "127.0.0.1:0" }})
-	if len(e.srv.runnables) != 2 {
-		t.Fatalf("%d runnables, want the token authenticator and the throttle", len(e.srv.runnables))
+	if len(e.srv.runnables) != 3 {
+		t.Fatalf("%d runnables, want the token authenticator, the throttle and the CSRF refusals' aggregator", len(e.srv.runnables))
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -419,12 +428,13 @@ func TestStartRunsWhatNewMade(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("Start did not return")
 	}
-	// What the caller gives, the caller runs.
+	// What the caller gives, the caller runs; the server's own
+	// aggregator of CSRF refusals is left.
 	given := newEnvWith(t, envConfig{opts: func(o *Options) {
 		o.Throttle = e.srv.throttle
 		o.Tokens = e.srv.tokens
 	}})
-	if len(given.srv.runnables) != 0 || given.srv.throttle != e.srv.throttle || given.srv.tokens != e.srv.tokens {
+	if len(given.srv.runnables) != 1 || given.srv.runnables[0] != given.srv.csrfDenials || given.srv.throttle != e.srv.throttle || given.srv.tokens != e.srv.tokens {
 		t.Errorf("runnables %d; the given throttle and tokens were not used", len(given.srv.runnables))
 	}
 }

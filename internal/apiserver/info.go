@@ -5,8 +5,10 @@
 package apiserver
 
 import (
+	"context"
 	"math"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 
@@ -14,34 +16,106 @@ import (
 	_ "github.com/ofzhur/ump/pkg/provider/all" // registers ump's provider types
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/auth/authz"
+	"github.com/ofzhur/meshi/internal/auth/config"
 )
 
-// Info is the answer of GET /api/v1/info.
+// Info is the answer of GET /api/v1/info: the server, and who asked.
 type Info struct {
-	Version          string   `json:"version"`
-	Role             string   `json:"role"`
-	AuthMode         string   `json:"authMode"`
-	DefaultNamespace string   `json:"defaultNamespace"`
-	Namespaces       []string `json:"namespaces"`
-	ReadOnly         bool     `json:"readOnly"`
+	Version string `json:"version"`
+	// Role is the shared token's role, else the highest role the
+	// principal holds in some namespace (admin, operator, viewer, then
+	// user-admin); "" when it holds none.
+	Role             string `json:"role"`
+	AuthMode         string `json:"authMode"`
+	DefaultNamespace string `json:"defaultNamespace"`
+	// Namespaces are those the principal reads, sorted. With
+	// inventory.read in all namespaces: those with accounts or hosts, and
+	// the default one. Else the namespaces it holds it in (those meshi
+	// watches).
+	Namespaces []string `json:"namespaces"`
+	// ReadOnly says that the principal holds no permission that changes
+	// anything, in any namespace.
+	ReadOnly bool `json:"readOnly"`
+	// Principal is who asked.
+	Principal PrincipalInfo `json:"principal"`
+	// Auth says how people sign in here.
+	Auth InfoAuth `json:"auth"`
+}
+
+// InfoAuth says how people sign in to the server.
+type InfoAuth struct {
+	// Sessions says that sign-in sessions are on for this host: auth.yaml
+	// sets publicURL, the request is for its host, and the server serves
+	// the sign-in routes.
+	Sessions bool `json:"sessions"`
+	// Methods are the sign-in methods that are on, in this order: token
+	// (a shared token is set), local, oidc and github (with sessions on
+	// this host), none (auth mode none).
+	Methods []string `json:"methods"`
+	// BelowFloor are the settings of auth.yaml weaker than their floor,
+	// for principals with access.read only.
+	BelowFloor []config.BelowFloor `json:"belowFloor,omitempty"`
+}
+
+// writePermissions are the permissions that change something; a
+// principal without any of them is read-only.
+var writePermissions = []authz.Permission{
+	authz.HostsOperate, authz.HostsUpdate, authz.AccountsSync, authz.HostsForce, authz.HostsDelete, authz.AccountsWrite, authz.AccessManage,
 }
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
+	p, _ := authz.FromContext(ctx)
+	names, err := s.infoNamespaces(ctx, p)
+	if err != nil {
+		return err
+	}
+	readOnly := true
+	for _, perm := range writePermissions {
+		if all, in := p.Namespaces(perm); all || len(in) > 0 {
+			readOnly = false
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, Info{
+		Version:          s.opts.Version,
+		Role:             roleOf(p),
+		AuthMode:         s.opts.AuthMode,
+		DefaultNamespace: s.opts.DefaultNamespace,
+		Namespaces:       names,
+		ReadOnly:         readOnly,
+		Principal:        principalInfoOf(p),
+		Auth:             s.infoAuth(r, p),
+	})
+	return nil
+}
+
+// infoNamespaces are the namespaces Info lists for p.
+func (s *Server) infoNamespaces(ctx context.Context, p *authz.Principal) ([]string, error) {
+	all, granted := p.Namespaces(authz.InventoryRead)
+	if !all {
+		names := []string{}
+		for _, ns := range granted {
+			if w := s.opts.WatchNamespaces; len(w) == 0 || slices.Contains(w, ns) {
+				names = append(names, ns)
+			}
+		}
+		return names, nil
+	}
 	nss := map[string]bool{s.opts.DefaultNamespace: true}
 	var accounts v1alpha1.MeshiAccountList
 	if err := s.opts.Client.List(ctx, &accounts); err != nil {
-		return err
+		return nil, err
 	}
 	for i := range accounts.Items {
 		nss[accounts.Items[i].Namespace] = true
 	}
 	var hosts v1alpha1.MeshiHostList
 	if err := s.opts.Client.List(ctx, &hosts); err != nil {
-		return err
+		return nil, err
 	}
 	for i := range hosts.Items {
 		nss[hosts.Items[i].Namespace] = true
@@ -51,16 +125,72 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) error {
 		names = append(names, ns)
 	}
 	sort.Strings(names)
-	role := RoleFrom(ctx)
-	writeJSON(w, http.StatusOK, Info{
-		Version:          s.opts.Version,
-		Role:             string(role),
-		AuthMode:         s.opts.AuthMode,
-		DefaultNamespace: s.opts.DefaultNamespace,
-		Namespaces:       names,
-		ReadOnly:         role != RoleAdmin,
-	})
-	return nil
+	return names, nil
+}
+
+// roleOf is Info's role of p: the shared token's role, else the highest
+// role p holds in some namespace; "" for none.
+func roleOf(p *authz.Principal) string {
+	if p == nil {
+		return ""
+	}
+	if p.TokenRole != "" {
+		return string(p.TokenRole)
+	}
+	g := p.Grants()
+	for _, role := range []authz.Role{authz.RoleAdmin, authz.RoleOperator, authz.RoleViewer, authz.RoleUserAdmin} {
+		for _, rg := range g.Roles {
+			if rg.Role == role && len(rg.Namespaces) > 0 {
+				return string(role)
+			}
+		}
+	}
+	return ""
+}
+
+// infoAuth is Info's auth for a request of p.
+func (s *Server) infoAuth(r *http.Request, p *authz.Principal) InfoAuth {
+	site := s.site.Load()
+	c := site.config
+	out := InfoAuth{Methods: []string{}}
+	if s.opts.AuthMode == AuthModeNone {
+		out.Methods = append(out.Methods, string(authz.MethodNone))
+	} else {
+		if len(s.tokens.Store().Enabled(r.Context())) > 0 {
+			out.Methods = append(out.Methods, string(authz.MethodToken))
+		}
+		out.Sessions = site.publicURL != "" && len(s.opts.AuthRoutes) > 0 && onPublicURLHost(r, site.publicURL)
+		if out.Sessions {
+			if c.File.Local.Enabled {
+				out.Methods = append(out.Methods, string(authz.MethodLocal))
+			}
+			var oidc, github bool
+			for _, pr := range c.Providers {
+				if pr.Preset == config.PresetGitHub {
+					github = true
+				} else {
+					oidc = true
+				}
+			}
+			if oidc {
+				out.Methods = append(out.Methods, string(authz.MethodOIDC))
+			}
+			if github {
+				out.Methods = append(out.Methods, string(authz.MethodGitHub))
+			}
+		}
+	}
+	if p.Can(authz.AccessRead, authz.AllNamespaces) {
+		out.BelowFloor = slices.Clone(c.BelowFloor)
+	}
+	return out
+}
+
+// onPublicURLHost says whether r is for the host of publicURL, ports
+// aside, as cookies ignore them.
+func onPublicURLHost(r *http.Request, publicURL string) bool {
+	u, err := url.Parse(publicURL)
+	return err == nil && u.Host != "" && normalizeHost(r.Host) == normalizeHost(u.Host)
 }
 
 // ProviderType is a provider type meshi takes accounts of, and the
@@ -156,18 +286,17 @@ const hoursPerMonth = 730
 var phases = []v1alpha1.HostPhase{v1alpha1.HostPending, v1alpha1.HostAvailable, v1alpha1.HostMaintenance, v1alpha1.HostClaimed, v1alpha1.HostMissing}
 var powerStates = []v1alpha1.PowerState{v1alpha1.PowerOn, v1alpha1.PowerOff, v1alpha1.PowerUnknown}
 
+// handleSummary counts the hosts and accounts of the namespaces where the
+// principal holds inventory.read.
 func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	var opts []client.ListOption
-	if ns := r.URL.Query().Get("namespace"); ns != "" {
-		opts = append(opts, client.InNamespace(ns))
-	}
+	scope := listScope(r)
 	var hosts v1alpha1.MeshiHostList
-	if err := s.opts.Client.List(ctx, &hosts, opts...); err != nil {
+	if err := scope.list(ctx, s.opts.Client, &hosts); err != nil {
 		return err
 	}
 	var accounts v1alpha1.MeshiAccountList
-	if err := s.opts.Client.List(ctx, &accounts, opts...); err != nil {
+	if err := scope.list(ctx, s.opts.Client, &accounts); err != nil {
 		return err
 	}
 	writeJSON(w, http.StatusOK, summarize(hosts.Items, accounts.Items))

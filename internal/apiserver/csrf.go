@@ -36,9 +36,13 @@ const CSRFHeader = "X-Meshi-CSRF"
 //     cookies are not read). In auth mode none the header is required on
 //     every unsafe request: the proxy in front may add Authorization to
 //     every request, a browser's too.
+//
+// Each refusal is passed to denied, when set: the server records it as
+// access.denied.
 type csrfGuard struct {
 	authMode string
 	cop      atomic.Pointer[http.CrossOriginProtection]
+	denied   func(r *http.Request, code string)
 }
 
 // newCSRFGuard makes the guard for an auth mode (AuthModeToken or
@@ -97,6 +101,7 @@ func safeMethod(m string) bool {
 func (g *csrfGuard) crossOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := g.cop.Load().Check(r); err != nil {
+			g.refused(r, authz.CodeForbidden)
 			writeError(w, errForbidden("%s %s from another site is refused", r.Method, r.URL.Path))
 			return
 		}
@@ -120,8 +125,16 @@ func (g *csrfGuard) csrfHeader(next http.Handler) http.Handler {
 		if g.authMode != AuthModeNone {
 			msg = "%s %s without a bearer token needs the header " + CSRFHeader + ": 1"
 		}
+		g.refused(r, authz.CodeCSRFHeaderMissing)
 		writeError(w, newError(http.StatusForbidden, authz.CodeCSRFHeaderMissing, msg, r.Method, r.URL.Path))
 	})
+}
+
+// refused passes a refusal to denied.
+func (g *csrfGuard) refused(r *http.Request, code string) {
+	if g.denied != nil {
+		g.denied(r, code)
+	}
 }
 
 // wrap applies both checks: crossOrigin, then csrfHeader.

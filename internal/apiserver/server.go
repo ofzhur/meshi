@@ -121,6 +121,11 @@ type Options struct {
 	Recorder audit.Recorder
 	// DefaultNamespace is the namespace of new accounts that name none.
 	DefaultNamespace string
+	// SystemNamespace is meshi's own namespace (--system-namespace),
+	// which holds its sign-in data. While auth.yaml sets publicURL, the
+	// API creates no accounts there, and Start logs a warning that names
+	// those that are. Empty: no such check.
+	SystemNamespace string
 	// WatchNamespaces are the namespaces meshi watches (the manager's
 	// cache holds); empty: all. Accounts are created there only, and
 	// reads of other namespaces find nothing.
@@ -183,12 +188,17 @@ type Server struct {
 	throttle  *token.Throttle
 	recorder  audit.Recorder
 	// runnables are what New made and Start runs: the token
-	// authenticator and the throttle when Options did not give them.
+	// authenticator and the throttle when Options did not give them, and
+	// csrfDenials, which records the counts of its windows.
 	runnables []manager.Runnable
 
-	hosts       *hostCheck
-	reqInfo     *requestInfo
-	csrf        *csrfGuard
+	hosts   *hostCheck
+	reqInfo *requestInfo
+	csrf    *csrfGuard
+	// csrfDenials records the CSRF guard's refusals as access.denied, per
+	// source address: the guard runs before authentication, so anyone
+	// can cause them.
+	csrfDenials *audit.Aggregator
 	proxyHeader string
 	// site is what auth.yaml says now.
 	site atomic.Pointer[siteConfig]
@@ -213,6 +223,8 @@ type Server struct {
 
 	addrMu sync.Mutex
 	addr   net.Addr
+	// started is set once Start runs.
+	started atomic.Bool
 }
 
 // siteConfig is what the server takes from auth.yaml besides the hosts,
@@ -223,6 +235,11 @@ type siteConfig struct {
 	hstsHost string
 	// auditReads records api.read for every read.
 	auditReads bool
+	// publicURL is auth.yaml's publicURL when sign-in sessions are on;
+	// "" otherwise (none set, or auth mode none).
+	publicURL string
+	// config is auth.yaml, for GET /api/v1/info; never nil.
+	config *config.Config
 }
 
 var (
@@ -238,17 +255,14 @@ type route struct {
 	// namespace of the path for routes with one and in some namespace for
 	// the others; authz.Authenticated (a principal); or authz.Public
 	// (nothing). Handlers check what the route's permission does not
-	// cover (s.require).
+	// cover (s.require). openapi.yaml names it as x-meshi-permission.
 	permission authz.Permission
 	handler    func(*Server) apiHandler
-	// auth says whether the route needs a principal: every permission
-	// but authz.Public.
-	auth bool
 }
 
 // apiRoute makes a route.
 func apiRoute(method, path string, permission authz.Permission, handler func(*Server) apiHandler) route {
-	return route{method: method, path: path, permission: permission, handler: handler, auth: permission != authz.Public}
+	return route{method: method, path: path, permission: permission, handler: handler}
 }
 
 // apiHandler is a handler that returns its error for the caller to
@@ -348,9 +362,12 @@ func New(opts Options) (*Server, error) {
 	if s.recorder == nil {
 		s.recorder = audit.NopRecorder{}
 	}
-	s.site.Store(&siteConfig{})
+	s.site.Store(&siteConfig{config: config.Default()})
 	// The clock of what New makes is s.now, so that tests can move it.
 	clock := func() time.Time { return s.now() }
+	s.csrfDenials = audit.NewAggregator(s.recorder, audit.AggregatorOptions{Window: time.Minute, Now: clock})
+	s.csrf.denied = s.recordCSRFDenied
+	s.runnables = append(s.runnables, s.csrfDenials)
 	authLog := opts.Log.WithName("auth")
 	s.throttle = opts.Throttle
 	if s.throttle == nil {
@@ -420,11 +437,14 @@ func (s *Server) applyAuthConfig(c *config.Config) {
 		s.opts.Log.Error(err, "the origin of publicURL is not trusted by the CSRF check")
 	}
 	s.throttle.SetLimit(int(f.Throttle.FailuresPerAddress))
-	site := &siteConfig{auditReads: f.Audit.Reads}
+	site := &siteConfig{auditReads: f.Audit.Reads, publicURL: publicURL, config: c}
 	if u, err := url.Parse(publicURL); err == nil && publicURL != "" && strings.EqualFold(u.Scheme, "https") {
 		site.hstsHost = normalizeHost(u.Host)
 	}
-	s.site.Store(site)
+	old := s.site.Swap(site)
+	if s.started.Load() && publicURL != "" && (old == nil || old.publicURL == "") {
+		go s.warnSystemAccounts(context.Background())
+	}
 }
 
 // buildMux registers the routes: the API's, those of Options.AuthRoutes,
@@ -579,6 +599,8 @@ func (s *Server) Start(ctx context.Context) error {
 	s.addrMu.Unlock()
 	var wg sync.WaitGroup
 	defer wg.Wait()
+	s.started.Store(true)
+	wg.Go(func() { s.warnSystemAccounts(ctx) })
 	for _, run := range s.runnables {
 		wg.Go(func() {
 			if err := run.Start(ctx); err != nil {

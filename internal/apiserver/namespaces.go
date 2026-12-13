@@ -6,6 +6,8 @@ package apiserver
 
 import (
 	"context"
+	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -15,6 +17,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
+
+	"github.com/ofzhur/meshi/internal/auth/authz"
 )
 
 // watchedClient is the API's client when meshi watches some namespaces
@@ -99,4 +103,53 @@ func (c watchedClient) List(ctx context.Context, list client.ObjectList, opts ..
 		return meta.SetList(list, nil)
 	}
 	return c.Client.List(ctx, list, opts...)
+}
+
+// readScope is what a list answers: the namespaces of its query where the
+// principal holds inventory.read (design section 4.5). all is true when
+// the list covers every namespace meshi watches; else it covers
+// namespaces only, which may be none.
+type readScope struct {
+	all        bool
+	namespaces []string
+}
+
+// listScope is the scope of a list request: the namespace of its query
+// (?namespace=) when the principal reads it, nothing when it does not (as
+// an empty namespace answers), and without a query every namespace the
+// principal reads.
+func listScope(r *http.Request) readScope {
+	p, _ := authz.FromContext(r.Context())
+	all, names := p.Namespaces(authz.InventoryRead)
+	if q := r.URL.Query().Get("namespace"); q != "" {
+		if all || slices.Contains(names, q) {
+			return readScope{namespaces: []string{q}}
+		}
+		return readScope{}
+	}
+	return readScope{all: all, namespaces: names}
+}
+
+// list fills list with the objects of the scope: one list call for all
+// namespaces, else one per namespace.
+func (sc readScope) list(ctx context.Context, c client.Client, list client.ObjectList, opts ...client.ListOption) error {
+	if sc.all {
+		return c.List(ctx, list, opts...)
+	}
+	var items []runtime.Object
+	for _, ns := range sc.namespaces {
+		part, ok := list.DeepCopyObject().(client.ObjectList)
+		if !ok {
+			return fmt.Errorf("listing %T: not a list", list)
+		}
+		if err := c.List(ctx, part, append(slices.Clone(opts), client.InNamespace(ns))...); err != nil {
+			return err
+		}
+		objs, err := meta.ExtractList(part)
+		if err != nil {
+			return err
+		}
+		items = append(items, objs...)
+	}
+	return meta.SetList(list, items)
 }

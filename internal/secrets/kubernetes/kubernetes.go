@@ -66,7 +66,7 @@ import (
 const (
 	// ManagedByValue is the value of the label v1alpha1.LabelManagedBy on
 	// the Secrets meshi writes for accounts.
-	ManagedByValue = "meshi"
+	ManagedByValue = v1alpha1.ManagedByMeshi
 	// OwnerKindAccount is the owner kind of an account's Secret.
 	OwnerKindAccount = "MeshiAccount"
 )

@@ -26,6 +26,7 @@ import (
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/fakehetzner"
+	"github.com/ofzhur/meshi/internal/secrets"
 )
 
 func TestSettingsFromSecret(t *testing.T) {
@@ -216,6 +217,44 @@ func TestCacheErrors(t *testing.T) {
 		var e *Error
 		if !errors.As(err, &e) || e.Reason != tc.reason || !strings.Contains(err.Error(), tc.msg) {
 			t.Errorf("%s: got %v", tc.reason, err)
+		}
+	}
+}
+
+func TestCacheSystemSecret(t *testing.T) {
+	// A Secret meshi writes for itself is refused whatever the label's
+	// value, before its data is read: the message names the Secret and
+	// the label, never a value.
+	for _, value := range []string{"true", ""} {
+		c := fake.NewClientBuilder().WithScheme(scheme(t)).WithObjects(&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "meshi-keyring", Labels: map[string]string{secrets.LabelSystemSecret: value}},
+			Data:       map[string][]byte{"token": []byte("system-value-1")},
+		}).Build()
+		_, err := New(c, Options{}).Get(context.Background(), account(v1alpha1.ProviderHetznerCloud, "meshi-keyring"))
+		var e *Error
+		if !errors.As(err, &e) || e.Reason != ReasonSecretNotAllowed || !errors.Is(err, ErrSystemSecret) {
+			t.Fatalf("label value %q: got %v", value, err)
+		}
+		want := "account default/main: the credentials secret default/meshi-keyring: it is a Secret meshi writes for itself (label meshi.zhurko.de/system-secret); an account cannot use it"
+		if err.Error() != want || strings.Contains(err.Error(), "system-value-1") {
+			t.Errorf("label value %q: message %q, want %q", value, err, want)
+		}
+	}
+}
+
+func TestCheckAccountSecret(t *testing.T) {
+	for _, tc := range []struct {
+		labels map[string]string
+		want   error
+	}{
+		{nil, nil},
+		{map[string]string{v1alpha1.LabelAccount: "main"}, nil},
+		{map[string]string{secrets.LabelSystemSecret: secrets.SystemSecretValue}, ErrSystemSecret},
+		{map[string]string{secrets.LabelSystemSecret: "false"}, ErrSystemSecret},
+	} {
+		sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Labels: tc.labels}}
+		if err := CheckAccountSecret(sec); !errors.Is(err, tc.want) || (tc.want == nil) != (err == nil) {
+			t.Errorf("labels %v: got %v, want %v", tc.labels, err, tc.want)
 		}
 	}
 }
