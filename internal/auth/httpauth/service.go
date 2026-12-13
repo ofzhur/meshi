@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -164,8 +165,38 @@ type Service struct {
 	// auth.throttled for the throttle of provider sign-in starts.
 	sessionFailures *audit.Aggregator
 	starts          *startThrottle
+	// unopened limits the ERROR line of a login cookie that cannot be
+	// opened: a forged one with a key ID newer than the ring causes it on
+	// every request.
+	unopened logLimiter
 
 	authn *Authenticator
+}
+
+// logLimiter lets a log line through at most once per logLimitInterval
+// and counts the lines it held back. It is safe for concurrent use.
+type logLimiter struct {
+	mu   sync.Mutex
+	last time.Time
+	held int
+}
+
+// logLimitInterval is how often, at most, a logLimiter lets a line
+// through.
+const logLimitInterval = time.Minute
+
+// allow says whether to log a line at now, and how many lines were held
+// back since the last one let through.
+func (l *logLimiter) allow(now time.Time) (bool, int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.last.IsZero() && now.Sub(l.last) < logLimitInterval && !now.Before(l.last) {
+		l.held++
+		return false, 0
+	}
+	held := l.held
+	l.last, l.held = now, 0
+	return true, held
 }
 
 // New makes a service. It serves with config.Default (no publicURL, so

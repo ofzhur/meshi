@@ -99,6 +99,11 @@ const (
 	codeBadRequest = "bad_request"
 	codeNotFound   = "not_found"
 	codeInternal   = "internal"
+	// codeConflict is a 409: a name in use, a stale resourceVersion, a
+	// binding of the configuration.
+	codeConflict = "conflict"
+	// codeInvalid is a 422: a request the rules of its object refuse.
+	codeInvalid = "invalid"
 )
 
 // errorBody is the JSON of every error answer, the API server's shape
@@ -147,14 +152,18 @@ var errSessionsOff = &httpError{
 	message: "sign-in sessions are not served on this host; set publicURL in auth.yaml and open meshi at it",
 }
 
-// writeError answers err as JSON: an *authz.AuthError (401, 403, 429,
-// 503) with its code, reason and Retry-After, a *local.PolicyError as
-// 422 with its rules, keyring.ErrUnavailable as 503 with Retry-After,
-// this package's errors with theirs, and anything else as a 500 whose
-// message names the request's ID, not the error (which goes to the log).
+// writeError answers err as JSON: an *authz.RuleError (403 escalation,
+// self_grant or forbidden, 409 last_user_admin or conflict, 422 invalid)
+// with the permission and namespace it names, an *authz.AuthError (401,
+// 403, 404, 409, 422, 429, 503) with its code, reason and Retry-After, a
+// *local.PolicyError as 422 with its rules, keyring.ErrUnavailable as
+// 503 with Retry-After, this package's errors with theirs, and anything
+// else as a 500 whose message names the request's ID, not the error
+// (which goes to the log).
 func (s *Service) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	var (
 		pe  *local.PolicyError
+		re  *authz.RuleError
 		ae  *authz.AuthError
 		he  *httpError
 		out errorDetail
@@ -164,6 +173,15 @@ func (s *Service) writeError(w http.ResponseWriter, r *http.Request, err error) 
 	case errors.As(err, &pe):
 		status = pe.Status
 		out = errorDetail{Code: pe.Code, Message: pe.Message, Rules: pe.Violations}
+	case errors.As(err, &re):
+		status = re.Status
+		if status == 0 {
+			status = http.StatusForbidden
+		}
+		out = errorDetail{Code: re.Code, Message: re.Message, Reason: re.Reason, Permission: string(re.Permission), Namespace: re.Namespace}
+		if out.Code == "" {
+			out.Code = authz.CodeForbidden
+		}
 	case errors.As(err, &ae):
 		status = ae.Status
 		if status == 0 {
@@ -181,7 +199,7 @@ func (s *Service) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		out = errorDetail{Code: he.code, Message: he.message, Permission: string(he.permission)}
 	default:
 		o := s.origin(r)
-		s.log.Error(err, "a sign-in request failed", "path", r.URL.Path, "requestID", o.RequestID)
+		s.log.Error(err, "a request failed", "method", r.Method, "path", r.URL.Path, "requestID", o.RequestID)
 		out = errorDetail{Code: codeInternal, Message: "the request failed; the log has the details" + refSuffix(o.RequestID)}
 	}
 	if out.Message == "" {

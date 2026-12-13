@@ -159,6 +159,9 @@ type options struct {
 	// noRing starts without a keyring, as a replica whose secret store
 	// does not answer.
 	noRing bool
+	// racingWriter writes every new MeshiUser once right after it is
+	// made, as the access summary does: the creator's copy is stale.
+	racingWriter bool
 }
 
 // harness is one replica of meshi with the sign-in service behind the
@@ -271,7 +274,18 @@ func newHarness(t *testing.T, o options) *harness {
 				if ts := obj.GetCreationTimestamp(); ts.IsZero() {
 					obj.SetCreationTimestamp(metav1.NewTime(h.clock.Now()))
 				}
-				return c.Create(ctx, obj, opts...)
+				if err := c.Create(ctx, obj, opts...); err != nil || !o.racingWriter {
+					return err
+				}
+				if _, ok := obj.(*authv1alpha1.MeshiUser); !ok {
+					return nil
+				}
+				other := &authv1alpha1.MeshiUser{}
+				if err := c.Get(ctx, client.ObjectKeyFromObject(obj), other); err != nil {
+					return err
+				}
+				other.Status.Access = "written by the access summary"
+				return c.Status().Update(ctx, other)
 			},
 		}).Build()
 

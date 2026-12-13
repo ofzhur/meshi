@@ -104,8 +104,9 @@ func newStartThrottle(rec audit.Recorder, log logr.Logger, now func() time.Time)
 	}
 }
 
-// allow counts a start of o's address: nil within the limit, else the
-// 429 to answer.
+// allow counts a start of o's address: nil within the limit, else a
+// too_many_failures error (the start redirects to the sign-in page with
+// that code).
 func (t *startThrottle) allow(ctx context.Context, o token.Origin) error {
 	res := t.window.Allow(o.Address)
 	if res.Allowed {
@@ -208,7 +209,9 @@ func (s *Service) handleLoginStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.starts.allow(ctx, o); err != nil {
-		s.writeError(w, r, err)
+		// A browser navigation from a button: the sign-in page shows a
+		// sentence for the code, not the JSON of a 429.
+		s.redirectSignInError(w, r, authz.CodeTooManyFailures)
 		return
 	}
 	st.State, st.Nonce, st.Verifier = oauth2.GenerateVerifier(), oauth2.GenerateVerifier(), oauth2.GenerateVerifier()
@@ -272,7 +275,11 @@ func (s *Service) handleCallback(w http.ResponseWriter, r *http.Request) {
 		s.failSignIn(w, r, method, id, &idp.Error{Code: authz.SignInStateMismatch, Check: "login_cookie", Message: "the login cookie is not one meshi sealed, or its key left the keyring"})
 		return
 	case err != nil:
-		s.log.Error(err, "the login cookie could not be opened", "provider", id, "requestID", s.origin(r).RequestID)
+		// A forged cookie with a key ID newer than the ring ends here
+		// too, so the line is limited to one a minute.
+		if ok, held := s.unopened.allow(s.now()); ok {
+			s.log.Error(err, "the login cookie could not be opened", "provider", id, "requestID", s.origin(r).RequestID, "skipped", held)
+		}
 		s.redirectSignInError(w, r, authz.CodeAuthUnavailable)
 		return
 	}
@@ -624,10 +631,13 @@ func (s *Service) createProviderUser(ctx context.Context, r *http.Request, snap 
 		if err != nil {
 			return nil, err
 		}
+		// A merge patch: the access summary may write the new user's
+		// status first.
+		base := u.DeepCopy()
 		u.Status.State = authv1alpha1.UserActive
 		u.Status.Username = idp.Clip(id.Username, maxUsername)
 		u.Status.CreatedBy = local.CreatedByMeshi
-		if err := s.client.Status().Update(ctx, u); err != nil {
+		if err := s.client.Status().Patch(ctx, u, client.MergeFrom(base)); err != nil {
 			s.log.Error(err, "the status of a new provider user could not be written", "user", u.Name)
 		}
 		o := s.origin(r)

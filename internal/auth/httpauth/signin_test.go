@@ -24,8 +24,10 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/audit"
 	"github.com/ofzhur/meshi/internal/auth/authz"
 	"github.com/ofzhur/meshi/internal/auth/idp/oidctest"
+	"github.com/ofzhur/meshi/internal/auth/keyring"
 	"github.com/ofzhur/meshi/internal/auth/local/totp"
 	"github.com/ofzhur/meshi/internal/auth/session"
+	"github.com/ofzhur/meshi/internal/auth/session/ulid"
 )
 
 func ptr[T any](v T) *T { return &v }
@@ -783,6 +785,36 @@ func TestCallbackChecks(t *testing.T) {
 		b.cookies["__Host-meshi-login"] = "v1.k1.AAAA"
 		signInError(t, b.get(cb.RequestURI()), authz.SignInStateMismatch)
 	})
+	t.Run("forged cookie with a newer key", func(t *testing.T) {
+		// A key ID newer than the ring makes the replica read the ring
+		// again and answer auth_unavailable; the ERROR line comes at
+		// most once a minute, whoever sends such cookies.
+		newer, err := ulid.New(h.clock.Now().Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		forged := keyring.IDPrefix + newer.String()
+		const line = "the login cookie could not be opened"
+		before := strings.Count(h.logs.String(), line)
+		send := func() {
+			b := h.browser()
+			cb := b.authorize("corp", "alice", "")
+			b.cookies["__Host-meshi-login"] = "v1." + forged + ".AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+			signInError(t, b.get(cb.RequestURI()), authz.CodeAuthUnavailable)
+		}
+		for range 5 {
+			send()
+		}
+		if n := strings.Count(h.logs.String(), line) - before; n != 1 {
+			t.Errorf("%d ERROR lines for 5 forged cookies in a minute, want 1", n)
+		}
+		h.clock.Add(time.Minute)
+		send()
+		logs := h.logs.String()
+		if n := strings.Count(logs, line) - before; n != 2 || !strings.Contains(logs[strings.LastIndex(logs, line):], `"skipped"=4`) {
+			t.Errorf("after a minute: %d ERROR lines, want 2, the last with skipped 4:\n%s", n, logs[strings.LastIndex(logs, line):])
+		}
+	})
 	t.Run("second sign-in in another tab", func(t *testing.T) {
 		b := h.browser()
 		first := b.authorize("corp", "alice", "")
@@ -882,10 +914,8 @@ func TestLoginStart(t *testing.T) {
 		for range ProviderStartsPerMinute + 1 {
 			rr = b.get("/auth/login/strict")
 		}
-		expectError(t, rr, http.StatusTooManyRequests, authz.CodeTooManyFailures)
-		if rr.Header().Get("Retry-After") == "" {
-			t.Errorf("no Retry-After")
-		}
+		// A browser navigation: the sign-in page, not the JSON of a 429.
+		signInError(t, rr, authz.CodeTooManyFailures)
 		var found bool
 		for _, e := range h.events(audit.Throttled) {
 			found = found || e.Details["kind"] == "provider_start"
@@ -1205,5 +1235,25 @@ func TestKeyringUnavailable(t *testing.T) {
 	got := decode[Session](t, h.browser().get("/api/v1/session", func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+adminToken) }))
 	if got.Principal.Name != "token:admin" {
 		t.Errorf("principal %+v", got.Principal)
+	}
+}
+
+// The access summary may write a new provider user's status before the
+// sign-in does: the sign-in's write still goes through, and keeps it.
+func TestProviderUserStatusAfterAnotherWrite(t *testing.T) {
+	h := newHarness(t, options{publicURL: publicHTTPS, racingWriter: true})
+	b := h.browser()
+	if loc := redirect(t, b.providerSignIn("corp", "alice", "")); loc.Query().Get("signin_error") != "" {
+		t.Fatalf("sign-in refused: %s", loc)
+	}
+	u := h.user("corp-alice")
+	if u == nil {
+		t.Fatal("no user corp-alice")
+	}
+	if st := u.Status; st.CreatedBy != "meshi" || st.State != authv1alpha1.UserActive || st.Username != "alice" || st.Access != "written by the access summary" {
+		t.Errorf("status %+v", st)
+	}
+	if strings.Contains(h.logs.String(), "could not be written") {
+		t.Errorf("the status write failed:\n%s", h.logs)
 	}
 }

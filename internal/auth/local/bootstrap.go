@@ -203,7 +203,7 @@ func (s *Service) makeBootstrap(ctx context.Context, set Settings) error {
 	temp := password.Generate(password.TemporaryLength)
 	hash, err := s.Hasher().Hash(ctx, temp)
 	if err != nil {
-		s.abandon(ctx, u)
+		s.abandon(ctx, u, CreatedByMeshi)
 		return fmt.Errorf("local: hashing the bootstrap password: %w", err)
 	}
 	now := s.now()
@@ -213,11 +213,11 @@ func (s *Service) makeBootstrap(ctx context.Context, set Settings) error {
 		return nil
 	})
 	if err != nil {
-		s.abandon(ctx, u)
+		s.abandon(ctx, u, CreatedByMeshi)
 		return err
 	}
 	if _, err := s.store.Create(ctx, s.credentialsRef(done.UID), map[string][]byte{password.Key: []byte(hash)}, s.ownerOf(done)); err != nil {
-		s.abandon(ctx, done)
+		s.abandon(ctx, done, CreatedByMeshi)
 		return fmt.Errorf("local: writing the credentials of the bootstrap user: %w", err)
 	}
 	expires := now.Add(BootstrapLifetime).UTC()
@@ -236,7 +236,7 @@ func (s *Service) makeBootstrap(ctx context.Context, set Settings) error {
 		}
 	}
 	if err != nil {
-		s.abandon(ctx, done)
+		s.abandon(ctx, done, CreatedByMeshi)
 		return fmt.Errorf("local: writing the bootstrap secret: %w", err)
 	}
 	s.setBootstrap(name, done.UID)

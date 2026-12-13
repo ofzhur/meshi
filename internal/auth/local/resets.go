@@ -30,6 +30,7 @@ import (
 	authv1alpha1 "github.com/ofzhur/meshi/api/auth/v1alpha1"
 	"github.com/ofzhur/meshi/internal/auth/audit"
 	"github.com/ofzhur/meshi/internal/auth/authz"
+	"github.com/ofzhur/meshi/internal/auth/controllers"
 	"github.com/ofzhur/meshi/internal/auth/local/password"
 	"github.com/ofzhur/meshi/internal/auth/local/recovery"
 	"github.com/ofzhur/meshi/internal/auth/local/totp"
@@ -427,7 +428,7 @@ func (s *Service) CreateUser(ctx context.Context, in NewUserInput) (*TemporaryPa
 	}
 	temp, err := s.temporaryCredentials(ctx, set, u, false)
 	if err != nil {
-		s.abandon(ctx, u)
+		s.abandon(ctx, u, in.Caller.Name)
 		return nil, s.credentialError(ctx, err, u, in.Origin)
 	}
 	now := s.now()
@@ -438,7 +439,7 @@ func (s *Service) CreateUser(ctx context.Context, in NewUserInput) (*TemporaryPa
 	})
 	if err != nil {
 		s.log.Error(err, "a new local user could not be written; it is deleted again", "user", u.Name)
-		s.abandon(ctx, u)
+		s.abandon(ctx, u, in.Caller.Name)
 		return nil, errWriteFailed
 	}
 	s.record(ctx, audit.Event{
@@ -454,8 +455,20 @@ func (s *Service) CreateUser(ctx context.Context, in NewUserInput) (*TemporaryPa
 }
 
 // abandon deletes a user whose creation could not be finished; the
-// finalizer then destroys what was written of its credentials.
-func (s *Service) abandon(ctx context.Context, u *authv1alpha1.MeshiUser) {
+// finalizer then destroys what was written of its credentials. It marks
+// the user with controllers.AnnotationDeletedBy (by, the principal that
+// asked for the user) first, so the deletion is not taken for one made
+// with kubectl.
+func (s *Service) abandon(ctx context.Context, u *authv1alpha1.MeshiUser, by string) {
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{
+		"annotations": map[string]string{controllers.AnnotationDeletedBy: audit.Truncate(by, 253)},
+	}})
+	if err == nil {
+		err = s.client.Patch(ctx, u, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(controllers.FieldManager))
+	}
+	if err != nil && !apierrors.IsNotFound(err) {
+		s.log.Error(err, "a user whose creation failed could not be marked as deleted by meshi", "user", u.Name)
+	}
 	if err := s.client.Delete(ctx, u, client.Preconditions{UID: &u.UID}); err != nil && !apierrors.IsNotFound(err) {
 		s.log.Error(err, "a user whose creation failed could not be deleted; delete it", "user", u.Name)
 	}

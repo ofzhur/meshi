@@ -37,6 +37,7 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/audit"
 	"github.com/ofzhur/meshi/internal/auth/authz"
 	"github.com/ofzhur/meshi/internal/auth/config"
+	"github.com/ofzhur/meshi/internal/auth/controllers"
 	"github.com/ofzhur/meshi/internal/auth/keyring"
 	"github.com/ofzhur/meshi/internal/auth/local/password"
 	"github.com/ofzhur/meshi/internal/auth/local/recovery"
@@ -1796,5 +1797,41 @@ func TestRunnables(t *testing.T) {
 	cancel()
 	if err := inact.Start(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A user whose creation fails partway is deleted again, marked with
+// the caller's name first: the auth controllers do not record meshi's own
+// clean-up as a deletion made with kubectl.
+func TestAbandonedUserMarked(t *testing.T) {
+	var uids atomic.Int64
+	var failStatus atomic.Bool
+	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithStatusSubresource(&authv1alpha1.MeshiUser{}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if obj.GetUID() == "" {
+					obj.SetUID(types.UID(fmt.Sprintf("uid-%d", uids.Add(1))))
+				}
+				return c.Create(ctx, obj, opts...)
+			},
+			SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				if failStatus.Load() {
+					return errors.New("the API server did not answer")
+				}
+				return c.SubResource(sub).Update(ctx, obj, opts...)
+			},
+		}).Build()
+	e := newEnvWith(t, authYAML("mfa: {required: false}", adminBinding), c)
+	e.addUser("admin", userSpec{})
+	failStatus.Store(true)
+	if _, err := e.svc.CreateUser(e.ctx, NewUserInput{Caller: e.manager("admin"), Name: "bruno", Origin: origin}); err == nil {
+		t.Fatal("the user was made although its status could not be written")
+	}
+	var u authv1alpha1.MeshiUser
+	if err := c.Get(e.ctx, client.ObjectKey{Namespace: testNS, Name: "bruno"}, &u); err != nil {
+		t.Fatalf("the user (held by its finalizer) cannot be read: %v", err)
+	}
+	if u.DeletionTimestamp.IsZero() || u.Annotations[controllers.AnnotationDeletedBy] != "user:admin" {
+		t.Errorf("abandoned user: deletion %v, annotations %v; want deleted and marked by user:admin", u.DeletionTimestamp, u.Annotations)
 	}
 }
