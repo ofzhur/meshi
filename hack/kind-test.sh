@@ -72,7 +72,17 @@ fi
 
 step "images into the cluster: $IMG, $CURL_IMAGE"
 docker image inspect "$CURL_IMAGE" >/dev/null 2>&1 || docker pull "$CURL_IMAGE"
-"$KIND" load docker-image --name "$CLUSTER" "$IMG" "$CURL_IMAGE"
+# kind imports every platform of an image index, but Docker's containerd
+# image store saves only the platforms it pulled: save the node's platform
+# alone (older Docker cannot, and its saves hold one platform anyway).
+platform=linux/$(docker version --format '{{.Server.Arch}}')
+archive=$(mktemp)
+for image in "$IMG" "$CURL_IMAGE"; do
+	docker save --platform "$platform" -o "$archive" "$image" 2>/dev/null ||
+		docker save -o "$archive" "$image"
+	"$KIND" load image-archive --name "$CLUSTER" "$archive"
+done
+rm -f "$archive"
 
 repo=${IMG%:*}
 tag=${IMG##*:}
