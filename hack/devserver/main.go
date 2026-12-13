@@ -10,10 +10,21 @@
 // against.
 //
 //	go run ./hack/devserver [--port 8080] [--token T] [--viewer-token T] [--ui-dir ui/dist]
+//	go run ./hack/devserver --auth=all [--public-url URL] [--auth-idle-timeout 30s]
+//	go run ./hack/devserver totp <user>
+//
+// --auth=token (the default) serves the shared tokens only, as a quick
+// start does. --auth=all turns sign-in sessions on (make dev-auth): fake
+// identity providers (oidctest and githubtest) on localhost, local users
+// with fixed passwords and TOTP seeds, the bootstrap user, and role
+// bindings, so that every sign-in method and role can be tried in a
+// browser. --auth=none runs auth mode none, for a proxy in front that
+// names the person. The banner says how to sign in.
 //
 // It needs envtest's kube-apiserver and etcd: KUBEBUILDER_ASSETS, else
 // bin/k8s/<version> of the checkout (make envtest downloads them there).
-// Nothing reaches a real ISP: accounts added in the UI talk to the fakes.
+// Nothing reaches a real ISP or identity provider: accounts added in the
+// UI talk to the fakes.
 package main
 
 import (
@@ -42,6 +53,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/apiserver"
+	"github.com/ofzhur/meshi/internal/auth/local/totp"
 	"github.com/ofzhur/meshi/internal/fakehetzner"
 	"github.com/ofzhur/meshi/internal/manager"
 	"github.com/ofzhur/meshi/internal/version"
@@ -77,6 +90,36 @@ type config struct {
 	uiDir       string
 	verbose     bool
 	noMeshi     bool
+	// auth is authToken, authAll or authNone.
+	auth string
+	// publicURL is auth.yaml's publicURL with --auth=all; empty: meshi's
+	// own address.
+	publicURL string
+	// idleTimeout replaces the sessions' idle limit with --auth=all.
+	idleTimeout time.Duration
+	// auditLog is the audit log's file; "-" is stderr, empty a file in
+	// the temporary directory.
+	auditLog string
+	// proxyUserHeader and trustedProxies are meshi's flags of the same
+	// names, with --auth=none.
+	proxyUserHeader string
+	trustedProxies  string
+
+	// ready, set by tests, gets the running stack once the banner is
+	// out.
+	ready func(*running)
+}
+
+// running is the stack serve runs, once meshi answers and, with
+// --auth=all, the users are made.
+type running struct {
+	// base is meshi's address; publicURL is where sign-in sessions are,
+	// with --auth=all.
+	base, publicURL string
+	client          client.Client
+	idps            []*fakeIDP
+	boot            *bootstrap
+	auditLog        string
 }
 
 func main() {
@@ -84,7 +127,25 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	var cfg config
+	if len(args) > 0 && args[0] == "totp" {
+		return printTOTP(args[1:], time.Now(), stdout, stderr)
+	}
+	cfg, code := parseFlags(args, stderr)
+	if code >= 0 {
+		return code
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := serve(ctx, cfg, stdout, stderr); err != nil {
+		fmt.Fprintln(stderr, "devserver:", err)
+		return 1
+	}
+	return 0
+}
+
+// parseFlags reads the flags into a config. code is the exit code when
+// the dev server should not run (help, or a bad flag), else -1.
+func parseFlags(args []string, stderr io.Writer) (cfg config, code int) {
 	fs := flag.NewFlagSet("devserver", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&cfg.address, "address", "127.0.0.1", "address meshi's API and UI listen on")
@@ -94,32 +155,34 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&cfg.uiDir, "ui-dir", "", "serve the UI from this directory (a build, ui/dist) instead of the one embedded at compile time")
 	fs.BoolVar(&cfg.verbose, "v", false, "log the controllers' and the providers' details")
 	fs.BoolVar(&cfg.noMeshi, "no-meshi", false, "run the stack without meshi (the API server, the fakes, the demo accounts), to run meshi yourself against its kubeconfig")
+	fs.StringVar(&cfg.auth, "auth", authToken, "sign-in: token (the shared tokens, as in a quick start), all (sign-in sessions: fake identity providers, local users and role bindings, with the shared tokens) or none (auth mode none, behind a proxy that names the person)")
+	fs.StringVar(&cfg.publicURL, "public-url", "", "--auth=all: meshi's publicURL, where sign-in sessions are (default http://127.0.0.1:<port>; http://localhost:5173 through the UI's Vite dev server)")
+	fs.DurationVar(&cfg.idleTimeout, "auth-idle-timeout", 0, "--auth=all: the sessions' idle limit, also below auth.yaml's minimum of 1m, so that a test sees the sign-out soon (default: auth.yaml's 15m)")
+	fs.StringVar(&cfg.auditLog, "audit-log", "", "file of meshi's audit log, one JSON line per event; - is stderr (default: audit.log in the temporary directory)")
+	fs.StringVar(&cfg.proxyUserHeader, "proxy-user-header", "", "--auth=none: the header in which the proxy in front names the person, for the audit log")
+	fs.StringVar(&cfg.trustedProxies, "trusted-proxies", "", "--auth=none: comma-separated CIDRs of the proxy in front (default with --proxy-user-header: 127.0.0.1/32,::1/128)")
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, "Usage: devserver [flags]\n\nRuns meshi against an envtest API server and fake Hetzner APIs (make dev).\n\nFlags:\n")
+		fmt.Fprintf(stderr, "Usage: devserver [flags]\n       devserver totp <user or base32 seed>\n\n"+
+			"Runs meshi against an envtest API server and fake Hetzner APIs (make dev); with --auth=all,\n"+
+			"also fake identity providers and local users (make dev-auth). totp prints the current TOTP\n"+
+			"code of a local user of --auth=all, or of a seed.\n\nFlags:\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return 0
+			return cfg, 0
 		}
-		return 2
+		return cfg, 2
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(stderr, "devserver: unexpected arguments: %v\n", fs.Args())
-		return 2
+		return cfg, 2
 	}
-	if cfg.token == "" {
-		fmt.Fprintln(stderr, "devserver: --token is empty: the API would refuse every request")
-		return 2
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if err := serve(ctx, cfg, stdout, stderr); err != nil {
+	if err := cfg.check(); err != nil {
 		fmt.Fprintln(stderr, "devserver:", err)
-		return 1
+		return cfg, 2
 	}
-	return 0
+	return cfg, -1
 }
 
 // serve runs the stack until ctx ends, then takes it down.
@@ -155,6 +218,13 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 			err = errors.Join(err, fmt.Errorf("removing %s: %w", tmp, rerr))
 		}
 	}()
+
+	// The audit log, while meshi writes it.
+	auditPath, auditLog, closeAudit, err := openAuditLog(cfg.auditLog, tmp, stderr)
+	if err != nil {
+		return err
+	}
+	defer closeAudit()
 
 	// The fake Hetzner APIs.
 	robot := fakehetzner.NewDefaultRobot(RobotLogin, RobotPassword)
@@ -203,6 +273,28 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 		return err
 	}
 
+	// The sign-in of --auth=all: the fake identity providers, team-b's
+	// account, the client secrets and auth.yaml.
+	var idps []*fakeIDP
+	var authFile string
+	if cfg.auth == authAll {
+		teamURL, stopTeam, err := serveFake(fakehetzner.NewCloud(TeamCloudToken, teamServers()))
+		if err != nil {
+			return fmt.Errorf("starting team-b's fake Cloud API: %w", err)
+		}
+		defer stopTeam()
+		if idps, err = startIDPs(cfg.publicURL); err != nil {
+			return err
+		}
+		defer closeIDPs(idps)
+		if err := prepareAuth(ctx, c, idps, teamURL); err != nil {
+			return err
+		}
+		if authFile, err = writeAuthYAML(tmp, cfg.publicURL, idps); err != nil {
+			return err
+		}
+	}
+
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go collectOrphans(runCtx, c, log.WithName("gc"))
@@ -214,22 +306,35 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 	}
 
 	// meshi.
-	tokens := filepath.Join(tmp, "tokens")
-	if err := writeTokens(tokens, cfg.token, cfg.viewerToken); err != nil {
-		return err
-	}
 	mopts := manager.DefaultOptions()
 	mopts.APIBindAddress = apiAddr
 	mopts.HealthProbeBindAddress = "0"
 	mopts.MetricsBindAddress = "0"
 	mopts.DefaultNamespace = namespace
 	mopts.DefaultSyncInterval = syncInterval
-	mopts.TokensDir = tokens
 	mopts.UIDir = cfg.uiDir
 	mopts.Logger = ctrl.Log.WithName("meshi")
+	mopts.AuditLog = auditLog
 	mopts.DevelopmentProviderURLs = map[v1alpha1.ProviderType]string{
 		v1alpha1.ProviderHetznerRobot: robotURL,
 		v1alpha1.ProviderHetznerCloud: cloudURL,
+	}
+	if cfg.auth == authNone {
+		mopts.AuthMode = apiserver.AuthModeNone
+		mopts.TokensDir = ""
+		mopts.ProxyUserHeader = cfg.proxyUserHeader
+		mopts.TrustedProxies = splitList(cfg.trustedProxies)
+	} else {
+		mopts.TokensDir = filepath.Join(tmp, "tokens")
+		if err := writeTokens(mopts.TokensDir, cfg.token, cfg.viewerToken); err != nil {
+			return err
+		}
+	}
+	if cfg.auth == authAll {
+		mopts.AuthConfig = authFile
+		mopts.SystemNamespace = systemNamespace
+		mopts.AllowedHosts = []string{"localhost", "127.0.0.1", "::1"}
+		mopts.DevelopmentIdleTimeout = cfg.idleTimeout
 	}
 	done := make(chan error, 1)
 	go func() { done <- manager.Run(runCtx, restCfg, mopts) }()
@@ -239,7 +344,21 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 		cancel()
 		return err
 	}
-	printBanner(stdout, base, cfg, kubeconfig, robotURL, cloudURL, tmp)
+	r := &running{base: base, client: c, auditLog: auditPath}
+	var authBanner func(io.Writer)
+	if cfg.auth == authAll {
+		boot, err := seedAuth(ctx, c, base, done, log.WithName("seed"))
+		if err != nil {
+			cancel()
+			return err
+		}
+		r.publicURL, r.idps, r.boot = cfg.publicURL, idps, boot
+		authBanner = func(w io.Writer) { printAuthBanner(w, cfg, boot, idps, authFile, kubeconfig) }
+	}
+	printBanner(stdout, base, cfg, kubeconfig, robotURL, cloudURL, tmp, auditPath, authBanner)
+	if cfg.ready != nil {
+		cfg.ready(r)
+	}
 
 	select {
 	case err := <-done:
@@ -457,29 +576,39 @@ func waitHealthy(ctx context.Context, url string, done <-chan error) error {
 	}
 }
 
-func printBanner(w io.Writer, base string, cfg config, kubeconfig, robotURL, cloudURL, tmp string) {
-	viewer := cfg.viewerToken
-	if viewer == "" {
-		viewer = "(off)"
-	}
+func printBanner(w io.Writer, base string, cfg config, kubeconfig, robotURL, cloudURL, tmp, auditLog string, auth func(io.Writer)) {
 	fmt.Fprintf(w, `
 meshi (version %s) is running against envtest and fake Hetzner APIs.
 
   UI and API    %s
-  admin token   %s
-  viewer token  %s
-
+`, version.Version, base)
+	if cfg.auth == authNone {
+		fmt.Fprintln(w, "  auth mode     none: meshi takes every request as admin; put an authenticating proxy in front")
+		if cfg.proxyUserHeader != "" {
+			fmt.Fprintf(w, "  person        the header %s of a request from %s\n", cfg.proxyUserHeader, cfg.trustedProxies)
+		}
+	} else {
+		viewer := cfg.viewerToken
+		if viewer == "" {
+			viewer = "(off)"
+		}
+		fmt.Fprintf(w, "  admin token   %s\n  viewer token  %s\n", cfg.token, viewer)
+	}
+	fmt.Fprintf(w, `
   kubectl       kubectl --kubeconfig %s get macct,mhost
   fake Robot    %s  (login %s, password %s)
   fake Cloud    %s  (token %s)
+  audit log     %s
 
 Accounts robot-demo and cloud-demo sync every %s. Accounts you add talk to
 the fakes: a Hetzner Cloud account with the token above lists the fake
 project's servers, a Robot account with the login and password above the
 fake dedicated servers. Nothing reaches a real ISP.
-
-Ctrl-C stops the dev server and removes %s.
-`, version.Version, base, cfg.token, viewer, kubeconfig, robotURL, RobotLogin, RobotPassword, cloudURL, CloudToken, syncInterval, tmp)
+`, kubeconfig, robotURL, RobotLogin, RobotPassword, cloudURL, CloudToken, auditLog, syncInterval)
+	if auth != nil {
+		auth(w)
+	}
+	fmt.Fprintf(w, "\nCtrl-C stops the dev server and removes %s.\n", tmp)
 }
 
 func printStackBanner(w io.Writer, kubeconfig, robotURL, cloudURL, tmp string) {
@@ -497,4 +626,98 @@ Run meshi against it, for instance:
 Accounts robot-demo and cloud-demo name the fakes in their Secrets.
 Ctrl-C stops the stack and removes %s.
 `, kubeconfig, robotURL, RobotLogin, RobotPassword, cloudURL, CloudToken, kubeconfig, tmp)
+}
+
+// check checks the flags against each other and fills in publicURL and
+// the trusted proxies.
+func (c *config) check() error {
+	switch c.auth {
+	case authToken, authAll, authNone:
+	default:
+		return fmt.Errorf("--auth %q: use %s, %s or %s", c.auth, authToken, authAll, authNone)
+	}
+	switch {
+	case c.auth != authNone && c.token == "":
+		return errors.New("--token is empty: the API would refuse every request")
+	case c.noMeshi && c.auth != authToken:
+		return fmt.Errorf("--no-meshi runs no meshi, so --auth=%s has nothing to set up: run meshi yourself with --auth-mode or --auth-config", c.auth)
+	case c.auth != authAll && c.publicURL != "":
+		return fmt.Errorf("--public-url needs --auth=%s", authAll)
+	case c.auth != authAll && c.idleTimeout != 0:
+		return fmt.Errorf("--auth-idle-timeout needs --auth=%s", authAll)
+	case c.idleTimeout < 0:
+		return fmt.Errorf("--auth-idle-timeout %s is negative", c.idleTimeout)
+	case c.auth != authNone && (c.proxyUserHeader != "" || c.trustedProxies != ""):
+		return fmt.Errorf("--proxy-user-header and --trusted-proxies need --auth=%s", authNone)
+	}
+	if c.auth == authAll {
+		if c.publicURL == "" {
+			u, err := defaultPublicURL(c.address, c.port)
+			if err != nil {
+				return err
+			}
+			c.publicURL = u
+		}
+		c.publicURL = strings.TrimSuffix(c.publicURL, "/")
+	}
+	if c.auth == authNone && c.proxyUserHeader != "" && c.trustedProxies == "" {
+		c.trustedProxies = "127.0.0.1/32,::1/128"
+	}
+	return nil
+}
+
+// splitList splits a comma-separated flag.
+func splitList(s string) []string {
+	var out []string
+	for _, v := range strings.Split(s, ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// openAuditLog opens the audit log of flag: "-" is stderr, "" the file
+// audit.log in tmp. close closes the file.
+func openAuditLog(flag, tmp string, stderr io.Writer) (path string, w io.Writer, close func(), err error) {
+	if flag == "-" {
+		return "stderr", stderr, func() {}, nil
+	}
+	path = flag
+	if path == "" {
+		path = filepath.Join(tmp, "audit.log")
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return "", nil, nil, fmt.Errorf("opening the audit log: %w", err)
+	}
+	return path, f, func() { _ = f.Close() }, nil
+}
+
+// printTOTP prints the current TOTP code of a local user of --auth=all,
+// or of a base32 seed, and says how long it stays valid.
+func printTOTP(args []string, now time.Time, stdout, stderr io.Writer) int {
+	if len(args) != 1 {
+		fmt.Fprintln(stderr, "Usage: devserver totp <user or base32 seed>")
+		return 2
+	}
+	var seed []byte
+	if u, ok := findDevUser(args[0]); ok {
+		if u.temporary {
+			fmt.Fprintf(stderr, "devserver: %s has no TOTP seed yet: the first sign-in enrols one and shows it; pass that seed\n", u.name)
+			return 2
+		}
+		seed = totpSeed(u.name)
+	} else {
+		s, err := totp.DecodeSeed(args[0])
+		if err != nil {
+			fmt.Fprintln(stderr, "devserver: the argument is neither a local user of --auth=all nor a base32 TOTP seed of 20 bytes")
+			return 2
+		}
+		seed = s
+	}
+	fmt.Fprintln(stdout, totp.CodeAt(seed, totp.StepAt(now)))
+	period := int64(totp.Period / time.Second)
+	fmt.Fprintf(stderr, "valid for another %ds\n", period-now.Unix()%period)
+	return 0
 }
