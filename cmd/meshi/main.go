@@ -8,8 +8,15 @@
 //
 //	meshi --leader-elect --tokens-dir /etc/meshi/tokens
 //
+// With --auth-config, and publicURL in that auth.yaml, it also serves
+// sign-in sessions: identity providers, local users and role bindings,
+// kept in --system-namespace (the pod's namespace):
+//
+//	meshi --leader-elect --auth-config /etc/meshi/auth/auth.yaml --allowed-hosts meshi.example.com
+//
 // It reads the cluster from the usual places (--kubeconfig, $KUBECONFIG,
-// the pod's service account). Flags: meshi -h, and docs/design.md.
+// the pod's service account). Flags: meshi -h, and docs/design.md. The
+// audit log goes to stderr, one JSON line per event (logger "audit").
 package main
 
 import (
@@ -30,11 +37,22 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
+// authUsage is the help's paragraph on authentication.
+const authUsage = `Authentication: in auth mode token (the default) the API takes the shared
+tokens of --tokens-dir. --auth-config names auth.yaml; when it sets
+publicURL, people also sign in with identity providers, local users or a
+shared token, and role bindings give them their roles. The users, role
+bindings, sessions and sign-in Secrets are kept in --system-namespace.
+--allowed-hosts and --trusted-proxies apply in both auth modes;
+--proxy-user-header only in auth mode none, behind a trusted proxy.
+`
+
 // run is meshi's main, returning the exit code.
 func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("meshi", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	opts := manager.DefaultOptions()
+	opts.AuditLog = stderr
 	opts.BindFlags(fs)
 	zapOpts := zap.Options{}
 	zapOpts.BindFlags(fs)
@@ -42,7 +60,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// --kubeconfig, which ctrl.GetConfig reads.
 	config.RegisterFlags(fs)
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, "Usage: meshi [flags]\n\nmeshi %s: CAPSHI, the Cluster API infrastructure provider meshi (controllers, inventory API and web UI).\n\nFlags:\n", version.Version)
+		fmt.Fprintf(stderr, "Usage: meshi [flags]\n\nmeshi %s: CAPSHI, the Cluster API infrastructure provider meshi (controllers, inventory API and web UI).\n\n%s\nFlags:\n", version.Version, authUsage)
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {

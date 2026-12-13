@@ -34,6 +34,12 @@ import (
 // the test without them (KUBEBUILDER_ASSETS) or with -short.
 func startEnv(t *testing.T) (*rest.Config, client.Client) {
 	t.Helper()
+	return startEnvCRDs(t, filepath.Join("..", "..", "config", "crd", "bases"))
+}
+
+// startEnvCRDs is startEnv with the CRDs of these directories and files.
+func startEnvCRDs(t *testing.T, crds ...string) (*rest.Config, client.Client) {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("envtest does not run with -short")
 	}
@@ -45,7 +51,7 @@ func startEnv(t *testing.T) (*rest.Config, client.Client) {
 		t.Fatal(err)
 	}
 	env := &envtest.Environment{
-		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases")},
+		CRDDirectoryPaths:     crds,
 		ErrorIfCRDPathMissing: true,
 		Scheme:                scheme,
 	}
@@ -174,6 +180,7 @@ func TestRun(t *testing.T) {
 	opts.WatchNamespaces = []string{"team-a"}
 	opts.TokensDir = tokens
 	opts.UIDir = uiDir
+	opts.AuditLog = io.Discard
 	opts.skipNameValidation = true
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -287,6 +294,7 @@ func TestRunDevelopmentProviderURLs(t *testing.T) {
 	opts.MetricsBindAddress = "0"
 	opts.AuthMode = "none"
 	opts.DevelopmentProviderURLs = map[v1alpha1.ProviderType]string{v1alpha1.ProviderHetznerCloud: fake.URL}
+	opts.AuditLog = io.Discard
 	opts.skipNameValidation = true
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
