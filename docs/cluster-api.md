@@ -17,7 +17,7 @@ once step 2 is done.
 > meshi keeps the inventory of your ISP accounts' servers and operates
 > them. You cannot create a workload cluster on meshi's hosts yet:
 > the kinds Cluster API needs for that (`MeshiCluster`,
-> `MeshiMachine`, `MeshiMachineTemplate`) and a cluster template come
+> `MeshiMachine`, `MeshiMachineTemplate`) and cluster templates come
 > in step 2 ([roadmap](roadmap.md#step-2-provisioning)). Until then,
 > `clusterctl generate cluster --infrastructure meshi` has no template
 > to render.
@@ -43,7 +43,21 @@ once step 2 is done.
 
   The clusters you make in step 2 are managed from here for their whole
   life, so for real clusters keep the management cluster somewhere
-  that lasts. Cluster API's `clusterctl move` can move it later.
+  that lasts. With Kamaji it is also where those clusters' control
+  planes run, as pods with their datastores: the hosts must reach it,
+  and it should be highly available and backed up, as Kamaji's
+  [backup
+  guide](https://github.com/clastix/kamaji/blob/e3935ec425d6ecdba886ce5224c910591d30a4b0/docs/content/guides/backup-and-restore.md#L3-L5)
+  does with Velero. Kamaji can also run the control planes in a
+  cluster of their own, behind an alpha feature gate of its provider
+  ([external
+  cluster](https://github.com/clastix/kamaji/blob/e3935ec425d6ecdba886ce5224c910591d30a4b0/docs/content/cluster-api/external-cluster.md#L9-L14)).
+  Whether Cluster API's `clusterctl move` can move clusters on meshi
+  hosts to another management cluster is still open: it moves the
+  objects that belong to a cluster, and meshi's accounts and hosts do
+  not
+  ([clusterctl](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/docs/book/src/developer/providers/contracts/clusterctl.md#L490-L512),
+  [roadmap](roadmap.md#open-questions)).
 - **clusterctl 1.11 or later.** meshi's release series v0.1 implements
   the Cluster API contract `v1beta2`, which Cluster API implements from
   v1.11 on. [Install clusterctl](https://cluster-api.sigs.k8s.io/user/quick-start#install-clusterctl)
@@ -101,6 +115,17 @@ adds meshi and leaves the rest alone. Pick a version with
 `--infrastructure meshi:v0.1.0`; install meshi next to other
 infrastructure providers with a list, `--infrastructure meshi,<other>`;
 put it into another namespace with `--target-namespace`.
+
+The kubeadm providers come because the first `clusterctl init` on a
+cluster adds kubeadm's bootstrap provider when you name no bootstrap
+provider, and kubeadm's control plane provider when you name no
+control plane provider ([clusterctl
+init](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/docs/book/src/reference/clusterctl/commands/init.md),
+[code](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/cmd/clusterctl/client/init.go#L275-L297)).
+Step 2 is meant to work with others too, chosen with `--bootstrap` and
+`--control-plane`, such as Talos or Kamaji
+([step 2](#step-2-a-cluster-from-the-inventory-planned)). For the
+inventory alone they do not matter.
 
 Check what is installed:
 
@@ -187,6 +212,10 @@ take a host in maintenance. What you do now carries over:
   $ kubectl label mhost -l meshi.zhurko.de/product=AX41-NVMe role=worker
   $ kubectl get mhost -l role=worker
   ```
+
+  A cluster whose control plane runs elsewhere, such as Kamaji's in the
+  management cluster, has no control plane hosts: all its hosts are
+  workers.
 
 - **Put servers that must never become machines in maintenance**: the
   database server, anything you run by hand. In the UI, or:
@@ -323,42 +352,110 @@ the image and the release steps.
 ## Step 2: a cluster from the inventory (planned)
 
 > **Not in v0.1.** This is how clusters on meshi's hosts are meant to
-> work once step 2 is done. The names and fields below are a draft and
-> will change; none of it can be applied today.
+> work once step 2 is done. meshi's kinds and fields below, and the
+> flavor names, are a draft and will change; none of it can be applied
+> today.
+
+meshi gives a cluster its machines. Cluster API's control plane and
+bootstrap providers decide how the control plane runs and how a server
+becomes a node, so step 2 is meant to work with several of them
+([support matrix](roadmap.md#support-matrix)). Each combination gets a
+cluster template of its own, a flavor, which `clusterctl generate
+cluster --flavor` picks
+([clusterctl](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/docs/book/src/developer/providers/contracts/clusterctl.md#L355-L357)).
+The first ones:
+
+| Flavor | Control plane | Workers |
+|---|---|---|
+| `kamaji-talos` | Kamaji: pods in the management cluster, no control plane hosts | Talos |
+| `talos` | Talos on meshi hosts | Talos |
+| the default | kubeadm on meshi hosts | kubeadm on Ubuntu or Debian with cloud-init |
+| `kamaji` | Kamaji | kubeadm on Ubuntu or Debian with cloud-init |
 
 The flow is Cluster API's usual one; what is meshi's is where the
 machines come from:
 
-1. Label the hosts and choose the **control plane endpoint**, the
-   address at which the cluster's API server is reached: a DNS name or
-   an address in front of the control plane hosts. Rented servers have
-   no cloud load balancer to make one from.
-2. Render a cluster from meshi's template and apply it:
+1. Install the providers of the combination next to meshi. The first
+   `clusterctl init` on a management cluster brings kubeadm's when you
+   name no others ([above](#2-initialise-the-management-cluster)). For
+   the others, name them with their versions:
 
    ```console
-   $ clusterctl generate cluster prod --infrastructure meshi \
-       --kubernetes-version v1.34.1 \
-       --control-plane-machine-count 3 --worker-machine-count 2 > prod.yaml
-   $ kubectl apply -f prod.yaml
+   $ clusterctl init --infrastructure meshi \
+       --control-plane talos:<version> --bootstrap talos:<version>
    ```
 
-3. Each `MeshiMachine` claims an `Available` host that matches its
-   template's host selector (the host becomes `Claimed`); ump installs
-   the operating system of the template's OS profile on the server;
-   the first boot runs the bootstrap data of Cluster API's kubeadm
-   bootstrap provider and joins the server to the cluster.
-4. Follow it and fetch the kubeconfig:
+   Without a version, clusterctl takes a provider's latest final
+   release over newer pre-releases
+   ([clusterctl](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/cmd/clusterctl/client/repository/repository_versions.go#L86-L127)).
+   For Talos's providers that is the series for the older contract
+   `v1beta1`. Their series for `v1beta2`, 0.7 of the bootstrap provider
+   and 0.6 of the control plane provider, are release candidates so far
+   ([metadata](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/blob/e48ddd88a7f616fc133cdc73c537fd9ed3863360/config/metadata/metadata.yaml#L16-L21),
+   [bootstrap](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/tags),
+   [control plane](https://github.com/siderolabs/cluster-api-control-plane-provider-talos/tags));
+   whether clusterctl installs them is to be tested. clusterctl knows
+   the providers of the [support matrix](roadmap.md#support-matrix) by
+   name: `kamaji`, `talos`, `rke2`, `k0sproject-k0smotron`, `microk8s`
+   and `canonical-kubernetes`, but not k3s-io's K3s provider; its K3s
+   name, `kubekey-k3s`, is KubeKey's ([the
+   list](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/cmd/clusterctl/client/config/providers_client.go#L84-L110),
+   [URLs](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/cmd/clusterctl/client/config/providers_client.go#L385-L389)).
+   Kamaji's provider needs Kamaji itself in the management cluster,
+   and more: see [below](#kamaji-control-plane-and-talos-workers).
+2. Label the hosts, and choose the **control plane endpoint**, the
+   address at which the cluster's API server is reached. Where the
+   control plane runs on meshi hosts, you give it: a DNS name or an
+   address in front of the control plane hosts, or a virtual IP that
+   kube-vip or Talos moves between them. With Kamaji you give none:
+   Kamaji's provider writes the address of its Service into the
+   `MeshiCluster`, once it is set up for it as
+   [below](#kamaji-control-plane-and-talos-workers). [The control plane endpoint](#the-control-plane-endpoint) has the details.
+3. Render a cluster from meshi's template for the combination and
+   apply it:
 
    ```console
-   $ clusterctl describe cluster prod
-   $ clusterctl get kubeconfig prod > prod.kubeconfig
+   $ clusterctl generate cluster example-cluster --infrastructure meshi \
+       --flavor talos --kubernetes-version v1.34.1 \
+       --control-plane-machine-count 3 --worker-machine-count 2 > example-cluster.yaml
+   $ kubectl apply -f example-cluster.yaml
+   ```
+
+   `--control-plane-machine-count` is the number of control plane
+   hosts in the default and `talos` flavors. The Kamaji flavors take no
+   control plane hosts; their templates are meant to use the count for
+   the `KamajiControlPlane`'s replicas, pods in the management cluster.
+
+   For `kamaji-talos` the workers' `TalosConfigTemplate` comes in a
+   second step, once Kamaji has made the tenant control plane: its CA,
+   its address and a bootstrap token registered in the tenant cluster
+   go into the template ([below](#kamaji-control-plane-and-talos-workers)).
+4. Each `MeshiMachine` waits until the cluster's infrastructure is
+   ready and its bootstrap provider has written the machine's bootstrap
+   data, then claims an `Available` host that matches its template's
+   host selector (the host becomes `Claimed`). ump installs the
+   operating system of the template's OS profile on the server and puts
+   the bootstrap data next to it, whichever provider wrote it:
+   cloud-config for kubeadm, a machine configuration for Talos. The
+   first boot reads it and joins the server to the cluster. Where
+   nothing else sets the node's provider ID, meshi sets it
+   ([provider IDs](#provider-ids)).
+5. Follow it and fetch the kubeconfig:
+
+   ```console
+   $ clusterctl describe cluster example-cluster
+   $ clusterctl get kubeconfig example-cluster > example-cluster.kubeconfig
    ```
 
    Then install a CNI into the new cluster, as with every Cluster API
-   provider.
+   provider. Kamaji's add-ons are CoreDNS, kube-proxy and
+   konnectivity, no CNI
+   ([addons](https://github.com/clastix/kamaji/blob/e3935ec425d6ecdba886ce5224c910591d30a4b0/api/v1alpha1/tenantcontrolplane_types.go#L506-L516)).
 
 Deleting a machine, or scaling down, gives its host back to the
 inventory.
+
+### kubeadm on meshi hosts
 
 The objects meshi adds, next to Cluster API's own `Cluster`,
 `KubeadmControlPlane` and `MachineDeployment` (a sketch):
@@ -367,21 +464,21 @@ The objects meshi adds, next to Cluster API's own `Cluster`,
 apiVersion: cluster.x-k8s.io/v1beta2
 kind: Cluster
 metadata:
-  name: prod
+  name: example-cluster
 spec:
   infrastructureRef:
     apiGroup: infrastructure.cluster.x-k8s.io
     kind: MeshiCluster
-    name: prod
+    name: example-cluster
   controlPlaneRef:
     apiGroup: controlplane.cluster.x-k8s.io
     kind: KubeadmControlPlane
-    name: prod-control-plane
+    name: example-cluster-control-plane
 ---
-apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1   # planned meshi kind
 kind: MeshiCluster
 metadata:
-  name: prod
+  name: example-cluster
 spec:
   controlPlaneEndpoint:
     host: k8s.example.com
@@ -390,22 +487,509 @@ spec:
 # Referenced by the KubeadmControlPlane's
 # spec.machineTemplate.spec.infrastructureRef; the workers' template
 # is referenced by the MachineDeployment the same way.
-apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1   # planned meshi kind
 kind: MeshiMachineTemplate
 metadata:
-  name: prod-control-plane
+  name: example-cluster-control-plane
 spec:
   template:
     spec:
       hostSelector:
         matchLabels:
           role: control-plane
-          meshi.zhurko.de/location: fsn1-dc14
-      osProfile: ubuntu-24.04
+          meshi.zhurko.de/location: fsn1-dc14   # one location: no failure domains
+      osProfile: ubuntu-24.04-cloud-init   # planned: ump has no cloud-init profile yet
 ```
 
-The [roadmap](roadmap.md#step-2-provisioning) has the design: claims,
-installation by ump, bootstrap data, provider IDs and releasing hosts.
+### Kamaji control plane and Talos workers
+
+Planned as the first combination. Kamaji runs the control plane as
+pods in the management cluster; Kamaji calls it a tenant control plane,
+and the cluster it serves a tenant cluster
+([Kamaji](https://github.com/clastix/kamaji/blob/e3935ec425d6ecdba886ce5224c910591d30a4b0/docs/content/concepts/tenant-control-plane.md)).
+The cluster has no control plane hosts: every meshi host in it is a
+Talos worker.
+
+The sketch uses fields these kinds have today:
+
+| Kinds | From | API version |
+|---|---|---|
+| `Cluster`, `MachineDeployment` | Cluster API v1.11 or later ([Cluster](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/api/core/v1beta2/cluster_types.go), [MachineDeployment](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/api/core/v1beta2/machinedeployment_types.go)) | `cluster.x-k8s.io/v1beta2` |
+| `KamajiControlPlane` | Kamaji's provider, release v0.22.0 ([KamajiControlPlane](https://github.com/clastix/cluster-api-control-plane-provider-kamaji/blob/f39811e34541f0badceb7946c25eb089230fa814/api/v1alpha2/kamajicontrolplane_types.go#L107-L246)) | `controlplane.cluster.x-k8s.io/v1alpha2` |
+| `TalosConfigTemplate` | Talos's bootstrap provider, release candidate 0.7.0-rc.0, the version for contract `v1beta2` ([TalosConfigTemplate](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/blob/e48ddd88a7f616fc133cdc73c537fd9ed3863360/api/v1beta1/talosconfig_types.go#L17-L40)) | `bootstrap.cluster.x-k8s.io/v1beta1` |
+| `MeshiCluster`, `MeshiMachineTemplate` | meshi, planned; the fields are a draft | `infrastructure.cluster.x-k8s.io/v1alpha1` |
+
+```yaml
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata:
+  name: example-cluster
+spec:
+  clusterNetwork:
+    pods:
+      cidrBlocks: ["10.244.0.0/16"]
+    services:
+      cidrBlocks: ["10.96.0.0/12"]
+  controlPlaneRef:
+    apiGroup: controlplane.cluster.x-k8s.io
+    kind: KamajiControlPlane
+    name: example-cluster
+  infrastructureRef:
+    apiGroup: infrastructure.cluster.x-k8s.io
+    kind: MeshiCluster
+    name: example-cluster
+---
+apiVersion: controlplane.cluster.x-k8s.io/v1alpha2
+kind: KamajiControlPlane
+metadata:
+  name: example-cluster
+spec:
+  version: v1.34.1
+  replicas: 2
+  dataStoreName: default
+  addons:
+    coreDNS: {}
+    kubeProxy: {}
+    konnectivity: {}
+  network:
+    serviceType: LoadBalancer
+    additionalServicePorts:         # Talos workers reach the signer here
+      - name: talos-csr-signer
+        port: 50001
+        targetPort: 50001
+  deployment:
+    extraContainers:                # in place of Talos's trustd
+      - name: talos-csr-signer
+        image: ghcr.io/clastix/talos-csr-signer@sha256:<digest>   # only "latest" is published
+        ports:
+          - containerPort: 50001
+        env:
+          - name: TALOS_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: example-cluster-talos-ca
+                key: token
+        volumeMounts:
+          - name: talos-ca
+            mountPath: /etc/talos-ca
+            readOnly: true
+          - name: tls-cert
+            mountPath: /etc/talos-server-crt
+            readOnly: true
+    extraVolumes:
+      - name: talos-ca
+        secret:
+          secretName: example-cluster-talos-ca
+      - name: tls-cert
+        secret:
+          secretName: example-cluster-talos-tls-cert
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1   # planned meshi kind
+kind: MeshiCluster
+metadata:
+  name: example-cluster
+spec: {}                            # no endpoint: Kamaji's provider writes it
+---
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: MachineDeployment
+metadata:
+  name: example-cluster-workers
+spec:
+  clusterName: example-cluster
+  replicas: 2
+  selector:
+    matchLabels:
+  template:
+    spec:
+      clusterName: example-cluster
+      version: v1.34.1
+      bootstrap:
+        configRef:
+          apiGroup: bootstrap.cluster.x-k8s.io
+          kind: TalosConfigTemplate
+          name: example-cluster-workers
+      infrastructureRef:
+        apiGroup: infrastructure.cluster.x-k8s.io
+        kind: MeshiMachineTemplate
+        name: example-cluster-workers
+---
+apiVersion: bootstrap.cluster.x-k8s.io/v1beta1
+kind: TalosConfigTemplate
+metadata:
+  name: example-cluster-workers
+spec:
+  template:
+    spec:
+      generateType: none
+      # Applied once Kamaji has made the tenant control plane: a whole
+      # Talos worker configuration, built from Kamaji's cluster CA, the
+      # tenant control plane's address and a bootstrap token registered
+      # in the tenant cluster.
+      data: "<Talos worker configuration>"
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1   # planned meshi kind
+kind: MeshiMachineTemplate
+metadata:
+  name: example-cluster-workers
+spec:
+  template:
+    spec:
+      hostSelector:
+        matchLabels:
+          role: worker
+      osProfile: talos-1.14         # planned ump profile: Talos's disk image
+      bootstrapFormat: talos        # Talos's provider writes no format key
+```
+
+What the YAML does not show, and the template and its docs will carry:
+
+- **Kamaji in the management cluster.** Kamaji is installed with its
+  Helm chart, which needs cert-manager (`clusterctl init` installs it
+  when it is missing:
+  [clusterctl](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/docs/book/src/reference/clusterctl/commands/init.md#cert-manager))
+  and a StorageClass for the tenants' datastores, which hold each
+  tenant cluster's state
+  ([datastore](https://github.com/clastix/kamaji/blob/e3935ec425d6ecdba886ce5224c910591d30a4b0/docs/content/concepts/datastore.md)).
+  Its authors publish no version-pinned releases of Kamaji itself,
+  only the latest edge release; pinned stable releases come with a
+  CLASTIX subscription
+  ([install](https://github.com/clastix/kamaji/blob/e3935ec425d6ecdba886ce5224c910591d30a4b0/docs/content/getting-started/kamaji-generic.md#install-kamaji-controller)).
+  The tenant control planes need an address the hosts reach
+  ([addresses and ports](#addresses-and-ports)).
+- **Kamaji's provider must know `MeshiCluster`.** The provider handles
+  only the infrastructure kinds its code names, such as
+  `HetznerCluster` or `KubevirtCluster`: it writes the endpoint into
+  most of them and checks it in the others. For any other kind it
+  fails with "unsupported infrastructure provider"
+  ([code](https://github.com/clastix/cluster-api-control-plane-provider-kamaji/blob/f39811e34541f0badceb7946c25eb089230fa814/controllers/kamajicontrolplane_controller_cluster_patch.go#L105-L152)),
+  unless the alpha feature gate `DynamicInfrastructureClusterPatch` is
+  on
+  ([gate](https://github.com/clastix/cluster-api-control-plane-provider-kamaji/blob/f39811e34541f0badceb7946c25eb089230fa814/main.go#L77-L102))
+  and the flag `--dynamic-infrastructure-clusters` names the kind
+  ([flag](https://github.com/clastix/cluster-api-control-plane-provider-kamaji/blob/f39811e34541f0badceb7946c25eb089230fa814/main.go#L57-L58)).
+  The provider's manifests set both from two variables
+  ([the
+  flags](https://github.com/clastix/cluster-api-control-plane-provider-kamaji/blob/f39811e34541f0badceb7946c25eb089230fa814/config/manager/manager.yaml#L73-L74));
+  set them before `clusterctl init`:
+
+  ```console
+  $ export CACPPK_DYNAMIC_INFRASTRUCTURE_CLUSTER_PATCH=true
+  $ export CACPPK_INFRASTRUCTURE_CLUSTERS=MeshiCluster
+  $ clusterctl init --infrastructure meshi --control-plane kamaji --bootstrap talos:<version>
+  ```
+
+  `talos:<version>` names a release of Talos's bootstrap provider for
+  contract `v1beta2`, as in item 1 of the [flow above](#step-2-a-cluster-from-the-inventory-planned).
+  clusterctl skips a provider that is already installed in the same
+  version
+  ([code](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/cmd/clusterctl/client/init.go#L329-L337)),
+  so set the variables before Kamaji's provider is first installed.
+  The provider's ClusterRole names its own infrastructure kinds one by
+  one and does not cover kinds added this way
+  ([RBAC](https://github.com/clastix/cluster-api-control-plane-provider-kamaji/blob/f39811e34541f0badceb7946c25eb089230fa814/config/rbac/role.yaml#L52-L89)).
+  meshi is to ship a ClusterRole that lets Kamaji's provider get, list,
+  watch and patch `meshiclusters`, bound to the provider's
+  ServiceAccount, `capi-kamaji-controller-manager` in `kamaji-system`
+  ([components](https://github.com/clastix/cluster-api-control-plane-provider-kamaji/blob/f39811e34541f0badceb7946c25eb089230fa814/config/control-plane-components.yaml#L17731-L17732)).
+  The provider writes the endpoint on every pass, whatever the
+  `MeshiCluster` holds
+  ([code](https://github.com/clastix/cluster-api-control-plane-provider-kamaji/blob/f39811e34541f0badceb7946c25eb089230fa814/controllers/kamajicontrolplane_controller_cluster_patch.go#L173-L202)).
+
+  Another way, behind another alpha gate: with
+  `CACPPK_SKIP_INFRA_CLUSTER_PATCH=true` Kamaji's provider writes
+  nothing into the `MeshiCluster`
+  ([code](https://github.com/clastix/cluster-api-control-plane-provider-kamaji/blob/f39811e34541f0badceb7946c25eb089230fa814/controllers/kamajicontrolplane_controller.go#L231-L247)),
+  and you give the `MeshiCluster` an address you fixed for the tenant
+  control plane in the `KamajiControlPlane`'s `network`
+  ([fields](https://github.com/clastix/cluster-api-control-plane-provider-kamaji/blob/f39811e34541f0badceb7946c25eb089230fa814/api/v1alpha2/kamajicontrolplane_types.go#L127-L136)).
+  That needs no rights on `meshiclusters`, but nothing checks that the
+  two addresses match.
+- **The Talos worker configuration.** Talos's bootstrap provider
+  generates a cluster CA of its own unless the cluster's Talos secrets
+  already exist
+  ([source](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/blob/e48ddd88a7f616fc133cdc73c537fd9ed3863360/controllers/secrets.go#L44-L108));
+  under Kamaji the workers must trust Kamaji's. Whether Talos secrets
+  made beforehand with Kamaji's CA would let the provider generate the
+  workers' configuration itself is to be checked. A generated
+  configuration also makes the provider write the cluster's
+  `<cluster>-ca` Secret, controlled by the `Cluster`, where none exists
+  yet, and Kamaji's provider fails on such a Secret, so the order in
+  which the two run matters
+  ([bootstrap provider](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/blob/e48ddd88a7f616fc133cdc73c537fd9ed3863360/controllers/talosconfig_controller.go#L599-L603),
+  [Secret](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/blob/e48ddd88a7f616fc133cdc73c537fd9ed3863360/controllers/secrets.go#L132-L166),
+  [Kamaji](https://github.com/clastix/cluster-api-control-plane-provider-kamaji/blob/f39811e34541f0badceb7946c25eb089230fa814/controllers/kamajicontrolplane_controller_resources.go#L65-L127);
+  read from the code, not tried). Until that is checked, the template
+  sets `generateType: none`, as Cozystack does, which makes the
+  provider pass on the configuration in `data` instead of generating
+  one
+  ([types](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/blob/e48ddd88a7f616fc133cdc73c537fd9ed3863360/api/v1beta1/talosconfig_types.go#L24-L27)).
+  The provider then reads neither `talosVersion` nor `hostname`; it
+  loads the data with the Talos version it is built with, v1.14.7 in
+  0.7.0-rc.0, and writes it back without comments
+  ([source](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/blob/e48ddd88a7f616fc133cdc73c537fd9ed3863360/controllers/talosconfig_controller.go#L495-L520),
+  [go.mod](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/blob/e48ddd88a7f616fc133cdc73c537fd9ed3863360/go.mod#L12)).
+  The configuration is built from Talos's own secrets, Kamaji's
+  cluster CA, the tenant control plane's address and a bootstrap token
+  registered in the tenant cluster, as
+  [Cozystack](https://github.com/cozystack/cozystack/blob/55bb123cd7bebb97149fef49aba2f693421a8705/packages/apps/kubernetes-nodes/templates/_talosconfigtemplate.tpl)
+  does. It turns off KubePrism, a load balancer that Talos runs on
+  every node in front of the Kubernetes API, and that picks among the
+  cluster's endpoint and the Talos control plane nodes it learns of
+  through Talos's cluster discovery
+  ([KubePrism](https://docs.siderolabs.com/talos/v1.14/configure-your-talos-cluster/system-configuration/kubeprism)).
+  And the tenant cluster gets RBAC that lets nodes read
+  EndpointSlices, which a Talos control plane would grant itself
+  ([Talos](https://github.com/siderolabs/talos/blob/322dbaec6899773660400d44b533c0038314f0f7/internal/app/machined/pkg/controllers/k8s/internal/k8stemplates/talos.go),
+  [Cozystack](https://github.com/cozystack/cozystack/blob/55bb123cd7bebb97149fef49aba2f693421a8705/packages/apps/kubernetes/templates/talos/bootstrap-token-tenant-job.yaml)).
+- **A second step for the workers.** Kamaji's CA, the tenant control
+  plane's address and the bootstrap token exist only once Kamaji has
+  made the tenant control plane
+  ([Kamaji](https://github.com/clastix/cluster-api-control-plane-provider-kamaji/blob/f39811e34541f0badceb7946c25eb089230fa814/controllers/kamajicontrolplane_controller.go#L183-L201)),
+  so `clusterctl generate cluster` cannot fill them in: the workers'
+  `TalosConfigTemplate` is applied in a second step. It cannot be
+  changed afterwards
+  ([webhook](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/blob/e48ddd88a7f616fc133cdc73c537fd9ed3863360/api/v1beta1/talosconfigtemplate_webhook.go#L44)):
+  a new one under a new name, for a new CA or token too, rolls the
+  workers. Cozystack applies its template from a Job and names it by a
+  hash of its content, leaving the CAs and tokens out of the hash
+  ([Cozystack](https://github.com/cozystack/cozystack/blob/55bb123cd7bebb97149fef49aba2f693421a8705/packages/apps/kubernetes-nodes/templates/_talosconfigtemplate.tpl#L1-L34)),
+  and puts the token into the tenant cluster from another Job
+  ([token](https://github.com/cozystack/cozystack/blob/55bb123cd7bebb97149fef49aba2f693421a8705/packages/apps/kubernetes/templates/talos/bootstrap-token-tenant-job.yaml#L1-L25)).
+  The token must stay valid as long as machines are made from the
+  template, and it is on every worker's disk. Whether the cluster can
+  be applied in one step instead, with a CA made beforehand, which
+  Kamaji keeps
+  ([Kamaji](https://github.com/clastix/kamaji/blob/e3935ec425d6ecdba886ce5224c910591d30a4b0/internal/resources/ca_certificate.go#L97-L121)),
+  a fixed address and the token applied by a ClusterResourceSet, is to
+  be checked.
+- **The certificate signer.** Every Talos node serves Talos's API, and
+  a worker gets the certificate for it from trustd, a Talos service on
+  the control plane nodes
+  ([Talos](https://github.com/siderolabs/talos/blob/322dbaec6899773660400d44b533c0038314f0f7/internal/app/machined/pkg/controllers/secrets/api.go#L355-L420)).
+  Kamaji runs no trustd. Without one, the worker joins the cluster,
+  but its boot sequence does not complete, and it reboots after
+  Talos's 70-minute boot timeout, again and again
+  ([timeout](https://github.com/siderolabs/talos/blob/322dbaec6899773660400d44b533c0038314f0f7/pkg/machinery/constants/constants.go#L1045-L1046),
+  [boot](https://github.com/siderolabs/talos/blob/e3d06c54ff647f9d532478881b710e6d02f25853/internal/app/machined/pkg/runtime/v1alpha1/v1alpha1_sequencer_tasks.go#L337-L418),
+  [Kamaji guide](https://github.com/clastix/kamaji/blob/71434957f64606832018f7d0d90265c702913a0c/docs/content/guides/talos-workers.md)).
+  A signer answers in trustd's place, as a sidecar of the tenant
+  control plane. Two exist. The YAML above runs the experimental
+  [talos-csr-signer](https://github.com/clastix/talos-csr-signer/blob/3b434408954012ee5cc7fe3736166f9b02b58871/README.md)
+  of Kamaji's authors
+  ([sidecar](https://github.com/clastix/talos-csr-signer/blob/3b434408954012ee5cc7fe3736166f9b02b58871/docs/sidecar-deployment.md)).
+  Kamaji's own guide for Talos workers, still an open [pull
+  request](https://github.com/clastix/kamaji/pull/1444), uses another,
+  kamaji-trustd, in the same place. talos-csr-signer's Secrets hold the
+  Talos CA, the token, and the signer's certificate, made with
+  cert-manager from the Talos CA; whoever can read them can mint
+  certificates for the workers' Talos API. The signer's certificate
+  must name the address at which the workers reach it, the tenant
+  control plane's IP, because a worker checks the certificate against
+  the address it dials
+  ([Talos](https://github.com/siderolabs/talos/blob/e3d06c54ff647f9d532478881b710e6d02f25853/pkg/machinery/client/resolver/roundrobin.go#L72-L84)).
+  So the template either fixes that address before the cluster is
+  made, as the signer's guide does with a MetalLB address
+  ([certificate](https://github.com/clastix/talos-csr-signer/blob/3b434408954012ee5cc7fe3736166f9b02b58871/docs/sidecar-deployment.md#L106-L108),
+  [address](https://github.com/clastix/talos-csr-signer/blob/3b434408954012ee5cc7fe3736166f9b02b58871/docs/sidecar-deployment.md#L164-L173)),
+  or has the certificate issued once the Service has its address.
+  talos-csr-signer publishes its image only under the tag `latest`
+  ([workflow](https://github.com/clastix/talos-csr-signer/blob/3b434408954012ee5cc7fe3736166f9b02b58871/.github/workflows/latest.yml)),
+  so the template pins the image by digest, or builds it from a pinned
+  commit, as Cozystack does
+  ([Cozystack](https://github.com/cozystack/cozystack/blob/55bb123cd7bebb97149fef49aba2f693421a8705/packages/apps/kubernetes/images/talos-csr-signer/Dockerfile)).
+
+[Cozystack](https://github.com/cozystack/cozystack) runs Kamaji with
+Talos workers on KubeVirt or Proxmox virtual machines, with a
+hand-built worker configuration and talos-csr-signer
+([cluster](https://github.com/cozystack/cozystack/blob/55bb123cd7bebb97149fef49aba2f693421a8705/packages/apps/kubernetes/templates/cluster.yaml),
+[workers](https://github.com/cozystack/cozystack/blob/55bb123cd7bebb97149fef49aba2f693421a8705/packages/apps/kubernetes-nodes/templates/_talosconfigtemplate.tpl)).
+Its infrastructure kinds are among those Kamaji's provider names, so it
+needs no feature gate.
+
+### The control plane endpoint
+
+A `MeshiCluster`'s endpoint comes from one of three places:
+
+- **You give it**: a DNS name or an address in front of the control
+  plane hosts, a virtual IP that kube-vip or Talos moves between them,
+  or a load balancer you run. Talos can also move a Hetzner Cloud
+  floating IP
+  ([Talos](https://github.com/siderolabs/talos/blob/e3d06c54ff647f9d532478881b710e6d02f25853/pkg/machinery/config/types/network/hcloud_vip.go#L20-L21)).
+  Which of these work between Hetzner servers is to be tested.
+- **The control plane provider writes it.** Kamaji writes the address
+  of the Service in front of the tenant control plane
+  ([Kamaji](https://github.com/clastix/kamaji/blob/e3935ec425d6ecdba886ce5224c910591d30a4b0/api/v1alpha1/tenantcontrolplane_funcs.go#L59-L90)).
+- **meshi makes it**, later. CAPH, for example, puts a Hetzner Cloud
+  load balancer in front of the control plane servers
+  ([CAPH](https://github.com/syself/cluster-api-provider-hetzner/blob/a0aa0442394a25442ed477ac24c2209847a2d3c8/docs/caph/02-topics/05-baremetal/05-load-balancer-targets.md));
+  meshi could do the same through ump. Whether and how is open.
+
+A `MeshiCluster` accepts an empty endpoint, writes none it did not
+make, and is ready once host and port are set; another party may set
+them after the object is created. It does not wait for the
+`Cluster`'s endpoint, although the contract advises that for providers
+that do not make the endpoint
+([contract](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/docs/book/src/developer/providers/contracts/infra-cluster.md#L251-L252)):
+with Kamaji that wait would never end. Kamaji's provider waits for the
+`Cluster`'s endpoint, and then for the cluster's infrastructure,
+before it initializes the control plane
+([Kamaji](https://github.com/clastix/cluster-api-control-plane-provider-kamaji/blob/f39811e34541f0badceb7946c25eb089230fa814/controllers/kamajicontrolplane_controller.go#L248-L262)).
+Until the control plane is initialized, Cluster API takes the
+`Cluster`'s endpoint only from a ready infrastructure cluster
+([Cluster API](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/core/reconcilers/cluster/cluster_controller_phases.go#L210-L228));
+from the control plane provider it takes it only afterwards
+([Cluster API](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/core/reconcilers/cluster/cluster_controller_phases.go#L318-L341)).
+CAPH's `HetznerCluster` without a load balancer is ready the same way,
+once host and port are set
+([CAPH](https://github.com/syself/cluster-api-provider-hetzner/blob/a0aa0442394a25442ed477ac24c2209847a2d3c8/controllers/hetznercluster_controller.go#L347-L357)).
+
+A `MeshiCluster` that another system manages is left alone. Cluster
+API marks such an object with `cluster.x-k8s.io/managed-by`: its
+[contract](https://cluster-api.sigs.k8s.io/developer/providers/contracts/infra-cluster)
+calls it a label, its
+[code](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/util/annotations/helpers.go#L38-L41)
+checks an annotation.
+
+### Bootstrap data
+
+The bootstrap provider writes each machine's bootstrap data into a
+Secret: cloud-config for kubeadm, RKE2 or K3s, Ignition for kubeadm on
+Flatcar, a Talos machine configuration for Talos. meshi does not read
+or change it, and does not guess its kind. The Secret's `format` key
+says it where the provider writes one, and the machine template's
+`bootstrapFormat` where it does not: Talos's provider writes only the
+data itself
+([source](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/blob/e48ddd88a7f616fc133cdc73c537fd9ed3863360/controllers/secrets.go#L168-L204)).
+
+ump writes it next to the new system as a NoCloud seed. NoCloud is
+how cloud-init reads its data from the machine itself: from a small
+vfat or ISO 9660 filesystem labeled `cidata`, or from a seed directory
+in the installed system
+([cloud-init](https://github.com/canonical/cloud-init/blob/72073b0b1d7c65a16a016f9d75d123df1425dde0/cloudinit/sources/DataSourceNoCloud.py#L27-L59)).
+For cloud-init, ump writes either. Talos's `nocloud` platform reads a
+volume with the same label at the first boot. Talos documents a CD-ROM
+or USB volume
+([nocloud](https://docs.siderolabs.com/talos/v1.14/platform-specific-installations/cloud-platforms/nocloud));
+its
+[code](https://github.com/siderolabs/talos/blob/e3d06c54ff647f9d532478881b710e6d02f25853/internal/app/machined/pkg/runtime/v1alpha1/platform/internal/blockutils/blockutils.go#L31-L60)
+also matches a partition, so for Talos ump writes a small partition
+labeled `cidata`. Whether that works on real servers is to be tested.
+Flatcar's Ignition file comes later.
+
+Next to the data, the seed carries meta-data that meshi writes for the
+machine: an instance ID, a hostname of its own and its provider ID.
+cloud-init renders kubeadm's cloud-config as a template, so a kubeadm
+configuration can take the node's name or the kubelet's provider ID
+from that meta-data
+([Cluster API](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/bootstrap/kubeadm/pkg/cloudinit/cloudinit.go#L35),
+[Metal3](https://github.com/metal3-io/cluster-api-provider-metal3/blob/38d25da3dd0d7f49f60a5e661704642166212518/docs/api.md#L146-L172)),
+and Talos's `nocloud` platform takes the hostname from it
+([Talos](https://github.com/siderolabs/talos/blob/e3d06c54ff647f9d532478881b710e6d02f25853/internal/app/machined/pkg/runtime/v1alpha1/platform/nocloud/nocloud.go#L40-L57)).
+
+The bootstrap data holds the cluster's secrets. meshi never logs it.
+A later step may serve it once per machine from a short-lived address
+instead of leaving it on the disk, once Talos and cloud-init have been
+shown to fetch it that way.
+
+On Hetzner Robot and Hetzner Cloud, servers are installed from the
+rescue system at first. Hetzner Cloud servers may later be rebuilt
+from an image with user data instead: Hetzner's Go client can pass
+user data to a rebuild
+([changelog](https://github.com/hetznercloud/hcloud-go/blob/5aa96c837ce5cd8517420eb6a7430d31ebd01c51/CHANGELOG.md#L256-L266)),
+and CAPH's server recycling rebuilds servers that way
+([CAPH](https://github.com/syself/cluster-api-provider-hetzner/blob/a0aa0442394a25442ed477ac24c2209847a2d3c8/docs/caph/02-topics/06-advanced/05-server-recycling.md#L38-L41)).
+Either way the last check of an installation needs no SSH into the new
+system: Talos has no shell and is managed through its API only
+([Talos](https://github.com/siderolabs/talos/blob/322dbaec6899773660400d44b533c0038314f0f7/README.md)).
+
+### Provider IDs
+
+Cluster API matches a node to its machine only by the provider ID: the
+node's `spec.providerID` must equal the machine's
+([Cluster API](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/core/reconcilers/machine/machine_controller_noderef.go#L227-L245)).
+Until it does, the machine has no node. Who sets it:
+
+- **The kubelet**, where the bootstrap data gives each machine its own
+  value: a kubeadm configuration can take it from the seed's meta-data
+  ([bootstrap data](#bootstrap-data)).
+- **A cloud controller manager**, where one runs, such as Hetzner's.
+- **meshi**, otherwise: it is meant to set the provider ID on the Node
+  in the workload cluster once the node has registered, finding the
+  node by the hostname it put into the meta-data, as the Metal3
+  provider does
+  ([Metal3](https://github.com/metal3-io/cluster-api-provider-metal3/blob/38d25da3dd0d7f49f60a5e661704642166212518/baremetal/metal3machine_manager.go#L2383-L2454)).
+  A node's provider ID can be set once, from empty, and not changed
+  afterwards
+  ([Kubernetes](https://github.com/kubernetes/kubernetes/blob/b63bb470f728d1215ebf2aa9c11c91ca3cdcd210/pkg/apis/core/validation/validation.go#L8235-L8239)).
+
+Talos workers under Kamaji need meshi for it. Their configuration is
+the same for every machine, so it carries no provider ID; Talos's
+kubelet does not take the one its `nocloud` platform reads
+([kubelet](https://github.com/siderolabs/talos/blob/e3d06c54ff647f9d532478881b710e6d02f25853/internal/app/machined/pkg/controllers/k8s/kubelet_spec.go#L145-L148));
+and Talos's own cloud controller manager needs access to Talos's API
+on control plane nodes, which a Kamaji cluster does not have
+([Talos CCM](https://github.com/siderolabs/talos-cloud-controller-manager/blob/a768fee07d7ea5fcffc418db1e70b5a6316c60dc/docs/install.md#L17-L33)).
+
+Hetzner's cloud controller manager accepts only `hcloud://` and
+`hrobot://` provider IDs ([provider
+IDs](https://github.com/hetznercloud/hcloud-cloud-controller-manager/blob/4d4cc1dd6ee98d0cc23b7ad42745e59b73da87d6/docs/explanation/provider-id.md)),
+and finds a node without one by its name, which must then equal the
+server's name at Hetzner
+([instances](https://github.com/hetznercloud/hcloud-cloud-controller-manager/blob/4d4cc1dd6ee98d0cc23b7ad42745e59b73da87d6/internal/instance/instances.go#L130-L171));
+CAPH renames Robot servers after their nodes for that
+([CAPH](https://github.com/syself/cluster-api-provider-hetzner/blob/a0aa0442394a25442ed477ac24c2209847a2d3c8/pkg/services/baremetal/host/host.go#L2134-L2135)).
+So the format meshi gives its machines, `meshi://<type>/<server-id>`
+or Hetzner's own on Hetzner hosts, decides whether Hetzner's cloud
+controller manager can run in the cluster ([open questions](roadmap.md#open-questions)).
+
+### Failure domains
+
+Failure domains spread a cluster's control plane machines. The kubeadm
+and Talos control plane providers pick them from the `Cluster`'s list
+([kubeadm](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/controlplane/kubeadm/pkg/control_plane.go#L189-L203),
+[Talos](https://github.com/siderolabs/cluster-api-control-plane-provider-talos/blob/d0a543f08d50374496c46fca6eedf702de037af3/controllers/controlplane.go#L119-L160)),
+which Cluster API copies from the infrastructure cluster
+([Cluster API](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/core/reconcilers/cluster/cluster_controller_phases.go#L230-L239)).
+So a `MeshiCluster` is meant to list the locations its control planes
+may use as failure domains
+([contract](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/docs/book/src/developer/providers/contracts/infra-cluster.md#L280-L306)).
+A `MeshiMachine` must be placed in the failure domain its `Machine`
+names
+([contract](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/docs/book/src/developer/providers/contracts/infra-machine.md#L230-L246)):
+it adds the location to its template's host selector, and waits while
+no such host is `Available`. A template whose selector names one
+location, as the kubeadm sketch above does, suits only a cluster
+without failure domains.
+
+### Addresses and ports
+
+A machine reports its server's addresses. Talos's control plane
+provider reaches the control plane hosts at them
+([source](https://github.com/siderolabs/cluster-api-control-plane-provider-talos/blob/d0a543f08d50374496c46fca6eedf702de037af3/controllers/taloscontrolplane_controller.go#L963-L1041)).
+
+| From | To | Port | With |
+|---|---|---|---|
+| the hosts | the control plane endpoint | the endpoint's | every combination |
+| the hosts | Kamaji's konnectivity server | 8132 ([Kamaji](https://github.com/clastix/kamaji/blob/e3935ec425d6ecdba886ce5224c910591d30a4b0/docs/content/concepts/konnectivity.md)) | Kamaji |
+| Talos workers | the signer in trustd's place | 50001 ([signer](https://github.com/clastix/talos-csr-signer/blob/3b434408954012ee5cc7fe3736166f9b02b58871/docs/sidecar-deployment.md)) | Kamaji with Talos workers |
+| the management cluster | Talos's API on the control plane hosts | 50000 ([ports](https://github.com/siderolabs/talos/blob/e3d06c54ff647f9d532478881b710e6d02f25853/pkg/machinery/constants/constants.go#L544-L559)) | Talos control planes |
+
+Konnectivity is a tunnel that an agent on each node opens to the
+control plane. Through it the API server reaches the nodes for `exec`,
+logs and port forwards where it cannot reach them directly, for
+example across networks
+([Kamaji](https://github.com/clastix/kamaji/blob/e3935ec425d6ecdba886ce5224c910591d30a4b0/docs/content/concepts/konnectivity.md)).
+
+With Kamaji the management cluster gives the tenant control planes an
+address the hosts reach: a Service of type LoadBalancer (a cloud load
+balancer, or MetalLB with addresses the hosts can reach) or node ports
+([Kamaji](https://github.com/clastix/kamaji/blob/e3935ec425d6ecdba886ce5224c910591d30a4b0/api/v1alpha1/types.go#L37-L38)).
+Which of these work with Hetzner's networks is to be tested, and the
+docs will say which setups were.
+
+The [roadmap](roadmap.md#step-2-provisioning) has the plan: the
+targets, the support matrix, what meshi provides and the open
+questions.
 
 ## See also
 
