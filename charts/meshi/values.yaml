@@ -147,8 +147,9 @@ api:
       bootstrap:
         # -- Create this user as the first administrator (`user-admin` and
         # `admin` in all namespaces), with a one-time password in the Secret
-        # `meshi-auth-bootstrap`, on an installation without local users.
-        # Remove it once real role bindings exist.
+        # `meshi-auth-bootstrap`, on a fresh installation (no local user,
+        # and no role binding that gives `access.manage`). Remove it once
+        # real role bindings exist.
         username: ""
       mfa:
         # -- Require TOTP for local users (PCI DSS 8.4).
@@ -165,7 +166,7 @@ api:
         # -- Earlier passwords a new one may not repeat (0-24).
         history: 4
         # -- Passwords expire after this long (1 to 365 days); 0s: never,
-        # which needs MFA to meet PCI DSS 8.3.9.
+        # which is below its floor (PCI DSS 8.3.9) when MFA is off.
         maxAge: 0s
         # -- How long a temporary password from a reset or the bootstrap
         # works (1h-168h).
@@ -184,10 +185,10 @@ api:
     # requireACR, maxAuthAge, logout, extraScopes, extraAuthParams,
     # caConfigMap: {name, key}}`, with exactly one preset of `google`,
     # `github`, `entra`, `gitlab`, `okta`, `keycloak` and `oidc`
-    # (docs/identity-providers.md). The client secret is a Secret in the
-    # release's namespace; `caConfigMap` names a ConfigMap there with the CA
-    # bundle of a provider with a private CA. The redirect URI to register
-    # at the provider is `<publicURL>/auth/callback/<id>`.
+    # (docs/authentication.md#identity-providers). The client secret is a
+    # Secret in the release's namespace; `caConfigMap` names a ConfigMap
+    # there with the CA bundle of a provider with a private CA. The redirect
+    # URI to register at the provider is `<publicURL>/auth/callback/<id>`.
     identityProviders: []
     # - id: corp
     #   displayName: Example Corp

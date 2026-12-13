@@ -22,21 +22,24 @@ For operators who install meshi and keep its inventory.
 | [Getting started](getting-started.md) | A tutorial: install the chart, sign in to the UI, add a Hetzner Cloud account in the UI and a Hetzner Robot account with YAML, see the hosts, put one in maintenance, run a refresh and follow it, label hosts, clean up. |
 | [Cluster API](cluster-api.md) | A management cluster with meshi: clusterctl's configuration, `clusterctl init --infrastructure meshi`, the API tokens, accounts, preparing hosts, upgrading and removing, Helm instead, a build that is not released; what works today, and how clusters will be made from the inventory in step 2. |
 | [Concepts](concepts.md) | Accounts and hosts, the sync worker and when it syncs, phases, operations and how they are requested, the requests meshi makes by itself, hardware sources and their precedence, labels, ownership and deletion, what meshi never does by itself, what step 2 will do with hosts. |
-| [Installation](install.md) | Helm install, upgrade and uninstall; the values that matter; namespaces; exposing the UI (port-forward, Ingress, an authenticating proxy); clusterctl's provider configuration. |
+| [Installation](install.md) | Helm install, upgrade and uninstall; the values that matter; namespaces; exposing the UI (port-forward, Ingress, an authenticating proxy); production sign-in for people; upgrading to the release with sign-in; clusterctl's provider configuration. |
+| [The Helm chart](helm.md) | What the chart renders and when, its flags, CRDs and tokens across upgrades, sign-in settings (`auth.yaml`, client secrets, private CAs) and what the chart refuses, the rights it gives, metrics, network policy, accounts from values, GitOps and static manifests, an index of every value. |
+| [Authentication](authentication.md) | Who may sign in and what they may do: the shared tokens, sign-in sessions with `publicURL`, roles and permissions per namespace, role bindings, sessions and their limits, local users (passwords, two-factor authentication, lockout, resets), the first administrator, identity providers (Google, GitHub, Entra ID, GitLab, Okta, Keycloak, Auth0, generic OIDC) and test sign-in, auth mode `none` behind oauth2-proxy, runbooks, troubleshooting. |
 | [ISP accounts](accounts.md) | Per provider: which credentials, how to create them, the Secret's keys, rate limits and sync intervals, hardware facts. Creating accounts (kubectl, the UI, the API), their settings, checking them, syncing now, pausing, rotating credentials, deleting; setting up SSH inspection and host keys; accounts in GitOps. |
 | [Hosts](hosts.md) | The inventory with kubectl, the API and the UI: columns, finding hosts by labels and selectors, maintenance, descriptions, labels, operations (what each does at Hetzner, when one is refused, `kubectl annotate`, following and withdrawing them, events), hardware facts, missing hosts, removing a host. |
-| [Web UI](ui.md) | A tour: signing in, the hosts table, filters and bulk actions, the host page, accounts, roles, themes. |
-| [Security](security.md) | API tokens and roles, `--auth-mode none` behind a proxy, TLS, browser security headers, Kubernetes RBAC, where secrets are and who reads them, the `url` setting and outbound requests, SSH inspection's trust model, the safety rails of operations, network exposure. |
-| [Troubleshooting](troubleshooting.md) | Where to look (status, events, logs, metrics), then symptoms and their causes: an account that is not Ready or not Synced, rate limits, hosts stuck Pending or Missing, operations that are refused or fail, inspections that fail, an API or UI that does not sign in, refuses changes or does not update live. |
+| [Web UI](ui.md) | A tour: signing in (a token, or a provider or local user with two-factor authentication), the top bar and user menu, the hosts table, filters and bulk actions, the host page, accounts, the administration of users, role bindings, sessions and identity providers, what each role may do per namespace, themes. |
+| [Security](security.md) | What is at stake, sign-in and its threats, API tokens, roles and escalation, sessions and cookies, cross-site requests, the Host check, throttles and lockout, the keyring, the audit log, `--auth-mode none` behind a proxy, TLS, browser security headers, Kubernetes RBAC and rights in meshi's namespace, where secrets are and who reads them, the `url` setting and outbound requests, SSH inspection's trust model, the safety rails of operations, network exposure, known limits. |
+| [Troubleshooting](troubleshooting.md) | Where to look (status, events, logs, metrics), then symptoms and their causes: an account that is not Ready or not Synced, rate limits, hosts stuck Pending or Missing, operations that are refused or fail, inspections that fail, an API or UI that does not sign in, refuses changes or does not update live, sign-in with sessions and providers. |
 
 ## Reference
 
 | Document | What it covers |
 |---|---|
-| [REST API](api.md) | Every endpoint of the inventory API, its objects, errors and the event stream. The machine-readable description is served at `/api/v1/openapi.yaml` (source: `internal/apiserver/openapi.yaml`). |
-| [Resource reference](reference.md) | Every field of `MeshiAccount` and `MeshiHost`, their printer columns and conditions, labels and annotations, the events meshi records, the Secrets accounts use, owner references and names. |
-| [Helm chart values](../charts/meshi/README.md) | Every value of the chart, with its default. |
-| [Flags](design.md#flags-meshi) | The `meshi` binary's command line. |
+| [REST API](api.md) | Every endpoint of the API: credentials, roles and permissions, errors, the inventory, the event stream, sign-in, the own session, and the access routes (users, role bindings, sessions, identity providers). The machine-readable description is served at `/api/v1/openapi.yaml` (source: `internal/apiserver/openapi.yaml`). |
+| [Resource reference](reference.md) | Every field of `MeshiAccount`, `MeshiHost`, `MeshiUser`, `MeshiRoleBinding` and `MeshiSession` and of `auth.yaml`, their printer columns and conditions, labels and annotations, the events meshi records, the Secrets, owner references and names, the flags, audit events, metrics, error codes and password rules. |
+| [Helm chart values](../charts/meshi/README.md) | Every value of the chart, with its default; [the chart](helm.md#values) groups them and says where each is explained. |
+| [Flags](reference.md#flags) | The `meshi` binary's command line. |
+| [Third-party notices](../THIRD_PARTY_NOTICES.md) | Material from others that meshi contains, with its licence. |
 
 ## Building meshi
 
@@ -44,7 +47,7 @@ For contributors.
 
 | Document | What it covers |
 |---|---|
-| [Design](design.md) | Architecture: principles, objects, components, the sync worker, the host controller, inspection, the API server, the UI, testing, conventions. |
+| [Design](design.md) | Architecture: principles, objects, components, the sync worker, the host controller, inspection, the API server, the UI, authentication, flags, testing, conventions. |
 | [Development](development.md) | Toolchain, `make` targets, the local dev stack (`make dev`: a Kubernetes API server, fake Hetzner APIs and meshi on your machine), tests (unit, envtest, UI, end to end, Helm), releasing. |
 | [UI development](../ui/README.md) | The web UI's stack, scripts and tests. |
 | [Brand](brand.md) | Benihime, meshi's mascot; the UI's pictures and where they live, colors and theme tokens, type, voice, making new pictures. |
@@ -73,11 +76,14 @@ For contributors.
 - `internal/apiserver/openapi.yaml`: the API's machine-readable
   description; [api.md](api.md) is its readable form and the two change
   together.
+- `THIRD_PARTY_NOTICES.md`: material from others in meshi's tree, with
+  its licence.
 - Go doc comments: the code's own reference (`go doc`).
 
 A change that users see changes its documentation in the same pull
-request: a new field in `reference.md`, a new endpoint in `api.md` and
-`openapi.yaml`, a new value in the chart's README, a new flag in
-`design.md`. Examples use made-up names and the documentation address
-ranges (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32),
-never real accounts, servers or addresses.
+request: a new field, flag, audit event, metric or error code in
+`reference.md`, a new endpoint in `api.md` and `openapi.yaml`, a new
+value in the chart's README and in `helm.md`. Examples use made-up
+names and the documentation address ranges (192.0.2.0/24,
+198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32), never real accounts,
+servers, addresses or secrets.

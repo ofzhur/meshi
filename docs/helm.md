@@ -8,21 +8,25 @@ SPDX-License-Identifier: Apache-2.0
 
 `charts/meshi`, published as `oci://ghcr.io/ofzhur/charts/meshi`, is
 how meshi is installed; clusterctl's components are rendered from it
-too. This page says what the chart makes, how its CRDs, tokens and
-accounts behave across upgrades, and how to use it with GitOps.
-[Installation](install.md) is the how-to; [the chart's
-README](../charts/meshi/README.md) lists every value.
+too. This page says what the chart makes, how its CRDs, tokens,
+sign-in settings and accounts behave across upgrades, and how to use it
+with GitOps. [Installation](install.md) is the how-to; [the chart's
+README](../charts/meshi/README.md) describes every value, and
+[Values](#values) below says where each is explained.
 
 ## What it renders
 
 | Object | Name (release `meshi`) | When |
 |---|---|---|
-| CustomResourceDefinition | `meshiaccounts.infrastructure.cluster.x-k8s.io`, `meshihosts.infrastructure.cluster.x-k8s.io` | `crds.install` (default) |
+| CustomResourceDefinition | `meshiaccounts.infrastructure.cluster.x-k8s.io`, `meshihosts.infrastructure.cluster.x-k8s.io`, and of sign-in `meshiusers.auth.meshi.zhurko.de`, `meshirolebindings.auth.meshi.zhurko.de`, `meshisessions.auth.meshi.zhurko.de` | `crds.install` (default) |
 | ServiceAccount | `meshi` | `serviceAccount.create` (default); with `create: false`, `serviceAccount.name` names yours |
 | ClusterRole and ClusterRoleBinding | `meshi-manager` | `rbac.create`, without `watchNamespaces` (or `rbac.scope: cluster`) |
 | Role and RoleBinding in each watched namespace | `meshi-manager` | `rbac.create` with `watchNamespaces` (or `rbac.scope: namespaced`) |
 | Role and RoleBinding in the release's namespace | `meshi-leader-election` | `rbac.create` |
 | Secret | `meshi-api-tokens` | `api.auth.mode: token` without `api.auth.existingSecret` |
+| ConfigMap | `meshi-auth` (key `auth.yaml`) | `api.auth.publicURL` |
+| Role and RoleBinding in the release's namespace | `meshi-auth` | `rbac.create`, auth mode `token` with `api.auth.publicURL` or `api.auth.existingConfigMap` |
+| ClusterRole | `meshi-auth-admin`, `meshi-auth-viewer`, `meshi-auth-binding-editor` | as the Role `meshi-auth` |
 | Deployment | `meshi` | always |
 | Service | `meshi` (port `http` 80, `metrics` 8082 when asked for) | always |
 | Ingress | `meshi` | `ingress.enabled` |
@@ -57,15 +61,25 @@ flags of [the design](design.md#flags-meshi):
 --max-concurrent-operations=4        maxConcurrentOperations
 --auth-mode=token                    api.auth.mode
 --tokens-dir=/etc/meshi/tokens       the tokens Secret, mounted read-only (token mode)
+--tokens-dir=                        no shared tokens (api.auth.tokens.enabled false)
+--allowed-hosts=meshi,...            the Service's names, localhost, 127.0.0.1, ::1, the Ingress hosts,
+                                     publicURL's host and api.allowedHosts
+--trusted-proxies=a,b                api.trustedProxies, when set
+--proxy-user-header=X-Forwarded-Email  api.auth.proxyUserHeader, when set (auth mode none)
+--auth-config=/etc/meshi/auth/auth.yaml  with api.auth.publicURL or api.auth.existingConfigMap
+--system-namespace=$(POD_NAMESPACE)  with --auth-config: where users, bindings, sessions and sign-in Secrets live
 ```
 
-and `extraArgs` after them. The pod runs as user and group 65532,
+and `extraArgs` after them. [Flags](reference.md#flags) explains
+each. The pod runs as user and group 65532,
 non-root, with a read-only root file system (and an `emptyDir` on
 `/tmp`), no capabilities, no privilege escalation and the
 `RuntimeDefault` seccomp profile: the Pod Security Standard
 `restricted`. The pod template carries a checksum of the tokens Secret
-the chart renders, so an upgrade that changes it restarts meshi (meshi
-also re-reads the token files by itself when they change).
+the chart renders (`checksum/tokens`) and of its `auth.yaml`
+(`checksum/auth`), so an upgrade that changes either restarts meshi
+(meshi also reads the token files and `auth.yaml` again by itself when
+they change).
 
 ## CRDs
 
@@ -123,7 +137,95 @@ is set and `networkPolicy.apiFrom` names who may reach the API port
 (your authenticating proxy), or `api.auth.allowUnrestrictedNone: true`
 says that something else limits who reaches meshi. Its notes then tell
 you to open the UI through the proxy, not through a port-forward,
-which would skip it.
+which would skip it. `api.auth.proxyUserHeader` names the header in
+which the proxy names the person, for the audit log; it needs
+`api.trustedProxies` and gives no role.
+
+## Sign-in
+
+With the chart's defaults meshi takes shared tokens only, as in the
+quick start: the chart renders no `auth.yaml`, no ConfigMap and no
+sign-in Role. `api.auth.publicURL` turns sign-in sessions on, with
+identity providers (`api.auth.identityProviders`) and local users
+(`api.auth.local`). [Authentication](authentication.md) is the how-to;
+this section says what the chart does with those values.
+
+- **`auth.yaml`.** The chart renders the values under `api.auth` into
+  the ConfigMap `meshi-auth`, key `auth.yaml` (kind `AuthConfig`,
+  [reference](reference.md#authyaml)), mounted read-only at
+  `/etc/meshi/auth/auth.yaml` and passed as `--auth-config`.
+  `api.allowedHosts` and `api.trustedProxies` go to the flags, not to
+  the file. meshi reads the file every 10 seconds; an upgrade that
+  changes it also rolls the pods (`checksum/auth`).
+- **Client secrets are not values.** Each provider names a Secret in
+  the release's namespace (`clientSecretRef: {name, key}`); the notes
+  print the `kubectl create secret` command for each.
+- **Private CAs.** A provider's `caConfigMap: {name, key}` is mounted at
+  `/etc/meshi/auth-ca/<id>/ca.crt` and becomes the provider's `caFile`.
+  The volume is optional: until the ConfigMap exists, that provider is
+  not ready and the rest works.
+- **Your own `auth.yaml`.** `api.auth.existingConfigMap` names a
+  ConfigMap in the release's namespace, with the key `auth.yaml`, that
+  you write ([auth.yaml without the chart's
+  values](authentication.md#authyaml-without-the-charts-values)). It is
+  mounted as optional: meshi runs with shared tokens only until it
+  exists, and the kubelet fills the volume within a minute or two after
+  you create or change it, without a restart. The chart renders the
+  sign-in Role for it. `publicURL`, `identityProviders`, `roleBindings`
+  and `local.enabled` then belong in that file; the chart refuses them
+  as values.
+- **Rights.** The Role `meshi-auth` lets meshi keep its users, role
+  bindings, sessions and sign-in Secrets in the release's namespace
+  ([Rights](#rights)). The three ClusterRoles are for people who manage
+  access with kubectl; the chart binds none of them.
+- **The CRDs** of sign-in come with the others (`crds.install`).
+
+The chart refuses to render, with a message that says what to change:
+
+- `api.auth.publicURL` that is not `https://` (plain `http://` only on
+  `localhost`, `127.0.0.1` or `[::1]`), or that has a path, a query, a
+  fragment or a user name;
+- `api.auth.publicURL` with `api.auth.mode: none`;
+- `api.auth.identityProviders`, `api.auth.local.enabled` or
+  `api.auth.roleBindings` without `api.auth.publicURL`;
+- `api.auth.local.bootstrap.username` without
+  `api.auth.local.enabled`;
+- `api.auth.tokens.enabled: false` without `publicURL` and a provider
+  or local users (nobody could sign in);
+- with `api.auth.publicURL`, an account in the release's namespace,
+  from `accounts` or through `defaultNamespace` and `watchNamespaces`:
+  that namespace holds meshi's users, sessions and sign-in Secrets;
+- `api.auth.existingConfigMap` together with `publicURL`,
+  `identityProviders`, `roleBindings` or `local.enabled`;
+- `api.auth.proxyUserHeader` in auth mode `token`, with
+  `api.auth.allowUnrestrictedNone`, or without `api.trustedProxies`;
+- two providers with the same `id`, a provider with no preset or more
+  than one, and a provider that would let anyone with an account at it
+  sign in: Google without `domains`, GitHub without `organizations`,
+  Entra ID with a tenant that is not one organization's, gitlab.com
+  without `groups`, Okta, Keycloak and generic OIDC without
+  `allowedGroups` (or `allowedEmailDomains` for OIDC) or
+  `restrictedByProvider: true`;
+- a role binding whose subject names a provider that is not in
+  `api.auth.identityProviders`.
+
+The notes Helm prints after an install or upgrade with `publicURL` say
+where to sign in, list the redirect URIs to register
+(`<publicURL>/auth/callback/<id>`) and the Secrets to create, show how
+to read the bootstrap user's one-time password, and warn about:
+
+- settings weaker than their floor ([Settings below their
+  floor](authentication.md#settings-below-their-floor));
+- providers without `maxAuthAge`, which may sign people in again from
+  their own session when meshi's ends;
+- an Ingress without `api.trustedProxies`;
+- a wildcard Ingress host, which `--allowed-hosts` cannot hold;
+- `networkPolicy.egress` with identity providers, which meshi must
+  reach on port 443.
+
+After every upgrade they also repeat that meshi answers only the names
+of `--allowed-hosts` (`421` for others) and that shared tokens shorter
+than 32 characters no longer work.
 
 ## Rights
 
@@ -146,6 +248,35 @@ The bindings name the chart's ServiceAccount, or `serviceAccount.name`
 with `serviceAccount.create: false`; without a name the chart refuses
 to render rather than bind meshi's rights to the namespace's `default`
 ServiceAccount.
+
+When meshi can turn sign-in sessions on (auth mode `token` with
+`api.auth.publicURL` or `api.auth.existingConfigMap`), the Role
+`meshi-auth` in the release's namespace adds:
+
+| API group | Resources | Verbs |
+|---|---|---|
+| `auth.meshi.zhurko.de` | `meshiusers`, `meshirolebindings`, `meshisessions` | get, list, watch, create, update, patch, delete |
+| `auth.meshi.zhurko.de` | `meshiusers/status`, `meshisessions/status` | get, update, patch |
+| `auth.meshi.zhurko.de` | `meshiusers/finalizers` | update |
+| `""` | `secrets` | get, create, update, patch, delete |
+
+The Secrets are the keyring, local users' credentials, the bootstrap
+and reset passwords, and the providers' client secrets; meshi reads
+them by name and never lists them. The ClusterRoles for people, to bind
+in the release's namespace with RoleBindings of your own:
+
+| ClusterRole | Gives |
+|---|---|
+| `meshi-auth-admin` | every verb on users, role bindings and sessions; get and delete on the Secrets `meshi-auth-keyring` and `meshi-auth-bootstrap` |
+| `meshi-auth-viewer` | get, list, watch on users and role bindings |
+| `meshi-auth-binding-editor` | every verb on role bindings |
+
+Kubernetes does not check what meshi's API checks (that nobody grants
+more than they hold), so `meshi-auth-binding-editor` and
+`meshi-auth-admin` amount to full control of meshi's access. Reading a
+reset's temporary password (`meshi-auth-resets-<uid>`) needs get on
+every Secret of the namespace, which neither gives
+([Rights in meshi's namespace](security.md#rights-in-meshis-namespace)).
 [Security](security.md#kubernetes-rbac) explains what each right is for
 and what rights on meshi's objects mean for your servers.
 
@@ -198,7 +329,9 @@ Things to know:
 ## Metrics
 
 meshi serves Prometheus metrics (controller-runtime's: reconciles,
-work queues, Go runtime) on port 8082 unless `metrics.enabled` is false.
+work queues, Go runtime; and meshi's own, `meshi_*`, listed in
+[Metrics](reference.md#metrics)) on port 8082 unless `metrics.enabled`
+is false.
 `metrics.service.enabled` adds the port to the Service;
 `metrics.serviceMonitor.enabled` makes a ServiceMonitor (and adds the
 port) when the cluster serves the Prometheus Operator's API, which
@@ -221,7 +354,10 @@ address but the link-local range (cloud metadata services); narrow it to
 your servers' networks and the ISP APIs' addresses, and set
 `apiServerTo` to the API server's addresses, as
 [security](security.md#the-url-setting-and-outbound-requests) advises.
-NetworkPolicies match addresses, not host names.
+NetworkPolicies match addresses, not host names. With identity
+providers, meshi must reach each one on port 443: keep their addresses
+inside `egress.to`, or add them in `egress.extraRules`, or the provider
+stays not ready.
 
 ## GitOps
 
@@ -299,8 +435,44 @@ $ helm template meshi oci://ghcr.io/ofzhur/charts/meshi --version 0.1.0 \
 
 Each release's `infrastructure-components.yaml` for clusterctl is made
 this way by `hack/release-manifests.sh` (`make release-manifests`):
-with the namespace object (`createNamespace`), without tokens, without
-the test.
+with the namespace object (`createNamespace`), without tokens
+(`api.auth.existingSecret=meshi-api-tokens`), with the optional
+ConfigMap `meshi-auth` for sign-in (`api.auth.existingConfigMap=meshi-auth`,
+so the Role `meshi-auth` is there too), without the test. `VERSION`
+sets the chart's version and appVersion, and so the image tag;
+`IMAGE_REPOSITORY` and `IMAGE_TAG` override the image
+([A build that is not released](cluster-api.md#a-build-that-is-not-released)).
+
+## Values
+
+[The chart's README](../charts/meshi/README.md) describes every value,
+with its type and default; `make chart-docs` writes it from
+`values.yaml`. This index says where each is explained.
+
+| Values | Where |
+|---|---|
+| `nameOverride`, `fullnameOverride`, `commonLabels` | the objects' names and labels: [What it renders](#what-it-renders) |
+| `image.repository`, `image.tag`, `image.digest`, `image.pullPolicy`, `imagePullSecrets` | [The Deployment](#the-deployment) |
+| `replicaCount`, `leaderElection.enabled` | [The Deployment](#the-deployment); the API and the UI run in every replica, the sync worker and the operations in the leader only |
+| `watchNamespaces`, `defaultNamespace`, `defaultSyncInterval`, `maxConcurrentOperations`, `extraArgs`, `extraEnv` | [The Deployment](#the-deployment) and [Flags](reference.md#flags) |
+| `api.auth.mode`, `api.auth.existingSecret`, `api.auth.allowUnrestrictedNone`, `api.auth.proxyUserHeader`, `api.auth.tokens.enabled`, `api.auth.tokens.uiSignIn` | [The API tokens](#the-api-tokens) and [Sign-in methods](authentication.md#sign-in-methods) |
+| `api.allowedHosts`, `api.trustedProxies` | `--allowed-hosts` and `--trusted-proxies`: [The Host check](security.md#the-host-check), [Turning sign-in on](authentication.md#turning-sign-in-on) |
+| `api.auth.publicURL`, `api.auth.existingConfigMap` | [Sign-in](#sign-in) |
+| `api.auth.sessions.idleTimeout`, `api.auth.sessions.absoluteTimeout`, `api.auth.sessions.maxPerUser`, `api.auth.sessions.keyRotationInterval`, `api.auth.users.inactiveAfter`, `api.auth.throttle.failuresPerAddress`, `api.auth.audit.reads` | `auth.yaml`'s fields of the same names: [auth.yaml](reference.md#authyaml) |
+| `api.auth.local.enabled`, `api.auth.local.bootstrap.username`, `api.auth.local.mfa.required`, `api.auth.local.password.minLength`, `api.auth.local.password.maxLength`, `api.auth.local.password.composition`, `api.auth.local.password.history`, `api.auth.local.password.maxAge`, `api.auth.local.password.temporaryLifetime`, `api.auth.local.lockout.attempts`, `api.auth.local.lockout.duration`, `api.auth.local.hash.algorithm` | [auth.yaml](reference.md#authyaml) and [Local users](authentication.md#local-users) |
+| `api.auth.identityProviders` | [Identity providers in auth.yaml](reference.md#identity-providers-in-authyaml) and [Identity providers](authentication.md#identity-providers); `caConfigMap` is the chart's: [Sign-in](#sign-in) |
+| `api.auth.roleBindings` | [Role bindings](authentication.md#role-bindings) |
+| `service.type`, `service.port`, `service.annotations` | the Service: [What it renders](#what-it-renders) |
+| `metrics.enabled`, `metrics.service.enabled`, `metrics.serviceMonitor.enabled`, `metrics.serviceMonitor.force`, `metrics.serviceMonitor.labels`, `metrics.serviceMonitor.interval`, `metrics.serviceMonitor.scrapeTimeout`, `metrics.serviceMonitor.relabelings`, `metrics.serviceMonitor.metricRelabelings` | [Metrics](#metrics) |
+| `ingress.enabled`, `ingress.className`, `ingress.annotations`, `ingress.hosts`, `ingress.tls` | [Installation](install.md); the hosts go to `--allowed-hosts` |
+| `serviceAccount.create`, `serviceAccount.name`, `serviceAccount.annotations`, `rbac.create`, `rbac.scope`, `rbac.extraRules` | [Rights](#rights) |
+| `crds.install`, `crds.keep` | [CRDs](#crds) |
+| `accounts`, `createNamespace` | [Accounts from values](#accounts-from-values), [Static manifests](#static-manifests) |
+| `resources`, `podSecurityContext`, `securityContext`, `livenessProbe`, `readinessProbe`, `terminationGracePeriodSeconds` | the container: [The Deployment](#the-deployment) |
+| `podAnnotations`, `podLabels`, `priorityClassName`, `nodeSelector`, `tolerations`, `affinity`, `topologySpreadConstraints`, `extraVolumes`, `extraVolumeMounts` | the pod, passed through as Kubernetes takes them |
+| `podDisruptionBudget.enabled`, `podDisruptionBudget.minAvailable`, `podDisruptionBudget.maxUnavailable` | the PodDisruptionBudget: [What it renders](#what-it-renders) |
+| `networkPolicy.enabled`, `networkPolicy.apiFrom`, `networkPolicy.metricsFrom`, `networkPolicy.egress.enabled`, `networkPolicy.egress.to`, `networkPolicy.egress.apiServerTo`, `networkPolicy.egress.apiServerPorts`, `networkPolicy.egress.sshPorts`, `networkPolicy.egress.extraRules` | [Network policy](#network-policy) |
+| `tests.image.repository`, `tests.image.tag`, `tests.image.pullPolicy` | the `helm test` pod |
 
 ## How the chart is checked
 

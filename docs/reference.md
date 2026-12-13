@@ -6,14 +6,18 @@ SPDX-License-Identifier: Apache-2.0
 
 # Resource reference
 
-Every field of meshi's custom resources, `MeshiAccount` and
-`MeshiHost`, with its type, default and validation, followed by their
-conditions, labels, annotations, events, Secrets, owner references and
-names.
-The types are defined in `api/v1alpha1`; the CRDs generated from them
-are in `config/crd/bases`. What the objects mean is in
-[concepts](concepts.md), how to work with them in [ISP
-accounts](accounts.md) and [hosts](hosts.md).
+Every field of meshi's custom resources, with its type, default and
+validation: `MeshiAccount` and `MeshiHost` of the inventory, and
+`MeshiUser`, `MeshiRoleBinding` and `MeshiSession` of sign-in. Then the
+sign-in configuration file `auth.yaml`, the conditions, labels,
+annotations, events, Secrets, owner references and names, and at the
+end meshi's flags, its audit events, its metrics and the API's error
+codes.
+The inventory types are defined in `api/v1alpha1`, the sign-in types in
+`api/auth/v1alpha1`; the CRDs generated from them are in
+`config/crd/bases`. What the objects mean is in
+[concepts](concepts.md) and [authentication](authentication.md), how to
+work with them in [ISP accounts](accounts.md) and [hosts](hosts.md).
 
 `kubectl explain` prints the same field descriptions from the
 installed CRDs:
@@ -21,6 +25,7 @@ installed CRDs:
 ```console
 $ kubectl explain meshiaccount.spec.inspection
 $ kubectl explain meshihost.status.hardware --recursive
+$ kubectl explain meshiuser.status --recursive
 ```
 
 ## Overview
@@ -36,7 +41,22 @@ $ kubectl explain meshihost.status.hardware --recursive
 | `spec` | required | required |
 | Created by | you | the sync worker |
 
-Both CRDs carry the label `cluster.x-k8s.io/provider:
+The sign-in kinds live in meshi's own namespace (`--system-namespace`,
+the pod's namespace), and meshi reads and writes them only once
+`auth.yaml` sets `publicURL` ([authentication](authentication.md)):
+
+| | `MeshiUser` | `MeshiRoleBinding` | `MeshiSession` |
+|---|---|---|---|
+| API version | `auth.meshi.zhurko.de/v1alpha1` | `auth.meshi.zhurko.de/v1alpha1` | `auth.meshi.zhurko.de/v1alpha1` |
+| Plural | `meshiusers` | `meshirolebindings` | `meshisessions` |
+| Short name | `muser` | `mrb` | `msess` |
+| Categories | `meshi-auth` | `meshi-auth` | `meshi-auth` |
+| Scope | namespaced | namespaced | namespaced |
+| Status subresource | yes | no | yes |
+| `spec` | required | required | required, immutable |
+| Created by | a user-admin, meshi at a provider sign-in, you | a user-admin, you | meshi at sign-in |
+
+All five CRDs carry the label `cluster.x-k8s.io/provider:
 infrastructure-meshi`, which clusterctl uses to find a provider's
 objects. The categories let you list them together:
 
@@ -45,6 +65,7 @@ $ kubectl get meshi                # every MeshiAccount and MeshiHost of the nam
 $ kubectl get meshi -A             # of all namespaces
 $ kubectl get cluster-api -A       # with every other Cluster API object
 $ kubectl get macct,mhost          # the same as kubectl get meshi
+$ kubectl -n meshi-system get meshi-auth   # every MeshiUser, MeshiRoleBinding and MeshiSession
 ```
 
 The types in the tables below are:
@@ -57,6 +78,7 @@ The types in the tables below are:
 | time | an RFC 3339 time as a string, in UTC: `2026-12-12T10:00:00Z` |
 | quantity | a Kubernetes quantity: `64Gi`, `512G`, `"512110190592"` (bytes) |
 | map | an object of string keys and string values |
+| list | a JSON array |
 
 ## MeshiAccount
 
@@ -138,6 +160,7 @@ status:
 | `Ready` | `False` | `UnsupportedType` | the type is not one this version of meshi takes (CRDs newer than the running meshi) |
 | `Ready` | `False` | `SecretNotFound` | the credentials Secret does not exist in the account's namespace |
 | `Ready` | `False` | `SecretUnreadable` | reading the Secret failed, for example because meshi may not read Secrets in the namespace |
+| `Ready` | `False` | `SecretNotAllowed` | the credentials Secret is one meshi writes for itself (it carries the label `meshi.zhurko.de/system-secret`, [below](#labels-and-annotations-of-meshis-own-secrets)); an account never reads such a Secret, and its data is not read |
 | `Ready` | `False` | `InvalidSecret` | a required key is missing, empty or only whitespace (the message names it), or `url` is not an absolute http or https URL with a host (`url must be an http or https URL (e.g. https://proxy.example:8443)`, `url has no host`, `url is no valid URL`; the value is not repeated) |
 | `Ready` | `False` | `BuildFailed` | ump could not build the provider from the settings |
 | `Synced` | `True` | `Synced` | the last listing went through; the message says how many servers it had |
@@ -255,7 +278,7 @@ status:
     action: reboot
     state: Succeeded
     message: reboot accepted by the provider; the power is on
-    requestedBy: admin
+    requestedBy: token:admin
     requestedAt: "2026-12-12T10:01:00Z"
     startedAt: "2026-12-12T10:01:01Z"
     finishedAt: "2026-12-12T10:01:09Z"
@@ -419,7 +442,7 @@ A DetailField:
 | `action` | string | required | `refresh`, `inspect`, `power-on`, `power-off`, `power-off-hard`, `reboot` or `reset`. |
 | `state` | string | required; `Pending`, `Running`, `Succeeded` or `Failed` | Where the operation is. `Pending`: not started, or put back: it waits while the account is paused, and a `refresh` or power operation that hit the provider's rate limit runs again 5 minutes later; the message says which. `Running`: running. `Succeeded`, `Failed`: done; `Failed` also for a request that was withdrawn (`cancelled: ...`) or interrupted (`interrupted: ...`, see [the operation annotation](#meshizhurkodeoperation)). |
 | `message` | string | | What happened; the error when it failed. |
-| `requestedBy` | string | | Who asked: the API's role (`admin`), `meshi` for the requests meshi makes by itself, or the note of a request written with kubectl. |
+| `requestedBy` | string | | Who asked: the name of the person or token that asked through the API (`user:alice`, `user:github-octocat`, `token:admin`, `proxy:alice@example.com` in auth mode `none` behind a proxy that names people, `anonymous` without one), `meshi` for the requests meshi makes by itself, or the note of a request written with kubectl. Hosts operated before this version show the role alone (`admin`). |
 | `requestedAt` | time | | When it was asked for. |
 | `startedAt` | time | | When it started. |
 | `finishedAt` | time | | When it finished. |
@@ -445,6 +468,7 @@ A DetailField:
 | `Inspected` | `True` | `Inspected` | an SSH inspection went through; the message sums up the hardware |
 | `Inspected` | `False` | `InspectionFailed` | an inspection failed; the message and `status.inspection.lastError` have the error |
 | `Inspected` | `False` | `HostKeyMismatch` | the server answered with another SSH host key than the recorded one |
+| `Inspected` | `False` | `SecretNotAllowed` | the account's `inspection.sshKeyRef` names a Secret meshi writes for itself; it is not read |
 
 A condition appears once it applies: a host that was never inspected
 has no `Inspected` condition.
@@ -496,6 +520,439 @@ minutes) no longer holds them.
 | AGE | `metadata.creationTimestamp` | always |
 
 [Hosts](hosts.md#listing-hosts) shows the table.
+
+## MeshiUser
+
+A person who signs in to meshi: a local user, whose password and TOTP
+seed meshi keeps in a Secret, or an identity provider's user, made at
+the first sign-in that a role binding allows. A user holds no role by
+itself; [role bindings](#meshirolebinding) give roles.
+
+```yaml
+apiVersion: auth.meshi.zhurko.de/v1alpha1
+kind: MeshiUser
+metadata:
+  name: alice
+  namespace: meshi-system
+  finalizers:
+  - auth.meshi.zhurko.de/credentials
+spec:
+  type: Local
+  displayName: Alice Example
+  email: alice@example.com
+  disabled: false
+status:
+  state: Active
+  access: user-admin(*), admin(*)
+  lastSignIn:
+    time: "2026-12-12T09:14:03Z"
+    method: local
+    address: 203.0.113.7
+  password:
+    changedAt: "2026-12-01T10:02:11Z"
+  mfa:
+    totp: true
+    enrolledAt: "2026-12-01T10:01:40Z"
+    lastStep: 59902161
+    recoveryCodesLeft: 9
+  credentialGeneration: 2
+  createdBy: user:bob
+```
+
+A provider user:
+
+```yaml
+spec:
+  type: External
+  displayName: Octo Cat
+  external:
+    provider: github
+    subject: "583231"
+status:
+  state: Active
+  username: octocat
+  lastSignIn:
+    time: "2026-12-12T09:20:41Z"
+    method: github
+    provider: github
+    address: 198.51.100.24
+  createdBy: meshi
+```
+
+### MeshiUser spec
+
+| Field | Type | Default | Validation | Description |
+|---|---|---|---|---|
+| `type` | string | | required; `Local` or `External`; immutable | `Local` signs in with a password and TOTP that meshi keeps; `External` at an identity provider. |
+| `displayName` | string | `""` | at most 128 characters | The person's name for display. meshi sets it at each sign-in of an `External` user. |
+| `email` | string | `""` | at most 254 characters | A local user's contact address. It is not used to sign in and matches no binding. |
+| `disabled` | boolean | `false` | | Refuses every sign-in of the user and ends the user's sessions at once. Disable rather than delete a provider user who still matches a `Group` or `Email` binding: a deleted one comes back at the next sign-in. |
+| `external` | [ExternalIdentity](#externalidentity) | | required for `External` users, refused for `Local` ones; immutable | The identity at the provider. |
+
+### ExternalIdentity
+
+`spec.external` of a provider user: the provider and its stable
+subject, never a name or an email that can change.
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `provider` | string | required; a DNS-1123 label of at most 32 characters | The identity provider's `id` in `auth.yaml`. |
+| `subject` | string | required; 1 to 512 characters | The provider's stable identifier of the person: `sub`; `<tid>/<oid>` for Microsoft Entra ID; the numeric user ID for GitHub. |
+| `email` | string | at most 254 characters | The verified email an `Email` binding matched when it made the user. It stays pinned to this subject: another subject of the same provider with this email gets `identity_conflict`. |
+
+### MeshiUser status
+
+meshi writes the status; the credentials themselves are in the Secret
+`meshi-auth-users-<uid>` ([sign-in Secrets](#sign-in-secrets)).
+
+| Field | Type | Description |
+|---|---|---|
+| `state` | string | `Active`, `Locked`, `Disabled`, `Inactive`, `PendingPasswordChange` or `NoCredentials`; see [user states](#user-states). Sign-in checks the user again; the state is what meshi last wrote. |
+| `access` | string | The user's roles for kubectl, as `admin(*), viewer(team-a,team-b)`; at most 1024 characters. The leader keeps it. Group bindings count only at sign-in and are not in it. |
+| `username` | string | The provider's user name at the last sign-in of an `External` user, for display. |
+| `lastSignIn` | [SignInRecord](#signinrecord) | The user's last complete sign-in. |
+| `password` | [PasswordStatus](#passwordstatus) | The state of a local user's password. |
+| `mfa` | [MFAStatus](#mfastatus) | The state of a local user's second factor. |
+| `failedAttempts` | integer | Failed sign-ins of a local user (passwords, TOTP codes and recovery codes alike) since the last complete sign-in or lockout. |
+| `lockedUntil` | time | The end of a lockout. |
+| `credentialGeneration` | integer (int64) | Goes up when the user's credentials are reset or changed, or the user is disabled: every session of an older generation ends. |
+| `observedResetID` | string | The ID of the last [credential-reset](#authmeshizhurkodecredential-reset) annotation meshi handled. |
+| `reactivatedAt` | time | When a user-admin last reactivated the user. Inactivity counts from the newest of the last sign-in, this time and the user's creation. |
+| `createdBy` | string | Who made the user: `user:alice` through the API, `meshi` for provider users and the bootstrap user. |
+| `conditions` | list of [Condition](#conditions) | `CredentialReset`, see [below](#meshiuser-conditions). |
+
+### SignInRecord
+
+| Field | Type | Description |
+|---|---|---|
+| `time` | time | When the person signed in. |
+| `method` | string | `local`, `oidc` or `github`. |
+| `provider` | string | The identity provider's `id` (methods `oidc` and `github`). |
+| `address` | string | The client's address: the peer, or from `X-Forwarded-For` of a trusted proxy. |
+| `claims` | list of strings | The names (never the values) of the claims the provider sent, at most 128, for checking a claim mapping. |
+
+### PasswordStatus
+
+| Field | Type | Description |
+|---|---|---|
+| `changedAt` | time | When the password was last set. |
+| `expiresAt` | time | When a temporary password stops working, or when a password older than `local.password.maxAge` must change. |
+| `mustChange` | boolean | The password is temporary (after a creation, a reset or the bootstrap) or too old: the next sign-in ends with a password change. |
+
+### MFAStatus
+
+| Field | Type | Description |
+|---|---|---|
+| `totp` | boolean | The user has set up a TOTP authenticator. |
+| `enrolledAt` | time | When. |
+| `lastStep` | integer (int64) | The 30-second step of the last TOTP code accepted. meshi takes a code only for a later step, so a code works once. |
+| `recoveryCodesLeft` | integer | Unused recovery codes, 0 to 10. |
+
+### User states
+
+| State | Sign-in |
+|---|---|
+| `Active` | allowed |
+| `Locked` | `status.lockedUntil` is in the future; refused with the same answer as a wrong password |
+| `Disabled` | `spec.disabled`; refused, and the user's sessions end at once |
+| `Inactive` | no sign-in for `users.inactiveAfter`; refused until a user-admin reactivates the user |
+| `PendingPasswordChange` | allowed; it ends with a password change |
+| `NoCredentials` | a local user without a password (made with kubectl); refused until a reset |
+
+### MeshiUser conditions
+
+| Type | Status | Reason | When |
+|---|---|---|---|
+| `CredentialReset` | `True` | `Done` | a reset through the credential-reset annotation is done; the message names the Secret with the temporary password |
+| `CredentialReset` | `False` | `Invalid` | the annotation's value is not a valid reset; the message says why |
+| `CredentialReset` | `False` | `NotLocal` | the annotation is on a provider user, whose credentials are at the provider |
+
+### MeshiUser printer columns
+
+| Column | Field |
+|---|---|
+| NAME | `metadata.name` |
+| TYPE | `spec.type` |
+| DISPLAY | `spec.displayName` |
+| ACCESS | `status.access` |
+| MFA | `status.mfa.totp` |
+| LAST SIGN-IN | `status.lastSignIn.time` |
+| STATE | `status.state` |
+
+```console
+$ kubectl -n meshi-system get muser
+NAME             TYPE       DISPLAY         ACCESS                   MFA     LAST SIGN-IN   STATE
+alice            Local      Alice Example   user-admin(*), admin(*)  true    2m             Active
+github-octocat   External   Octo Cat        operator(team-a)                 1h             Active
+```
+
+## MeshiRoleBinding
+
+Gives one role, in some namespaces or all, to users, groups, emails or
+subjects of identity providers. Bindings in `auth.yaml`
+(`roleBindings`) have the same fields and are not objects.
+
+```yaml
+apiVersion: auth.meshi.zhurko.de/v1alpha1
+kind: MeshiRoleBinding
+metadata:
+  name: team-a-operators
+  namespace: meshi-system
+spec:
+  role: operator
+  namespaces: [team-a]
+  subjects:
+  - {kind: Group, provider: corp, name: 0b6f3c1e-5d43-4c2c-9a3e-0c0f4c5e2a11}
+  - {kind: User, name: alice}
+  description: Team A operates its own servers
+  expiresAt: "2027-03-31T00:00:00Z"
+```
+
+### MeshiRoleBinding spec
+
+| Field | Type | Default | Validation | Description |
+|---|---|---|---|---|
+| `role` | string | | required; `viewer`, `operator`, `admin` or `user-admin` | The role; [authentication](authentication.md#roles-and-permissions) lists the permissions of each. |
+| `namespaces` | list of strings | | required; 1 to 256 entries, each `*` or a namespace name of at most 63 characters; `*` stands alone; `user-admin` takes `["*"]` only | Where the role applies: `["*"]` for every namespace meshi serves (with `--watch-namespaces`, those), or names. |
+| `subjects` | list of [Subject](#subject) | | required; 1 to 256 entries | Who holds the role. |
+| `description` | string | `""` | at most 1024 characters | Free text for the people who review access. |
+| `expiresAt` | time | | | From this time on the binding gives nothing. meshi does not delete it; the API and the UI show it as expired. |
+
+Kubernetes checks these fields. The API checks more before it writes a
+binding (nobody grants what they do not hold, nobody changes a binding
+that names them, a `User` subject names a user that exists); a binding
+written with kubectl skips those checks and is recorded as
+`auth.external-change` ([rules](authentication.md#rules-for-changing-access)).
+
+### Subject
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `kind` | string | required; `User`, `Group`, `Email` or `Subject` | `User`: the `MeshiUser` of that name. `Group`: a person whose provider listed that group at sign-in. `Email`: a person whose verified email it is, at providers that verify emails (not Microsoft Entra ID, not GitHub). `Subject`: the provider's stable subject of a person. |
+| `provider` | string | a DNS-1123 label of at most 32 characters; required for `Group`, `Email` and `Subject`, refused for `User` | The identity provider's `id` in `auth.yaml`. |
+| `name` | string | required; 1 to 512 characters | The user's name, the group, the email or the subject. |
+
+Group names are the provider's values, without a prefix: GitHub
+`<org>` and `<org>/<team-slug>` (compared without case), Entra group
+object IDs and `role:<app role>`, GitLab full group paths, Keycloak
+`/<group>` with full group paths on. Groups and emails are compared
+after Unicode NFKC; emails and GitHub's groups also without case, the
+groups of other providers with it. User names and subjects are compared
+exactly.
+
+### MeshiRoleBinding printer columns
+
+| Column | Field |
+|---|---|
+| NAME | `metadata.name` |
+| ROLE | `spec.role` |
+| NAMESPACES | `spec.namespaces` |
+| EXPIRES | `spec.expiresAt` |
+
+## MeshiSession
+
+A sign-in session: a person, or a shared token typed into the UI,
+signed in until sign-out, the idle or absolute limit, or a change of
+the user's credentials. meshi writes it at sign-in and never changes its
+spec; activity goes into the status, and a session ends by deletion.
+Deleting it with kubectl ends the session on every replica at once.
+
+The browser's cookie holds the session's name and a secret. The record
+holds the SHA-256 of the secret (`verifier`) and an HMAC of every other
+field (`mac`), so meshi refuses a record that anyone else wrote or
+copied (`401 invalid_session`, audit event `session.mac_invalid`, and a
+WARNING in the log at most once a minute).
+
+```yaml
+apiVersion: auth.meshi.zhurko.de/v1alpha1
+kind: MeshiSession
+metadata:
+  name: s-01jf2k8q3v6zq3m0c1n9w4t7xb
+  namespace: meshi-system
+spec:
+  kind: User
+  user:
+    name: alice
+    uid: 3c1e0b6f-5d43-4c2c-9a3e-0c0f4c5e2a11
+  method: oidc
+  provider: corp
+  groups: [0b6f3c1e-5d43-4c2c-9a3e-0c0f4c5e2a11]
+  mfa: true
+  authTime: "2026-12-12T09:14:03Z"
+  expiresAt: "2026-12-12T17:14:03Z"
+  idleTimeout: 15m0s
+  credentialGeneration: 0
+  verifier: <base64 SHA-256 of the cookie's secret>
+  keyID: k-01jeq2b7m4x9c8v5n6p3r2t1wz
+  mac: <base64 HMAC-SHA256>
+  address: 203.0.113.7
+status:
+  lastActivityAt: "2026-12-12T09:31:40Z"
+  activityMAC: <base64 HMAC-SHA256>
+```
+
+### MeshiSession spec
+
+Every field is immutable.
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `kind` | string | required; `User` or `Token` | A `MeshiUser`'s session, or a shared token's. |
+| `user` | [UserRef](#userref) | set for `User` sessions only | The user and the UID it had at sign-in: a user deleted and made again under the same name does not inherit the old user's sessions. |
+| `tokenRole` | string | `admin` or `viewer`; set for `Token` sessions only | The shared token's role. |
+| `tokenFingerprint` | string | at most 128 characters | An HMAC of the token under the keyring's token-fingerprint key: a changed token file ends the session (`token_rotated`). |
+| `method` | string | required; `token`, `local`, `oidc` or `github`; `token` exactly for `Token` sessions | How the person signed in. |
+| `provider` | string | at most 32 characters | The identity provider's `id` (methods `oidc` and `github`). |
+| `groups` | list of strings | at most 1,000, each at most 512 bytes | The provider's groups at sign-in. They do not change until the next sign-in. |
+| `mfa` | boolean | | A second factor was used: meshi's TOTP, or the provider's MFA claim. |
+| `authTime` | time | required | When the person signed in. |
+| `expiresAt` | time | required | The absolute end: `authTime` plus `sessions.absoluteTimeout`. |
+| `idleTimeout` | duration | required | How long the session lasts without activity. |
+| `credentialGeneration` | integer (int64) | | The user's `status.credentialGeneration` at sign-in; a newer one ends the session. |
+| `verifier` | string | required | The base64 SHA-256 of the cookie's secret. |
+| `keyID` | string | required | The keyring key whose `session-mac` subkey made `mac`. |
+| `mac` | string | required | An HMAC-SHA256 over the session's name and every other field of the spec. |
+| `address` | string | at most 64 characters | The client's address at sign-in. |
+
+### UserRef
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `name` | string | required | The `MeshiUser`'s name. |
+| `uid` | string | required | Its UID. |
+
+### MeshiSession status
+
+| Field | Type | Description |
+|---|---|---|
+| `lastActivityAt` | time | The last change or activity ping, written when the stored value is more than 30 seconds old. It counts only with a valid `activityMAC`; otherwise the creation time does. |
+| `activityMAC` | string | An HMAC-SHA256 over the session's name and `lastActivityAt`, under the keyring's `activity-mac` subkey. |
+| `lastTest` | [ProviderTestResult](#providertestresult) | The result of the last test sign-in a user-admin ran from this session, kept 15 minutes. A test creates no user and no session. |
+
+### ProviderTestResult
+
+What a test sign-in at an identity provider found: who the person is to
+meshi, which checks passed, and what the bindings would give. meshi
+keeps it under 8 KiB. The API serves it as `GET
+/api/v1/identity-providers/{id}/test`.
+
+| Field | Type | Description |
+|---|---|---|
+| `at` | time | When the test ended. |
+| `provider` | string | The identity provider's `id`. |
+| `passed` | boolean | Every check passed: the person could sign in if a binding matched. |
+| `code` | string | The [sign-in error code](#sign-in-error-codes) when the test did not pass. |
+| `subject` | string | The provider's stable subject of the person. |
+| `displayName` | string | The person's name from the provider. |
+| `username` | string | The provider's user name of the person. |
+| `email` | string | The email the provider sent. |
+| `emailVerified` | boolean | Whether the provider verified it. |
+| `groups` | list of strings | The first 100 groups the provider sent. |
+| `groupsTotal` | integer | How many groups the provider sent. |
+| `mfa` | boolean | Whether the provider's claims count as MFA. |
+| `amr` | list of strings | The provider's `amr` claim. |
+| `acr` | string | The provider's `acr` claim. |
+| `checks` | list of TestCheck | The checks of the sign-in, in order: `name` (`issuer`, `nonce`, `domains`, ...), `passed`, and `detail`, what was compared, without secrets (`hd example.com in domains [example.com]`). |
+| `matches` | list of strings | The names of the bindings that would match the person. |
+| `permissions` | map of lists | What those bindings would give: namespace (`*` for all) to permissions. |
+| `warnings` | list of strings | What may surprise: group overage, an unverified email, a renamed organization. |
+
+### MeshiSession printer columns
+
+| Column | Field |
+|---|---|
+| NAME | `metadata.name` |
+| USER | `spec.user.name` |
+| METHOD | `spec.method` |
+| LAST ACTIVITY | `status.lastActivityAt` |
+| EXPIRES | `spec.expiresAt` |
+
+## auth.yaml
+
+meshi's sign-in configuration: one file, `apiVersion:
+auth.meshi.zhurko.de/v1alpha1`, `kind: AuthConfig`, named by
+`--auth-config`. The chart renders it from `api.auth` into the
+ConfigMap `<fullname>-auth`; `api.auth.existingConfigMap` names one of
+yours instead, and the clusterctl components mount the optional
+ConfigMap `meshi-auth`. meshi reads it at start and every 10 seconds,
+strictly: an unknown field, a key given twice or a value out of its
+range refuses the whole file, and the last valid one stays in use.
+[Authentication](authentication.md#authyaml-without-the-charts-values)
+has a full example; `go run ./hack/authconfig FILE` checks a file with
+meshi's own reader.
+
+A value outside its range refuses the file. A value weaker than its
+floor is accepted, with a WARNING, the metric
+`meshi_auth_config_below_floor{setting}` and a line in
+`GET /api/v1/info` ([settings below their floor](authentication.md#settings-below-their-floor)).
+
+| Field | Type | Default | Range | Floor |
+|---|---|---|---|---|
+| `publicURL` | string | none: shared tokens only | `https://` with a host, or `http://` on `localhost`, `127.0.0.1` or `[::1]`; no path, query, fragment or user info | |
+| `allowedHosts` | list of strings | | host names and addresses, without scheme, port or path | |
+| `trustedProxies` | list of strings | | CIDRs or addresses | |
+| `tokens.uiSignIn` | boolean | `true` | | |
+| `sessions.idleTimeout` | duration | `15m` | `1m`–`8h` | at most `15m` (PCI DSS 8.2.8) |
+| `sessions.absoluteTimeout` | duration | `8h` | `15m`–`24h` | |
+| `sessions.maxPerUser` | integer | `5` | 1–50 | |
+| `sessions.keyRotationInterval` | duration | `720h` | `24h`–`8760h` | |
+| `users.inactiveAfter` | duration | `2160h` | `0s` (never) or `168h`–`8760h` | set, and at most `2160h` (PCI DSS 8.2.6) |
+| `throttle.failuresPerAddress` | integer | `30` | 5–1000, per 10 minutes; an IPv6 address counts with its /64, one in the well-known NAT64 prefix `64:ff9b::/96` as its IPv4 address | |
+| `local.enabled` | boolean | `false` | | |
+| `local.bootstrap.username` | string | `""` | a DNS-1123 label of at most 63 characters | |
+| `local.mfa.required` | boolean | `true` | | `true` (PCI DSS 8.4.1, 8.4.2) |
+| `local.password.minLength` | integer | `12` | 8–64 | 12 with MFA (PCI DSS 8.3.6), 15 without (NIST SP 800-63B-4) |
+| `local.password.maxLength` | integer | `128` | 64–1024 | |
+| `local.password.composition` | string | `letters-and-digits` | `letters-and-digits` or `none` | `letters-and-digits` (PCI DSS 8.3.6) |
+| `local.password.history` | integer | `4` | 0–24 | 4 (PCI DSS 8.3.7) |
+| `local.password.maxAge` | duration | `0s` (never) | `0s` or `24h`–`8760h` | without MFA: set, and at most `2160h` (PCI DSS 8.3.9) |
+| `local.password.temporaryLifetime` | duration | `24h` | `1h`–`168h` | |
+| `local.lockout.attempts` | integer | `10` | 1–100 | at most 10 (PCI DSS 8.3.4) |
+| `local.lockout.duration` | duration | `30m` | `1m`–`24h` | at least `30m` (PCI DSS 8.3.4) |
+| `local.hash.algorithm` | string | `argon2id` | `argon2id` or `pbkdf2-sha256` | |
+| `identityProviders` | list of [providers](#identity-providers-in-authyaml) | | each `id` once | |
+| `roleBindings` | list of bindings | | as a [MeshiRoleBinding's spec](#meshirolebinding-spec) plus `name`, without `expiresAt`; each name once, and not `bootstrap`; subjects name providers of the file | |
+| `audit.reads` | boolean | `false` | | |
+
+Floors are checked only where they apply: the `local.*` floors with
+`local.enabled`, `users.inactiveAfter` and `sessions.idleTimeout` with
+`publicURL`. The chart's values have the same names under `api.auth`,
+but `allowedHosts` and `trustedProxies`, which are `api.allowedHosts`
+and `api.trustedProxies` and go to meshi as flags.
+
+### Identity providers in auth.yaml
+
+Each entry of `identityProviders` has these fields, and exactly one
+preset.
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | string | Names the provider in bindings, user names and URLs: a DNS-1123 label of at most 32 characters. The redirect URI is `<publicURL>/auth/callback/<id>`. |
+| `displayName` | string | The button's text: "Sign in with `<displayName>`". |
+| `google`, `github`, `entra`, `gitlab`, `okta`, `keycloak`, `oidc` | object | The preset and its settings, below. |
+| `clientID` | string | meshi's client ID at the provider. |
+| `clientSecretRef` | object | `name` and `key` of the Secret, in meshi's namespace, that holds meshi's client secret. meshi reads it every 5 minutes. |
+| `clientSecretExpires` | string | The date the client secret expires (`YYYY-MM-DD`). The UI warns 30 days before, and `meshi_auth_provider_client_secret_expiry_timestamp_seconds` has it. |
+| `requireMFA` | boolean | Refuses a sign-in whose `amr` shows no second factor (`mfa_required`). Refused for `google` and `github`. |
+| `requireACR` | list of strings | Refuses a sign-in whose `acr` is not one of these. |
+| `maxAuthAge` | duration | Sends `max_age` and refuses an `auth_time` older than this (`auth_too_old`). Refused for `github`. |
+| `logout` | string | `local` (default): sign-out ends meshi's session only. `provider`: the browser goes on to the provider's end-session URL. Refused for `google` and `github`. |
+| `extraScopes` | list of strings | Scopes to ask for besides the preset's. |
+| `extraAuthParams` | map | Parameters added to the authorization request: `prompt`, `login_hint`, `domain_hint`. Parameters meshi sets itself are refused. |
+| `caFile` | string | A CA bundle for a provider with a private CA. The chart sets it from `caConfigMap` (`/etc/meshi/auth-ca/<id>/ca.crt`). |
+
+| Preset | Fields |
+|---|---|
+| `google` | `domains` (required): the Workspace domains allowed, checked against the ID token's `hd` |
+| `github` | `organizations` (required): an active member of one may sign in; `teams`: `org/team-slug`, one of which the person must be in; `url` (GitHub Enterprise Server or GHE.com; default `https://github.com`); `apiURL` (default `<url>/api/v3`, or `https://api.github.com`) |
+| `entra` | `tenantID` (required; `common`, `organizations`, `consumers` and the consumer tenant are refused); `cloud`: `global` (default), `usgov` or `china`; `groupsFrom`: `groups` (default: group object IDs), `roles` (app roles, as `role:<value>`) or `both`; `allowedGroups` |
+| `gitlab` | `url` (self-managed; default `https://gitlab.com`); `groups` (full paths; required on gitlab.com); `groupsFrom`: `userinfo` (default) or `idToken` (`groups_direct`) |
+| `okta` | `domain` (required, `example.okta.com`); `authorizationServer` (default `default`; `""` is the organization's own server); `allowedGroups`; `restrictedByProvider` (required without `allowedGroups`) |
+| `keycloak` | `url` (required, without `/realms`); `realm` (required); `allowedGroups` (full group paths, `/meshi-users`); `restrictedByProvider` (required without `allowedGroups`) |
+| `oidc` | `issuer` (required, https, compared exactly); `usernameClaim` (default `preferred_username`, then `email`, then `sub`); `emailClaim` (default `email`); `emailVerified`: `required` (Email bindings allowed) or `ignore` (default; no Email bindings); `groupsClaim` (default `groups`); `groupsFromUserinfo`; `allowedGroups`; `allowedEmailDomains`; `restrictedByProvider` (required without another restriction) |
+
+[Authentication](authentication.md#identity-providers) has the set-up of
+each provider.
 
 ## Shared types
 
@@ -564,11 +1021,29 @@ its product is not in Robot's catalog.
 They mark the credentials and SSH key Secrets the API (and so the UI)
 created for an account; see [Secrets](#secrets).
 
+### Labels and annotations of meshi's own Secrets
+
+| Key | Kind | Value |
+|---|---|---|
+| `meshi.zhurko.de/system-secret` | label | `true` |
+| `meshi.zhurko.de/system-item` | annotation | the item the Secret holds: `auth/keyring`, `auth/bootstrap`, `auth/users/<uid>`, `auth/resets/<uid>` |
+
+They mark the [sign-in Secrets](#sign-in-secrets) meshi writes for
+itself in its namespace. meshi uses a Secret of one of these names only
+when it carries both, for the right item; a Secret of that name made by
+someone else is neither read nor overwritten. Such a Secret never
+carries the account labels above. An account that names a Secret with
+the `system-secret` label is refused: `422` from the API, and
+`SecretNotAllowed` on the account or the host's `Inspected` condition.
+
 ### Labels of the CRDs
 
 | Label | Value |
 |---|---|
 | `cluster.x-k8s.io/provider` | `infrastructure-meshi` |
+
+All five CRDs carry it; the sign-in CRDs also have the category
+`meshi-auth`.
 
 ### Reserved keys
 
@@ -600,7 +1075,7 @@ On a `MeshiHost`: asks for an operation. Its value is an operation
 request in JSON:
 
 ```json
-{"id": "6f1c0f3e9b2a4d1e", "action": "reboot", "requestedBy": "admin", "requestedAt": "2026-12-12T10:01:00Z", "force": false}
+{"id": "6f1c0f3e9b2a4d1e", "action": "reboot", "requestedBy": "token:admin", "requestedAt": "2026-12-12T10:01:00Z", "force": false}
 ```
 
 | Field | Type | Validation | Description |
@@ -649,6 +1124,38 @@ host from its account's `hostLabels`, sorted and comma-separated
 (`env,team`). It is how the sync worker knows which labels to remove
 when a key leaves `hostLabels`. Do not change it.
 
+### auth.meshi.zhurko.de/credential-reset
+
+On a local `MeshiUser`: asks for a credential reset through Kubernetes,
+for whoever may write `MeshiUser` objects in meshi's namespace but has
+no user-admin in meshi. Its value is a reset in JSON:
+
+```json
+{"id": "2026-12-12-1", "mfa": true, "reason": "lost phone, ticket 123"}
+```
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `id` | string | required, at most 128 bytes | Identifies the request; meshi handles each ID once. |
+| `mfa` | boolean | | Also removes the user's TOTP and recovery codes. |
+| `reason` | string | required, 3 to 500 characters | Recorded in the audit log. |
+
+Unknown fields are refused, so a misspelt `mfa` does not reset the
+password alone. meshi makes a temporary password, writes it into the
+Secret `meshi-auth-resets-<uid>` (key `password`), clears a lockout,
+ends the user's sessions, records the ID in `status.observedResetID`,
+sets the condition `CredentialReset` and removes the annotation. The
+reset is recorded as `auth.password.reset` (and `auth.mfa.reset`) with
+the field manager of the annotation as the actor
+([authentication](authentication.md#resets)).
+
+### auth.meshi.zhurko.de/deleted-by
+
+On a `MeshiUser` or `MeshiRoleBinding`: set by meshi's API, to the
+principal's name, just before it deletes the object. A deletion leaves
+no field manager behind; this tells meshi that the deletion was its
+own, so it is not recorded a second time as `auth.external-change`.
+
 ## Events
 
 meshi records Kubernetes events (through the `events.k8s.io` API) on
@@ -658,7 +1165,7 @@ its objects. The sync worker reports as
 
 | Object | Reason | Type | When |
 |---|---|---|---|
-| `MeshiAccount` | `UnsupportedType`, `SecretNotFound`, `SecretUnreadable`, `InvalidSecret`, `BuildFailed` | Warning | the provider could not be built |
+| `MeshiAccount` | `UnsupportedType`, `SecretNotFound`, `SecretUnreadable`, `SecretNotAllowed`, `InvalidSecret`, `BuildFailed` | Warning | the provider could not be built |
 | `MeshiAccount` | `AuthenticationFailed`, `RateLimited`, `ListFailed` | Warning | a listing failed |
 | `MeshiAccount` | `HostsDiscovered` | Normal | a sync found new servers |
 | `MeshiAccount` | `HostsMissing` | Warning | servers are no longer listed |
@@ -670,6 +1177,9 @@ its objects. The sync worker reports as
 
 `kubectl describe` shows an object's events. Kubernetes keeps events
 for about an hour by default.
+
+Sign-in records no Kubernetes events: sign-ins, sessions and changes of
+users and bindings go to the [audit log](#audit-events).
 
 ## Secrets
 
@@ -750,6 +1260,25 @@ settings deletes `<account>-ssh`, the Secret the API made, and never
 the credentials Secret, even when the inspection named it. An account
 that names an existing Secret instead keeps it as it is.
 
+### Sign-in Secrets
+
+With sign-in on, meshi writes these Secrets in its own namespace. Each
+carries the label `meshi.zhurko.de/system-secret` and the annotation
+`meshi.zhurko.de/system-item` ([above](#labels-and-annotations-of-meshis-own-secrets)).
+meshi reads them by name and never lists or watches Secrets.
+
+| Secret | Holds | Made | Goes |
+|---|---|---|---|
+| `meshi-auth-keyring` | the keys (key `keys`) that sign session records and seal sign-in cookies, with their IDs and times | by the first replica that needs it | never by itself; deleting it signs everyone out ([rotating the keyring](authentication.md#rotating-the-keyring)) |
+| `meshi-auth-bootstrap` | the bootstrap user's one-time password: keys `username`, `password`, `uid`, `expiresAt` | when `local.bootstrap.username` is set on an installation without local users | when the password is used or expires |
+| `meshi-auth-users-<uid>` | a local user's password hash, earlier hashes, TOTP seed and recovery code hashes | with the user's first password | with the user |
+| `meshi-auth-resets-<uid>` | the temporary password of a [credential-reset](#authmeshizhurkodecredential-reset) annotation: keys `username`, `password`, `uid`, `expiresAt` | by the reset | once the user has chosen a new password |
+
+`<uid>` is the `MeshiUser`'s UID. The client secrets of identity
+providers are Secrets you create in meshi's namespace and name in
+`clientSecretRef`; meshi refuses one that carries the account labels or
+the `system-secret` label.
+
 ## Owner references and finalizers
 
 | Object | Owner | As controller | Deleting the owner |
@@ -757,13 +1286,18 @@ that names an existing Secret instead keeps it as it is.
 | `MeshiHost` | its `MeshiAccount` | yes, with `blockOwnerDeletion` | deletes the host |
 | Secret the API created | the `MeshiAccount` | no | deletes the Secret |
 | Secret you created | none | | leaves it |
+| `meshi-auth-users-<uid>`, `meshi-auth-resets-<uid>` | the `MeshiUser` | no | deletes the Secret |
+| `meshi-auth-keyring`, `meshi-auth-bootstrap` | none | | |
 
 The garbage collector of Kubernetes does the deleting. Nothing changes
 at the ISP: the servers stay as they are.
 
-meshi puts no finalizers on its objects in step 1: deleting an account
-or a host is not held up by meshi. Finalizers it adds later will be
-named under `meshi.zhurko.de/`.
+meshi puts no finalizers on accounts and hosts: deleting them is not
+held up by meshi. A local `MeshiUser` carries the finalizer
+`auth.meshi.zhurko.de/credentials`: meshi deletes the user's
+credentials before the object goes. A user deleted while meshi does
+not run keeps the finalizer until meshi runs again or someone removes
+it ([a user that cannot be deleted](authentication.md#a-user-that-cannot-be-deleted)).
 
 ## Names
 
@@ -777,3 +1311,250 @@ named under `meshi.zhurko.de/`.
   its SHA-256 hash are appended. A name that would be longer than 253
   characters is cut and ends in 8 hexadecimal digits of its hash.
   Hetzner's server IDs are numbers and appear as they are.
+- **Local users** are named by whoever makes them: a lower-case
+  DNS-1123 label of at most 63 characters (`alice`). The name is what
+  the person types to sign in.
+- **Provider users** are named `<provider id>-<user name>` at their
+  first sign-in, lower-cased, with characters a name may not hold
+  replaced: `github-octocat`, `corp-bob-example-com`. When that name is
+  taken, or a `User` subject of a binding names it, 4 (then 8)
+  hexadecimal digits of a hash of the subject are appended:
+  `github-octocat-1a2b`.
+- **Role bindings** take any object name; names of bindings in
+  `auth.yaml`, and `bootstrap`, are reserved and refused by the API
+  (`409`).
+- **Sessions** are named `s-` and a lower-case ULID:
+  `s-01jf2k8q3v6zq3m0c1n9w4t7xb`. The keyring's keys are `k-` and a
+  ULID.
+- Every principal has a name, as `requestedBy`, the audit log's actor
+  and `GET /api/v1/info` show it: `user:<user>`, `token:admin`,
+  `token:viewer`, `proxy:<name>` (auth mode `none` behind a proxy that
+  names people) or `anonymous`.
+
+## Flags
+
+The `meshi` binary's command line. The chart sets most of them from its
+values ([the chart](helm.md#the-deployment)); `extraArgs` adds more.
+
+| Flag | Default | What it does |
+|---|---|---|
+| `--api-bind-address` | `:8080` | the address of the API and the UI |
+| `--health-probe-bind-address` | `:8081` | the address of `/healthz` and `/readyz`; `0` turns them off |
+| `--metrics-bind-address` | `:8082` | the address of the Prometheus metrics; `0` turns them off |
+| `--leader-elect` | `false` | elect a leader among the replicas; only the leader runs the controllers (the chart turns it on) |
+| `--leader-election-namespace` | the pod's namespace | the namespace of the leader election Lease |
+| `--watch-namespaces` | all | comma-separated namespaces to watch for accounts and hosts |
+| `--default-namespace` | `default`, or the first of `--watch-namespaces` | the namespace of new accounts that name none (the UI preselects it) |
+| `--default-sync-interval` | `15m` | the sync interval of accounts that set none; at least `1m` |
+| `--max-concurrent-operations` | `4` | host operations that run at once |
+| `--auth-mode` | `token` | `token`, or `none` (every request is an admin's; only behind an authenticating proxy) |
+| `--tokens-dir` | `/etc/meshi/tokens` | the directory of the shared token files `admin` and `viewer` (auth mode `token`); empty with `--auth-config`: no shared tokens |
+| `--auth-config` | none | the path of [`auth.yaml`](#authyaml); none: shared tokens only. A directory is refused; a missing file means shared tokens only until it appears |
+| `--allowed-hosts` | none | comma-separated host names and addresses the API answers for; others get `421`. None: the check is off (the chart always sets it) |
+| `--trusted-proxies` | none | comma-separated CIDRs or addresses of proxies whose `X-Forwarded-For` names the client's address |
+| `--proxy-user-header` | none | auth mode `none` only: the header in which a trusted proxy names the person, for the audit log and `requestedBy`; it gives no role. Needs `--trusted-proxies` or `trustedProxies` in `auth.yaml` |
+| `--system-namespace` | the pod's namespace | meshi's own namespace: users, role bindings, sessions and sign-in Secrets. Outside a pod, `--auth-config` needs it |
+| `--ui-dir` | the embedded build | serve the UI from this directory (development) |
+| `--kubeconfig` | `$KUBECONFIG`, else the pod's service account | the cluster to work in, outside a pod |
+| `--zap-log-level` | `info` | `debug`, `info`, `error`, or a number for more detail |
+| `--zap-devel` | `false` | development logging: console lines, debug level |
+| `--zap-encoder` | `json` | `json` or `console` |
+| `--zap-stacktrace-level` | `error` | the level from which log lines carry a stack trace |
+| `--zap-time-encoding` | `epoch` | `epoch`, `millis`, `nano`, `iso8601`, `rfc3339` or `rfc3339nano` |
+| `--version` | | print the version and exit |
+
+`meshi -h` prints them. A flag meshi cannot use stops it at start with
+exit code 2 and a message that names the flag. Accounts sync two at
+once; there is no flag for it.
+
+`--zap-log-level` 8 and above make client-go log the bodies of its
+requests to the Kubernetes API and their answers, Secrets included.
+Keep production at `info` or `debug`; the audit log is written whatever
+the level.
+
+## Audit events
+
+meshi writes one JSON line per event to its stderr, from the logger
+`audit`, always, in both auth modes. [Security](security.md#the-audit-log)
+shows a line and says what is never recorded.
+
+| Field | Description |
+|---|---|
+| `time` | when, in UTC |
+| `event` | the event's name, below |
+| `outcome` | `success` or `failure` |
+| `actor` | `name` (the principal's name, `kubernetes:<field manager>` for a change made with kubectl, or `meshi:<component>`), `kind` (`User`, `Token`, `Proxy`, `Anonymous`, `Kubernetes` or `System`), `method`, `provider`, `session` |
+| `source` | `address`: the client's address, the peer or from `X-Forwarded-For` of a trusted proxy |
+| `requestID` | the request's ID, 16 hexadecimal digits; error pages show it as the reference |
+| `target` | `kind` (`MeshiUser`, `MeshiRoleBinding`, `MeshiSession`, `MeshiAccount`, `MeshiHost`, `Secret`, `Provider`), `namespace`, `name` |
+| `reason` | a code, or the reason a person gave |
+| `details` | more facts, never a secret: `method`, `provider`, `count`, a binding before and after |
+
+| Event | When |
+|---|---|
+| `audit.started` | meshi starts |
+| `audit.stopping` | meshi stops |
+| `auth.login.success` | a sign-in, with method and provider |
+| `auth.login.failure` | a failed sign-in, with the code as `reason` |
+| `auth.mfa.success` | the code step of a local sign-in passed |
+| `auth.mfa.failure` | it failed; `reason` `wrong_code` or `code_used` |
+| `auth.recovery_code.used` | a recovery code was used |
+| `auth.mfa.enrolled` | a user set up TOTP |
+| `auth.mfa.reset` | a user-admin, or the credential-reset annotation, removed a user's TOTP |
+| `auth.recovery_codes.renewed` | a user made new recovery codes |
+| `auth.password.changed` | a user changed their password |
+| `auth.password.reset` | a user-admin, or the credential-reset annotation, reset a password |
+| `auth.lockout` | a local user was locked after failed sign-ins |
+| `auth.unlock` | a user-admin unlocked a user |
+| `auth.token.failure` | a failed bearer token: the first 10 per address and minute one by one, the rest with `count` |
+| `auth.tokens.changed` | a token file appeared, changed, went away or was refused (`too_short`, `invalid`), with the first 8 hex digits of the token's SHA-256 while the role is on |
+| `auth.session.failure` | a session cookie that failed its check, counted as `auth.token.failure` |
+| `auth.unavailable` | the keyring or a user's Secret could not be read; once a minute while it lasts |
+| `auth.token.session` | a shared token was exchanged for a UI session |
+| `auth.throttled` | an address refused with `429 too_many_failures`, for failed authentications or for too many provider sign-in starts (`kind` `address` or `provider_start`); the first refusals one by one, then a count |
+| `auth.provider.tested` | a user-admin ran a test sign-in |
+| `auth.identity_conflict` | a provider sign-in met an email pinned to another subject |
+| `auth.config.loaded` | `auth.yaml` was read, with its SHA-256 and the settings below their floor |
+| `auth.config.rejected` | `auth.yaml` was refused, with the reason |
+| `auth.external-change` | a user or binding was created, changed or deleted outside meshi's API, with the field manager |
+| `session.created` | a session was made |
+| `session.ended` | a session ended, with the [reason](#session-end-reasons) |
+| `session.mac_invalid` | a cookie named a session record that fails its MAC: written or copied outside meshi; one per request, while the log's WARNING comes at most once a minute with `skipped` |
+| `user.created` | a user was made: by a user-admin, at a provider sign-in, or the bootstrap user |
+| `user.updated` | a user's name for display or email changed, or all its sessions were ended (`change` `signed-out`) |
+| `user.deleted` | a user was deleted |
+| `user.disabled`, `user.enabled` | a user was disabled or enabled, with the reason |
+| `user.deactivated` | a user was marked inactive after `users.inactiveAfter` |
+| `user.reactivated` | a user-admin reactivated a user |
+| `binding.created`, `binding.updated`, `binding.deleted` | a role binding changed through the API, with the binding before and after |
+| `keyring.created` | a replica made the keyring |
+| `keyring.rotated` | the leader added a key and removed retired ones; key IDs only |
+| `bootstrap.created` | the bootstrap user's one-time password was made |
+| `bootstrap.used` | it was used |
+| `bootstrap.expired` | it expired unused |
+| `access.denied` | a `403`, and a `404` for a namespace the caller cannot read, with permission, namespace and path; CSRF refusals at most 10 per address and minute, then a count |
+| `api.write` | a write to accounts and hosts, done or not: method, path, target, status |
+| `api.read` | a read, with `audit.reads: true` only |
+
+## Metrics
+
+meshi serves Prometheus metrics on `--metrics-bind-address`:
+controller-runtime's (reconciles, work queues, the Go runtime) and its
+own.
+
+| Metric | Type | Labels | What it says |
+|---|---|---|---|
+| `meshi_api_event_streams` | gauge | `kind` (`session`, `token`, `anonymous`) | event streams open |
+| `meshi_api_token_uses_total` | counter | `role` | requests and sign-ins with a shared token; alert on the admin token as break-glass |
+| `meshi_audit_write_errors_total` | counter | | audit events that could not be written; meshi goes on serving, so alert on it |
+| `meshi_auth_config_valid` | gauge | | 1 when the last read of `auth.yaml` was valid or found no file; 0 when it was refused and the last valid one stays in use |
+| `meshi_auth_config_below_floor` | gauge | `setting` | 1 for each setting weaker than its floor |
+| `meshi_auth_token_files` | gauge | `role`, `state` (`ok`, `verifier`, `missing`, `too_short`, `invalid`) | 1 for the current state of each token file |
+| `meshi_auth_throttled_total` | counter | `kind` (`address`, `user`, `provider_start`) | requests refused with `429 too_many_failures` |
+| `meshi_auth_sign_ins_total` | counter | `method`, `provider`, `result` (`success`, `failure`) | sign-ins |
+| `meshi_auth_failures_total` | counter | `method` (`oidc`, `github`, `local`, `token`, `session`), `reason` (an error code) | failed authentications |
+| `meshi_auth_lockouts_total` | counter | | local users locked |
+| `meshi_auth_sessions` | gauge | `method` | sessions, as the leader counted them at its last clean-up (every minute) |
+| `meshi_auth_keyring_stale_seconds` | gauge | | 0 while the keyring is read, else the seconds since the last good read: a replica without a keyring serves no sessions |
+| `meshi_auth_keyring_newest_key_age_seconds` | gauge | | the age of the newest key; it drops when the leader adds one |
+| `meshi_auth_provider_ready` | gauge | `provider` | 1 when an identity provider is ready, 0 while its button shows Unavailable |
+| `meshi_auth_provider_client_secret_expiry_timestamp_seconds` | gauge | `provider` | when the client secret expires (`clientSecretExpires`, the end of that day in UTC); absent when not set |
+
+Good alerts: `meshi_audit_write_errors_total` increasing,
+`meshi_auth_keyring_stale_seconds > 300`, `meshi_auth_config_valid ==
+0`, `meshi_auth_provider_ready == 0`, a client secret that expires
+within 14 days, and any use of the admin token where people sign in as
+themselves.
+
+## Error codes
+
+Every error of the API is `{"error": {"code", "message"}}`, with
+`reason` on a `401 session_ended`, `permission` and `namespace` on a
+`403`, and `rules` on a `422 password_policy` ([API](api.md#errors)).
+
+| Code | HTTP | When |
+|---|---|---|
+| `bad_request` | 400 | malformed JSON, an unknown field, a bad query |
+| `unauthorized` | 401 | no credentials |
+| `invalid_token` | 401 | a bearer token that is no shared token |
+| `invalid_session` | 401 | a session cookie that is malformed, has a wrong secret or names a record that fails its MAC; a sign-in step whose step cookie is missing, forged or expired |
+| `session_ended` | 401 | the session ended; `reason` says why |
+| `invalid_credentials` | 401 | a local sign-in or a change of one's own credentials failed: wrong password or code, unknown or locked user. The answer never says which |
+| `user_disabled` | 401 | a local sign-in of a disabled user |
+| `user_inactive` | 401 | a local sign-in of an inactive user |
+| `forbidden` | 403 | a permission the caller lacks, named with its namespace; also a cross-site change and a sign-in or sign-out from another origin |
+| `escalation` | 403 | a change that would give someone a permission the caller lacks |
+| `self_grant` | 403 | a change of a binding that names the caller |
+| `csrf_header_missing` | 403 | a change without a bearer token and without `X-Meshi-CSRF: 1` |
+| `not_found` | 404 | no such object, or one in a namespace the caller cannot read; a sign-in route while sessions are off |
+| `method_not_allowed` | 405 | a known path, another method; `Allow` names the methods it takes |
+| `conflict` | 409 | already exists, a stale `resourceVersion`, a configuration binding, an operation request that is not done, a claimed host, a paused or missing account, a Secret that is not meshi's, an expired TOTP set-up |
+| `last_user_admin` | 409 | the change would leave no enabled user with `access.manage` |
+| `misdirected_host` | 421 | a `Host` meshi does not answer (`--allowed-hosts`) |
+| `invalid` | 422 | validation; the message names the field |
+| `unknown_user` | 422 | a binding written through the API names a `User` that does not exist |
+| `password_policy` | 422 | a new password breaks a rule; `rules` lists them |
+| `too_many_failures` | 429 | the throttle of the client address or of the user name; `Retry-After` |
+| `too_many_streams` | 429 | an event stream cap (10 per session, 50 per token role or address, 500 per replica); `Retry-After: 30` |
+| `internal` | 500 | anything else; meshi's log has the details under the request's ID |
+| `unavailable` | 503 | the event stream is not served on this server |
+| `auth_unavailable` | 503 | the keyring or the secret store cannot be read for now, or a session made a moment ago on another replica cannot be read yet, or more password checks run at once than the replica takes (`Retry-After: 2`); `Retry-After`. The session stays |
+
+### Session end reasons
+
+The `reason` of a `401 session_ended`, and of the audit event
+`session.ended`:
+
+| Reason | Why |
+|---|---|
+| `idle` | no activity for `sessions.idleTimeout` |
+| `absolute` | `sessions.absoluteTimeout` after the sign-in |
+| `signed_out` | the person signed out |
+| `revoked` | someone ended it: in the UI, through the API, or by deleting the `MeshiSession` |
+| `evicted` | the user signed in once more than `sessions.maxPerUser` allows; the oldest session ends |
+| `replaced` | a new sign-in in the same browser |
+| `user_disabled` | the user was disabled |
+| `user_deleted` | the user was deleted, or deleted and made again under the same name |
+| `credentials_changed` | the password or the second factor changed or was reset |
+| `token_rotated` | the shared token of a token session changed or was turned off |
+| `key_retired` | the session's signing key left the keyring |
+
+### Sign-in error codes
+
+A failed provider sign-in redirects to
+`/?signin_error=<code>&ref=<request ID>`; the sign-in page shows a
+sentence for each code. [Authentication](authentication.md#on-the-sign-in-page)
+says what to check.
+
+| Code | When |
+|---|---|
+| `state_mismatch` | the provider's answer does not belong to this browser's sign-in, or names another issuer |
+| `login_expired` | the sign-in took more than 10 minutes, or its login cookie is gone |
+| `provider_error` | the provider answered with an error, or with something meshi could not use |
+| `provider_unavailable` | the provider is not configured, not ready, or did not answer |
+| `restricted` | the person is outside the provider's allowed domains, organizations, teams or groups |
+| `no_access` | the person passed the provider's checks, but no binding names them |
+| `mfa_required` | `requireMFA` or `requireACR` did not pass |
+| `auth_too_old` | the provider's `auth_time` is older than `maxAuthAge` |
+| `email_unverified` | a check needed a verified email and the email is not |
+| `identity_conflict` | the email is pinned to another subject of the provider |
+| `user_disabled` | the person's `MeshiUser` is disabled |
+| `user_inactive` | the person's `MeshiUser` is inactive |
+| `too_many_groups` | Microsoft Entra ID's group overage, or more than 1,000 groups |
+| `invalid_token` | the provider's ID token or userinfo answer failed a check: signature, issuer, audience, `nonce`, `azp`, `iat`, userinfo's `sub`, or a signed userinfo answer's `iss` and `aud` |
+| `auth_unavailable` | meshi cannot read its keyring |
+| `too_many_failures` | too many sign-ins started from the address: more than 30 a minute; an IPv6 address counts with its /64, one in the well-known NAT64 prefix `64:ff9b::/96` as its IPv4 address |
+
+### Password rules
+
+The `rule` of each entry of `rules` in a `422 password_policy`:
+
+| Rule | The new password |
+|---|---|
+| `too_short` | has fewer characters than `local.password.minLength` |
+| `too_long` | has more characters than `local.password.maxLength` |
+| `invalid` | is not valid UTF-8 |
+| `letters_and_digits` | lacks a letter or a digit, with `composition: letters-and-digits` |
+| `common` | is on the list of common passwords |
+| `context` | contains the user name, a word of the display name or of the email, or `meshi` |
+| `reused` | is one of the user's last `local.password.history` passwords |

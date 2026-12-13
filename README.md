@@ -49,6 +49,14 @@ become a meshi provider.
 - **Has a UI.** A fast, simple web UI to search, filter and sort hosts,
   see their hardware and provider details, label them, put them in
   maintenance and run operations; light and dark.
+- **Signs people in, when you want it to.** Out of the box two API
+  tokens, `admin` and `viewer`, open the UI and the API. Set a public
+  URL and people sign in with your identity provider (Google, GitHub,
+  Microsoft Entra ID, GitLab, Okta, Keycloak, Auth0 or any OIDC
+  provider) or as local users with two-factor authentication; role
+  bindings give them `viewer`, `operator` or `admin` per namespace, and
+  an audit log records who did what. See
+  [authentication](docs/authentication.md).
 - **Installs with Helm** (or clusterctl), as one small deployment.
 
 | Provider | Type | Servers | Hardware facts |
@@ -233,15 +241,16 @@ installs and how it fits GitOps.
 | [Getting started](docs/getting-started.md) | install, first account, first hosts |
 | [Concepts](docs/concepts.md) | accounts, hosts, phases, syncs, operations, hardware sources |
 | [Cluster API](docs/cluster-api.md) | a management cluster with `clusterctl init --infrastructure meshi`, what works today, clusters from the inventory (step 2) |
-| [Installation](docs/install.md) | Helm, upgrades, clusterctl, exposing the UI |
+| [Installation](docs/install.md) | Helm, upgrades, clusterctl, exposing the UI, sign-in for people in production |
+| [Authentication](docs/authentication.md) | tokens, sign-in sessions, roles per namespace, role bindings, local users, identity providers |
 | [The Helm chart](docs/helm.md) | what the chart installs, CRDs and tokens across upgrades, accounts from values, GitOps ([values](charts/meshi/README.md)) |
 | [ISP accounts](docs/accounts.md) | Hetzner Robot and Cloud credentials, sync intervals, rate limits, SSH inspection |
 | [Hosts](docs/hosts.md) | the inventory, labels, maintenance, operations, kubectl |
-| [Web UI](docs/ui.md) | a tour of the UI |
+| [Web UI](docs/ui.md) | a tour of the UI, sign-in and administration included |
 | [REST API](docs/api.md) | the API the UI uses, for scripts and integrations |
-| [Resource reference](docs/reference.md) | every field of `MeshiAccount` and `MeshiHost` |
-| [Security](docs/security.md) | tokens and roles, RBAC, secrets, SSH host keys |
-| [Troubleshooting](docs/troubleshooting.md) | accounts that do not sync, missing hosts, failed operations |
+| [Resource reference](docs/reference.md) | every field, flag, audit event, metric and error code |
+| [Security](docs/security.md) | tokens, sessions, roles, the audit log, RBAC, secrets, SSH host keys |
+| [Troubleshooting](docs/troubleshooting.md) | accounts that do not sync, missing hosts, failed operations, sign-in |
 | [Design](docs/design.md) | architecture and decisions |
 | [Development](docs/development.md) | building, testing, the local dev stack, releasing |
 | [Roadmap](docs/roadmap.md) | what comes after the inventory |
@@ -252,8 +261,9 @@ All of it is indexed in [docs/](docs/README.md).
 
 ```
 api/v1alpha1/        MeshiAccount and MeshiHost (CRD types)
+api/auth/v1alpha1/   MeshiUser, MeshiRoleBinding and MeshiSession (CRD types)
 cmd/meshi/           the binary: controllers, API, UI
-internal/            controllers, ump adapter, SSH inspection, API server
+internal/            controllers, ump adapter, SSH inspection, API server, sign-in
 ui/                  the web UI (React, TypeScript), embedded into the binary
 charts/meshi/        the Helm chart
 config/              generated CRDs and RBAC
@@ -284,4 +294,6 @@ Issues and pull requests are welcome; see
 
 ## License
 
-Apache License 2.0, see [LICENSE](LICENSE).
+Apache License 2.0, see [LICENSE](LICENSE). Material from others that
+meshi contains is listed, with its licence, in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

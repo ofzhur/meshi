@@ -303,8 +303,10 @@ into the UI's default namespace (the manager's `--default-namespace`,
 `default` unless you set it) unless you choose another. The UI stores
 the credentials in a Secret
 `<name>-credentials` and creates the account. The account appears at
-once; its hosts follow with the first sync. Adding accounts needs the
-`admin` role ([web UI](ui.md)).
+once; its hosts follow with the first sync. Adding, editing, pausing
+and deleting accounts needs the `admin` role in the account's namespace
+(the permission `accounts.write`); **Sync now** needs `operator`
+(`accounts.sync`) ([web UI](ui.md#roles-and-what-you-may-do)).
 
 ### With the API
 
@@ -340,6 +342,13 @@ The answer is `201` with the account. The API creates the Secret
 To use a Secret you created yourself, send `"existingSecret":
 "robot-main-credentials"` instead of `credentials`. Exactly one of the
 two is required.
+
+The API refuses (`422`) an account whose Secret is one meshi writes for
+itself (labeled `meshi.zhurko.de/system-secret`), and, while sign-in
+sessions are on, an account in meshi's own namespace, where its users,
+sessions and keys live ([REST API](api.md#accounts)). An account made
+with kubectl that names such a Secret is not `Ready`, with the reason
+`SecretNotAllowed`.
 
 **Managed Secrets.** A Secret the API creates is labeled
 `meshi.zhurko.de/managed-by: meshi` and `meshi.zhurko.de/account:

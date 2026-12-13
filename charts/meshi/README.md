@@ -252,18 +252,18 @@ bindings in the UI.
 | api.auth.users.inactiveAfter | string | `"2160h"` | Deactivate users without a sign-in for this long (7 to 365 days, or 0s for never; PCI DSS 8.2.6 asks for 90 days at most). |
 | api.auth.throttle.failuresPerAddress | int | `30` | Failed authentications per client address in 10 minutes (5-1000); more get `429`. |
 | api.auth.local.enabled | bool | `false` | Local users, with passwords and TOTP, managed in the UI. |
-| api.auth.local.bootstrap.username | string | `""` | Create this user as the first administrator (`user-admin` and `admin` in all namespaces), with a one-time password in the Secret `meshi-auth-bootstrap`, on an installation without local users. Remove it once real role bindings exist. |
+| api.auth.local.bootstrap.username | string | `""` | Create this user as the first administrator (`user-admin` and `admin` in all namespaces), with a one-time password in the Secret `meshi-auth-bootstrap`, on a fresh installation (no local user, and no role binding that gives `access.manage`). Remove it once real role bindings exist. |
 | api.auth.local.mfa.required | bool | `true` | Require TOTP for local users (PCI DSS 8.4). |
 | api.auth.local.password.minLength | int | `12` | The shortest password (8-64; 12 with MFA, 15 without, as the floors). |
 | api.auth.local.password.maxLength | int | `128` | The longest password (64-1024). |
 | api.auth.local.password.composition | string | `"letters-and-digits"` | `letters-and-digits` (PCI DSS 8.3.6) or `none` (NIST SP 800-63B: the length alone). |
 | api.auth.local.password.history | int | `4` | Earlier passwords a new one may not repeat (0-24). |
-| api.auth.local.password.maxAge | string | `"0s"` | Passwords expire after this long (1 to 365 days); 0s: never, which needs MFA to meet PCI DSS 8.3.9. |
+| api.auth.local.password.maxAge | string | `"0s"` | Passwords expire after this long (1 to 365 days); 0s: never, which is below its floor (PCI DSS 8.3.9) when MFA is off. |
 | api.auth.local.password.temporaryLifetime | string | `"24h"` | How long a temporary password from a reset or the bootstrap works (1h-168h). |
 | api.auth.local.lockout.attempts | int | `10` | Failed sign-ins in a row that lock a user (1-100). |
 | api.auth.local.lockout.duration | string | `"30m"` | How long a lock lasts (1m-24h). |
 | api.auth.local.hash.algorithm | string | `"argon2id"` | `argon2id`, or `pbkdf2-sha256` where only FIPS-approved algorithms may be used. |
-| api.auth.identityProviders | list | `[]` | Identity providers: `{id, displayName, <preset>: {...}, clientID, clientSecretRef: {name, key}, clientSecretExpires, requireMFA, requireACR, maxAuthAge, logout, extraScopes, extraAuthParams, caConfigMap: {name, key}}`, with exactly one preset of `google`, `github`, `entra`, `gitlab`, `okta`, `keycloak` and `oidc` (docs/identity-providers.md). The client secret is a Secret in the release's namespace; `caConfigMap` names a ConfigMap there with the CA bundle of a provider with a private CA. The redirect URI to register at the provider is `<publicURL>/auth/callback/<id>`. |
+| api.auth.identityProviders | list | `[]` | Identity providers: `{id, displayName, <preset>: {...}, clientID, clientSecretRef: {name, key}, clientSecretExpires, requireMFA, requireACR, maxAuthAge, logout, extraScopes, extraAuthParams, caConfigMap: {name, key}}`, with exactly one preset of `google`, `github`, `entra`, `gitlab`, `okta`, `keycloak` and `oidc` (docs/authentication.md#identity-providers). The client secret is a Secret in the release's namespace; `caConfigMap` names a ConfigMap there with the CA bundle of a provider with a private CA. The redirect URI to register at the provider is `<publicURL>/auth/callback/<id>`. |
 | api.auth.roleBindings | list | `[]` | Role bindings in the configuration: `{name, role, namespaces, subjects: [{kind, provider, name}], description}`. `role` is `viewer`, `operator`, `admin` or `user-admin`; `kind` is `User`, `Group`, `Email` or `Subject`. Shown read-only in the UI. |
 | api.auth.audit.reads | bool | `false` | Also record every authenticated read in the audit log (meshi's stderr, JSON lines). Changes are always recorded. |
 | service.type | string | `"ClusterIP"` | The type of the Service of the API and the UI. |

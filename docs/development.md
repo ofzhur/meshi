@@ -63,8 +63,9 @@ CI does the same (`.github/actions/checkout-ump`; the repository variable
 | `make ui-deps` | `npm ci` in `ui/` |
 | `make ui-build` | build the UI into `ui/dist`, which the binary embeds |
 | `make ui-test` | ESLint, the TypeScript check, Vitest |
-| `make ui-e2e` | Playwright against the dev stack |
-| `make dev` | the dev stack: meshi with a local API server and fake Hetzner APIs |
+| `make ui-e2e` | Playwright against the dev stack: the inventory suite; `E2E_SUITE=auth` the sign-in suites, `E2E_SUITE=all` both |
+| `make dev` | the dev stack: meshi with a local API server and fake Hetzner APIs, the shared tokens only (`DEV_AUTH=token`) |
+| `make dev-auth` | the dev stack with sign-in sessions: local users with TOTP, fake identity providers, role bindings (`make dev DEV_AUTH=all`) |
 | `make docker-build` | the image `IMG` (default `ghcr.io/ofzhur/meshi:<git describe>`), from a `go.mod` without the ump replace |
 | `make docker-build-dev` | the image, with the ump checkout in `UMP_DIR` (`../ump`) as the build context `ump` |
 | `make chart-check` | lint the chart, validate what it renders, check the refusals and that its CRDs are current |
@@ -76,7 +77,11 @@ CI does the same (`.github/actions/checkout-ump`; the repository variable
 Variables: `VERSION` (default `git describe`) is stamped into the
 binary and the image; `IMG` names the image; `HELM`, `KUBECONFORM`,
 `HELM_DOCS`, `KIND` override the tools; `KUBERNETES_VERSION` is the
-version manifests are validated against.
+version manifests are validated against. `DEV_AUTH` (`token`, `all` or
+`none`) is the dev stack's sign-in, and `DEV_FLAGS` passes more flags
+to it, such as `DEV_FLAGS="--port 8081 --auth-idle-timeout 45s"`.
+`E2E_SUITE` (`token`, `auth`, `all`) and `E2E_BROWSERS` (`chromium`,
+`firefox`, `webkit`, comma-separated) pick what `make ui-e2e` runs.
 
 ## The local dev stack
 
@@ -99,11 +104,13 @@ with any other token fails its sync as a wrong token does. Nothing
 reaches a real ISP.
 
 `go run ./hack/devserver -h` lists its flags: `--port` (8080),
-`--address` (127.0.0.1), `--token`, `--viewer-token`, `--ui-dir` (serve
-a build from disk), `-v` (the providers' calls) and `--no-meshi` (the
-API server, the fakes and the demo accounts only, to run `go run
-./cmd/meshi --kubeconfig <its kubeconfig>` or the image yourself, in a
-debugger for instance). It needs envtest's
+`--address` (127.0.0.1), `--token`, `--viewer-token` (empty turns the
+role off), `--ui-dir` (serve a build from disk), `-v` (the providers'
+calls), `--no-meshi` (the API server, the fakes and the demo accounts
+only, to run `go run ./cmd/meshi --kubeconfig <its kubeconfig>` or the
+image yourself, in a debugger for instance), `--auth` and the sign-in
+flags below, and `--audit-log` (the audit log's file, `-` for stderr;
+by default `audit.log` in the temporary directory). It needs envtest's
 binaries in `KUBEBUILDER_ASSETS` or `bin/k8s/<version>` (`make
 envtest`). envtest runs no garbage collector, so the dev server deletes
 the hosts and Secrets of a deleted account itself, as a cluster would.
@@ -114,6 +121,68 @@ the UI first for the UI as it is now, or work on the UI with Vite's dev
 server (next section). The SSH inspection cannot run there (the fakes'
 addresses are documentation addresses that nothing answers on).
 
+### Sign-in in the dev stack
+
+```console
+$ make dev-auth
+```
+
+runs the dev server with `--auth=all`: sign-in sessions on its
+`publicURL` (`http://127.0.0.1:8080`, or `--public-url`), with
+everything to try each sign-in method and role in a browser. Its banner
+says how to sign in:
+
+- the shared tokens, which make a session of `token:admin` or
+  `token:viewer`;
+- the bootstrap user `admin` with a one-time password, whose first
+  sign-in changes the password and sets up TOTP;
+- local users with fixed passwords and TOTP seeds, the same in every
+  run: `alice` (`user-admin` and `admin` in all namespaces), `bob`
+  (`viewer`), `olivia` (`operator` in `default`, `viewer` in `team-b`),
+  and per Playwright browser `alice-<browser>`, `locked-<browser>` (for
+  the lockout test) and `new-<browser>` (a temporary password; the
+  first sign-in sets up TOTP, shows the recovery codes and changes the
+  password). The banner prints each user's password and seed;
+- fake identity providers on `localhost`, each with its own sign-in
+  page that asks which made-up person signs in: one like Google (no
+  groups, an email domain), one like Microsoft Entra ID named Example
+  Corp (groups as object IDs), Keycloak, GitLab and a GitHub OAuth App
+  with an organization and teams; and the role bindings that name their
+  groups and emails;
+- the account `cloud-team-b` in the namespace `team-b`, with its own
+  fake Cloud project, for roles per namespace;
+- the path of the `auth.yaml` it wrote and a `kubectl` command for the
+  `MeshiUser`, `MeshiRoleBinding` and `MeshiSession` objects.
+
+Other hosts, such as `localhost:8080` when `publicURL` is
+`127.0.0.1:8080`, get the shared tokens only, as an installation does.
+
+```console
+$ go run ./hack/devserver totp alice
+```
+
+prints a local user's current code (or the code of a base32 seed, such
+as one a new user's set-up showed), and on stderr how long it is valid.
+
+- `--auth-idle-timeout 45s` sets the sessions' idle limit, also below
+  `auth.yaml`'s minimum of `1m`, to see the idle warning and the
+  sign-out soon.
+- `--public-url http://localhost:5173` makes the sessions Vite's
+  ([below](#working-on-the-ui)).
+- `--auth=none` runs auth mode `none`, for a proxy in front:
+  `--proxy-user-header X-Forwarded-User` names the header in which the
+  proxy names the person, and `--trusted-proxies` the proxy's CIDRs
+  (`127.0.0.1/32,::1/128` by default with `--proxy-user-header`). The
+  person then shows up as `proxy:<name>` in `requestedBy` and the audit
+  log.
+- `go run ./hack/authconfig FILE.yaml...` checks the `auth.yaml` of the
+  ConfigMaps in rendered manifests with meshi's own loader, and prints
+  their `publicURL`, providers and the settings below their floor;
+  `make chart-check` runs it on what the chart renders.
+
+[Authentication](authentication.md) explains what each of these does
+in an installation.
+
 ## Working on the UI
 
 ```console
@@ -123,17 +192,27 @@ $ cd ui && npm run dev          # the UI on :5173
 ```
 
 Vite serves the UI on <http://localhost:5173> with hot reloading and
-proxies `/api` and `/healthz` to `http://localhost:8080`;
+proxies `/api`, `/auth/` and `/healthz` to `http://localhost:8080`;
 `MESHI_API=http://host:port npm run dev` proxies to another meshi (a
 port-forward to a cluster's, for instance). `meshi --ui-dir ui/dist`
 serves a build from disk instead of the embedded one. [UI
 development](../ui/README.md) has the UI's stack, layout and tests.
 
+The proxy keeps the browser's `Host` header, so sign-in sessions work
+through Vite only when the dev server's `publicURL` is Vite's address:
+
+```console
+$ make dev-auth DEV_FLAGS="--public-url http://localhost:5173"
+$ cd ui && npm run dev
+```
+
 ## Tests
 
 - **Go unit tests** next to the code (`make test-short`): conversions,
   names, phases, parsers on recorded outputs, handlers on
-  controller-runtime's fake client, auth.
+  controller-runtime's fake client, sign-in (sessions, the keyring,
+  passwords, TOTP, the identity providers against the fakes of
+  `oidctest` and `githubtest`, the rules of access).
 - **Integration tests** with envtest (`make test`): a real
   kube-apiserver and etcd, the fake Hetzner APIs, the controllers. They
   need `KUBEBUILDER_ASSETS`, which `make test` sets to
@@ -145,10 +224,36 @@ development](../ui/README.md) has the UI's stack, layout and tests.
   ```
 
   Without it (or with `-short`) the envtest suites are skipped.
+- **Sign-in end to end in Go** (`internal/authtest`, part of `make
+  test`): meshi's manager as the binary builds it, against one envtest,
+  with several installations side by side and up to three replicas
+  each: what one replica does the others see at once, the rules of
+  access through the API, and no secret in the logs, the audit log, the
+  API's answers, the events, the metrics or the auth objects.
+- **Fuzzing**: the parsers of sign-in (`auth.yaml`, the authorization
+  header, cookies and session records, passwords, recovery codes,
+  TOTP, IDs) and of the API (the Host check, request paths) have fuzz
+  targets. CI runs each for 30 seconds on pushes to `main`; locally,
+  one at a time:
+
+  ```console
+  $ go test -run '^$' -fuzz '^FuzzAuthConfig$' -fuzztime 30s ./internal/auth/config/
+  ```
+
+  A failing input lands in the package's `testdata/fuzz/` and becomes a
+  regression test.
 - **UI** (`make ui-test`): Vitest and Testing Library, the API mocked.
 - **End to end** (`make ui-e2e`): Playwright drives Chromium against the
   dev stack. Once: `cd ui && npx playwright install chromium` (CI adds
-  `--with-deps` for the system libraries).
+  `--with-deps` for the system libraries). `make ui-e2e` runs the
+  inventory suite against a dev server with the shared tokens only;
+  `E2E_SUITE=auth make ui-e2e` runs the sign-in suites
+  (`ui/e2e/auth-*.spec.ts`) against four servers on ports 18081
+  (sessions), 18084 (sessions with an idle limit of 2 minutes), 18083
+  (auth mode `none`) and 18082 (a proxy in front of 18083), in the
+  browsers of `E2E_BROWSERS` (Chromium by default). Their audit logs are
+  in `ui/test-results/servers/`. [UI development](../ui/README.md#end-to-end-tests)
+  has the details.
 - **Helm** (`make chart-check`): `helm lint`, `helm template` with each
   value set in `charts/meshi/ci/` piped to kubeconform (`-strict`,
   Kubernetes' schemas, and `MeshiAccount` against its CRD's schema made
@@ -161,7 +266,9 @@ development](../ui/README.md) has the UI's stack, layout and tests.
   `KIND_NODE_IMAGE`), `helm test`, the API with and without the admin
   token, an upgrade that keeps the tokens and creates an account from
   values, an uninstall that keeps the CRDs. `KEEP_CLUSTER=1` leaves the
-  cluster for a look around.
+  cluster for a look around. It does not test sign-in sessions yet: the
+  chart's sign-in is checked by `make chart-check` and
+  `internal/authtest`.
 
 No test talks to a real ISP or uses real credentials, server names,
 IDs or addresses: the documentation ranges (192.0.2.0/24,
@@ -199,12 +306,14 @@ hand.
 
 | Job | What |
 |---|---|
-| Go | gofmt, `go vet`, envtest binaries, `make test`, `make build` |
+| Go | gofmt, `go vet`, envtest binaries, `make test` (with `internal/authtest`), `make build` |
 | UI | `npm ci`, lint, type-check, tests, build |
 | Helm (Helm 3 and 4) | `make chart-check`, the chart's README up to date, `make release-manifests` validated with kubeconform |
+| Fuzz | each fuzz target for 30 seconds, on pushes to `main` only; failing inputs kept |
 | Install into kind | `make kind-test` |
 | Image | the image for linux/amd64 and linux/arm64, not pushed |
-| UI end to end | Playwright against the dev stack, the report kept on failure |
+| UI end to end | the inventory suite in Chromium, the report kept on failure |
+| UI sign-in end to end | `E2E_SUITE=auth make ui-e2e`, once each in Chromium, Firefox and WebKit |
 
 Actions are pinned to commit SHAs. The workflow's token may only read
 the repository (`permissions: contents: read`), and checkouts do not

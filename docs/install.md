@@ -97,6 +97,11 @@ through it, [ISP accounts](accounts.md) has the details per provider.
 [Security](security.md#api-tokens) explains rotating tokens and
 turning a role off; upgrades keep whatever the Secret holds.
 
+The shared tokens are for the quick start, scripts and break-glass.
+For people to sign in with their own accounts, through your company's
+identity provider or as local users with two-factor authentication, see
+[Production: sign-in for people](#production-sign-in-for-people).
+
 ## Values that matter
 
 | Value | Default | What for |
@@ -109,13 +114,17 @@ turning a role off; upgrades keep whatever the Secret holds.
 | `maxConcurrentOperations` | `4` | Host operations (refresh, inspect, power) at once. |
 | `api.auth.mode` | `token` | `none` only behind an authenticating proxy ([below](#behind-an-authenticating-proxy)); the chart then wants `networkPolicy.apiFrom` or `api.auth.allowUnrestrictedNone`. |
 | `api.auth.existingSecret` | | Your own Secret with the keys `admin` and `viewer`, instead of the chart's. Needed where the chart is rendered without the cluster (`helm template`, Argo CD). |
+| `api.auth.publicURL` | | meshi's address in people's browsers; turns on sign-in sessions, identity providers and local users ([below](#production-sign-in-for-people)). |
+| `api.auth.tokens.enabled` | `true` | `false` turns the shared tokens off, once people can sign in. |
+| `api.allowedHosts` | | Host names meshi answers besides the Service's names, `localhost`, the Ingress hosts and the host of `publicURL`; others get `421`. |
+| `api.trustedProxies` | | The Ingress controller's pods (CIDRs): meshi takes the client's address from their `X-Forwarded-For`, for the throttles and the audit log. |
 | `ingress.*` | off | An Ingress for the UI and the API ([below](#an-ingress)). |
 | `metrics.serviceMonitor.enabled` | off | A ServiceMonitor for the Prometheus Operator; the metrics are on port 8082 either way. |
 | `networkPolicy.enabled` | off | Who may reach meshi (`apiFrom`, `metricsFrom`) and, with `networkPolicy.egress.enabled`, where meshi may go. |
 | `crds.install`, `crds.keep` | on, on | Install and upgrade the CRDs with the release; keep them when it is uninstalled. |
 | `accounts` | none | Accounts as values, for GitOps ([the chart](helm.md#accounts-from-values)). |
 | `resources`, `nodeSelector`, `tolerations`, `affinity`, `topologySpreadConstraints`, `priorityClassName` | | Scheduling as usual. |
-| `extraArgs` | | More flags, such as `--zap-log-level=debug` ([flags](design.md#flags-meshi)). |
+| `extraArgs` | | More flags, such as `--zap-log-level=debug` ([flags](reference.md#flags)). |
 
 meshi runs as a non-root user (65532) with a read-only root file
 system, no capabilities and the `RuntimeDefault` seccomp profile; the
@@ -157,9 +166,13 @@ ingress:
       hosts: [meshi.example.com]
 ```
 
-Everyone who reaches the host sees the sign-in page; the tokens decide
-what they may do. To keep meshi's Service to the Ingress controller,
-add:
+Everyone who reaches the host sees the sign-in page; the tokens, or
+with sign-in sessions the role bindings, decide what they may do. The
+chart adds the Ingress hosts to `--allowed-hosts`; a wildcard host it
+cannot add, so list the names people use in `api.allowedHosts`. Set
+`api.trustedProxies` to the Ingress controller's pod range, or every
+request seems to come from the controller (the notes warn). To keep
+meshi's Service to the Ingress controller, add:
 
 ```yaml
 networkPolicy:
@@ -182,6 +195,8 @@ meshi's Service as admin:
 
 ```yaml
 api:
+  # The name people open: the proxy passes it on as the Host.
+  allowedHosts: [meshi.example.com]
   auth:
     mode: none
 networkPolicy:
@@ -199,7 +214,9 @@ a service mesh), say so with `api.auth.allowUnrestrictedNone: true`.
 
 Point the proxy's upstream at `http://meshi.meshi-system.svc.cluster.local:80/`
 and your Ingress at the proxy, not at meshi (leave the chart's
-`ingress.enabled` off). Open the UI through the proxy, not with
+`ingress.enabled` off). oauth2-proxy passes the request's `Host` on, so
+`api.allowedHosts` names the Ingress's host; meshi answers any other
+name with `421`. Open the UI through the proxy, not with
 `kubectl port-forward`: a port-forward skips the proxy, and while it
 runs every program on your machine, and any web page open in your
 browser (by DNS rebinding), can act as admin. The chart's notes say the
@@ -208,12 +225,119 @@ servers: there is no viewer in this mode. ingress-nginx's external
 authentication (`nginx.ingress.kubernetes.io/auth-url` pointing at
 oauth2-proxy) works as well; then the chart's Ingress may carry those
 annotations, and `apiFrom` names the Ingress controller.
-[Security](security.md#behind-an-authenticating-proxy) has an
-oauth2-proxy example and what to watch for (cookies, cross-site
-requests).
+[Auth mode none behind
+oauth2-proxy](authentication.md#auth-mode-none-behind-oauth2-proxy)
+has an oauth2-proxy example;
+[Security](security.md#behind-an-authenticating-proxy) says what to
+watch for (cookies, cross-site requests).
+
+- Changes in this mode need the header `X-Meshi-CSRF: 1`. The UI sends
+  it; scripts that go through the proxy add `-H 'X-Meshi-CSRF: 1'`.
+- `api.auth.proxyUserHeader` names the header in which the proxy names
+  the person (such as `X-Forwarded-Email`). meshi reads it only from
+  `api.trustedProxies` and records the person as `proxy:<name>` in the
+  audit log and in operations' `requestedBy`; it gives no role.
 
 You can also keep token mode behind a proxy: the proxy decides who
 reaches meshi, the token what they may do.
+
+## Production: sign-in for people
+
+The shared tokens are one secret for everyone who holds them, and the
+audit log can only say `token:admin`. For people, turn on sign-in
+sessions: each person signs in with their own account, role bindings
+give roles per namespace, and the audit log names who did what.
+[Authentication](authentication.md) has the details and the set-up of
+each identity provider. In short:
+
+1. **TLS and a host name of meshi's own**: [an Ingress](#an-ingress)
+   with TLS, or a load balancer of yours. Browsers send meshi's session
+   cookie over `https` only; plain `http` works only on `localhost` for
+   a port-forward.
+2. **`api.auth.publicURL`**, the address people open, and
+   **`api.trustedProxies`**, the Ingress controller's pod range.
+3. **A way to sign in**: an [identity
+   provider](authentication.md#identity-providers) (Google, GitHub,
+   Microsoft Entra ID, GitLab, Okta, Keycloak, Auth0 or any OpenID
+   Connect provider) with its client secret in a Secret in
+   `meshi-system`, or [local users](authentication.md#local-users)
+   with passwords and TOTP, or both.
+4. **The first administrator**: a role binding in the values that
+   gives a group of your provider `user-admin`, or a local bootstrap
+   user ([The first administrator](authentication.md#the-first-administrator)).
+
+For a Keycloak realm:
+
+```console
+$ kubectl -n meshi-system create secret generic meshi-idp-keycloak --from-literal=client-secret='<client secret>'
+```
+
+```yaml
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    cert-manager.io/cluster-issuer: example-issuer
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+  hosts:
+    - host: meshi.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: meshi-tls
+      hosts: [meshi.example.com]
+api:
+  trustedProxies: [10.244.0.0/16]
+  auth:
+    publicURL: https://meshi.example.com
+    identityProviders:
+      - id: keycloak
+        displayName: Keycloak
+        keycloak:
+          url: https://sso.example.com
+          realm: platform
+          allowedGroups: [/meshi-users]
+        clientID: meshi
+        clientSecretRef: {name: meshi-idp-keycloak, key: client-secret}
+        maxAuthAge: 15m
+    roleBindings:
+      - name: platform-admins
+        role: user-admin
+        namespaces: ["*"]
+        subjects:
+          - {kind: Group, provider: keycloak, name: /meshi-admins}
+      - name: platform
+        role: admin
+        namespaces: ["*"]
+        subjects:
+          - {kind: Group, provider: keycloak, name: /meshi-admins}
+```
+
+```console
+$ helm upgrade --install meshi oci://ghcr.io/ofzhur/charts/meshi \
+    --namespace meshi-system --create-namespace -f meshi-values.yaml
+```
+
+Register the redirect URI the notes print
+(`https://meshi.example.com/auth/callback/keycloak`) at the provider,
+open `https://meshi.example.com` and sign in. Then:
+
+- Give people their roles under **Administration → Role bindings**, or
+  as `api.auth.roleBindings`. A person of the provider whom no binding
+  names cannot sign in (`no_access`).
+- Remove `api.auth.local.bootstrap.username`, if you used it, once
+  real bindings exist.
+- Turn off the shared tokens you no longer need: the viewer token
+  first ([Turning a role off](security.md#turning-a-role-off)); both
+  with `api.auth.tokens.enabled: false`. Keep the admin token for
+  scripts and break-glass if you like; it never manages users or
+  bindings.
+- With sign-in sessions on, meshi's own namespace holds its users,
+  sessions and sign-in Secrets: keep accounts in other namespaces
+  (`defaultNamespace`). The chart and the API refuse new accounts
+  there.
 
 ## Restricting meshi to namespaces
 
@@ -253,18 +377,49 @@ or with your values file instead of `--reuse-values`. An upgrade:
 Read the release notes for changes to values. `helm rollback` returns to
 an earlier release, CRDs included; meshi's objects stay as they are.
 
+### Upgrading to the release with sign-in
+
+With the chart's defaults and without `publicURL`, meshi works as
+before: shared tokens, no cookies, no sessions. A few things changed for
+everyone:
+
+- **Tokens of fewer than 32 characters stop working.** meshi turns the
+  role off and logs an ERROR that names the file. The chart's tokens
+  have 48 characters; a token you set yourself may be shorter. Make a
+  new one with `openssl rand -hex 32`
+  ([Rotating a token](security.md#rotating-a-token)).
+- **meshi answers only its own host names** (`--allowed-hosts`): the
+  Service's names, `localhost`, `127.0.0.1`, `::1`, the Ingress hosts
+  of the chart and the host of `publicURL`. A request for another name,
+  such as an Ingress or load balancer of your own, gets `421
+  misdirected_host`. Add such names to `api.allowedHosts`.
+- **Scripts in auth mode `none`** send `X-Meshi-CSRF: 1` with every
+  change, or get `403 csrf_header_missing`. Scripts with a bearer token
+  need nothing new.
+- **`requestedBy`** of new host operations is the principal's name,
+  `token:admin` instead of `admin` ([the API](api.md#hosts)).
+- **Event streams** past a cap get `429 too_many_streams` instead of
+  `503`.
+- **Accounts in meshi's own namespace** keep working, but once you set
+  `publicURL` the chart refuses accounts there from the values, the API
+  refuses new ones, and meshi logs a WARNING that names the ones it
+  finds. Move them to another namespace before you turn sign-in on.
+
 ## Uninstall
 
 ```console
 $ helm uninstall meshi -n meshi-system
 ```
 
-This removes meshi, its RBAC, its Service and the tokens Secret. It
-**keeps**:
+This removes meshi, its RBAC, its Service, the tokens Secret and the
+chart's ConfigMap `meshi-auth`. It **keeps**:
 
 - the CRDs (`crds.keep`), and so every `MeshiAccount` and `MeshiHost`
-  with the operators' labels, descriptions and maintenance flags: a
-  later install finds them again;
+  with the operators' labels, descriptions and maintenance flags, and
+  every `MeshiUser`, `MeshiRoleBinding` and `MeshiSession`: a later
+  install finds them again;
+- the sign-in Secrets meshi made in `meshi-system`: the keyring, the
+  users' credentials, the bootstrap and reset passwords;
 - the accounts' credentials Secrets and SSH key Secrets in the accounts'
   namespaces;
 - accounts from values that have `keep: true`.
@@ -275,10 +430,17 @@ everything:
 ```console
 $ kubectl delete macct --all -A        # the hosts go with their accounts
 $ kubectl delete crd meshiaccounts.infrastructure.cluster.x-k8s.io meshihosts.infrastructure.cluster.x-k8s.io
+$ kubectl delete crd meshiusers.auth.meshi.zhurko.de meshirolebindings.auth.meshi.zhurko.de meshisessions.auth.meshi.zhurko.de
 $ kubectl delete namespace meshi-system
 ```
 
-Deleting the CRDs first deletes every account and host at once.
+Deleting the CRDs first deletes every account and host at once. Local
+users carry the finalizer `auth.meshi.zhurko.de/credentials`, which
+meshi removes once it deleted their Secrets. Without meshi running,
+deleting them waits; delete the users before you uninstall, or remove
+the finalizer yourself ([A user that cannot be
+deleted](authentication.md#a-user-that-cannot-be-deleted)). Deleting
+the namespace deletes the Secrets.
 
 ## clusterctl
 
@@ -322,8 +484,16 @@ $ kubectl -n meshi-system create secret generic meshi-api-tokens \
 ```
 
 meshi picks the tokens up within a minute or two, without a restart.
-For anything beyond the defaults (an Ingress, namespaces, resources),
-install with Helm instead; a provider is installed one way, not both.
+
+Sign-in takes no clusterctl variables either. The components mount the
+ConfigMap `meshi-auth` (key `auth.yaml`) as optional, and the Role
+`meshi-auth` gives meshi its rights in `meshi-system` for users,
+bindings, sessions and sign-in Secrets. Until the ConfigMap exists,
+meshi takes shared tokens only. To turn sign-in on, create it with an
+`auth.yaml` ([Cluster API](cluster-api.md#sign-in-with-clusterctl)).
+For anything beyond the defaults (an Ingress, namespaces, resources,
+CA bundles of identity providers), install with Helm instead; a
+provider is installed one way, not both.
 
 ## Air-gapped clusters
 
@@ -341,6 +511,8 @@ API, the ISP APIs and your servers.
 - [The chart](helm.md): what it renders, the CRDs and tokens across
   upgrades, accounts from values, GitOps.
 - [Chart values](../charts/meshi/README.md): every value.
-- [Security](security.md): tokens, RBAC, network exposure.
+- [Authentication](authentication.md): sign-in with identity
+  providers and local users, roles and role bindings.
+- [Security](security.md): tokens, sessions, RBAC, network exposure.
 - [Troubleshooting](troubleshooting.md): a pod that does not start, an
   account that does not sync.
