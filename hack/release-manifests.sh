@@ -19,7 +19,8 @@
 # VERSION (default: the chart's version) becomes the chart's version and
 # appVersion, and so the image tag. HELM, OUT, IMAGE_REPOSITORY and
 # IMAGE_TAG override the helm binary, the output directory and the image
-# (hack/kind-test.sh tests a local image this way).
+# (hack/kind-test.sh tests a local image this way). Without HELM the script
+# takes bin/helm (make tool-helm), else helm on PATH.
 #
 # The tokens Secret is not rendered: components published with a release
 # must not carry tokens everyone knows. meshi mounts the Secret
@@ -36,7 +37,13 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-HELM=${HELM:-helm}
+if [[ -z ${HELM:-} ]]; then
+	if [[ -x bin/helm ]]; then
+		HELM=bin/helm
+	else
+		HELM=helm
+	fi
+fi
 OUT=${OUT:-out}
 CHART=charts/meshi
 NAMESPACE=meshi-system
