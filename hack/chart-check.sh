@@ -182,6 +182,12 @@ has '  name: meshi-auth' "$work/existing.yaml" || fail "existingConfigMap: want 
 if grep -q 'checksum/auth' "$work/existing.yaml"; then fail "existingConfigMap: want no checksum/auth"; fi
 
 step "NOTES.txt says how to sign in"
+# Only Helm 4 renders NOTES.txt without a cluster: Helm 3's install
+# --dry-run=client still asks the cluster for its version. CI checks
+# NOTES.txt with Helm 4.
+if [[ $("$HELM" version --template '{{.Version}}') == v3.* ]]; then
+	echo "skipped: Helm 3 renders NOTES.txt only against a cluster"
+else
 # notes WHAT ARGS...: NOTES.txt of an install with ARGS, into $work/notes.
 notes() {
 	local what=$1
@@ -208,6 +214,7 @@ notes full -f "$CHART/ci/full-values.yaml"
 grep -q '^WARNING: the Ingress is on and api.trustedProxies is empty' "$work/notes" || fail "NOTES full: want the trustedProxies warning"
 notes "a wildcard Ingress host" --set ingress.enabled=true --set 'ingress.hosts[0].host=*.example.com'
 grep -q '^NOTE: the Ingress host \*.example.com is a wildcard' "$work/notes" || fail "NOTES: want the wildcard Ingress host note"
+fi
 
 step "accounts wait for a cluster that serves the CRDs"
 "$HELM" template "$RELEASE" "$CHART" -n "$NAMESPACE" "${KUBE_VERSION[@]}" -f "$CHART/ci/full-values.yaml" >"$work/first-install.yaml"

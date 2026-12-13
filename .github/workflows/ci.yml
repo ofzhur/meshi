@@ -226,10 +226,12 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
           version: v4.3.3
+      # The pinned kind, not the runner image's: that one may be another
+      # version (and has crashed loading images).
       - name: kind
-        run: command -v kind || go install sigs.k8s.io/kind@v0.33.0
+        run: GOBIN="$RUNNER_TEMP/bin" go install sigs.k8s.io/kind@v0.33.0
       - name: Build the image, install the chart, helm test, upgrade, uninstall
-        run: make kind-test
+        run: make kind-test KIND="$RUNNER_TEMP/bin/kind"
 
   docker:
     name: Image

@@ -3,11 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Weekly update pull requests for the Dockerfile's base images, the
-# GitHub actions and the web UI's npm packages.
-#
-# Go modules are not here: while go.mod replaces github.com/ofzhur/ump
-# with ../ump, Dependabot cannot resolve the module graph (it checks out
-# meshi alone). Update them by hand with go get and go mod tidy.
+# GitHub actions, the Go modules and the web UI's npm packages.
 
 version: 2
 updates:
@@ -40,6 +36,18 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+
+  # The Go modules. Minor and patch updates come in one pull request,
+  # each major update in its own. Dependabot cannot resolve them while
+  # go.mod replaces github.com/ofzhur/ump with ../ump (it checks out meshi
+  # alone); those runs fail until the replace goes.
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      go-minor-and-patch:
+        update-types: ["minor", "patch"]
 
   # The web UI. Minor and patch updates come in one pull request, each
   # major update in its own.
