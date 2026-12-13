@@ -47,6 +47,7 @@ describe('signInErrorText', () => {
     ['email_unverified', 'Your email address is not verified at Google. Verify it there, then try again.'],
     ['invalid_token', 'meshi could not check the answer of Google. Try again, or ask an administrator.'],
     ['auth_unavailable', AUTH_UNAVAILABLE],
+    ['too_many_failures', 'Too many sign-ins were started from your address. Wait a minute, then try again.'],
   ];
   it.each(cases)('says %s in words, with the reference below', (code, text) => {
     expect(signInErrorText({ code, ref: 'ref-1' }, google)).toEqual({ text, ref: 'ref-1' });

@@ -2,6 +2,7 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
+import type { QueryClient } from '@tanstack/react-query';
 import { screen, waitFor, within } from '@testing-library/react';
 import type { UserEvent } from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
@@ -17,6 +18,13 @@ async function openUsers(opts: RenderAdminOptions = {}) {
 }
 
 const row = (name: string) => screen.getByRole('row', { name: `User ${name}` });
+
+/** The mutations in the cache whose answer still holds the temporary password. */
+const cachedPasswords = (qc: QueryClient) =>
+  qc
+    .getMutationCache()
+    .getAll()
+    .filter((m) => JSON.stringify(m.state.data ?? null).includes(TEMPORARY_PASSWORD));
 
 async function choose(user: UserEvent, name: string, item: string) {
   await user.click(within(row(name)).getByRole('button', { name: `Actions for ${name}` }));
@@ -89,7 +97,7 @@ describe('users page', () => {
 
   it('creates a local user and shows the temporary password once', async () => {
     const state = createMockState();
-    const { user } = await openUsers({ state });
+    const { user, queryClient } = await openUsers({ state });
     await user.click(screen.getByRole('button', { name: 'New local user' }));
     const dialog = await screen.findByRole('dialog', { name: 'New local user' });
     await user.type(within(dialog).getByLabelText(/^User name/), 'Eve');
@@ -114,6 +122,7 @@ describe('users page', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(screen.queryByText(TEMPORARY_PASSWORD)).not.toBeInTheDocument();
     expect(await screen.findByRole('row', { name: 'User eve' })).toBeInTheDocument();
+    await waitFor(() => expect(cachedPasswords(queryClient)).toEqual([]));
   });
 
   it('offers a grant right after creating a user, and saves nothing without confirmation', async () => {
@@ -135,7 +144,7 @@ describe('users page', () => {
 
   it('resets a password with a reason and shows the new temporary password', async () => {
     const state = createMockState();
-    const { user } = await openUsers({ state });
+    const { user, queryClient } = await openUsers({ state });
     await choose(user, 'bob', 'Reset password');
     const dialog = await screen.findByRole('dialog', { name: 'Reset the password of bob?' });
     await user.click(within(dialog).getByRole('button', { name: 'Reset password' }));
@@ -156,6 +165,10 @@ describe('users page', () => {
     expect(mutations(state)).toEqual([
       { method: 'POST', path: '/api/v1/users/bob/password-reset', body: { reason: 'TICKET-42 forgot password', resetMFA: true } },
     ]);
+
+    await user.click(within(shown).getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await waitFor(() => expect(cachedPasswords(queryClient)).toEqual([]));
   });
 
   it('shows the reason when the server refuses an escalation', async () => {

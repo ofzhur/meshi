@@ -215,8 +215,8 @@ export interface Account {
 
 export interface Info {
   version: string;
-  /** The token's role, or the highest role of a signed-in person. */
-  role: Role;
+  /** The token's role, or the highest role of a signed-in person; "" for none. */
+  role: Role | '';
   authMode: AuthMode;
   defaultNamespace: string;
   /** The namespaces the principal may read. */
@@ -505,6 +505,7 @@ export type ErrorCode =
   | 'last_user_admin'
   | 'misdirected_host'
   | 'invalid'
+  | 'unknown_user'
   | 'password_policy'
   | 'too_many_failures'
   | 'too_many_streams'

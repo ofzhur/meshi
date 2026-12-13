@@ -6,7 +6,9 @@
 // page tests rely on it.
 
 import { describe, expect, it } from 'vitest';
+import { AdminApi } from '../api/admin';
 import { ApiClient } from '../api/client';
+import { addAdminUsers, adminHandlers, createMockAdmin } from './mockAdminApi';
 import { createMockState, handlers } from './mockApi';
 import { ADMIN_TOKEN, permissionsOf, sessionMethods, signInAs } from './mockAuth';
 import { server } from './server';
@@ -62,7 +64,57 @@ describe('the mock API', () => {
     const h = state.hosts[0]!;
     await expect(api.getHost(h.namespace, h.name)).rejects.toMatchObject({ status: 404 });
     expect((await api.listHosts({})).items).toEqual([]);
-    expect((await api.info()).namespaces).toEqual([]);
+    expect(await api.info()).toMatchObject({ namespaces: [], role: '', readOnly: true });
+  });
+
+  it('needs hosts.operate for a forced action before hosts.force, as the route does', async () => {
+    const { state, api } = asUser('otto');
+    const def = state.hosts.find((h) => h.namespace === 'default')!;
+    await expect(api.hostAction(def.namespace, def.name, { action: 'reboot', force: true })).rejects.toMatchObject({
+      status: 403,
+      permission: 'hosts.operate',
+      namespace: 'default',
+    });
+  });
+
+  it('reports the granted namespaces and the highest role in info, as the API', async () => {
+    const otto = await asUser('otto').api.info();
+    expect(otto).toMatchObject({ role: 'operator', namespaces: ['default', 'lab'] });
+    const alice = await asUser('alice').api.info();
+    expect(alice.role).toBe('admin');
+  });
+
+  it('checks a binding as it is and as it would be when it changes, as the API', async () => {
+    const state = createMockState();
+    state.auth.methods = sessionMethods();
+    addAdminUsers(state);
+    signInAs(state.auth, 'uma');
+    server.use(...handlers(state), ...adminHandlers(state, createMockAdmin()));
+    const api = new AdminApi(new ApiClient({ token: null, baseUrl: BASE }));
+    // uma is user-admin only: ghost-admin gives admin in lab, which she
+    // lacks, so she cannot rewrite it into a binding she could make.
+    const before = await api.getBinding('ghost-admin');
+    const rewrite = { role: 'user-admin' as const, namespaces: ['*'], subjects: [{ kind: 'User' as const, name: 'bob' }] };
+    await expect(api.updateBinding('ghost-admin', { ...rewrite, resourceVersion: before.resourceVersion })).rejects.toMatchObject({
+      status: 403,
+      code: 'escalation',
+      permission: 'inventory.read',
+      namespace: 'lab',
+    });
+    // A binding she covers she may change.
+    const ua = await api.getBinding('access-admins');
+    await expect(
+      api.updateBinding('access-admins', {
+        role: 'user-admin',
+        namespaces: ['*'],
+        subjects: [
+          { kind: 'User', name: 'alice' },
+          { kind: 'User', name: 'uma' },
+          { kind: 'User', name: 'bob' },
+        ],
+        resourceVersion: ua.resourceVersion,
+      }),
+    ).rejects.toMatchObject({ status: 403, code: 'self_grant' });
   });
 
   it('refuses writes without X-Meshi-CSRF unless they carry a bearer token', async () => {

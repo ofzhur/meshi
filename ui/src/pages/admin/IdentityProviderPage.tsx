@@ -176,7 +176,7 @@ function TestResult({ result: r, onGrant }: { result: ProviderTestResult; onGran
   const checks = r.checks ?? [];
   const matches = r.matches ?? [];
   const perms = Object.entries(r.permissions ?? {});
-  const acr = Array.isArray(r.acr) ? r.acr.join(', ') : (r.acr ?? '');
+  const acr = r.acr ?? '';
   const who = (
     <>
       <span className="font-medium">{r.displayName || r.username || 'the person'}</span>

@@ -11,7 +11,6 @@ import { http, HttpResponse } from 'msw';
 import {
   ALL_NAMESPACES,
   PERMISSIONS,
-  ROLES,
   type AuthMethods,
   type Permission,
   type PermissionMap,
@@ -217,11 +216,12 @@ export function readableNamespaces(c: Caller): string[] | null {
   return Object.keys(perms).filter((ns) => perms[ns]?.includes('inventory.read'));
 }
 
-/** The token's role, or the highest role. */
-export function highestRole(c: Caller): Role {
-  let best = -1;
-  for (const g of c.roles) best = Math.max(best, ROLES.indexOf(g.role));
-  return ROLES[best] ?? 'viewer';
+/** As the API's Info.role: the highest of admin, operator, viewer and user-admin held anywhere; "" for none. */
+export function highestRole(c: Caller): Role | '' {
+  for (const role of ['admin', 'operator', 'viewer', 'user-admin'] as const) {
+    if (c.roles.some((g) => g.role === role && g.namespaces.length > 0)) return role;
+  }
+  return '';
 }
 
 function tokenCaller(role: 'admin' | 'viewer'): Caller {
@@ -623,7 +623,7 @@ export function authHandlers(auth: MockAuth, record: Recorder) {
         return new HttpResponse(null, { status: 204 });
       }
       const i = auth.sessions.findIndex((s) => s.info.name === name && s.principal.user === caller.principal.user);
-      if (i < 0) return apiError(404, 'not_found', `session ${name} not found`);
+      if (i < 0) return apiError(404, 'not_found', `no session ${name}`);
       auth.sessions.splice(i, 1);
       return new HttpResponse(null, { status: 204 });
     }),

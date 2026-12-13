@@ -224,15 +224,14 @@ export function handlers(state: MockState) {
     http.get(`${API}/info`, async ({ request }) => {
       const { denied, caller } = await accept(request);
       if (denied) return denied;
-      // As the API: the default namespace and those of the accounts and
-      // hosts, as far as the caller may read them.
+      // As the API: for a caller who reads all namespaces, the default
+      // namespace and those of the accounts and hosts; for others, the
+      // namespaces they were granted.
       const base = info();
-      const readable = reads(caller);
-      const namespaces = [
-        ...new Set([base.defaultNamespace, ...state.accounts.map((a) => a.namespace), ...state.hosts.map((h) => h.namespace)]),
-      ]
-        .filter(readable)
-        .sort();
+      const granted = readableNamespaces(caller);
+      const namespaces = (
+        granted ?? [...new Set([base.defaultNamespace, ...state.accounts.map((a) => a.namespace), ...state.hosts.map((h) => h.namespace)])]
+      ).sort();
       const writes = (['hosts.operate', 'hosts.update', 'accounts.sync', 'hosts.force', 'hosts.delete', 'accounts.write', 'access.manage'] as const).some(
         (p) => namespaces.some((ns) => callerCan(caller, p, ns)) || callerCan(caller, p, '*'),
       );
@@ -358,7 +357,8 @@ export function handlers(state: MockState) {
       const body = raw as { action: Operation['action']; force?: boolean };
       const h = findHost(String(params.ns), String(params.name));
       if (!h || !reads(caller)(h.namespace)) return apiError(404, 'not_found', 'not found');
-      const no = need(caller, body.force ? 'hosts.force' : 'hosts.operate', h.namespace);
+      // As the API: the route needs hosts.operate, and force hosts.force too.
+      const no = need(caller, 'hosts.operate', h.namespace) ?? (body.force ? need(caller, 'hosts.force', h.namespace) : null);
       if (no) return no;
       const key = `${h.namespace}/${h.name}`;
       const waiting = state.operationRequests[key];

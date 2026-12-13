@@ -47,7 +47,11 @@ export interface User {
   passwordMustChange: boolean;
   /** What the bindings that name the user give (Group bindings count only at sign-in). */
   roles: RoleGrant[];
-  /** Who made the user: a principal name ("user:alice"), or "" for one made at sign-in or with kubectl. */
+  /**
+   * Who made the user: a principal name ("user:alice"), "meshi" for the
+   * first administrator (bootstrap), or "" for one made at sign-in or with
+   * kubectl.
+   */
   createdBy: string;
   resourceVersion: string;
 }
@@ -78,7 +82,7 @@ export interface UserPatch {
   displayName?: string;
   email?: string;
   disabled?: boolean;
-  /** Recorded in the audit log. */
+  /** Recorded in the audit log; required with disabled. */
   reason?: string;
 }
 
@@ -213,7 +217,8 @@ export interface ProviderTestResult {
   /** The provider's claims count as multi-factor authentication. */
   mfa?: boolean;
   amr?: string[];
-  acr?: string | string[];
+  /** The authentication context class the provider reported (acr). */
+  acr?: string;
   checks?: TestCheck[];
   /** The bindings that would match the person. */
   matches?: string[];
@@ -328,8 +333,16 @@ export function useUsers(enabled = true) {
 }
 
 /**
+ * How long a mutation whose answer holds a temporary password stays in
+ * the mutation cache once its dialog is gone: not at all. The page that
+ * shows the password keeps it in its own state until that dialog closes.
+ */
+const SECRET_ANSWER_GC_TIME = 0;
+
+/**
  * Creates a local user. The answer holds the temporary password: it is
- * shown once and kept nowhere but in the mutation's state.
+ * shown once, and the mutation is dropped from the cache as soon as the
+ * dialog that sent it closes.
  */
 export function useCreateUser() {
   const api = useAdminApi();
@@ -337,6 +350,7 @@ export function useCreateUser() {
   return useMutation({
     mutationFn: (body: UserCreate) => api.createUser(body),
     onSuccess: () => invalidateAccess(qc),
+    gcTime: SECRET_ANSWER_GC_TIME,
   });
 }
 
@@ -358,7 +372,10 @@ export function useDeleteUser() {
   });
 }
 
-/** Resets a password; the answer, the temporary password, is shown once. */
+/**
+ * Resets a password; the answer, the temporary password, is shown once,
+ * and the mutation is dropped from the cache when its dialog closes.
+ */
 export function useResetPassword() {
   const api = useAdminApi();
   const qc = useQueryClient();
@@ -366,6 +383,7 @@ export function useResetPassword() {
     mutationFn: ({ name, reason, resetMFA }: { name: string; reason: string; resetMFA: boolean }) =>
       api.resetPassword(name, reason, resetMFA),
     onSuccess: () => invalidateAccess(qc),
+    gcTime: SECRET_ANSWER_GC_TIME,
   });
 }
 

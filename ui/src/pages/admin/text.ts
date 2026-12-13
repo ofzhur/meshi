@@ -176,6 +176,7 @@ const REFUSAL: Record<string, string> = {
   escalation: 'Refused: this would give access you do not hold yourself.',
   self_grant: 'Refused: you cannot change a binding that names you.',
   last_user_admin: 'Refused: nobody would be left who can manage access.',
+  unknown_user: 'Refused: there is no such user.',
   forbidden: 'Refused: you may not do this.',
 };
 

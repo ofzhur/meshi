@@ -72,6 +72,8 @@ export function signInErrorText(e: SignInError, provider: SignInProvider | null)
       return withRef(`meshi could not check the answer of ${name}. Try again, or ask an administrator.`);
     case 'auth_unavailable':
       return withRef(AUTH_UNAVAILABLE);
+    case 'too_many_failures':
+      return withRef('Too many sign-ins were started from your address. Wait a minute, then try again.');
     default:
       return withRef(GENERIC_SIGN_IN_FAILURE);
   }

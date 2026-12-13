@@ -27,7 +27,7 @@ describe('identity providers page', () => {
     expect(within(corp).getByText(/discovery failed/)).toBeInTheDocument();
     expect(within(corp).getByTestId('secret-expiry')).toHaveTextContent('expires in 12 days');
 
-    expect(within(card('GitHub')).getByTestId('secret-expiry')).toHaveTextContent('expired 2 days ago');
+    expect(within(card('GitHub')).getByTestId('secret-expiry')).toHaveTextContent(/^expired on \d{4}-\d{2}-\d{2}$/);
     expect(within(google).getByRole('link', { name: 'Details and test sign-in of Google' })).toHaveAttribute(
       'href',
       '/admin/identity-providers/google',

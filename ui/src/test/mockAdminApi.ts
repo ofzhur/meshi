@@ -56,6 +56,8 @@ export interface MockAdmin {
 
 const DAY = 24 * 3600_000;
 const iso = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();
+/** The day of an offset from now in UTC, as the API writes it: 2027-06-30. */
+const day = (offsetMs: number) => iso(offsetMs).slice(0, 10);
 
 const local = (name: string, displayName: string, extra: Partial<User> = {}): User => ({
   name,
@@ -177,7 +179,7 @@ export function createMockAdmin(): MockAdmin {
         callbackURL: 'http://localhost:3000/auth/callback/corp',
         restrictions: ['tenantID: 5b1d7c2a-3e4f-4a6b-8c9d-0e1f2a3b4c5d'],
         clientSecretExpires: iso(12 * DAY),
-        clientSecretWarning: 'expires in 12 days',
+        clientSecretWarning: `expires in 12 days (${day(12 * DAY)})`,
         lastSignIn: null,
       },
       {
@@ -189,7 +191,7 @@ export function createMockAdmin(): MockAdmin {
         callbackURL: 'http://localhost:3000/auth/callback/github',
         restrictions: ['organizations: example'],
         clientSecretExpires: iso(-2 * DAY),
-        clientSecretWarning: 'expired 2 days ago',
+        clientSecretWarning: `expired on ${day(-2 * DAY)}`,
         lastSignIn: iso(-30 * DAY),
       },
     ],
@@ -395,7 +397,7 @@ export function adminHandlers(state: MockState, admin: MockAdmin): HttpHandler[]
   };
   /** A password or MFA reset: not of oneself, a local user, and no escalation (rule 5). */
   const resettable = (c: Caller, u: User | undefined, name: string) => {
-    if (!u) return apiError(404, 'not_found', `meshiuser ${name} not found`);
+    if (!u) return apiError(404, 'not_found', `no user ${name}`);
     if (u.name === c.principal.user) {
       return apiError(403, 'forbidden', 'you cannot reset your own credentials; change your password or authenticator in your account');
     }
@@ -410,9 +412,14 @@ export function adminHandlers(state: MockState, admin: MockAdmin): HttpHandler[]
       s.kind === 'User' && !findUser(s.name)
         ? [`no user ${s.name}`]
         : s.kind !== 'User' && !admin.providers.some((p) => p.id === s.provider)
-          ? [`no identity provider ${s.provider ?? ''}`]
+          ? [`provider ${s.provider ?? ''} is not configured`]
           : [],
     );
+  /** As the API: a binding written through it names users that exist (422 unknown_user). */
+  const unknownUser = (b: Pick<RoleBindingCreate, 'subjects'>) => {
+    const s = b.subjects.find((x) => x.kind === 'User' && !findUser(x.name));
+    return s ? apiError(422, 'unknown_user', `no user ${s.name}: a binding through the API names users that exist; make the user first`) : null;
+  };
   const specProblem = (b: Partial<RoleBindingCreate>) => {
     if (!b.role || !ROLES.includes(b.role)) return apiError(422, 'invalid', 'role: must be viewer, operator, admin or user-admin');
     if (!b.namespaces?.length) return apiError(422, 'invalid', 'namespaces: at least one');
@@ -453,7 +460,7 @@ export function adminHandlers(state: MockState, admin: MockAdmin): HttpHandler[]
       if (!b.name || !NAME_RE.test(b.name) || b.name.length > 63) {
         return apiError(422, 'invalid', `name: "${b.name ?? ''}" is not a DNS-1123 label of at most 63 characters`);
       }
-      if (findUser(b.name)) return apiError(409, 'conflict', `meshiuser ${b.name} already exists`);
+      if (findUser(b.name)) return apiError(409, 'conflict', `a user named ${b.name} exists`);
       // Rule 5: bindings may name the user already (a user deleted and made again).
       const fresh = local(b.name, b.displayName ?? '', {
         email: b.email ?? '',
@@ -474,8 +481,11 @@ export function adminHandlers(state: MockState, admin: MockAdmin): HttpHandler[]
       const { denied, body } = await accept(request, 'access.manage');
       if (denied) return denied;
       const u = findUser(String(params.name));
-      if (!u) return apiError(404, 'not_found', `meshiuser ${String(params.name)} not found`);
+      if (!u) return apiError(404, 'not_found', `no user ${String(params.name)}`);
       const p = (body ?? {}) as UserPatch;
+      // Disabling and enabling need a reason, as the API.
+      const noReason = p.disabled !== undefined ? reasonProblem(p.reason) : null;
+      if (noReason) return noReason;
       if (p.disabled !== undefined && p.disabled !== u.disabled) {
         if (p.disabled) {
           const no = lastUserAdmin(admin.bindings, admin.users.map((x) => (x === u ? { ...x, disabled: true } : x)));
@@ -495,7 +505,7 @@ export function adminHandlers(state: MockState, admin: MockAdmin): HttpHandler[]
       const { denied } = await accept(request, 'access.manage');
       if (denied) return denied;
       const u = findUser(String(params.name));
-      if (!u) return apiError(404, 'not_found', `meshiuser ${String(params.name)} not found`);
+      if (!u) return apiError(404, 'not_found', `no user ${String(params.name)}`);
       const no = reasonProblem(new URL(request.url).searchParams.get('reason')) ?? lastUserAdmin(admin.bindings, admin.users.filter((x) => x !== u));
       if (no) return no;
       admin.users = admin.users.filter((x) => x !== u);
@@ -510,7 +520,7 @@ export function adminHandlers(state: MockState, admin: MockAdmin): HttpHandler[]
       const u = findUser(String(params.name));
       const no = reasonProblem(b.reason) ?? resettable(caller, u, String(params.name));
       if (no) return no;
-      if (!u) return apiError(404, 'not_found', `meshiuser ${String(params.name)} not found`);
+      if (!u) return apiError(404, 'not_found', `no user ${String(params.name)}`);
       u.state = 'PendingPasswordChange';
       u.passwordMustChange = true;
       if (b.resetMFA) {
@@ -530,7 +540,7 @@ export function adminHandlers(state: MockState, admin: MockAdmin): HttpHandler[]
       const reason = (body as { reason?: string } | undefined)?.reason;
       const no = reasonProblem(reason) ?? (action === 'mfa-reset' ? resettable(caller, u, String(params.name)) : null);
       if (no) return no;
-      if (!u) return apiError(404, 'not_found', `meshiuser ${String(params.name)} not found`);
+      if (!u) return apiError(404, 'not_found', `no user ${String(params.name)}`);
       switch (action) {
         case 'mfa-reset':
           u.mfa = false;
@@ -560,7 +570,7 @@ export function adminHandlers(state: MockState, admin: MockAdmin): HttpHandler[]
       const { denied } = await accept(request, 'access.read');
       if (denied) return denied;
       const b = findBinding(String(params.name));
-      if (!b) return apiError(404, 'not_found', `meshirolebinding ${String(params.name)} not found`);
+      if (!b) return apiError(404, 'not_found', `no role binding ${String(params.name)}`);
       return HttpResponse.json({ ...b, yaml: yamlOf(b) });
     }),
 
@@ -574,8 +584,8 @@ export function adminHandlers(state: MockState, admin: MockAdmin): HttpHandler[]
       if (admin.bindings.some((x) => x.source === 'configuration' && x.name === b.name)) {
         return apiError(409, 'conflict', `the name ${b.name} is taken by a binding of the configuration`);
       }
-      if (admin.bindings.some((x) => x.name === b.name)) return apiError(409, 'conflict', `meshirolebinding ${b.name} already exists`);
-      const no = selfGrant(caller, b) ?? covers(caller, [b]);
+      if (admin.bindings.some((x) => x.name === b.name)) return apiError(409, 'conflict', `a role binding named ${b.name} exists`);
+      const no = unknownUser(b) ?? selfGrant(caller, b) ?? covers(caller, [b]);
       if (no) return no;
       const made = binding(b.name, b.role, b.namespaces, b.subjects, {
         description: b.description ?? '',
@@ -590,15 +600,15 @@ export function adminHandlers(state: MockState, admin: MockAdmin): HttpHandler[]
       const { denied, body, caller } = await accept(request, 'access.manage');
       if (denied) return denied;
       const before = findBinding(String(params.name));
-      if (!before) return apiError(404, 'not_found', `meshirolebinding ${String(params.name)} not found`);
+      if (!before) return apiError(404, 'not_found', `no role binding ${String(params.name)}`);
       if (before.source === 'configuration') {
         return apiError(409, 'conflict', `binding ${before.name} is part of the configuration (auth.yaml); change it there`);
       }
       const b = (body ?? {}) as RoleBindingUpdate;
       if (b.resourceVersion !== before.resourceVersion) {
-        return apiError(409, 'conflict', `meshirolebinding ${before.name} changed since you read it; read it again`);
+        return apiError(409, 'conflict', `role binding ${before.name} changed since it was read; read it again`);
       }
-      const bad = specProblem(b);
+      const bad = specProblem(b) ?? unknownUser(b);
       if (bad) return bad;
       const after: RoleBinding = {
         ...before,
@@ -615,6 +625,7 @@ export function adminHandlers(state: MockState, admin: MockAdmin): HttpHandler[]
       const no =
         selfGrant(caller, before) ??
         selfGrant(caller, after) ??
+        covers(caller, [before]) ??
         covers(caller, [after]) ??
         lastUserAdmin(admin.bindings.map((x) => (x === before ? after : x)), admin.users);
       if (no) return no;
@@ -626,7 +637,7 @@ export function adminHandlers(state: MockState, admin: MockAdmin): HttpHandler[]
       const { denied, caller } = await accept(request, 'access.manage');
       if (denied) return denied;
       const before = findBinding(String(params.name));
-      if (!before) return apiError(404, 'not_found', `meshirolebinding ${String(params.name)} not found`);
+      if (!before) return apiError(404, 'not_found', `no role binding ${String(params.name)}`);
       if (before.source === 'configuration') {
         return apiError(409, 'conflict', `binding ${before.name} is part of the configuration (auth.yaml); change it there`);
       }
@@ -665,7 +676,9 @@ export function adminHandlers(state: MockState, admin: MockAdmin): HttpHandler[]
       if (c instanceof Response) return c;
       const user = new URL(request.url).searchParams.get('user');
       const current = c.session ? [{ ...c.session.info, current: true }] : [];
-      const others = state.auth.sessions.filter((s) => s !== c.session).map((s) => ({ ...s.info, current: false }));
+      // Sessions that ended (a disabled or deleted user, changed
+      // credentials) are left out, as the API does until the clean-up.
+      const others = state.auth.sessions.filter((s) => s !== c.session && !s.ended).map((s) => ({ ...s.info, current: false }));
       let items = callerCan(c, 'access.read', ALL_NAMESPACES)
         ? [...current, ...others]
         : c.principal.kind === 'User'
@@ -688,12 +701,12 @@ export function adminHandlers(state: MockState, admin: MockAdmin): HttpHandler[]
       }
       const i = state.auth.sessions.findIndex((s) => s.info.name === name);
       const s = state.auth.sessions[i];
-      if (!s) return apiError(404, 'not_found', `session ${name} not found`);
+      if (!s) return apiError(404, 'not_found', `no session ${name}`);
       const own = c.principal.kind === 'User' && s.principal.user === c.principal.user;
       if (!own && !callerCan(c, 'access.manage', ALL_NAMESPACES)) {
         return callerCan(c, 'access.read', ALL_NAMESPACES)
           ? apiError(403, 'forbidden', "ending other people's sessions needs access.manage", { permission: 'access.manage', namespace: ALL_NAMESPACES })
-          : apiError(404, 'not_found', `session ${name} not found`);
+          : apiError(404, 'not_found', `no session ${name}`);
       }
       state.auth.sessions.splice(i, 1);
       return noContent();

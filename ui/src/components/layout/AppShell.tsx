@@ -66,7 +66,7 @@ export function AppShell() {
                 </Badge>
               </Tooltip>
             )}
-            {credential !== 'session' && <RoleBadge role={info.role} title={`Signed in as ${info.role}`} />}
+            {credential !== 'session' && info.role && <RoleBadge role={info.role} title={`Signed in as ${info.role}`} />}
             <ThemeToggle />
             <span className="hidden font-mono text-[11px] text-subtle xl:inline" title="meshi version">
               {info.version}
@@ -111,7 +111,7 @@ function UserMenu() {
   const methods = useAuthMethods();
   const [dialog, setDialog] = useState<AccountDialog>(null);
   const p = session?.principal ?? null;
-  const name = p ? principalName(p) : info.role;
+  const name = p ? principalName(p) : info.role || 'Signed in';
   const role = p ? tokenRole(p) : null;
   const how = p ? methodLabel(p, methods.data?.identityProviders, role) : 'Signed in';
   const roles: RoleGrant[] = session?.roles ?? [];
@@ -141,7 +141,7 @@ function UserMenu() {
               </span>
             )}
             <span className="hidden max-w-36 truncate lg:inline">{name}</span>
-            <RoleBadge role={info.role} title={roles.length ? rolesSummary(roles) : `Signed in as ${info.role}`} />
+            {info.role && <RoleBadge role={info.role} title={roles.length ? rolesSummary(roles) : `Signed in as ${info.role}`} />}
             <ChevronDown className="size-3.5 text-muted" aria-hidden />
           </span>
         }

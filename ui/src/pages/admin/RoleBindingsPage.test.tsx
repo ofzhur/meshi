@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createMockState, mutations } from '../../test/mockApi';
 import { accessReadOnly, createMockAdmin, renderAdmin, type RenderAdminOptions } from '../../test/mockAdminApi';
 
@@ -37,6 +37,25 @@ describe('role bindings page', () => {
 
     expect(within(row('contractors')).getByText('expired')).toBeInTheDocument();
     expect(within(within(row('ghost-admin')).getByRole('list', { name: 'Warnings' })).getByText('no user ghost')).toBeInTheDocument();
+  });
+
+  it('lists both bindings of the first administrator, which share the name bootstrap', async () => {
+    const admin = createMockAdmin();
+    const bootstrap = admin.bindings[0]!;
+    admin.bindings = [
+      { ...bootstrap, name: 'bootstrap', role: 'user-admin', subjects: [{ kind: 'User', name: 'admin' }], description: '' },
+      { ...bootstrap, name: 'bootstrap', role: 'admin', subjects: [{ kind: 'User', name: 'admin' }], description: '' },
+      ...admin.bindings.slice(1),
+    ];
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await openBindings({ admin });
+      const rows = screen.getAllByRole('row', { name: 'Binding bootstrap' });
+      expect(rows.map((r) => within(r).getAllByText(/^(user-admin|admin)$/)[0]?.textContent)).toEqual(['user-admin', 'admin']);
+      expect(errors.mock.calls.flat().join('\n')).not.toMatch(/same key/);
+    } finally {
+      errors.mockRestore();
+    }
   });
 
   it('shows the YAML of a binding with a copy button', async () => {
@@ -107,6 +126,19 @@ describe('role bindings page', () => {
     expect(alert).toHaveTextContent('Refused: this would give access you do not hold yourself.');
     expect(alert).toHaveTextContent('this would give inventory.read in all namespaces, which you do not hold there');
     expect(screen.getByRole('dialog', { name: 'New role binding' })).toBeInTheDocument();
+  });
+
+  it('shows the refusal of a binding that names no user', async () => {
+    const state = createMockState();
+    const { user } = await openBindings({ state });
+    await user.click(screen.getByRole('button', { name: 'New binding' }));
+    const dialog = await screen.findByRole('dialog', { name: 'New role binding' });
+    await user.type(within(dialog).getByRole('combobox', { name: 'Subject 1 name' }), 'nobody');
+    await user.click(within(dialog).getByRole('button', { name: 'Create binding' }));
+    const alert = await within(dialog).findByRole('alert');
+    expect(alert).toHaveTextContent('Refused: there is no such user.');
+    expect(alert).toHaveTextContent('no user nobody: a binding through the API names users that exist; make the user first');
+    expect(screen.queryByRole('row', { name: /^Binding nobody/ })).not.toBeInTheDocument();
   });
 
   it('refuses a binding that names the caller', async () => {

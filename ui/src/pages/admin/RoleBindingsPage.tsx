@@ -83,7 +83,7 @@ export function RoleBindingsPage() {
               const config = isConfigurationBinding(b);
               const mine = namesMe(b);
               return (
-                <tr key={`${b.source}/${b.name}`} className="group/row hover:bg-surface-2/40" data-testid="binding-row" aria-label={`Binding ${b.name}`}>
+                <tr key={`${b.source}/${b.name}/${b.role}`} className="group/row hover:bg-surface-2/40" data-testid="binding-row" aria-label={`Binding ${b.name}`}>
                   <Td>
                     <div className="font-mono text-[0.8125rem] font-medium">{b.name}</div>
                     {b.description && <div className="max-w-80 text-xs text-muted">{b.description}</div>}
