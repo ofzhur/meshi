@@ -407,8 +407,8 @@ marked with the label `meshi.zhurko.de/system-secret` and the
 annotation `meshi.zhurko.de/system-item`; a Secret of such a name
 without both marks is neither read nor written) and `memory` for tests.
 `secretstest` is the contract every backend passes. The Vault backend,
-and ISP credentials through the same seam, come with the next pull
-request ([roadmap](roadmap.md)).
+and ISP credentials through the same seam, come later
+([roadmap](roadmap.md#then-secrets-in-vault)).
 
 ### Audit
 

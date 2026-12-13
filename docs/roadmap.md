@@ -26,14 +26,16 @@ wait for them:
 | Stage | What | Status |
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
-| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS installs on hosts outside any cluster | next |
+| [Inventory fixes](#first-inventory-fixes) | hosts named after their servers; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | next, first |
+| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS installs on hosts outside any cluster; reverse DNS | next |
 | [Secrets in Vault](#then-secrets-in-vault) | ISP credentials, SSH keys and passwords, sign-in secrets in Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
 | [Clusters in the UI](#clusters-in-the-ui) | creating and managing clusters in meshi's UI, once step 2 provisions | planned |
 | [Add-ons](#add-ons) | CNI, DNS, authentication, backups, ingress and Cloudflare on those clusters, with their upgrades, once step 2 provisions | planned |
+| [Monitoring and self-recovery](#monitoring-and-self-recovery) | vital signs from a central monitoring system; power-cycling hung servers and alerts, off by default; once add-ons work | planned |
 | [Step 3](#step-3-more-providers) | more ISPs: OVHcloud, DigitalOcean, Linode, Vultr, PXE | planned |
 | [ISP firewalls](#isp-firewalls) | firewall profiles at the ISP, attached to hosts; needs a design of its own | later |
-| [Later](#later) | other ideas | later |
+| [Later](#later) | other ideas, hardware health among them | later |
 
 ## Step 1: the inventory (this version)
 
@@ -101,11 +103,109 @@ types already: a host's `spec.consumerRef` and the phase `Claimed`.
 Nothing sets them yet, but the API refuses to delete a claimed host
 and power actions on one need `force`.
 
+## First: inventory fixes
+
+Planned, as the first piece of work, before [host acquisition and OS
+installs](#next-host-acquisition-and-os-installs). Nothing of it is
+built yet. Small changes to what step 1 shows and keeps, each on its
+own; the first two are best done before more installations depend on
+today's names.
+
+### Hosts named after their servers
+
+Today a host's name is its account's name and the server's ID,
+`robot-main-2345678`
+([HostName](https://github.com/ofzhur/meshi/blob/95010bd2b7a94cd18f78ff9c4f0798b3d65761a2/api/v1alpha1/meta.go#L135-L150)),
+although the ID is in its own field and label, and the server's name at
+the ISP is in `spec.provider.serverName`. The plan: a host is named and
+shown by the server's real name.
+
+What has to be settled: a Kubernetes name is unique in its namespace,
+lowercase and limited in its characters, and cannot change, while
+server names at an ISP may repeat across accounts, hold other
+characters, or be renamed at the ISP later. So either the object takes
+the server's name where it is a valid name and free, with today's name
+as the fallback, or the object's name stays stable and the server's
+name becomes the name that the UI, the API and `kubectl get mhost` show
+first. Hosts that exist are renamed, or kept, when meshi is upgraded;
+step 2's claims and provider IDs never use the object's name.
+
+### The ISP in the provider column
+
+Today the UI shows Hetzner Cloud servers with a generic cloud icon and
+the word "Cloud", Robot servers with a server icon and "Robot"
+([UI](https://github.com/ofzhur/meshi/blob/95010bd2b7a94cd18f78ff9c4f0798b3d65761a2/ui/src/lib/status.ts#L64-L67)).
+With more ISPs in [step 3](#step-3-more-providers) that says too
+little. The plan: the column says which ISP and which of its products,
+"Hetzner Cloud" or "Hetzner Robot", with a mark per ISP that step 3's
+providers add to. An ISP's logo is used only where its terms allow it.
+
+### Your price and your date
+
+- **Price.** A host's price is what the ISP reports, where it reports
+  one (`status.price`). Auction servers often need it written by hand.
+  The plan: a price you set on the host, which wins over the detected
+  one and is marked as yours in the UI; the summary cards and the
+  monthly cost use it.
+- **When the server came.** meshi keeps `status.firstSeen`, when a
+  listing first had the server. The plan: a date you can set by hand
+  (when you ordered it, for example), which wins over `firstSeen`.
+- **What meshi installed, and when.** Once meshi installs operating
+  systems itself ([OS installs](#os-installs-without-a-cluster)), each
+  host keeps a record of its installations: when, which profile and
+  system, who asked, and the operation. The image fields the ISP
+  reports matter less then.
+
+### Archived servers
+
+Today a host whose server is gone stays `Missing`, with everything
+meshi knew, and does not count in capacity or monthly cost; removing
+it deletes the host and what meshi knew about it
+([hosts](hosts.md#missing-hosts)). The plan: an archive for servers
+you decommission.
+
+- **What can be archived**: a host that is `Missing`, or that no
+  cluster holds any longer. The UI asks for a reason; an empty one is
+  fine.
+- **What the archive keeps**: when the server came (your date, else
+  `firstSeen`), when it was removed, its price (yours, else the ISP's),
+  its history (the clusters that held it and when, installations,
+  operations) and the reason.
+- **Not counted.** An archived server counts in neither capacity nor
+  monthly cost, also while the ISP still lists it, as Robot does with a
+  cancelled server until the cancellation takes effect.
+
+Open: where the archive lives (the host itself in a phase of its own,
+or a kind of its own that outlives the host); whether a server the ISP
+still lists can be archived; how long the archive is kept.
+
+### A link to the project
+
+The UI shows where meshi comes from: a link to its repository on GitHub
+and its author, Oleg Zhurko, in the UI's footer or an About page.
+
+### One namespace unless you want more
+
+Today meshi watches every namespace, or those in `watchNamespaces`;
+accounts can live in any of them, each host in its account's; the UI
+has a namespace switcher; and roles are given per namespace
+([installation](install.md), [authentication](authentication.md)).
+Finding hosts does not need namespaces, and most installations will
+not use them. The plan: one namespace for all accounts and hosts by
+default, without the switcher, and several namespaces as an option for
+those who separate teams or tenants, as Cluster API's own objects do.
+
+Step 2 is affected either way: a cluster's `MeshiMachine`s live in the
+cluster's namespace, so with one inventory namespace they claim hosts
+from another namespace, which is the [open
+question](#open-questions) on claims across namespaces.
+
 ## Next: host acquisition and OS installs
 
-Planned, as the next piece of work, before [secrets in
-Vault](#then-secrets-in-vault) and [step 2](#step-2-provisioning).
-Nothing of it is built yet. Three changes to the inventory:
+Planned after the [inventory fixes](#first-inventory-fixes), before
+[secrets in Vault](#then-secrets-in-vault) and [step
+2](#step-2-provisioning). Nothing of it is built yet. Four changes to
+the inventory:
 
 - a host becomes `Available` only after meshi has examined the server
   itself, its **acquisition**, through the ISP's rescue system and SSH,
@@ -114,7 +214,8 @@ Nothing of it is built yet. Three changes to the inventory:
 - SSH with a **user and a password**, besides a key, for that
   examination;
 - **installing an operating system** on a host from the UI or the API,
-  for servers that are to run outside any cluster.
+  for servers that are to run outside any cluster;
+- the **reverse DNS** of a host's addresses, from the UI or the API.
 
 Step 2 builds on them: it claims only `Available` hosts, and it
 installs with the same installation. Acquisition through a rescue
@@ -302,6 +403,17 @@ on step 2's list. Today the installation lives in ump's command-line
 tool, and the library does not contain it
 ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/library.md#L40-L43)).
 The server must reach ump's storage for the installer and the image.
+
+### Reverse DNS
+
+Today meshi shows a host's addresses and cannot change their reverse
+DNS. ump can: `ump server rdns get`, `set` and `delete` read and write
+the PTR records of a server's public addresses at Hetzner Robot and
+Hetzner Cloud
+([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/cli.md#L48-L51)).
+The plan: the PTR record of each public address on the host page, with
+an operation to set or remove it, recorded like every operation and
+allowed to those who may change the host.
 
 ### Open questions on acquisition and installs
 
@@ -706,7 +818,8 @@ for kubeadm and for Kamaji with Talos workers.
 
 ## After provisioning: clusters in the UI and add-ons
 
-Planned, once step 2 provisions clusters: provisioning comes before a
+Planned, once step 2 provisions clusters, and monitoring once add-ons
+work: provisioning comes before a
 UI that manages clusters, and before add-ons on them. Neither needs the
 other. Add-ons work through objects in the management cluster without
 the UI, and the UI offers add-ons in its form once they exist. Step 3's
@@ -812,6 +925,26 @@ objects of that mechanism that meshi writes? Who may change a cluster's
 add-ons? What happens to an add-on's data, such as backups and DNS
 records, when it is removed?
 
+### Monitoring and self-recovery
+
+Planned after add-ons, because it needs a monitoring add-on in the
+clusters. Today meshi knows a server's power state from the ISP and
+nothing of its health.
+
+- **Vital signs in meshi.** meshi reads the critical numbers of its
+  hosts from a central monitoring system (load, memory, disks,
+  temperatures, whether the node answers) and shows them on the hosts
+  and in the summary.
+- **Self-recovery, off by default.** Where you turn it on, meshi powers
+  off and on a server that hangs, and raises an alert for a person to
+  look at a server that restarted unexpectedly. It never does so
+  without that setting ([what meshi never does by
+  itself](concepts.md#what-meshi-never-does-by-itself)).
+
+Open: which monitoring systems meshi reads (Prometheus first?); what
+counts as hung, and how often meshi may power-cycle one server before
+it stops and only alerts; where alerts go.
+
 ## Step 3: more providers
 
 Planned. ump supports more ISPs than meshi does, and meshi's sync
@@ -845,6 +978,15 @@ say what each provider can do.
 Ideas beyond step 3, in no particular order. Each needs a design before
 it is planned.
 
+- **Hardware health.** Today an inspection reads what a server has
+  (CPU, memory, disks, network, from `lscpu`, `lsmem`, `/proc/meminfo`,
+  `lsblk` and `ip`) and nothing of its health
+  ([inspection](https://github.com/ofzhur/meshi/blob/95010bd2b7a94cd18f78ff9c4f0798b3d65761a2/internal/inspect/inspect.go)).
+  The idea: an inspection, and an acquisition, also read the disks'
+  SMART data (wear, reallocated sectors, power-on hours, error logs),
+  memory error counts and hardware error logs, and the UI warns on the
+  host and in the hosts table when a part is failing or worn. Which
+  thresholds make a disk or a module risky needs deciding first.
 - **Hardware requirements in selectors.** "At least 16 cores, 64Gi of
   memory and two NVMe disks" in a machine template. Label selectors
   match strings only, so this needs fields of its own that compare
@@ -896,20 +1038,24 @@ Today nothing writes such a firewall. ump reads a Robot server's
 firewall only to warn, before a rescue boot, when it drops DNS answers
 ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/isps.md#L53-L60)).
 ump's [firewall
-profiles](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/firewalls.md#L1-L6)
+profiles](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/firewalls.md)
 are the installed system's nftables or pf rules, which is what step 2's
 "firewall profiles for the ports a cluster needs" means. meshi reaches
 ISPs only through ump, so ump needs a firewall capability first.
 
 | | Hetzner Cloud | Hetzner Robot |
 |---|---|---|
-| The object | a firewall in a project, for many servers | one firewall per server; templates are copied onto servers |
+| The object | a firewall in a project, for many servers | one firewall per server; a template applied to a server replaces its rules |
 | Attached by | server, or label selector | server |
-| Rules | in and out, allow only, no order | input and output, ordered accept and discard, stateless |
+| Rules | in and out, allow only (a rule has no action) | input and output, accept and discard, stateless |
 | A change | replaces the rule list, as an action that runs a while | replaces the whole firewall, `in process` until applied |
 
-Sources: [hcloud-go](https://github.com/hetznercloud/hcloud-go/blob/5aa96c837ce5cd8517420eb6a7430d31ebd01c51/hcloud/firewall.go#L32-L98),
-[community.hrobot](https://github.com/ansible-collections/community.hrobot/blob/c6406c3c2354849c3480c9949c1a22aef0a0e59f/plugins/modules/firewall.py#L24-L140),
+Sources: hcloud-go
+([types](https://github.com/hetznercloud/hcloud-go/blob/5aa96c837ce5cd8517420eb6a7430d31ebd01c51/hcloud/firewall.go#L32-L98),
+[actions](https://github.com/hetznercloud/hcloud-go/blob/5aa96c837ce5cd8517420eb6a7430d31ebd01c51/hcloud/firewall.go#L280-L330)),
+community.hrobot
+([rules](https://github.com/ansible-collections/community.hrobot/blob/c6406c3c2354849c3480c9949c1a22aef0a0e59f/plugins/modules/firewall.py#L24-L143),
+[status](https://github.com/ansible-collections/community.hrobot/blob/c6406c3c2354849c3480c9949c1a22aef0a0e59f/plugins/modules/firewall.py#L290-L295)),
 [hrobot-rs](https://github.com/MathiasPius/hrobot-rs/blob/be17195557e982f537cfe7eaa3564ea3ae96489a/src/api/firewall/mod.rs#L62-L192).
 
 For the design:
@@ -920,10 +1066,12 @@ For the design:
   has to keep the copies equal and say where they differ. On Robot each
   server's rules cost requests against the 200 an hour.
 - **One rule model, compiled per ISP.** Allow rules become Robot accept
-  rules and a final discard, plus the rules for answers that a stateless
-  firewall needs (DNS on UDP port 53, ephemeral ports). Robot's ordered
-  discard rules have no counterpart in Cloud. The ISPs' limits on rules
-  differ too; they are to be checked against Hetzner's documentation.
+  rules in front of the discard Robot applies to the rest
+  ([hrobot-rs](https://github.com/MathiasPius/hrobot-rs/blob/be17195557e982f537cfe7eaa3564ea3ae96489a/src/api/firewall/mod.rs#L119-L123)),
+  plus the rules for answers that a stateless firewall needs (DNS on
+  UDP port 53, ephemeral ports). Robot's discard rules have no
+  counterpart in Cloud. The ISPs' limits on rules differ too; they are
+  to be checked against Hetzner's documentation.
 - **Locking yourself out.** A wrong rule cuts off SSH, which acquisition
   and inspection need, and the ports a cluster needs ([addresses and
   ports](cluster-api.md#addresses-and-ports)). Deleting a Robot
