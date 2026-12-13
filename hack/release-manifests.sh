@@ -17,19 +17,33 @@
 #   VERSION=v0.1.0 hack/release-manifests.sh    # make release-manifests
 #
 # VERSION (default: the chart's version) becomes the chart's version and
-# appVersion, and so the image tag. HELM, OUT and IMAGE_REPOSITORY override
-# the helm binary, the output directory and the image.
+# appVersion, and so the image tag. HELM, OUT, IMAGE_REPOSITORY and
+# IMAGE_TAG override the helm binary, the output directory and the image
+# (hack/kind-test.sh tests a local image this way). Without HELM the script
+# takes bin/helm (make tool-helm), else helm on PATH.
 #
 # The tokens Secret is not rendered: components published with a release
 # must not carry tokens everyone knows. meshi mounts the Secret
 # meshi-api-tokens when it exists and refuses every API request until it
 # does (docs/install.md says how to create it).
+#
+# Sign-in takes no clusterctl variables either: meshi mounts the ConfigMap
+# meshi-auth (key auth.yaml) as optional, and reads publicURL, identity
+# providers, local users and role bindings from it once people create it
+# (docs/cluster-api.md). Until then, shared tokens only, as with the chart's
+# defaults. The Role meshi-auth gives meshi its rights in its namespace.
 
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-HELM=${HELM:-helm}
+if [[ -z ${HELM:-} ]]; then
+	if [[ -x bin/helm ]]; then
+		HELM=bin/helm
+	else
+		HELM=helm
+	fi
+fi
 OUT=${OUT:-out}
 CHART=charts/meshi
 NAMESPACE=meshi-system
@@ -38,6 +52,7 @@ RELEASE=meshi
 # which the chart's kubeVersion refuses).
 KUBE_VERSION=${KUBE_VERSION:-1.34.0}
 IMAGE_REPOSITORY=${IMAGE_REPOSITORY:-}
+IMAGE_TAG=${IMAGE_TAG:-}
 
 chart_version=$(sed -n 's/^version: *//p' "$CHART/Chart.yaml" | tr -d '"')
 version=${VERSION:-$chart_version}
@@ -64,9 +79,13 @@ args=(
 	--skip-tests
 	--set createNamespace=true
 	--set api.auth.existingSecret=meshi-api-tokens
+	--set api.auth.existingConfigMap=meshi-auth
 )
 if [[ -n $IMAGE_REPOSITORY ]]; then
 	args+=(--set "image.repository=$IMAGE_REPOSITORY")
+fi
+if [[ -n $IMAGE_TAG ]]; then
+	args+=(--set "image.tag=$IMAGE_TAG")
 fi
 
 components=$OUT/infrastructure-components.yaml
@@ -88,10 +107,25 @@ if grep -E '^  namespace: ' "$components" | grep -v "^  namespace: $NAMESPACE\$"
 	fail "$components has objects outside the namespace $NAMESPACE"
 fi
 grep -q '^kind: Namespace$' "$components" || fail "$components has no Namespace"
-[[ $(grep -c '^kind: CustomResourceDefinition$' "$components") -ge 2 ]] || fail "$components lacks the CRDs"
+[[ $(grep -c '^kind: CustomResourceDefinition$' "$components") -ge 5 ]] || fail "$components lacks the CRDs"
 if grep -q '^kind: Secret$' "$components"; then
 	fail "$components holds a Secret; published components must not carry tokens"
 fi
+# Sign-in: the ConfigMap meshi-auth, mounted as optional (people create it,
+# also after meshi started), and nothing rendered from values.
+awk '$0 == "        - name: auth-config" { v = 1; print; next } v && /^        - / { exit } v' "$components" >"$work/volume"
+grep -qxF '            name: meshi-auth' "$work/volume" || fail "$components does not mount the ConfigMap meshi-auth"
+grep -qxF '            optional: true' "$work/volume" || fail "$components mounts the ConfigMap meshi-auth, but not as optional"
+if grep -q '^kind: ConfigMap$' "$components"; then
+	fail "$components holds a ConfigMap; meshi-auth is the installer's"
+fi
+grep -qxF -- '            - --auth-config=/etc/meshi/auth/auth.yaml' "$components" || fail "$components lacks --auth-config"
+# shellcheck disable=SC2016 # $(POD_NAMESPACE) is for the kubelet
+grep -qxF -- '            - --system-namespace=$(POD_NAMESPACE)' "$components" || fail "$components lacks --system-namespace=\$(POD_NAMESPACE)"
+# shellcheck disable=SC2016
+grep -q -- '^            - --allowed-hosts=meshi,meshi\.$(POD_NAMESPACE),' "$components" ||
+	fail "$components lacks --allowed-hosts with the Service's names in \$(POD_NAMESPACE)"
+grep -qxF '  name: meshi-auth' "$components" || fail "$components lacks the Role meshi-auth"
 
 cp metadata.yaml "$OUT/metadata.yaml"
 cat >"$OUT/kustomization.yaml" <<'EOF'

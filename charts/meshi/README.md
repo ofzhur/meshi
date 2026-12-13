@@ -14,7 +14,8 @@ CAPSHI, the Cluster API infrastructure provider meshi: an inventory of the serve
 ![Version: 0.1.0](https://img.shields.io/badge/Version-0.1.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 0.1.0](https://img.shields.io/badge/AppVersion-0.1.0-informational?style=flat-square)
 
 The chart installs meshi (the controllers, the inventory API and the web
-UI, one binary), its CRDs `MeshiAccount` and `MeshiHost`, RBAC, a Service
+UI, one binary), its CRDs `MeshiAccount` and `MeshiHost` and the sign-in
+CRDs `MeshiUser`, `MeshiRoleBinding` and `MeshiSession`, RBAC, a Service
 and the Secret with the API tokens. Step 1 of CAPSHI is the inventory;
 provisioning hosts into clusters comes with step 2.
 
@@ -56,6 +57,28 @@ exposing the UI and clusterctl.
   is rendered without access to the cluster (`helm template`, Argo CD),
   it cannot look the Secret up and would make new tokens on every render:
   create the Secret yourself and name it in `api.auth.existingSecret`.
+  meshi refuses tokens shorter than 32 characters.
+- **Sign-in** with identity providers (Google, GitHub, Entra ID, GitLab,
+  Okta, Keycloak, any OIDC provider) or local users comes with
+  `api.auth.publicURL`, the URL people open meshi at. The chart then
+  renders the ConfigMap `<fullname>-auth` (`auth.yaml`) and the Role
+  `<fullname>-auth` (meshi's users, role bindings, sessions and sign-in
+  Secrets in its namespace), and the ClusterRoles
+  `<fullname>-auth-admin`, `-viewer` and `-binding-editor` to give
+  people. Without `publicURL` there is none of that: shared tokens
+  only, as before. Each provider's client secret is a Secret you create
+  (`clientSecretRef`). The chart refuses a provider anyone with an
+  account there could sign in with (no allowed groups, domains or
+  organizations), sign-in without `publicURL`, and accounts in the
+  release's namespace, which holds the users and sessions. NOTES lists
+  the redirect URIs to register and the bootstrap password's command.
+  `api.auth.existingConfigMap` names a ConfigMap of your own instead.
+  [Authentication](../../docs/authentication.md) covers each provider.
+- **Hosts.** meshi answers only requests whose `Host` is its Service's
+  names, `localhost`, the Ingress hosts, the host of `api.auth.publicURL`
+  and `api.allowedHosts`; others get `421`. Behind a proxy or Ingress,
+  `api.trustedProxies` names the addresses whose `X-Forwarded-For` meshi
+  believes.
 - **`api.auth.mode: none`** turns authentication off: every request is
   admin's. Only behind an authenticating proxy, with
   `networkPolicy.enabled` and `networkPolicy.apiFrom` letting only the
@@ -129,6 +152,67 @@ accounts:
       env: prod
 ```
 
+Sign-in with Entra ID behind that Ingress, for the members of two of
+the tenant's groups, named by their object IDs (the Secret
+`meshi-idp-corp` with the key `client-secret` exists in meshi's
+namespace):
+
+```yaml
+api:
+  trustedProxies: [10.244.0.0/16]
+  auth:
+    publicURL: https://meshi.example.com
+    identityProviders:
+      - id: corp
+        displayName: Example Corp
+        clientID: 6731de76-14a6-49ae-97bc-6eba6914391e
+        clientSecretRef:
+          name: meshi-idp-corp
+          key: client-secret
+        maxAuthAge: 12h
+        entra:
+          tenantID: 5b1d7c2a-3e4f-4a6b-8c9d-0e1f2a3b4c5d
+          allowedGroups:
+            - 0b6f3c1e-5d43-4c2c-9a3e-0c0f4c5e2a11
+            - 7d2e9a40-1c6b-4f0e-8a5d-3b9c2e1f6a74
+    roleBindings:
+      - name: platform-admins
+        role: admin
+        namespaces: ["*"]
+        subjects:
+          - kind: Group
+            provider: corp
+            name: 0b6f3c1e-5d43-4c2c-9a3e-0c0f4c5e2a11
+      - name: platform-viewers
+        role: viewer
+        namespaces: [infra]
+        subjects:
+          - kind: Group
+            provider: corp
+            name: 7d2e9a40-1c6b-4f0e-8a5d-3b9c2e1f6a74
+```
+
+Local users, first signed in as a bootstrap user through a port-forward
+(`kubectl -n meshi-system port-forward svc/meshi 8080:80`), without
+shared tokens:
+
+```yaml
+defaultNamespace: infra
+api:
+  auth:
+    publicURL: http://127.0.0.1:8080
+    tokens:
+      enabled: false
+    local:
+      enabled: true
+      bootstrap:
+        username: admin
+```
+
+The bootstrap user's one-time password is in the Secret
+`meshi-auth-bootstrap`; it makes the other users and their role
+bindings in the UI.
+
 `ci/*-values.yaml` hold the value sets CI renders and validates.
 
 ## Values
@@ -151,9 +235,37 @@ accounts:
 | maxConcurrentOperations | int | `4` | How many host operations run at once (`--max-concurrent-operations`). |
 | extraArgs | list | `[]` | Further arguments for meshi, such as `--zap-log-level=debug`. |
 | extraEnv | list | `[]` | Further environment variables of meshi's container. |
-| api.auth.mode | string | `"token"` | `token`: the API and the UI take bearer tokens of two roles, `admin` and `viewer` (`--auth-mode token`). `none`: no authentication, every request is admin's (`--auth-mode none`): only behind an authenticating proxy that nothing can go around (see `networkPolicy.apiFrom`). |
-| api.auth.existingSecret | string | `""` | An existing Secret, in the release's namespace, holding the tokens under the keys `admin` and `viewer` (an empty or missing key turns that role off). Empty: the chart creates `<fullname>-api-tokens` with a random token per role and keeps them across upgrades. Set it when the chart is rendered without access to the cluster (`helm template`, Argo CD), where kept tokens cannot be looked up. |
+| api.allowedHosts | list | `[]` | Host names the API answers (`--allowed-hosts`), besides the ones the chart adds: the Service's names, `localhost`, `127.0.0.1`, `::1`, the Ingress hosts and the host of `api.auth.publicURL`. A request for another host gets `421`. Host names and IP addresses, without scheme, port or path. |
+| api.trustedProxies | list | `[]` | Proxies in front of meshi (CIDRs or addresses, `--trusted-proxies`), such as the Ingress controller's pods: meshi takes the client's address from their `X-Forwarded-For`, for the audit log and the throttles. Empty: every client is the proxy's address. |
+| api.auth.mode | string | `"token"` | `token`: every request authenticates: shared bearer tokens of the roles `admin` and `viewer`, and sign-in sessions when `publicURL` is set (`--auth-mode token`). `none`: no authentication, every request is admin's (`--auth-mode none`): only behind an authenticating proxy that nothing can go around (see `networkPolicy.apiFrom`). |
+| api.auth.existingSecret | string | `""` | An existing Secret, in the release's namespace, holding the tokens under the keys `admin` and `viewer` (an empty or missing key turns that role off; a token shorter than 32 characters is refused). Empty: the chart creates `<fullname>-api-tokens` with a random token per role and keeps them across upgrades. Set it when the chart is rendered without access to the cluster (`helm template`, Argo CD), where kept tokens cannot be looked up. |
 | api.auth.allowUnrestrictedNone | bool | `false` | With `mode` `none`, render even without a NetworkPolicy that lets only your proxy reach meshi's API port (`networkPolicy.enabled` and `networkPolicy.apiFrom`); the chart refuses that otherwise. Without one, every pod in the cluster can call meshi as admin: set it only when something else limits who reaches meshi (a service mesh's policy). |
+| api.auth.proxyUserHeader | string | `""` | With `mode` `none`: the request header in which the proxy names the person (`X-Auth-Request-Email` from oauth2-proxy), for the audit log (`--proxy-user-header`). It gives no role. meshi reads it only from `api.trustedProxies`, which must be set; refused with `allowUnrestrictedNone`. |
+| api.auth.tokens.enabled | bool | `true` | Mount the shared tokens `admin` and `viewer`. false: no shared tokens (`--tokens-dir=`); then `publicURL` and a provider or local users are needed. |
+| api.auth.tokens.uiSignIn | bool | `true` | Show the token field on the sign-in page when sessions are on. Tokens work as bearer tokens for scripts either way. |
+| api.auth.publicURL | string | `""` | meshi's address in people's browsers, such as `https://meshi.example.com` (plain `http://` only on `localhost`, `127.0.0.1` or `[::1]`, for a port-forward). Turns on sign-in sessions; needed for identity providers and local users. The chart then renders `auth.yaml` from the values below into the ConfigMap `<fullname>-auth`. Empty: shared tokens only, as in the quick start. |
+| api.auth.existingConfigMap | string | `""` | A ConfigMap in the release's namespace with the key `auth.yaml` (an AuthConfig, docs/authentication.md) to use instead of the one the chart renders; `publicURL` and everything below are then left to that file. Mounted as optional: until it exists, shared tokens only. |
+| api.auth.sessions.idleTimeout | string | `"15m"` | Sign out after this long without activity (1m-8h; PCI DSS 8.2.8 asks for 15m at most). |
+| api.auth.sessions.absoluteTimeout | string | `"8h"` | Sign out this long after signing in, active or not (15m-24h). |
+| api.auth.sessions.maxPerUser | int | `5` | Sessions per user (1-50); the oldest ends when one more starts. |
+| api.auth.sessions.keyRotationInterval | string | `"720h"` | A new session signing key this often (24h-8760h). Sessions go on across a rotation. |
+| api.auth.users.inactiveAfter | string | `"2160h"` | Deactivate users without a sign-in for this long (7 to 365 days, or 0s for never; PCI DSS 8.2.6 asks for 90 days at most). |
+| api.auth.throttle.failuresPerAddress | int | `30` | Failed authentications per client address in 10 minutes (5-1000); more get `429`. |
+| api.auth.local.enabled | bool | `false` | Local users, with passwords and TOTP, managed in the UI. |
+| api.auth.local.bootstrap.username | string | `""` | Create this user as the first administrator (`user-admin` and `admin` in all namespaces), with a one-time password in the Secret `meshi-auth-bootstrap`, on a fresh installation (no local user, and no role binding that gives `access.manage`). Remove it once real role bindings exist. |
+| api.auth.local.mfa.required | bool | `true` | Require TOTP for local users (PCI DSS 8.4). |
+| api.auth.local.password.minLength | int | `12` | The shortest password (8-64; 12 with MFA, 15 without, as the floors). |
+| api.auth.local.password.maxLength | int | `128` | The longest password (64-1024). |
+| api.auth.local.password.composition | string | `"letters-and-digits"` | `letters-and-digits` (PCI DSS 8.3.6) or `none` (NIST SP 800-63B: the length alone). |
+| api.auth.local.password.history | int | `4` | Earlier passwords a new one may not repeat (0-24). |
+| api.auth.local.password.maxAge | string | `"0s"` | Passwords expire after this long (1 to 365 days); 0s: never, which is below its floor (PCI DSS 8.3.9) when MFA is off. |
+| api.auth.local.password.temporaryLifetime | string | `"24h"` | How long a temporary password from a reset or the bootstrap works (1h-168h). |
+| api.auth.local.lockout.attempts | int | `10` | Failed sign-ins in a row that lock a user (1-100). |
+| api.auth.local.lockout.duration | string | `"30m"` | How long a lock lasts (1m-24h). |
+| api.auth.local.hash.algorithm | string | `"argon2id"` | `argon2id`, or `pbkdf2-sha256` where only FIPS-approved algorithms may be used. |
+| api.auth.identityProviders | list | `[]` | Identity providers: `{id, displayName, <preset>: {...}, clientID, clientSecretRef: {name, key}, clientSecretExpires, requireMFA, requireACR, maxAuthAge, logout, extraScopes, extraAuthParams, caConfigMap: {name, key}}`, with exactly one preset of `google`, `github`, `entra`, `gitlab`, `okta`, `keycloak` and `oidc` (docs/authentication.md#identity-providers). The client secret is a Secret in the release's namespace; `caConfigMap` names a ConfigMap there with the CA bundle of a provider with a private CA. The redirect URI to register at the provider is `<publicURL>/auth/callback/<id>`. |
+| api.auth.roleBindings | list | `[]` | Role bindings in the configuration: `{name, role, namespaces, subjects: [{kind, provider, name}], description}`. `role` is `viewer`, `operator`, `admin` or `user-admin`; `kind` is `User`, `Group`, `Email` or `Subject`. Shown read-only in the UI. |
+| api.auth.audit.reads | bool | `false` | Also record every authenticated read in the audit log (meshi's stderr, JSON lines). Changes are always recorded. |
 | service.type | string | `"ClusterIP"` | The type of the Service of the API and the UI. |
 | service.port | int | `80` | The Service's port of the API and the UI (named `http`, to the container's 8080). |
 | service.annotations | object | `{}` | Annotations of the Service. |
@@ -177,8 +289,8 @@ accounts:
 | rbac.create | bool | `true` | Grant meshi's rights: its custom resources, Secrets and events where accounts are, Leases and events in the release's namespace. |
 | rbac.scope | string | `"auto"` | `auto`: a Role in each of `watchNamespaces` when it has any, else a ClusterRole. `cluster`: a ClusterRole always. `namespaced`: a Role in each of `watchNamespaces` (which must then have some). |
 | rbac.extraRules | list | `[]` | Further rules for meshi's (Cluster)Role. |
-| crds.install | bool | `true` | Install and upgrade the CRDs `MeshiAccount` and `MeshiHost` with the release. They are templates, not in `crds/`, so `helm upgrade` updates them. |
-| crds.keep | bool | `true` | Keep the CRDs when the release is uninstalled (`helm.sh/resource-policy: keep`); deleting a CRD deletes every account and host. |
+| crds.install | bool | `true` | Install and upgrade the CRDs with the release: `MeshiAccount` and `MeshiHost`, and `MeshiUser`, `MeshiRoleBinding` and `MeshiSession` of sign-in. They are templates, not in `crds/`, so `helm upgrade` updates them. |
+| crds.keep | bool | `true` | Keep the CRDs when the release is uninstalled (`helm.sh/resource-policy: keep`); deleting a CRD deletes every account and host, or every user, role binding and session. |
 | accounts | list | `[]` | Accounts to create with the release, for GitOps. Each names a Secret that exists in its namespace: `{name, namespace, type, existingSecret, description, syncInterval, paused, hostLabels, inspection: {existingSecret, user, port, auto}, keep}`. `type` is `hetzner-robot` or `hetzner-cloud`; `namespace` defaults to the default namespace; `keep: true` leaves the account (and its hosts) in place when it is removed from this list or the release is uninstalled. Accounts are rendered once the cluster serves the CRDs: on a first install that also installs them, run `helm upgrade` once more (NOTES says so). |
 | createNamespace | bool | `false` | Make the release's namespace as an object of the chart. Off for `helm install --create-namespace`; on for static manifests (hack/release-manifests.sh). |
 | resources | object | `{"limits":{"memory":"384Mi"},"requests":{"cpu":"50m","memory":"96Mi"}}` | Resources of meshi's container. |

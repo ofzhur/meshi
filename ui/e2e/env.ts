@@ -4,9 +4,67 @@
 
 // What the end-to-end tests and hack/devserver agree on.
 
+import { fileURLToPath } from 'node:url';
+
 export const PORT = 18080;
-export const ADMIN_TOKEN = 'e2e-admin-token';
-export const VIEWER_TOKEN = 'e2e-viewer-token';
+export const ADMIN_TOKEN = 'e2e-admin-token-for-playwright-tests-only';
+export const VIEWER_TOKEN = 'e2e-viewer-token-for-playwright-tests-only';
 // The token the dev server's fake Hetzner Cloud API takes; accounts added
 // in the UI talk to that fake.
 export const CLOUD_TOKEN = 'e2e-cloud-token';
+
+// The sign-in suites (E2E_SUITE=auth, the auth-*.spec.ts files) run
+// against dev servers of their own:
+//
+//   AUTH_PORT   --auth=all: sign-in sessions, local users, fake identity
+//               providers, the shared tokens above
+//   IDLE_PORT   --auth=all with an idle limit of IDLE_MINUTES, for
+//               auth-idle.spec.ts only (it shortens every session there)
+//   NONE_PORT   --auth=none with a proxy user header, behind the test
+//               proxy on PROXY_PORT (e2e/auth-proxy.mjs), for
+//               auth-proxy.spec.ts
+export const AUTH_PORT = 18081;
+export const PROXY_PORT = 18082;
+export const NONE_PORT = 18083;
+export const IDLE_PORT = 18084;
+export const IDLE_MINUTES = 2;
+
+export const AUTH_URL = `http://127.0.0.1:${AUTH_PORT}`;
+export const IDLE_URL = `http://127.0.0.1:${IDLE_PORT}`;
+export const PROXY_URL = `http://127.0.0.1:${PROXY_PORT}`;
+
+// The header in which the test proxy names the person, the name, and
+// the Authorization header it adds to every request (as an
+// authenticating proxy that passes its own token on would).
+export const PROXY_USER_HEADER = 'X-Forwarded-User';
+export const PROXY_PERSON = 'e2e-proxy-person';
+export const PROXY_AUTHORIZATION = 'Bearer e2e-proxy-injected-credential';
+
+// The audit logs of the sign-in suites' dev servers, under Playwright's
+// output directory (removed before each run, before the servers start).
+// The path is relative to ui/, where the web servers run; inUI makes such
+// a path absolute, for the tests, wherever Playwright was started.
+export const auditLogPath = (port: number) => `test-results/servers/audit-${port}.log`;
+export const inUI = (path: string) => fileURLToPath(new URL(`../${path}`, import.meta.url));
+
+// The local users of --auth=all (hack/devserver/auth.go). Each browser
+// project signs in as its own users, so that projects share no lockout
+// counter and no session limit: alice-<browser> (user-admin and admin in
+// all namespaces), locked-<browser> (a viewer, for the lockout) and
+// new-<browser> (a viewer with a temporary password and no TOTP yet).
+// Their TOTP seeds come from their names (devSeed in e2e/totp.ts).
+export const ALICE_PASSWORD = 'Orchard-lantern-2026';
+export const LOCKED_PASSWORD = 'Copper-willow-2026';
+export const TEMPORARY_PASSWORD = 'Temporary-cobalt-2026';
+// olivia: operator in the namespace default, viewer in team-b.
+export const OLIVIA_PASSWORD = 'Granite-meadow-2026';
+
+// The namespaces of --auth=all: default with the demo accounts, and
+// team-b with the account cloud-team-b and its hosts.
+export const TEAM_NAMESPACE = 'team-b';
+export const TEAM_HOST = 'team-b-app-1';
+
+// The bootstrap user's one-time password, read from the banner of the
+// AUTH_PORT dev server by playwright.config.ts (webServer.wait).
+export const BOOTSTRAP_USER = 'admin';
+export const bootstrapPassword = () => process.env.MESHI_E2E_BOOTSTRAP_PASSWORD ?? '';

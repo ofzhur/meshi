@@ -7,7 +7,8 @@ SPDX-License-Identifier: Apache-2.0
 # meshi UI
 
 The web UI of meshi, the CAPSHI inventory: see the hosts of your ISP
-accounts and operate them. It talks only to the meshi API
+accounts and operate them, sign in, and manage who may do what
+([docs/ui.md](../docs/ui.md) is the tour). It talks only to the meshi API
 ([docs/api.md](../docs/api.md)) and is embedded into the meshi binary
 (`ui/embed.go`), so it is served from the same origin as the API.
 
@@ -21,10 +22,28 @@ Node 22.12 or newer.
 ```sh
 npm ci
 make -C .. dev     # the API on :8080: envtest, fake Hetzner APIs and meshi
-npm run dev        # the UI on :5173, /api and /healthz proxied to :8080
+npm run dev        # the UI on :5173, /api, /auth/ and /healthz proxied to :8080
 ```
 
 `MESHI_API=http://host:port npm run dev` proxies to another API.
+
+`make dev` serves the shared tokens only, as a quick start does; the
+banner prints them. For sign-in sessions (local users with two-factor
+authentication, fake identity providers, role bindings), run
+`make -C .. dev-auth`. Sessions belong to the dev server's `publicURL`,
+`http://127.0.0.1:8080` by default; to use them through Vite, give the
+dev server Vite's address:
+
+```sh
+make -C .. dev-auth DEV_FLAGS="--public-url http://localhost:5173"
+npm run dev
+```
+
+and open <http://localhost:5173>. The proxy keeps the browser's `Host`
+header, so meshi sets the session cookie for Vite's address.
+`go run ../hack/devserver totp <user>` prints a local user's current
+code; [development](../docs/development.md#the-local-dev-stack) has the
+users and the other flags.
 
 | Command             | What it does                                         |
 | ------------------- | ---------------------------------------------------- |
@@ -41,17 +60,26 @@ that Go compiles without a built UI (`make build` then serves no UI).
 
 ```
 src/api/         API client, types, query hooks, the event stream (SSE)
-src/auth/        token sign-in; the token lives in sessionStorage
+src/auth/        sign-in: the token (in sessionStorage without sessions), providers, local
+                 users with their steps, the idle limit, the user menu's dialogs
 src/components/  shell, status badges, dialogs and the ui/ primitives
-src/pages/       hosts list, host page, accounts
+src/pages/       hosts list, host page, accounts, administration (admin/)
 src/lib/         formatting, labels, filters and the list's page in the URL, theme
 src/test/        fixtures, the mock API and render helpers for tests
 e2e/             Playwright tests
 ```
 
 Live updates: the UI reads `/api/v1/events` with `fetch` (the token goes
-in a header) and applies the events to the query caches. While the
-stream is down it polls every 15 seconds and reconnects with backoff.
+in a header; with a session, the cookie) and applies the events to the
+query caches. While the stream is down it polls every 15 seconds and
+reconnects with backoff, waiting at least the `Retry-After` of a `429`
+or `503`.
+
+What the UI offers follows the permissions per namespace that
+`GET /api/v1/session` returns (`src/auth/auth-context.ts`, `can`). The
+API checks every request again: the UI only leaves out what would be
+refused. Every request carries `X-Meshi-CSRF: 1` (`src/api/client.ts`),
+which meshi asks of changes that come without a bearer token.
 
 The API shows an operation request in a host's `lastOperation` only once
 the host controller takes it up. Until then the UI shows the operation
@@ -66,12 +94,47 @@ make -C .. ui-build ui-e2e
 ```
 
 The dev server embeds `dist/` when it is compiled, so build the UI first.
-Playwright then starts
-`go run ../hack/devserver --port 18080 --token e2e-admin-token --viewer-token e2e-viewer-token`
-and runs `e2e/` in Chromium. The browsers come from
-`PLAYWRIGHT_BROWSERS_PATH`; install them with `npx playwright install
-chromium` where none are present. The tests change the dev server's
-hosts, so they run one at a time.
+Playwright then starts it with the port and tokens of `e2e/env.ts`,
+
+```sh
+go run ../hack/devserver --port 18080 \
+  --token e2e-admin-token-for-playwright-tests-only \
+  --viewer-token e2e-viewer-token-for-playwright-tests-only
+```
+
+and runs the inventory specs of `e2e/` in Chromium. The browsers come
+from `PLAYWRIGHT_BROWSERS_PATH`; install them with `npx playwright
+install chromium` where none are present. The tests change the dev
+server's hosts, so they run one at a time.
+
+That is the `token` suite, meshi as a quick start runs it. `E2E_SUITE`
+picks another:
+
+```sh
+E2E_SUITE=auth make -C .. ui-e2e                                   # the sign-in specs, Chromium
+E2E_SUITE=auth E2E_BROWSERS=chromium,firefox,webkit make -C .. ui-e2e
+E2E_SUITE=all make -C .. ui-e2e                                    # both suites
+```
+
+The `auth` suite runs `e2e/auth-*.spec.ts` (sessions of a token, local
+users with TOTP and recovery codes, the fake OIDC and GitHub providers,
+the idle sign-out, the administration pages, namespaces, CSRF, and auth
+mode none behind a proxy) against four servers that Playwright starts:
+
+| Port | Server |
+|---|---|
+| 18081 | `--auth=all`: sign-in sessions, local users, fake identity providers |
+| 18084 | `--auth=all --auth-idle-timeout 2m`, for the idle sign-out |
+| 18083 | `--auth=none --proxy-user-header X-Forwarded-User --trusted-proxies 127.0.0.1/32` |
+| 18082 | `e2e/auth-proxy.mjs`, a proxy in front of 18083 that names the person |
+
+Each browser of `E2E_BROWSERS` is a project `auth-<browser>` with its
+own users (`alice-chromium`, `new-firefox`, …); only the first project
+signs in as the bootstrap user, whose one-time password the specs read
+from the server's banner. TOTP codes come from `e2e/totp.ts`. The
+servers' audit logs are in `test-results/servers/audit-<port>.log`,
+which some specs read to check what was recorded. CI runs the `token`
+suite in Chromium and the `auth` suite once per browser.
 
 ## Notes
 

@@ -2,22 +2,31 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { Eye, LogOut, Monitor, Moon, Sun } from 'lucide-react';
-import { useId } from 'react';
+import { ChevronDown, Eye, KeyRound, LogOut, MonitorSmartphone, Monitor, Moon, ShieldCheck, Sun } from 'lucide-react';
+import { useId, useState } from 'react';
 import { Link, NavLink, Outlet } from 'react-router';
 import { useLive } from '../../api/live-context';
+import { useAuthMethods } from '../../api/queries';
+import type { Role, RoleGrant } from '../../api/types';
 import { useAuth } from '../../auth/auth-context';
+import { ChangePasswordDialog } from '../../auth/ChangePasswordDialog';
+import { OwnSessionsDialog } from '../../auth/OwnSessionsDialog';
+import { initials, methodLabel, principalName, rolesSummary, tokenRole } from '../../auth/principal';
+import { TwoFactorDialog } from '../../auth/TwoFactorDialog';
 import { useNamespace, withNamespace } from '../../lib/namespace';
 import { nextTheme, setThemePreference, useThemePreference, type ThemePreference } from '../../lib/theme';
 import { cn } from '../../lib/util';
+import { IdleDialog } from '../IdleDialog';
 import { Logo } from '../Logo';
+import { RelativeTime } from '../RelativeTime';
 import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
 import { Select } from '../ui/form';
+import { Menu, MenuItem, MenuSeparator } from '../ui/Menu';
 import { Tooltip } from '../ui/misc';
 
 export function AppShell() {
-  const { info, readOnly, signOut } = useAuth();
+  const { info, readOnly, signOut, credential, can } = useAuth();
   const [ns] = useNamespace();
 
   return (
@@ -42,26 +51,32 @@ export function AppShell() {
               Hosts
             </TopLink>
             <TopLink to={withNamespace('/accounts', ns)}>Accounts</TopLink>
+            {can('access.read', '*') && <TopLink to={withNamespace('/admin', ns)}>Administration</TopLink>}
           </nav>
           <div className="ml-auto flex items-center gap-2">
             <NamespaceSelect namespaces={info.namespaces} />
             <LiveIndicator />
             {readOnly && (
-              <Tooltip content="This token may look but not change anything" side="bottom">
+              <Tooltip
+                content={credential === 'session' ? 'You may look but not change anything' : 'This token may look but not change anything'}
+                side="bottom"
+              >
                 <Badge tone="warning" icon={<Eye className="size-3" aria-hidden />} data-testid="read-only-badge">
                   read-only
                 </Badge>
               </Tooltip>
             )}
-            <Badge tone={info.role === 'admin' ? 'accent' : 'neutral'} data-testid="role-badge" title={`Signed in as ${info.role}`}>
-              {info.role}
-            </Badge>
+            {credential !== 'session' && info.role && <RoleBadge role={info.role} title={`Signed in as ${info.role}`} />}
             <ThemeToggle />
             <span className="hidden font-mono text-[11px] text-subtle xl:inline" title="meshi version">
               {info.version}
             </span>
-            {info.authMode === 'token' && (
-              <Button variant="ghost" size="icon" aria-label="Sign out" title="Sign out" onClick={signOut} icon={<LogOut className="size-4" />} />
+            {credential === 'session' ? (
+              <UserMenu />
+            ) : (
+              info.authMode === 'token' && (
+                <Button variant="ghost" size="icon" aria-label="Sign out" title="Sign out" onClick={signOut} icon={<LogOut className="size-4" />} />
+              )
             )}
           </div>
         </div>
@@ -69,7 +84,101 @@ export function AppShell() {
       <main id="main" tabIndex={-1} className="mx-auto w-full max-w-[1680px] flex-1 px-4 py-5 outline-none">
         <Outlet />
       </main>
+      <IdleDialog />
     </div>
+  );
+}
+
+/** The token's role, or the highest role of a person; title says more. */
+function RoleBadge({ role, title }: { role: Role; title: string }) {
+  return (
+    <Badge tone={role === 'admin' || role === 'user-admin' ? 'accent' : 'neutral'} data-testid="role-badge" title={title}>
+      {role}
+    </Badge>
+  );
+}
+
+type AccountDialog = 'sessions' | 'password' | 'two-factor' | null;
+
+/**
+ * Who is signed in, with a session: the initials, the name and the
+ * highest role; the menu says how they signed in, their roles per
+ * namespace and their session, and leads to their sessions, the password
+ * and two-factor authentication (local users) and Sign out.
+ */
+function UserMenu() {
+  const { info, session, signOut } = useAuth();
+  const methods = useAuthMethods();
+  const [dialog, setDialog] = useState<AccountDialog>(null);
+  const p = session?.principal ?? null;
+  const name = p ? principalName(p) : info.role || 'Signed in';
+  const role = p ? tokenRole(p) : null;
+  const how = p ? methodLabel(p, methods.data?.identityProviders, role) : 'Signed in';
+  const roles: RoleGrant[] = session?.roles ?? [];
+  const local = p?.method === 'local' && p.kind === 'User';
+  const s = session?.session ?? null;
+
+  return (
+    <>
+      <Menu
+        label={`Signed in as ${name}`}
+        variant="ghost"
+        align="end"
+        data-testid="user-menu"
+        className="shrink-0"
+        trigger={
+          <span className="flex items-center gap-2">
+            {p?.kind === 'Token' ? (
+              <span aria-hidden className="flex size-6 items-center justify-center rounded-full bg-surface-3 text-muted">
+                <KeyRound className="size-3.5" />
+              </span>
+            ) : (
+              <span
+                aria-hidden
+                className="flex size-6 items-center justify-center rounded-full bg-accent-soft text-[11px] font-semibold text-accent-text"
+              >
+                {initials(name)}
+              </span>
+            )}
+            <span className="hidden max-w-36 truncate lg:inline">{name}</span>
+            {info.role && <RoleBadge role={info.role} title={roles.length ? rolesSummary(roles) : `Signed in as ${info.role}`} />}
+            <ChevronDown className="size-3.5 text-muted" aria-hidden />
+          </span>
+        }
+      >
+        <div className="max-w-72 px-2 pt-1.5 pb-2 text-xs" data-testid="user-menu-who">
+          <p className="truncate text-sm font-semibold text-fg">{name}</p>
+          <p className="text-muted">{how}</p>
+          {roles.length > 0 && <p className="mt-1 text-muted">{rolesSummary(roles)}</p>}
+          {s && (
+            <p className="mt-1 text-muted">
+              Signed in <RelativeTime time={s.createdAt} />, ends <RelativeTime time={s.expiresAt} /> at the latest
+            </p>
+          )}
+        </div>
+        <MenuSeparator />
+        <MenuItem onSelect={() => setDialog('sessions')} icon={<MonitorSmartphone className="size-4" />}>
+          Your sessions
+        </MenuItem>
+        {local && (
+          <MenuItem onSelect={() => setDialog('password')} icon={<KeyRound className="size-4" />}>
+            Change password
+          </MenuItem>
+        )}
+        {local && (
+          <MenuItem onSelect={() => setDialog('two-factor')} icon={<ShieldCheck className="size-4" />}>
+            Two-factor authentication
+          </MenuItem>
+        )}
+        <MenuSeparator />
+        <MenuItem onSelect={signOut} icon={<LogOut className="size-4" />}>
+          Sign out
+        </MenuItem>
+      </Menu>
+      <OwnSessionsDialog open={dialog === 'sessions'} onClose={() => setDialog(null)} />
+      <ChangePasswordDialog open={dialog === 'password'} onClose={() => setDialog(null)} />
+      <TwoFactorDialog open={dialog === 'two-factor'} onClose={() => setDialog(null)} />
+    </>
   );
 }
 

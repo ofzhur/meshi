@@ -4,24 +4,61 @@
 
 openapi: 3.1.0
 info:
-  title: meshi inventory API
+  title: meshi API
   version: v1
-  summary: The inventory of servers that ISP accounts hold, for CAPSHI (the Cluster API infrastructure provider meshi).
+  summary: The inventory of servers that ISP accounts hold, for CAPSHI (the Cluster API infrastructure provider meshi), and who may use it.
   description: |
     A JSON view of the MeshiAccount and MeshiHost custom resources: anything
-    the API shows is in them, anything it changes is a change to them.
+    the inventory routes show is in them, anything they change is a change
+    to them. The routes under `/auth`, `/api/v1/auth`, `/api/v1/session`,
+    `/api/v1/sessions`, `/api/v1/users`, `/api/v1/rolebindings`,
+    `/api/v1/roles` and `/api/v1/identity-providers` sign people in and
+    manage who may do what; they are served while auth.yaml sets
+    `publicURL` (sign-in sessions), on publicURL's host.
     Times are RFC 3339 in UTC, sizes are bytes as integers.
 
     Objects follow these rules: unknown objects and times are `null`
     (where the schema allows it); strings are `""`, lists `[]` and maps `{}`,
     never `null`.
 
-    Every request under `/api/v1` but this document needs
-    `Authorization: Bearer <token>`. The `admin` role may do everything, the
-    `viewer` role only GET. Request bodies are JSON
-    (`Content-Type: application/json`), at most 1 MiB, and unknown fields are
-    refused. Changes a browser sends from a page of another origin
+    **Credentials.** Every request under `/api/v1` but this document and
+    the operations marked `public` needs a principal: a shared token as
+    `Authorization: Bearer <token>` (the files `admin` and `viewer` of
+    `--tokens-dir`, at least 32 characters), or the UI's session cookie.
+    With an `Authorization` header the cookie is not read. In auth mode
+    `none` every request is an admin's. An unsafe request (POST, PUT, PATCH,
+    DELETE) without a bearer token carries `X-Meshi-CSRF: 1`, in auth mode
+    `none` too; changes a browser sends from a page of another origin
     (`Sec-Fetch-Site` `cross-site` or `same-site`) are refused with 403.
+
+    **Permissions.** Each operation names in `x-meshi-permission` what it
+    needs: a permission, `authenticated` (any principal) or `public`
+    (nothing). The roles `viewer`, `operator` and `admin` hold permissions
+    per namespace; `user-admin` holds `access.read` and `access.manage` in
+    all namespaces only. A path with a namespace needs the permission
+    there; other paths need it in some namespace, and the handler checks
+    the rest (`hosts.force` for a forced action, `accounts.write` in a new
+    account's namespace). Lists, the summary and the event stream hold only
+    the namespaces where the principal holds `inventory.read`. An object in
+    a namespace the principal cannot read answers 404, as if it did not
+    exist; a change it may not make in a namespace it reads answers 403
+    with `permission` and `namespace`. The shared token `admin` holds the
+    role `admin` in every namespace, `viewer` the role `viewer`; neither
+    holds `access.read` or `access.manage`.
+
+    **Errors** have the shape `{"error": {"code", "message"}}`, with
+    `reason` on a 401 of an ended session, `permission` and `namespace` on
+    a 403, and `rules` on a 422 `password_policy`. Any request may also be
+    answered 421 `misdirected_host` (a Host that is not one of
+    `--allowed-hosts`, auth.yaml's `allowedHosts` or publicURL's host), and
+    a request with failed credentials 429 `too_many_failures` with
+    `Retry-After` once its address failed too often. A 503
+    `auth_unavailable` (with `Retry-After`) means the session keyring or
+    the secret store cannot be read for now; the session stays.
+
+    Request bodies are JSON (`Content-Type: application/json`), at most
+    1 MiB (64 KiB on the sign-in and session routes), and unknown fields
+    are refused.
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -29,6 +66,7 @@ servers:
   - url: /
 security:
   - bearer: []
+  - session: []
 tags:
   - name: meta
     description: The server, the caller and the provider types.
@@ -38,12 +76,19 @@ tags:
     description: Servers of the accounts (MeshiHost).
   - name: events
     description: Live changes.
+  - name: sign-in
+    description: Signing in and out (sign-in sessions only).
+  - name: session
+    description: The caller's own session, password and second factor.
+  - name: access
+    description: Users, role bindings, sessions, roles and identity providers (role user-admin).
 paths:
   /api/v1/openapi.yaml:
     get:
       operationId: getOpenAPI
       tags: [meta]
       summary: This document.
+      x-meshi-permission: public
       security: []
       responses:
         "200":
@@ -56,7 +101,8 @@ paths:
     get:
       operationId: getInfo
       tags: [meta]
-      summary: The server and the caller's role; the UI calls it to check a token.
+      summary: The server, the caller and how people sign in; the UI calls it to check its credentials.
+      x-meshi-permission: authenticated
       responses:
         "200":
           description: The server's information.
@@ -68,12 +114,15 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "500":
           $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
   /api/v1/provider-types:
     get:
       operationId: listProviderTypes
       tags: [meta]
       summary: The supported provider types and the settings their credentials hold.
       description: From ump's registry, for the add-account form. Hidden settings (url) are left out.
+      x-meshi-permission: authenticated
       responses:
         "200":
           description: The provider types, in display order.
@@ -91,9 +140,12 @@ paths:
       tags: [meta]
       summary: Counts of hosts and accounts, capacity and monthly cost.
       description: |
+        Over the namespaces where the caller holds `inventory.read` (with
+        `namespace`, that one; an unreadable one counts nothing).
         `capacity` and `monthlyCost` count the hosts that are not `Missing`.
         `monthlyCost` sums prices per currency, hourly prices as 730 hours.
         Every phase and power key is present (0 when none).
+      x-meshi-permission: inventory.read
       parameters:
         - $ref: "#/components/parameters/NamespaceQuery"
       responses:
@@ -105,6 +157,8 @@ paths:
                 $ref: "#/components/schemas/Summary"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/Internal"
   /api/v1/accounts:
@@ -112,6 +166,8 @@ paths:
       operationId: listAccounts
       tags: [accounts]
       summary: The accounts, sorted by namespace and name.
+      description: The accounts of the namespaces where the caller holds `inventory.read`.
+      x-meshi-permission: inventory.read
       parameters:
         - $ref: "#/components/parameters/NamespaceQuery"
       responses:
@@ -123,6 +179,8 @@ paths:
                 $ref: "#/components/schemas/AccountList"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/Internal"
     post:
@@ -130,10 +188,22 @@ paths:
       tags: [accounts]
       summary: Add an account.
       description: |
-        With `credentials`, the API creates the Secret `<name>-credentials`
-        (labeled `meshi.zhurko.de/managed-by: meshi`, owned by the account),
-        then the account. With `inspection.sshPrivateKey` it creates
-        `<name>-ssh` (type `kubernetes.io/ssh-auth`) likewise.
+        Needs `accounts.write` in the account's namespace (404 when the
+        caller cannot read it, 403 when it reads it only). With
+        `credentials`, the API creates the Secret `<name>-credentials`
+        (labeled `meshi.zhurko.de/managed-by: meshi` and
+        `meshi.zhurko.de/account: <name>`, owned by the account), then the
+        account. With `inspection.sshPrivateKey` it creates `<name>-ssh`
+        (type `kubernetes.io/ssh-auth`) likewise. Refused with 422: an
+        `existingSecret` or `inspection.existingSecret` that names a Secret
+        meshi writes for itself (label `meshi.zhurko.de/system-secret`),
+        and, while sign-in sessions are on, an account in meshi's own
+        namespace.
+      x-meshi-permission: accounts.write
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
       requestBody:
         required: true
         content:
@@ -153,6 +223,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
         "422":
@@ -167,6 +239,7 @@ paths:
       operationId: getAccount
       tags: [accounts]
       summary: One account.
+      x-meshi-permission: inventory.read
       responses:
         "200":
           description: The account.
@@ -182,6 +255,14 @@ paths:
       operationId: patchAccount
       tags: [accounts]
       summary: Change an account.
+      description: |
+        An `inspection.existingSecret` that names a Secret meshi writes for
+        itself is refused with 422.
+      x-meshi-permission: accounts.write
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
       requestBody:
         required: true
         content:
@@ -214,6 +295,11 @@ paths:
       tags: [accounts]
       summary: Delete an account; its hosts and managed Secrets go with it.
       description: Refused (409) while one of the account's hosts is claimed, as deleting a claimed host is.
+      x-meshi-permission: accounts.write
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
       responses:
         "204":
           description: The account is being deleted.
@@ -236,6 +322,11 @@ paths:
       tags: [accounts]
       summary: Ask for a sync now.
       description: Sets the account's `meshi.zhurko.de/sync-requested` annotation to the time.
+      x-meshi-permission: accounts.sync
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
       responses:
         "202":
           description: The sync was asked for.
@@ -257,8 +348,10 @@ paths:
       tags: [hosts]
       summary: The hosts, filtered, sorted by namespace and name.
       description: |
+        The hosts of the namespaces where the caller holds `inventory.read`.
         Filters are exact matches and combine (AND); `phase`, `provider`,
         `location` and `power` take comma-separated lists.
+      x-meshi-permission: inventory.read
       parameters:
         - $ref: "#/components/parameters/NamespaceQuery"
         - name: account
@@ -313,6 +406,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/Internal"
   /api/v1/hosts/{namespace}/{name}:
@@ -323,6 +418,7 @@ paths:
       operationId: getHost
       tags: [hosts]
       summary: One host, with its details.
+      x-meshi-permission: inventory.read
       responses:
         "200":
           description: The host.
@@ -340,6 +436,11 @@ paths:
       operationId: patchHost
       tags: [hosts]
       summary: Change a host's maintenance, description or labels.
+      x-meshi-permission: hosts.update
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
       requestBody:
         required: true
         content:
@@ -370,6 +471,11 @@ paths:
       tags: [hosts]
       summary: Remove a host from the inventory.
       description: If its account still lists the server, the next sync brings it back (Pending).
+      x-meshi-permission: hosts.delete
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
       responses:
         "204":
           description: The host was deleted.
@@ -396,12 +502,19 @@ paths:
         annotation; the host controller runs it and records its progress. The
         host's `lastOperation` shows the request from then on: as the answer
         has it (`Pending`) until the host controller takes it up, then as the
-        controller records it. Refused with 409 when the host has a
-        request that is not done yet, for a power action on a claimed host
-        without `force`, and when the account is paused; with 422 for
-        `inspect` when the account has no inspection, and for an action whose
-        capability the account's provider lacks (`power` for the power
-        actions, `describe` for `refresh`).
+        controller records it; its `requestedBy` is the caller's principal
+        (`user:alice`, `token:admin`). Needs `hosts.operate`, and with
+        `force` also `hosts.force` (403 otherwise). Refused with 409 when the
+        host has a request that is not done yet, for a power action on a
+        claimed host without `force`, and when the account is paused; with
+        422 for `inspect` when the account has no inspection, and for an
+        action whose capability the account's provider lacks (`power` for
+        the power actions, `describe` for `refresh`).
+      x-meshi-permission: hosts.operate
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
       requestBody:
         required: true
         content:
@@ -437,13 +550,19 @@ paths:
       description: |
         The first event is `event: ready` with `data: {}`; clients refetch
         their lists then. Then `event: host` and `event: account` with data
-        `{"type": "ADDED"|"MODIFIED"|"DELETED", "object": Host|Account}`, and a
-        comment line (`: keepalive`) every 25 seconds. The stream ends when
-        the client falls too far behind, when a write to it takes longer
-        than 30 seconds, or when its token no longer holds (rotated, or its
-        role turned off); the client should reconnect. HEAD answers the
-        headers only. Past 500 streams open at once the answer is 503 with
-        `Retry-After`.
+        `{"type": "ADDED"|"MODIFIED"|"DELETED", "object": Host|Account}` of
+        the namespaces where the caller holds `inventory.read`, and a
+        comment line (`: keepalive`) every 25 seconds. The credentials and
+        the permissions are checked again before each event and keepalive.
+        The stream ends when the client falls too far behind, when a write
+        to it takes longer than 30 seconds, when the session ends or the
+        token no longer holds (rotated, or its role turned off), and when the
+        caller no longer reads any namespace; the client should reconnect.
+        HEAD answers the headers only. At most 10 streams per session, 50
+        per shared token, 50 per source address in auth mode `none` and 500
+        in all are open at once; past that the answer is 429
+        `too_many_streams` with `Retry-After`.
+      x-meshi-permission: inventory.read
       responses:
         "200":
           description: The event stream.
@@ -459,14 +578,1138 @@ paths:
                 data: {"type":"MODIFIED","object":{"namespace":"default","name":"robot-main-2345678"}}
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyStreams"
         "503":
           $ref: "#/components/responses/Unavailable"
+  /auth/login/{provider}:
+    get:
+      operationId: startProviderSignIn
+      tags: [sign-in]
+      summary: Start a sign-in at an identity provider (a browser navigation).
+      description: |
+        Sets the login cookie and redirects to the provider (authorization
+        code flow with PKCE, `state` and `nonce`). A request for another host
+        is redirected to publicURL's host first. A navigation that another
+        site started (`Sec-Fetch-Site` `cross-site` or `same-site`) is
+        redirected to `/`, where the person can start it. A provider that is
+        not configured or not ready redirects to
+        `/?signin_error=provider_unavailable&ref=<request ID>`, a keyring
+        that cannot be read to `/?signin_error=auth_unavailable&ref=...`.
+        With `test=1` the sign-in is a test of the provider: it needs a
+        session with `access.manage`, signs nobody in, and keeps the result
+        in the tester's session (GET /api/v1/identity-providers/{id}/test).
+        Starts are limited to 30 a minute per source address; past that,
+        the redirect goes to `/?signin_error=too_many_failures&ref=...`.
+      x-meshi-permission: public
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/Provider"
+        - name: return
+          in: query
+          description: |
+            The path of meshi to return to after the sign-in, at most 512
+            bytes; anything that is not a path on meshi is replaced by `/`.
+          schema:
+            type: string
+            maxLength: 512
+          example: /hosts?namespace=team-a
+        - name: test
+          in: query
+          description: "1: a test sign-in (needs a session with access.manage)."
+          schema:
+            type: string
+            enum: ["1"]
+      responses:
+        "302":
+          $ref: "#/components/responses/SignInRedirect"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SessionsOff"
+        "429":
+          $ref: "#/components/responses/TooManyFailures"
+  /auth/callback/{provider}:
+    get:
+      operationId: finishProviderSignIn
+      tags: [sign-in]
+      summary: The provider's redirect back (a browser navigation).
+      description: |
+        Checks the login cookie, `state`, the provider's answer and meshi's
+        rules for the provider, then makes or finds the user, ends the
+        session the browser had, sets the session cookie and redirects to
+        the return path. A user and a session are made only when a role
+        binding matches the person. A failed sign-in redirects to
+        `/?signin_error=<code>&ref=<request ID>`, the code one of
+        SignInErrorCode; the UI shows a sentence for each. A test sign-in
+        redirects to the provider's page in the administration pages.
+      x-meshi-permission: public
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/Provider"
+        - name: code
+          in: query
+          description: The authorization code.
+          schema:
+            type: string
+        - name: state
+          in: query
+          description: The state meshi sent.
+          schema:
+            type: string
+        - name: iss
+          in: query
+          description: The issuer (RFC 9207), checked when the provider sends it.
+          schema:
+            type: string
+        - name: error
+          in: query
+          description: The provider's error code; the sign-in fails with provider_error.
+          schema:
+            type: string
+      responses:
+        "302":
+          $ref: "#/components/responses/SignInRedirect"
+        "404":
+          $ref: "#/components/responses/SessionsOff"
+        "421":
+          $ref: "#/components/responses/MisdirectedHost"
+  /api/v1/auth/methods:
+    get:
+      operationId: getAuthMethods
+      tags: [sign-in]
+      summary: What the sign-in page offers.
+      description: |
+        Without sign-in sessions on this host, the token field only (and
+        `publicURL` when it is set, for a link to it); with them, local
+        users with their password policy, the identity providers in
+        auth.yaml's order, and the token field unless `tokens.uiSignIn` is
+        false.
+      x-meshi-permission: public
+      security: []
+      responses:
+        "200":
+          description: The sign-in methods.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthMethods"
+  /api/v1/auth/login/token:
+    post:
+      operationId: signInWithToken
+      tags: [sign-in]
+      summary: Turn a shared token into a session.
+      description: |
+        The token typed into the sign-in page becomes a session of its role,
+        with the limits of every session; the UI keeps only the cookie. A
+        wrong token counts toward the address's throttle. 404 where
+        sessions are not served or `tokens.uiSignIn` is false: bearer
+        tokens work either way.
+      x-meshi-permission: public
+      security:
+        - csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TokenSignIn"
+      responses:
+        "200":
+          description: The session; the session cookie is set.
+          headers:
+            Set-Cookie:
+              $ref: "#/components/headers/SessionCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SessionsOff"
+        "429":
+          $ref: "#/components/responses/TooManyFailures"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
+  /api/v1/auth/login/password:
+    post:
+      operationId: signInWithPassword
+      tags: [sign-in]
+      summary: A local user's first sign-in step.
+      description: |
+        The answer names the next step; the step cookie carries the sign-in
+        to it. `done` sets the session cookie. A wrong password, an unknown
+        user name, a locked or disabled user give the same answers in the
+        same steps: with MFA required, `next: mfa`, then 401
+        `invalid_credentials` at the code step; without, 401
+        `invalid_credentials` at once. The answer never says which factor
+        was wrong.
+      x-meshi-permission: public
+      security:
+        - csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PasswordSignIn"
+      responses:
+        "200":
+          $ref: "#/components/responses/SignInStep"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/InvalidCredentials"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SessionsOff"
+        "429":
+          $ref: "#/components/responses/TooManyFailures"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
+  /api/v1/auth/login/mfa:
+    post:
+      operationId: signInWithCode
+      tags: [sign-in]
+      summary: The code step of a local sign-in.
+      description: |
+        A code of the authenticator app, or a recovery code (used once; the
+        answer then says how many are left). 401 `invalid_credentials` for
+        a wrong code, also when the password before it was wrong or the
+        user was locked meanwhile; 401 `invalid_session` when the step
+        cookie is missing, forged or expired, or the user's credentials
+        changed since the password step.
+      x-meshi-permission: public
+      security:
+        - csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CodeSignIn"
+      responses:
+        "200":
+          $ref: "#/components/responses/SignInStep"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignInStepRefused"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SessionsOff"
+        "429":
+          $ref: "#/components/responses/TooManyFailures"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
+  /api/v1/auth/login/mfa-enrollment:
+    post:
+      operationId: startSignInEnrollment
+      tags: [sign-in]
+      summary: A new TOTP secret for a local user who has none and needs one.
+      description: The step cookie holds the secret until the confirmation. 401 `invalid_session` without a valid step cookie.
+      x-meshi-permission: public
+      security:
+        - csrf: []
+      responses:
+        "200":
+          description: The secret, to type in or scan.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TOTPEnrollment"
+        "401":
+          $ref: "#/components/responses/SignInStepRefused"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SessionsOff"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
+  /api/v1/auth/login/mfa-enrollment/confirm:
+    post:
+      operationId: confirmSignInEnrollment
+      tags: [sign-in]
+      summary: The first code of the new secret.
+      description: |
+        Stores the secret and answers the next step with 10 recovery codes,
+        shown once. 401 `invalid_credentials` for a wrong code, 401
+        `invalid_session` without a valid step cookie.
+      x-meshi-permission: public
+      security:
+        - csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Code"
+      responses:
+        "200":
+          $ref: "#/components/responses/SignInStep"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignInStepRefused"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SessionsOff"
+        "429":
+          $ref: "#/components/responses/TooManyFailures"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
+  /api/v1/auth/login/password-change:
+    post:
+      operationId: changePasswordAtSignIn
+      tags: [sign-in]
+      summary: A new password in place of a temporary or expired one.
+      description: |
+        Comes after the second factor. 422 `password_policy` with the rules
+        the new password breaks; 401 `invalid_session` without a valid step
+        cookie.
+      x-meshi-permission: public
+      security:
+        - csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewPassword"
+      responses:
+        "200":
+          $ref: "#/components/responses/SignInStep"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignInStepRefused"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SessionsOff"
+        "422":
+          $ref: "#/components/responses/PasswordPolicy"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
+  /api/v1/auth/logout:
+    post:
+      operationId: signOut
+      tags: [sign-in]
+      summary: Sign out.
+      description: |
+        Ends the request's session (reason `signed_out`) and overwrites
+        meshi's cookies with expired ones, also without a valid session.
+        With `logout: provider` in auth.yaml the answer names the
+        provider's end-session URL for the browser to go to next. While the
+        keyring cannot be read the answer is 503 and nothing is cleared.
+      x-meshi-permission: public
+      security:
+        - csrf: []
+      responses:
+        "200":
+          description: Signed out.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogoutAnswer"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
+  /api/v1/session:
+    get:
+      operationId: getSession
+      tags: [session]
+      summary: Who the caller is, its session, and what it may do.
+      description: The session is null for a bearer token.
+      x-meshi-permission: authenticated
+      responses:
+        "200":
+          description: The caller.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
+  /api/v1/session/activity:
+    post:
+      operationId: recordActivity
+      tags: [session]
+      summary: Count as activity for the idle limit.
+      description: The UI sends it while the person works; 404 for a bearer token, which has no session.
+      x-meshi-permission: authenticated
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      responses:
+        "204":
+          description: Recorded.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
+  /api/v1/session/password:
+    post:
+      operationId: changeOwnPassword
+      tags: [session]
+      summary: A local user changes their password.
+      description: |
+        Needs the current password, and a code when the user has TOTP. Every
+        session of the user ends; the caller gets a new one in place of the
+        request's (the cookie is set). 403 for anyone but a local user
+        signed in to meshi; 401 `invalid_credentials` for a wrong password
+        or code; 422 `password_policy` with the rules.
+      x-meshi-permission: authenticated
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OwnPasswordChange"
+      responses:
+        "204":
+          description: Changed; the session cookie is set again.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/InvalidCredentials"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/PasswordPolicy"
+        "429":
+          $ref: "#/components/responses/TooManyFailures"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
+  /api/v1/session/mfa/totp:
+    post:
+      operationId: startOwnTOTP
+      tags: [session]
+      summary: A local user starts (or replaces) their TOTP.
+      description: |
+        Needs the password, and a code when the user has TOTP already. The
+        step cookie holds the new secret until the confirmation.
+      x-meshi-permission: authenticated
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OwnFactors"
+      responses:
+        "200":
+          description: The new secret; the step cookie is set.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TOTPEnrollment"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/InvalidCredentials"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyFailures"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
+  /api/v1/session/mfa/totp/confirm:
+    post:
+      operationId: confirmOwnTOTP
+      tags: [session]
+      summary: The first code of the new secret.
+      description: |
+        Stores the secret and answers 10 new recovery codes, shown once.
+        Every session of the user ends; the caller gets a new one. 409
+        `conflict` when the set-up expired or was used already (start it
+        again); 401 `invalid_credentials` for a wrong code.
+      x-meshi-permission: authenticated
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Code"
+      responses:
+        "200":
+          description: The recovery codes; the session cookie is set again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecoveryCodes"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/InvalidCredentials"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyFailures"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
+  /api/v1/session/mfa/recovery-codes:
+    post:
+      operationId: newRecoveryCodes
+      tags: [session]
+      summary: New recovery codes in place of the old ones.
+      description: Needs the password and a code. The answer is shown once.
+      x-meshi-permission: authenticated
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OwnFactors"
+      responses:
+        "200":
+          description: The new recovery codes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecoveryCodes"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/InvalidCredentials"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyFailures"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
+  /api/v1/sessions:
+    get:
+      operationId: listSessions
+      tags: [access]
+      summary: Sign-in sessions.
+      description: |
+        Without `user`: every session to a caller with `access.read`, the
+        caller's own sessions to others. With `user`: that user's sessions
+        (`access.read` for another user's). "Own" sessions are those of the
+        same user; for a token session, the current session only. A bearer
+        token without a session has none.
+      x-meshi-permission: authenticated
+      parameters:
+        - name: user
+          in: query
+          description: A user's name.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The sessions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
+  /api/v1/sessions/{name}:
+    parameters:
+      - $ref: "#/components/parameters/ObjectName"
+    delete:
+      operationId: endSession
+      tags: [access]
+      summary: End a session.
+      description: The caller's own session, or another person's with `access.manage`.
+      x-meshi-permission: authenticated
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      responses:
+        "204":
+          description: The session ended.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
+  /api/v1/users:
+    get:
+      operationId: listUsers
+      tags: [access]
+      summary: The users, local and of the identity providers.
+      x-meshi-permission: access.read
+      responses:
+        "200":
+          description: The users.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createUser
+      tags: [access]
+      summary: Add a local user with a temporary password.
+      description: |
+        The temporary password is shown once; the user chooses a new one at
+        the first sign-in. 403 `escalation` when role bindings already name
+        the new user's name with permissions the caller lacks.
+      x-meshi-permission: access.manage
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UserCreate"
+      responses:
+        "201":
+          description: The user and the temporary password.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserCreated"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/AccessForbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
+  /api/v1/users/{name}:
+    parameters:
+      - $ref: "#/components/parameters/ObjectName"
+    get:
+      operationId: getUser
+      tags: [access]
+      summary: One user.
+      x-meshi-permission: access.read
+      responses:
+        "200":
+          description: The user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: patchUser
+      tags: [access]
+      summary: Change a user's name for display, email, or whether it is disabled.
+      description: A disabled user's sessions end. Disabling or enabling needs a reason (422 invalid without one); it goes to the audit log.
+      x-meshi-permission: access.manage
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UserPatch"
+      responses:
+        "200":
+          description: The changed user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/AccessForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/AccessConflict"
+        "422":
+          $ref: "#/components/responses/Invalid"
+    delete:
+      operationId: deleteUser
+      tags: [access]
+      summary: Delete a user; their sessions end and their credentials go.
+      x-meshi-permission: access.manage
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      parameters:
+        - name: reason
+          in: query
+          required: true
+          description: Why, for the audit log (3 to 500 characters).
+          schema:
+            type: string
+            minLength: 3
+            maxLength: 500
+      responses:
+        "204":
+          description: The user was deleted.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/AccessForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/AccessConflict"
+        "422":
+          $ref: "#/components/responses/Invalid"
+  /api/v1/users/{name}/password-reset:
+    parameters:
+      - $ref: "#/components/parameters/ObjectName"
+    post:
+      operationId: resetPassword
+      tags: [access]
+      summary: A temporary password for a local user, shown once.
+      description: |
+        Not for oneself. With `resetMFA` the user's TOTP and recovery codes
+        go too. Every session of the user ends. 403 `escalation` when the
+        user holds a permission the caller lacks.
+      x-meshi-permission: access.manage
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PasswordReset"
+      responses:
+        "200":
+          description: The temporary password.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TemporaryPassword"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/AccessForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
+  /api/v1/users/{name}/mfa-reset:
+    parameters:
+      - $ref: "#/components/parameters/ObjectName"
+    post:
+      operationId: resetMFA
+      tags: [access]
+      summary: Remove a local user's TOTP and recovery codes.
+      description: Not for oneself. The user sets up TOTP again at the next sign-in. 403 `escalation` as for a password reset.
+      x-meshi-permission: access.manage
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Reason"
+      responses:
+        "204":
+          description: Done.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/AccessForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        "503":
+          $ref: "#/components/responses/AuthUnavailable"
+  /api/v1/users/{name}/unlock:
+    parameters:
+      - $ref: "#/components/parameters/ObjectName"
+    post:
+      operationId: unlockUser
+      tags: [access]
+      summary: Unlock a user locked after failed sign-ins.
+      x-meshi-permission: access.manage
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Reason"
+      responses:
+        "204":
+          description: Done.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/AccessForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/Invalid"
+  /api/v1/users/{name}/reactivate:
+    parameters:
+      - $ref: "#/components/parameters/ObjectName"
+    post:
+      operationId: reactivateUser
+      tags: [access]
+      summary: Let a user that was inactive too long sign in again.
+      x-meshi-permission: access.manage
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Reason"
+      responses:
+        "204":
+          description: Done.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/AccessForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/Invalid"
+  /api/v1/users/{name}/sign-out:
+    parameters:
+      - $ref: "#/components/parameters/ObjectName"
+    post:
+      operationId: signOutUser
+      tags: [access]
+      summary: End every session of a user.
+      description: |
+        Ends every session of the user with reason `revoked`; each ending
+        is recorded as `session.ended`, and the request with its reason as
+        `user.updated` (change `signed-out`).
+      x-meshi-permission: access.manage
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Reason"
+      responses:
+        "204":
+          description: Every session of the user ended.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/AccessForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/Invalid"
+  /api/v1/rolebindings:
+    get:
+      operationId: listRoleBindings
+      tags: [access]
+      summary: The role bindings, those of auth.yaml with source configuration.
+      x-meshi-permission: access.read
+      responses:
+        "200":
+          description: The role bindings.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoleBindingList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createRoleBinding
+      tags: [access]
+      summary: Add a role binding (a MeshiRoleBinding).
+      description: |
+        The caller must hold every permission of the role in every
+        namespace of the binding (403 `escalation`), and the binding must
+        not name the caller (403 `self_grant`). A name that a binding of
+        auth.yaml uses is refused with 409. `user-admin` needs the
+        namespaces `["*"]`. A `User` subject must name a user that exists
+        (422 `unknown_user`).
+      x-meshi-permission: access.manage
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RoleBindingCreate"
+      responses:
+        "201":
+          description: The binding.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoleBinding"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/AccessForbidden"
+        "409":
+          $ref: "#/components/responses/AccessConflict"
+        "422":
+          $ref: "#/components/responses/BindingInvalid"
+  /api/v1/rolebindings/{name}:
+    parameters:
+      - $ref: "#/components/parameters/ObjectName"
+    get:
+      operationId: getRoleBinding
+      tags: [access]
+      summary: One role binding, with its manifest.
+      x-meshi-permission: access.read
+      responses:
+        "200":
+          description: The binding, with yaml.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoleBinding"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      operationId: updateRoleBinding
+      tags: [access]
+      summary: Change a role binding.
+      description: |
+        Checked as a new binding, before and after the change. 409 for a
+        binding of auth.yaml, for a stale `resourceVersion`, and for a
+        change that leaves no enabled user with `access.manage`
+        (`last_user_admin`). A `User` subject must name a user that exists
+        (422 `unknown_user`).
+      x-meshi-permission: access.manage
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RoleBindingUpdate"
+      responses:
+        "200":
+          description: The changed binding.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoleBinding"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/AccessForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/AccessConflict"
+        "422":
+          $ref: "#/components/responses/BindingInvalid"
+    delete:
+      operationId: deleteRoleBinding
+      tags: [access]
+      summary: Delete a role binding.
+      description: 409 for a binding of auth.yaml and for the last binding that gives an enabled user `access.manage`.
+      x-meshi-permission: access.manage
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      responses:
+        "204":
+          description: The binding was deleted.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/AccessForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/AccessConflict"
+  /api/v1/roles:
+    get:
+      operationId: listRoles
+      tags: [access]
+      summary: The roles and their permissions.
+      x-meshi-permission: authenticated
+      responses:
+        "200":
+          description: The roles.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoleList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/v1/identity-providers:
+    get:
+      operationId: listIdentityProviders
+      tags: [access]
+      summary: The identity providers of auth.yaml, as meshi runs them.
+      x-meshi-permission: access.read
+      responses:
+        "200":
+          description: The providers.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/identity-providers/{id}/test:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The provider's ID in auth.yaml.
+        schema:
+          type: string
+    get:
+      operationId: getProviderTest
+      tags: [access]
+      summary: The caller's last test sign-in at the provider.
+      description: Kept in the tester's session; 404 when there is none.
+      x-meshi-permission: access.manage
+      responses:
+        "200":
+          description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderTestResult"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
 components:
   securitySchemes:
     bearer:
       type: http
       scheme: bearer
-      description: The token of the admin or the viewer role (files admin and viewer of --tokens-dir).
+      description: A shared token (files admin and viewer of --tokens-dir), at least 32 characters.
+    session:
+      type: apiKey
+      in: cookie
+      name: __Host-meshi-session
+      description: |
+        The UI's session cookie (`meshi-session` with an http publicURL on a
+        loopback address): HttpOnly, SameSite=Strict, set by the sign-in
+        routes. Not read on a request with an Authorization header.
+    csrf:
+      type: apiKey
+      in: header
+      name: X-Meshi-CSRF
+      description: Value 1. Required on unsafe requests without a bearer token, in auth mode none too.
   parameters:
     Namespace:
       name: namespace
@@ -483,7 +1726,30 @@ components:
     NamespaceQuery:
       name: namespace
       in: query
-      description: Only this namespace; all when left out.
+      description: Only this namespace; all the caller reads when left out.
+      schema:
+        type: string
+    ObjectName:
+      name: name
+      in: path
+      required: true
+      description: The object's name (a MeshiUser, MeshiRoleBinding or MeshiSession).
+      schema:
+        type: string
+    Provider:
+      name: provider
+      in: path
+      required: true
+      description: The identity provider's ID in auth.yaml.
+      schema:
+        type: string
+  headers:
+    RetryAfter:
+      description: Seconds to wait before trying again.
+      schema:
+        type: integer
+    SessionCookie:
+      description: The session cookie (__Host-meshi-session, or meshi-session with an http loopback publicURL).
       schema:
         type: string
   responses:
@@ -494,36 +1760,155 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     Unauthorized:
-      description: No or an unknown token (code unauthorized).
+      description: |
+        No credentials (`unauthorized`), a bearer token that is no shared
+        token (`invalid_token`), a malformed or forged session cookie
+        (`invalid_session`), or a session that ended (`session_ended` with
+        the `reason`).
       headers:
         WWW-Authenticate:
           schema:
             type: string
-          description: Bearer
+          description: Bearer realm="meshi"
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: session_ended
+              reason: idle
+              message: You were signed out after 15 minutes without activity.
     Forbidden:
-      description: The viewer role asked for a change, or a browser sent a change from a page of another origin (code forbidden).
+      description: |
+        The caller lacks the permission in a namespace it can read (code
+        `forbidden`, with `permission` and `namespace`; `namespace` is `*`
+        for a permission needed in all namespaces), an unsafe request
+        without a bearer token lacks `X-Meshi-CSRF` (`csrf_header_missing`),
+        or a browser sent a change from a page of another origin
+        (`forbidden`).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: forbidden
+              message: user:alice does not hold the permission hosts.operate in namespace team-a
+              permission: hosts.operate
+              namespace: team-a
+    AccessForbidden:
+      description: |
+        As Forbidden, and the rules of access changes: `escalation` (the
+        change would give a permission the caller lacks, with `permission`
+        and `namespace`), `self_grant` (a binding that names the caller), or
+        `forbidden` for a change of oneself (password and MFA resets).
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
     NotFound:
-      description: No such object or endpoint (code not_found).
+      description: No such object or endpoint, or one in a namespace the caller cannot read (code not_found).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    SessionsOff:
+      description: Sign-in sessions are not served on this host, or the method is off (code not_found).
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
     Conflict:
-      description: Already exists, an operation is not done yet, the host is claimed, the account is paused (code conflict).
+      description: Already exists, an operation is not done yet, the host is claimed, the account is paused, a changed object, an expired TOTP set-up (code conflict).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    AccessConflict:
+      description: |
+        A binding of auth.yaml (it changes in that file only), a stale
+        `resourceVersion` (code `conflict`), or a change that leaves no
+        enabled user with `access.manage` (`last_user_admin`).
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
     Invalid:
       description: Validation failed; the message names the field (code invalid).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    BindingInvalid:
+      description: |
+        Validation failed; the message names the field (code `invalid`), or
+        a `User` subject names no user (code `unknown_user`): a binding
+        written through the API names users that exist.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    PasswordPolicy:
+      description: The new password breaks a rule of the policy (code password_policy, with the rules).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: password_policy
+              message: The password is too short.
+              rules:
+                - rule: too_short
+                  message: The password is too short.
+    InvalidCredentials:
+      description: A wrong password or code (code invalid_credentials, no reason); it never says which.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    SignInStepRefused:
+      description: |
+        A wrong code (`invalid_credentials`), or a step cookie that is
+        missing, forged or expired, or credentials that changed since the
+        password step (`invalid_session`): start the sign-in again.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    MisdirectedHost:
+      description: The request is for a host meshi does not serve this on (code misdirected_host).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    TooManyFailures:
+      description: Too many failed credentials or sign-ins from the address, or for the user name (code too_many_failures).
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    TooManyStreams:
+      description: Too many event streams of the caller, or in all (code too_many_streams).
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    AuthUnavailable:
+      description: |
+        The session keyring or the secret store cannot be read for now (code
+        `auth_unavailable`). Never a 401: the UI keeps the session and tries
+        again.
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
       content:
         application/json:
           schema:
@@ -535,11 +1920,28 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     Unavailable:
-      description: This server has no event stream, or too many streams are open (code unavailable; then with Retry-After).
+      description: This server has no event stream (code unavailable).
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
+    SignInStep:
+      description: The next step; with `done` the session cookie is set, otherwise the step cookie.
+      headers:
+        Set-Cookie:
+          $ref: "#/components/headers/SessionCookie"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/SignInStep"
+    SignInRedirect:
+      description: |
+        A redirect: to the provider, to the return path, or to
+        `/?signin_error=<code>&ref=<request ID>` (SignInErrorCode).
+      headers:
+        Location:
+          schema:
+            type: string
   schemas:
     Error:
       type: object
@@ -551,13 +1953,728 @@ components:
           properties:
             code:
               type: string
-              enum: [bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, invalid, internal, unavailable]
+              enum: [bad_request, unauthorized, invalid_token, invalid_session, session_ended, invalid_credentials,
+                user_disabled, user_inactive, forbidden, escalation, self_grant, csrf_header_missing, not_found,
+                method_not_allowed, misdirected_host, conflict, last_user_admin, invalid, unknown_user,
+                password_policy, too_many_failures, too_many_streams, internal, unavailable, auth_unavailable]
             message:
               type: string
+            reason:
+              type: string
+              description: Why a session ended (code session_ended).
+              enum: [idle, absolute, signed_out, revoked, evicted, replaced, user_disabled, user_deleted,
+                credentials_changed, token_rotated, key_retired]
+            permission:
+              $ref: "#/components/schemas/Permission"
+            namespace:
+              type: string
+              description: Where the caller lacks the permission; `*` for all namespaces.
+            rules:
+              type: array
+              description: The rules a new password breaks (code password_policy).
+              items:
+                $ref: "#/components/schemas/PasswordRule"
       example:
         error:
           code: not_found
           message: meshihost default/robot-main-2345678 not found
+    PasswordRule:
+      type: object
+      required: [rule, message]
+      properties:
+        rule:
+          type: string
+          enum: [too_short, too_long, invalid, letters_and_digits, common, context, reused]
+        message:
+          type: string
+    SignInErrorCode:
+      type: string
+      description: The `signin_error` of a failed provider sign-in's redirect.
+      enum: [state_mismatch, login_expired, provider_error, provider_unavailable, restricted, no_access, mfa_required,
+        auth_too_old, email_unverified, identity_conflict, user_disabled, user_inactive, too_many_groups, invalid_token,
+        auth_unavailable, too_many_failures]
+    Permission:
+      type: string
+      enum: [inventory.read, hosts.operate, hosts.update, accounts.sync, hosts.force, hosts.delete, accounts.write,
+        access.read, access.manage]
+    Role:
+      type: string
+      enum: [viewer, operator, admin, user-admin]
+    PermissionMap:
+      type: object
+      description: Permissions by namespace; `*` holds those of all namespaces.
+      additionalProperties:
+        type: array
+        items:
+          $ref: "#/components/schemas/Permission"
+    RoleGrant:
+      type: object
+      required: [role, namespaces]
+      properties:
+        role:
+          $ref: "#/components/schemas/Role"
+        namespaces:
+          type: array
+          description: Namespace names, or `["*"]` for all.
+          items:
+            type: string
+        bindings:
+          type: array
+          description: The bindings that give the role; absent for shared tokens and auth mode none.
+          items:
+            type: string
+    PrincipalInfo:
+      type: object
+      required: [name, kind, method, mfa]
+      properties:
+        name:
+          type: string
+          description: user:<name>, token:<role>, proxy:<name> or anonymous; the operations' requestedBy and the audit log's actor.
+          example: user:alice
+        kind:
+          type: string
+          enum: [User, Token, Proxy, Anonymous]
+        user:
+          type: string
+          description: The MeshiUser's name (kind User).
+        displayName:
+          type: string
+        method:
+          type: string
+          enum: [token, local, oidc, github, proxy, none]
+        provider:
+          type: string
+          description: The identity provider's ID (methods oidc and github).
+        groups:
+          type: array
+          description: The provider's groups at sign-in.
+          items:
+            type: string
+        mfa:
+          type: boolean
+          description: A second factor was used at sign-in.
+        authTime:
+          type: string
+          format: date-time
+          description: When the person signed in; absent for bearer tokens.
+    BelowFloor:
+      type: object
+      required: [setting, value, floor, source]
+      description: A setting of auth.yaml weaker than its floor; accepted, logged and listed.
+      properties:
+        setting:
+          type: string
+          example: lockout.attempts
+        value:
+          type: string
+        floor:
+          type: string
+        source:
+          type: string
+          example: PCI DSS 8.3.4
+    InfoAuth:
+      type: object
+      required: [sessions, methods]
+      properties:
+        sessions:
+          type: boolean
+          description: Sign-in sessions are on for this host (auth.yaml sets publicURL, and this is its host).
+        methods:
+          type: array
+          description: The sign-in methods that are on, in this order.
+          items:
+            type: string
+            enum: [token, local, oidc, github, none]
+        belowFloor:
+          type: array
+          description: Only for callers with access.read.
+          items:
+            $ref: "#/components/schemas/BelowFloor"
+    Info:
+      type: object
+      required: [version, role, authMode, defaultNamespace, namespaces, readOnly, principal, auth]
+      properties:
+        version:
+          type: string
+        role:
+          type: string
+          description: The shared token's role, else the highest role the caller holds in some namespace (admin, operator, viewer, then user-admin); "" for none.
+          enum: [admin, operator, viewer, user-admin, ""]
+        authMode:
+          type: string
+          enum: [token, none]
+        defaultNamespace:
+          type: string
+        namespaces:
+          type: array
+          description: |
+            The namespaces the caller reads, sorted: with inventory.read in
+            all namespaces, those with accounts or hosts and the default one;
+            else those it holds inventory.read in.
+          items:
+            type: string
+        readOnly:
+          type: boolean
+          description: The caller holds no permission that changes anything, in any namespace.
+        principal:
+          $ref: "#/components/schemas/PrincipalInfo"
+        auth:
+          $ref: "#/components/schemas/InfoAuth"
+    AuthMethods:
+      type: object
+      required: [sessions, tokens, identityProviders]
+      properties:
+        sessions:
+          type: boolean
+          description: Sign-in sessions are on for this host.
+        publicURL:
+          type: string
+          description: Where sessions are served, when auth.yaml sets publicURL.
+        tokens:
+          type: boolean
+          description: The page shows the token field.
+        local:
+          $ref: "#/components/schemas/LocalMethod"
+        identityProviders:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProviderButton"
+    LocalMethod:
+      type: object
+      required: [minLength, maxLength, composition]
+      description: Local users are on, with this password policy.
+      properties:
+        minLength:
+          type: integer
+        maxLength:
+          type: integer
+        composition:
+          type: string
+          enum: [none, letters-and-digits]
+    ProviderButton:
+      type: object
+      required: [id, displayName, icon, available, loginURL]
+      properties:
+        id:
+          type: string
+        displayName:
+          type: string
+        icon:
+          type: string
+          enum: [google, github, microsoft, gitlab, okta, keycloak, key]
+        available:
+          type: boolean
+          description: False while the provider is not ready (discovery failed, the client secret is missing).
+        loginURL:
+          type: string
+          example: /auth/login/corp
+    SessionInfo:
+      type: object
+      required: [name, method, createdAt, lastActivityAt, idleExpiresAt, expiresAt, address, current]
+      properties:
+        name:
+          type: string
+        user:
+          type: string
+        method:
+          type: string
+          enum: [token, local, oidc, github]
+        provider:
+          type: string
+        createdAt:
+          $ref: "#/components/schemas/Time"
+        lastActivityAt:
+          $ref: "#/components/schemas/Time"
+        idleExpiresAt:
+          $ref: "#/components/schemas/Time"
+          description: When the session ends without activity before.
+        expiresAt:
+          $ref: "#/components/schemas/Time"
+          description: When the session ends whatever happens (the absolute limit).
+        address:
+          type: string
+          description: The source address of the sign-in.
+        current:
+          type: boolean
+          description: The session of the request that asked.
+    SessionList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/SessionInfo"
+    Session:
+      type: object
+      required: [principal, session, permissions, roles]
+      properties:
+        principal:
+          $ref: "#/components/schemas/PrincipalInfo"
+        session:
+          description: null for bearer tokens and auth mode none.
+          oneOf:
+            - $ref: "#/components/schemas/SessionInfo"
+            - type: "null"
+        permissions:
+          $ref: "#/components/schemas/PermissionMap"
+        roles:
+          type: array
+          items:
+            $ref: "#/components/schemas/RoleGrant"
+    TokenSignIn:
+      type: object
+      required: [token]
+      additionalProperties: false
+      properties:
+        token:
+          type: string
+    PasswordSignIn:
+      type: object
+      required: [username, password]
+      additionalProperties: false
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+    CodeSignIn:
+      type: object
+      additionalProperties: false
+      description: A code of the authenticator app, or a recovery code.
+      properties:
+        code:
+          type: string
+          example: "123456"
+        recoveryCode:
+          type: string
+    Code:
+      type: object
+      required: [code]
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          example: "123456"
+    NewPassword:
+      type: object
+      required: [newPassword]
+      additionalProperties: false
+      properties:
+        newPassword:
+          type: string
+    SignInStep:
+      type: object
+      required: [next]
+      properties:
+        next:
+          type: string
+          enum: [done, mfa, mfa-enrollment, password-change]
+        recoveryCodesLeft:
+          type: integer
+          description: After a sign-in with a recovery code.
+        recoveryCodes:
+          type: array
+          description: New recovery codes after a TOTP set-up, shown once.
+          items:
+            type: string
+    TOTPEnrollment:
+      type: object
+      required: [secret, otpauthURI]
+      properties:
+        secret:
+          type: string
+          description: The seed in base32, to type in.
+        otpauthURI:
+          type: string
+          description: The otpauth:// URI for the QR code.
+    RecoveryCodes:
+      type: object
+      required: [recoveryCodes]
+      properties:
+        recoveryCodes:
+          type: array
+          description: Shown once.
+          items:
+            type: string
+    OwnPasswordChange:
+      type: object
+      required: [currentPassword, newPassword]
+      additionalProperties: false
+      properties:
+        currentPassword:
+          type: string
+        newPassword:
+          type: string
+        code:
+          type: string
+          description: A TOTP code, when the user has TOTP.
+    OwnFactors:
+      type: object
+      required: [password]
+      additionalProperties: false
+      properties:
+        password:
+          type: string
+        code:
+          type: string
+          description: A TOTP code, when the user has TOTP.
+    LogoutAnswer:
+      type: object
+      properties:
+        providerLogoutURL:
+          type: string
+          description: Where the browser goes next to sign out at the identity provider too (logout provider).
+    User:
+      type: object
+      required: [name, type, displayName, email, state, provider, username, disabled, mfa, recoveryCodesLeft, lastSignIn,
+        lockedUntil, passwordMustChange, roles, createdBy, resourceVersion]
+      properties:
+        name:
+          type: string
+        type:
+          type: string
+          enum: [Local, External]
+        displayName:
+          type: string
+        email:
+          type: string
+          description: A local user's contact address, or the email pinned by an Email binding.
+        state:
+          type: string
+          description: Active, Locked, Disabled, Inactive, PendingPasswordChange or NoCredentials (others may come).
+        provider:
+          type: string
+          description: The identity provider's ID; "" for local users.
+        username:
+          type: string
+          description: The user name the provider sent at the last sign-in; "" for local users.
+        subject:
+          type: string
+          description: The provider's subject of a provider user.
+        disabled:
+          type: boolean
+        mfa:
+          type: boolean
+          description: A local user has TOTP.
+        recoveryCodesLeft:
+          type: integer
+        lastSignIn:
+          $ref: "#/components/schemas/NullableTime"
+        lockedUntil:
+          $ref: "#/components/schemas/NullableTime"
+        passwordMustChange:
+          type: boolean
+        roles:
+          type: array
+          description: What the bindings that name the user give (Group bindings count only at sign-in).
+          items:
+            $ref: "#/components/schemas/RoleGrant"
+        createdBy:
+          type: string
+          description: The principal that made the user, "meshi" for the first administrator (bootstrap); "" for one made at sign-in or with kubectl.
+        resourceVersion:
+          type: string
+    UserList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/User"
+    UserCreate:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          maxLength: 63
+          description: A DNS-1123 label.
+        displayName:
+          type: string
+        email:
+          type: string
+    UserPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        displayName:
+          type: string
+        email:
+          type: string
+        disabled:
+          type: boolean
+        reason:
+          type: string
+          minLength: 3
+          maxLength: 500
+          description: For the audit log. Required with disabled, as for a reset.
+    TemporaryPassword:
+      type: object
+      required: [temporaryPassword, expiresAt]
+      properties:
+        temporaryPassword:
+          type: string
+          description: Shown once.
+        expiresAt:
+          $ref: "#/components/schemas/Time"
+    UserCreated:
+      allOf:
+        - $ref: "#/components/schemas/TemporaryPassword"
+        - type: object
+          required: [user]
+          properties:
+            user:
+              $ref: "#/components/schemas/User"
+    Reason:
+      type: object
+      required: [reason]
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          minLength: 3
+          maxLength: 500
+          description: Why, for the audit log.
+    PasswordReset:
+      type: object
+      required: [reason]
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          minLength: 3
+          maxLength: 500
+          description: Why, for the audit log.
+        resetMFA:
+          type: boolean
+          description: Also remove the user's TOTP and recovery codes.
+    Subject:
+      type: object
+      required: [kind, name]
+      properties:
+        kind:
+          type: string
+          enum: [User, Group, Email, Subject]
+        provider:
+          type: string
+          description: The identity provider's ID; for Group, Email and Subject only.
+        name:
+          type: string
+    RoleBindingSpec:
+      type: object
+      required: [role, namespaces, subjects]
+      properties:
+        role:
+          $ref: "#/components/schemas/Role"
+        namespaces:
+          type: array
+          description: '`["*"]` for all namespaces, or names; user-admin needs `["*"]`.'
+          items:
+            type: string
+        subjects:
+          type: array
+          items:
+            $ref: "#/components/schemas/Subject"
+        description:
+          type: string
+        expiresAt:
+          $ref: "#/components/schemas/NullableTime"
+          description: From this time on the binding gives nothing; null for never.
+    RoleBindingCreate:
+      allOf:
+        - $ref: "#/components/schemas/RoleBindingSpec"
+        - type: object
+          required: [name]
+          properties:
+            name:
+              type: string
+    RoleBindingUpdate:
+      allOf:
+        - $ref: "#/components/schemas/RoleBindingSpec"
+        - type: object
+          required: [resourceVersion]
+          properties:
+            resourceVersion:
+              type: string
+              description: The version that was read; a binding changed since answers 409.
+    RoleBinding:
+      type: object
+      required: [name, role, description, source, namespaces, subjects, expiresAt, expired, warnings, resourceVersion]
+      properties:
+        name:
+          type: string
+        role:
+          $ref: "#/components/schemas/Role"
+        description:
+          type: string
+        source:
+          type: string
+          description: api, configuration (auth.yaml) or kubernetes (written with kubectl).
+        namespaces:
+          type: array
+          items:
+            type: string
+        subjects:
+          type: array
+          items:
+            $ref: "#/components/schemas/Subject"
+        expiresAt:
+          $ref: "#/components/schemas/NullableTime"
+        expired:
+          type: boolean
+          description: expiresAt has passed; the binding gives nothing.
+        warnings:
+          type: array
+          description: An unknown provider, an unknown user.
+          items:
+            type: string
+        resourceVersion:
+          type: string
+        yaml:
+          type: string
+          description: The binding as a MeshiRoleBinding manifest; only from GET /api/v1/rolebindings/{name}.
+    RoleBindingList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/RoleBinding"
+    RoleDefinition:
+      type: object
+      required: [name, permissions, allNamespacesOnly]
+      properties:
+        name:
+          $ref: "#/components/schemas/Role"
+        permissions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Permission"
+        allNamespacesOnly:
+          type: boolean
+          description: Bindings of the role name all namespaces (user-admin).
+    RoleList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/RoleDefinition"
+    ProviderStatus:
+      type: object
+      required: [id, displayName, type, ready, reason, callbackURL, restrictions, clientSecretExpires, clientSecretWarning,
+        lastSignIn]
+      properties:
+        id:
+          type: string
+        displayName:
+          type: string
+        type:
+          type: string
+          description: The preset.
+          enum: [google, github, entra, gitlab, okta, keycloak, oidc]
+        ready:
+          type: boolean
+          description: Discovery worked and the client secret is there.
+        reason:
+          type: string
+          description: Why it is not ready; "" when it is.
+        callbackURL:
+          type: string
+          description: The redirect URI to register at the provider.
+        restrictions:
+          type: array
+          description: 'The restrictions of auth.yaml, as "domains: example.com".'
+          items:
+            type: string
+        clientSecretExpires:
+          $ref: "#/components/schemas/NullableTime"
+        clientSecretWarning:
+          type: string
+          description: |
+            A note on clientSecretExpires within 30 days of it: "expires in 12 days (2027-06-30)",
+            "expires tomorrow (2027-06-30)", "expires today" or "expired on 2027-06-30"; "" otherwise.
+        lastSignIn:
+          $ref: "#/components/schemas/NullableTime"
+    ProviderList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProviderStatus"
+    TestCheck:
+      type: object
+      required: [name, passed]
+      properties:
+        name:
+          type: string
+          example: issuer
+        passed:
+          type: boolean
+        detail:
+          type: string
+          description: What was compared, without secrets.
+    ProviderTestResult:
+      type: object
+      required: [at, provider, passed]
+      description: What a test sign-in found; kept in the tester's session.
+      properties:
+        at:
+          $ref: "#/components/schemas/Time"
+        provider:
+          type: string
+        passed:
+          type: boolean
+          description: Every check passed; the person could sign in if a binding matched.
+        code:
+          $ref: "#/components/schemas/SignInErrorCode"
+        subject:
+          type: string
+        displayName:
+          type: string
+        username:
+          type: string
+        email:
+          type: string
+        emailVerified:
+          type: boolean
+        groups:
+          type: array
+          description: The first 100 groups.
+          items:
+            type: string
+        groupsTotal:
+          type: integer
+        mfa:
+          type: boolean
+        amr:
+          type: array
+          items:
+            type: string
+        acr:
+          type: string
+        checks:
+          type: array
+          items:
+            $ref: "#/components/schemas/TestCheck"
+        matches:
+          type: array
+          description: The bindings that would match the person.
+          items:
+            type: string
+        permissions:
+          $ref: "#/components/schemas/PermissionMap"
+        warnings:
+          type: array
+          items:
+            type: string
     Time:
       type: string
       format: date-time
@@ -1069,28 +3186,6 @@ components:
           oneOf:
             - $ref: "#/components/schemas/InspectionInput"
             - type: "null"
-    Info:
-      type: object
-      required: [version, role, authMode, defaultNamespace, namespaces, readOnly]
-      properties:
-        version:
-          type: string
-        role:
-          type: string
-          enum: [admin, viewer]
-        authMode:
-          type: string
-          enum: [token, none]
-        defaultNamespace:
-          type: string
-        namespaces:
-          type: array
-          description: Namespaces with accounts or hosts, sorted, and the default one.
-          items:
-            type: string
-        readOnly:
-          type: boolean
-          description: True for viewers.
     ProviderField:
       type: object
       required: [key, label, help, secret, required, default, choices]

@@ -34,6 +34,12 @@ import (
 // the test without them (KUBEBUILDER_ASSETS) or with -short.
 func startEnv(t *testing.T) (*rest.Config, client.Client) {
 	t.Helper()
+	return startEnvCRDs(t, filepath.Join("..", "..", "config", "crd", "bases"))
+}
+
+// startEnvCRDs is startEnv with the CRDs of these directories and files.
+func startEnvCRDs(t *testing.T, crds ...string) (*rest.Config, client.Client) {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("envtest does not run with -short")
 	}
@@ -45,7 +51,7 @@ func startEnv(t *testing.T) (*rest.Config, client.Client) {
 		t.Fatal(err)
 	}
 	env := &envtest.Environment{
-		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases")},
+		CRDDirectoryPaths:     crds,
 		ErrorIfCRDPathMissing: true,
 		Scheme:                scheme,
 	}
@@ -157,7 +163,7 @@ func TestRun(t *testing.T) {
 	createCloudAccount(t, c, "team-b", "unwatched", "run-token", fake.URL)
 
 	tokens := t.TempDir()
-	if err := os.WriteFile(filepath.Join(tokens, "admin"), []byte("admin-token\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(tokens, "admin"), []byte("manager-test-admin-token-0123456789\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	uiDir := t.TempDir()
@@ -174,6 +180,7 @@ func TestRun(t *testing.T) {
 	opts.WatchNamespaces = []string{"team-a"}
 	opts.TokensDir = tokens
 	opts.UIDir = uiDir
+	opts.AuditLog = io.Discard
 	opts.skipNameValidation = true
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -197,7 +204,7 @@ func TestRun(t *testing.T) {
 	}
 
 	// The API, with and without the token.
-	code, body, err := get(api+"/api/v1/info", "admin-token")
+	code, body, err := get(api+"/api/v1/info", "manager-test-admin-token-0123456789")
 	if err != nil || code != http.StatusOK {
 		t.Fatalf("info: %d %s %v", code, body, err)
 	}
@@ -216,7 +223,7 @@ func TestRun(t *testing.T) {
 
 	// The account in the watched namespace syncs; its hosts are served.
 	waitFor(t, "the watched account's hosts in the API", time.Minute, func() error {
-		code, body, err := get(api+"/api/v1/hosts?namespace=team-a", "admin-token")
+		code, body, err := get(api+"/api/v1/hosts?namespace=team-a", "manager-test-admin-token-0123456789")
 		if err != nil {
 			return err
 		}
@@ -231,12 +238,12 @@ func TestRun(t *testing.T) {
 	})
 	// The API finds nothing in the unwatched namespace (no cache error)
 	// and creates no account there.
-	code, body, err = get(api+"/api/v1/hosts?namespace=team-b", "admin-token")
+	code, body, err = get(api+"/api/v1/hosts?namespace=team-b", "manager-test-admin-token-0123456789")
 	if err != nil || code != http.StatusOK || !strings.Contains(body, `"total":0`) {
 		t.Errorf("hosts of an unwatched namespace: %d %s %v", code, body, err)
 	}
 	req, _ := http.NewRequest(http.MethodPost, api+"/api/v1/accounts", strings.NewReader(`{"namespace":"team-b","name":"x","type":"hetzner-cloud","credentials":{"token":"t"}}`))
-	req.Header.Set("Authorization", "Bearer admin-token")
+	req.Header.Set("Authorization", "Bearer manager-test-admin-token-0123456789")
 	req.Header.Set("Content-Type", "application/json")
 	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != http.StatusUnprocessableEntity {
 		t.Errorf("an account in an unwatched namespace: %v %v", resp, err)
@@ -287,6 +294,7 @@ func TestRunDevelopmentProviderURLs(t *testing.T) {
 	opts.MetricsBindAddress = "0"
 	opts.AuthMode = "none"
 	opts.DevelopmentProviderURLs = map[v1alpha1.ProviderType]string{v1alpha1.ProviderHetznerCloud: fake.URL}
+	opts.AuditLog = io.Discard
 	opts.skipNameValidation = true
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

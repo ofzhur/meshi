@@ -5,7 +5,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useApi } from '../auth/auth-context';
 import { isOperationActive } from '../lib/status';
-import { ApiError } from './client';
+import { ApiError, isAuthUnavailable } from './client';
 import { qk } from './keys';
 import { useLive } from './live-context';
 import type {
@@ -20,12 +20,83 @@ import type {
   HostList,
   HostPatch,
   Operation,
+  PasswordChange,
 } from './types';
 
-/** Retries only what may go through on a second try. */
+/**
+ * Retries only what may go through on a second try. A 503
+ * auth_unavailable waits for its Retry-After: the AuthProvider tries
+ * every query again then.
+ */
 export function shouldRetry(count: number, err: unknown): boolean {
   if (err instanceof ApiError && err.status >= 400 && err.status < 500) return false;
+  if (isAuthUnavailable(err)) return false;
   return count < 2;
+}
+
+/** What the sign-in page offers: the local password policy, the providers, publicURL. */
+export function useAuthMethods() {
+  const api = useApi();
+  return useQuery({
+    queryKey: qk.authMethods,
+    queryFn: ({ signal }) => api.authMethods(signal),
+    staleTime: 5 * 60_000,
+  });
+}
+
+/** The caller's own sessions (for a token session, only itself). */
+export function useOwnSessions() {
+  const api = useApi();
+  return useQuery({
+    queryKey: qk.ownSessions,
+    queryFn: ({ signal }) => api.listSessions(undefined, signal),
+  });
+}
+
+/** Ends one of the caller's sessions. */
+export function useEndSession() {
+  const api = useApi();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (name: string) => api.endSession(name),
+    onSuccess: () => qc.invalidateQueries({ queryKey: qk.ownSessions }),
+  });
+}
+
+/** Changes a local user's password. */
+export function useChangePassword() {
+  const api = useApi();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: PasswordChange) => api.changePassword(body),
+    onSuccess: () => qc.invalidateQueries({ queryKey: qk.ownSessions }),
+  });
+}
+
+/** Starts or replaces a local user's TOTP; confirm with useConfirmTotp. */
+export function useStartTotp() {
+  const api = useApi();
+  return useMutation({
+    mutationFn: ({ password, code }: { password: string; code?: string }) => api.startTotp(password, code),
+  });
+}
+
+/** Confirms a new TOTP with a code; answers the recovery codes, shown once. */
+export function useConfirmTotp() {
+  const api = useApi();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (code: string) => api.confirmTotp(code),
+    onSuccess: () => qc.invalidateQueries({ queryKey: qk.sessionAll }),
+  });
+}
+
+/** Replaces a local user's recovery codes; answers the new ones, shown once. */
+export function useNewRecoveryCodes() {
+  const api = useApi();
+  return useMutation({
+    mutationFn: ({ password, code }: { password: string; code: string }) => api.newRecoveryCodes(password, code),
+  });
 }
 
 export function useProviderTypes() {

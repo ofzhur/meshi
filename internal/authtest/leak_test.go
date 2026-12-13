@@ -1,0 +1,331 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package authtest
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	authv1alpha1 "github.com/ofzhur/meshi/api/auth/v1alpha1"
+	"github.com/ofzhur/meshi/internal/auth/audit"
+	"github.com/ofzhur/meshi/internal/auth/idp/githubtest"
+	"github.com/ofzhur/meshi/internal/auth/idp/oidctest"
+	"github.com/ofzhur/meshi/internal/auth/keyring"
+	"github.com/ofzhur/meshi/internal/auth/local"
+	"github.com/ofzhur/meshi/internal/auth/local/totp"
+	"github.com/ofzhur/meshi/internal/auth/session"
+	"github.com/ofzhur/meshi/internal/auth/session/ulid"
+	"github.com/ofzhur/meshi/internal/secrets"
+)
+
+// leakConfig is auth.yaml of TestLeak: every sign-in method.
+const leakConfig = `publicURL: {{publicURL}}
+throttle: {failuresPerAddress: 1000}
+local:
+  enabled: true
+  lockout: {attempts: 5, duration: 10m}
+identityProviders:
+  - id: corp
+    displayName: Example Corp
+    oidc: {issuer: %q, restrictedByProvider: true}
+    clientID: %s
+    clientSecretRef: {name: corp-oidc, key: clientSecret}
+  - id: gh
+    displayName: GitHub
+    github: {url: %q, organizations: [%s]}
+    clientID: %s
+    clientSecretRef: {name: gh-oauth, key: clientSecret}
+roleBindings:
+  - name: corp-admins
+    role: admin
+    namespaces: ["*"]
+    subjects: [{kind: Group, provider: corp, name: meshi-admins}]
+  - name: corp-user-admins
+    role: user-admin
+    namespaces: ["*"]
+    subjects: [{kind: Group, provider: corp, name: meshi-admins}]
+  - name: gh-admins
+    role: admin
+    namespaces: ["*"]
+    subjects: [{kind: Group, provider: gh, name: %s}]
+  - name: local-viewers
+    role: viewer
+    namespaces: ["*"]
+    subjects: [{kind: User, name: lena}, {kind: User, name: mona}, {kind: User, name: nora}, {kind: User, name: olive}, {kind: User, name: pia}]
+`
+
+// waitLog waits until a replica's log has text.
+func (in *installation) waitLog(text string) {
+	in.t.Helper()
+	eventually(in.t, "the log line "+text, 30*time.Second, func() error {
+		if !strings.Contains(in.logsOf(), text) {
+			return fmt.Errorf("not in the logs")
+		}
+		return nil
+	})
+}
+
+// failed checks that a is a refusal (4xx).
+func failed(t testing.TB, a *answer) {
+	t.Helper()
+	if a.code < 400 || a.code >= 500 {
+		t.Errorf("want a refusal: %v", a)
+	}
+}
+
+// wrongPassword signs in with a wrong password on r: with MFA on, the
+// password step answers the code step all the same (it does not say
+// which factor was wrong), and the code step refuses.
+func (b *browser) wrongPassword(r *replica, username, password string) {
+	b.t.Helper()
+	res := b.passwordStep(r, username, password)
+	if res.code == http.StatusOK {
+		expectNext(b.t, res, "mfa")
+		res = b.post(r, "/api/v1/auth/login/mfa", map[string]string{"code": "000000"})
+	}
+	if res.code != http.StatusUnauthorized {
+		b.t.Errorf("a wrong password: %v", res)
+	}
+}
+
+// TestLeak goes through the whole sign-in surface with sentinel values
+// (MESHI-LEAK), the fakes' token prefixes and every secret the test
+// handles: shared tokens, local users with TOTP and recovery codes, OIDC
+// and GitHub, failures, resets, rotations, CSRF refusals, a forged login
+// cookie, the GitHub revocation that fails. The installation's leak
+// check then searches the logs, the audit logs, the API's answers (but
+// the one-time displays), the Kubernetes events, the metrics and the
+// auth objects; this test checks that the paths it means to reach left
+// their lines.
+func TestLeak(t *testing.T) {
+	needEnv(t)
+	t.Parallel()
+	ctx := context.Background()
+	in := newInstallation(t, "leak", "leak-inv")
+	in.metrics = true
+
+	corpSecret := in.sentinel("client secret of corp", "corp-secret")
+	corp := oidctest.Start(t, oidctest.Options{Identities: oidctest.People(oidctest.Generic), TokenPrefix: "MESHI-LEAK-corp-", ClientSecret: corpSecret})
+	ghSecret := in.sentinel("client secret of gh", "gh-secret")
+	gh := githubtest.Start(t, githubtest.Options{Users: githubtest.People(), TokenPrefix: "MESHI-LEAK-gh-", ClientSecret: ghSecret})
+	t.Cleanup(func() {
+		in.secret("a code or token of corp", corp.IssuedSecrets()...)
+		in.secret("a code or token of gh", gh.IssuedSecrets()...)
+	})
+	in.createSecret("corp-oidc", map[string]string{"clientSecret": corpSecret})
+	in.createSecret("gh-oauth", map[string]string{"clientSecret": ghSecret})
+	in.writeConfig(fmt.Sprintf(leakConfig, corp.Issuer(), corp.ClientID(), gh.URL(), githubtest.PeopleOrg, gh.ClientID(),
+		githubtest.PeopleOrg+"/"+githubtest.TeamAdmins))
+	a := in.startReplica("a", nil)
+	b := in.startReplica("b", nil)
+	a.waitSessions()
+	b.waitSessions()
+
+	t.Log("shared tokens: a bearer token, a wrong one, a token session, a wrong token typed in, a rotated token")
+	expect(t, in.bearer(a, in.adminToken, http.MethodGet, "/api/v1/info", nil), http.StatusOK)
+	failed(t, in.bearer(b, in.sentinel("wrong bearer token", "wrong-token"), http.MethodGet, "/api/v1/info", nil))
+	viewerSession := in.browser("viewer token session")
+	viewerSession.tokenSignIn(b, in.viewerToken)
+	failed(t, in.browser("wrong token typed in").post(a, "/api/v1/auth/login/token", map[string]string{"token": in.sentinel("wrong token typed in", "wrong-token")}))
+	adminSession := in.browser("admin token session")
+	adminSession.tokenSignIn(a, in.adminToken)
+	oldAdmin := in.adminToken
+	in.adminToken = in.sentinel("rotated admin token", "token-admin")
+	in.writeToken("admin", in.adminToken)
+	eventually(t, "the session of the rotated token ended", 30*time.Second, func() error { return adminSession.ended(b, "token_rotated") })
+	eventually(t, "the old token refused", 30*time.Second, func() error {
+		if res := in.bearer(a, oldAdmin, http.MethodGet, "/api/v1/info", nil); res.code != http.StatusUnauthorized {
+			return fmt.Errorf("%v", res)
+		}
+		return nil
+	})
+	expect(t, in.bearer(a, in.adminToken, http.MethodGet, "/api/v1/info", nil), http.StatusOK)
+
+	t.Log("OIDC: alice twice (her user's status is patched), carol without access, a forged state and code")
+	alice := in.browser("alice")
+	alice.mustProviderSignIn(a, b, "corp", corp.Authorize, "alice")
+	alice.mustProviderSignIn(b, a, "corp", corp.Authorize, "alice")
+	if res := in.browser("carol").providerSignIn(a, b, "corp", corp.Authorize, "carol"); signInError(res) != "no_access" {
+		t.Errorf("carol: %v (Location %s)", res, res.loc)
+	}
+	forger := in.browser("forged callback")
+	forger.startProvider(a, "corp")
+	q := url.Values{"code": {in.sentinel("forged code", "code")}, "state": {in.sentinel("forged state", "state")}}
+	if res := forger.callback(b, mustURL(t, in.publicURL+"/auth/callback/corp?"+q.Encode())); signInError(res) == "" {
+		t.Errorf("a forged state: %v (Location %s)", res, res.loc)
+	}
+
+	t.Log("a login cookie with a key newer than the ring: the ERROR line, limited, without the cookie")
+	future, err := ulid.New(time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgedLogin := "v1." + keyring.IDPrefix + future.String() + "." + base64.RawURLEncoding.EncodeToString([]byte(in.sentinel("forged login cookie", "login")))
+	in.secret("forged login cookie", forgedLogin)
+	fl := in.browser("forged login cookie")
+	fl.setCookie(session.LoginCookie, forgedLogin)
+	if res := fl.callback(a, mustURL(t, in.publicURL+"/auth/callback/corp?code=x&state=y")); signInError(res) != "auth_unavailable" {
+		t.Errorf("a forged login cookie: %v (Location %s)", res, res.loc)
+	}
+	in.waitLog("the login cookie could not be opened")
+
+	t.Log("GitHub: a sign-in whose token GitHub does not revoke")
+	gh.SetFaults(githubtest.Faults{RevokeStatus: http.StatusInternalServerError})
+	ghAlice := in.browser("github alice")
+	ghAlice.mustProviderSignIn(b, a, "gh", gh.Authorize, "alice")
+	in.waitLog("the GitHub token could not be revoked after the sign-in")
+	gh.SetFaults(githubtest.Faults{})
+	if res := in.browser("github dave").providerSignIn(a, a, "gh", gh.Authorize, "dave"); signInError(res) == "" {
+		t.Errorf("dave of GitHub signed in: %v", res)
+	}
+
+	t.Log("CSRF refusals: no header, another site")
+	trace := url.Values{"trace": {in.sentinel("query of a refused request", "query")}}.Encode()
+	expectError(t, alice.do(a, call{method: http.MethodPost, path: "/api/v1/auth/logout?" + trace, noCSRF: true}), http.StatusForbidden, "csrf_header_missing", "")
+	failed(t, alice.do(b, call{method: http.MethodPost, path: "/api/v1/users?" + trace, body: map[string]string{"name": "csrf"},
+		header: map[string]string{"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}}))
+	for _, reason := range []string{"csrf_header_missing", "forbidden"} {
+		in.waitEvent("access.denied "+reason, isEvent(audit.AccessDenied, reason))
+	}
+
+	t.Log("local users: first sign-ins with TOTP enrolment, failures, a recovery code, own changes")
+	users := map[string]*localUser{}
+	for _, name := range []string{"lena", "mona", "nora", "olive", "pia"} {
+		users[name] = alice.createUser(a, name)
+	}
+	lena := users["lena"]
+	lenaB := in.browser("lena")
+	lenaB.localSignIn(a, lena)
+	in.browser("lena wrong password").wrongPassword(b, "lena", in.sentinel("wrong password", "password"))
+	in.browser("unknown user").wrongPassword(a, in.sentinel("unknown user name", "user"), in.sentinel("password of nobody", "password"))
+	wc := in.browser("lena wrong code")
+	expectNext(t, wc.passwordStep(a, lena.name, lena.password), "mfa")
+	failed(t, wc.post(b, "/api/v1/auth/login/mfa", map[string]string{"code": lena.wrongCode()}))
+	wr := in.browser("lena wrong recovery code")
+	expectNext(t, wr.passwordStep(b, lena.name, lena.password), "mfa")
+	failed(t, wr.post(a, "/api/v1/auth/login/mfa", map[string]string{"recoveryCode": in.sentinel("wrong recovery code", "recovery")}))
+	rc := in.browser("lena recovery code")
+	expectNext(t, rc.passwordStep(b, lena.name, lena.password), "mfa")
+	expectNext(t, rc.post(a, "/api/v1/auth/login/mfa", map[string]string{"recoveryCode": lena.recovery[0]}), "done")
+	in.waitEvent("auth.recovery_code.used", isEvent(audit.RecoveryCodeUsed, ""))
+	failed(t, rc.post(b, "/api/v1/session/password", map[string]string{
+		"currentPassword": in.sentinel("wrong current password", "password"), "newPassword": in.newPassword("refused new password"),
+	}))
+	code, step := lena.code()
+	newPassword := in.newPassword("lena's own new password")
+	expect(t, rc.post(b, "/api/v1/session/password", map[string]string{"currentPassword": lena.password, "newPassword": newPassword, "code": code}), http.StatusNoContent)
+	lena.taken(step)
+	lena.password = newPassword
+	code, step = lena.code()
+	renewed := expect(t, rc.do(a, call{method: http.MethodPost, path: "/api/v1/session/mfa/recovery-codes", body: map[string]string{"password": lena.password, "code": code}, oneTime: true}), http.StatusOK)
+	lena.taken(step)
+	var codes struct{ RecoveryCodes []string }
+	renewed.decode(t, &codes)
+	in.secret("renewed recovery code of lena", codes.RecoveryCodes...)
+
+	t.Log("mona enrols a new authenticator from her session")
+	mona := users["mona"]
+	monaB := in.browser("mona")
+	monaB.localSignIn(b, mona)
+	code, step = mona.code()
+	enrol := expect(t, monaB.do(a, call{method: http.MethodPost, path: "/api/v1/session/mfa/totp", body: map[string]string{"password": mona.password, "code": code}, oneTime: true}), http.StatusOK)
+	mona.taken(step)
+	var secret struct{ Secret, OTPAuthURI string }
+	enrol.decode(t, &secret)
+	in.secret("mona's new TOTP secret", secret.Secret, secret.OTPAuthURI)
+	oldSeed := mona.seed
+	if mona.seed, err = totp.DecodeSeed(secret.Secret); err != nil {
+		t.Fatal(err)
+	}
+	code, step = mona.code()
+	confirmed := expect(t, monaB.do(b, call{method: http.MethodPost, path: "/api/v1/session/mfa/totp/confirm", body: map[string]string{"code": code}, oneTime: true}), http.StatusOK)
+	mona.taken(step)
+	confirmed.decode(t, &codes)
+	in.secret("mona's new recovery code", codes.RecoveryCodes...)
+	if string(oldSeed) == string(mona.seed) {
+		t.Error("mona's seed did not change")
+	}
+
+	t.Log("resets by a user-admin: nora's password, then her MFA")
+	nora := users["nora"]
+	in.browser("nora").localSignIn(a, nora)
+	reset := expect(t, alice.do(b, call{method: http.MethodPost, path: "/api/v1/users/nora/password-reset", body: map[string]string{"reason": "the leak test resets nora"}, oneTime: true}), http.StatusOK)
+	var temp struct{ TemporaryPassword string }
+	reset.decode(t, &temp)
+	in.secret("temporary password of nora", temp.TemporaryPassword)
+	nora.password = temp.TemporaryPassword
+	alice.seen(b, "nora", "after the password reset", func(u apiUser) bool { return u.PasswordMustChange })
+	in.browser("nora after the reset").localSignIn(b, nora)
+	expect(t, alice.post(a, "/api/v1/users/nora/mfa-reset", map[string]string{"reason": "the leak test resets nora's MFA"}), http.StatusNoContent)
+	alice.seen(a, "nora", "without MFA", func(u apiUser) bool { return !u.MFA })
+	in.browser("nora after the MFA reset").localSignIn(a, nora)
+
+	t.Log("a reset through the Kubernetes API (the credential-reset annotation)")
+	olive := users["olive"]
+	in.browser("olive").localSignIn(b, olive)
+	var u authv1alpha1.MeshiUser
+	if err := testClient.Get(ctx, client.ObjectKey{Namespace: in.ns, Name: "olive"}, &u); err != nil {
+		t.Fatal(err)
+	}
+	orig := u.DeepCopy()
+	resetValue, _ := json.Marshal(map[string]any{"id": "leak-1", "mfa": true, "reason": "the leak test resets olive"})
+	if u.Annotations == nil {
+		u.Annotations = map[string]string{}
+	}
+	u.Annotations[authv1alpha1.AnnotationCredentialReset] = string(resetValue)
+	if err := testClient.Patch(ctx, &u, client.MergeFrom(orig), client.FieldOwner("kubectl-annotate")); err != nil {
+		t.Fatal(err)
+	}
+	var resetSecret corev1.Secret
+	eventually(t, "the reset Secret of olive", 30*time.Second, func() error {
+		return testClient.Get(ctx, client.ObjectKey{Namespace: in.ns, Name: secrets.KubernetesSecretName(secrets.ResetItem(u.UID))}, &resetSecret)
+	})
+	olive.password = string(resetSecret.Data[local.KeyPassword])
+	in.secret("temporary password of olive (annotation)", olive.password)
+	eventually(t, "olive's reset done", 30*time.Second, func() error {
+		var now authv1alpha1.MeshiUser
+		if err := testClient.Get(ctx, client.ObjectKey{Namespace: in.ns, Name: "olive"}, &now); err != nil {
+			return err
+		}
+		if _, ok := now.Annotations[authv1alpha1.AnnotationCredentialReset]; ok {
+			return fmt.Errorf("the annotation is still there")
+		}
+		return nil
+	})
+	alice.seen(a, "olive", "after the reset", func(u apiUser) bool { return u.PasswordMustChange && !u.MFA })
+	in.browser("olive after the reset").localSignIn(a, olive)
+
+	t.Log("a lockout by wrong passwords, and the unlock")
+	pia := in.browser("pia")
+	for i := range 5 {
+		pia.wrongPassword([]*replica{a, b}[i%2], "pia", in.sentinel("wrong password of pia", "password"))
+	}
+	in.waitEvent("auth.lockout", isEvent(audit.Lockout, ""))
+	expect(t, alice.post(b, "/api/v1/users/pia/unlock", map[string]string{"reason": "the leak test unlocks pia"}), http.StatusNoContent)
+
+	t.Log("the metrics of both replicas, then sign-outs")
+	for _, r := range []*replica{a, b} {
+		code, body, err := plainGet(r.metrics + "/metrics")
+		if err != nil || code != http.StatusOK || !strings.Contains(body, "meshi_") {
+			t.Errorf("the metrics of replica %s: %d %v", r.name, code, err)
+		}
+		in.record("the metrics of replica " + r.name + "\n" + body)
+	}
+	expect(t, alice.post(b, "/api/v1/auth/logout", nil), http.StatusOK)
+	expect(t, rc.post(a, "/api/v1/auth/logout", nil), http.StatusOK)
+	if err := lenaB.ended(b, ""); err != nil {
+		t.Errorf("lena's first session after her password change: %v", err)
+	}
+}

@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router';
 import { ApiError, errorMessage } from '../../api/client';
 import { useHosts, useSummary } from '../../api/queries';
-import type { HostFilters, HostPhase } from '../../api/types';
+import type { Host, HostFilters, HostPhase } from '../../api/types';
 import { useAuth } from '../../auth/auth-context';
 import { Mascot } from '../../components/Mascot';
 import { Button } from '../../components/ui/Button';
@@ -29,6 +29,8 @@ import { BulkActions } from './BulkActions';
 import { DEFAULT_VISIBILITY } from './columns';
 import { HostsTable } from './HostsTable';
 import { HostsToolbar } from './HostsToolbar';
+import { BULK_PERMISSIONS, canInList, HOST_WRITE_PERMISSIONS, readOnlyHere } from './permissions';
+import { ReadOnlyBadge } from './ReadOnlyBadge';
 import { SummaryCards } from './SummaryCards';
 
 const COLUMNS_KEY = 'meshi.hosts.columns';
@@ -40,8 +42,16 @@ function pageFromParam(v: string | null): number {
 }
 
 export function HostsPage() {
-  const { readOnly } = useAuth();
+  const auth = useAuth();
   const [ns] = useNamespace();
+  // The selection is for the bulk actions: a host has a checkbox where
+  // they may change it or run operations on it.
+  const selectable = BULK_PERMISSIONS.some((p) => canInList(auth, p, ns));
+  const canSelect = useCallback(
+    (h: Host) => BULK_PERMISSIONS.some((p) => auth.can(p, h.namespace)),
+    [auth],
+  );
+  const canAddAccounts = canInList(auth, 'accounts.write', ns);
   const [params, setParams] = useSearchParams();
   const { search } = useLocation();
   useEffect(() => rememberHostsSearch(search), [search]);
@@ -116,7 +126,8 @@ export function HostsPage() {
     changeVisibility(typeof updater === 'function' ? updater(columnVisibility) : updater);
 
   const items = useMemo(() => hosts.data?.items ?? [], [hosts.data]);
-  const selected = useMemo(() => items.filter((h) => rowSelection[objectKey(h)]), [items, rowSelection]);
+  const selectableItems = useMemo(() => (selectable ? items.filter(canSelect) : []), [items, selectable, canSelect]);
+  const selected = useMemo(() => selectableItems.filter((h) => rowSelection[objectKey(h)]), [selectableItems, rowSelection]);
   const filtered = activeFilterCount(filters) > 0;
   const error = hosts.error;
 
@@ -124,7 +135,10 @@ export function HostsPage() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight">Hosts</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-lg font-semibold tracking-tight">Hosts</h1>
+            {readOnlyHere(auth, HOST_WRITE_PERMISSIONS, ns) && <ReadOnlyBadge what="hosts" namespace={ns} />}
+          </div>
           <p className="text-xs text-muted">
             Servers of the ISP accounts{ns ? ` in namespace ${ns}` : ' in all namespaces'}
           </p>
@@ -160,11 +174,11 @@ export function HostsPage() {
           columnVisibility={columnVisibility}
           onColumnVisibilityChange={changeVisibility}
         />
-        {!readOnly && selected.length > 0 && (
+        {selected.length > 0 && (
           <BulkActions
             selected={selected}
-            matching={items.length}
-            onSelectAllMatching={() => setRowSelection(Object.fromEntries(items.map((h) => [objectKey(h), true])))}
+            matching={selectableItems.length}
+            onSelectAllMatching={() => setRowSelection(Object.fromEntries(selectableItems.map((h) => [objectKey(h), true])))}
             onClear={() => setRowSelection({})}
           />
         )}
@@ -191,7 +205,7 @@ export function HostsPage() {
                   to={withNamespace('/accounts', ns)}
                   className="text-sm font-medium text-accent-text hover:underline"
                 >
-                  {readOnly || hasAccounts ? 'See the accounts' : 'Add an account'}
+                  {!canAddAccounts || hasAccounts ? 'See the accounts' : 'Add an account'}
                 </Link>
               }
             />
@@ -201,7 +215,8 @@ export function HostsPage() {
             <HostsTable
               hosts={items}
               loading={hosts.isPending}
-              selectable={!readOnly}
+              selectable={selectable}
+              canSelect={canSelect}
               sorting={sorting}
               onSortingChange={onSortingChange}
               rowSelection={rowSelection}

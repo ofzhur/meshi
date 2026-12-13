@@ -7,18 +7,41 @@ SPDX-License-Identifier: Apache-2.0
 # Web UI
 
 meshi serves a web UI on the same port as its API: the inventory of
-hosts, their pages, and the ISP accounts. The UI is a view of the same
+hosts, their pages, the ISP accounts and, with sign-in sessions, the
+administration of who may sign in. The UI is a view of the same
 `MeshiHost` and `MeshiAccount` objects that kubectl and the
 [REST API](api.md) show: what you change in the UI, kubectl sees, and
 the other way round. This page is a tour of it. How to reach the UI
 (port-forward, Ingress, a proxy) is in [installation](install.md);
-what the hosts and accounts are, in [concepts](concepts.md).
+what the hosts and accounts are, in [concepts](concepts.md); how
+sign-in works and how to set it up, in
+[authentication](authentication.md).
 
 The examples use the accounts `robot-main` (`hetzner-robot`) and
 `cloud-main` (`hetzner-cloud`) in the namespace `default`. The
-screenshots show made-up servers.
+screenshots show made-up servers, made-up people and the development
+server's fake identity providers.
 
 ## Signing in
+
+The sign-in page depends on how meshi is set up
+([sign-in methods](authentication.md#sign-in-methods)):
+
+- With the chart's defaults it asks for an API token, as in the quick
+  start ([below](#with-an-api-token)).
+- With `api.auth.publicURL` it offers the identity providers, local
+  users and the token, and makes a sign-in session
+  ([below](#with-sign-in-sessions)).
+- With `--auth-mode none` there is no sign-in page
+  ([below](#behind-an-authenticating-proxy)).
+
+While the UI asks the API who you are, it shows `Connecting to
+meshi…`. When the API does not answer, or answers with an error, it
+says `Cannot reach the meshi API` with the reason, and **Try again**.
+[Troubleshooting](troubleshooting.md#the-ui-does-not-sign-in) helps when
+signing in fails.
+
+### With an API token
 
 ![The sign-in page: Benihime at the console of the datacenter's mission control, and the API token form](images/ui-sign-in.png)
 
@@ -30,10 +53,12 @@ token per role in the Secret `meshi-api-tokens`:
 $ kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d; echo
 ```
 
-- The `admin` token may do everything; the `viewer` token may only
-  look ([roles](#roles-admin-and-viewer)).
+- The `admin` token may do everything with hosts and accounts; the
+  `viewer` token may only look ([roles](#roles-and-what-you-may-do)).
+  Neither manages who may sign in.
 - The token is kept for this browser tab only (`sessionStorage`): it
   survives a reload and goes when the tab closes. A new tab asks again.
+  meshi sets no cookie.
 - **Sign out** (the arrow at the right of the top bar) forgets the
   token at once.
 - For a token the API does not take, the form says `The API did not
@@ -43,33 +68,167 @@ $ kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}
   open, the UI signs out and says `The API did not accept the token
   any more. Sign in again.`
 
-While the UI asks the API who you are, it shows `Connecting to
-meshi…`. When the API does not answer, or answers with an error, it
-says `Cannot reach the meshi API` with the reason, and **Try again**.
+### With sign-in sessions
+
+![The sign-in page with sign-in sessions: a button per identity provider, the local user form, and Use an API token folded below](images/ui-sign-in-sessions.png)
+
+With `api.auth.publicURL` set, the page says **Sign in to meshi** and
+offers what is turned on, from the top:
+
+- A button per identity provider, such as **Sign in with Google**. It
+  goes to the provider and comes back signed in.
+- **User name** and **Password** of a [local
+  user](authentication.md#local-users), and **Sign in**.
+- **Use an API token**, folded: the token form. meshi makes a session
+  of the token and the UI forgets the token. `api.auth.tokens.uiSignIn:
+  false` hides it; without providers and local users the form is shown
+  open.
+
+meshi keeps the session on the server and gives the browser an
+`HttpOnly` cookie; the UI never sees it. The session ends after
+15 minutes without activity and 8 hours after signing in, with the
+chart's defaults ([sessions](authentication.md#sessions)).
+
+A local user's sign-in goes through its steps on the same card:
+
+1. **User name** and **Password**.
+2. **Two-factor authentication**: the 6-digit code from the
+   authenticator app, and **Verify**. **Use a recovery code** asks for
+   one of the recovery codes instead; after signing in with one, a
+   message says how many are left.
+3. At the first sign-in, when two-factor authentication is required and
+   not set up yet, **Set up two-factor authentication** comes instead:
+   scan the QR code with the authenticator app, or type the secret
+   shown under it, then enter the app's code and **Confirm**. **Save
+   your recovery codes** follows: ten codes, shown only this once, with
+   **Copy** and **Download**. **Continue** is on once **I have saved
+   these codes** is ticked.
+4. With a temporary password (a new user, or after a reset) or an
+   expired one: **Choose a new password**. The rules are listed under
+   the field, such as `12 to 128 characters` and `At least one letter
+   and one digit`; a password the API refuses lists the rules it broke.
+
+A failed step starts again at the name and never says which part was
+wrong: `Sign-in failed. Check your user name, password and code.`, with
+the lockout settings ([what a failure
+says](authentication.md#signing-in-and-what-a-failure-says)). Too many
+failures say `Too many failed sign-ins. Try again in 12 minutes.` A step
+left open too long, or started in another tab, says `The sign-in took
+too long or was started in another tab. Sign in again.`
+
+When a provider's sign-in fails, the page says why at the top, with a
+reference for the administrator when meshi has one. For example:
+
+| Sentence | Why |
+|---|---|
+| `You signed in, but you have no role in meshi. Ask an administrator for access and give them this reference: …` | no binding names the person (`no_access`) |
+| `Your account is not in an organization, domain or group allowed here.` | the provider's restrictions (`restricted`) |
+| `This installation requires multi-factor authentication. Sign in at your provider with MFA.` | `requireMFA` or `requireACR` did not pass (`mfa_required`) |
+| `Your email address is not verified at Google. Verify it there, then try again.` | an unverified email where one is needed |
+| `Sign-in with Keycloak failed. Try again, or ask an administrator.` | the provider did not answer, or answered with an error |
+
+The reference is the request ID: a user-admin finds it in the audit
+log (`auth.login.failure`) and in meshi's log.
+[Troubleshooting](authentication.md#on-the-sign-in-page) has every
+code and what to check.
+
+Sessions belong to the host of `publicURL`. Opened at another address,
+such as a port-forward to an installation whose `publicURL` is its
+Ingress, the page offers the token form and `Sign in with an account
+at https://meshi.example.com`.
+
+### When a session ends
+
+A session that ends while the UI is open brings back the sign-in page
+with the reason, such as:
+
+- `You were signed out after 15 minutes without activity.`
+- `Your session reached its time limit. Sign in again.`
+- `Your session was ended. Sign in again.` (a user-admin ended it)
+- `Your password or two-factor authentication was changed. Sign in
+  again.`
+- `The API token was replaced. Sign in with the new one.`
+
+[Sessions](authentication.md#sessions) lists every reason.
+
+Two minutes before the idle limit (or at half of a shorter limit) the
+UI asks:
+
+> **You will be signed out soon**
+>
+> meshi signs you out after 15 minutes without activity.
+>
+> You will be signed out in 1:59.
+
+**Stay signed in** keeps the session; **Sign out** ends it. Keys,
+clicks, scrolling and touches count as activity, in any tab of the
+browser; the UI tells meshi at most every 30 seconds. Live updates and
+reads in the background do not count, so a tab nobody looks at is
+signed out.
+
+When meshi cannot check sign-ins for a moment (`503
+auth_unavailable`, for example while its secret store does not
+answer), the session stays: a note at the bottom of the page says
+`meshi cannot check sign-ins right now; retrying`, and the UI tries
+again.
+
+### Behind an authenticating proxy
 
 With `--auth-mode none` (meshi behind a proxy that signs people in)
 there is no sign-in page and no **Sign out**: everyone the proxy lets
-through is `admin`. [Security](security.md#behind-an-authenticating-proxy)
-explains when that is safe. [Troubleshooting](troubleshooting.md#the-ui-does-not-sign-in)
-helps when signing in fails.
+through is `admin`. [Authentication](authentication.md#auth-mode-none-behind-oauth2-proxy)
+explains when that is safe and how the proxy names people in the audit
+log.
 
 ## The top bar
 
 Every page has the same bar at the top:
 
 - **Hosts** and **Accounts**, the two lists. The logo goes to the
-  hosts too.
+  hosts too. **Administration** follows for a user-admin
+  ([administration](#administration)).
 - **Namespace**: `All namespaces` or one of them. The list holds the
-  manager's default namespace and every namespace that has accounts or
-  hosts. The choice is in the page's address (`?namespace=default`)
-  and stays as you move between pages; choosing another namespace on a
-  host's page goes back to the hosts list.
+  namespaces you may read: with access to all of them, the manager's
+  default namespace and every namespace that has accounts or hosts. The
+  choice is in the page's address (`?namespace=default`) and stays as
+  you move between pages; choosing another namespace on a host's page
+  goes back to the hosts list.
 - The live indicator: whether changes arrive as they happen
   ([live updates](#live-updates)).
-- `read-only`, for a token that may not change anything, and the role,
-  `admin` or `viewer`.
-- The theme switch ([themes](#themes)), meshi's version, and **Sign
-  out**.
+- `read-only`, when you may change nothing in any namespace (a viewer).
+- The theme switch ([themes](#themes)) and meshi's version.
+- With a token kept in the tab: the token's role, `admin` or `viewer`,
+  and **Sign out**. With a session: the user menu.
+
+### The user menu
+
+![The user menu of a local user: name, how she signed in, her roles per namespace, when the session ends, and the items Your sessions, Change password, Two-factor authentication and Sign out](images/ui-user-menu.png)
+
+The button shows your initials (a key for a token's session), your name
+and your highest role. The menu says:
+
+- how you signed in: `Local user`, `Signed in with Google`, `API token
+  (admin)`;
+- your roles per namespace, such as `operator in default; viewer in
+  team-b`;
+- when you signed in and when the session ends at the latest.
+
+Its items:
+
+- **Your sessions**: where you are signed in, with the address, when
+  you signed in, the last activity and when each ends at the latest.
+  The current one is marked `This session`; **End** ends another.
+
+  ![Your sessions: two sessions of the same user, the current one marked, and End on the other](images/ui-own-sessions.png)
+
+- **Change password** (local users): the current password, the new one
+  twice, and the code with two-factor authentication on. Your other
+  sessions end.
+- **Two-factor authentication** (local users): set it up when it is
+  off; when it is on, **Make new recovery codes** (the old ones stop
+  working) or **Move to a new authenticator app**. Both ask for the
+  password and a code first.
+- **Sign out** ends this session on the server.
 
 ## The hosts page
 
@@ -178,9 +337,11 @@ lists the available Robot hosts of `default`, the most memory first.
 
 ![Three hosts selected: the bulk actions bar with maintenance, refresh, labels and the open power menu](images/ui-bulk-actions.png)
 
-With the `admin` role, each row has a checkbox. The one in the header
-selects the rows of this page; **Select all 120** in the bar selects
-every host that matches the filters, on all pages. The selection stays
+A row has a checkbox when you may change its host: with `hosts.update`
+or `hosts.operate` in the host's namespace (`operator` or `admin`,
+[roles](#roles-and-what-you-may-do)). The one in the header selects
+those rows of this page; **Select all 120** in the bar selects every
+such host that matches the filters, on all pages. The selection stays
 while you sort and page, and starts afresh with other filters or
 another namespace. **Clear selection** ends it.
 
@@ -208,6 +369,11 @@ The bar runs each action on every selected host:
   how it went: `Reboot: 3 hosts`, or `Reboot: 1 of 3 failed` with the
   first failures and their reasons. The label dialogs keep the
   failures in the dialog instead.
+- An action runs only on the hosts whose namespace allows it: labels
+  and maintenance need `hosts.update`, refresh and power
+  `hosts.operate`, and power on a claimed host also `hosts.force`. The
+  others are left out, and the message says so: `2 hosts skipped: no
+  permission hosts.update in namespace team-b`.
 - `inspect`, `power-off-hard` and `reset` are not offered for several
   hosts at once; run them from a host's page.
 
@@ -220,7 +386,7 @@ the safety rails around operations.
 
 A host's page is `/hosts/<namespace>/<name>`, such as
 `/hosts/default/robot-main-2345672`. Above it, **Hosts** returns to
-the list as you left it.
+the list as you left it, followed by the host's namespace.
 
 The header shows the host's name, phase, power, the status the
 provider reports (`provider: running`), the server's name and ID, the
@@ -229,8 +395,8 @@ location. Below it is the last operation.
 
 ### Operations
 
-The buttons at the top right ask meshi for an
-[operation](hosts.md#operations):
+With `hosts.operate` in the host's namespace, the buttons at the top
+right ask meshi for an [operation](hosts.md#operations):
 
 | Button | Shown | Asks first |
 |---|---|---|
@@ -249,6 +415,8 @@ The buttons at the top right ask meshi for an
   Enter does not confirm them. The button of a typed confirmation
   stays off until the name is right.
 - On a claimed host every power action asks, and offers **Force it**.
+  Without `hosts.force` in the namespace the power buttons are off and
+  say why.
 - The buttons are off while the host's last operation is pending or
   running (`An operation is running on this host`), and the power
   buttons when the account's provider cannot switch power. Hover over
@@ -308,6 +476,11 @@ brings new provider details and hardware facts with it.
 Times such as `3 minutes ago` show the exact time when you hover over
 them.
 
+Maintenance, the description and the labels need `hosts.update` in the
+host's namespace, and **Delete from inventory** `hosts.delete`. With
+none of them, the page shows `read-only` next to the host's name
+(`You may not change hosts in namespace team-b`) and nothing to change.
+
 ### Labels
 
 ![The label editor with three changes: env removed, role changed to etcd, rack added](images/ui-labels.png)
@@ -355,7 +528,8 @@ namespace. A card shows:
 
 [Troubleshooting](troubleshooting.md#accounts) explains each failure.
 
-The buttons at the bottom of a card:
+The buttons at the bottom of a card, each where you hold its
+permission in the account's namespace:
 
 - **Sync now** lists the account's servers at once
   ([syncing now](accounts.md#syncing-now)); off while the account is
@@ -381,7 +555,9 @@ Then **Next**, and fill in the account:
 - **Name**: lower-case, at most 40 characters. Host names start with
   it (`cloud-lab-100001`).
 - **Namespace**: the one chosen in the top bar, or the manager's
-  default namespace when all are shown.
+  default namespace when all are shown. It must be one where you hold
+  `accounts.write`; the field says which those are. meshi refuses
+  accounts in its own namespace while sign-in sessions are on.
 - **Description**: free text, optional.
 - **Credentials**: **Enter them** (Robot: the web service user's login
   and password; Cloud: a project API token), and meshi keeps them in
@@ -434,6 +610,167 @@ Authorize the matching public key on the servers first; [ISP
 accounts](accounts.md#ssh-inspection) walks through it, and
 [security](security.md#ssh-inspection) explains what the key can do.
 
+## Administration
+
+**Administration** (`/admin`) is in the top bar for a user-admin: a
+person with the role `user-admin`, which holds `access.read` and
+`access.manage` in all namespaces. It appears only with sign-in
+sessions; the shared tokens never manage access. Its tabs are **Users**,
+**Role bindings**, **Sessions**, **Identity providers**, **Roles** and
+**Settings**. What the API checks behind each change is in
+[authentication](authentication.md#rules-for-changing-access); every
+change is in the audit log.
+
+Each change to a user asks for a **Reason** (3 to 500 characters, such
+as a ticket number), which the audit log keeps with your name. A user-admin cannot reset, disable or delete
+themselves, nor grant themselves a role, nor change a binding that
+names them: another user-admin must (the item says `not yourself`).
+
+### Users
+
+![The users list: local users with their roles per namespace, whether two-factor authentication is on, the last sign-in and the state, and New local user](images/ui-admin-users.png)
+
+`/admin/users` lists the local users and the people who signed in with
+an identity provider that a binding lets in: how they sign in
+(`Local`, or the provider), their roles per namespace and the bindings
+they come from, two-factor authentication with the recovery codes
+left (`At the provider` for provider users), the last sign-in and the
+state. `you` marks your own user.
+
+| State | Means |
+|---|---|
+| `Active` | can sign in |
+| `Password change pending` | has a temporary password and chooses a new one at the next sign-in |
+| `Locked` | too many failed sign-ins; unlocks by itself after the lockout, or with **Unlock…** |
+| `Inactive` | no sign-in for `users.inactiveAfter`; a user-admin reactivates it |
+| `Disabled` | cannot sign in; its sessions ended |
+| `No password` | made with kubectl; cannot sign in until its password is reset |
+
+**New local user** asks for the **User name** (lower-case letters,
+digits and `-`; the name to sign in with, it cannot change), a
+**Display name** and an **Email** (a contact address, not
+used to sign in). meshi makes a temporary password and shows it once,
+with a copy button: hand it over by a safe way. The user chooses a new
+password, and sets up two-factor authentication when it is required, at
+the first sign-in. A new user has no access until a binding names them:
+**Grant a role…** in the row's menu.
+
+The menu **⋮** of a row:
+
+| Item | What it does |
+|---|---|
+| **Grant a role…** | a new binding for this user ([below](#role-bindings)) |
+| **Show sessions** | the user's sessions ([below](#sessions)) |
+| **Reset password…** | a new temporary password, shown once; **Also reset two-factor authentication** for a lost authenticator. The user's sessions end. Local users only. |
+| **Reset two-factor authentication…** | the user sets it up again at the next sign-in; their sessions end. Local users only. |
+| **Unlock…**, **Reactivate…** | for a `Locked` or `Inactive` user |
+| **Disable…**, **Enable…** | a disabled user cannot sign in, and every session of theirs ends at once; the user and their bindings stay |
+| **Sign out everywhere…** | ends every session of the user; they can sign in again |
+| **Delete…** | after you type the name. For a provider user, a binding that still matches them lets them in again at their next sign-in. |
+
+[Resets](authentication.md#resets) and [user
+states](authentication.md#user-states) have the details.
+
+### Role bindings
+
+![The role bindings: those from the configuration with a lock and read-only, and those made in meshi with Edit and delete, each with its role, namespaces, subjects and expiry](images/ui-admin-role-bindings.png)
+
+`/admin/role-bindings` lists the bindings: name and description, role,
+namespaces, subjects, where the binding comes from, and when it
+expires.
+
+- **Source** `configuration`: from the Helm values or `auth.yaml`. The
+  UI shows it read-only; change it there.
+- **Source** `meshi`: made in the UI or through the API. **Edit** and
+  the bin change and delete it, unless it names you.
+- **Source** `kubectl`: made or last changed with kubectl, outside
+  meshi's checks.
+- `expired`: the expiry date has passed. The binding gives nothing; meshi
+  does not delete it.
+- **YAML** shows the binding as a `MeshiRoleBinding` manifest, to keep
+  in git.
+
+![New role binding: name, role, all namespaces or a list, the subjects with their kind and identity provider, a description and the expiry date](images/ui-admin-new-binding.png)
+
+**New binding** (and **Grant a role…** on a user or a test sign-in)
+opens the dialog:
+
+- **Name**: the `MeshiRoleBinding`'s name; it cannot change.
+- **Role**: `viewer`, `operator`, `admin` or `user-admin`, with what it
+  allows.
+- **Namespaces**: **All**, or **These** with their names. `user-admin`
+  needs **All**.
+- **Subjects**, with **Add subject**: a `User` (meshi's user name), a
+  `Group`, an `Email` or a `Subject` of an identity provider. The
+  dialog warns when the provider cannot match it: Google sends no
+  groups, and Entra ID and GitHub emails do not count as verified.
+- **Description**, for the people who review access.
+- **Expires on**: from 00:00 UTC of this day the binding gives nothing.
+  Empty: never.
+
+Nothing changes until **Create binding**. meshi refuses a binding that
+gives a permission you do not hold, or that names you.
+
+### Sessions
+
+![The sessions list: user, how they signed in, when, last activity, when each ends, address, and End](images/ui-admin-sessions.png)
+
+`/admin/sessions` lists who is signed in: the user, how they signed in,
+when, the last activity, when the session ends without activity and at
+the latest, and the address. **User** filters it to one person (also
+**Show sessions** on the users page). **End** asks first, then signs
+the browser that holds the session out at its next request; the person
+can sign in again, so to keep them out, disable the user. Your own
+tab's session has no **End**: sign out instead.
+
+### Identity providers
+
+![The identity providers as cards: state, callback URL, restrictions, client secret expiry and last sign-in, each with Details and test sign-in](images/ui-admin-identity-providers.png)
+
+`/admin/identity-providers` has a card per provider: its preset, the
+state (`Ready`, or why not, such as a discovery document meshi cannot
+read), the **Callback URL** to register at the provider (with a copy
+button), the restrictions (`allowedGroups`, `allowedDomains` and
+others), when the client secret expires, and the last sign-in.
+Providers are defined in the Helm values or `auth.yaml`, never here.
+
+**Details and test sign-in** opens a provider's page:
+
+![The Keycloak provider's page after a test sign-in as carol: the person's subject, name, email, MFA claims and groups, every check, and the result The sign-in would be refused because no binding names her](images/ui-admin-test-sign-in.png)
+
+**Test sign-in** opens the provider in a new tab. Sign in there as the
+person to check; meshi runs every check, makes no user and no session,
+and grants nothing. The result shows on the page for 15 minutes
+(**Refresh** reads it again):
+
+- `Every check passed: this person can sign in.`, `Every check passed,
+  but no binding matches: the sign-in would end with no access.`, or
+  `The sign-in would be refused.` with the reason;
+- the subject, display name, user name, email and whether it is
+  verified, the MFA claims (`amr`, `acr`) and the groups;
+- each check and whether it passed, and what the matching bindings
+  would give.
+
+**Grant a role…** next to the subject, or a click on a group, fills in
+a new binding for it. [Test sign-in](authentication.md#test-sign-in)
+has more.
+
+### Roles and Settings
+
+`/admin/roles` lists the four roles with their permissions, and what
+each permission allows ([roles and
+permissions](authentication.md#roles-and-permissions)).
+
+`/admin/settings` shows the sign-in settings; the UI only shows them,
+they are changed in the Helm values or `auth.yaml`:
+
+- **Below their floor**: the settings weaker than meshi's floor, with
+  the value, the floor and its source ([settings below their
+  floor](authentication.md#settings-below-their-floor)). meshi accepts
+  them and logs a warning.
+- **Local users**: the password length and rule.
+- **Your session**: its idle limit and when it ends at the latest.
+
 ## Live updates
 
 The UI follows the API's event stream ([`GET
@@ -454,20 +791,56 @@ buffers or cuts long requests keeps the UI on `Polling`;
 [troubleshooting](troubleshooting.md#the-ui-does-not-update-live)
 shows how to check.
 
-## Roles: admin and viewer
+The stream carries the changes of the namespaces you may read. meshi
+caps the streams: 10 per session and 50 per shared token, so the
+eleventh tab of one session stays on `Polling` and tries again after
+30 seconds (`429 too_many_streams`, [events](api.md#get-apiv1events)).
+
+## Roles and what you may do
+
+meshi has four roles ([roles and
+permissions](authentication.md#roles-and-permissions)). A person holds
+them per namespace, through role bindings; the shared tokens hold
+`admin` or `viewer` in every namespace; with `--auth-mode none`
+everyone is `admin`.
+
+| | `viewer` | `operator` | `admin` | `user-admin` |
+|---|---|---|---|---|
+| Hosts page | search, filters, sorting; no checkboxes | selection and bulk actions | the same | no hosts (no inventory permission) |
+| A host's page | everything shown, nothing to change | operations, maintenance, description, labels | also **Force it** and delete | none |
+| Accounts | the cards, with when each account was created | **Sync now** | also add, pause, resume, edit, delete | no accounts |
+| Administration | no | no | no | everything |
+
+A user-admin who also runs hosts holds a second binding, such as
+`admin` in all namespaces.
+
+![The accounts page as an operator in default and a viewer in team-b: Sync now on the accounts of default, no buttons on the account of team-b, and no Add account](images/ui-operator.png)
+
+The UI shows each action only where you hold its permission, in the
+namespace of the host or account:
+
+- On the hosts page, only the rows you may change have a checkbox;
+  **Select all 18** counts only those. A bulk action leaves out the
+  hosts whose namespace does not allow it, and says so
+  ([bulk actions](#selecting-hosts-and-bulk-actions)).
+- With one namespace chosen where you may change nothing, the hosts
+  and accounts pages show `read-only` next to their title (`You may not
+  change hosts in namespace team-b`); a host's page shows it next to
+  the host's name.
+- On the accounts page, **Sync now** needs `accounts.sync`, and
+  **Pause**, **Resume**, **Edit**, **Delete** and **Add account** need
+  `accounts.write`.
+- The **Namespace** list holds only the namespaces you may read. The
+  page of a host in another namespace says `Host not found`, as if it
+  did not exist.
 
 ![The page of a host as the viewer sees it: the read-only badges and no action buttons](images/ui-viewer.png)
 
-| | `admin` | `viewer` |
-|---|---|---|
-| Hosts page | everything, with selection and bulk actions | search, filters, sorting; no checkboxes |
-| A host's page | operations, maintenance, description, labels, delete | everything shown, nothing to change |
-| Accounts | add, sync, pause, edit, delete | the cards, with when each account was created |
-
 A viewer sees `read-only` in the top bar and on a host's page. Viewers
-still see the whole inventory, addresses and serial numbers included.
-[Security](security.md#roles) has the roles; the API refuses a
-viewer's changes with `403` whatever the UI shows.
+still see the whole inventory of their namespaces, addresses and serial
+numbers included. The API checks every request whatever the UI shows:
+it refuses a change you may not make with `403` and the permission and
+namespace ([errors](api.md#errors)).
 
 ## Themes
 
@@ -508,12 +881,14 @@ and the contrast ratios.
 
 ## See also
 
+- [Authentication](authentication.md): sign-in methods, roles and role
+  bindings, sessions, local users, identity providers, runbooks.
 - [Hosts](hosts.md): maintenance, labels, operations and hardware facts
   in depth, with kubectl and the API.
 - [ISP accounts](accounts.md): credentials per provider, settings,
   rotating, SSH inspection.
-- [Security](security.md): tokens, roles, the proxy mode, the safety
-  rails of operations.
+- [Security](security.md): tokens, sessions, roles, the proxy mode,
+  the safety rails of operations.
 - [REST API](api.md): what the UI calls.
 - [Troubleshooting](troubleshooting.md#api-and-ui): when the UI does
   not sign in, refuses changes or does not update live.

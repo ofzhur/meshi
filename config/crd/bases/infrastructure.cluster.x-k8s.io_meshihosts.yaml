@@ -423,8 +423,9 @@ spec:
                     format: date-time
                     type: string
                   requestedBy:
-                    description: RequestedBy is who asked (the API's role, a kubectl
-                      user's note).
+                    description: |-
+                      RequestedBy is who asked: the principal's name for requests of the
+                      API ("user:alice", "token:admin"), a kubectl user's note otherwise.
                     type: string
                   startedAt:
                     format: date-time

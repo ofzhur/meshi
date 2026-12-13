@@ -6,6 +6,7 @@ package apiserver
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/auth/authz"
 )
 
 // The API's objects (docs/api.md). Unknown objects and times are null;
@@ -478,6 +480,51 @@ func copyMap(m map[string]string) map[string]string {
 	out := make(map[string]string, len(m))
 	for k, v := range m {
 		out[k] = v
+	}
+	return out
+}
+
+// PrincipalInfo is who sent a request, as GET /api/v1/info shows it: the
+// shape of GET /api/v1/session's principal (internal/auth/httpauth).
+type PrincipalInfo struct {
+	// Name is "user:alice", "token:admin", "proxy:alice@example.com" or
+	// "anonymous".
+	Name string `json:"name"`
+	// Kind is User, Token, Proxy or Anonymous.
+	Kind string `json:"kind"`
+	// User is the MeshiUser's name (kind User).
+	User        string `json:"user,omitempty"`
+	DisplayName string `json:"displayName,omitempty"`
+	// Method is token, local, oidc, github, proxy or none.
+	Method string `json:"method"`
+	// Provider is the identity provider's ID (methods oidc and github).
+	Provider string `json:"provider,omitempty"`
+	// Groups are the provider's groups at sign-in.
+	Groups []string `json:"groups,omitempty"`
+	// MFA says that a second factor was used at sign-in.
+	MFA bool `json:"mfa"`
+	// AuthTime is when the person signed in; absent for bearer tokens.
+	AuthTime *time.Time `json:"authTime,omitempty"`
+}
+
+// principalInfoOf is p as Info shows it; anonymous for nil.
+func principalInfoOf(p *authz.Principal) PrincipalInfo {
+	if p == nil {
+		return PrincipalInfo{Name: authz.NameAnonymous, Kind: string(authz.KindAnonymous), Method: string(authz.MethodNone)}
+	}
+	out := PrincipalInfo{
+		Name:        p.Name,
+		Kind:        string(p.Kind),
+		User:        p.User,
+		DisplayName: p.DisplayName,
+		Method:      string(p.Method),
+		Provider:    p.Provider,
+		Groups:      slices.Clone(p.Groups),
+		MFA:         p.MFA,
+	}
+	if !p.AuthTime.IsZero() {
+		t := p.AuthTime.UTC()
+		out.AuthTime = &t
 	}
 	return out
 }

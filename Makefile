@@ -33,6 +33,12 @@ UMP_DIR ?= ../ump
 # kind and the image make kind-test builds and installs.
 KIND ?= kind
 KIND_IMG ?= meshi:kind-test
+# The sign-in of make dev: token (the shared tokens and two demo
+# accounts), all (sign-in sessions with local users and fake identity
+# providers, as make dev-auth) or none. DEV_FLAGS are further flags of
+# hack/devserver, for example DEV_FLAGS="--port 8081 --auth-idle-timeout 45s".
+DEV_AUTH ?= token
+DEV_FLAGS ?=
 UMP_REPLACED := $(shell grep -Eq '^[[:space:]]*(replace[[:space:]]+)?github\.com/ofzhur/ump[[:space:]]+=>' go.mod && echo yes)
 
 .PHONY: all
@@ -92,8 +98,12 @@ build: ## Build bin/meshi (with whatever ui/dist holds).
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)/meshi ./cmd/meshi
 
 .PHONY: dev
-dev: envtest ## Run meshi locally against an envtest API server and fake Hetzner APIs.
-	KUBEBUILDER_ASSETS=$(BIN)/k8s/$(ENVTEST_K8S_VERSION) go run ./hack/devserver
+dev: envtest ## Run meshi locally against an envtest API server and fake Hetzner APIs (DEV_AUTH=token|all|none).
+	KUBEBUILDER_ASSETS=$(BIN)/k8s/$(ENVTEST_K8S_VERSION) go run ./hack/devserver --auth=$(DEV_AUTH) $(DEV_FLAGS)
+
+.PHONY: dev-auth
+dev-auth: ## Run make dev with sign-in sessions: local users with TOTP, fake identity providers and role bindings.
+	$(MAKE) dev DEV_AUTH=all
 
 .PHONY: docker-build
 docker-build: ## Build the container image (from a go.mod that does not replace ump).

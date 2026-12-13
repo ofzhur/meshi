@@ -77,8 +77,9 @@ $ cd meshi
 $ helm install meshi charts/meshi --namespace meshi-system --create-namespace
 ```
 
-The chart installs the CRDs `MeshiAccount` and `MeshiHost`, meshi's
-Deployment with its ServiceAccount and RBAC, the Service `meshi`
+The chart installs the CRDs `MeshiAccount` and `MeshiHost` (and the
+three CRDs of sign-in, which stay unused until you turn sign-in on),
+meshi's Deployment with its ServiceAccount and RBAC, the Service `meshi`
 (port 80 to the container's 8080), and the Secret `meshi-api-tokens`
 with a random token for each of the API's two roles, `admin` and
 `viewer`. [Installation](install.md) covers the chart's values,
@@ -434,7 +435,7 @@ $ curl -sS -X POST http://localhost:8080/api/v1/hosts/default/robot-main-2345678
     "action": "refresh",
     "state": "Pending",
     "message": "",
-    "requestedBy": "admin",
+    "requestedBy": "token:admin",
     "requestedAt": "2026-12-12T10:20:00Z",
     "startedAt": null,
     "finishedAt": null
@@ -451,7 +452,7 @@ annotation. A moment later:
 ```console
 $ kubectl get mhost robot-main-2345678 \
     -o jsonpath='{.status.lastOperation.action} {.status.lastOperation.state} by {.status.lastOperation.requestedBy}{"\n"}'
-refresh Succeeded by admin
+refresh Succeeded by token:admin
 ```
 
 A failed operation ends as `Failed`, with the reason in
@@ -537,3 +538,6 @@ If you only tried meshi:
 Also: [concepts](concepts.md) for how meshi thinks,
 [troubleshooting](troubleshooting.md) when something does not work, and
 the [roadmap](roadmap.md) for what comes after the inventory.
+
+For sign-in with your company's accounts, see
+[Authentication](authentication.md).

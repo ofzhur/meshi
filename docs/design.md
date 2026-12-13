@@ -17,7 +17,8 @@ the customers' ISP accounts hold and what hardware they have, keeps them
 as Kubernetes objects, and serves an API and a web UI to see and operate
 them. Step 2 adds `MeshiCluster`, `MeshiMachine` and
 `MeshiMachineTemplate`: a machine claims an available host from the
-inventory and ump installs it.
+inventory and ump installs it. [Authentication](#authentication) says
+how people sign in and what they may do.
 
 ## Principles
 
@@ -115,16 +116,22 @@ higher source; an inspection replaces any.
 ## Components
 
 ```
-cmd/meshi/              main: flags, manager, controllers, API server
+cmd/meshi/              main: flags, then internal/manager
 api/v1alpha1/           CRD types and shared helpers (generated deepcopy)
+api/auth/v1alpha1/      MeshiUser, MeshiRoleBinding, MeshiSession (auth.meshi.zhurko.de)
+internal/manager/       the manager: controllers, API server, audit log, the sign-in stack
 internal/version/       the version, stamped at build time
 internal/ispclient/     ump adapter: account + Secret -> ump provider (cached)
 internal/controller/    MeshiAccount (sync worker) and MeshiHost (operations) reconcilers
 internal/inspect/       SSH hardware inspection: run read-only commands, parse
 internal/fakehetzner/   fake Hetzner Robot and Cloud APIs (tests, dev server)
-internal/apiserver/     REST API (docs/api.md), auth, live events, the UI's files
+internal/apiserver/     REST API (docs/api.md), the request pipeline, permissions, live events, the UI's files
+internal/auth/          sign-in: principals and permissions, tokens, sessions, providers, local users, audit
+internal/secrets/       the secret store seam: references, Store, the kubernetes and memory backends
+internal/authtest/      end-to-end tests of sign-in: the real manager on envtest, several replicas
 ui/                     web UI (Vite, React, TypeScript), embedded with go:embed (ui/embed.go)
 hack/devserver/         local stack: envtest API server + fakes + meshi, for `make dev` and e2e
+hack/authconfig/        checks the auth.yaml the chart renders with meshi's own loader
 charts/meshi/           Helm chart
 config/crd/bases/       generated CRDs (controller-gen); copied into the chart
 ```
@@ -264,10 +271,10 @@ are pure functions, tested on recorded outputs.
 
 Described in [api.md](api.md). Runs in every replica (not leader
 elected), reads through the manager's cache, writes through the client.
-Auth by bearer tokens (`admin`, `viewer`), files in `--tokens-dir`
-re-read when they change; `--auth-mode none` only behind an
-authenticating proxy. Serves the UI's files with an SPA fallback and
-strict security headers.
+Every request goes through [the request
+pipeline](#the-request-pipeline); every route names the permission it
+needs. Serves the UI's files with an SPA fallback and strict security
+headers.
 
 ### UI
 
@@ -276,15 +283,149 @@ bulk actions), host page (hardware, addresses, provider details,
 labels, operations, conditions), accounts (add with the type's fields,
 sync now, pause, edit, delete), summary cards (hosts by phase, cores,
 memory, monthly cost). Live through the API's event stream, falling
-back to polling. Light and dark theme. The token is kept in
-sessionStorage.
+back to polling. Light and dark theme.
+
+Without sign-in sessions the UI keeps the shared token in
+sessionStorage and sends it as a bearer token. With sessions it holds
+no credential: the browser sends the session cookie. Either way it adds
+`X-Meshi-CSRF: 1` to every request. The sign-in page shows the methods
+`GET /api/v1/auth/methods` lists (provider buttons, the local user's
+steps with TOTP set-up, the token field); the user menu has the
+person's sessions, password and two-factor settings; an idle warning
+comes two minutes before the idle limit. The administration pages under
+`/admin` (users, role bindings, roles, sessions, identity providers,
+settings) are for holders of `access.read`; the UI hides what a person
+may not do, and the API refuses it anyway.
+
+## Authentication
+
+Who may use the API and the UI, and what they may do. People's view of
+it: [authentication](authentication.md); what protects it:
+[security](security.md). Out of the box meshi takes the two shared
+tokens; with `publicURL` in `auth.yaml` people sign in as themselves.
+Without `--auth-config` (the chart's default), none of the machinery
+below runs: no cookie, no informer of the auth kinds, no object.
+
+### Packages
+
+| Package | Holds |
+|---|---|
+| `internal/auth/authz` | the principal (`user:<name>`, `token:<role>`, `proxy:<name>`, `anonymous`), the permissions and the four roles, grants per namespace, the rules for changing access, the `BindingAuthorizer` |
+| `internal/auth/token` | the shared tokens from their files (SHA-256 only, at least 32 characters, or a `sha256:` verifier), bearer token checks, the throttle per client address |
+| `internal/auth/config` | `auth.yaml` (kind `AuthConfig`): loading, validation, provider presets, the floors of the password policy; reread every 10 seconds |
+| `internal/auth/keyring` | the keyring of at most three keys, HKDF subkeys per purpose, the rotation |
+| `internal/auth/session` | `MeshiSession` records, the session cookie, the checks on every request, activity, the sealed login and step cookies, the clean-up |
+| `internal/auth/httpauth` | the sign-in and administration endpoints, and the authenticator (bearer token or session cookie) |
+| `internal/auth/idp` (`oidc`, `github`) | identity providers: discovery, the authorization code flow with PKCE, token checks, restrictions; fakes in `oidctest` and `githubtest` |
+| `internal/auth/local` (`password`, `totp`, `recovery`) | local users: the sign-in steps, hashes, TOTP, recovery codes, lockout, resets, the bootstrap password, the inactivity check |
+| `internal/auth/audit` | the audit log |
+| `internal/auth/ratelimit` | sliding windows and token buckets in memory |
+| `internal/auth/controllers` | the leader's runnables: the access summary of users, `auth.external-change` |
+| `internal/secrets` | the secret store seam (below) |
+
+`internal/manager` puts them together (`authStack`): with
+`--auth-config` in auth mode `token`, everything is built at start, and
+nothing runs or writes until `auth.yaml` sets `publicURL`. Then the
+stack watches the users, role bindings and sessions in
+`--system-namespace` (a cache of that namespace only, whatever
+`--watch-namespaces` says), reads or makes the keyring, adds the
+leader's runnables, and only then hands `publicURL` on, so that the API
+serves sessions once they work. Until then the sign-in and
+administration routes answer `404`, except `GET /api/v1/auth/methods`
+and `GET /api/v1/session`. Without the auth CRDs the stack logs an
+ERROR, keeps to shared tokens and tries again every minute.
+
+### The request pipeline
+
+Every request, on every path, passes in this order:
+
+1. the security headers (CSP, `X-Frame-Options`, `nosniff`,
+   `Referrer-Policy`, `no-store` on `/api`, `/auth` and the health
+   checks, HSTS on the host of an `https` publicURL);
+2. the Host check: `421 misdirected_host` for names not in
+   `--allowed-hosts` or publicURL (`/healthz` and `/readyz` excepted);
+3. the request's ID and client address (the peer, or the right-most
+   address in `X-Forwarded-For` that is not in `--trusted-proxies`);
+4. the request log: method, path (never the query), status, principal;
+5. recovery from panics;
+6. the CSRF checks on unsafe methods: `http.CrossOriginProtection`
+   (trusting publicURL's origin), then `X-Meshi-CSRF: 1` unless a bearer
+   token is sent in auth mode `token`;
+7. the route: public routes run as they are; the others authenticate
+   (in auth mode `token` an `Authorization` header is a bearer token and
+   the cookie is ignored; otherwise the session cookie on publicURL's
+   host; failures count toward the throttle), compute the principal's
+   grants from the current bindings, and check the route's permission
+   in the namespace (`403` with permission and namespace, or `404` for
+   a namespace the person cannot read). Lists are filtered by
+   `inventory.read`.
+
+In auth mode `none` step 7 makes every request `admin`'s, named by
+`--proxy-user-header` when a trusted proxy sends it.
+
+### Sessions across replicas
+
+Every replica serves sign-ins; nothing is kept only in one replica's
+memory but the throttles and the activity it wrote last.
+
+- A session is a `MeshiSession` in `--system-namespace` (immutable;
+  holds the verifier, the SHA-256 of the cookie's secret, and a MAC over
+  name and spec under the keyring). Replicas read sessions from their
+  cache. A session made a moment ago on another replica may not be in
+  the cache yet: a name under 60 seconds old is read from the API server,
+  at most 20 such reads a second per replica (`503 auth_unavailable`
+  past it, never `401`).
+- Ending a session deletes its record; every replica's cache sees the
+  delete within about a second. The leader's clean-up deletes sessions
+  past their limits, of users gone, disabled or with changed
+  credentials, of a rotated token, or with a retired key.
+- Activity goes into the record's status (`lastActivityAt` with its own
+  MAC) at most every 30 seconds.
+- The keyring is one Secret; replicas reread it every 30 seconds when it
+  changed, and at once for a key ID they do not know. A new key is used
+  only 90 seconds after it was made.
+- Lockout counters and the last TOTP step are in the user's status,
+  written with the API server's optimistic concurrency; used recovery
+  codes are in the user's Secret, written with check-and-set on its
+  version. So a code works once, and a locked user is locked on every
+  replica.
+- Role bindings: every change builds a new snapshot of bindings
+  (`auth.yaml`'s, the bootstrap binding, the `MeshiRoleBinding`s) and
+  swaps it in; grants are computed again for every request.
+
+### The secret store seam
+
+Every secret of sign-in is read and written through `internal/secrets`:
+the keyring, local users' credentials, the bootstrap and reset
+passwords, and the providers' client secrets. A `Ref` names a secret
+(`SystemRef` for one people write for meshi, `SystemManagedRef` for one
+meshi writes for itself); a `Store` reads (`Head`, `Get`, `Keys`) and
+writes (`Create`, `Update`, `Bind`, `Destroy`, `Delete` with
+check-and-set on the version); errors carry the operation and location,
+never a value. Backends: `kubernetes` (Secrets in `--system-namespace`,
+marked with the label `meshi.zhurko.de/system-secret` and the
+annotation `meshi.zhurko.de/system-item`; a Secret of such a name
+without both marks is neither read nor written) and `memory` for tests.
+`secretstest` is the contract every backend passes. The Vault backend,
+and ISP credentials through the same seam, come with the next pull
+request ([roadmap](roadmap.md)).
+
+### Audit
+
+The audit log is always on, in auth mode `none` too: one JSON line per
+event on stderr, from a zap logger of its own named `audit` at level
+info, so the log flags do not change it. Events, fields and what is
+never recorded: [security](security.md#the-audit-log). A write that
+fails is counted (`meshi_audit_write_errors_total`), never returned:
+meshi goes on serving. Names that match no user are recorded as an
+HMAC under the keyring's `audit-name` subkey.
 
 ## Flags (`meshi`)
 
 | Flag | Default | |
 |---|---|---|
 | `--api-bind-address` | `:8080` | API and UI |
-| `--health-probe-bind-address` | `:8081` | `/healthz`, `/readyz` |
+| `--health-probe-bind-address` | `:8081` | `/healthz`, `/readyz`; `0` turns off |
 | `--metrics-bind-address` | `:8082` | Prometheus metrics; `0` turns off |
 | `--leader-elect` | false | leader election (the Helm chart turns it on) |
 | `--leader-election-namespace` | | where the lease is; in-cluster: the pod's namespace |
@@ -293,7 +434,12 @@ sessionStorage.
 | `--default-sync-interval` | `15m` | an account's syncInterval when it sets none |
 | `--max-concurrent-operations` | `4` | host operations at once |
 | `--auth-mode` | `token` | `token` or `none` |
-| `--tokens-dir` | `/etc/meshi/tokens` | files `admin` and `viewer` |
+| `--tokens-dir` | `/etc/meshi/tokens` | files `admin` and `viewer`; may be empty with `--auth-config`: no shared tokens |
+| `--auth-config` | | path of `auth.yaml` (publicURL, providers, local users, bindings); none: shared tokens only |
+| `--allowed-hosts` | | comma-separated host names and addresses the API answers for; others get `421`; none: the check is off (the chart always sets it) |
+| `--trusted-proxies` | | comma-separated CIDRs of proxies whose `X-Forwarded-For` names the client's address |
+| `--proxy-user-header` | | auth mode `none`: the header in which a trusted proxy names the person, for the audit log; gives no role |
+| `--system-namespace` | the pod's namespace | meshi's own namespace: users, role bindings, sessions, sign-in Secrets |
 | `--ui-dir` | | serve the UI from a directory instead of the embedded files (development) |
 
 Accounts sync two at once (`controller.DefaultMaxConcurrentSyncs`);
@@ -304,14 +450,21 @@ with `-ldflags -X`.
 
 - Unit tests next to the code: conversions, names, phase, parsers,
   handlers (controller-runtime's fake client), auth.
+- Sign-in end to end (`internal/authtest`): the manager as the binary
+  builds it, on one envtest with one to three replicas, against the fake
+  OpenID Connect and GitHub providers; sessions across replicas, the
+  rules for changing access, and a leak test that seeds secrets through
+  every sign-in path and searches logs, audit lines, answers, events and
+  objects for them.
 - Integration tests with envtest (a real kube-apiserver and etcd;
   `make test` downloads them with setup-envtest) and the fake Hetzner
   APIs: an account syncs, hosts appear with hardware, a server that
   goes is Missing, operations run.
 - UI: Vitest and Testing Library for components; Playwright end to end
-  against `hack/devserver`.
-- Helm: `helm lint`, `helm template` against kubeconform, and an
-  install into kind.
+  against `hack/devserver` (with `--auth=all`: fake providers and local
+  users, in Chromium, Firefox and WebKit).
+- Helm: `helm lint`, `helm template` against kubeconform, the rendered
+  `auth.yaml` through `hack/authconfig`, and an install into kind.
 
 No real credentials, server names, addresses or IDs anywhere: the
 documentation ranges (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24,

@@ -22,8 +22,43 @@ export type HostAction = (typeof HOST_ACTIONS)[number];
 /** Actions that change a host's power; refused on a claimed host without force. */
 export const POWER_ACTIONS: readonly HostAction[] = ['power-on', 'power-off', 'power-off-hard', 'reboot', 'reset'];
 
-export type Role = 'admin' | 'viewer';
+/**
+ * A role: viewer, operator and admin apply per namespace, user-admin to
+ * all namespaces only. Shared tokens are admin or viewer.
+ */
+export const ROLES = ['viewer', 'operator', 'admin', 'user-admin'] as const;
+export type Role = (typeof ROLES)[number];
 export type AuthMode = 'token' | 'none';
+
+/** What a request needs, in the order of the role table (docs/authentication.md). */
+export const PERMISSIONS = [
+  'inventory.read',
+  'hosts.operate',
+  'hosts.update',
+  'accounts.sync',
+  'hosts.force',
+  'hosts.delete',
+  'accounts.write',
+  'access.read',
+  'access.manage',
+] as const;
+export type Permission = (typeof PERMISSIONS)[number];
+
+/** The permissions that change the inventory; a principal without any of them anywhere is read-only. */
+export const INVENTORY_WRITE_PERMISSIONS: readonly Permission[] = [
+  'hosts.operate',
+  'hosts.update',
+  'accounts.sync',
+  'hosts.force',
+  'hosts.delete',
+  'accounts.write',
+];
+
+/** Permissions that apply to all namespaces or none (role user-admin). */
+export const ALL_NAMESPACES_ONLY: readonly Permission[] = ['access.read', 'access.manage'];
+
+/** All namespaces, in permissions, grants and bindings. */
+export const ALL_NAMESPACES = '*';
 
 export interface CPU {
   model: string;
@@ -180,11 +215,186 @@ export interface Account {
 
 export interface Info {
   version: string;
-  role: Role;
+  /** The token's role, or the highest role of a signed-in person; "" for none. */
+  role: Role | '';
   authMode: AuthMode;
   defaultNamespace: string;
+  /** The namespaces the principal may read. */
   namespaces: string[];
+  /** No permission that changes anything, in any namespace. */
   readOnly: boolean;
+  /** Who asked; absent from servers without sign-in sessions. */
+  principal?: PrincipalInfo;
+  auth?: InfoAuth;
+}
+
+export interface InfoAuth {
+  /** Sign-in sessions are on for this host: publicURL is set, and this is its host. */
+  sessions: boolean;
+  /** The sign-in methods that are on: token, local, oidc, github, none. */
+  methods: string[];
+  /** Settings weaker than their floor; only for principals with access.read. */
+  belowFloor?: BelowFloor[];
+}
+
+/** A setting weaker than its floor: accepted, logged and listed. */
+export interface BelowFloor {
+  /** The setting's path: "lockout.attempts". */
+  setting: string;
+  value: string;
+  floor: string;
+  /** Where the floor comes from: "PCI DSS 8.3.4". */
+  source: string;
+}
+
+/** What kind of principal sent a request. */
+export type PrincipalKind = 'User' | 'Token' | 'Proxy' | 'Anonymous';
+
+/** How a principal proved who it is. */
+export type SignInMethod = 'token' | 'local' | 'oidc' | 'github' | 'proxy' | 'none';
+
+/** Who sent a request, as GET /api/v1/session and /api/v1/info show it. */
+export interface PrincipalInfo {
+  /** "user:alice", "token:admin", "proxy:alice@example.com" or "anonymous". */
+  name: string;
+  kind: PrincipalKind;
+  /** The MeshiUser's name (kind User). */
+  user?: string;
+  displayName?: string;
+  method: SignInMethod;
+  /** The identity provider's ID (methods oidc and github). */
+  provider?: string;
+  /** The provider's groups at sign-in. */
+  groups?: string[];
+  /** A second factor was used at sign-in. */
+  mfa: boolean;
+  /** When the person signed in; null for bearer tokens. */
+  authTime?: string | null;
+}
+
+/** A sign-in session (MeshiSession). */
+export interface SessionInfo {
+  name: string;
+  user?: string;
+  method: SignInMethod;
+  provider?: string;
+  createdAt: string;
+  lastActivityAt: string;
+  /** When the session ends without activity before. */
+  idleExpiresAt: string;
+  /** When the session ends whatever happens (the absolute limit). */
+  expiresAt: string;
+  address: string;
+  /** The session of the request that asked. */
+  current: boolean;
+}
+
+/** A role a principal holds in some namespaces, and the bindings that give it. */
+export interface RoleGrant {
+  role: Role;
+  /** Namespace names, or ["*"] for all. */
+  namespaces: string[];
+  /** The bindings that give the role; absent for shared tokens and auth mode none. */
+  bindings?: string[];
+}
+
+/** Permissions by namespace; "*" holds those of all namespaces. */
+export type PermissionMap = Record<string, readonly string[]>;
+
+/** GET /api/v1/session: who is signed in, and what they may do. */
+export interface Session {
+  principal: PrincipalInfo;
+  /** null for bearer tokens and auth mode none. */
+  session: SessionInfo | null;
+  permissions: PermissionMap;
+  roles: RoleGrant[];
+}
+
+export interface SessionList {
+  items: SessionInfo[];
+}
+
+/** GET /api/v1/auth/methods: what the sign-in page offers. */
+export interface AuthMethods {
+  /** Sign-in sessions are on for this host: publicURL is set, and this is its host. */
+  sessions: boolean;
+  /** Where sessions are served, when publicURL is set (also on another host). */
+  publicURL?: string;
+  /** The token field is shown. */
+  tokens: boolean;
+  /** Local users are on, with their password policy. */
+  local?: LocalMethod;
+  identityProviders: ProviderButton[];
+}
+
+export interface LocalMethod {
+  minLength: number;
+  maxLength: number;
+  /** letters-and-digits or none. */
+  composition: string;
+}
+
+/** The bundled icons of provider buttons. */
+export type ProviderIcon = 'google' | 'github' | 'microsoft' | 'gitlab' | 'okta' | 'keycloak' | 'key';
+
+export interface ProviderButton {
+  id: string;
+  displayName: string;
+  /** One of ProviderIcon (others may come). */
+  icon: string;
+  /** false: discovery failed or the client secret is missing; shown disabled. */
+  available: boolean;
+  /** /auth/login/<id>; the page adds ?return=<path>. */
+  loginURL: string;
+}
+
+/** What a local sign-in needs next. */
+export type SignInNext = 'done' | 'mfa' | 'mfa-enrollment' | 'password-change';
+
+export interface SignInStep {
+  next: SignInNext;
+  /**
+   * After a sign-in with a recovery code: how many unused codes are left.
+   * Absent otherwise, and from servers that do not say.
+   */
+  recoveryCodesLeft?: number;
+}
+
+/** A code from the authenticator app, or a recovery code. */
+export type MfaAnswer = { code: string } | { recoveryCode: string };
+
+/** A new TOTP secret, to be confirmed with a code. */
+export interface TotpEnrollment {
+  /** The secret in base32, for typing in. */
+  secret: string;
+  /** otpauth://totp/... for the QR code. */
+  otpauthURI: string;
+}
+
+export interface RecoveryCodes {
+  /** Shown once. */
+  recoveryCodes: string[];
+}
+
+export interface EnrollmentConfirmed extends SignInStep, RecoveryCodes {}
+
+export interface PasswordChange {
+  currentPassword: string;
+  newPassword: string;
+  /** The TOTP code, when the user has two-factor authentication. */
+  code?: string;
+}
+
+export interface LogoutAnswer {
+  /** Where to go next to sign out at the identity provider too. */
+  providerLogoutURL?: string;
+}
+
+/** A rule a new password breaks (422 password_policy). */
+export interface PolicyViolation {
+  /** too_short, too_long, invalid, letters_and_digits, common, context or reused. */
+  rule: string;
+  message: string;
 }
 
 export interface ProviderField {
@@ -280,16 +490,56 @@ export interface OperationAnswer {
 export type ErrorCode =
   | 'bad_request'
   | 'unauthorized'
+  | 'invalid_token'
+  | 'invalid_session'
+  | 'session_ended'
+  | 'invalid_credentials'
+  | 'user_disabled'
+  | 'user_inactive'
   | 'forbidden'
+  | 'escalation'
+  | 'self_grant'
+  | 'csrf_header_missing'
   | 'not_found'
   | 'conflict'
+  | 'last_user_admin'
+  | 'misdirected_host'
   | 'invalid'
+  | 'unknown_user'
+  | 'password_policy'
+  | 'too_many_failures'
+  | 'too_many_streams'
   | 'internal'
-  | 'unavailable';
+  | 'unavailable'
+  | 'auth_unavailable';
+
+/** Why a session ended (401 session_ended). */
+export type SessionEndedReason =
+  | 'idle'
+  | 'absolute'
+  | 'signed_out'
+  | 'revoked'
+  | 'evicted'
+  | 'replaced'
+  | 'user_disabled'
+  | 'user_deleted'
+  | 'credentials_changed'
+  | 'token_rotated'
+  | 'key_retired';
 
 export interface ErrorBody {
   /** code is one of ErrorCode (others may come). */
-  error: { code: string; message: string };
+  error: {
+    code: string;
+    message: string;
+    /** 401 session_ended: one of SessionEndedReason. */
+    reason?: string;
+    /** 403 forbidden: the permission and the namespace the request lacked. */
+    permission?: string;
+    namespace?: string;
+    /** 422 password_policy: the rules the new password breaks. */
+    rules?: PolicyViolation[];
+  };
 }
 
 export type WatchEventType = 'ADDED' | 'MODIFIED' | 'DELETED';

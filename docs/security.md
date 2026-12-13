@@ -8,8 +8,10 @@ SPDX-License-Identifier: Apache-2.0
 
 meshi holds the keys to your servers: ISP credentials that can reset
 them, and optionally an SSH key that logs in to them. This page says
-where those secrets are, who can read them, who can make meshi act, and
-how to narrow each of these down. To report a vulnerability, see
+where those secrets are, who can read them, who can make meshi act, how
+people sign in, what meshi records about it, and how to narrow each of
+these down. [Authentication](authentication.md) has the set-up of
+sign-in; this page has what protects it. To report a vulnerability, see
 [the end of this page](#reporting-a-vulnerability).
 
 ## What is at stake
@@ -17,25 +19,70 @@ how to narrow each of these down. To report a vulnerability, see
 | meshi holds or can do | Who gets it |
 |---|---|
 | ISP credentials (Robot web service users, Cloud API tokens) in Secrets | meshi's ServiceAccount reads them; anyone who can read Secrets in the account's namespace |
-| Power operations on every server of every account | the API's `admin` role; anyone who may patch `MeshiHost` objects |
+| Power operations on every server of every account | whoever holds `hosts.operate` in the host's namespace (`hosts.force` for claimed hosts); the shared `admin` token; anyone who may patch `MeshiHost` objects |
 | SSH keys for inspection, which log in to the servers | meshi's ServiceAccount; anyone who can read Secrets in the account's namespace |
-| The inventory: addresses, prices, hardware with serial numbers, contract details | the API's `viewer` and `admin` roles; anyone who may read `MeshiHost` objects |
+| The inventory: addresses, prices, hardware with serial numbers, contract details | whoever holds `inventory.read` in the namespace; both shared tokens; anyone who may read `MeshiHost` objects |
 | Outbound HTTPS to each account's API URL, outbound SSH to the hosts | whoever can create accounts or write their Secrets decides where to |
+| Who may do what in meshi: users, role bindings, `auth.yaml` | user-admins (`access.manage`) through the API; anyone who may write `MeshiRoleBinding` or `MeshiUser` objects, or the ConfigMap `meshi-auth`, in `meshi-system` |
+| The session keyring, local users' password hashes, TOTP seeds and recovery code hashes | meshi's ServiceAccount; anyone who can read Secrets in `meshi-system` |
+| The audit log | your log pipeline, which collects meshi's stderr |
 
 The rest of this page goes through these one by one.
 
+## Sign-in and its threats
+
+Out of the box meshi takes two shared tokens, `admin` and `viewer`. With
+`api.auth.publicURL` set, people sign in as themselves: through an
+identity provider (OpenID Connect, or GitHub over OAuth), or as local
+users with a password and a TOTP code. Role bindings give them roles per
+namespace. In auth mode `none` a proxy in front of meshi does the
+sign-in. [Sign-in methods](authentication.md#sign-in-methods) has the
+details; without `publicURL` nothing of the session machinery runs:
+meshi sets and reads no cookie and makes no objects.
+
+Whoever reaches meshi's address, people with an account at the
+identity provider but no role in meshi, a page on another site in the
+browser of a signed-in person, and people with a role in meshi are the
+ones these defences are for. People with Kubernetes rights in
+`meshi-system` are trusted as much as meshi itself
+([Rights in meshi's namespace](#rights-in-meshis-namespace)).
+
+| Threat | Defence | What remains |
+|---|---|---|
+| Guessing local passwords | Argon2id; a lockout after 10 failures for 30 minutes; a throttle per client address; a list of 100,000 common passwords refused; TOTP required by default | Password spraying below the throttle, slowed by the hash and stopped by the second factor |
+| Locking out a known local user on purpose | Local user names are shown only to holders of `access.read`; a lockout does not end running sessions; provider sign-in is not affected; a user-admin or a Kubernetes reset unlocks; `auth.lockout` names the addresses | Anyone who knows a local user's name can keep it locked, 10 attempts every 30 minutes ([Known limits](#known-limits)) |
+| Learning which user names exist, or which factor was right | One answer for unknown names, wrong passwords, provider users and locked users; a dummy hash for those without a password; the password step answers no sooner than 300 ms; with TOTP required, a wrong password still leads to the code step, which then fails | Timing under heavy load |
+| Guessing shared tokens | At least 32 characters; failures counted per client address, throttled and recorded | None in practice: the length makes guessing impractical |
+| A stolen session (cross-site scripting, a copied cookie, a shared machine) | An `HttpOnly`, `SameSite=Strict` cookie, `Secure` with the `__Host-` prefix on https; a strict CSP without inline scripts; 15 minutes idle, 8 hours absolute; sessions listed with address and times; revocation at once | A copied cookie works from anywhere until one of these ends it. meshi does not bind sessions to addresses, which change on mobile networks and behind proxies |
+| Cross-site request forgery | `http.CrossOriginProtection`; `X-Meshi-CSRF: 1` on every change without a bearer token, sign-in and sign-out included; JSON bodies only; no CORS | None known |
+| Forced sign-in, login CSRF, session fixation | The sign-in routes need the CSRF header; a provider sign-in started from another site is sent to the sign-in page instead; a new session name and secret at every sign-in; the session the browser had is ended; the login state is sealed and bound to `state` | On an `http` loopback `publicURL` (no `__Host-` prefix) any web server on the same machine can read and set meshi's cookies: browsers do not keep cookies apart by port |
+| A `Host` header for another name (DNS rebinding, cache poisoning) | `421 misdirected_host` for names not allowed; redirect URIs come from `publicURL`, never from `Host` | |
+| Open redirects after sign-in or sign-out | The return path must be a path on meshi; the logout target is the provider's `end_session_endpoint` with a fixed `post_logout_redirect_uri`; the sign-in page shows a fixed sentence per error code, never text from the query | |
+| Mix-up of identity providers, code injection | A redirect URI per provider; the provider in the sealed login state must be the callback's; the `iss` response parameter (RFC 9207) checked when the provider sends or announces it; PKCE with S256 and a `nonce` | |
+| Anyone at a big provider signs in | Required restrictions per preset (Google domains, GitHub organizations, the Entra tenant, groups or `restrictedByProvider` for the others); no user and no session without a binding | |
+| A changed email or user name takes over an account | Users are keyed by the provider's subject, compared exactly (Entra's `tid` and `oid`, GitHub's numeric ID); email bindings only where the provider verifies email | |
+| Stale group membership | Groups are read at sign-in and kept in the session; sessions end after 8 hours at most; disabling the user in meshi ends their sessions at once | Up to `sessions.absoluteTimeout` after removal at the provider |
+| Escalation through access management | [The binding rules](#role-bindings-and-escalation); shared tokens never manage access; providers only in the values or `auth.yaml` | Bindings written with kubectl, and group membership at the provider, are outside these rules |
+| Changes behind meshi's back | `auth.external-change` for users and bindings changed outside meshi's API; a MAC on every session record | People with Kubernetes rights in `meshi-system` are trusted |
+| Overwriting meshi's own Secrets through an account | [The Secret guards](#guards-on-meshis-own-secrets) | |
+| Memory and CPU exhaustion | 4 hashes at a time per replica; the throttles; caps on sessions and event streams; server timeouts | |
+| Codes, tokens and secrets in logs | Request logs carry the path, never the query; provider errors are logged by code and status, never by body; [the audit log](#the-audit-log) holds no secret | The Ingress controller's access log holds the callback's query ([Known limits](#known-limits)) |
+| Everyone signed out while the secret store does not answer | The keyring stays in memory; a replica without it answers `503 auth_unavailable`, never `401`, and the UI keeps the session | A replica that starts during the outage serves no sessions until the store answers; bearer tokens work throughout |
+
 ## API tokens
 
-The API and the UI authenticate every request under `/api/v1` with a
-bearer token (`Authorization: Bearer <token>`). There are two tokens,
-one per role, in files under `--tokens-dir` (`/etc/meshi/tokens`):
-`admin` and `viewer`.
+Every request under `/api/v1` authenticates, except the sign-in routes,
+`GET /api/v1/auth/methods` and `/api/v1/openapi.yaml`. Scripts send a
+bearer token (`Authorization: Bearer <token>`). There are two shared
+tokens, one per role, in files under `--tokens-dir` (`/etc/meshi/tokens`):
+`admin` and `viewer`. With `publicURL` set, people sign in instead, and
+the tokens stay for scripts and break-glass.
 
 ### Where they come from
 
 The chart creates the Secret `meshi-api-tokens` in `meshi-system`, with
-a random token under `admin` and one under `viewer`, and mounts it at
-`/etc/meshi/tokens`. Read a token with:
+a random token of 48 characters under `admin` and one under `viewer`,
+and mounts it at `/etc/meshi/tokens`. Read a token with:
 
 ```console
 $ kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d; echo
@@ -44,10 +91,17 @@ $ kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}
 Anyone who can read Secrets in `meshi-system` can read the tokens.
 Keep that right to the people who administer meshi.
 
-A token of your own should be random and long: meshi takes a shorter
-one, but logs `WARNING: the token is short and can be guessed` for a
-token of fewer than 32 characters (`openssl rand -hex 24` makes one of
-48).
+A token of your own must have at least 32 characters (`openssl rand
+-hex 32` makes one of 64). A shorter one turns its role off, and meshi
+logs the ERROR `token file admin has 20 characters; at least 32 are
+required; the role is off` (with its numbers). A file may also hold
+a verifier instead of the token, `sha256:` and the 64 hex digits of the
+token's SHA-256, for a token that is kept elsewhere: then nobody who
+reads the Secret learns the token.
+
+```console
+$ printf '%s' "$TOKEN" | sha256sum | awk '{print "sha256:" $1}'
+```
 
 ### Rotating a token
 
@@ -59,13 +113,17 @@ $ kubectl -n meshi-system patch secret meshi-api-tokens --type merge \
 ```
 
 Kubernetes updates the mounted file within a minute or two, and meshi
-re-reads token files when they change: no restart is needed. From then
-on the old token is refused with `401`, and open event streams
-(`GET /api/v1/events`) of the old token end too, within the 5-second
-token check and the stream's next write or keepalive (25 seconds at
-most); their reconnect gets the `401`. The UI then says `The API did
-not accept the token any more. Sign in again.` and asks for the new
-one.
+re-reads token files when they change (it looks at most every 5
+seconds): no restart is needed. From then on the old token is refused
+with `401`, and open event streams (`GET /api/v1/events`) of the old
+token end too, at the stream's next write or keepalive (25 seconds at
+most); their reconnect gets the `401`. UI sessions made with the old
+token end (`token_rotated`). The UI then says `The API did not accept
+the token any more. Sign in again.` and asks for the new one. Every
+change of a token file is recorded as `auth.tokens.changed`, with the
+first 8 hex digits of the token's SHA-256 (none for a token that is
+refused).
+
 Rotate when someone who knew the token leaves, and when a token may
 have been exposed (pasted into a ticket, a terminal recording, a log).
 
@@ -82,157 +140,509 @@ $ kubectl -n meshi-system patch secret meshi-api-tokens --type json -p '[{"op": 
 
 A chart upgrade keeps the Secret exactly as it is, so a role turned off
 either way stays off ([the chart](helm.md#the-api-tokens)).
+`api.auth.tokens.enabled: false` turns both off (`--tokens-dir=`), when
+people sign in through a provider or as local users.
 
-With both roles off, the API refuses every request; meshi says so in
-its log at startup.
+With both roles off and no sign-in, the API refuses every request; meshi
+says so in its log at startup.
 
 ### What a token is and is not
 
-- A token is shared: everyone with the admin token is `admin`. The
-  operations they request are recorded with `requestedBy: admin`, not
-  with a person's name. For accountability per person, run meshi behind
-  an [authenticating proxy](#behind-an-authenticating-proxy) and keep
-  its access log, or have people use kubectl, whose changes the
-  Kubernetes audit log records with the user's name.
-- The UI keeps the token in the browser tab's `sessionStorage`: it
-  survives a reload and is gone when the tab closes. It is never put in
-  a cookie, so other sites cannot make the browser send it.
-- Tokens are compared in constant time.
+- A token is shared: everyone with the admin token is `admin`. What
+  they do is recorded as `token:admin`, not with a person's name. For
+  accountability per person, let people [sign in](authentication.md)
+  and keep the tokens for scripts and break-glass. Turn the viewer
+  token off when nobody needs it.
+- A token never manages access: users, role bindings and sessions need
+  `access.read` or `access.manage`, which no shared token holds. A
+  token is `admin` or `viewer` in every watched namespace.
+- Without `publicURL`, the UI keeps the token in the browser tab's
+  `sessionStorage`: it survives a reload and is gone when the tab
+  closes. With `publicURL`, a token typed into the UI is exchanged for
+  a session, and the UI forgets it; `api.auth.tokens.uiSignIn: false`
+  hides the token field. A bearer token never makes a cookie.
+- Tokens are compared in constant time; meshi keeps only their SHA-256.
+- `meshi_api_token_uses_total` counts each role's requests. Alert on
+  uses of the admin token where it is break-glass only.
 
 ## Roles
 
-| Role | May |
-|---|---|
-| `admin` | everything: read, add, change and delete accounts (setting and rotating credentials included), label hosts, put them in maintenance, delete them, run every operation |
-| `viewer` | `GET` only: the inventory, accounts (without credentials), the event stream |
+A role is a set of permissions. Bindings give roles to people per
+namespace ([Role bindings](authentication.md#role-bindings)).
 
-A viewer asking for a change gets `403`. The viewer role still sees the
-whole inventory, addresses and serial numbers included; hand it out as
-you would read access to an asset list.
+| Permission | Allows |
+|---|---|
+| `inventory.read` | read hosts, accounts (without credentials), the summary and the event stream |
+| `hosts.operate` | host actions without `force`: refresh, inspect, power operations |
+| `hosts.update` | change a host: labels, settings |
+| `accounts.sync` | start an account's sync |
+| `hosts.force` | operations on hosts a cluster machine has claimed (with `hosts.operate`) |
+| `hosts.delete` | delete hosts |
+| `accounts.write` | create, change and delete accounts, set and rotate their credentials |
+| `access.read` | read users, bindings, sessions, identity providers and the settings |
+| `access.manage` | create and change users and bindings, reset credentials, end other people's sessions, run test sign-ins |
+
+| Role | Permissions |
+|---|---|
+| `viewer` | `inventory.read` |
+| `operator` | `viewer`'s, `hosts.operate`, `hosts.update`, `accounts.sync` |
+| `admin` | `operator`'s, `hosts.force`, `hosts.delete`, `accounts.write` |
+| `user-admin` | `access.read`, `access.manage`; in all namespaces only |
+
+- Lists show only the namespaces where the person holds
+  `inventory.read`. An object in a namespace they cannot read answers
+  `404`, as if it did not exist, and is recorded as `access.denied`
+  (`not_found`).
+- A refusal is `403` with the permission and the namespace that were
+  missing, recorded as `access.denied`.
+- Grants are computed again for every request, and before every event
+  of a stream: a changed binding applies at once.
+- The shared tokens are `admin` or `viewer` in every namespace, never
+  `user-admin`. A viewer still sees the whole inventory, addresses and
+  serial numbers included; hand it out as you would read access to an
+  asset list.
+- In auth mode `none` every request is `admin`'s ([Behind an
+  authenticating proxy](#behind-an-authenticating-proxy)).
+
+## Role bindings and escalation
+
+Bindings come from three places: the chart's `api.auth.roleBindings`
+and `auth.yaml` (configuration bindings, read-only in the API),
+`MeshiRoleBinding` objects made in the UI or the API, and
+`MeshiRoleBinding` objects written with kubectl. A binding names a role,
+namespaces (or `"*"`), subjects (a `User`, a provider's `Group`,
+`Email` or `Subject`), and may expire.
+
+The API holds every change to these rules
+([Rules for changing access](authentication.md#rules-for-changing-access)):
+
+1. **No grant beyond your own permissions** (`403 escalation`). A
+   change is checked against the binding as it is and as it would be.
+   A delete is not checked, as in Kubernetes.
+2. **No change to a binding that names you** (`403 self_grant`).
+3. **The last user-admin stays** (`409 last_user_admin`).
+4. **`user-admin` only in all namespaces**, `["*"]`, in the API and in a
+   validation rule of the CRD.
+5. **No access through someone else's credentials.** A password or
+   two-factor reset needs every permission the target holds, and nobody
+   resets their own credentials this way (`403 forbidden`); a new local
+   user needs every permission existing bindings already give that name
+   (`403 escalation`).
+6. **Names of configuration bindings are reserved** (`409`).
+
+More guards:
+
+- A `User` binding that names no existing user is refused (`422
+  unknown_user`).
+- A first sign-in through a provider never takes the name of a user
+  that a `User` binding names: the new user is called
+  `<provider>-<username>`, then with 4, then 8 hex digits of a hash of
+  the provider and subject.
+- Subjects and user names are compared exactly. Groups and emails are
+  compared after Unicode normalization (NFKC); emails and GitHub's
+  groups also without case, the groups of other providers with it.
+- Resets, unlock, reactivation, **Sign out everywhere** for a user,
+  deleting a user and disabling or enabling one need a reason of 3 to
+  500 characters, which the audit log records. Ending one session of
+  someone else (`DELETE /api/v1/sessions/{name}`) takes no reason.
+- A user's `external` and `type` cannot change once set; a
+  `MeshiSession` cannot change at all.
+
+Bindings written with kubectl skip all of this. meshi records each
+such change as `auth.external-change`, with the actor
+`kubernetes:<field manager>`, and the UI shows the binding's source.
+
+### The shared admin token's limits
+
+The admin token is a break-glass for the inventory, not for access: it
+cannot list, create or change users, bindings or sessions, and cannot
+sign anyone out. When nobody can manage access any more, the way back is
+a configuration binding in the values or a reset through Kubernetes
+([Nobody can manage access](authentication.md#nobody-can-manage-access)).
+
+## Sessions
+
+With `publicURL` set, a sign-in makes a session: a `MeshiSession` object
+in `meshi-system`, and a cookie in the browser.
+
+### Cookies
+
+| Cookie | `SameSite` | Lifetime | Holds |
+|---|---|---|---|
+| `__Host-meshi-session` | `Strict` | until the browser closes; the server ends it at its limits | `v1.<session name>.<secret>`; the secret is 32 random bytes |
+| `__Host-meshi-login` | `Lax` | 10 minutes | the sealed state of a provider sign-in: provider, `state`, `nonce`, PKCE verifier, return path, the session it replaces |
+| `__Host-meshi-step` | `Strict` | 10 minutes | the sealed state of a local sign-in between its steps |
+
+- Every cookie is `HttpOnly`, `Path=/`, without `Domain`, and `Secure`
+  with the `__Host-` prefix when `publicURL` is `https`: no other host,
+  sibling host names included, can set or read them. With an `http`
+  `publicURL` on `localhost`, `127.0.0.1` or `[::1]` (for a
+  port-forward) the names lose the prefix (`meshi-session`) and the
+  cookies lose `Secure`.
+- The login cookie is `Lax` because the provider sends the browser back
+  with a top-level navigation from its own site.
+- Sealed cookies are AES-256-GCM with a random nonce, under a key of the
+  [keyring](#the-keyring); the cookie's name is part of the
+  authenticated data, so one cannot stand in for another, and the
+  sealed time must be under 10 minutes old.
+- meshi reads cookies only on the host of `publicURL`. On any other
+  name, a port-forward for example, it neither sets nor reads them.
+- A sign-out removes the cookie and ends the session on the server. meshi
+  sends no `Clear-Site-Data`.
+
+### The session record
+
+The `MeshiSession` holds who signed in, how (method, provider, groups,
+whether a second factor was used), when, from which address, the key
+that signs it, and a verifier: the SHA-256 of the cookie's secret. The
+secret itself is never stored. A MAC (HMAC-SHA256 under the keyring's
+`session-mac` subkey) covers the name and the whole spec, and a second
+MAC covers the last activity, which meshi writes at most every 30
+seconds. Someone who changes or copies a record through the Kubernetes
+API, to lengthen a session or give it other groups, breaks its MAC: the
+session is refused with `401 invalid_session` and recorded as
+`session.mac_invalid` on every request. The log has a WARNING, `a
+session record fails its MAC; it was not written by meshi`, at most once
+a minute per replica, with `skipped`, the count of the ones in between.
+
+### Checks on every request
+
+A request with the session cookie, on the host of `publicURL`, passes
+when:
+
+1. the value parses, and the record exists: in the cache, or, for a
+   session made less than 60 seconds ago on another replica, read from
+   the Kubernetes API (at most 20 such reads a second per replica; past
+   that `503 auth_unavailable`, never `401`);
+2. the secret's SHA-256 is the record's verifier, compared in constant
+   time;
+3. the record's key is in the keyring, and its MAC holds;
+4. neither the idle nor the absolute limit has passed;
+5. the user exists with the same UID, is enabled and active, and has
+   not changed password or two-factor since (for a session made less
+   than 60 seconds ago, a user the cache does not have yet, or has as
+   they were before the sign-in, is read from the Kubernetes API, within
+   the same limit); for a token session, the token is still the same.
+
+Otherwise the answer is `401`: `invalid_session` for a value that does
+not hold, `session_ended` with a reason (`revoked`, `key_retired`,
+`absolute`, `idle`, `user_deleted`, `user_disabled`,
+`credentials_changed`, `token_rotated`) for a session that ended.
+Failed cookies count toward the [throttle](#throttles-and-lockout) of
+the address, made-up names of recent sessions included.
+
+What cannot be checked (no keyring yet, a cache that does not answer)
+is `503 auth_unavailable`. The UI keeps the session and tries again.
+
+### Limits and revocation
+
+| Setting (`api.auth.sessions.`) | Default | Range |
+|---|---|---|
+| `idleTimeout` | `15m` | `1m`–`8h` |
+| `absoluteTimeout` | `8h` | `15m`–`24h` |
+| `maxPerUser` | `5` | 1–50; a new session ends the oldest |
+| `keyRotationInterval` | `720h` | `24h`–`8760h` |
+
+- Only changes and `POST /api/v1/session/activity` count as activity;
+  reads and the event stream do not.
+- A token exchanged in the UI makes a session of its own, at most 50
+  per token role.
+- Sign-out, **End** in the user's list of sessions, **Sign out
+  everywhere** for a user, disabling or deleting a user, and a change of
+  their credentials end sessions on every replica within about a
+  second.
+- A new sign-in in the same browser ends the session the browser had
+  (`replaced`), also when the provider's answer arrives at another
+  replica.
+- Event streams are capped: 10 per session, 50 per shared token role,
+  50 per client address in auth mode `none`, 500 per replica (`429
+  too_many_streams`). A stream checks its session before every event
+  and ends with it.
+
+### Local sign-in steps
+
+Name and password, then the code (or its set-up), then a new password
+when the current one is temporary or too old. Between the steps the
+browser carries the sealed step cookie; a step without it, or with one
+older than 10 minutes, is `401 invalid_session`. The code comes before
+the password change, so a reset that kept TOTP cannot skip it.
+
+- Passwords: Argon2id (m=19456 KiB, t=2, p=1), or PBKDF2-HMAC-SHA256
+  with 600,000 iterations where FIPS-approved algorithms are required.
+  At most 4 hashes run at once per replica; a sign-in that waits more
+  than 2 seconds gets `503` with `Retry-After: 2`.
+- The password policy and its floors from PCI DSS v4.0.1 and NIST SP
+  800-63B-4 are in [The password policy](authentication.md#the-password-policy).
+  A setting weaker than its floor is accepted with a WARNING and counted
+  in `meshi_auth_config_below_floor`.
+- TOTP (RFC 6238): SHA-1, 6 digits, 30-second steps, one step of drift,
+  a 20-byte seed. The last step used is kept in the user's status, so a
+  code works once across replicas.
+- 10 recovery codes of 75 random bits each, stored as hashes, each
+  usable once.
+- A dummy hash is checked for unknown names, provider users, locked
+  users and users without a password, so they take as long as a wrong
+  password.
+- Once the password is right, meshi reads the user from the Kubernetes
+  API, not from its cache, and so does every later step: a reset, a
+  lockout or a disable made a moment ago on another replica counts. A
+  reset or a disable between the last check and the end of the sign-in
+  makes it start again (`401 invalid_session`).
+
+### Provider sign-in
+
+The browser goes to the provider with `state`, `nonce` and PKCE (S256),
+which the sealed login cookie keeps. On the way back meshi checks the
+cookie, the provider, `state` and `iss`; redeems the code; verifies the
+ID token (signature, issuer, audience, expiry, `nonce`, `azp`, `iat`,
+and `auth_time` with `maxAuthAge`, `amr` with `requireMFA`, `acr` with
+`requireACR`), userinfo when it reads it (`sub` equal to the ID
+token's; for a signed answer, `iss` the issuer and `aud` naming meshi's
+client ID when they are there) and the provider's own claims; and
+applies the restrictions. [What meshi checks](authentication.md#what-meshi-checks)
+lists every check. meshi keeps no provider token: the session holds the
+groups read at sign-in, and GitHub's token is revoked after use. A start
+from another site (`Sec-Fetch-Site` other than `same-origin` or `none`)
+is sent to the sign-in page instead, so another site cannot sign a
+person in silently.
+
+## Cross-site requests
+
+A page on another site can make the browser send requests to meshi, and
+the browser adds cookies, whether meshi's own or a proxy's in front of
+it. meshi refuses such requests when they change something (every
+method but `GET`, `HEAD` and `OPTIONS`), on every path, sign-in and
+sign-out included:
+
+- **The origin check** (Go's `http.CrossOriginProtection`) refuses a
+  request whose `Sec-Fetch-Site` is neither `same-origin` nor `none`
+  (`same-site` too: a sibling host name is another origin), or, from
+  browsers without that header, whose `Origin` is not the request's
+  host. The origin of `publicURL` is trusted, so a proxy that rewrites
+  `Host` does not break the UI. Refused with `403 forbidden`.
+- **The CSRF header.** The request must carry `X-Meshi-CSRF: 1`, unless
+  meshi is in auth mode `token` and the request has an `Authorization`
+  header (a bearer token's request, whose cookies are not read). A page
+  on another origin cannot add the header without a CORS preflight,
+  and meshi answers none. In auth mode `none` the header is required on
+  every change, `Authorization` or not, since the proxy may add
+  `Authorization` to a browser's requests too. Refused with `403
+  csrf_header_missing`.
+
+Bodies are JSON only. Reads are not refused, but meshi sends no CORS
+headers, so a page on another origin cannot read the answers, and the
+CSP and `X-Frame-Options` below keep it from framing the UI. Every
+refusal is recorded as `access.denied`: the first 10 per address and
+minute one by one, the rest with their count.
+
+Scripts with a bearer token need nothing more. Scripts in auth mode
+`none` add `-H 'X-Meshi-CSRF: 1'`.
+
+## The Host check
+
+meshi answers only the host names it knows: those of `--allowed-hosts`
+and the host of `publicURL`. The chart fills `--allowed-hosts` with the
+Service's names, `localhost`, `127.0.0.1`, `::1`, the Ingress hosts and
+`api.allowedHosts`. A request for another name gets `421
+misdirected_host`. This stops DNS rebinding, where a web page makes the
+browser send requests to meshi under the page's own host name.
+`/healthz` and `/readyz` are not checked, since the kubelet asks by
+address. An empty `--allowed-hosts`, possible only without the chart,
+turns the check off.
+
+## Throttles and lockout
+
+| Throttle | Limit | Kept | Answer |
+|---|---|---|---|
+| Failed authentications per client address: bearer tokens, session cookies, passwords, codes | `api.auth.throttle.failuresPerAddress` (30, from 5 to 1000) in 10 minutes; an IPv6 address counts with its /64, one in the well-known NAT64 prefix `64:ff9b::/96` as its IPv4 address | in each replica's memory | `429 too_many_failures` with `Retry-After` |
+| Password attempts per user name, known or not | 1 a second | in each replica's memory | `429 too_many_failures` |
+| Provider sign-in starts per client address | 30 a minute; an IPv6 address counts with its /64, one in the well-known NAT64 prefix `64:ff9b::/96` as its IPv4 address | in each replica's memory | back to the sign-in page with `too_many_failures` |
+| Lockout of a local user | `local.lockout.attempts` (10) failures, then locked for `local.lockout.duration` (30 minutes) | in the user's status, shared by every replica | the same answer as a wrong password |
+
+- Requests with a working token or session are not throttled: the
+  throttle slows guessing, it does not lock out people who hold a
+  working credential.
+- The client address is the connection's peer, or, when the peer is in
+  `api.trustedProxies`, the right-most address in `X-Forwarded-For`
+  that is not a trusted proxy. Behind an Ingress without
+  `trustedProxies`, every client is the Ingress controller's address and
+  shares its throttle: set `api.trustedProxies` to the controller's
+  pods.
+- A network's own NAT64 prefix, such as `64:ff9b:1::/48`, counts by /64
+  like any IPv6 address, so its IPv4 clients can share a throttle.
+- A lockout does not end running sessions, and the count goes back to
+  0 only after a complete sign-in. A user-admin unlocks early (with a
+  reason), and so does a reset through Kubernetes.
+- Throttled addresses are recorded as `auth.throttled`, lockouts as
+  `auth.lockout`, and both are counted (`meshi_auth_throttled_total`
+  with `kind` `address`, `user` or `provider_start`,
+  `meshi_auth_lockouts_total`).
+
+## The keyring
+
+The keyring is the Secret `meshi-auth-keyring` in `meshi-system`, key
+`keys`: at most three random keys of 32 bytes, named `k-<ULID>`. meshi
+derives a subkey per purpose from each key with HKDF-SHA256: the MACs of
+session records and of their activity, the sealed login and step
+cookies, the fingerprints of shared tokens in token sessions, and the
+hash of unknown names in the audit log.
+
+- **Across replicas.** Every replica reads the keyring again every 30
+  seconds when it changed, and at once (at most once a second) when it
+  meets a key it does not know. The first replica that finds no keyring
+  makes one (`keyring.created`).
+- **Rotation.** The leader adds a key every
+  `sessions.keyRotationInterval` (30 days), and the oldest of three
+  leaves (`keyring.rotated`). A new key is used only 90 seconds after it
+  was made, so every replica knows it first. Sessions signed with a
+  retired key end (`key_retired`); with the defaults, no session lives
+  that long.
+- **After a leak.** Delete the Secret, and the sessions: every replica
+  makes or reads a new keyring and everyone is signed out
+  ([Rotating the keyring](authentication.md#rotating-the-keyring)).
+- **When the store does not answer**, the keyring stays in memory and
+  nobody is signed out. A replica that never read one answers `503
+  auth_unavailable`.
+- `meshi_auth_keyring_newest_key_age_seconds` and
+  `meshi_auth_keyring_stale_seconds` show its age and how long a replica
+  has not been able to read it.
+
+## The audit log
+
+meshi writes one JSON line per event to its stderr, from the logger
+named `audit`, always, in auth mode `none` too, and whatever
+`--zap-log-level` says:
+
+```json
+{"level":"info","logger":"audit","msg":"auth.login.success","time":"2026-12-12T09:14:03Z","event":"auth.login.success","outcome":"success","actor":{"name":"user:alice","kind":"User","method":"oidc","provider":"corp","session":"s-01jf2k8q3v6zq3m0c1n9w4t7xb"},"source":{"address":"203.0.113.7"},"requestID":"4f1c9a7e2b6d8035"}
+```
+
+Every event has `time` (UTC), `event`, `outcome`, `actor` (name, kind,
+method, provider, session), `source` (the client address), the
+`requestID` that error pages show, and where it applies `target` (kind,
+namespace, name), `reason` (a code, or the reason a person gave) and
+`details`. Collect the lines with your log pipeline (`logger` is
+`audit`) and keep them where meshi's administrators cannot change them.
+
+### Events
+
+| Events | Recorded when |
+|---|---|
+| `audit.started`, `audit.stopping` | meshi starts and stops |
+| `auth.login.success`, `auth.login.failure` | a sign-in, with method, provider and reason code |
+| `auth.mfa.success`, `auth.mfa.failure`, `auth.recovery_code.used` | the code step of a local sign-in |
+| `auth.mfa.enrolled`, `auth.mfa.reset`, `auth.recovery_codes.renewed`, `auth.password.changed`, `auth.password.reset` | credentials changed, with the reason a person gave |
+| `auth.lockout`, `auth.unlock` | a local user locked and unlocked |
+| `auth.token.failure`, `auth.session.failure` | a bearer token or session cookie that failed: the first 10 per address and minute one by one, the rest with their count |
+| `auth.tokens.changed` | a token file appeared, changed, went away or was refused |
+| `auth.token.session` | a token exchanged for a UI session |
+| `auth.throttled` | the first refusal of an address per window, then the count |
+| `auth.unavailable` | the keyring or a user's Secret could not be read, once a minute while it lasts |
+| `auth.provider.tested` | a test sign-in by a user-admin |
+| `auth.identity_conflict` | a provider sign-in whose user name was taken |
+| `auth.config.loaded`, `auth.config.rejected` | `auth.yaml` read, with its SHA-256 and the settings below their floor |
+| `auth.external-change` | a user or binding changed outside meshi's API, with the field manager |
+| `session.created`, `session.ended`, `session.mac_invalid` | sessions, with the reason they ended |
+| `user.created`, `user.updated`, `user.deleted`, `user.disabled`, `user.enabled`, `user.deactivated`, `user.reactivated` | users |
+| `binding.created`, `binding.updated`, `binding.deleted` | role bindings, before and after |
+| `keyring.created`, `keyring.rotated` | the keyring, with key IDs only |
+| `bootstrap.created`, `bootstrap.used`, `bootstrap.expired` | the first administrator's password |
+| `access.denied` | every `403`, and every `404` for a namespace the person cannot read |
+| `api.write` | every change to accounts and hosts, done or not |
+| `api.read` | every read, with `api.auth.audit.reads: true` only |
+
+### What is never recorded
+
+- No password, code, recovery code, token, cookie value, client secret
+  or provider token is in an event; the keyring's keys appear by ID
+  only. A test seeds secrets through every sign-in path and searches
+  logs, audit lines, answers and objects for them.
+- A user name that matches no user is recorded as `hmac:` and 16 hex
+  digits (HMAC-SHA256 under the keyring's `audit-name` subkey), because
+  people type their password into the name field by mistake. The same
+  mistyped name gives the same hash, so repeated attempts can be
+  grouped.
+- The source is the client address only. meshi does not read or record
+  the header in which browsers name themselves, neither in the audit
+  log nor in the session's record.
+- Request logs carry the path, never the query.
+
+When meshi cannot write an event, it counts it in
+`meshi_audit_write_errors_total` and goes on serving: alert on that
+metric.
+
+### PCI DSS v4.0.1 requirement 10.2
+
+| Requirement | What meshi records |
+|---|---|
+| 10.2.1.1 individual user access to cardholder data | meshi holds no cardholder data. With `audit.reads`, every read is recorded |
+| 10.2.1.2 actions by anyone with administrative access | every write (`api.write`), every change of users and bindings, with the person. Reads only with `audit.reads: true`; set it where an assessor asks for reads too |
+| 10.2.1.3 access to audit logs | outside meshi: your log system |
+| 10.2.1.4 invalid logical access attempts | `auth.login.failure`, `auth.mfa.failure`, `auth.token.failure`, `auth.session.failure`, `access.denied`, `session.mac_invalid`. Past the first 10 a minute per address, failures are recorded as a count with address and minute, which may not be detail enough for every assessor |
+| 10.2.1.5 changes to identification and authentication credentials | `user.*`, `binding.*`, `auth.password.*`, `auth.mfa.*`, `keyring.*`, `auth.tokens.changed`, `auth.config.loaded` |
+| 10.2.1.6 initialization, stopping or pausing of the audit logs | `audit.started`, `audit.stopping` |
+| 10.2.1.7 creation and deletion of system-level objects | accounts and hosts (`api.write`), users, bindings, the keyring |
+| 10.2.2 user, type of event, date and time, success or failure, origin, affected component | `actor`, `event`, `time`, `outcome`, `source`, `target` in every event |
 
 ## Behind an authenticating proxy
 
-`--auth-mode none` turns token checks off: every request is `admin`'s,
-and `GET /api/v1/info` answers `"authMode": "none"`. Use it **only**
-behind a proxy that authenticates people (single sign-on), and make
-sure nothing but that proxy can reach meshi. Without the second part,
-any pod in the cluster can call meshi's Service as admin. The chart
-holds you to it: with `api.auth.mode: none` it refuses to render
+`--auth-mode none` turns authentication off: every request is
+`admin`'s, and `GET /api/v1/info` answers `"authMode": "none"`. Use it
+**only** behind a proxy that authenticates people (single sign-on), and
+make sure nothing but that proxy can reach meshi. Without the second
+part, any pod in the cluster can call meshi's Service as admin. The
+chart holds you to it: with `api.auth.mode: none` it refuses to render
 unless `networkPolicy.enabled` is set and `networkPolicy.apiFrom` names
 who may reach the API port (your proxy), or you set
 `api.auth.allowUnrestrictedNone: true` because something else (a
-service mesh's policy) limits who reaches meshi.
+service mesh's policy) limits who reaches meshi. The chart also refuses
+`publicURL` in this mode.
 
-Do not port-forward to meshi in this mode: a port-forward skips the
-proxy, and while it runs every program on your machine, and any web
-page open in your browser (by DNS rebinding), can act as admin. The
-chart's notes say to open the UI through the proxy.
+- Everyone the proxy lets through is admin: there is no viewer in this
+  mode, so restrict the proxy to the people who may operate servers.
+- `api.auth.proxyUserHeader` names the header in which the proxy names
+  the person. meshi reads it only from addresses in
+  `api.trustedProxies` and records the person as `proxy:<name>` in the
+  audit log and in `requestedBy`; it gives no role. Without it, every
+  request is `anonymous` in the audit log.
+- Every change needs `X-Meshi-CSRF: 1`, so a proxy's cookie cannot be
+  used from another site, sibling host names included.
+- Do not port-forward to meshi in this mode: a port-forward skips the
+  proxy, and while it runs every program on your machine, and any web
+  page open in your browser that gets past the [Host check](#the-host-check),
+  can act as admin. The chart's notes say to open the UI through the
+  proxy.
 
-A sketch with [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/)
-in front of meshi:
-
-```yaml
-# oauth2-proxy's container in its Deployment (namespace meshi-system)
-containers:
-  - name: oauth2-proxy
-    image: quay.io/oauth2-proxy/oauth2-proxy:<version>
-    args:
-      - --http-address=0.0.0.0:4180
-      - --upstream=http://meshi.meshi-system.svc.cluster.local:80/
-      - --provider=oidc
-      - --oidc-issuer-url=https://sso.example.com/realms/ops
-      - --client-id=meshi
-      - --redirect-url=https://meshi.example.com/oauth2/callback
-      - --email-domain=*
-      - --allowed-group=meshi-admins
-      - --cookie-secure=true
-      - --reverse-proxy=true
-    env:
-      - name: OAUTH2_PROXY_CLIENT_SECRET
-        valueFrom: {secretKeyRef: {name: oauth2-proxy, key: client-secret}}
-      - name: OAUTH2_PROXY_COOKIE_SECRET
-        valueFrom: {secretKeyRef: {name: oauth2-proxy, key: cookie-secret}}
-    ports:
-      - containerPort: 4180
-```
-
-The Ingress for `meshi.example.com` points at oauth2-proxy's Service,
-not at meshi's. Run meshi with `--auth-mode none` (see the [chart's
-values](../charts/meshi/README.md)), and let only oauth2-proxy reach
-meshi's API port:
-
-```yaml
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: meshi-api-from-proxy
-  namespace: meshi-system
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/name: meshi
-  policyTypes: [Ingress]
-  ingress:
-    - from:
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/name: oauth2-proxy
-      ports:
-        - port: 8080
-```
-
-Check the labels with `kubectl -n meshi-system get pods --show-labels`
-and adjust the selectors to yours. If Prometheus scrapes meshi's
-metrics, allow its namespace on port 8082 in a second rule.
-
-Everyone the proxy lets through is admin: there is no viewer in this
-mode, so restrict the proxy to the people who may operate servers
-(`--allowed-group` above). Scripts go through the proxy too (oauth2-proxy
-accepts the identity provider's tokens with `--skip-jwt-bearer-tokens`).
-
-A proxy that signs people in with a cookie can, depending on the
-cookie's `SameSite` setting, let the browser send that cookie with
-requests that a page on another site makes. `SameSite` does not help
-against sibling host names: a page on `wiki.example.com` is the same
-site as `meshi.example.com`, and the browser sends a `SameSite=Lax` or
-`Strict` cookie with its requests. So meshi refuses itself changes
-(any method but `GET`, `HEAD` and `OPTIONS`) that the browser marks as
-coming from another origin, `Sec-Fetch-Site: cross-site` or
-`same-site`, with `403`. Reads are not refused, but meshi sends no CORS
-headers, so a page on another origin cannot read the answers, and the
-CSP and `X-Frame-Options` below keep it from framing the UI. Browsers
-too old to send `Sec-Fetch-Site` get no such check: keep the proxy's
-cookie `SameSite=Lax` or `Strict` (oauth2-proxy:
-`--cookie-samesite=lax`), and give meshi a host name whose siblings
-you trust.
-
-You can also keep token mode behind the proxy: the proxy decides who
-reaches meshi, the token what they may do. Then the proxy must pass the
-browser's `Authorization` header to meshi unchanged; oauth2-proxy's
-`--pass-authorization-header` replaces it with the identity provider's
-token, so leave that off.
+[Auth mode none behind oauth2-proxy](authentication.md#auth-mode-none-behind-oauth2-proxy)
+has the set-up with oauth2-proxy. You can also keep token mode behind a
+proxy: the proxy decides who reaches meshi, the token or the session
+what they may do. Then the proxy must pass the browser's `Authorization` header to
+meshi unchanged, or none at all.
 
 ## TLS
 
 meshi serves plain HTTP on `--api-bind-address` (`:8080`). Bearer
-tokens and, when you add accounts, ISP credentials and SSH private keys
-travel in its requests, so never expose it without TLS:
+tokens, session cookies, passwords and, when you add accounts, ISP
+credentials and SSH private keys travel in its requests, so never
+expose it without TLS:
 
 - **port-forward** (`kubectl -n meshi-system port-forward svc/meshi
   8080:80`) is fine: the connection runs through the Kubernetes API
   server's TLS.
 - **An Ingress** terminates TLS for everyone else, with a certificate
-  from cert-manager or your own. Set `Strict-Transport-Security` there;
-  meshi does not, as it does not see TLS.
+  from cert-manager or your own. With an `https` `publicURL`, meshi
+  sends `Strict-Transport-Security: max-age=31536000` on the answers for
+  that host (not for the Service's names, which are plain HTTP inside
+  the cluster).
 - Inside the cluster, from the Ingress controller to meshi, traffic is
   plain HTTP. Use your service mesh's mutual TLS if your policy asks
   for encryption there too.
 
 Serve meshi at the root of a host name of its own
 (`https://meshi.example.com/`), not under a path of another
-application: the UI's files are served from `/`, and a host name of its
-own keeps other applications' scripts away from the token in the
-browser's storage. [Installation](install.md) shows the Ingress.
+application: the UI's files are served from `/`, the `__Host-` cookies
+need `Path=/`, and a host name of its own keeps other applications'
+scripts away from the UI. [Installation](install.md) shows the Ingress.
 
 ## Browser security headers
 
@@ -243,11 +653,14 @@ Every answer carries:
 | `Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'` | The UI runs only scripts from meshi itself (no inline or third-party scripts), talks only to its own origin, and cannot be embedded in another page. |
 | `X-Frame-Options: DENY` | No framing, for browsers that ignore `frame-ancestors`. |
 | `X-Content-Type-Options: nosniff` | Files are used only as the type they are served as. |
-| `Referrer-Policy: no-referrer` | Links out of the UI do not reveal meshi's address. |
-| `Cache-Control: no-store` (API) | Inventory answers are not kept by browsers or proxies. |
+| `Referrer-Policy: no-referrer` | Links out of the UI do not reveal meshi's address; the callback's query does not travel on. |
+| `Cache-Control: no-store` (`/api`, `/auth`, `/healthz`, `/readyz`) | Answers are not kept by browsers or proxies. |
+| `Strict-Transport-Security: max-age=31536000` (the host of an `https` `publicURL`) | Browsers use https only for that host. |
 
 The UI's hashed assets (`/assets/`) are cached for long, `index.html`
-is revalidated on every load.
+is revalidated on every load. The server gives a request 10 seconds for
+its headers and refuses headers over 64 KiB, and closes idle
+connections after 2 minutes.
 
 ## Kubernetes RBAC
 
@@ -264,14 +677,16 @@ more:
 | `""` | `secrets` | get, create, update, patch, delete | Read the credentials and SSH key Secrets the accounts name; create, rotate and delete the Secrets the API manages. |
 | `""`, `events.k8s.io` | `events` | create, patch | Events about accounts, hosts and operations, and about its leader election. |
 | `coordination.k8s.io` | `leases` | get, list, watch, create, update, patch, delete | Leader election, in `meshi-system`. |
+| `auth.meshi.zhurko.de` | `meshiusers`, `meshirolebindings`, `meshisessions` (and their status, and users' finalizers) | get, list, watch, create, update, patch, delete | Sign-in, in `meshi-system` only, with the Role `meshi-auth`; only when sessions can be on |
+| `""` | `secrets` in `meshi-system` | get, create, update, patch, delete | The keyring, local users' credentials, the bootstrap and reset passwords, client secrets; in the Role `meshi-auth` |
 
 `helm get manifest meshi -n meshi-system` shows the exact roles.
 
-**Secrets.** meshi reads a Secret only by name, when an account names
-it, and never lists or watches Secrets: its cache holds none. But the
-right to `get` Secrets is a right to read any Secret it can name. Where
-the chart grants it cluster-wide, whoever can act as meshi's
-ServiceAccount can read every Secret in the cluster. So:
+**Secrets.** meshi reads a Secret only by name, when an account or
+`auth.yaml` names it, and never lists or watches Secrets: its cache
+holds none. But the right to `get` Secrets is a right to read any Secret
+it can name. Where the chart grants it cluster-wide, whoever can act as
+meshi's ServiceAccount can read every Secret in the cluster. So:
 
 - Treat `meshi-system` as a privileged namespace: only meshi's
   administrators may create pods there, exec into them or read Secrets
@@ -292,9 +707,10 @@ do: rights come from RBAC. To narrow those as well, grant meshi's rules
 with a Role and RoleBinding in each watched namespace (and the lease
 rule in `meshi-system`) instead of a ClusterRole. The [chart's
 values](../charts/meshi/README.md) say what the chart does: with
-`watchNamespaces`, it makes those Roles by itself. The API, too, keeps
-to the watched namespaces: reads elsewhere find nothing, and changes,
-deletions, syncs and actions on objects there answer `404`.
+`watchNamespaces` and `rbac.scope: auto`, it makes those Roles by
+itself. The API, too, keeps to the watched namespaces: reads elsewhere
+find nothing, and changes, deletions, syncs and actions on objects there
+answer `404`. Role bindings narrow it further, per person.
 
 The chart grants these rights to the ServiceAccount it makes, or, with
 `serviceAccount.create: false`, to the one `serviceAccount.name` names;
@@ -311,10 +727,10 @@ such:
 | `get`, `list` `meshihosts`, `meshiaccounts` | read the inventory and the accounts' settings (not their credentials) |
 | `patch`, `update` `meshihosts` | request any operation by annotating a host, power operations on claimed hosts included (with `force`) |
 | `patch` `meshihosts/status` | clear a host's recorded SSH host key, so that the next inspection trusts whatever key the server presents |
-| `create`, `update` `meshiaccounts` | make meshi read any Secret of the namespace by name, use it as ISP credentials or as an SSH key, and inspect servers with it |
+| `create`, `update` `meshiaccounts` | make meshi read any Secret of the namespace by name (except meshi's own), use it as ISP credentials or as an SSH key, and inspect servers with it |
 | `create`, `update` `secrets` in an account's namespace | change where meshi sends that account's requests ([the `url` setting](#the-url-setting-and-outbound-requests)) |
 | `delete` `meshiaccounts` | remove an account and all its hosts from the inventory |
-| `get` `secrets` in `meshi-system` | read the API tokens |
+| `get` `secrets` in `meshi-system` | read the API tokens, the keyring, password hashes, TOTP seeds and temporary passwords |
 | create pods or `pods/exec` in `meshi-system` | act as meshi's ServiceAccount |
 
 Give create and update rights on `MeshiAccount` objects only to people
@@ -332,22 +748,49 @@ rules:
     verbs: ["get", "list", "watch"]
 ```
 
+### Rights in meshi's namespace
+
+With sign-in on, these rights in `meshi-system` equal full control of
+meshi, and of every server it can reach. Kubernetes does not check what
+meshi's API checks:
+
+| A user who may | can |
+|---|---|
+| write `meshirolebindings` (the ClusterRole `meshi-auth-binding-editor`) | give anyone any role, themselves included |
+| create `meshiusers` | make a provider user for a chosen subject, who gets the bindings that name that user |
+| write the ConfigMap `meshi-auth` | change `auth.yaml`: providers, configuration bindings, the password policy |
+| `get` `secrets` | read everything in the table above, and the client secrets |
+| exec into meshi's pods, or change its Deployment | act as meshi |
+
+The chart's ClusterRoles `meshi-auth-admin`, `meshi-auth-viewer` and
+`meshi-auth-binding-editor` are for people who manage access with
+kubectl ([Rights in meshi's namespace](authentication.md#rights-in-meshis-namespace)).
+`meshi-auth-admin` reads only the Secrets `meshi-auth-keyring` and
+`meshi-auth-bootstrap`. Prefer the API: it checks escalation and
+records the person.
+
 ## Secrets
 
 | Secret | Namespace | Holds | Read by |
 |---|---|---|---|
-| `meshi-api-tokens` | `meshi-system` | the `admin` and `viewer` API tokens | meshi, from its mounted files |
+| `meshi-api-tokens` | `meshi-system` | the `admin` and `viewer` API tokens, or their verifiers | meshi, from its mounted files |
+| `meshi-auth-keyring` | `meshi-system` | the [keyring](#the-keyring), key `keys` | meshi |
+| `meshi-auth-users-<uid>` | `meshi-system` | a local user's password hash and earlier hashes, TOTP seed and recovery code hashes (`password`, `history`, `totp`, `recovery`) | meshi |
+| `meshi-auth-bootstrap` | `meshi-system` | the first administrator's temporary password (`username`, `password`, `expiresAt`, `uid`), until it is used or expires | meshi; the person who installs meshi |
+| `meshi-auth-resets-<uid>` | `meshi-system` | a temporary password after a reset through Kubernetes, owned by the user | meshi; the person who reset |
+| client secrets of identity providers | `meshi-system` | what `clientSecretRef` names | meshi, every 5 minutes |
 | an account's credentials (`robot-main-credentials`) | the account's | `login`, `password` or `token`, optional `url` | meshi's sync worker and host controller, on every sync and operation |
 | an account's SSH key (`robot-main-ssh`, type `kubernetes.io/ssh-auth`) | the account's | `ssh-privatekey` | meshi's host controller, for each inspection |
 
 - **Never returned.** The API answers with the name of an account's
   Secret, never its contents. Credentials and SSH keys go into meshi
   (when you add or rotate them in the UI or the API), never out of it.
+  Temporary passwords are shown once.
 - **Never logged.** At debug level meshi logs each call to an ISP's API
   with its method, URL and answer status, never its headers, so never
-  the credentials they carry; it never logs Secret data or private
-  keys.
-- **Managed Secrets.** Secrets the API creates are labeled
+  the credentials they carry; it never logs Secret data, private keys,
+  passwords, codes, tokens or cookies.
+- **Managed Secrets.** Secrets the API creates for accounts are labeled
   `meshi.zhurko.de/managed-by: meshi` and `meshi.zhurko.de/account`, and
   owned by their account; they are deleted with it. Removing an
   account's inspection through the API deletes only the `<name>-ssh`
@@ -358,6 +801,30 @@ rules:
   operations through meshi are then impossible, whatever happens to
   meshi. A Robot web service user has the rights of the web service,
   resets included. See [ISP accounts](accounts.md).
+- **TOTP seeds** are stored as they are, since meshi needs them to check
+  codes; passwords and recovery codes only as hashes. Encryption at rest
+  for Secrets ([above](#what-meshis-serviceaccount-may-do)) protects the
+  seeds in etcd.
+
+### Guards on meshi's own Secrets
+
+The Secrets meshi writes for itself (the keyring, users' credentials,
+the bootstrap and reset passwords) carry the label
+`meshi.zhurko.de/system-secret: "true"` and the annotation
+`meshi.zhurko.de/system-item`. So that nobody can point an account at
+them, or plant one of them:
+
+- An account whose `existingSecret` names a Secret with that label is
+  refused by the API (`422`), and the controllers refuse it too (reason
+  `SecretNotAllowed`), for credentials and the inspection key alike.
+- A Secret with one of their names but without both marks, made in
+  advance by someone with rights in `meshi-system`, is neither read nor
+  written; meshi logs an ERROR that names it.
+- A provider's `clientSecretRef` may not name an account's Secret or one
+  of meshi's own.
+- While sign-in is on, the API refuses new accounts in `meshi-system`
+  (`422`). The chart refuses `publicURL` while its `accounts` would go
+  into the release's namespace.
 
 ## The `url` setting and outbound requests
 
@@ -376,7 +843,7 @@ anyone who can create an account and a Secret in a namespace meshi
 watches. It cannot be set through the API: `credentials` take only the
 settings the provider type lists (`credentials.url: is not a setting of
 provider type hetzner-cloud (settings: token)`, `422`), and the UI does
-not offer it, so the admin token does not decide where meshi sends
+not offer it, so `accounts.write` does not decide where meshi sends
 requests. A rotation through the API keeps a `url` the Secret holds.
 meshi takes only an absolute `http` or `https` URL with a host. So:
 
@@ -384,11 +851,12 @@ meshi takes only an absolute `http` or `https` URL with a host. So:
   in watched namespaces to trusted people only.
 - Restrict meshi's outbound traffic to what it needs: DNS, the
   Kubernetes API, HTTPS to the ISP APIs (`robot-ws.your-server.de`,
-  `api.hetzner.cloud`), and SSH to your servers' addresses on the
-  inspection port. A NetworkPolicy matches addresses, not host names;
-  at the least, deny meshi the link-local range (169.254.0.0/16) and
-  the cluster's and your internal networks' ranges other than the
-  Kubernetes API.
+  `api.hetzner.cloud`) and to your identity providers, and SSH to your
+  servers' addresses on the inspection port. A NetworkPolicy matches
+  addresses, not host names; at the least, deny meshi the link-local
+  range (169.254.0.0/16) and the cluster's and your internal networks'
+  ranges other than the Kubernetes API (`networkPolicy.egress` in the
+  chart).
 
 ## SSH inspection
 
@@ -450,7 +918,8 @@ to many hosts at once. meshi's safety rails:
 - **Claimed hosts need `force`.** A power operation on a host that a
   cluster machine holds is refused unless the request says `force`: the
   API answers `409`, and a request by annotation fails without
-  touching the server.
+  touching the server. `force` needs the permission `hosts.force`,
+  which only `admin` holds.
 - **Confirmation in the UI.** The UI asks before it switches a server
   off or reboots it, and for `power-off-hard` and `reset` you type the
   host's name. It asks before every bulk power action, and before it
@@ -460,36 +929,126 @@ to many hosts at once. meshi's safety rails:
 - **No second reboot.** A `reboot` or `reset` that meshi was running
   when it stopped is not sent again by the next leader; it ends
   `Failed` (`interrupted: ...`) for you to check the server.
-- **The viewer role** cannot request anything. Hand the admin token only
-  to people who may switch servers.
+- **Roles.** `viewer` cannot request anything; `operator` can switch
+  servers but not delete hosts, force claimed ones or change accounts.
+  Bind `operator` and `admin` per namespace, only to people who may
+  switch those servers.
 - **Paused accounts** run no operations.
 - **A record.** Every operation is recorded on its host
-  (`status.lastOperation`: action, who, when, outcome), and the
-  change that requested it is in the Kubernetes audit log, where your
-  cluster keeps one (as made by meshi's ServiceAccount when it came
-  through the API).
+  (`status.lastOperation`: action, who, when, outcome), with the person
+  in `requestedBy` (`user:alice`, `token:admin`, `proxy:<name>`), and
+  as `api.write` in the [audit log](#the-audit-log). The change that
+  requested it is in the Kubernetes audit log too, where your cluster
+  keeps one (as made by meshi's ServiceAccount when it came through the
+  API).
 - **The ISP's rights.** A Hetzner Cloud token with Read permission makes
   power operations impossible for that account.
 
 Rights that bypass the UI's confirmation, such as `patch` on
 `meshihosts` (the operation annotation), deserve the same care as the
-admin token.
+`admin` role.
 
 ## Network exposure
 
 | Port | Flag | Serves | Expose |
 |---|---|---|---|
-| 8080 (Service `meshi`, port 80) | `--api-bind-address` | the API, the UI, `/healthz`, `/readyz` | through TLS only (port-forward, an Ingress) |
-| 8081 | `--health-probe-bind-address` | `/healthz`, `/readyz` | inside the cluster (kubelet probes) |
+| 8080 (Service `meshi`, port 80) | `--api-bind-address` | the API, the UI, sign-in, `/healthz`, `/readyz` | through TLS only (port-forward, an Ingress) |
+| 8081 | `--health-probe-bind-address` | `/healthz`, `/readyz` | inside the cluster (kubelet probes); `0` turns it off |
 | 8082 | `--metrics-bind-address` | Prometheus metrics | to your monitoring only; `0` turns it off |
 
-On 8080, everything under `/api/v1` needs a token except
-`/api/v1/openapi.yaml`. `/healthz`, `/readyz`, the API description and
-the UI's static files are open; none of them holds inventory data.
+On 8080, everything under `/api/v1` needs a token or a session except
+`/api/v1/openapi.yaml`, `GET /api/v1/auth/methods` and the sign-in
+routes (`/api/v1/auth/login/...`, `/api/v1/auth/logout`, and
+`/auth/login/<provider>` and `/auth/callback/<provider>` for providers).
+These, `/healthz`, `/readyz`, the API description and the UI's static
+files hold no inventory data. While sign-in sessions are off, the
+sign-in and administration routes answer `404`.
 
 meshi connects out to the Kubernetes API, to each account's ISP API
-(HTTPS), and to hosts on the inspection port (SSH) when inspection is
-configured.
+(HTTPS), to hosts on the inspection port (SSH) when inspection is
+configured, and to your identity providers (HTTPS) when sign-in is on.
+
+## Known limits
+
+These are known and documented, not bugs:
+
+- **Deleting a binding is not checked for escalation**, as in
+  Kubernetes. A user-admin may disable, delete or unbind users whose
+  grants they do not hold. That can lock someone out (denial of
+  service), but gives nobody more; the last user-admin stays.
+- **A provider session keeps the groups of its sign-in** until it ends,
+  or until the user is signed out or disabled. A change at the provider
+  applies at the next sign-in: within `sessions.absoluteTimeout` at
+  most.
+- **Sign-ins at the same time on several replicas** can leave more than
+  `maxPerUser` sessions for a short time; the user's next sign-in trims
+  them, and the clean-up does not.
+- **After `publicURL` is removed**, the administration routes stay
+  until meshi restarts; they then ignore cookies and refuse shared
+  tokens.
+- **An account's `existingSecret`** may name any Secret of the
+  account's namespace that is not one of meshi's own: whoever may write
+  accounts in a namespace controls its Secrets anyway.
+- **Lowering `local.password.maxLength`** refuses longer existing
+  passwords at sign-in until a reset.
+- **Lockout as denial of service.** Anyone who knows a local user's
+  name can keep that user locked, 10 attempts every 30 minutes. That is
+  the cost of the lockout PCI DSS 8.3.4 asks for. Use provider users for
+  people, whose lockout is the provider's, and local users for
+  break-glass.
+- **Throttles per replica.** The throttles live in each replica's
+  memory, so several replicas allow more attempts; the lockout counter
+  is shared.
+- **Aggregated failures.** Past the first 10 a minute per address,
+  failed tokens, cookies and cross-site refusals are recorded as a
+  count.
+- **A copied session cookie** works from anywhere until the session
+  ends; meshi does not bind sessions to addresses.
+- **An `http` loopback `publicURL`** has no `__Host-` cookies, and
+  browsers do not keep cookies apart by port: any program serving on
+  the same machine gets meshi's session cookie when the browser opens
+  it, and can set meshi's cookies. Use it for a port-forward only.
+- **The Ingress controller's access log** holds the query of
+  `/auth/callback/<provider>` (`code`, `state`). The code is single-use,
+  short-lived and useless without the PKCE verifier in the browser's
+  sealed cookie; still, keep those logs private, or drop the query.
+- **Changes made with kubectl** skip the API's rules; they are recorded
+  as `auth.external-change`.
+- **`logout: provider`** ends the session at the provider as a
+  convenience; meshi's own session ends either way.
+- **Renamed organizations and groups** on github.com and gitlab.com
+  change what `auth.yaml` must name; meshi matches names, not IDs, for
+  them.
+- **Shared tokens** cannot be tied to a person; there are no personal
+  API tokens yet ([roadmap](roadmap.md)).
+
+## What meshi provides and what stays with you
+
+meshi is not certified against any standard, and running it does not
+make an installation compliant. It has controls that help with some
+requirements of ISO/IEC 27001:2022 Annex A, ISO/IEC 27017 and PCI DSS
+v4.0.1, and which you can show as evidence. The rest stays with you:
+
+| Control | What meshi provides | What stays with you |
+|---|---|---|
+| Unique IDs: PCI DSS 8.2.1, 8.2.2; ISO/IEC 27001 A.5.16 | a person per session, named in every event; shared tokens as break-glass | turn the viewer token off, keep the admin token in a vault, alert on its use (`meshi_api_token_uses_total`), document the exception |
+| Leavers: PCI DSS 8.2.5; ISO/IEC 27001 A.5.18 | disabling a user ends their sessions at once | disable the person at the provider and in meshi; disable rather than delete a provider user who still matches a `Group` binding |
+| Inactive users: PCI DSS 8.2.6 | users become inactive after `users.inactiveAfter` (90 days) | reactivate on request only |
+| Access control and least privilege: PCI DSS 7.2.1, 7.2.2; ISO/IEC 27001 A.5.15, A.8.2, A.8.3 | roles per namespace; the binding rules; no escalation through the API | decide who gets which role where; limit Kubernetes rights in `meshi-system` |
+| Access reviews: PCI DSS 7.2.4; ISO/IEC 27001 A.5.18 | users, bindings and last sign-in in the UI and with kubectl | review them every six months |
+| System accounts: PCI DSS 7.2.5, 8.6.1–8.6.3 | long shared tokens, verifiers, rotation without a restart; `tokens.uiSignIn: false` keeps them out of the browser | no interactive use but break-glass, not in scripts in clear, rotated on a schedule |
+| MFA: PCI DSS 8.4.1, 8.4.2, 8.5.1; ISO/IEC 27001 A.8.5 | TOTP for local users, with replay protection and no hint which factor failed; `requireMFA` for providers that send `amr` | MFA at the provider (Conditional Access, organization 2FA) |
+| Passwords: PCI DSS 8.3.4, 8.3.6, 8.3.7, 8.3.9; ISO/IEC 27001 A.5.17 | the policy, with defaults at the floors and a WARNING below them | keep the defaults, or record why not |
+| Resets: PCI DSS 8.3.3 | a reason on every reset, in the audit log | check the person's identity before a reset |
+| Factors at rest: PCI DSS 8.3.2; ISO/IEC 27001 A.8.24 | Argon2id hashes for passwords and recovery codes; no provider tokens kept; sealed cookies | encryption at rest for Secrets in etcd; Vault later ([roadmap](roadmap.md)) |
+| Session idle limit: PCI DSS 8.2.8 | 15 minutes idle for meshi's session | `maxAuthAge` or `prompt=login` on each provider, so that signing in again asks the person |
+| Logging: PCI DSS 10.2; ISO/IEC 27001 A.8.15 | the [audit log](#the-audit-log) | collect, protect and keep it (PCI DSS 10.3, 10.5) |
+| Time: PCI DSS 10.6; ISO/IEC 27001 A.8.17 | event times from the node's clock, in UTC | time synchronization on the nodes |
+| Failures of controls: PCI DSS 10.7.2; ISO/IEC 27001 A.8.16 | `meshi_audit_write_errors_total`, `meshi_auth_provider_ready`, `meshi_auth_keyring_stale_seconds`, `meshi_auth_config_valid` | alerts on them, and a response process |
+| Network security: ISO/IEC 27001 A.8.20, A.8.22 | the Host check, the NetworkPolicy of the chart | TLS at the Ingress; egress rules |
+| Shared roles and responsibilities in the cloud: ISO/IEC 27017 | this table | put it into your responsibility matrix |
+| Administrator operations in the cloud: ISO/IEC 27017 | confirmations, `force`, the record of every operation | procedures for power operations |
+| Monitoring of cloud services: ISO/IEC 27017 | the audit log and the metrics | watch them |
 
 ## Reporting a vulnerability
 
@@ -498,6 +1057,8 @@ public issues.
 
 ## See also
 
+- [Authentication](authentication.md): sign-in methods, roles and
+  bindings, sessions, local users, identity providers, runbooks.
 - [ISP accounts](accounts.md): credentials, rotation, SSH inspection
   setup.
 - [Installation](install.md): the chart, exposing the UI.

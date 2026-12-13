@@ -5,7 +5,8 @@
 import { QueryClient } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hosts } from '../test/fixtures';
-import { recordOperation, toHost, withRequestedOperation } from './queries';
+import { ApiError } from './client';
+import { recordOperation, shouldRetry, toHost, withRequestedOperation } from './queries';
 import type { Host, Operation } from './types';
 
 function host(): Host {
@@ -61,5 +62,20 @@ describe('withRequestedOperation', () => {
     expect(withRequestedOperation(new QueryClient(), host()).lastOperation).toBeNull();
     const other = { ...host(), name: 'robot-main-2345679' };
     expect(withRequestedOperation(qc, other).lastOperation).toBeNull();
+  });
+});
+
+describe('shouldRetry', () => {
+  it('retries server errors and lost connections twice, but not client errors', () => {
+    expect(shouldRetry(0, new ApiError(500, 'internal', 'x'))).toBe(true);
+    expect(shouldRetry(1, new ApiError(0, 'network', 'x'))).toBe(true);
+    expect(shouldRetry(2, new ApiError(502, 'error', 'x'))).toBe(false);
+    expect(shouldRetry(0, new ApiError(404, 'not_found', 'x'))).toBe(false);
+    expect(shouldRetry(0, new ApiError(401, 'session_ended', 'x'))).toBe(false);
+  });
+
+  it('leaves a 503 auth_unavailable to the retry after Retry-After', () => {
+    expect(shouldRetry(0, new ApiError(503, 'auth_unavailable', 'x', { retryAfter: 30 }))).toBe(false);
+    expect(shouldRetry(0, new ApiError(503, 'unavailable', 'x'))).toBe(true);
   });
 });

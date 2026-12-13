@@ -7,6 +7,8 @@ package apiserver
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 
@@ -14,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/auth/authz"
 )
 
 // With WatchNamespaces, the API creates accounts in those namespaces only
@@ -101,5 +104,106 @@ func TestWatchNamespacesWrites(t *testing.T) {
 	e.getHost("other", "cloud-other-1")
 	if err := c.Create(ctx, cloudAccount("default", "new")); err != nil {
 		t.Errorf("create in a watched namespace: %v", err)
+	}
+}
+
+// Lists and the summary show the namespaces where the principal holds
+// inventory.read, and nothing of the others, also when the query names
+// one (design section 4.5).
+func TestListsPerNamespace(t *testing.T) {
+	ts := newTestSessions()
+	ts.add("s-alice", "alice",
+		authz.RoleGrant{Role: authz.RoleOperator, Namespaces: []string{"team-a"}},
+		authz.RoleGrant{Role: authz.RoleViewer, Namespaces: []string{"team-b"}})
+	ts.add("s-dave", "dave", authz.RoleGrant{Role: authz.RoleViewer, Namespaces: []string{"team-c"}})
+	ts.add("s-root", "root", authz.RoleGrant{Role: authz.RoleViewer, Namespaces: []string{authz.AllNamespaces}})
+	e := newEnvWith(t, envConfig{opts: withSessions(ts)},
+		cloudAccount("team-a", "cloud-a"), cloudAccount("team-b", "cloud-b"), robotAccount(),
+		cloudHost("team-a", "cloud-a", "1"), cloudHost("team-b", "cloud-b", "2"), robotHost("2345678"), robotHost("3456789"))
+
+	for _, tt := range []struct {
+		name, session, query string
+		want                 []string // namespaces of the objects, sorted
+	}{
+		{"operator and viewer", "s-alice", "", []string{"team-a", "team-b"}},
+		{"a namespace read", "s-alice", "?namespace=team-b", []string{"team-b"}},
+		{"a namespace not read", "s-alice", "?namespace=default", nil},
+		{"a namespace without objects", "s-dave", "", nil},
+		{"all namespaces", "s-root", "", []string{"default", "team-a", "team-b"}},
+		{"all namespaces, one asked", "s-root", "?namespace=default", []string{"default"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e.t = t
+			rec := e.as(tt.session, http.MethodGet, "/api/v1/accounts"+tt.query, nil)
+			expectStatus(t, rec, http.StatusOK)
+			var got []string
+			for _, a := range decode[AccountList](t, rec).Items {
+				got = append(got, a.Namespace)
+			}
+			sort.Strings(got)
+			if strings.Join(got, ",") != strings.Join(tt.want, ",") {
+				t.Errorf("accounts in %v, want %v", got, tt.want)
+			}
+
+			rec = e.as(tt.session, http.MethodGet, "/api/v1/hosts"+tt.query, nil)
+			expectStatus(t, rec, http.StatusOK)
+			hosts := decode[HostList](t, rec)
+			nss := map[string]bool{}
+			for _, h := range hosts.Items {
+				nss[h.Namespace] = true
+			}
+			got = got[:0]
+			for ns := range nss {
+				got = append(got, ns)
+			}
+			sort.Strings(got)
+			if strings.Join(got, ",") != strings.Join(tt.want, ",") || hosts.Total != len(hosts.Items) {
+				t.Errorf("hosts in %v (total %d of %d), want %v", got, hosts.Total, len(hosts.Items), tt.want)
+			}
+
+			rec = e.as(tt.session, http.MethodGet, "/api/v1/summary"+tt.query, nil)
+			expectStatus(t, rec, http.StatusOK)
+			sum := decode[Summary](t, rec)
+			if sum.Hosts.Total != len(hosts.Items) || sum.Accounts.Total != len(tt.want) {
+				t.Errorf("summary of %d hosts and %d accounts, want %d and %d", sum.Hosts.Total, sum.Accounts.Total, len(hosts.Items), len(tt.want))
+			}
+		})
+	}
+	e.t = t
+	// A principal without inventory.read anywhere gets no list at all.
+	ts.add("s-carol", "carol", authz.RoleGrant{Role: authz.RoleUserAdmin, Namespaces: []string{authz.AllNamespaces}})
+	for _, path := range []string{"/api/v1/accounts", "/api/v1/hosts", "/api/v1/summary", "/api/v1/events"} {
+		expectError(t, e.as("s-carol", http.MethodGet, path, nil), http.StatusForbidden, CodeForbidden, "inventory.read")
+	}
+}
+
+// The scope of a list request.
+func TestListScope(t *testing.T) {
+	alice := &authz.Principal{Name: "user:alice", Kind: authz.KindUser}
+	alice.SetGrants(authz.Grants{Roles: []authz.RoleGrant{
+		{Role: authz.RoleViewer, Namespaces: []string{"team-b", "team-a"}},
+		{Role: authz.RoleUserAdmin, Namespaces: []string{authz.AllNamespaces}},
+	}})
+	root := &authz.Principal{Name: "token:viewer", Kind: authz.KindToken}
+	root.SetGrants(authz.FixedGrants(authz.RoleViewer))
+	for _, tt := range []struct {
+		p     *authz.Principal
+		query string
+		want  readScope
+	}{
+		{alice, "", readScope{namespaces: []string{"team-a", "team-b"}}},
+		{alice, "?namespace=team-a", readScope{namespaces: []string{"team-a"}}},
+		{alice, "?namespace=default", readScope{}},
+		{root, "", readScope{all: true}},
+		{root, "?namespace=default", readScope{namespaces: []string{"default"}}},
+		{nil, "", readScope{}},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/hosts"+tt.query, nil)
+		if tt.p != nil {
+			r = r.WithContext(authz.WithPrincipal(r.Context(), tt.p))
+		}
+		if got := listScope(r); got.all != tt.want.all || strings.Join(got.namespaces, ",") != strings.Join(tt.want.namespaces, ",") {
+			t.Errorf("%v%s: scope %+v, want %+v", tt.p, tt.query, got, tt.want)
+		}
 	}
 }

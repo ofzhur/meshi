@@ -10,6 +10,9 @@ import type { Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
 
 // The meshi API the dev server proxies to; `make dev` serves it on :8080.
+// The Host header stays the browser's (localhost:5173): for sign-in
+// sessions through Vite, start the dev server with
+// --public-url http://localhost:5173.
 const apiTarget = process.env.MESHI_API ?? 'http://localhost:8080';
 
 const outDir = resolve(import.meta.dirname, 'dist');
@@ -34,6 +37,8 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': { target: apiTarget },
+      // Sign-in with identity providers: /auth/login/<id> and the callbacks.
+      '/auth/': { target: apiTarget },
       '/healthz': { target: apiTarget },
     },
   },

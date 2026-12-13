@@ -157,3 +157,137 @@ func TestUIFS(t *testing.T) {
 		t.Errorf("a file: %v", err)
 	}
 }
+
+// TestFlagsAuth: the flags of authentication, and --tokens-dir empty
+// with --auth-config.
+func TestFlagsAuth(t *testing.T) {
+	authConfig := filepath.Join(t.TempDir(), "auth.yaml")
+	o, err := parse(t,
+		"--auth-config="+authConfig, "--tokens-dir=", "--system-namespace=meshi-system",
+		"--allowed-hosts=meshi.example.com, 192.0.2.7,meshi.example.com", "--trusted-proxies=10.0.0.0/8,192.0.2.1",
+	).Complete()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.AuthConfig != authConfig || o.TokensDir != "" || o.SystemNamespace != "meshi-system" ||
+		!reflect.DeepEqual(o.AllowedHosts, []string{"meshi.example.com", "192.0.2.7"}) ||
+		!reflect.DeepEqual(o.TrustedProxies, []string{"10.0.0.0/8", "192.0.2.1"}) {
+		t.Errorf("flags: %+v", o)
+	}
+	if !o.signInPossible() {
+		t.Error("auth mode token with --auth-config: sign-in sessions are possible")
+	}
+
+	o, err = parse(t, "--auth-mode=none", "--proxy-user-header=X-Forwarded-User", "--trusted-proxies=10.0.0.0/8").Complete()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.ProxyUserHeader != "X-Forwarded-User" || o.signInPossible() || o.SystemNamespace != "" {
+		t.Errorf("auth mode none: %+v", o)
+	}
+	// The proxies may come from auth.yaml.
+	if _, err := parse(t, "--auth-mode=none", "--proxy-user-header=X-Forwarded-User", "--auth-config="+authConfig).Complete(); err != nil {
+		t.Errorf("proxies in auth.yaml: %v", err)
+	}
+}
+
+// TestSystemNamespace: --system-namespace defaults to the pod's
+// namespace when sign-in sessions are possible, and is needed outside a
+// pod; without --auth-config nothing is read.
+func TestSystemNamespace(t *testing.T) {
+	old := namespaceFile
+	t.Cleanup(func() { namespaceFile = old })
+	dir := t.TempDir()
+	authConfig := filepath.Join(dir, "auth.yaml")
+
+	namespaceFile = filepath.Join(dir, "missing")
+	if o, err := parse(t).Complete(); err != nil || o.SystemNamespace != "" {
+		t.Errorf("without --auth-config: %q, %v", o.SystemNamespace, err)
+	}
+	if o, err := parse(t, "--auth-mode=none", "--auth-config="+authConfig).Complete(); err != nil || o.SystemNamespace != "" {
+		t.Errorf("auth mode none: %q, %v", o.SystemNamespace, err)
+	}
+	_, err := parse(t, "--auth-config="+authConfig).Complete()
+	if err == nil || !strings.Contains(err.Error(), "--auth-config needs --system-namespace when meshi does not run in a pod") {
+		t.Errorf("outside a pod: %v", err)
+	}
+	if o, err := parse(t, "--auth-config="+authConfig, "--system-namespace=meshi").Complete(); err != nil || o.SystemNamespace != "meshi" {
+		t.Errorf("the flag: %q, %v", o.SystemNamespace, err)
+	}
+
+	namespaceFile = filepath.Join(dir, "namespace")
+	if err := os.WriteFile(namespaceFile, []byte("meshi-system\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if o, err := parse(t, "--auth-config="+authConfig).Complete(); err != nil || o.SystemNamespace != "meshi-system" {
+		t.Errorf("in a pod: %q, %v", o.SystemNamespace, err)
+	}
+	if o, err := parse(t, "--auth-config="+authConfig, "--system-namespace=other").Complete(); err != nil || o.SystemNamespace != "other" {
+		t.Errorf("the flag in a pod: %q, %v", o.SystemNamespace, err)
+	}
+	if err := os.WriteFile(namespaceFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parse(t, "--auth-config="+authConfig).Complete(); err == nil || !strings.Contains(err.Error(), "--system-namespace") || !strings.Contains(err.Error(), "is empty") {
+		t.Errorf("an empty namespace file: %v", err)
+	}
+}
+
+func TestAuthOptionsRefused(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--tokens-dir="}, "it may be empty only with --auth-config"},
+		{[]string{"--tokens-dir=" + file}, "is not a directory"},
+		{[]string{"--auth-config=" + dir, "--system-namespace=meshi"}, "is a directory; name the file, as " + dir + "/auth.yaml"},
+		{[]string{"--allowed-hosts=https://meshi.example.com"}, `--allowed-hosts: allowed host "https://meshi.example.com" is not a host name or an IP address`},
+		{[]string{"--allowed-hosts=meshi.example.com:8443"}, "--allowed-hosts"},
+		{[]string{"--trusted-proxies=10.0.0.0/33"}, `--trusted-proxies: trusted proxy "10.0.0.0/33" is not a CIDR`},
+		{[]string{"--proxy-user-header=X-Forwarded-User", "--trusted-proxies=10.0.0.1"}, "--proxy-user-header X-Forwarded-User needs --auth-mode none"},
+		{[]string{"--auth-mode=none", "--proxy-user-header=X-Forwarded-User"}, "needs the proxy's address in --trusted-proxies"},
+		{[]string{"--auth-mode=none", "--proxy-user-header=X User", "--trusted-proxies=10.0.0.1"}, `--proxy-user-header "X User" is not a header name`},
+		{[]string{"--system-namespace=Meshi_System"}, `--system-namespace: "Meshi_System" is not a namespace name`},
+	} {
+		_, err := parse(t, tc.args...).Complete()
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%v: got %v, want an error with %q", tc.args, err, tc.want)
+		}
+	}
+	o := parse(t)
+	o.DevelopmentIdleTimeout = -time.Second
+	if _, err := o.Complete(); err == nil || !strings.Contains(err.Error(), "the development idle timeout -1s is negative") {
+		t.Errorf("a negative development idle timeout: %v", err)
+	}
+}
+
+func TestListFlag(t *testing.T) {
+	var l listFlag
+	if err := l.Set(" a, b,,a ,c "); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual([]string(l), []string{"a", "b", "c"}) || l.String() != "a,b,c" {
+		t.Errorf("list %q", l)
+	}
+	if err := l.Set(""); err != nil || l != nil {
+		t.Errorf("an empty value: %q, %v", l, err)
+	}
+	if (*listFlag)(nil).String() != "" {
+		t.Error("a nil list is not empty")
+	}
+	for _, h := range []string{"X-Forwarded-User", "x_user", "Remote-User"} {
+		if !headerName(h) {
+			t.Errorf("%q is a header name", h)
+		}
+	}
+	for _, h := range []string{"", "X User", "X:User", "X-Üser"} {
+		if headerName(h) {
+			t.Errorf("%q is no header name", h)
+		}
+	}
+}

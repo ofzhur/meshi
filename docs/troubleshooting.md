@@ -68,7 +68,22 @@ $ kubectl logs deploy/meshi -n meshi-system --previous    # the container before
 The chart runs meshi with leader election: the sync worker and the
 host operations run in the leader only, the API in every replica. With
 more than one replica, read the leader's log; `kubectl -n meshi-system
-get lease` shows the holder.
+get lease` shows the holder. Sign-ins and API requests are served by
+every replica: read all of them, or the audit log.
+
+The **audit log** is in the same output, one JSON line per event from
+the logger `audit`: sign-ins and their failures, changes to users,
+bindings and sessions, and every change to accounts and hosts, with who
+made it and the `requestID` that error pages show
+([security](security.md#the-audit-log)):
+
+```console
+$ kubectl logs deploy/meshi -n meshi-system | grep '"logger":"audit"'
+```
+
+Raise `--zap-log-level` for more detail, but not to 8 or above outside
+a test: client-go then logs the bodies of its requests to the
+Kubernetes API, Secrets included ([flags](reference.md#flags)).
 
 **Metrics** (Prometheus format, on `--metrics-bind-address`, `:8082`):
 
@@ -77,7 +92,12 @@ $ kubectl -n meshi-system port-forward deploy/meshi 8082:8082
 $ curl -s http://localhost:8082/metrics | grep -E 'controller_runtime_reconcile_errors_total|workqueue_depth'
 ```
 
-The controllers are named `meshiaccount` (the sync worker) and
+meshi's own metrics (`meshi_*`: sign-ins and failures, sessions,
+throttles, the token files, `auth.yaml`, the identity providers, the
+keyring, event streams) are listed in the
+[reference](reference.md#metrics); `meshi_auth_provider_ready` and
+`meshi_auth_config_valid` at `0` are worth an alert. The
+controllers are named `meshiaccount` (the sync worker) and
 `meshihost` (the host controller). Reconcile errors mean that meshi
 could not read or write its objects in the Kubernetes API; failed syncs
 and failed operations do not count as reconcile errors, they are in the
@@ -108,6 +128,7 @@ growing delay. The condition's reason and message say what is wrong:
 | `InvalidSecret` | `... the credentials secret default/robot-main-credentials: url must be an http or https URL (e.g. https://proxy.example:8443)`, or `url has no host`, `url is no valid URL` | The Secret's `url` is not an absolute `http` or `https` URL with a host (the message leaves the value out). | Correct `url` ([the url key](accounts.md#the-url-key)), or remove it to use Hetzner's API. |
 | `AuthenticationFailed` | `the provider refused the credentials of secret robot-main-credentials: hetzner-robot: authentication failed ...` | The ISP answered the last listing with HTTP 401; `Synced` is `False` with the same reason. | See [bad credentials](#bad-credentials-http-401). |
 | `SecretUnreadable` | `account default/robot-main: reading the credentials secret default/robot-main-credentials: secrets "robot-main-credentials" is forbidden: ...` | meshi's ServiceAccount may not read Secrets in this namespace. | Grant meshi's rights in the namespace, or move the account into a namespace meshi serves ([security](security.md#restricting-meshi-to-namespaces)). |
+| `SecretNotAllowed` | `account default/robot-main: the credentials secret default/meshi-auth-keyring: it is a Secret meshi writes for itself (label meshi.zhurko.de/system-secret); an account cannot use it` | `credentialsRef` names one of meshi's own Secrets (its keyring, sign-in Secrets, ...). meshi does not read it. The host condition `Inspected` says the same of an `inspection.sshKeyRef` that names one. | Point the account at a Secret of its own ([system labels](reference.md#labels-and-annotations-of-meshis-own-secrets)). |
 | `UnsupportedType` | `account default/robot-main: provider type "ovh" is not supported (supported: hetzner-robot, hetzner-cloud)` | The account's type is not one this meshi takes. The CRD refuses unknown types when an account is created, so this happens when the installed CRDs are newer than the running meshi (CRDs upgraded, meshi not, or a downgrade). | Run a meshi as new as its CRDs. |
 | `BuildFailed` | `account default/robot-main: building the hetzner-robot provider: ...` | ump could not build a client from the Secret's settings. | Correct the value the message names. |
 
@@ -511,26 +532,61 @@ Test the token outside the browser first:
 ```console
 $ TOKEN=$(kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d)
 $ curl -sS -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/info
-{"version":"v0.1.0","role":"admin","authMode":"token","defaultNamespace":"default","namespaces":["default"],"readOnly":false}
+{"version":"v0.1.0","role":"admin","authMode":"token","defaultNamespace":"default","namespaces":["default"],"readOnly":false,"principal":{"name":"token:admin","kind":"Token","method":"token","mfa":false},"auth":{"sessions":false,"methods":["token"]}}
 ```
 
 | Symptom | Cause | Fix |
 |---|---|---|
 | `401` with the token from the Secret | The token was pasted still base64-encoded (without `base64 -d`), with extra characters, from another installation, or it was rotated since. | Read it again with the command above. |
-| `401` with every token | The role's token file is empty or missing: the role is off. meshi logs `token file not found; role disabled` or `token file is empty; role disabled`, and at startup `no API token is set; every API request is refused until one is`. | Check that the Secret `meshi-api-tokens` has non-empty `admin` and `viewer` keys and is mounted at `--tokens-dir`. |
-| `401` right after a rotation | Kubernetes updates the mounted Secret within a minute or two. | Wait, then try the new token. |
+| `401` with every token | The role's token file is empty, missing or too short: the role is off. meshi logs `token file not found; the role is off`, `token file is empty; the role is off`, or, as an ERROR, `token file admin has 20 characters; at least 32 are required; the role is off`; at startup without any token, `no API token is set; every API request is refused until one is`. | Check that the Secret `meshi-api-tokens` has `admin` and `viewer` keys of at least 32 characters (`openssl rand -hex 32`) and is mounted at `--tokens-dir`. |
+| `401` right after a rotation | Kubernetes updates the mounted Secret within a minute or two; meshi reads the files again at most every 5 seconds. | Wait, then try the new token. |
 | The UI says `The API did not accept the token any more. Sign in again.` | The token was rotated or its role turned off while the UI was open: the event stream ended and its reconnect got `401`. | Sign in with the current token. |
+| `421 misdirected_host`: `meshi does not serve the host "meshi.example.com"; use one of the names in --allowed-hosts` | meshi answers only its own names: the Service's, `localhost`, the chart's Ingress hosts, the host of `publicURL` and `api.allowedHosts`. A new Ingress host, or an Ingress or proxy the chart does not render, is not among them. | Add the name to `api.allowedHosts` (or `ingress.hosts`) and upgrade. |
+| `429 too_many_failures` for everyone behind the Ingress | 30 failed sign-ins in 10 minutes from one address lock that address out for the rest of the window. Without `api.trustedProxies`, every request seems to come from the Ingress controller, so one person's typos lock out everyone. | Set `api.trustedProxies` to the Ingress controller's pod addresses, so meshi takes the client's address from `X-Forwarded-For`; then wait `Retry-After`. |
+| `503 auth_unavailable`, or the UI says `meshi cannot check sign-ins right now; retrying` | meshi cannot read its keyring, or a busy replica has too many password checks running. Sessions stay; shared tokens keep working. | Check meshi's log and the Secret `meshi-auth-keyring` ([the identity provider is down](authentication.md#the-identity-provider-is-down) and [rotating the keyring](authentication.md#rotating-the-keyring)). |
 | No answer, or a connection error | The port-forward ended, or the Ingress does not reach meshi. | Start the port-forward again; check the Ingress and its Service. |
-| The UI asks for the token in every new tab | The token is kept per tab (`sessionStorage`) and goes when the tab closes. | Nothing: that is on purpose. |
+| The UI asks for the token in every new tab | Without sign-in sessions the token is kept per tab (`sessionStorage`) and goes when the tab closes. | Nothing: that is on purpose. With `api.auth.publicURL`, a sign-in holds for every tab. |
 | A page says the web UI was not built into this binary | A development build made without `make ui-build`. | Use a release image, or build the UI first ([development](development.md)). |
+
+### Sign-in with sessions fails
+
+With `api.auth.publicURL`, people sign in with an identity provider or
+as local users. [Authentication](authentication.md#troubleshooting)
+lists every sentence of the sign-in page and every API answer with what
+to check; the common cases:
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| The sign-in page offers only the token and `Sign in with an account at https://meshi.example.com` | The page is open at another address than `publicURL` (a port-forward, another Ingress host). Sessions belong to the host of `publicURL`. | Open `publicURL`. |
+| A provider's button says it is unavailable | meshi cannot read the provider's discovery document or keys: a wrong issuer, a private CA meshi does not trust, or a NetworkPolicy without egress to the provider. **Administration → Identity providers** and meshi's log say which. | Correct the issuer or add the CA ([network and private CAs](authentication.md#network-and-private-cas)); with `networkPolicy.enabled`, allow egress to the provider ([the chart](helm.md#network-policy)). |
+| `You signed in, but you have no role in meshi.` | No role binding names the person, their email or one of their groups. | Run a test sign-in as the person and grant a role ([test sign-in](authentication.md#test-sign-in)). |
+| The provider says the redirect URI is wrong | The callback URL registered at the provider is not meshi's. | Copy the **Callback URL** from **Administration → Identity providers**. |
+| `Sign-in failed. Check your user name, password and code.` | A wrong password, user name or code, a locked user, or a code from a phone with the wrong time. The answer never says which. | Look for the user's `auth.login.failure` events in the audit log; a user-admin can **Unlock…** or reset the user ([a locked-out administrator](authentication.md#a-locked-out-administrator)). |
+| Nobody can manage access | The last user-admin left, was disabled, or lost their binding. | [Nobody can manage access](authentication.md#nobody-can-manage-access). |
 
 ### Changes are refused with 403
 
 ```json
-{"error": {"code": "forbidden", "message": "role viewer may only read; PATCH /api/v1/hosts/default/robot-main-2345678 needs the admin role"}}
+{"error": {"code": "forbidden", "message": "token:viewer does not hold the permission hosts.update in namespace default", "permission": "hosts.update", "namespace": "default"}}
 ```
 
-You signed in with the viewer token. Sign out and use the admin token.
+You may read the namespace, but not make this change: you signed in with
+the viewer token, or your role in that namespace is `viewer` or
+`operator` (`operator` may not force, delete hosts or change accounts).
+Sign in with a token or as a person with the permission, or ask a
+user-admin for a binding ([roles and
+permissions](authentication.md#roles-and-permissions)). A host or
+account in a namespace you may not read at all answers `404 not_found`,
+as if it did not exist, and lists leave that namespace out.
+
+```json
+{"error": {"code": "csrf_header_missing", "message": "POST /api/v1/hosts/default/robot-main-2345678/actions without a bearer token needs the header X-Meshi-CSRF: 1"}}
+```
+
+A change made with a session cookie, or in auth mode `none` with no
+credential at all, must carry `X-Meshi-CSRF: 1`. The UI sends it; a
+script behind an authenticating proxy must add it, and a script with a
+token sends `Authorization: Bearer` and needs nothing more.
 
 ```json
 {"error": {"code": "forbidden", "message": "POST /api/v1/hosts/default/robot-main-2345678/actions from another site is refused"}}
@@ -540,8 +596,8 @@ The browser marked the request as coming from another site or a
 sibling host name of the same site (`Sec-Fetch-Site: cross-site` or
 `same-site`): a page elsewhere tried to change something in meshi, or a
 tool of yours sets that header. meshi refuses such changes
-([security](security.md#behind-an-authenticating-proxy)). Serve the UI
-from meshi's own host name and use it there.
+([security](security.md#cross-site-requests)). Serve the UI from
+meshi's own host name and use it there.
 
 ### The UI does not update live
 
@@ -600,5 +656,9 @@ addresses: replace them with made-up ones. Report security problems as
 - [ISP accounts](accounts.md): credentials, rate limits, SSH
   inspection.
 - [Hosts](hosts.md): phases, operations, deleting hosts.
-- [Security](security.md): tokens, RBAC, host keys.
-- [REST API](api.md#errors): error codes.
+- [Authentication](authentication.md#troubleshooting): every sign-in
+  failure and API answer, and the [runbooks](authentication.md#runbooks).
+- [Security](security.md): tokens, sessions, the audit log, RBAC, host
+  keys.
+- [REST API](api.md#errors) and the [reference](reference.md#error-codes):
+  error codes.

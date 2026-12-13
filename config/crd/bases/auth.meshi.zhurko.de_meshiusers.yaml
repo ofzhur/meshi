@@ -1,0 +1,357 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  labels:
+    cluster.x-k8s.io/provider: infrastructure-meshi
+  name: meshiusers.auth.meshi.zhurko.de
+spec:
+  group: auth.meshi.zhurko.de
+  names:
+    categories:
+    - meshi-auth
+    kind: MeshiUser
+    listKind: MeshiUserList
+    plural: meshiusers
+    shortNames:
+    - muser
+    singular: meshiuser
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.type
+      name: Type
+      type: string
+    - jsonPath: .spec.displayName
+      name: Display
+      type: string
+    - jsonPath: .status.access
+      name: Access
+      type: string
+    - jsonPath: .status.mfa.totp
+      name: MFA
+      type: boolean
+    - jsonPath: .status.lastSignIn.time
+      name: Last sign-in
+      type: date
+    - jsonPath: .status.state
+      name: State
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          MeshiUser is a person who signs in to meshi: a local user, whose
+          password and TOTP seed meshi keeps in a Secret, or an identity
+          provider's user, made at the first sign-in that a binding allows. A
+          user holds no role by itself; MeshiRoleBindings give roles.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: MeshiUserSpec is a person who signs in to meshi.
+            properties:
+              disabled:
+                description: |-
+                  Disabled refuses every sign-in of the user and ends the user's
+                  sessions at once. Disable rather than delete a provider user who
+                  still matches a Group binding: a deleted one comes back at the
+                  next sign-in.
+                type: boolean
+              displayName:
+                description: |-
+                  DisplayName is the person's name for display. meshi updates it at
+                  each sign-in of an External user.
+                maxLength: 128
+                type: string
+              email:
+                description: |-
+                  Email is a contact address of a local user. It is not used to sign
+                  in and matches no binding.
+                maxLength: 254
+                type: string
+              external:
+                description: |-
+                  External is the identity at the provider; set for External users
+                  only, and it cannot change.
+                properties:
+                  email:
+                    description: |-
+                      Email is the verified email an Email binding matched when it made
+                      the user. It stays pinned to this subject: another subject of the
+                      same provider with this email is refused (identity_conflict).
+                    maxLength: 254
+                    type: string
+                  provider:
+                    description: Provider is the identity provider's ID in auth.yaml.
+                    maxLength: 32
+                    minLength: 1
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                    type: string
+                  subject:
+                    description: |-
+                      Subject is the provider's stable identifier of the person: sub;
+                      <tid>/<oid> for Microsoft Entra ID; the numeric user ID for GitHub.
+                    maxLength: 512
+                    minLength: 1
+                    type: string
+                required:
+                - provider
+                - subject
+                type: object
+              type:
+                description: |-
+                  Type is Local (password and TOTP kept by meshi) or External (an
+                  identity provider's user). It cannot change.
+                enum:
+                - Local
+                - External
+                type: string
+            required:
+            - type
+            type: object
+            x-kubernetes-validations:
+            - message: external is set for External users only
+              rule: 'self.type == ''External'' ? has(self.external) : !has(self.external)'
+            - message: type is immutable
+              rule: self.type == oldSelf.type
+            - message: external is immutable
+              rule: '!has(oldSelf.external) || (has(self.external) && self.external
+                == oldSelf.external)'
+          status:
+            description: |-
+              MeshiUserStatus is what meshi knows of a user's sign-ins and
+              credentials. The credentials themselves are in a Secret (local users).
+            properties:
+              access:
+                description: |-
+                  Access summarises the user's roles for kubectl, as
+                  "admin(*), viewer(team-a,team-b)". The leader keeps it.
+                maxLength: 1024
+                type: string
+              conditions:
+                description: Conditions of the user.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              createdBy:
+                description: |-
+                  CreatedBy is the principal that made the user: "user:alice", or
+                  "meshi" for provider users and the bootstrap user.
+                maxLength: 256
+                type: string
+              credentialGeneration:
+                description: |-
+                  CredentialGeneration goes up when the user's credentials are reset
+                  or changed, or the user is disabled: every session of an older
+                  generation ends.
+                format: int64
+                minimum: 0
+                type: integer
+              failedAttempts:
+                description: |-
+                  FailedAttempts counts failed sign-ins of a local user (passwords,
+                  TOTP codes and recovery codes alike) since the last complete
+                  sign-in or lockout.
+                format: int32
+                minimum: 0
+                type: integer
+              lastSignIn:
+                description: LastSignIn is the user's last complete sign-in.
+                properties:
+                  address:
+                    description: Address is the source address of the sign-in.
+                    maxLength: 64
+                    type: string
+                  claims:
+                    description: |-
+                      Claims are the names (never the values) of the claims the provider
+                      sent, for checking a claim mapping.
+                    items:
+                      maxLength: 256
+                      type: string
+                    maxItems: 128
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  method:
+                    description: Method is local, oidc or github.
+                    enum:
+                    - local
+                    - oidc
+                    - github
+                    type: string
+                  provider:
+                    description: Provider is the identity provider's ID (methods oidc
+                      and github).
+                    maxLength: 32
+                    type: string
+                  time:
+                    description: Time of the sign-in.
+                    format: date-time
+                    type: string
+                required:
+                - method
+                - time
+                type: object
+              lockedUntil:
+                description: LockedUntil is the end of a lockout.
+                format: date-time
+                type: string
+              mfa:
+                description: MFA is the state of a local user's second factor.
+                properties:
+                  enrolledAt:
+                    description: EnrolledAt is when the user enrolled it.
+                    format: date-time
+                    type: string
+                  lastStep:
+                    description: |-
+                      LastStep is the 30-second step of the last TOTP code accepted:
+                      meshi takes a code only for a later step, so a code works once.
+                    format: int64
+                    minimum: 0
+                    type: integer
+                  recoveryCodesLeft:
+                    description: RecoveryCodesLeft is the number of unused recovery
+                      codes.
+                    format: int32
+                    maximum: 10
+                    minimum: 0
+                    type: integer
+                  totp:
+                    description: TOTP says whether the user has enrolled a TOTP authenticator.
+                    type: boolean
+                required:
+                - totp
+                type: object
+              observedResetID:
+                description: |-
+                  ObservedResetID is the ID of the last credential-reset annotation
+                  meshi handled.
+                maxLength: 128
+                type: string
+              password:
+                description: Password is the state of a local user's password.
+                properties:
+                  changedAt:
+                    description: ChangedAt is when the password was last set.
+                    format: date-time
+                    type: string
+                  expiresAt:
+                    description: |-
+                      ExpiresAt is when a temporary password stops working, or when a
+                      password older than password.maxAge must change.
+                    format: date-time
+                    type: string
+                  mustChange:
+                    description: |-
+                      MustChange is set while the password is temporary (after a reset,
+                      a creation or the bootstrap) or too old: the next sign-in ends with
+                      a password change.
+                    type: boolean
+                type: object
+              reactivatedAt:
+                description: |-
+                  ReactivatedAt is when a user-admin last reactivated the user.
+                  Inactivity counts from the newest of the last sign-in, this time
+                  and the user's creation.
+                format: date-time
+                type: string
+              state:
+                description: |-
+                  State is the user's state as meshi last wrote it; sign-in checks it
+                  again.
+                enum:
+                - Active
+                - Locked
+                - Disabled
+                - Inactive
+                - PendingPasswordChange
+                - NoCredentials
+                type: string
+              username:
+                description: |-
+                  Username is the provider's user name at the last sign-in of an
+                  External user, for display only.
+                maxLength: 512
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

@@ -1,0 +1,35 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package manager
+
+import (
+	"time"
+
+	"github.com/ofzhur/meshi/internal/auth/local/password"
+)
+
+// Testing are settings for tests of other packages that run meshi's
+// manager in their own process, as internal/authtest runs several
+// replicas against one envtest. meshi's flags never set them, and
+// cmd/meshi and hack/devserver leave them at their zero values.
+type Testing struct {
+	// SkipNameValidation lets several managers run in one process:
+	// controller-runtime allows each controller name once per process.
+	SkipNameValidation bool
+	// AuthConfigInterval is how often auth.yaml is read again; zero is
+	// every 10 seconds.
+	AuthConfigInterval time.Duration
+	// PasswordHash are the parameters of local users' password hashes;
+	// the zero value is the default (Argon2id, m=19456 KiB, t=2, p=1).
+	PasswordHash password.Options
+}
+
+// WithTesting returns o with the settings of t.
+func (o Options) WithTesting(t Testing) Options {
+	o.skipNameValidation = t.SkipNameValidation
+	o.authConfigInterval = t.AuthConfigInterval
+	o.passwordHash = t.PasswordHash
+	return o
+}

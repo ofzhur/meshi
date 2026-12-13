@@ -12,34 +12,98 @@ RFC 3339 (UTC), sizes in bytes as integers. The machine-readable
 description is `GET /api/v1/openapi.yaml` (unauthenticated,
 `internal/apiserver/openapi.yaml`).
 
-The API is a view of the custom resources (`MeshiAccount`,
-`MeshiHost`): anything it shows is in them, anything it changes is a
-change to them. kubectl and GitOps work alongside.
+The inventory routes are a view of the custom resources
+(`MeshiAccount`, `MeshiHost`): anything they show is in them, anything
+they change is a change to them. kubectl and GitOps work alongside.
+The routes for sign-in, sessions, users and role bindings are a view of
+`MeshiUser`, `MeshiSession` and `MeshiRoleBinding` in meshi's own
+namespace, and are served only while `auth.yaml` sets `publicURL`
+([Authentication](authentication.md)).
 
 ## Authentication and roles
 
-`Authorization: Bearer <token>` on every request under `/api/v1`
-except `openapi.yaml`. Two roles:
+### Credentials
 
-| Role | Token file | May |
-|---|---|---|
-| `admin` | `<tokens-dir>/admin` | everything |
-| `viewer` | `<tokens-dir>/viewer` | GET (and HEAD) only |
+Every request under `/api/v1` needs a principal, except `openapi.yaml`
+and the sign-in routes marked public below. A principal is one of:
 
-Tokens are compared in constant time; an empty or missing file
-disables that role. A token shorter than 32 characters works, but meshi
-logs a warning that it can be guessed. With `--auth-mode none` every
-request is admin (for use behind an authenticating proxy only;
-`GET /api/v1/info` says so).
+- `Authorization: Bearer <token>`: a shared token, the file `admin` or
+  `viewer` of `--tokens-dir`. Scripts use it.
+- The session cookie of a sign-in session, `__Host-meshi-session`
+  (`meshi-session` with an `http` publicURL). The UI uses it when
+  `auth.yaml` sets `publicURL`, on publicURL's host only.
+- Nothing, with `--auth-mode none`: every request is `admin`'s. For use
+  behind an authenticating proxy only; `GET /api/v1/info` says so
+  ([Auth mode none behind
+  oauth2-proxy](authentication.md#auth-mode-none-behind-oauth2-proxy)).
 
-- no or unknown token: `401` with `WWW-Authenticate: Bearer realm="meshi"`
-- viewer asks for a change: `403`
-- a browser sends a change (any method but GET, HEAD and OPTIONS)
-  from a page of another origin, `Sec-Fetch-Site: cross-site` or
-  `same-site` (a sibling host name under the same site): `403` (`POST
-  /api/v1/... from another site is refused`). Requests without the
-  header (curl, scripts), the UI's own (`same-origin`) and ones the user
-  started (`none`) go through.
+In auth mode `token`, an `Authorization` header of any scheme is read as
+a bearer token, and the cookie on the same request is not read. A token
+that is no shared token is `401 invalid_token`.
+
+Tokens are compared in constant time. An empty or missing file turns
+its role off. So does a token shorter than 32 characters, with an ERROR
+line in meshi's log that names the file. meshi reads the files again at
+most every 5 seconds, so a rotated token counts within that.
+
+Requests that change something (`POST`, `PUT`, `PATCH`, `DELETE`):
+
+- Without a bearer token they carry `X-Meshi-CSRF: 1`, or get `403
+  csrf_header_missing`. In auth mode `none` every change needs the
+  header, `Authorization` or not. The UI sends it; scripts with a token
+  need nothing more.
+- A change a browser sends from a page of another origin
+  (`Sec-Fetch-Site: cross-site`, or `same-site` for a sibling host name)
+  is `403 forbidden`. Requests without the header (curl, scripts), the
+  UI's own (`same-origin`) and ones the user started (`none`) go
+  through ([Cross-site requests](security.md#cross-site-requests)).
+
+Any request but `/healthz` and `/readyz` may also get:
+
+- `421 misdirected_host` for a host name meshi does not answer. It
+  answers the names of `--allowed-hosts` and the host of `publicURL`
+  ([The Host check](security.md#the-host-check)).
+- `429 too_many_failures` with `Retry-After` once the client address
+  failed to authenticate too often (30 times in 10 minutes by default).
+  Behind an Ingress, meshi sees the client address only when
+  `--trusted-proxies` lists the Ingress controller.
+- `503 auth_unavailable` with `Retry-After` while the session keyring
+  or the secret store cannot be read. The session stays; try again.
+
+### Roles and permissions
+
+Each route needs a permission. Roles hold permissions per namespace
+([Roles and permissions](authentication.md#roles-and-permissions)):
+
+| Role | Permissions |
+|---|---|
+| `viewer` | `inventory.read` |
+| `operator` | `viewer`'s, `hosts.operate`, `hosts.update`, `accounts.sync` |
+| `admin` | `operator`'s, `hosts.force`, `hosts.delete`, `accounts.write` |
+| `user-admin` | `access.read`, `access.manage`; in all namespaces only |
+
+- The shared token `admin` holds the role `admin` in every namespace,
+  `viewer` the role `viewer`. Neither holds `access.read` or
+  `access.manage`: users and role bindings are managed by people with
+  `user-admin`. In auth mode `none` every request holds `admin` in every
+  namespace.
+- A path with a namespace needs the permission there. Other paths need
+  it in some namespace, and the handler checks the rest:
+  `accounts.write` in a new account's namespace, `hosts.force` for a
+  forced action.
+- Lists, the summary and the event stream hold only the namespaces
+  where the caller holds `inventory.read`. `?namespace=` of a namespace
+  the caller cannot read finds nothing.
+- An object in a namespace the caller cannot read is `404`, as if it
+  did not exist.
+- A change the caller may not make in a namespace it reads is `403
+  forbidden`, with `permission` and `namespace` in the error.
+- Grants are computed again for every request: a changed binding
+  applies at once.
+
+The tables below name each route's permission. `openapi.yaml` has it as
+`x-meshi-permission`: a permission, `authenticated` (any principal) or
+`public` (none).
 
 ## Errors
 
@@ -49,19 +113,41 @@ Every error is
 {"error": {"code": "not_found", "message": "meshihost default/robot-main-2345678 not found"}}
 ```
 
+Some carry more fields:
+
+```json
+{"error": {"code": "forbidden", "message": "user:alice does not hold the permission hosts.operate in namespace team-a",
+           "permission": "hosts.operate", "namespace": "team-a"}}
+```
+
+- `permission` and `namespace` on a `403` (`namespace` is `*` for a
+  permission needed in all namespaces),
+- `reason` on a `401 session_ended`, why the session ended (`idle`,
+  `absolute`, `revoked`, ...),
+- `rules` on a `422 password_policy`, each `{"rule", "message"}`.
+
+A `401` carries `WWW-Authenticate: Bearer realm="meshi"`; a `429` and a
+`503 auth_unavailable` carry `Retry-After` in seconds.
+
 | HTTP | code |
 |---|---|
 | 400 | `bad_request` (malformed JSON, unknown field, bad query) |
-| 401 | `unauthorized` |
-| 403 | `forbidden` |
+| 401 | `unauthorized`, `invalid_token`, `invalid_session`, `session_ended`, `invalid_credentials`, `user_disabled`, `user_inactive` |
+| 403 | `forbidden`, `escalation`, `self_grant`, `csrf_header_missing` |
 | 404 | `not_found` |
 | 405 | `method_not_allowed` (a known path, another method; `Allow` names the methods it takes) |
-| 409 | `conflict` (already exists, an operation request is not done, a host is claimed, the account is paused or missing, the Secret is not meshi's) |
-| 422 | `invalid` (validation: the message names the field) |
+| 409 | `conflict` (already exists, an operation request is not done, a host is claimed, the account is paused or missing, the Secret is not meshi's, a stale `resourceVersion`, a binding of `auth.yaml`), `last_user_admin` |
+| 421 | `misdirected_host` |
+| 422 | `invalid` (validation: the message names the field), `unknown_user`, `password_policy` |
+| 429 | `too_many_failures`, `too_many_streams` |
 | 500 | `internal` |
-| 503 | `unavailable` (the event stream: none on this server, or too many open) |
+| 503 | `unavailable` (this server has no event stream), `auth_unavailable` |
 
-Request bodies are at most 1 MiB; unknown JSON fields are `400`.
+[Error codes](reference.md#error-codes) says what each code means, and
+lists the reasons a session ends and the rules of a password.
+
+Request bodies are JSON, at most 1 MiB (64 KiB on the sign-in and
+session routes); unknown JSON fields are `400`.
 
 ## Objects
 
@@ -108,7 +194,7 @@ Request bodies are at most 1 MiB; unknown JSON fields are `400`.
     "action": "reboot",
     "state": "Succeeded",
     "message": "",
-    "requestedBy": "admin",
+    "requestedBy": "token:admin",
     "requestedAt": "2026-12-12T10:01:00Z",
     "startedAt": "2026-12-12T10:01:01Z",
     "finishedAt": "2026-12-12T10:01:04Z"
@@ -192,18 +278,46 @@ Request bodies are at most 1 MiB; unknown JSON fields are `400`.
 
 ### `GET /api/v1/info`
 
+Any principal.
+
 ```json
 {"version": "v0.1.0", "role": "admin", "authMode": "token",
- "defaultNamespace": "default", "namespaces": ["default"], "readOnly": false}
+ "defaultNamespace": "default", "namespaces": ["default"], "readOnly": false,
+ "principal": {"name": "token:admin", "kind": "Token", "method": "token", "mfa": false},
+ "auth": {"sessions": false, "methods": ["token"]}}
 ```
 
-`namespaces` are those with accounts or hosts, sorted, plus the default
-one. `readOnly` is true for viewers. The UI calls it to check a token.
+- `role` is the shared token's role, else the highest role the caller
+  holds in some namespace (`admin`, `operator`, `viewer`, then
+  `user-admin`), `""` for none.
+- `namespaces` are those the caller reads, sorted: with
+  `inventory.read` in all namespaces, those with accounts or hosts plus
+  the default one; else those it holds `inventory.read` in.
+- `readOnly` is true when the caller holds no permission that changes
+  anything, in any namespace (a viewer).
+- `principal` is who the caller is:
+  - `name`: `user:<name>`, `token:<role>`, `proxy:<name>` or
+    `anonymous`. Operations record it as `requestedBy`, and the audit
+    log as the actor.
+  - `kind`: `User`, `Token`, `Proxy` or `Anonymous`.
+  - `method`: `token`, `local`, `oidc`, `github`, `proxy` or `none`.
+  - For a user also `user`, `displayName`, `provider` (`oidc` and
+    `github`), the provider's `groups` at sign-in, `mfa` (a second
+    factor was used) and `authTime` (when the person signed in).
+- `auth.sessions` is true when sign-in sessions are on for this host;
+  `auth.methods` lists the sign-in methods that are on (`token`,
+  `local`, `oidc`, `github`, `none`). Callers with `access.read` also
+  get `auth.belowFloor`, the settings of `auth.yaml` weaker than their
+  floor (`setting`, `value`, `floor`, `source`; [Settings below their
+  floor](authentication.md#settings-below-their-floor)).
+
+The UI calls it to check a token.
 
 ### `GET /api/v1/provider-types`
 
 The supported provider types and the settings each takes, from ump's
 registry, for the add-account form. Hidden settings (`url`) are left out.
+Any principal.
 
 ```json
 [{"name": "hetzner-robot", "description": "Hetzner dedicated servers (Robot web service)", "kind": "bare-metal",
@@ -227,18 +341,20 @@ registry, for the add-account form. Hidden settings (`url`) are left out.
 
 `capacity` counts hosts that are not `Missing`. `monthlyCost` sums
 prices per currency; hourly prices count as 730 hours. Every phase and
-power key is present (zero when none).
+power key is present (zero when none). Needs `inventory.read`, and
+counts the namespaces where the caller holds it (with `namespace`, that
+one; one the caller cannot read counts nothing).
 
 ### Accounts
 
-| Method and path | Body | Answer |
-|---|---|---|
-| `GET /api/v1/accounts?namespace=` | | `{"items": [Account]}` sorted by namespace, name |
-| `POST /api/v1/accounts` | AccountCreate | `201` Account |
-| `GET /api/v1/accounts/{namespace}/{name}` | | Account |
-| `PATCH /api/v1/accounts/{namespace}/{name}` | AccountPatch | Account |
-| `DELETE /api/v1/accounts/{namespace}/{name}` | | `204`; its hosts go with it; `409` when one is claimed |
-| `POST /api/v1/accounts/{namespace}/{name}/sync` | | `202` Account; sets the sync-requested annotation |
+| Method and path | Permission | Body | Answer |
+|---|---|---|---|
+| `GET /api/v1/accounts?namespace=` | `inventory.read` | | `{"items": [Account]}` sorted by namespace, name |
+| `POST /api/v1/accounts` | `accounts.write` | AccountCreate | `201` Account |
+| `GET /api/v1/accounts/{namespace}/{name}` | `inventory.read` | | Account |
+| `PATCH /api/v1/accounts/{namespace}/{name}` | `accounts.write` | AccountPatch | Account |
+| `DELETE /api/v1/accounts/{namespace}/{name}` | `accounts.write` | | `204`; its hosts go with it; `409` when one is claimed |
+| `POST /api/v1/accounts/{namespace}/{name}/sync` | `accounts.sync` | | `202` Account; sets the sync-requested annotation |
 
 AccountCreate:
 
@@ -275,6 +391,14 @@ AccountCreate:
   parses (`422` if not) and creates `<name>-ssh` (type
   `kubernetes.io/ssh-auth`, labeled and owned as above); or it names an
   `existingSecret`.
+- An `existingSecret` or `inspection.existingSecret` that names one of
+  meshi's own Secrets (label `meshi.zhurko.de/system-secret`: the
+  keyring, the bootstrap password, users' credentials) is `422`. While
+  sign-in sessions are on, so is an account in meshi's own namespace
+  ([Labels and annotations of meshi's own
+  Secrets](reference.md#labels-and-annotations-of-meshis-own-secrets)).
+- `POST` needs `accounts.write` in the account's namespace: `404` when
+  the caller cannot read the namespace, `403` when it reads it only.
 - `syncInterval` is a Go duration of at least `1m`.
 - `description` is at most 1024 characters. Characters, not bytes, as
   Kubernetes counts them: `é` or `日` is one. More is `422`.
@@ -299,13 +423,13 @@ is claimed (`consumerRef`), as deleting the claimed host itself is.
 
 ### Hosts
 
-| Method and path | Body | Answer |
-|---|---|---|
-| `GET /api/v1/hosts?namespace=&account=&phase=&provider=&location=&power=&q=&selector=` | | `{"items": [Host], "total": n}` |
-| `GET /api/v1/hosts/{namespace}/{name}` | | HostDetail |
-| `PATCH /api/v1/hosts/{namespace}/{name}` | HostPatch | HostDetail |
-| `DELETE /api/v1/hosts/{namespace}/{name}` | | `204`; `409` when claimed |
-| `POST /api/v1/hosts/{namespace}/{name}/actions` | Action | `202` `{"operation": Operation}` |
+| Method and path | Permission | Body | Answer |
+|---|---|---|---|
+| `GET /api/v1/hosts?namespace=&account=&phase=&provider=&location=&power=&q=&selector=` | `inventory.read` | | `{"items": [Host], "total": n}` |
+| `GET /api/v1/hosts/{namespace}/{name}` | `inventory.read` | | HostDetail |
+| `PATCH /api/v1/hosts/{namespace}/{name}` | `hosts.update` | HostPatch | HostDetail |
+| `DELETE /api/v1/hosts/{namespace}/{name}` | `hosts.delete` | | `204`; `409` when claimed |
+| `POST /api/v1/hosts/{namespace}/{name}/actions` | `hosts.operate`; `hosts.force` too with `force` | Action | `202` `{"operation": Operation}` |
 
 Filters are exact matches and combine (AND); `phase`, `provider`,
 `location` and `power` take comma-separated lists. `q` matches,
@@ -335,9 +459,13 @@ Action:
 
 `action` is one of `refresh`, `inspect`, `power-on`, `power-off`,
 `power-off-hard`, `reboot`, `reset`. The API writes an
-`OperationRequest` (a new random ID, `requestedBy` the role) into the
-host's `meshi.zhurko.de/operation` annotation and answers `202` with
-the operation as `Pending`:
+`OperationRequest` (a new random ID, `requestedBy` the caller's
+principal name: `user:alice`, `token:admin`, `proxy:<name>` or
+`anonymous`) into the host's `meshi.zhurko.de/operation` annotation and
+answers `202` with the operation as `Pending`:
+
+- `403` with `force` when the caller lacks `hosts.force` in the host's
+  namespace,
 
 - `409` when the host has an operation request that is not done yet
   (the annotation is there),
@@ -354,7 +482,7 @@ Operation:
 
 ```json
 {"id": "6f1c0f3e9b2a4d1e", "action": "reboot", "state": "Pending", "message": "",
- "requestedBy": "admin", "requestedAt": "2026-12-12T10:01:00Z", "startedAt": null, "finishedAt": null}
+ "requestedBy": "token:admin", "requestedAt": "2026-12-12T10:01:00Z", "startedAt": null, "finishedAt": null}
 ```
 
 From then on the host's `lastOperation` in the API shows the request:
@@ -373,8 +501,9 @@ operation before it again.
 ### `GET /api/v1/events`
 
 Server-sent events (`text/event-stream`) of changes to hosts and
-accounts, for live views; same authentication (the UI reads it with
-`fetch`, not `EventSource`, to send the header). Events:
+accounts, for live views. Needs `inventory.read`; same credentials (the
+UI reads it with `fetch`, not `EventSource`, to send its headers).
+Events:
 
 ```
 event: host
@@ -390,18 +519,311 @@ no-store` and `X-Accel-Buffering: no` (nginx passes it on unbuffered). The first
 `event: ready` with `data: {}`; clients refetch their lists then, so
 nothing between their last fetch and the stream is lost.
 
+A stream carries the events of the namespaces where the caller holds
+`inventory.read`. The credentials and the permissions are checked again
+before each event and keepalive.
+
 The stream ends, and the client should reconnect, when the client falls
 too far behind (256 events), when one write to it takes longer than 30
-seconds (a client that stopped reading), and when its token no longer
-holds: once a token is rotated or its role turned off, its open streams
-end within the token check (5 seconds) and the next keepalive, and the
-reconnect gets the `401`. At most 500 streams are open at once; past
-that the answer is `503` with `Retry-After: 30` (the UI polls the lists
-meanwhile). `HEAD` answers the headers only.
+seconds (a client that stopped reading), when the caller no longer
+reads any namespace, and when its token or session no longer holds:
+once a token is rotated or its role turned off, or the session ends,
+its open streams end within the token check (5 seconds) and the next
+keepalive, and the reconnect gets the `401`.
+
+At most 10 streams per session, 50 per shared token, 50 per client
+address in auth mode `none`, and 500 in all on one replica are open at
+once. Past that the answer is `429 too_many_streams` with
+`Retry-After: 30` (the UI polls the lists meanwhile). A server without
+an event stream answers `503 unavailable`. `HEAD` answers the headers
+only.
+
+## Sign-in
+
+These routes are served while `auth.yaml` sets `publicURL`, on
+publicURL's host; elsewhere they are `404 not_found`, and so is a
+method that is off. They need no principal. The `POST`s need
+`X-Meshi-CSRF: 1`. A wrong credential counts toward the client
+address's throttle (`429 too_many_failures`), and a local user's toward
+the lockout ([Lockout and
+throttles](authentication.md#lockout-and-throttles)).
+
+| Method and path | Body | Answer |
+|---|---|---|
+| `GET /api/v1/auth/methods` | | AuthMethods: what the sign-in page offers |
+| `GET /auth/login/{provider}?return=&test=` | | `302` to the provider; a browser navigation |
+| `GET /auth/callback/{provider}?code=&state=&iss=&error=` | | `302` to the return path, or to `/?signin_error=<code>&ref=<request ID>` |
+| `POST /api/v1/auth/login/token` | `{"token"}` | Session; sets the session cookie |
+| `POST /api/v1/auth/login/password` | `{"username", "password"}` | SignInStep |
+| `POST /api/v1/auth/login/mfa` | `{"code"}` or `{"recoveryCode"}` | SignInStep |
+| `POST /api/v1/auth/login/mfa-enrollment` | | `{"secret", "otpauthURI"}` |
+| `POST /api/v1/auth/login/mfa-enrollment/confirm` | `{"code"}` | SignInStep with 10 `recoveryCodes`, shown once |
+| `POST /api/v1/auth/login/password-change` | `{"newPassword"}` | SignInStep |
+| `POST /api/v1/auth/logout` | | `{"providerLogoutURL"}` |
+
+AuthMethods:
+
+```json
+{"sessions": true, "publicURL": "https://meshi.example.com", "tokens": true,
+ "local": {"minLength": 12, "maxLength": 128, "composition": "letters-and-digits"},
+ "identityProviders": [{"id": "corp", "displayName": "Corp SSO", "icon": "key",
+                        "available": true, "loginURL": "/auth/login/corp"}]}
+```
+
+Without sign-in sessions on this host it holds the token field only
+(`tokens: true`), and `publicURL` when it is set, for a link to it.
+`local` is there when local users are on. `available` is false while a
+provider is not ready. `icon` is one of `google`, `github`,
+`microsoft`, `gitlab`, `okta`, `keycloak`, `key`.
+
+**Providers.** `/auth/login/{provider}` sets a short-lived login cookie
+and redirects to the provider (authorization code flow with PKCE,
+`state` and `nonce`). `return` is a path of meshi to come back to, at
+most 512 bytes; anything else becomes `/`. A navigation another site
+started is redirected to `/`. Starts are limited to 30 a minute per
+client address. The callback checks the login cookie, `state`, the
+provider's answer and meshi's rules for the provider, then makes or
+finds the user, ends the session the browser had, sets the session
+cookie and redirects. A user and a session are made only when a role
+binding matches the person. A failed sign-in redirects with one of the
+[sign-in error codes](reference.md#sign-in-error-codes); the UI shows a
+sentence for each. With `test=1` the sign-in is a [test
+sign-in](authentication.md#test-sign-in): it needs a session with
+`access.manage`, signs nobody in, and keeps the result in the tester's
+session.
+
+**Tokens.** `POST /api/v1/auth/login/token` turns a shared token into a
+session of its role; the UI then keeps only the cookie. `404` when
+`tokens.uiSignIn` is false. Bearer tokens work either way.
+
+**Local users.** The answer of each step names the next one:
+
+```json
+{"next": "mfa"}
+```
+
+`next` is `done` (the session cookie is set), `mfa` (a code),
+`mfa-enrollment` (set up TOTP first), or `password-change` (a temporary
+or expired password). Until `done`, a step cookie carries the sign-in
+from step to step. After a recovery code the answer has
+`recoveryCodesLeft`; after a TOTP set-up, `recoveryCodes`, shown once.
+
+- A wrong password, an unknown user name and a locked user give the
+  same answers in the same steps: with MFA required, `next: mfa`, then
+  `401 invalid_credentials` at the code step; without, `401
+  invalid_credentials` at once. The answer never says which factor was
+  wrong. A disabled or inactive user gets `401 user_disabled` or `401
+  user_inactive` only once every factor was right, and the same answers
+  as a wrong password before.
+- `401 invalid_session` when the step cookie is missing, forged or
+  expired, or the user's credentials changed since the password step.
+- `422 password_policy` at `password-change`, with the
+  [rules](reference.md#password-rules) the new password breaks.
+
+**Signing out.** `POST /api/v1/auth/logout` ends the request's session
+(reason `signed_out`) and overwrites meshi's cookies with expired ones,
+also without a valid session. With `logout: provider` in `auth.yaml`
+the answer names the provider's end-session URL for the browser to go
+to next. While the keyring cannot be read the answer is `503` and
+nothing is cleared.
+
+## Own session
+
+Any principal. The `POST`s need `X-Meshi-CSRF: 1` without a bearer
+token.
+
+| Method and path | Body | Answer |
+|---|---|---|
+| `GET /api/v1/session` | | Session |
+| `POST /api/v1/session/activity` | | `204`; counts as activity for the idle limit; `404` for a bearer token |
+| `POST /api/v1/session/password` | `{"currentPassword", "newPassword", "code"}` | `204`; the session cookie is set again |
+| `POST /api/v1/session/mfa/totp` | `{"password", "code"}` | `{"secret", "otpauthURI"}`; the step cookie is set |
+| `POST /api/v1/session/mfa/totp/confirm` | `{"code"}` | `{"recoveryCodes"}`, shown once; the session cookie is set again |
+| `POST /api/v1/session/mfa/recovery-codes` | `{"password", "code"}` | `{"recoveryCodes"}`, shown once |
+
+Session:
+
+```json
+{
+  "principal": {"name": "user:alice", "kind": "User", "user": "alice", "displayName": "Alice",
+                "method": "oidc", "provider": "corp", "groups": ["platform"], "mfa": true,
+                "authTime": "2026-12-12T09:00:00Z"},
+  "session": {"name": "s-01jf3k6x2m9q8r7t5v4w3y2z1a", "user": "alice", "method": "oidc", "provider": "corp",
+              "createdAt": "2026-12-12T09:00:00Z", "lastActivityAt": "2026-12-12T10:00:00Z",
+              "idleExpiresAt": "2026-12-12T10:15:00Z", "expiresAt": "2026-12-12T17:00:00Z",
+              "address": "198.51.100.7", "current": true},
+  "permissions": {"team-a": ["inventory.read", "hosts.operate", "hosts.update", "accounts.sync"]},
+  "roles": [{"role": "operator", "namespaces": ["team-a"], "bindings": ["team-a-operators"]}]
+}
+```
+
+- `session` is `null` for a bearer token and in auth mode `none`.
+- `permissions` maps namespaces to permissions; `*` holds those of all
+  namespaces.
+- `roles` lists the roles and their namespaces (`["*"]` for all), with
+  the bindings that give them (none for shared tokens and auth mode
+  `none`).
+
+The password, TOTP and recovery code routes are for local users signed
+in to meshi; anyone else gets `403`. They need the current password,
+and a TOTP code when the user has TOTP: `401 invalid_credentials` when
+either is wrong, `422 password_policy` for a new password that breaks
+a rule. A changed password or a new TOTP ends every session of the
+user; the caller gets a new session in place of the request's. `409
+conflict` at `totp/confirm` when the set-up expired or was used
+already; start it again.
+
+## Access
+
+Users, role bindings, sessions, roles and identity providers. Changes
+need `X-Meshi-CSRF: 1` without a bearer token. `access.read` and
+`access.manage` are held only by `user-admin`, in all namespaces; the
+shared tokens hold neither. [Rules for changing
+access](authentication.md#rules-for-changing-access) says what is
+refused and why.
+
+### Sessions
+
+| Method and path | Permission | Answer |
+|---|---|---|
+| `GET /api/v1/sessions?user=` | any principal | `{"items": [SessionInfo]}` |
+| `DELETE /api/v1/sessions/{name}` | own session, or `access.manage` | `204` |
+
+Without `user`, every session for a caller with `access.read`, the
+caller's own sessions for anyone else. With `user`, that user's
+sessions (`access.read` for another user's). A token session's own
+sessions are the current one only; a bearer token without a session
+has none. Each item is as `session` in Session above.
+
+### Users
+
+| Method and path | Permission | Body | Answer |
+|---|---|---|---|
+| `GET /api/v1/users` | `access.read` | | `{"items": [User]}` |
+| `POST /api/v1/users` | `access.manage` | `{"name", "displayName", "email"}` | `201` `{"user", "temporaryPassword", "expiresAt"}` |
+| `GET /api/v1/users/{name}` | `access.read` | | User |
+| `PATCH /api/v1/users/{name}` | `access.manage` | `{"displayName", "email", "disabled", "reason"}` | User |
+| `DELETE /api/v1/users/{name}?reason=` | `access.manage` | | `204` |
+| `POST /api/v1/users/{name}/password-reset` | `access.manage` | `{"reason", "resetMFA"}` | `{"temporaryPassword", "expiresAt"}` |
+| `POST /api/v1/users/{name}/mfa-reset` | `access.manage` | `{"reason"}` | `204` |
+| `POST /api/v1/users/{name}/unlock` | `access.manage` | `{"reason"}` | `204` |
+| `POST /api/v1/users/{name}/reactivate` | `access.manage` | `{"reason"}` | `204` |
+| `POST /api/v1/users/{name}/sign-out` | `access.manage` | `{"reason"}` | `204`; every session of the user ends (`revoked`) |
+
+User:
+
+```json
+{
+  "name": "alice", "type": "Local", "displayName": "Alice", "email": "alice@example.com",
+  "state": "Active", "provider": "", "username": "", "disabled": false,
+  "mfa": true, "recoveryCodesLeft": 9, "lastSignIn": "2026-12-12T09:00:00Z",
+  "lockedUntil": null, "passwordMustChange": false,
+  "roles": [{"role": "admin", "namespaces": ["*"], "bindings": ["platform-admins"]}],
+  "createdBy": "user:root-admin", "resourceVersion": "48213"
+}
+```
+
+- `type` is `Local` or `External` (a user of an identity provider, with
+  `provider`, `username` and `subject`).
+- `state` is `Active`, `Locked`, `Disabled`, `Inactive`,
+  `PendingPasswordChange` or `NoCredentials`
+  ([User states](reference.md#user-states)).
+- `roles` is what the bindings that name the user give; `Group`
+  bindings count only at sign-in.
+- `createdBy` is the principal that made the user, `meshi` for the
+  first administrator and for one made at sign-in, `""` for one made
+  with kubectl.
+
+The rules:
+
+- `name` is a DNS-1123 label of at most 63 characters. The temporary
+  password is shown once; the user chooses a new one at the first
+  sign-in.
+- `reason` is 3 to 500 characters and goes to the audit log. A `PATCH`
+  that sets `disabled` needs it (`422` without one). A disabled user's
+  sessions end.
+- Resets are not for oneself (`403`). `resetMFA` removes the user's
+  TOTP and recovery codes too. Every session of the user ends.
+- `403 escalation` when the user holds a permission the caller lacks,
+  and when creating a user whom role bindings already name with
+  permissions the caller lacks.
+
+### Role bindings
+
+| Method and path | Permission | Body | Answer |
+|---|---|---|---|
+| `GET /api/v1/rolebindings` | `access.read` | | `{"items": [RoleBinding]}` |
+| `POST /api/v1/rolebindings` | `access.manage` | RoleBindingCreate | `201` RoleBinding |
+| `GET /api/v1/rolebindings/{name}` | `access.read` | | RoleBinding with `yaml` |
+| `PUT /api/v1/rolebindings/{name}` | `access.manage` | RoleBindingUpdate | RoleBinding |
+| `DELETE /api/v1/rolebindings/{name}` | `access.manage` | | `204` |
+| `GET /api/v1/roles` | any principal | | `{"items": [{"name", "permissions", "allNamespacesOnly"}]}` |
+
+RoleBindingCreate:
+
+```json
+{"name": "team-a-operators", "role": "operator", "namespaces": ["team-a"],
+ "subjects": [{"kind": "Group", "provider": "corp", "name": "team-a"},
+              {"kind": "User", "name": "olivia"}],
+ "description": "Team A runs its hosts", "expiresAt": null}
+```
+
+RoleBindingUpdate is the same without `name` and with the
+`resourceVersion` that was read. RoleBinding adds `source` (`api`,
+`configuration` for one of `auth.yaml`, `kubernetes` for one written
+with kubectl), `expired`, `warnings` (an unknown provider, an unknown
+user), `resourceVersion`, and from `GET` of one binding `yaml`, the
+binding as a `MeshiRoleBinding` manifest. Subjects are as in
+[MeshiRoleBinding](reference.md#subject).
+
+- The caller must hold every permission of the role in every namespace
+  of the binding, before and after a change (`403 escalation`), and the
+  binding must not name the caller (`403 self_grant`).
+- `user-admin` needs the namespaces `["*"]` (`422`).
+- A `User` subject must name a user that exists (`422 unknown_user`).
+- `409 conflict` for a name a binding of `auth.yaml` uses, for a change
+  or deletion of such a binding (it changes in that file only), and for
+  a stale `resourceVersion`.
+- `409 last_user_admin` for a change or deletion that leaves no enabled
+  user with `access.manage`.
+
+### Identity providers
+
+| Method and path | Permission | Answer |
+|---|---|---|
+| `GET /api/v1/identity-providers` | `access.read` | `{"items": [ProviderStatus]}` |
+| `GET /api/v1/identity-providers/{id}/test` | `access.manage` | the caller's last test sign-in; `404` when there is none |
+
+ProviderStatus:
+
+```json
+{"id": "corp", "displayName": "Corp SSO", "type": "oidc", "ready": true, "reason": "",
+ "callbackURL": "https://meshi.example.com/auth/callback/corp",
+ "restrictions": ["domains: example.com"],
+ "clientSecretExpires": "2027-06-30T00:00:00Z", "clientSecretWarning": "",
+ "lastSignIn": "2026-12-12T09:00:00Z"}
+```
+
+- `type` is the preset: `google`, `github`, `entra`, `gitlab`, `okta`,
+  `keycloak` or `oidc`.
+- `ready` is true when discovery worked and the client secret is there;
+  `reason` says why not.
+- `callbackURL` is the redirect URI to register at the provider.
+- `clientSecretWarning` is set within 30 days of `clientSecretExpires`:
+  `expires in 12 days (2027-06-30)`, `expires tomorrow (...)`, `expires
+  today`, `expired on 2027-06-30`.
+
+The test result is a
+[ProviderTestResult](reference.md#providertestresult): what the
+provider sent (subject, names, email, groups, MFA), each check meshi
+made, the bindings that would match and the permissions they would
+give. It holds no token or secret.
 
 ## Other endpoints (no `/api/v1`, no authentication)
 
 - `GET /healthz`, `GET /readyz` on the API port too (`ok`).
+- `/auth/login/{provider}` and `/auth/callback/{provider}`
+  ([Sign-in](#sign-in)).
 - Anything else not under `/api/` serves the UI: a file of the build if
   there is one, else `index.html` (the SPA's routes). `/api/...`
   paths that match nothing are `404` JSON.
@@ -411,5 +833,13 @@ Security headers on every answer: `X-Content-Type-Options: nosniff`,
 `Content-Security-Policy: default-src 'self'; img-src 'self' data:;
 style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors
 'none'; base-uri 'self'; form-action 'self'`; `Cache-Control:
-no-store` on the API, long caching on the UI's hashed assets
-(`/assets/`), `no-cache` on `index.html`.
+no-store` on `/api`, `/auth`, `/healthz` and `/readyz`, long caching on
+the UI's hashed assets (`/assets/`), `no-cache` on `index.html`. When
+`publicURL` is `https`, answers for its host also carry
+`Strict-Transport-Security: max-age=31536000`; the Service's names,
+plain HTTP inside the cluster, do not.
+
+The server reads a request's headers within 10 seconds and the whole
+request within 30, takes headers of at most 64 KiB, and closes idle
+connections after 2 minutes. The event stream has no read limit; each
+write to it has its own 30-second limit.

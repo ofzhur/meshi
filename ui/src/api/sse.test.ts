@@ -99,6 +99,30 @@ describe('readEventStream', () => {
     const init = fetchImpl.mock.calls[0]?.[1];
     expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer t0ken');
     expect((init?.headers as Record<string, string>).Accept).toBe('text/event-stream');
+    // The session cookie goes with it, to meshi's own origin only.
+    expect(init?.credentials).toBe('same-origin');
+  });
+
+  it('gives the reason of a 401 and the Retry-After of a 503', async () => {
+    const read = (res: Response) =>
+      readEventStream({
+        url: '/api/v1/events',
+        headers: { 'X-Meshi-CSRF': '1' },
+        signal: new AbortController().signal,
+        fetchImpl: () => Promise.resolve(res),
+        onMessage: () => undefined,
+      }).catch((e: unknown) => e);
+    const ended = await read(
+      new Response(JSON.stringify({ error: { code: 'session_ended', reason: 'revoked', message: 'Your session was ended.' } }), { status: 401 }),
+    );
+    expect(ended).toMatchObject({ status: 401, code: 'session_ended', reason: 'revoked' });
+    const busy = await read(
+      new Response(JSON.stringify({ error: { code: 'auth_unavailable', message: 'later' } }), {
+        status: 503,
+        headers: { 'Retry-After': '30' },
+      }),
+    );
+    expect(busy).toMatchObject({ status: 503, code: 'auth_unavailable', retryAfter: 30 });
   });
 
   it('rejects with the API error of an error answer', async () => {

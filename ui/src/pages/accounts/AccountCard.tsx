@@ -18,12 +18,16 @@ import { cn } from '../../lib/util';
 
 export function AccountCard({
   account,
-  readOnly,
+  canSync,
+  canWrite,
   onEdit,
   onDelete,
 }: {
   account: Account;
-  readOnly: boolean;
+  /** accounts.sync in the account's namespace: Sync now. */
+  canSync: boolean;
+  /** accounts.write in the account's namespace: pause, edit, delete. */
+  canWrite: boolean;
   onEdit: () => void;
   onDelete: () => void;
 }) {
@@ -135,23 +139,25 @@ export function AccountCard({
       </div>
 
       <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border px-4 py-2.5">
-        {!readOnly ? (
+        {canSync && (
+          <Button
+            size="sm"
+            icon={<RefreshCw className="size-3.5" />}
+            loading={sync.isPending}
+            disabled={account.paused}
+            title={account.paused ? (canWrite ? 'Resume the account to sync it' : 'The account is paused') : 'List the servers now'}
+            onClick={() =>
+              sync.mutate(account, {
+                onSuccess: () => toast.success('Sync requested', account.name),
+                onError: (err) => toast.error('Could not request a sync', errorMessage(err)),
+              })
+            }
+          >
+            Sync now
+          </Button>
+        )}
+        {canWrite ? (
           <>
-            <Button
-              size="sm"
-              icon={<RefreshCw className="size-3.5" />}
-              loading={sync.isPending}
-              disabled={account.paused}
-              title={account.paused ? 'Resume the account to sync it' : 'List the servers now'}
-              onClick={() =>
-                sync.mutate(account, {
-                  onSuccess: () => toast.success('Sync requested', account.name),
-                  onError: (err) => toast.error('Could not request a sync', errorMessage(err)),
-                })
-              }
-            >
-              Sync now
-            </Button>
             <Button
               size="sm"
               icon={account.paused ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}
@@ -176,7 +182,9 @@ export function AccountCard({
             </Button>
           </>
         ) : (
-          <span className="text-xs text-muted">Created <RelativeTime time={account.createdAt} /></span>
+          <span className={cn('text-xs text-muted', canSync && 'ml-auto')}>
+            Created <RelativeTime time={account.createdAt} />
+          </span>
         )}
       </div>
     </Card>

@@ -1,0 +1,24 @@
+{{/*
+Copyright 2026 Oleg Zhurko
+Author: Oleg Zhurko <oleg@zhurko.de>
+SPDX-License-Identifier: Apache-2.0
+
+auth.yaml (kind AuthConfig) from api.auth, mounted at
+/etc/meshi/auth/auth.yaml: publicURL, the session and password policies,
+the identity providers and the role bindings of the values. Rendered when
+api.auth.publicURL is set; meshi reads the file every 10 seconds, and the
+pods roll on a change (checksum/auth). Client secrets are not here: each
+provider names a Secret.
+*/}}
+{{- if .Values.api.auth.publicURL }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "meshi.authConfigMapName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "meshi.labels" . | nindent 4 }}
+data:
+  auth.yaml: |
+    {{- include "meshi.authYAML" . | nindent 4 }}
+{{- end }}

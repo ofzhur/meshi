@@ -428,8 +428,12 @@ func (r *HostReconciler) inspect(ctx context.Context, h *v1alpha1.MeshiHost, acc
 	err := out.err
 	now := r.now()
 	reason := ReasonInspectionFailed
-	if errors.Is(err, inspect.ErrHostKeyMismatch) {
+	var refused *ispclient.Error
+	switch {
+	case errors.Is(err, inspect.ErrHostKeyMismatch):
 		reason = ReasonHostKeyMismatch
+	case errors.As(err, &refused):
+		reason = refused.Reason
 	}
 	out.mutate = func(h *v1alpha1.MeshiHost) {
 		if h.Status.Inspection == nil {
@@ -454,6 +458,9 @@ func (r *HostReconciler) runInspection(ctx context.Context, h *v1alpha1.MeshiHos
 	key := types.NamespacedName{Namespace: acct.Namespace, Name: spec.SSHKeyRef.Name}
 	if err := r.APIReader.Get(ctx, key, &secret); err != nil {
 		return failed(fmt.Errorf("reading the inspection secret %s: %w", key, err))
+	}
+	if err := ispclient.CheckAccountSecret(&secret); err != nil {
+		return failed(&ispclient.Error{Reason: ispclient.ReasonSecretNotAllowed, Err: fmt.Errorf("the inspection secret %s: %w", key, err)})
 	}
 	pem := secret.Data[v1alpha1.SSHPrivateKey]
 	if len(pem) == 0 {

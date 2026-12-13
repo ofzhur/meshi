@@ -6,20 +6,29 @@ package apiserver
 
 import (
 	"net/http"
+	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 
 	"sigs.k8s.io/yaml"
+
+	authv1alpha1 "github.com/ofzhur/meshi/api/auth/v1alpha1"
+	"github.com/ofzhur/meshi/internal/auth/authz"
+	"github.com/ofzhur/meshi/internal/auth/config"
+	"github.com/ofzhur/meshi/internal/auth/httpauth"
+	"github.com/ofzhur/meshi/internal/auth/local/password"
 )
 
 type openAPIDoc struct {
 	OpenAPI    string                    `json:"openapi"`
 	Paths      map[string]map[string]any `json:"paths"`
 	Components struct {
-		Schemas    map[string]any `json:"schemas"`
-		Responses  map[string]any `json:"responses"`
-		Parameters map[string]any `json:"parameters"`
+		Schemas         map[string]any `json:"schemas"`
+		Responses       map[string]any `json:"responses"`
+		Parameters      map[string]any `json:"parameters"`
+		SecuritySchemes map[string]any `json:"securitySchemes"`
 	} `json:"components"`
 }
 
@@ -38,14 +47,95 @@ func loadOpenAPI(t *testing.T) (openAPIDoc, map[string]any) {
 
 var httpMethods = map[string]bool{"get": true, "put": true, "post": true, "delete": true, "options": true, "head": true, "patch": true, "trace": true}
 
+// mountedRoutes are the routes of internal/auth/httpauth the server
+// mounts with sign-in sessions: the sign-in and session routes, and the
+// administration routes once the package serves them.
+func mountedRoutes(t *testing.T) []Route {
+	t.Helper()
+	svc := &httpauth.Service{}
+	var out []Route
+	add := func(name string, routes func() []httpauth.Route) {
+		defer func() {
+			if v := recover(); v != nil {
+				t.Fatalf("httpauth.Service.%s on a zero Service panicked: %v", name, v)
+			}
+		}()
+		for _, rt := range routes() {
+			out = append(out, Route{Method: rt.Method, Path: rt.Path, Permission: rt.Permission, Handler: rt.Handler})
+		}
+	}
+	add("Routes", svc.Routes)
+	if a, ok := any(svc).(interface{ AdminRoutes() []httpauth.Route }); ok {
+		add("AdminRoutes", a.AdminRoutes)
+	}
+	return out
+}
+
+// documentedRoute is a route the document must name, with its permission.
+type documentedRoute struct {
+	method, path string
+	permission   authz.Permission
+}
+
+func servedRoutes(t *testing.T) ([]documentedRoute, []Route) {
+	t.Helper()
+	var out []documentedRoute
+	for _, rt := range apiRoutes {
+		out = append(out, documentedRoute{rt.method, rt.path, rt.permission})
+	}
+	mounted := mountedRoutes(t)
+	for _, rt := range mounted {
+		out = append(out, documentedRoute{rt.Method, rt.Path, rt.Permission})
+	}
+	return out, mounted
+}
+
+// wantSecurity is the security an operation states: public routes none
+// (and the CSRF header on unsafe ones), authenticated safe routes the
+// document's default (a bearer token or a session), and unsafe ones a
+// bearer token, or a session with the CSRF header.
+func wantSecurity(method string, permission authz.Permission) (any, bool) {
+	safe := method == http.MethodGet || method == http.MethodHead
+	switch {
+	case permission == authz.Public && safe:
+		return []any{}, true
+	case permission == authz.Public:
+		return []any{map[string]any{"csrf": []any{}}}, true
+	case safe:
+		return nil, false
+	default:
+		return []any{map[string]any{"bearer": []any{}}, map[string]any{"session": []any{}, "csrf": []any{}}}, true
+	}
+}
+
 func TestOpenAPINamesEveryRoute(t *testing.T) {
-	doc, _ := loadOpenAPI(t)
+	doc, raw := loadOpenAPI(t)
 	if doc.OpenAPI != "3.1.0" {
 		t.Errorf("openapi %q, want 3.1.0", doc.OpenAPI)
 	}
+	wantDefault := []any{map[string]any{"bearer": []any{}}, map[string]any{"session": []any{}}}
+	if !reflect.DeepEqual(raw["security"], wantDefault) {
+		t.Errorf("the document's security is %v, want %v", raw["security"], wantDefault)
+	}
+	for _, name := range []string{"bearer", "session", "csrf"} {
+		if doc.Components.SecuritySchemes[name] == nil {
+			t.Errorf("security scheme %s is missing", name)
+		}
+	}
+	if s, _ := doc.Components.SecuritySchemes["session"].(map[string]any); s["in"] != "cookie" || s["name"] != "__Host-meshi-session" {
+		t.Errorf("security scheme session = %v, want the cookie __Host-meshi-session", s)
+	}
+	if s, _ := doc.Components.SecuritySchemes["csrf"].(map[string]any); s["in"] != "header" || s["name"] != CSRFHeader {
+		t.Errorf("security scheme csrf = %v, want the header %s", s, CSRFHeader)
+	}
+
+	routes, mounted := servedRoutes(t)
 	registered := map[string]bool{}
-	for _, rt := range apiRoutes {
+	for _, rt := range routes {
 		key := strings.ToLower(rt.method) + " " + rt.path
+		if registered[key] {
+			t.Errorf("%s %s is served twice", rt.method, rt.path)
+		}
 		registered[key] = true
 		op, ok := doc.Paths[rt.path][strings.ToLower(rt.method)].(map[string]any)
 		if !ok {
@@ -55,39 +145,144 @@ func TestOpenAPINamesEveryRoute(t *testing.T) {
 		if op["operationId"] == nil || op["responses"] == nil {
 			t.Errorf("%s %s: no operationId or responses", rt.method, rt.path)
 		}
-		sec, hasSec := op["security"]
-		if !rt.auth && (!hasSec || len(sec.([]any)) != 0) {
-			t.Errorf("%s %s is unauthenticated but the document does not say so (security: [])", rt.method, rt.path)
+		if got := op["x-meshi-permission"]; got != string(rt.permission) {
+			t.Errorf("%s %s: x-meshi-permission %v, the route needs %q", rt.method, rt.path, got, rt.permission)
 		}
-		if rt.auth && hasSec {
-			t.Errorf("%s %s needs a token but the document overrides security", rt.method, rt.path)
+		sec, hasSec := op["security"]
+		want, override := wantSecurity(rt.method, rt.permission)
+		switch {
+		case !override && hasSec:
+			t.Errorf("%s %s (%s) overrides security with %v; it takes the document's default", rt.method, rt.path, rt.permission, sec)
+		case override && !reflect.DeepEqual(sec, want):
+			t.Errorf("%s %s (%s): security %v, want %v", rt.method, rt.path, rt.permission, sec, want)
 		}
 	}
+
 	// And nothing the server does not serve.
 	for path, item := range doc.Paths {
-		for m := range item {
+		for m, v := range item {
 			if !httpMethods[m] {
 				continue
 			}
-			if !registered[m+" "+path] {
-				t.Errorf("openapi.yaml describes %s %s, which the server does not register", strings.ToUpper(m), path)
+			op, _ := v.(map[string]any)
+			perm, _ := op["x-meshi-permission"].(string)
+			if p := authz.Permission(perm); p != authz.Public && p != authz.Authenticated && !p.Valid() {
+				t.Errorf("%s %s: x-meshi-permission %q is no permission", strings.ToUpper(m), path, perm)
 			}
+			sec, hasSec := op["security"]
+			if want, override := wantSecurity(strings.ToUpper(m), authz.Permission(perm)); override != hasSec || (override && !reflect.DeepEqual(sec, want)) {
+				t.Errorf("%s %s (%s): security %v, want %v", strings.ToUpper(m), path, perm, sec, want)
+			}
+			if registered[m+" "+path] {
+				continue
+			}
+			t.Errorf("openapi.yaml describes %s %s, which the server does not register", strings.ToUpper(m), path)
 		}
 	}
-	// The mux really has them.
-	e := newEnv(t)
-	for _, rt := range apiRoutes {
-		path := strings.NewReplacer("{namespace}", "default", "{name}", "x").Replace(rt.path)
-		req := newRequest(t, rt.method, path, "")
+
+	// The mux really has them, the mounted routes too.
+	e := newEnvWith(t, envConfig{opts: func(o *Options) { o.AuthRoutes = mounted }})
+	params := strings.NewReplacer("{namespace}", "default", "{name}", "x", "{provider}", "corp", "{id}", "corp")
+	for _, rt := range routes {
+		req := newRequest(t, rt.method, params.Replace(rt.path), "")
 		if _, pattern := e.srv.mux.Handler(req); pattern != rt.method+" "+rt.path {
-			t.Errorf("%s %s routes to %q", rt.method, path, pattern)
+			t.Errorf("%s %s routes to %q", rt.method, params.Replace(rt.path), pattern)
 		}
 	}
 }
 
+// enumOf is the enum of a schema property, reached by keys.
+func enumOf(t *testing.T, raw map[string]any, keys ...string) []string {
+	t.Helper()
+	var cur any = raw
+	for _, k := range keys {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			t.Fatalf("openapi.yaml has no %s", strings.Join(keys, "."))
+		}
+		cur = m[k]
+	}
+	m, _ := cur.(map[string]any)
+	list, ok := m["enum"].([]any)
+	if !ok {
+		t.Fatalf("%s has no enum", strings.Join(keys, "."))
+	}
+	var out []string
+	for _, v := range list {
+		s, _ := v.(string)
+		out = append(out, s)
+	}
+	return out
+}
+
+func TestOpenAPINamesEveryCode(t *testing.T) {
+	_, raw := loadOpenAPI(t)
+	errorProps := []string{"components", "schemas", "Error", "properties", "error", "properties"}
+	for _, tc := range []struct {
+		name string
+		keys []string
+		want []string
+	}{{
+		name: "error codes",
+		keys: append(slices.Clone(errorProps), "code"),
+		want: []string{
+			CodeBadRequest, CodeUnauthorized, CodeForbidden, CodeNotFound, CodeMethodNotAllowed,
+			CodeConflict, CodeInvalid, CodeInternal, CodeUnavailable,
+			authz.CodeUnauthorized, authz.CodeInvalidToken, authz.CodeInvalidSession, authz.CodeSessionEnded,
+			authz.CodeInvalidCredentials, authz.CodeUserDisabled, authz.CodeUserInactive, authz.CodeForbidden,
+			authz.CodeEscalation, authz.CodeSelfGrant, authz.CodeCSRFHeaderMissing, authz.CodeLastUserAdmin,
+			authz.CodeMisdirectedHost, authz.CodePasswordPolicy, authz.CodeUnknownUser, authz.CodeTooManyFailures,
+			authz.CodeTooManyStreams, authz.CodeAuthUnavailable,
+		},
+	}, {
+		name: "session end reasons",
+		keys: append(slices.Clone(errorProps), "reason"),
+		want: []string{
+			authz.ReasonIdle, authz.ReasonAbsolute, authz.ReasonSignedOut, authz.ReasonRevoked,
+			authz.ReasonEvicted, authz.ReasonReplaced, authz.ReasonUserDisabled, authz.ReasonUserDeleted,
+			authz.ReasonCredentialsChanged, authz.ReasonTokenRotated, authz.ReasonKeyRetired,
+		},
+	}, {
+		name: "sign-in error codes",
+		keys: []string{"components", "schemas", "SignInErrorCode"},
+		want: append(slices.Clone(authz.SignInErrors), authz.CodeAuthUnavailable, authz.CodeTooManyFailures),
+	}, {
+		name: "password rules",
+		keys: []string{"components", "schemas", "PasswordRule", "properties", "rule"},
+		want: []string{
+			password.RuleTooShort, password.RuleTooLong, password.RuleInvalid, password.RuleLettersAndDigits,
+			password.RuleCommon, password.RuleContext, password.RuleReused,
+		},
+	}, {
+		name: "permissions",
+		keys: []string{"components", "schemas", "Permission"},
+		want: permissionNames(),
+	}} {
+		got := enumOf(t, raw, tc.keys...)
+		for _, w := range tc.want {
+			if !slices.Contains(got, w) {
+				t.Errorf("%s: openapi.yaml lacks %q", tc.name, w)
+			}
+		}
+		for _, g := range got {
+			if !slices.Contains(tc.want, g) {
+				t.Errorf("%s: openapi.yaml names %q, which the server does not answer", tc.name, g)
+			}
+		}
+	}
+}
+
+func permissionNames() []string {
+	var out []string
+	for _, p := range authz.Permissions {
+		out = append(out, string(p))
+	}
+	return out
+}
+
 func TestOpenAPISchemas(t *testing.T) {
 	doc, raw := loadOpenAPI(t)
-	for _, name := range []string{"Host", "HostDetail", "Account", "AccountCreate", "AccountPatch", "HostPatch", "Action", "Operation", "Summary", "Info", "ProviderType", "Error"} {
+	for _, name := range []string{"Host", "HostDetail", "Account", "AccountCreate", "AccountPatch", "HostPatch", "Action", "Operation", "Summary", "Info", "InfoAuth", "PrincipalInfo", "ProviderType", "Error"} {
 		if doc.Components.Schemas[name] == nil {
 			t.Errorf("schema %s is missing", name)
 		}
@@ -127,19 +322,116 @@ func TestOpenAPISchemas(t *testing.T) {
 			t.Errorf("$ref %s points at nothing", ref)
 		}
 	}
-	// The Host schema names every field of the Host the API sends.
-	props := doc.Components.Schemas["Host"].(map[string]any)["properties"].(map[string]any)
-	for _, f := range jsonFields(t, Host{}) {
-		if props[f] == nil {
-			t.Errorf("schema Host lacks %s", f)
+	// The schemas name every field the API sends, and the sign-in
+	// routes' principal is Info's.
+	if a, b := jsonFields(t, PrincipalInfo{}), jsonFields(t, httpauth.PrincipalInfo{}); !slices.Equal(sorted(a), sorted(b)) {
+		t.Errorf("PrincipalInfo fields %v, httpauth's %v", a, b)
+	}
+	for name, v := range map[string]any{
+		"Host":          Host{},
+		"Account":       Account{},
+		"Info":          Info{Principal: PrincipalInfo{User: "u", DisplayName: "d", Provider: "p", Groups: []string{"g"}, AuthTime: &t0}, Auth: InfoAuth{BelowFloor: []config.BelowFloor{{}}}},
+		"PrincipalInfo": PrincipalInfo{User: "u", DisplayName: "d", Provider: "p", Groups: []string{"g"}, AuthTime: &t0},
+		"InfoAuth":      InfoAuth{BelowFloor: []config.BelowFloor{{}}},
+		"BelowFloor":    config.BelowFloor{},
+		// The sign-in routes' answers (internal/auth/httpauth).
+		"AuthMethods":    httpauth.AuthMethods{PublicURL: "https://meshi.example.com", Local: &httpauth.LocalMethod{}},
+		"LocalMethod":    httpauth.LocalMethod{},
+		"ProviderButton": httpauth.ProviderButton{},
+		"Session":        httpauth.Session{Session: &httpauth.SessionInfo{}},
+		"SessionInfo":    httpauth.SessionInfo{User: "u", Provider: "p"},
+		"SignInStep":     httpauth.SignInStep{RecoveryCodesLeft: new(int), RecoveryCodes: []string{"c"}},
+		"LogoutAnswer":   httpauth.LogoutAnswer{ProviderLogoutURL: "https://idp.example.com/logout"},
+		"TOTPEnrollment": httpauth.TOTPEnrollment{},
+		"RecoveryCodes":  httpauth.RecoveryCodes{},
+		"RoleGrant":      authz.RoleGrant{Bindings: []string{"b"}},
+		"RoleDefinition": authz.RoleDefinition{},
+	} {
+		props := doc.Components.Schemas[name].(map[string]any)["properties"].(map[string]any)
+		for _, f := range jsonFields(t, v) {
+			if props[f] == nil {
+				t.Errorf("schema %s lacks %s", name, f)
+			}
 		}
 	}
-	props = doc.Components.Schemas["Account"].(map[string]any)["properties"].(map[string]any)
-	for _, f := range jsonFields(t, Account{}) {
-		if props[f] == nil {
-			t.Errorf("schema Account lacks %s", f)
+	// The administration answers (internal/auth/httpauth), field for
+	// field in both directions: the UI reads them as the document says.
+	for name, v := range map[string]any{
+		"User":               httpauth.User{Subject: "s"},
+		"UserList":           httpauth.UserList{},
+		"UserCreated":        httpauth.UserCreated{},
+		"TemporaryPassword":  httpauth.TemporaryPassword{},
+		"RoleBinding":        httpauth.RoleBinding{YAML: "y"},
+		"RoleBindingList":    httpauth.RoleBindingList{},
+		"Subject":            authv1alpha1.Subject{Provider: "p"},
+		"SessionList":        httpauth.SessionList{},
+		"ProviderStatus":     httpauth.ProviderStatus{},
+		"ProviderList":       httpauth.ProviderList{},
+		"RoleList":           httpauth.RoleList{},
+		"ProviderTestResult": fullTestResult(),
+		"TestCheck":          authv1alpha1.TestCheck{Detail: "d"},
+	} {
+		props := schemaProperties(t, raw, name)
+		got := jsonFields(t, v)
+		for _, f := range got {
+			if !slices.Contains(props, f) {
+				t.Errorf("schema %s lacks %s, which the API sends", name, f)
+			}
+		}
+		for _, f := range props {
+			if !slices.Contains(got, f) {
+				t.Errorf("schema %s names %s, which the API does not send", name, f)
+			}
 		}
 	}
+}
+
+// fullTestResult is a test sign-in result with every field set.
+func fullTestResult() authv1alpha1.ProviderTestResult {
+	return authv1alpha1.ProviderTestResult{
+		Provider: "corp", Passed: true, Code: "restricted", Subject: "s", DisplayName: "d", Username: "u",
+		Email: "e", EmailVerified: true, Groups: []string{"g"}, GroupsTotal: 1, MFA: true, AMR: []string{"pwd"},
+		ACR: "a", Checks: []authv1alpha1.TestCheck{{Name: "issuer"}}, Matches: []string{"b"},
+		Permissions: map[string][]string{"*": {"inventory.read"}}, Warnings: []string{"w"},
+	}
+}
+
+// schemaProperties are the property names of a schema, through allOf.
+func schemaProperties(t *testing.T, raw map[string]any, name string) []string {
+	t.Helper()
+	schemas := raw["components"].(map[string]any)["schemas"].(map[string]any)
+	var out []string
+	var walk func(s map[string]any)
+	walk = func(s map[string]any) {
+		if ref, ok := s["$ref"].(string); ok {
+			next, _ := schemas[strings.TrimPrefix(ref, "#/components/schemas/")].(map[string]any)
+			if next == nil {
+				t.Fatalf("schema %s: $ref %s points at nothing", name, ref)
+			}
+			walk(next)
+		}
+		props, _ := s["properties"].(map[string]any)
+		for k := range props {
+			if !slices.Contains(out, k) {
+				out = append(out, k)
+			}
+		}
+		for _, part := range func() []any { l, _ := s["allOf"].([]any); return l }() {
+			walk(part.(map[string]any))
+		}
+	}
+	s, ok := schemas[name].(map[string]any)
+	if !ok {
+		t.Fatalf("openapi.yaml has no schema %s", name)
+	}
+	walk(s)
+	return out
+}
+
+func sorted(s []string) []string {
+	s = slices.Clone(s)
+	sort.Strings(s)
+	return s
 }
 
 // jsonFields are the JSON names of a struct's fields.

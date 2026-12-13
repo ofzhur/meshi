@@ -14,11 +14,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/auth/authz"
 )
 
 // EventType says what happened to an object.
@@ -222,8 +225,143 @@ func (h informerHandler) publish(t EventType, obj any) {
 	}
 }
 
-// errTokenRevoked ends a stream whose token no longer holds.
-var errTokenRevoked = errors.New("the stream's token is no longer valid")
+// Caps on the event streams open at once (the UI opens one per browser
+// tab). Past one, a new stream gets 429 too_many_streams.
+const (
+	// defaultMaxEventStreams bounds the streams of the replica.
+	defaultMaxEventStreams = 500
+	// defaultMaxStreamsPerSession bounds the streams of one sign-in
+	// session.
+	defaultMaxStreamsPerSession = 10
+	// defaultMaxStreamsPerToken bounds the streams of one shared token
+	// role used as a bearer token.
+	defaultMaxStreamsPerToken = 50
+	// defaultMaxStreamsPerAddress bounds the streams of one source address
+	// in auth mode none.
+	defaultMaxStreamsPerAddress = 50
+	// streamRetryAfter is the Retry-After of a stream refused for a cap.
+	streamRetryAfter = 30 * time.Second
+)
+
+// Kinds of meshi_api_event_streams.
+const (
+	streamKindSession   = "session"
+	streamKindToken     = "token"
+	streamKindAnonymous = "anonymous"
+)
+
+var eventStreams = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+	Name: "meshi_api_event_streams",
+	Help: "Event streams open, per kind of principal (session, token, anonymous).",
+}, []string{"kind"})
+
+func init() {
+	metrics.Registry.MustRegister(eventStreams)
+}
+
+// streamCounter counts the event streams open, in all and per key.
+type streamCounter struct {
+	mu    sync.Mutex
+	total int
+	open  map[string]int
+}
+
+// acquire counts a new stream of key, unless that would pass the cap of
+// key or the cap in all; it says which cap refused it.
+func (c *streamCounter) acquire(key string, limit, total int) (ok, overTotal bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.total >= total {
+		return false, true
+	}
+	if c.open[key] >= limit {
+		return false, false
+	}
+	if c.open == nil {
+		c.open = map[string]int{}
+	}
+	c.total++
+	c.open[key]++
+	return true, false
+}
+
+// release counts a stream of key that ended.
+func (c *streamCounter) release(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.total--
+	if c.open[key]--; c.open[key] <= 0 {
+		delete(c.open, key)
+	}
+}
+
+// streamSlot is what a stream counts against: its key, its cap and the
+// kind of its principal.
+type streamSlot struct {
+	key   string
+	limit int
+	kind  string
+	// whose names the cap in a refusal.
+	whose string
+}
+
+// streamSlotOf is the cap a principal's stream counts against: its
+// session's, its shared token role's, or, in auth mode none, its source
+// address's.
+func (s *Server) streamSlotOf(r *http.Request, p *authz.Principal) streamSlot {
+	switch {
+	case s.opts.AuthMode == AuthModeNone:
+		addr := RequestOrigin(r).Address
+		return streamSlot{key: "address:" + addr, limit: s.maxStreamsPerAddress, kind: streamKindAnonymous, whose: "this address"}
+	case p.SessionID != "":
+		return streamSlot{key: "session:" + p.SessionID, limit: s.maxStreamsPerSession, kind: streamKindSession, whose: "this session"}
+	case p.Kind == authz.KindToken:
+		return streamSlot{key: "token:" + string(p.TokenRole), limit: s.maxStreamsPerToken, kind: streamKindToken, whose: "the " + string(p.TokenRole) + " token"}
+	}
+	return streamSlot{key: "principal:" + p.Name, limit: s.maxStreamsPerSession, kind: streamKindSession, whose: p.Name}
+}
+
+// openStream counts a new stream of p: a release function, or the 429 of
+// a cap.
+func (s *Server) openStream(r *http.Request, p *authz.Principal) (func(), error) {
+	slot := s.streamSlotOf(r, p)
+	ok, overTotal := s.streams.acquire(slot.key, slot.limit, s.maxStreams)
+	if !ok {
+		limit, whose := slot.limit, slot.whose
+		if overTotal {
+			limit, whose = s.maxStreams, "this server"
+		}
+		ae := newError(http.StatusTooManyRequests, authz.CodeTooManyStreams, "too many event streams are open for %s (%d); close a tab, or poll the lists, and try again later", whose, limit)
+		ae.RetryAfter = streamRetryAfter
+		return nil, ae
+	}
+	eventStreams.WithLabelValues(slot.kind).Inc()
+	return func() {
+		eventStreams.WithLabelValues(slot.kind).Dec()
+		s.streams.release(slot.key)
+	}, nil
+}
+
+// recheck checks again that a stream's principal still holds: its token
+// or session (an error ends the stream, as a new request gets a 401
+// then), and inventory.read in some namespace. It returns what the
+// principal holds now. Auth mode none has nothing to check.
+func (s *Server) recheck(r *http.Request, p *authz.Principal) (authz.Grants, error) {
+	if s.opts.AuthMode != AuthModeNone {
+		if err := s.rechecker.Recheck(r, p); err != nil {
+			return authz.Grants{}, err
+		}
+	}
+	g := s.grantsOf(p)
+	if all, names := g.Namespaces(authz.InventoryRead); !all && len(names) == 0 {
+		return g, errNoInventoryRead
+	}
+	return g, nil
+}
+
+// errNoInventoryRead ends a stream whose principal no longer reads any
+// namespace.
+var errNoInventoryRead = errors.New("the stream's principal no longer holds inventory.read in any namespace")
 
 // streamEvent is the data of one server-sent event.
 type streamEvent struct {
@@ -258,10 +396,10 @@ func (s *Server) encodeEvent(e Event) ([]byte, bool) {
 	return b.Bytes(), true
 }
 
-// streamRetryAfter is the Retry-After, in seconds, of a stream refused
-// for the limit.
-const streamRetryAfter = "30"
-
+// handleEvents streams the changes to hosts and accounts as server-sent
+// events, each to principals that hold inventory.read in its namespace.
+// Before every write the stream checks its principal again, and ends
+// when its token or session no longer holds.
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) error {
 	if s.opts.Events == nil {
 		return newError(http.StatusServiceUnavailable, CodeUnavailable, "this server has no event stream; poll the lists instead")
@@ -275,41 +413,46 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) error {
 		w.WriteHeader(http.StatusOK)
 		return nil
 	}
-	if n := s.streams.Add(1); int(n) > s.maxStreams {
-		s.streams.Add(-1)
+	ctx := r.Context()
+	p, ok := authz.FromContext(ctx)
+	if !ok {
 		h.Del("Content-Type")
-		h.Set("Retry-After", streamRetryAfter)
-		return newError(http.StatusServiceUnavailable, CodeUnavailable, "too many event streams are open (%d); poll the lists, and try again later", s.maxStreams)
+		return authz.ErrNoCredentials
 	}
-	defer s.streams.Add(-1)
+	release, err := s.openStream(r, p)
+	if err != nil {
+		h.Del("Content-Type")
+		return err
+	}
+	defer release()
 
 	rc := http.NewResponseController(w)
-	// The stream lasts: no read deadline of the server's. Each write has
-	// its own deadline instead, so a client that stops reading does not
-	// hold the stream for good.
+	// The stream lasts: no read deadline of the server's (ReadTimeout),
+	// which would end the request's context once it passed. Each write
+	// has its own deadline instead, so a client that stops reading does
+	// not hold the stream for good.
 	_ = rc.SetReadDeadline(time.Time{})
 
-	ctx := r.Context()
 	events := s.opts.Events.Subscribe(ctx)
 	w.WriteHeader(http.StatusOK)
-	// The token is checked again before every write: a stream ends once
-	// its token is rotated away or its role turned off, as new requests
-	// get a 401 then.
-	token, role := bearerToken(r), RoleFrom(ctx)
 	write := func(b []byte) error {
-		if s.opts.AuthMode == AuthModeToken {
-			if got, ok := s.tokens.authenticate(token); !ok || got != role {
-				return errTokenRevoked
-			}
-		}
 		_ = rc.SetWriteDeadline(time.Now().Add(s.streamWriteTimeout))
 		if _, err := w.Write(b); err != nil {
 			return err
 		}
 		return rc.Flush()
 	}
-	if err := write([]byte("event: ready\ndata: {}\n\n")); err != nil {
+	ended := func(err error) error {
+		if !errors.Is(err, context.Canceled) {
+			s.opts.Log.V(1).Info("event stream ended", "requestID", requestID(r), "principal", p.Name, "error", err.Error())
+		}
 		return nil
+	}
+	if _, err := s.recheck(r, p); err != nil {
+		return ended(err)
+	}
+	if err := write([]byte("event: ready\ndata: {}\n\n")); err != nil {
+		return ended(err)
 	}
 	keepalive := time.NewTicker(s.keepalive)
 	defer keepalive.Stop()
@@ -321,22 +464,26 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) error {
 			if !ok {
 				return nil
 			}
+			g, err := s.recheck(r, p)
+			if err != nil {
+				return ended(err)
+			}
+			if !g.Can(authz.InventoryRead, e.Object.GetNamespace()) {
+				continue
+			}
 			b, ok := s.encodeEvent(e)
 			if !ok {
 				continue
 			}
 			if err := write(b); err != nil {
-				if !errors.Is(err, context.Canceled) {
-					s.opts.Log.V(1).Info("event stream ended", "error", err.Error())
-				}
-				return nil
+				return ended(err)
 			}
 		case <-keepalive.C:
+			if _, err := s.recheck(r, p); err != nil {
+				return ended(err)
+			}
 			if err := write([]byte(": keepalive\n\n")); err != nil {
-				if errors.Is(err, errTokenRevoked) {
-					s.opts.Log.V(1).Info("event stream ended", "error", err.Error())
-				}
-				return nil
+				return ended(err)
 			}
 		}
 	}

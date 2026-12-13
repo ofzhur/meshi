@@ -29,6 +29,15 @@ mhost` is the inventory, the UI and the [REST API](api.md) show and
 change the same objects, and Kubernetes RBAC and audit logging apply to
 all of it.
 
+Who may do what through the UI and the API is meshi's own matter. By
+default two shared tokens give `admin` or `viewer` in every namespace.
+With sign-in sessions, people hold the roles `viewer`, `operator` or
+`admin` per namespace through role bindings, and `user-admin` manages
+who may sign in. Those people, bindings and sessions are custom
+resources too (`MeshiUser`, `MeshiRoleBinding`, `MeshiSession`, in the
+API group `auth.meshi.zhurko.de`), kept in meshi's own namespace;
+[authentication](authentication.md) explains them.
+
 ### Accounts
 
 An account is one set of credentials for one provider:
@@ -257,10 +266,14 @@ An operation is asked for by writing an operation request, a small JSON
 object, into the host's `meshi.zhurko.de/operation` annotation:
 
 ```json
-{"id": "6f1c0f3e9b2a4d1e", "action": "reboot", "requestedBy": "admin", "requestedAt": "2026-12-12T10:01:00Z", "force": false}
+{"id": "6f1c0f3e9b2a4d1e", "action": "reboot", "requestedBy": "token:admin", "requestedAt": "2026-12-12T10:01:00Z", "force": false}
 ```
 
-The UI, the API and `kubectl annotate` all do this. The host
+The UI, the API and `kubectl annotate` all do this. Through the UI or
+the API, `requestedBy` is the name of who asked: `token:admin` for the
+admin token, `user:alice` for a person who signed in, `proxy:<name>`
+behind an authenticating proxy; meshi's own requests say `meshi`. With
+`kubectl annotate` it is whatever you write. The host
 controller, which runs in the elected leader only, picks the request
 up, runs it through ump (or over SSH for `inspect`), records how it
 went in the host's `status.lastOperation`, and removes the annotation.

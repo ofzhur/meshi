@@ -19,10 +19,13 @@ import (
 	"testing"
 	"time"
 
+	dto "github.com/prometheus/client_model/go"
 	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache/informertest"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/auth/authz"
+	"github.com/ofzhur/meshi/internal/auth/token"
 )
 
 // receive waits for the next event of a subscription.
@@ -404,7 +407,7 @@ func TestEventStreamEndsWhenTokenRevoked(t *testing.T) {
 			if err := os.Chtimes(path, later, later); err != nil {
 				t.Fatal(err)
 			}
-			e.clock.Add(tokenCheckInterval)
+			e.clock.Add(token.DefaultCheckInterval)
 			expectStreamEnd(t, viewer, "its token was revoked")
 
 			// Other tokens' streams go on.
@@ -449,8 +452,8 @@ func TestEventStreamHead(t *testing.T) {
 	}
 }
 
-// The streams open at once are bounded; past the bound the answer is 503
-// with Retry-After (the UI polls and retries).
+// The streams open at once are bounded; past the bound the answer is 429
+// too_many_streams with Retry-After (the UI polls and retries).
 func TestEventStreamLimit(t *testing.T) {
 	hub := NewHub(10)
 	e := newEnvWith(t, envConfig{opts: func(o *Options) { o.Events = hub }})
@@ -464,14 +467,7 @@ func TestEventStreamLimit(t *testing.T) {
 			t.Fatalf("status %d, want 200", resp.StatusCode)
 		}
 	}
-	resp := openStream(t, ts.URL, adminToken)
-	if resp.StatusCode == http.StatusOK {
-		t.Fatal("a stream past the limit was opened")
-	}
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") == "" || !strings.Contains(string(body), CodeUnavailable) {
-		t.Fatalf("a stream past the limit: status %d, Retry-After %q, body %s", resp.StatusCode, resp.Header.Get("Retry-After"), body)
-	}
+	expectStreamRefused(t, openStream(t, ts.URL, adminToken), "this server (2)")
 
 	// A stream that ends frees its place.
 	first.Body.Close()
@@ -483,6 +479,212 @@ func TestEventStreamLimit(t *testing.T) {
 		}
 		return true
 	})
+}
+
+// expectStreamRefused fails unless a stream was refused with 429
+// too_many_streams, Retry-After and a message that holds want.
+func expectStreamRefused(t *testing.T, resp *http.Response, want string) {
+	t.Helper()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") != "30" ||
+		!strings.Contains(string(body), authz.CodeTooManyStreams) || !strings.Contains(string(body), want) {
+		t.Fatalf("a stream past the limit: status %d, Retry-After %q, body %s", resp.StatusCode, resp.Header.Get("Retry-After"), body)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "application/json" {
+		t.Errorf("Content-Type %q", ct)
+	}
+}
+
+// Each shared token role has its own cap; so has each session, and in
+// auth mode none each source address.
+func TestEventStreamCapsPerPrincipal(t *testing.T) {
+	t.Run("token role", func(t *testing.T) {
+		hub := NewHub(10)
+		e := newEnvWith(t, envConfig{opts: func(o *Options) { o.Events = hub }})
+		e.srv.maxStreamsPerToken = 2
+		ts := httptest.NewServer(e.handler)
+		t.Cleanup(ts.Close)
+		for range 2 {
+			if resp := openStream(t, ts.URL, viewerToken); resp.StatusCode != http.StatusOK {
+				t.Fatalf("status %d", resp.StatusCode)
+			}
+		}
+		expectStreamRefused(t, openStream(t, ts.URL, viewerToken), "the viewer token (2)")
+		if resp := openStream(t, ts.URL, adminToken); resp.StatusCode != http.StatusOK {
+			t.Fatalf("the admin token's stream: %d", resp.StatusCode)
+		}
+		if got := streamGauge(t, "token"); got != 3 {
+			t.Errorf("meshi_api_event_streams{kind=token} %v, want 3", got)
+		}
+	})
+	t.Run("session", func(t *testing.T) {
+		sessions := newTestSessions()
+		sessions.add("s-1", "alice", authz.RoleGrant{Role: authz.RoleViewer, Namespaces: []string{"*"}})
+		sessions.add("s-2", "alice", authz.RoleGrant{Role: authz.RoleViewer, Namespaces: []string{"*"}})
+		hub := NewHub(10)
+		e := newEnvWith(t, envConfig{opts: func(o *Options) { o.Events = hub; withSessions(sessions)(o) }})
+		e.srv.maxStreamsPerSession = 1
+		ts := httptest.NewServer(e.handler)
+		t.Cleanup(ts.Close)
+		if resp := openSessionStream(t, ts.URL, "s-1"); resp.StatusCode != http.StatusOK {
+			t.Fatalf("status %d", resp.StatusCode)
+		}
+		expectStreamRefused(t, openSessionStream(t, ts.URL, "s-1"), "this session (1)")
+		if resp := openSessionStream(t, ts.URL, "s-2"); resp.StatusCode != http.StatusOK {
+			t.Fatalf("another session's stream: %d", resp.StatusCode)
+		}
+	})
+	t.Run("address in auth mode none", func(t *testing.T) {
+		hub := NewHub(10)
+		e := newEnvWith(t, envConfig{opts: func(o *Options) {
+			o.Events = hub
+			o.AuthMode = AuthModeNone
+			o.TrustedProxies = []string{"127.0.0.1"}
+		}})
+		e.srv.maxStreamsPerAddress = 1
+		ts := httptest.NewServer(e.handler)
+		t.Cleanup(ts.Close)
+		open := func(forwardedFor string) *http.Response {
+			req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/events", nil)
+			req.Header.Set("X-Forwarded-For", forwardedFor)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { resp.Body.Close() })
+			return resp
+		}
+		if resp := open("203.0.113.1"); resp.StatusCode != http.StatusOK {
+			t.Fatalf("status %d", resp.StatusCode)
+		}
+		expectStreamRefused(t, open("203.0.113.1"), "this address (1)")
+		if resp := open("203.0.113.2"); resp.StatusCode != http.StatusOK {
+			t.Fatalf("another address's stream: %d", resp.StatusCode)
+		}
+	})
+}
+
+// streamGauge reads meshi_api_event_streams of a kind.
+func streamGauge(t *testing.T, kind string) float64 {
+	t.Helper()
+	m := &dto.Metric{}
+	if err := eventStreams.WithLabelValues(kind).Write(m); err != nil {
+		t.Fatal(err)
+	}
+	return m.GetGauge().GetValue()
+}
+
+// openSessionStream opens GET /api/v1/events with a test session.
+func openSessionStream(t *testing.T, url, session string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, url+"/api/v1/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(sessionHeader, session)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	return resp
+}
+
+// Each event goes only to principals that read its namespace. A stream
+// ends when its principal no longer reads any namespace, and when its
+// session ends.
+func TestEventStreamNamespaces(t *testing.T) {
+	sessions := newTestSessions()
+	sessions.add("s-alice", "alice", authz.RoleGrant{Role: authz.RoleViewer, Namespaces: []string{"team-a"}})
+	sessions.add("s-bob", "bob", authz.RoleGrant{Role: authz.RoleOperator, Namespaces: []string{"team-b"}})
+	hub := NewHub(10)
+	e := newEnvWith(t, envConfig{opts: func(o *Options) { o.Events = hub; withSessions(sessions)(o) }})
+	e.srv.keepalive = time.Hour
+	ts := httptest.NewServer(e.handler)
+	t.Cleanup(ts.Close)
+	alice := &sseReader{t: t, r: bufio.NewReader(openSessionStream(t, ts.URL, "s-alice").Body)}
+	bobResp := openSessionStream(t, ts.URL, "s-bob")
+	bob := &sseReader{t: t, r: bufio.NewReader(bobResp.Body)}
+	for _, r := range []*sseReader{alice, bob} {
+		if ev, _ := r.next(); ev != "ready" {
+			t.Fatalf("first event %q", ev)
+		}
+	}
+	waitFor(t, func() bool { return hub.Subscribers() == 2 })
+	hub.Publish(Event{Type: EventModified, Object: robotHost("1")})
+	hub.Publish(Event{Type: EventModified, Object: cloudHost("team-b", "cloud-b", "2")})
+	hub.Publish(Event{Type: EventModified, Object: cloudHost("team-a", "cloud-a", "1")})
+	if _, data := alice.next(); !strings.Contains(data, `"namespace":"team-a"`) {
+		t.Errorf("alice got %s, want the host of team-a only", data)
+	}
+	if _, data := bob.next(); !strings.Contains(data, `"namespace":"team-b"`) {
+		t.Errorf("bob got %s, want the host of team-b only", data)
+	}
+
+	// Bob's binding goes: his stream ends at the next event.
+	sessions.setRoles("bob")
+	hub.Publish(Event{Type: EventModified, Object: cloudHost("team-a", "cloud-a", "1")})
+	expectStreamEnd(t, bobResp, "bob reads no namespace any more")
+	if _, data := alice.next(); !strings.Contains(data, `"namespace":"team-a"`) {
+		t.Errorf("alice got %s", data)
+	}
+
+	// Alice's session ends: so does her stream.
+	sessions.end("s-alice")
+	hub.Publish(Event{Type: EventModified, Object: cloudHost("team-a", "cloud-a", "1")})
+	done := make(chan error, 1)
+	go func() {
+		_, err := alice.r.ReadString('\n')
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("alice's stream went on after her session ended")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("alice's stream did not end")
+	}
+}
+
+// A stream outlives the server's ReadTimeout: it clears the read deadline
+// before it streams, else the deadline would end the request's context.
+func TestEventStreamOutlivesReadTimeout(t *testing.T) {
+	hub := NewHub(10)
+	e := newEnvWith(t, envConfig{opts: func(o *Options) {
+		o.BindAddress = "127.0.0.1:0"
+		o.Events = hub
+	}})
+	e.srv.readTimeout = 100 * time.Millisecond
+	e.srv.keepalive = 20 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- e.srv.Start(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	waitFor(t, func() bool { return e.srv.Addr() != nil })
+	resp := openStream(t, "http://"+e.srv.Addr().String(), viewerToken)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	r := &sseReader{t: t, r: bufio.NewReader(resp.Body)}
+	if ev, _ := r.next(); ev != "ready" {
+		t.Fatalf("first event %q", ev)
+	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if ev, _ := r.next(); ev != "comment" {
+			t.Fatalf("event %q, want keepalives", ev)
+		}
+	}
+	hub.Publish(Event{Type: EventModified, Object: robotHost("1")})
+	for {
+		if ev, _ := r.next(); ev == "host" {
+			break
+		}
+	}
 }
 
 // A client that stops reading does not hold its stream (a goroutine, a

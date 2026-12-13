@@ -4,15 +4,19 @@
 
 // Package manager runs meshi: one controller-runtime manager with the
 // sync worker and the host controller (in the leader only), the
-// inventory API and the web UI (in every replica), health probes and
-// metrics. cmd/meshi turns its flags into Options and calls Run;
-// hack/devserver runs it against envtest and fake Hetzner APIs.
+// inventory API and the web UI (in every replica), the audit log, health
+// probes and metrics, and, with --auth-config in auth mode token, the
+// sign-in (auth.go). cmd/meshi turns its flags into Options and calls
+// Run; hack/devserver runs it against envtest and fake Hetzner APIs.
 package manager
 
 import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"io/fs"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -22,6 +26,7 @@ import (
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/apiserver"
+	"github.com/ofzhur/meshi/internal/auth/local/password"
 	"github.com/ofzhur/meshi/internal/controller"
 )
 
@@ -37,8 +42,9 @@ const (
 	DefaultTokensDir              = "/etc/meshi/tokens"
 )
 
-// Options configure Run. The exported fields up to UIDir are meshi's
-// flags (BindFlags); the rest are for programs that embed the manager.
+// Options configure Run. The exported fields up to SystemNamespace are
+// meshi's flags (BindFlags); the rest are for programs that embed the
+// manager.
 type Options struct {
 	// APIBindAddress is where the API and the UI listen.
 	APIBindAddress string
@@ -64,10 +70,32 @@ type Options struct {
 	// AuthMode is the API's authentication: "token" or "none".
 	AuthMode string
 	// TokensDir holds the token files admin and viewer (auth mode token).
+	// It may be empty with AuthConfig: no shared tokens.
 	TokensDir string
 	// UIDir, when set, serves the UI from this directory instead of the
 	// build embedded into the binary.
 	UIDir string
+	// AuthConfig is the path of auth.yaml (kind AuthConfig), read at
+	// start and again every 10 seconds. With its publicURL, in auth mode
+	// token, meshi serves sign-in sessions: identity providers, local
+	// users, the shared tokens typed into the UI, and role bindings.
+	// Empty, or a file that does not exist: shared tokens only.
+	AuthConfig string
+	// AllowedHosts are the host names and addresses the API answers for;
+	// a request for another host gets 421. auth.yaml adds the host of
+	// publicURL and its allowedHosts. Empty: the Host check is off.
+	AllowedHosts []string
+	// TrustedProxies are the CIDRs of proxies whose X-Forwarded-For names
+	// the client's address (with auth.yaml's trustedProxies).
+	TrustedProxies []string
+	// ProxyUserHeader is the header a trusted proxy names the person in,
+	// for the audit log and requestedBy; auth mode none only. It gives no
+	// role.
+	ProxyUserHeader string
+	// SystemNamespace is meshi's own namespace, which holds the users,
+	// role bindings, sessions and sign-in Secrets. Empty: the pod's
+	// namespace, when AuthConfig is set in auth mode token.
+	SystemNamespace string
 
 	// Logger is the manager's logger; the zero value: controller-runtime's
 	// (ctrl.Log, set with ctrl.SetLogger).
@@ -76,10 +104,27 @@ type Options struct {
 	// URL of a provider type for accounts whose Secret sets no url (its
 	// fake Hetzner APIs). meshi's flags never set it.
 	DevelopmentProviderURLs map[v1alpha1.ProviderType]string
+	// AuditLog receives the audit log, one JSON line per event; nil is
+	// os.Stderr.
+	AuditLog io.Writer
+	// DevelopmentIdleTimeout, for hack/devserver only, replaces
+	// sessions.idleTimeout of auth.yaml, also below its range (1m to 8h),
+	// so that a test sees the idle warning and the sign-out within
+	// seconds. meshi's flags never set it. Zero keeps auth.yaml's.
+	DevelopmentIdleTimeout time.Duration
 
 	// skipNameValidation lets the tests run several managers in one
 	// process (controller names are unique per process).
 	skipNameValidation bool
+	// authRetry is how often meshi tries again to turn sign-in sessions
+	// on after a failure; zero is authRetryInterval.
+	authRetry time.Duration
+	// authConfigInterval is how often auth.yaml is read again; zero is
+	// config.DefaultWatchInterval.
+	authConfigInterval time.Duration
+	// passwordHash are the parameters of local users' password hashes;
+	// the tests make them cheap. The zero value is the default.
+	passwordHash password.Options
 }
 
 // DefaultOptions are the flags' defaults.
@@ -103,37 +148,44 @@ func (o *Options) BindFlags(fs *flag.FlagSet) {
 	fs.StringVar(&o.MetricsBindAddress, "metrics-bind-address", o.MetricsBindAddress, "address of the Prometheus metrics; 0 turns them off")
 	fs.BoolVar(&o.LeaderElect, "leader-elect", o.LeaderElect, "elect a leader among the replicas; only the leader runs the controllers")
 	fs.StringVar(&o.LeaderElectionNamespace, "leader-election-namespace", o.LeaderElectionNamespace, "namespace of the leader election Lease (default: the pod's namespace)")
-	fs.Var((*namespaceList)(&o.WatchNamespaces), "watch-namespaces", "comma-separated namespaces to watch (default: all)")
+	fs.Var((*listFlag)(&o.WatchNamespaces), "watch-namespaces", "comma-separated namespaces to watch (default: all)")
 	fs.StringVar(&o.DefaultNamespace, "default-namespace", o.DefaultNamespace, `namespace of new accounts that name none (default: "default", or the first of --watch-namespaces)`)
 	fs.DurationVar(&o.DefaultSyncInterval, "default-sync-interval", o.DefaultSyncInterval, "sync interval of accounts that set none (at least 1m)")
 	fs.IntVar(&o.MaxConcurrentOperations, "max-concurrent-operations", o.MaxConcurrentOperations, "host operations that run at once")
 	fs.StringVar(&o.AuthMode, "auth-mode", o.AuthMode, "API authentication: token, or none (only behind an authenticating proxy)")
-	fs.StringVar(&o.TokensDir, "tokens-dir", o.TokensDir, "directory of the API token files admin and viewer (auth mode token)")
+	fs.StringVar(&o.TokensDir, "tokens-dir", o.TokensDir, "directory of the API token files admin and viewer (auth mode token); may be empty with --auth-config: no shared tokens")
 	fs.StringVar(&o.UIDir, "ui-dir", o.UIDir, "serve the UI from this directory instead of the embedded build (development)")
+	fs.StringVar(&o.AuthConfig, "auth-config", o.AuthConfig, "path of auth.yaml: publicURL, identity providers, local users, role bindings (default: none, shared tokens only)")
+	fs.Var((*listFlag)(&o.AllowedHosts), "allowed-hosts", "comma-separated host names and addresses the API answers for; others get 421 (default: none, the check is off)")
+	fs.Var((*listFlag)(&o.TrustedProxies), "trusted-proxies", "comma-separated CIDRs of proxies whose X-Forwarded-For names the client's address")
+	fs.StringVar(&o.ProxyUserHeader, "proxy-user-header", o.ProxyUserHeader, "auth mode none: the header in which a trusted proxy names the person, for the audit log (it gives no role)")
+	fs.StringVar(&o.SystemNamespace, "system-namespace", o.SystemNamespace, "meshi's own namespace, with its users, role bindings, sessions and sign-in Secrets (default: the pod's namespace)")
 }
 
-// namespaceList is a flag of comma-separated namespaces.
-type namespaceList []string
+// listFlag is a flag of comma-separated values: blanks trimmed, empty
+// values and repeats left out.
+type listFlag []string
 
-func (l *namespaceList) String() string {
+func (l *listFlag) String() string {
 	if l == nil {
 		return ""
 	}
 	return strings.Join(*l, ",")
 }
 
-func (l *namespaceList) Set(v string) error {
+func (l *listFlag) Set(v string) error {
 	*l = nil
-	for _, ns := range strings.Split(v, ",") {
-		if ns = strings.TrimSpace(ns); ns != "" && !slices.Contains(*l, ns) {
-			*l = append(*l, ns)
+	for _, item := range strings.Split(v, ",") {
+		if item = strings.TrimSpace(item); item != "" && !slices.Contains(*l, item) {
+			*l = append(*l, item)
 		}
 	}
 	return nil
 }
 
 // Complete fills in what is unset (the default namespace from
-// WatchNamespaces, the controllers' defaults) and checks the options.
+// WatchNamespaces, the controllers' defaults, the system namespace from
+// the pod's when sign-in sessions may be on) and checks the options.
 func (o Options) Complete() (Options, error) {
 	if o.DefaultNamespace == "" {
 		o.DefaultNamespace = apiserver.DefaultNamespace
@@ -150,7 +202,26 @@ func (o Options) Complete() (Options, error) {
 	if o.AuthMode == "" {
 		o.AuthMode = apiserver.AuthModeToken
 	}
-	return o, o.validate()
+	var errs []error
+	if o.SystemNamespace == "" && o.signInPossible() {
+		ns, err := podNamespace()
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			errs = append(errs, errors.New("--auth-config needs --system-namespace when meshi does not run in a pod"))
+		case err != nil:
+			errs = append(errs, fmt.Errorf("--system-namespace: %w; set the flag", err))
+		default:
+			o.SystemNamespace = ns
+		}
+	}
+	return o, errors.Join(append(errs, o.validate())...)
+}
+
+// signInPossible says whether these options can turn sign-in sessions
+// on: auth mode token with an auth.yaml, which may set publicURL now or
+// later.
+func (o Options) signInPossible() bool {
+	return o.AuthMode == apiserver.AuthModeToken && o.AuthConfig != ""
 }
 
 func (o Options) validate() error {
@@ -181,12 +252,66 @@ func (o Options) validate() error {
 	}
 	switch o.AuthMode {
 	case apiserver.AuthModeToken:
-		if o.TokensDir == "" {
-			errs = append(errs, errors.New("--tokens-dir is empty: auth mode token reads the tokens from there"))
+		if o.TokensDir == "" && o.AuthConfig == "" {
+			errs = append(errs, errors.New("--tokens-dir is empty: auth mode token reads the tokens from there; it may be empty only with --auth-config, which turns the shared tokens off"))
 		}
 	case apiserver.AuthModeNone:
 	default:
 		errs = append(errs, fmt.Errorf("--auth-mode %q: use %s or %s", o.AuthMode, apiserver.AuthModeToken, apiserver.AuthModeNone))
 	}
+	if o.TokensDir != "" {
+		if st, err := os.Stat(o.TokensDir); err == nil && !st.IsDir() {
+			errs = append(errs, fmt.Errorf("--tokens-dir %s is not a directory: it holds the token files admin and viewer", o.TokensDir))
+		}
+	}
+	if o.AuthConfig != "" {
+		st, err := os.Stat(o.AuthConfig)
+		switch {
+		case err == nil && st.IsDir():
+			errs = append(errs, fmt.Errorf("--auth-config %s is a directory; name the file, as %s/auth.yaml", o.AuthConfig, strings.TrimSuffix(o.AuthConfig, "/")))
+		case err != nil && !errors.Is(err, fs.ErrNotExist):
+			errs = append(errs, fmt.Errorf("--auth-config: %w", err))
+		}
+	}
+	if _, err := apiserver.ParseAllowedHosts(o.AllowedHosts); err != nil {
+		errs = append(errs, fmt.Errorf("--allowed-hosts: %w", err))
+	}
+	if _, err := apiserver.ParseTrustedProxies(o.TrustedProxies); err != nil {
+		errs = append(errs, fmt.Errorf("--trusted-proxies: %w", err))
+	}
+	if h := o.ProxyUserHeader; h != "" {
+		switch {
+		case !headerName(h):
+			errs = append(errs, fmt.Errorf("--proxy-user-header %q is not a header name", h))
+		case o.AuthMode != apiserver.AuthModeNone:
+			errs = append(errs, fmt.Errorf("--proxy-user-header %s needs --auth-mode %s: in auth mode %s the token or the session names the person", h, apiserver.AuthModeNone, o.AuthMode))
+		case len(o.TrustedProxies) == 0 && o.AuthConfig == "":
+			errs = append(errs, fmt.Errorf("--proxy-user-header %s needs the proxy's address in --trusted-proxies (or in trustedProxies of --auth-config): meshi reads the header only from a trusted proxy", h))
+		}
+	}
+	if o.DevelopmentIdleTimeout < 0 {
+		errs = append(errs, fmt.Errorf("the development idle timeout %s is negative", o.DevelopmentIdleTimeout))
+	}
+	if o.SystemNamespace != "" {
+		if msgs := validation.IsDNS1123Label(o.SystemNamespace); len(msgs) > 0 {
+			errs = append(errs, fmt.Errorf("--system-namespace: %q is not a namespace name: %s", o.SystemNamespace, strings.Join(msgs, "; ")))
+		}
+	}
 	return errors.Join(errs...)
+}
+
+// headerName says whether s is an HTTP header name (RFC 9110's token).
+func headerName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case strings.ContainsRune("!#$%&'*+-.^_`|~", c):
+		default:
+			return false
+		}
+	}
+	return true
 }

@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Server-sent events read with fetch (EventSource cannot send the
-// Authorization header): a parser of the text/event-stream format and a
-// reader of one stream.
+// Authorization and X-Meshi-CSRF headers): a parser of the
+// text/event-stream format and a reader of one stream.
 
 import { ApiError, toApiError } from './client';
 
@@ -120,9 +120,11 @@ export interface StreamOptions {
 }
 
 /**
- * Reads one event stream until it ends. Resolves when the server closes
+ * Reads one event stream until it ends, with the session cookie of
+ * meshi's origin and the headers given. Resolves when the server closes
  * it or the signal aborts; rejects with an ApiError for an error answer
- * (401 included) or a broken connection.
+ * (401, 429 and 503 included, with reason and Retry-After) or a broken
+ * connection.
  */
 export async function readEventStream(opts: StreamOptions): Promise<void> {
   const f = opts.fetchImpl ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
@@ -133,7 +135,7 @@ export async function readEventStream(opts: StreamOptions): Promise<void> {
     credentials: 'same-origin',
   });
   if (!res.ok) {
-    throw toApiError(res.status, res.statusText, await res.text().catch(() => ''));
+    throw toApiError(res.status, res.statusText, await res.text().catch(() => ''), res.headers);
   }
   const type = res.headers.get('Content-Type') ?? '';
   if (!type.includes('text/event-stream') || !res.body) {

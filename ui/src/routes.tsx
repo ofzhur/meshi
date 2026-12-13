@@ -5,6 +5,14 @@
 import type { RouteObject } from 'react-router';
 import { AppShell } from './components/layout/AppShell';
 import { AccountsPage } from './pages/accounts/AccountsPage';
+import { AdminIndex, AdminLayout } from './pages/admin/AdminLayout';
+import { IdentityProviderPage } from './pages/admin/IdentityProviderPage';
+import { IdentityProvidersPage } from './pages/admin/IdentityProvidersPage';
+import { RoleBindingsPage } from './pages/admin/RoleBindingsPage';
+import { RolesPage } from './pages/admin/RolesPage';
+import { SessionsPage } from './pages/admin/SessionsPage';
+import { SettingsPage } from './pages/admin/SettingsPage';
+import { UsersPage } from './pages/admin/UsersPage';
 import { HostPage } from './pages/host/HostPage';
 import { HostsPage } from './pages/hosts/HostsPage';
 import { HostsRedirect } from './pages/HostsRedirect';
@@ -18,6 +26,24 @@ export const routes: RouteObject[] = [
       { path: 'hosts', element: <HostsRedirect /> },
       { path: 'hosts/:namespace/:name', element: <HostPage /> },
       { path: 'accounts', element: <AccountsPage /> },
+      {
+        // Users, role bindings, sessions, identity providers, roles and
+        // settings; shown to principals with access.read. A test sign-in
+        // comes back to identity-providers/<id>.
+        path: 'admin',
+        element: <AdminLayout />,
+        children: [
+          { index: true, element: <AdminIndex /> },
+          { path: 'users', element: <UsersPage /> },
+          { path: 'role-bindings', element: <RoleBindingsPage /> },
+          { path: 'sessions', element: <SessionsPage /> },
+          { path: 'identity-providers', element: <IdentityProvidersPage /> },
+          { path: 'identity-providers/:id', element: <IdentityProviderPage /> },
+          { path: 'roles', element: <RolesPage /> },
+          { path: 'settings', element: <SettingsPage /> },
+          { path: '*', element: <NotFoundPage /> },
+        ],
+      },
       { path: '*', element: <NotFoundPage /> },
     ],
   },

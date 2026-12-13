@@ -69,21 +69,29 @@ export function buildHostColumns({ selectable }: { selectable: boolean }): Colum
         id: 'select',
         enableHiding: false,
         enableSorting: false,
-        header: ({ table }) => (
-          <Checkbox
-            aria-label="Select all hosts on this page"
-            checked={table.getIsAllPageRowsSelected()}
-            indeterminate={table.getIsSomePageRowsSelected()}
-            onChange={table.getToggleAllPageRowsSelectedHandler()}
-          />
-        ),
-        cell: ({ row }) => (
-          <Checkbox
-            aria-label={`Select ${row.original.name}`}
-            checked={row.getIsSelected()}
-            onChange={row.getToggleSelectedHandler()}
-          />
-        ),
+        header: ({ table }) => {
+          const none = !table.getRowModel().rows.some((r) => r.getCanSelect());
+          return (
+            <Checkbox
+              aria-label="Select all hosts on this page"
+              checked={table.getIsAllPageRowsSelected()}
+              indeterminate={table.getIsSomePageRowsSelected()}
+              disabled={none}
+              title={none ? 'You may not change the hosts on this page' : undefined}
+              onChange={table.getToggleAllPageRowsSelectedHandler()}
+            />
+          );
+        },
+        // A host in a namespace where the bulk actions may not change it
+        // has no checkbox.
+        cell: ({ row }) =>
+          row.getCanSelect() ? (
+            <Checkbox
+              aria-label={`Select ${row.original.name}`}
+              checked={row.getIsSelected()}
+              onChange={row.getToggleSelectedHandler()}
+            />
+          ) : null,
         meta: { className: 'w-8 pr-0' },
       }),
     );

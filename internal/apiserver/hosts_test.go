@@ -19,6 +19,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/auth/audit"
+	"github.com/ofzhur/meshi/internal/auth/authz"
 )
 
 // inventory is a mixed inventory for the list tests.
@@ -373,7 +375,7 @@ func TestActions(t *testing.T) {
 			expectStatus(t, rec, tt.status)
 			op := decode[OperationAnswer](t, rec).Operation
 			body := tt.body.(map[string]any)
-			if !operationID.MatchString(op.ID) || op.Action != body["action"] || op.State != "Pending" || op.RequestedBy != "admin" ||
+			if !operationID.MatchString(op.ID) || op.Action != body["action"] || op.State != "Pending" || op.RequestedBy != "token:admin" ||
 				op.RequestedAt == nil || !op.RequestedAt.Equal(t0) || op.StartedAt != nil || op.FinishedAt != nil || op.Message != "" {
 				t.Errorf("operation %+v", op)
 			}
@@ -386,7 +388,7 @@ func TestActions(t *testing.T) {
 				t.Fatalf("annotation: %v", err)
 			}
 			force, _ := body["force"].(bool)
-			if req.ID != op.ID || req.Action != op.Action || req.RequestedBy != "admin" || !req.RequestedAt.Equal(t0) || req.Force != force {
+			if req.ID != op.ID || req.Action != op.Action || req.RequestedBy != "token:admin" || !req.RequestedAt.Equal(t0) || req.Force != force {
 				t.Errorf("request %+v, operation %+v", req, op)
 			}
 		})
@@ -468,5 +470,59 @@ func TestRequestedOperationShows(t *testing.T) {
 	data, ok := e.srv.encodeEvent(Event{Type: EventModified, Object: h})
 	if !ok || !strings.Contains(string(data), `"lastOperation":`+string(want)) {
 		t.Errorf("event %s, want lastOperation %s", data, want)
+	}
+}
+
+// force needs hosts.force besides the route's hosts.operate: an operator
+// cannot force an action, whatever the action and whether the host is
+// claimed; an admin can. The operation names who asked.
+func TestForceNeedsHostsForce(t *testing.T) {
+	claimed := func(h *v1alpha1.MeshiHost) {
+		h.Spec.ConsumerRef = &corev1.ObjectReference{Kind: "MeshiMachine", Namespace: "team-a", Name: "md-0-abc"}
+	}
+	ts := newTestSessions()
+	ts.add("s-alice", "alice", authz.RoleGrant{Role: authz.RoleOperator, Namespaces: []string{"team-a"}})
+	ts.add("s-bob", "bob", authz.RoleGrant{Role: authz.RoleAdmin, Namespaces: []string{"team-a"}})
+	host := cloudHost("team-a", "cloud-a", "1", claimed)
+	path := "/api/v1/hosts/team-a/" + host.Name + "/actions"
+	for _, tt := range []struct {
+		name, session string
+		body          map[string]any
+		status        int
+		code          string
+	}{
+		{"operator forces power", "s-alice", map[string]any{"action": "reset", "force": true}, http.StatusForbidden, CodeForbidden},
+		{"operator forces refresh", "s-alice", map[string]any{"action": "refresh", "force": true}, http.StatusForbidden, CodeForbidden},
+		{"operator without force", "s-alice", map[string]any{"action": "refresh"}, http.StatusAccepted, ""},
+		{"operator, claimed power", "s-alice", map[string]any{"action": "reset"}, http.StatusConflict, CodeConflict},
+		{"admin forces power", "s-bob", map[string]any{"action": "reset", "force": true}, http.StatusAccepted, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newEnvWith(t, envConfig{opts: withSessions(ts)}, cloudAccount("team-a", "cloud-a"), host.DeepCopy())
+			rec := e.as(tt.session, http.MethodPost, path, tt.body)
+			if tt.code != "" {
+				expectError(t, rec, tt.status, tt.code)
+				if tt.code == CodeForbidden {
+					d := decode[errorBody](t, rec).Error
+					if d.Permission != string(authz.HostsForce) || d.Namespace != "team-a" {
+						t.Errorf("permission %q namespace %q, want hosts.force team-a", d.Permission, d.Namespace)
+					}
+					denied := e.audit.Named(audit.AccessDenied)
+					if len(denied) != 1 || denied[0].Details["permission"] != string(authz.HostsForce) {
+						t.Errorf("access.denied events %+v, want one of hosts.force", denied)
+					}
+				}
+				if a := e.getHost("team-a", host.Name).Annotations[v1alpha1.AnnotationOperation]; a != "" {
+					t.Errorf("a refused action left the request %s", a)
+				}
+				return
+			}
+			expectStatus(t, rec, tt.status)
+			op := decode[OperationAnswer](t, rec).Operation
+			want := map[string]string{"s-alice": "user:alice", "s-bob": "user:bob"}[tt.session]
+			if op.RequestedBy != want {
+				t.Errorf("requestedBy %q, want %q", op.RequestedBy, want)
+			}
+		})
 	}
 }

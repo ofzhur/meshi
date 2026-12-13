@@ -25,6 +25,8 @@ import {
   labelsFromRows,
   MAX_ACCOUNT_NAME,
   newAddForm,
+  startNamespace,
+  writableNamespaces,
   type AddForm,
 } from './accountForm';
 import { CredentialFields, InspectionFields, RadioRow } from './fields';
@@ -39,12 +41,13 @@ export function AddAccountDialog({ open, onClose, namespace }: { open: boolean; 
 
 function AddAccountWizard({ onClose, namespace }: { onClose: () => void; namespace: string }) {
   const id = useId();
-  const { info } = useAuth();
+  const { info, namespacesWith } = useAuth();
+  const grant = namespacesWith('accounts.write');
   const toast = useToast();
   const types = useProviderTypes();
   const create = useCreateAccount();
   const [step, setStep] = useState<'type' | 'details'>('type');
-  const [form, setForm] = useState<AddForm>(() => newAddForm(undefined, namespace || info.defaultNamespace));
+  const [form, setForm] = useState<AddForm>(() => newAddForm(undefined, startNamespace(namespace, grant, info)));
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [general, setGeneral] = useState<string | null>(null);
 
@@ -59,6 +62,10 @@ function AddAccountWizard({ onClose, namespace }: { onClose: () => void; namespa
       return;
     }
     const problems = checkAddForm(form, type);
+    const ns = form.namespace.trim();
+    if (ns && !problems.namespace && !grant.all && !grant.names.includes(ns)) {
+      problems.namespace = `you may add accounts only in ${grant.names.join(', ')}`;
+    }
     setErrors(problems);
     setGeneral(null);
     if (Object.keys(problems).length > 0) return;
@@ -91,7 +98,7 @@ function AddAccountWizard({ onClose, namespace }: { onClose: () => void; namespa
   };
 
   const title = step === 'type' ? 'Add an ISP account' : `Add a ${type ? providerMeta(type.name).label : ''} account`;
-  const namespaces = [...new Set([info.defaultNamespace, ...info.namespaces])].sort();
+  const namespaces = writableNamespaces(grant, info);
 
   return (
     <Dialog

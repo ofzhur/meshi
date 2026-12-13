@@ -7,6 +7,7 @@ import { delay, http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import { applyHostEvent } from '../../api/live';
 import { toHost } from '../../api/queries';
+import type { PermissionMap, Session } from '../../api/types';
 import { createMockState, mutations, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { renderApp } from '../../test/render';
 
@@ -395,5 +396,219 @@ describe('hosts page', () => {
     expect(await screen.findByText(/Benihime is bringing the servers in/)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'See the accounts' })).toHaveAttribute('href', '/accounts');
     expect(document.querySelector('[data-mood="provisioning"]')).not.toBeNull();
+  });
+});
+
+/** The table row of host name. */
+function row(name: string): HTMLElement {
+  const r = screen.getAllByTestId('host-row').find((x) => within(x).queryByRole('link', { name }));
+  if (!r) throw new Error(`no row for ${name}`);
+  return r;
+}
+
+/** Adds two Robot hosts to lab: robot-lab-777002, available, and robot-lab-777003, claimed by a cluster. */
+function moreLabHosts(state: MockState) {
+  const proto = state.hosts.find((h) => h.name === 'robot-main-2345678');
+  if (!proto) throw new Error('no robot-main-2345678 in the fixtures');
+  const lab = { ...structuredClone(proto), namespace: 'lab', account: 'robot-lab' };
+  state.hosts.push(
+    { ...structuredClone(lab), name: 'robot-lab-777002', serverID: '777002' },
+    {
+      ...structuredClone(lab),
+      name: 'robot-lab-777003',
+      serverID: '777003',
+      phase: 'Claimed',
+      consumer: { apiVersion: 'infrastructure.cluster.x-k8s.io/v1beta2', kind: 'MeshiMachine', namespace: 'lab', name: 'lab-md-0-abcde' },
+    },
+  );
+}
+
+/** GET /api/v1/session for the admin token, answering these permissions instead of the token's. */
+function sessionWith(permissions: PermissionMap) {
+  return http.get('*/api/v1/session', () =>
+    HttpResponse.json<Session>({
+      principal: { name: 'token:admin', kind: 'Token', method: 'token', mfa: false, authTime: null },
+      session: null,
+      permissions,
+      roles: [],
+    }),
+  );
+}
+
+describe('hosts page with permissions per namespace', () => {
+  it("gives an operator in lab checkboxes on lab's hosts only, and the bulk actions act there", async () => {
+    const state = createMockState();
+    moreLabHosts(state);
+    const { user } = renderApp({ state, signedInAs: 'otto' });
+    await waitForRows(7);
+    expect(within(row('robot-lab-777002')).getByRole('checkbox', { name: 'Select robot-lab-777002' })).toBeInTheDocument();
+    for (const name of ['robot-main-2345678', 'robot-main-2345679', 'cloud-main-41000001', 'cloud-main-41000002']) {
+      expect(within(row(name)).queryByRole('checkbox')).not.toBeInTheDocument();
+    }
+
+    await user.click(screen.getByRole('checkbox', { name: 'Select all hosts on this page' }));
+    const bar = screen.getByRole('toolbar', { name: 'Bulk actions' });
+    expect(bar).toHaveTextContent('3 hosts selected');
+    expect(screen.getByRole('checkbox', { name: 'Select all hosts on this page' })).toBeChecked();
+    expect(within(bar).queryByRole('button', { name: /Select all/ })).not.toBeInTheDocument();
+    await user.click(within(bar).getByRole('button', { name: 'Maintenance on' }));
+    expect(await screen.findByText('Maintenance on: 3 hosts')).toBeInTheDocument();
+    expect(mutations(state).map((r) => r.path).sort()).toEqual([
+      '/api/v1/hosts/lab/robot-lab-777001',
+      '/api/v1/hosts/lab/robot-lab-777002',
+      '/api/v1/hosts/lab/robot-lab-777003',
+    ]);
+  });
+
+  it('shows an operator no checkboxes in a namespace where they only read, and says it is read-only', async () => {
+    renderApp({ path: '/?namespace=default', signedInAs: 'otto' });
+    await waitForRows(4);
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    expect(screen.queryByRole('toolbar', { name: 'Bulk actions' })).not.toBeInTheDocument();
+    const title = screen.getByRole('heading', { level: 1, name: 'Hosts' }).parentElement as HTMLElement;
+    expect(within(title).getByText('read-only')).toHaveAttribute('title', 'You may not change hosts in namespace default');
+  });
+
+  it("shows an operator their namespace's hosts without the read-only badge", async () => {
+    renderApp({ path: '/?namespace=lab', signedInAs: 'otto' });
+    await waitForRows(1);
+    expect(screen.getByRole('checkbox', { name: 'Select robot-lab-777001' })).toBeInTheDocument();
+    const title = screen.getByRole('heading', { level: 1, name: 'Hosts' }).parentElement as HTMLElement;
+    expect(within(title).queryByText('read-only')).not.toBeInTheDocument();
+  });
+
+  it("disables an operator's page selection, saying why, when no host on the page is theirs to change", async () => {
+    const state = createMockState();
+    state.hosts = state.hosts.filter((h) => h.namespace !== 'lab');
+    renderApp({ state, signedInAs: 'otto' });
+    await waitForRows(4);
+    const all = screen.getByRole('checkbox', { name: 'Select all hosts on this page' });
+    expect(all).toBeDisabled();
+    expect(all).toHaveAttribute('title', 'You may not change the hosts on this page');
+    expect(screen.getAllByRole('checkbox')).toHaveLength(1);
+  });
+
+  it('leaves claimed hosts out of a bulk power action without hosts.force, and says so', async () => {
+    const state = createMockState();
+    moreLabHosts(state);
+    const { user } = renderApp({ state, signedInAs: 'otto' });
+    await waitForRows(7);
+
+    // Only a claimed host: no power action can run on it.
+    await user.click(screen.getByRole('checkbox', { name: 'Select robot-lab-777003' }));
+    const bar = screen.getByRole('toolbar', { name: 'Bulk actions' });
+    await user.click(within(bar).getByRole('button', { name: 'Power' }));
+    expect(screen.getByRole('menuitem', { name: /Reboot…/ })).toBeDisabled();
+    expect(screen.getByRole('menuitem', { name: /Reboot…/ })).toHaveTextContent('needs hosts.force');
+    await user.keyboard('{Escape}');
+
+    await user.click(screen.getByRole('checkbox', { name: 'Select robot-lab-777002' }));
+    await user.click(within(bar).getByRole('button', { name: 'Power' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Reboot…' }));
+    const dialog = screen.getByRole('dialog', { name: 'Reboot 1 host?' });
+    expect(within(dialog).getByText('robot-lab-777002')).toBeInTheDocument();
+    expect(within(dialog).queryByText('robot-lab-777003')).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('list', { name: 'Skipped hosts' })).toHaveTextContent(
+      '1 claimed host skipped: no permission hosts.force in namespace lab',
+    );
+    expect(within(dialog).queryByRole('checkbox', { name: /Force it/ })).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Reboot' }));
+    await waitFor(() =>
+      expect(mutations(state)).toEqual([
+        { method: 'POST', path: '/api/v1/hosts/lab/robot-lab-777002/actions', body: { action: 'reboot' } },
+      ]),
+    );
+    expect(await screen.findByText('Reboot: 1 host')).toBeInTheDocument();
+    expect(screen.getByText('1 claimed host skipped: no permission hosts.force in namespace lab')).toBeInTheDocument();
+  });
+
+  it('runs each bulk action where its permission is held and says how many hosts it skipped', async () => {
+    const state = createMockState();
+    const { user } = renderApp({
+      state,
+      overrides: [
+        sessionWith({
+          default: ['inventory.read', 'hosts.update'],
+          lab: ['inventory.read', 'hosts.operate'],
+        }),
+      ],
+    });
+    await waitForRows(5);
+    await user.click(screen.getByRole('checkbox', { name: 'Select all hosts on this page' }));
+    const bar = screen.getByRole('toolbar', { name: 'Bulk actions' });
+    expect(bar).toHaveTextContent('5 hosts selected');
+
+    await user.click(within(bar).getByRole('button', { name: 'Maintenance on' }));
+    expect(await screen.findByText('Maintenance on: 4 hosts')).toBeInTheDocument();
+    expect(screen.getByText('1 host skipped: no permission hosts.update in namespace lab')).toBeInTheDocument();
+    await waitFor(() => expect(mutations(state)).toHaveLength(4));
+    expect(mutations(state).every((r) => r.path.startsWith('/api/v1/hosts/default/'))).toBe(true);
+
+    await user.click(within(bar).getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('Refresh: 1 host')).toBeInTheDocument();
+    expect(screen.getByText('4 hosts skipped: no permission hosts.operate in namespace default')).toBeInTheDocument();
+    await waitFor(() => expect(mutations(state)).toHaveLength(5));
+    expect(mutations(state)[4]).toEqual({ method: 'POST', path: '/api/v1/hosts/lab/robot-lab-777001/actions', body: { action: 'refresh' } });
+
+    await user.click(within(bar).getByRole('button', { name: 'Labels' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Add or set a label…' }));
+    const dialog = screen.getByRole('dialog', { name: 'Set a label on 4 hosts' });
+    expect(within(dialog).getByRole('list', { name: 'Skipped hosts' })).toHaveTextContent(
+      '1 host skipped: no permission hosts.update in namespace lab',
+    );
+  });
+
+  it('sends force only where hosts.force is held', async () => {
+    const state = createMockState();
+    moreLabHosts(state);
+    const claimed = state.hosts.find((h) => h.name === 'robot-main-2345678');
+    if (claimed) {
+      claimed.phase = 'Claimed';
+      claimed.consumer = { apiVersion: 'infrastructure.cluster.x-k8s.io/v1beta2', kind: 'MeshiMachine', namespace: 'default', name: 'example-md-0-abcde' };
+    }
+    const { user } = renderApp({
+      state,
+      overrides: [
+        sessionWith({
+          default: ['inventory.read', 'hosts.operate', 'hosts.update', 'hosts.force'],
+          lab: ['inventory.read', 'hosts.operate', 'hosts.update'],
+        }),
+      ],
+    });
+    await waitForRows(7);
+    for (const name of ['robot-main-2345678', 'robot-main-2345679', 'robot-lab-777002', 'robot-lab-777003']) {
+      await user.click(screen.getByRole('checkbox', { name: `Select ${name}` }));
+    }
+    await user.click(within(screen.getByRole('toolbar', { name: 'Bulk actions' })).getByRole('button', { name: 'Power' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Reboot…' }));
+    const dialog = screen.getByRole('dialog', { name: 'Reboot 3 hosts?' });
+    expect(within(dialog).getByRole('list', { name: 'Skipped hosts' })).toHaveTextContent(
+      '1 claimed host skipped: no permission hosts.force in namespace lab',
+    );
+    await user.click(within(dialog).getByRole('checkbox', { name: /1 host is claimed by a cluster/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Reboot' }));
+    await waitFor(() => expect(mutations(state)).toHaveLength(3));
+    expect(mutations(state).map((r) => [r.path, r.body]).sort()).toEqual([
+      ['/api/v1/hosts/default/robot-main-2345678/actions', { action: 'reboot', force: true }],
+      ['/api/v1/hosts/default/robot-main-2345679/actions', { action: 'reboot', force: true }],
+      ['/api/v1/hosts/lab/robot-lab-777002/actions', { action: 'reboot' }],
+    ]);
+  });
+
+  it('gives a person who is a viewer everywhere no selection and no bulk actions', async () => {
+    const state = createMockState();
+    renderApp({ state, signedInAs: 'bob' });
+    await waitForRows(5);
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    expect(screen.queryByRole('toolbar', { name: 'Bulk actions' })).not.toBeInTheDocument();
+  });
+
+  it('points a viewer at the accounts, not at adding one, when there is nothing yet', async () => {
+    const state = createMockState();
+    state.hosts = [];
+    state.accounts = [];
+    renderApp({ state, signedInAs: 'bob' });
+    expect(await screen.findByText('No hosts yet')).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: 'See the accounts' })).toHaveAttribute('href', '/accounts');
   });
 });

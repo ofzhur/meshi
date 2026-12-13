@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/auth/authz"
 )
 
 // HostList is the answer of GET /api/v1/hosts.
@@ -52,6 +53,13 @@ type OperationAnswer struct {
 }
 
 func hostRef(ns, name string) string { return "meshihost " + ns + "/" + name }
+
+// principalOf is the name of the request's principal ("user:alice",
+// "token:admin"), for requestedBy and log lines.
+func principalOf(r *http.Request) string {
+	p, _ := authz.FromContext(r.Context())
+	return principalName(p)
+}
 
 func (s *Server) getHost(ctx context.Context, ns, name string) (*v1alpha1.MeshiHost, error) {
 	var h v1alpha1.MeshiHost
@@ -133,12 +141,11 @@ func (f *hostFilter) match(h *Host) bool {
 	return true
 }
 
+// handleListHosts answers the hosts of the namespaces where the
+// principal holds inventory.read, filtered by the query.
 func (s *Server) handleListHosts(w http.ResponseWriter, r *http.Request) error {
 	q := r.URL.Query()
 	var opts []client.ListOption
-	if ns := q.Get("namespace"); ns != "" {
-		opts = append(opts, client.InNamespace(ns))
-	}
 	if sel := strings.TrimSpace(q.Get("selector")); sel != "" {
 		selector, err := labels.Parse(sel)
 		if err != nil {
@@ -155,7 +162,7 @@ func (s *Server) handleListHosts(w http.ResponseWriter, r *http.Request) error {
 		q:         strings.ToLower(strings.TrimSpace(q.Get("q"))),
 	}
 	var list v1alpha1.MeshiHostList
-	if err := s.opts.Client.List(r.Context(), &list, opts...); err != nil {
+	if err := listScope(r).list(r.Context(), s.opts.Client, &list, opts...); err != nil {
 		return fmt.Errorf("listing meshihosts: %w", err)
 	}
 	sort.Slice(list.Items, func(i, j int) bool {
@@ -328,7 +335,7 @@ func (s *Server) handleDeleteHost(w http.ResponseWriter, r *http.Request) error 
 		}
 		return err
 	}
-	s.opts.Log.Info("host deleted from the inventory", "host", ns+"/"+name, "by", RoleFrom(r.Context()))
+	s.opts.Log.Info("host deleted from the inventory", "host", ns+"/"+name, "by", principalOf(r))
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
@@ -396,6 +403,13 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
 	if !slices.Contains(v1alpha1.Actions, in.Action) {
 		return errInvalid("action: must be one of %s, not %q", strings.Join(v1alpha1.Actions, ", "), in.Action)
 	}
+	// The route needs hosts.operate; force needs hosts.force too, whatever
+	// the action and whether the host is claimed.
+	if in.Force {
+		if err := s.require(r, authz.HostsForce, ns); err != nil {
+			return err
+		}
+	}
 	h, err := s.getHost(r.Context(), ns, name)
 	if err != nil {
 		return err
@@ -403,7 +417,7 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
 	req := v1alpha1.OperationRequest{
 		ID:          newOperationID(),
 		Action:      in.Action,
-		RequestedBy: string(RoleFrom(r.Context())),
+		RequestedBy: principalOf(r),
 		RequestedAt: s.now().UTC().Truncate(time.Second),
 		Force:       in.Force,
 	}

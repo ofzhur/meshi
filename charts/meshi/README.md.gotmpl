@@ -14,7 +14,8 @@ Generated from README.md.gotmpl and values.yaml by `make chart-docs`
 {{ template "chart.versionBadge" . }}{{ template "chart.typeBadge" . }}{{ template "chart.appVersionBadge" . }}
 
 The chart installs meshi (the controllers, the inventory API and the web
-UI, one binary), its CRDs `MeshiAccount` and `MeshiHost`, RBAC, a Service
+UI, one binary), its CRDs `MeshiAccount` and `MeshiHost` and the sign-in
+CRDs `MeshiUser`, `MeshiRoleBinding` and `MeshiSession`, RBAC, a Service
 and the Secret with the API tokens. Step 1 of CAPSHI is the inventory;
 provisioning hosts into clusters comes with step 2.
 
@@ -54,6 +55,28 @@ exposing the UI and clusterctl.
   is rendered without access to the cluster (`helm template`, Argo CD),
   it cannot look the Secret up and would make new tokens on every render:
   create the Secret yourself and name it in `api.auth.existingSecret`.
+  meshi refuses tokens shorter than 32 characters.
+- **Sign-in** with identity providers (Google, GitHub, Entra ID, GitLab,
+  Okta, Keycloak, any OIDC provider) or local users comes with
+  `api.auth.publicURL`, the URL people open meshi at. The chart then
+  renders the ConfigMap `<fullname>-auth` (`auth.yaml`) and the Role
+  `<fullname>-auth` (meshi's users, role bindings, sessions and sign-in
+  Secrets in its namespace), and the ClusterRoles
+  `<fullname>-auth-admin`, `-viewer` and `-binding-editor` to give
+  people. Without `publicURL` there is none of that: shared tokens
+  only, as before. Each provider's client secret is a Secret you create
+  (`clientSecretRef`). The chart refuses a provider anyone with an
+  account there could sign in with (no allowed groups, domains or
+  organizations), sign-in without `publicURL`, and accounts in the
+  release's namespace, which holds the users and sessions. NOTES lists
+  the redirect URIs to register and the bootstrap password's command.
+  `api.auth.existingConfigMap` names a ConfigMap of your own instead.
+  [Authentication](../../docs/authentication.md) covers each provider.
+- **Hosts.** meshi answers only requests whose `Host` is its Service's
+  names, `localhost`, the Ingress hosts, the host of `api.auth.publicURL`
+  and `api.allowedHosts`; others get `421`. Behind a proxy or Ingress,
+  `api.trustedProxies` names the addresses whose `X-Forwarded-For` meshi
+  believes.
 - **`api.auth.mode: none`** turns authentication off: every request is
   admin's. Only behind an authenticating proxy, with
   `networkPolicy.enabled` and `networkPolicy.apiFrom` letting only the
@@ -126,6 +149,67 @@ accounts:
     hostLabels:
       env: prod
 ```
+
+Sign-in with Entra ID behind that Ingress, for the members of two of
+the tenant's groups, named by their object IDs (the Secret
+`meshi-idp-corp` with the key `client-secret` exists in meshi's
+namespace):
+
+```yaml
+api:
+  trustedProxies: [10.244.0.0/16]
+  auth:
+    publicURL: https://meshi.example.com
+    identityProviders:
+      - id: corp
+        displayName: Example Corp
+        clientID: 6731de76-14a6-49ae-97bc-6eba6914391e
+        clientSecretRef:
+          name: meshi-idp-corp
+          key: client-secret
+        maxAuthAge: 12h
+        entra:
+          tenantID: 5b1d7c2a-3e4f-4a6b-8c9d-0e1f2a3b4c5d
+          allowedGroups:
+            - 0b6f3c1e-5d43-4c2c-9a3e-0c0f4c5e2a11
+            - 7d2e9a40-1c6b-4f0e-8a5d-3b9c2e1f6a74
+    roleBindings:
+      - name: platform-admins
+        role: admin
+        namespaces: ["*"]
+        subjects:
+          - kind: Group
+            provider: corp
+            name: 0b6f3c1e-5d43-4c2c-9a3e-0c0f4c5e2a11
+      - name: platform-viewers
+        role: viewer
+        namespaces: [infra]
+        subjects:
+          - kind: Group
+            provider: corp
+            name: 7d2e9a40-1c6b-4f0e-8a5d-3b9c2e1f6a74
+```
+
+Local users, first signed in as a bootstrap user through a port-forward
+(`kubectl -n meshi-system port-forward svc/meshi 8080:80`), without
+shared tokens:
+
+```yaml
+defaultNamespace: infra
+api:
+  auth:
+    publicURL: http://127.0.0.1:8080
+    tokens:
+      enabled: false
+    local:
+      enabled: true
+      bootstrap:
+        username: admin
+```
+
+The bootstrap user's one-time password is in the Secret
+`meshi-auth-bootstrap`; it makes the other users and their role
+bindings in the UI.
 
 `ci/*-values.yaml` hold the value sets CI renders and validates.
 

@@ -1,0 +1,123 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# Sign-in through identity providers, one of each preset, behind an Ingress
+# with TLS: publicURL, the Ingress controller as a trusted proxy, static
+# role bindings, and no token field on the sign-in page. The client
+# secrets are Secrets in the release's namespace; Keycloak's CA bundle is
+# a ConfigMap there.
+ingress:
+  enabled: true
+  className: nginx
+  hosts:
+    - host: meshi.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: meshi-tls
+      hosts:
+        - meshi.example.com
+networkPolicy:
+  enabled: true
+  egress:
+    enabled: true
+api:
+  allowedHosts:
+    - meshi.internal.example.com
+  trustedProxies:
+    - 10.244.0.0/16
+  auth:
+    publicURL: https://meshi.example.com
+    tokens:
+      uiSignIn: false
+    sessions:
+      absoluteTimeout: 12h
+    audit:
+      reads: true
+    identityProviders:
+      - id: google
+        displayName: Google
+        google:
+          domains: [example.com]
+        clientID: 1234567890-abc.apps.googleusercontent.com
+        clientSecretRef: {name: meshi-idp-google, key: client-secret}
+        extraAuthParams:
+          prompt: login
+      - id: github
+        displayName: GitHub
+        github:
+          organizations: [example]
+          teams: [example/platform, example/team-a]
+        clientID: Ov23li0123456789abcd
+        clientSecretRef: {name: meshi-idp-github, key: client-secret}
+      - id: corp
+        displayName: Example Corp
+        entra:
+          tenantID: 5b1d7c2a-3e4f-4a6b-8c9d-0e1f2a3b4c5d
+          groupsFrom: both
+        clientID: 6731de76-14a6-49ae-97bc-6eba6914391e
+        clientSecretRef: {name: meshi-idp-corp, key: client-secret}
+        clientSecretExpires: "2027-06-30"
+        maxAuthAge: 15m
+        logout: provider
+      - id: gitlab
+        displayName: GitLab
+        gitlab:
+          url: https://gitlab.example.com
+          groups: [platform]
+        clientID: 4f1c0a9b8e7d
+        clientSecretRef: {name: meshi-idp-gitlab, key: client-secret}
+        maxAuthAge: 15m
+      - id: okta
+        displayName: Okta
+        okta:
+          domain: example.okta.com
+          authorizationServer: default
+          restrictedByProvider: true
+        clientID: 0oa1b2c3d4
+        clientSecretRef: {name: meshi-idp-okta, key: client-secret}
+        requireMFA: true
+        maxAuthAge: 15m
+      - id: keycloak
+        displayName: Keycloak
+        keycloak:
+          url: https://sso.example.com
+          realm: platform
+          allowedGroups: [/meshi-users]
+        clientID: meshi
+        clientSecretRef: {name: meshi-idp-keycloak, key: client-secret}
+        caConfigMap: {name: sso-ca, key: ca.crt}
+        requireACR: [gold]
+        extraScopes: [offline_access]
+      - id: ldap
+        displayName: Company directory
+        oidc:
+          issuer: https://dex.example.com
+          usernameClaim: preferred_username
+          groupsClaim: groups
+          emailVerified: required
+          allowedEmailDomains: [example.com]
+        clientID: meshi
+        clientSecretRef: {name: meshi-idp-dex, key: client-secret}
+        maxAuthAge: 1h
+    roleBindings:
+      - name: platform
+        role: admin
+        namespaces: ["*"]
+        subjects:
+          - {kind: Group, provider: github, name: example/platform}
+          - {kind: Email, provider: google, name: alice@example.com}
+      - name: access-admins
+        role: user-admin
+        namespaces: ["*"]
+        subjects:
+          - {kind: Group, provider: github, name: example/platform}
+      - name: team-a
+        role: operator
+        namespaces: [team-a]
+        description: Team A runs its own hosts.
+        subjects:
+          - {kind: Group, provider: corp, name: 0b6f3c1e-5d43-4c2c-9a3e-0c0f4c5e2a11}
+          - {kind: Group, provider: keycloak, name: /team-a}

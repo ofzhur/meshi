@@ -197,6 +197,64 @@ take a host in maintenance. What you do now carries over:
 
 [Hosts](hosts.md) has selectors, maintenance and operations in depth.
 
+## Sign-in with clusterctl
+
+The shared tokens are enough to try meshi. For people to sign in with
+their own accounts, through an identity provider or as local users,
+meshi reads `auth.yaml` from the ConfigMap `meshi-auth` in
+`meshi-system`. The components mount it as optional, and carry the Role
+`meshi-auth`, which gives meshi its rights there for users, role
+bindings, sessions and sign-in Secrets. clusterctl takes no variables
+for it: create the ConfigMap after `clusterctl init`. For a try with a
+local user and a port-forward:
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: meshi-auth
+  namespace: meshi-system
+data:
+  auth.yaml: |
+    apiVersion: auth.meshi.zhurko.de/v1alpha1
+    kind: AuthConfig
+    publicURL: http://localhost:8080
+    local:
+      enabled: true
+      bootstrap:
+        username: alice
+```
+
+```console
+$ kubectl apply -f meshi-auth.yaml
+```
+
+The kubelet fills the mounted file within a minute or two, without a
+restart, and meshi reads it within 10 seconds of that. Then read the
+bootstrap user's one-time password and sign in at
+<http://localhost:8080> as `alice`, through the port-forward of step 4:
+
+```console
+$ kubectl -n meshi-system get secret meshi-auth-bootstrap -o jsonpath='{.data.password}' | base64 -d; echo
+```
+
+meshi asks `alice` to set up TOTP and to choose a new password.
+
+- Behind an Ingress, `publicURL` is its `https://` address, and the
+  file also holds what the chart would pass as flags: `allowedHosts`
+  (further host names meshi answers; the Service's names, the loopback
+  names and publicURL's host it answers anyway) and `trustedProxies`
+  (the Ingress controller's pod range).
+- An identity provider's client secret goes into a Secret in
+  `meshi-system`, as with the chart.
+- [auth.yaml without the chart's
+  values](authentication.md#authyaml-without-the-charts-values) has
+  the whole file, [Authentication](authentication.md) the providers
+  and the roles.
+- Auth mode `none`, `--proxy-user-header` and the CA bundle of a
+  provider with a private CA need flags or volumes the components do
+  not set: install with Helm for those.
+
 ## Upgrading and removing meshi
 
 clusterctl manages meshi like its other providers:
@@ -210,8 +268,9 @@ $ clusterctl upgrade apply --infrastructure meshi-system/meshi:v0.2.0
 and RBAC, and keeps its namespace and CRDs, so your accounts and hosts
 stay and come back with the next `clusterctl init --infrastructure
 meshi`. `--include-crd` deletes the CRDs and with them every account
-and host; `--include-namespace` deletes `meshi-system` and with it the
-tokens. Your servers are not touched either way: meshi never deletes or
+and host, and the sign-in CRDs with every user, role binding and
+session; `--include-namespace` deletes `meshi-system` and with it the
+tokens, the ConfigMap `meshi-auth` and the sign-in Secrets. Your servers are not touched either way: meshi never deletes or
 powers off a server because its object is gone.
 
 ## Helm instead of clusterctl
@@ -253,6 +312,9 @@ providers:
     url: /home/you/meshi-repo/infrastructure-meshi/v0.1.99/infrastructure-components.yaml
 ```
 
+`VERSION` becomes the components' version and the image tag.
+`IMAGE_TAG` sets another tag, such as a commit's, while the version
+stays a release series' (`IMAGE_TAG=dev-1a2b3c4`).
 `clusterctl generate provider --infrastructure meshi:v0.1.99` prints
 what `clusterctl init` would apply. The version must belong to a
 release series in `metadata.yaml`. [Development](development.md) has

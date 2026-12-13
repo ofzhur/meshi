@@ -8,7 +8,7 @@ import { useId, useState } from 'react';
 import { errorMessage } from '../../api/client';
 import { invalidateHosts, recordOperation } from '../../api/queries';
 import type { Host, HostAction, HostPatch } from '../../api/types';
-import { useApi } from '../../auth/auth-context';
+import { useAuth } from '../../auth/auth-context';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
@@ -20,6 +20,7 @@ import { plural } from '../../lib/format';
 import { isSystemLabel, validateLabelKey, validateLabelValue } from '../../lib/labels';
 import { ACTION_HELP, ACTION_LABEL } from '../../lib/status';
 import { settleAll } from '../../lib/util';
+import { skippedNote, splitByNamespace } from './permissions';
 
 type Pending =
   | { kind: 'power'; action: HostAction }
@@ -27,6 +28,16 @@ type Pending =
   | { kind: 'remove-label' }
   | null;
 
+/** A claimed host takes power actions only with force. */
+const isClaimed = (h: Host) => h.phase === 'Claimed';
+
+const notes = (...lines: (string | null)[]) => lines.filter((x): x is string => x !== null);
+
+/**
+ * The actions on the selected hosts. Each runs on the hosts in
+ * namespaces where the principal holds its permission and says how many
+ * it skipped; an action that no selected host allows is not offered.
+ */
 export function BulkActions({
   selected,
   matching,
@@ -34,12 +45,12 @@ export function BulkActions({
   onClear,
 }: {
   selected: Host[];
-  /** How many hosts match the filters (all pages). */
+  /** How many hosts match the filters (all pages) and can be selected. */
   matching: number;
   onSelectAllMatching: () => void;
   onClear: () => void;
 }) {
-  const api = useApi();
+  const { client: api, can } = useAuth();
   const qc = useQueryClient();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
@@ -50,29 +61,44 @@ export function BulkActions({
 
   const n = selected.length;
 
+  // Labels and maintenance change hosts (hosts.update); refresh and power
+  // run operations (hosts.operate); power on a claimed host needs force
+  // (hosts.force).
+  const update = splitByNamespace(selected, (ns) => can('hosts.update', ns));
+  const operate = splitByNamespace(selected, (ns) => can('hosts.operate', ns));
+  const claimed = splitByNamespace(operate.allowed.filter(isClaimed), (ns) => can('hosts.force', ns));
+  const powerHosts = operate.allowed.filter((h) => !claimed.skipped.includes(h));
+  const updateNotes = notes(skippedNote(update.skipped.length, 'hosts.update', update.namespaces));
+  const operateNotes = notes(skippedNote(operate.skipped.length, 'hosts.operate', operate.namespaces));
+  const powerNotes = [
+    ...operateNotes,
+    ...notes(skippedNote(claimed.skipped.length, 'hosts.force', claimed.namespaces, 'claimed host')),
+  ];
+
   /**
-   * Runs fn on every selected host and reports how it went in a toast,
-   * or failures through onFailed when given.
+   * Runs fn on hosts and reports how it went in a toast, with the hosts
+   * left out, or failures through onFailed when given.
    */
   async function run(
     what: string,
+    hosts: Host[],
+    skipped: string[],
     fn: (h: Host) => Promise<unknown>,
     onFailed?: (message: string) => void,
   ): Promise<boolean> {
     setBusy(true);
-    const hosts = selected.slice();
     try {
       const results = await settleAll(hosts, fn);
       const failed = results
         .map((r, i) => (r.status === 'rejected' ? `${hosts[i]?.name ?? ''}: ${errorMessage(r.reason)}` : null))
         .filter((x): x is string => x !== null);
       if (failed.length === 0) {
-        toast.success(`${what}: ${plural(hosts.length, 'host')}`);
+        toast.success(`${what}: ${plural(hosts.length, 'host')}`, skipped.join('\n') || undefined);
       } else {
         const title = `${what}: ${failed.length} of ${hosts.length} failed`;
         const detail = failed.slice(0, 3).join('\n') + (failed.length > 3 ? `\n… and ${failed.length - 3} more` : '');
         if (onFailed) onFailed(`${title}\n${detail}`);
-        else toast.error(title, detail);
+        else toast.error(title, [detail, ...skipped].join('\n'));
       }
       return failed.length === 0;
     } finally {
@@ -82,20 +108,23 @@ export function BulkActions({
   }
 
   const patchAll = (what: string, patch: HostPatch, onFailed?: (message: string) => void) =>
-    run(what, (h) => api.patchHost(h.namespace, h.name, patch), onFailed);
+    run(what, update.allowed, updateNotes, (h) => api.patchHost(h.namespace, h.name, patch), onFailed);
   const openLabelDialog = (kind: 'add-label' | 'remove-label') => {
     setLabelError(null);
     setPending({ kind });
   };
-  const actAll = (action: HostAction, force = false) =>
-    run(ACTION_LABEL[action], async (h) => {
-      const answer = await api.hostAction(h.namespace, h.name, force ? { action, force } : { action });
-      recordOperation(qc, h, answer.operation);
-      return answer;
-    });
+  const act = async (h: Host, action: HostAction, force: boolean) => {
+    const answer = await api.hostAction(h.namespace, h.name, force ? { action, force } : { action });
+    recordOperation(qc, h, answer.operation);
+    return answer;
+  };
+  const refreshAll = () => run(ACTION_LABEL.refresh, operate.allowed, operateNotes, (h) => act(h, 'refresh', false));
+  // Force goes only where hosts.force is held: elsewhere the API refuses it.
+  const powerAll = (action: HostAction, force: boolean) =>
+    run(ACTION_LABEL[action], powerHosts, powerNotes, (h) => act(h, action, force && can('hosts.force', h.namespace)));
 
-  const claimed = selected.filter((h) => h.phase === 'Claimed');
-  const userLabelKeys = [...new Set(selected.flatMap((h) => Object.keys(h.labels).filter((k) => !isSystemLabel(k))))].sort();
+  const userLabelKeys = [...new Set(update.allowed.flatMap((h) => Object.keys(h.labels).filter((k) => !isSystemLabel(k))))].sort();
+  const noPower = powerHosts.length === 0 ? 'needs hosts.force' : undefined;
 
   return (
     <div
@@ -113,34 +142,44 @@ export function BulkActions({
         </button>
       )}
       <span className="mx-1 h-4 w-px bg-border-strong" aria-hidden />
-      <Button size="sm" icon={<Wrench className="size-3.5" />} disabled={busy} onClick={() => void patchAll('Maintenance on', { maintenance: true })}>
-        Maintenance on
-      </Button>
-      <Button size="sm" disabled={busy} onClick={() => void patchAll('Maintenance off', { maintenance: false })}>
-        Maintenance off
-      </Button>
-      <Button size="sm" icon={<RefreshCw className="size-3.5" />} disabled={busy} onClick={() => void actAll('refresh')}>
-        Refresh
-      </Button>
-      <Menu label="Labels" size="sm" icon={<TagsIcon className="size-3.5" />} disabled={busy}>
-        <MenuItem icon={<Tag className="size-3.5" />} onSelect={() => openLabelDialog('add-label')}>
-          Add or set a label…
-        </MenuItem>
-        <MenuItem icon={<X className="size-3.5" />} onSelect={() => openLabelDialog('remove-label')}>
-          Remove a label…
-        </MenuItem>
-      </Menu>
-      <Menu label="Power" size="sm" icon={<Power className="size-3.5" />} disabled={busy}>
-        <MenuItem icon={<Power className="size-3.5" />} onSelect={() => setPending({ kind: 'power', action: 'power-on' })}>
-          Power on…
-        </MenuItem>
-        <MenuItem icon={<PowerOff className="size-3.5" />} onSelect={() => setPending({ kind: 'power', action: 'power-off' })}>
-          Power off…
-        </MenuItem>
-        <MenuItem icon={<RotateCcw className="size-3.5" />} onSelect={() => setPending({ kind: 'power', action: 'reboot' })}>
-          Reboot…
-        </MenuItem>
-      </Menu>
+      {update.allowed.length > 0 && (
+        <>
+          <Button size="sm" icon={<Wrench className="size-3.5" />} disabled={busy} onClick={() => void patchAll('Maintenance on', { maintenance: true })}>
+            Maintenance on
+          </Button>
+          <Button size="sm" disabled={busy} onClick={() => void patchAll('Maintenance off', { maintenance: false })}>
+            Maintenance off
+          </Button>
+        </>
+      )}
+      {operate.allowed.length > 0 && (
+        <Button size="sm" icon={<RefreshCw className="size-3.5" />} disabled={busy} onClick={() => void refreshAll()}>
+          Refresh
+        </Button>
+      )}
+      {update.allowed.length > 0 && (
+        <Menu label="Labels" size="sm" icon={<TagsIcon className="size-3.5" />} disabled={busy}>
+          <MenuItem icon={<Tag className="size-3.5" />} onSelect={() => openLabelDialog('add-label')}>
+            Add or set a label…
+          </MenuItem>
+          <MenuItem icon={<X className="size-3.5" />} onSelect={() => openLabelDialog('remove-label')}>
+            Remove a label…
+          </MenuItem>
+        </Menu>
+      )}
+      {operate.allowed.length > 0 && (
+        <Menu label="Power" size="sm" icon={<Power className="size-3.5" />} disabled={busy}>
+          <MenuItem icon={<Power className="size-3.5" />} disabled={Boolean(noPower)} hint={noPower} onSelect={() => setPending({ kind: 'power', action: 'power-on' })}>
+            Power on…
+          </MenuItem>
+          <MenuItem icon={<PowerOff className="size-3.5" />} disabled={Boolean(noPower)} hint={noPower} onSelect={() => setPending({ kind: 'power', action: 'power-off' })}>
+            Power off…
+          </MenuItem>
+          <MenuItem icon={<RotateCcw className="size-3.5" />} disabled={Boolean(noPower)} hint={noPower} onSelect={() => setPending({ kind: 'power', action: 'reboot' })}>
+            Reboot…
+          </MenuItem>
+        </Menu>
+      )}
       <Button size="sm" variant="ghost" className="ml-auto" onClick={onClear} disabled={busy}>
         Clear selection
       </Button>
@@ -148,19 +187,21 @@ export function BulkActions({
       {pending?.kind === 'power' && (
         <PowerConfirm
           action={pending.action}
-          hosts={selected}
-          claimed={claimed.length}
+          hosts={powerHosts}
+          claimed={claimed.allowed.length}
+          notes={powerNotes}
           busy={busy}
           onClose={() => setPending(null)}
           onConfirm={(force) => {
-            void actAll(pending.action, force).then(() => setPending(null));
+            void powerAll(pending.action, force).then(() => setPending(null));
           }}
         />
       )}
       {pending?.kind === 'add-label' && (
         <LabelDialog
           mode="add"
-          count={n}
+          count={update.allowed.length}
+          notes={updateNotes}
           busy={busy}
           error={labelError}
           suggestions={userLabelKeys}
@@ -174,7 +215,8 @@ export function BulkActions({
       {pending?.kind === 'remove-label' && (
         <LabelDialog
           mode="remove"
-          count={n}
+          count={update.allowed.length}
+          notes={updateNotes}
           busy={busy}
           error={labelError}
           suggestions={userLabelKeys}
@@ -189,17 +231,33 @@ export function BulkActions({
   );
 }
 
+/** Which selected hosts an action leaves out, and why. */
+function SkippedNotes({ notes }: { notes: string[] }) {
+  if (notes.length === 0) return null;
+  return (
+    <ul className="space-y-0.5 text-xs text-muted" aria-label="Skipped hosts">
+      {notes.map((t) => (
+        <li key={t}>{t}</li>
+      ))}
+    </ul>
+  );
+}
+
 function PowerConfirm({
   action,
   hosts,
   claimed,
+  notes,
   busy,
   onClose,
   onConfirm,
 }: {
   action: HostAction;
   hosts: Host[];
+  /** How many of hosts are claimed (and may be forced). */
   claimed: number;
+  /** The hosts left out, and why. */
+  notes: string[];
   busy: boolean;
   onClose: () => void;
   onConfirm: (force: boolean) => void;
@@ -224,6 +282,7 @@ function PowerConfirm({
         ))}
         {hosts.length > shown.length && <li className="text-muted">… and {hosts.length - shown.length} more</li>}
       </ul>
+      <SkippedNotes notes={notes} />
       {claimed > 0 && (
         <label htmlFor={id} className="flex items-start gap-2 rounded-md bg-amber-50 p-2 text-xs text-amber-900 dark:bg-amber-500/10 dark:text-amber-200">
           <Checkbox id={id} checked={force} onChange={(e) => setForce(e.target.checked)} className="mt-0.5" />
@@ -240,6 +299,7 @@ function PowerConfirm({
 function LabelDialog({
   mode,
   count,
+  notes,
   busy,
   error,
   suggestions,
@@ -248,6 +308,8 @@ function LabelDialog({
 }: {
   mode: 'add' | 'remove';
   count: number;
+  /** The hosts left out, and why. */
+  notes: string[];
   busy: boolean;
   /** Which hosts refused, from the last try. */
   error: string | null;
@@ -294,6 +356,7 @@ function LabelDialog({
             <span className="min-w-0">{error}</span>
           </p>
         )}
+        <SkippedNotes notes={notes} />
         <Field id={`${id}-key`} label="Key" error={keyError} help="e.g. role or example.com/team">
           <Input
             {...fieldAria(`${id}-key`, keyError, true)}

@@ -28,8 +28,13 @@ TOKEN=$(kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.
 API=http://localhost:8080/api/v1
 ```
 
-The `viewer` token is enough for the requests that only read. The API
-itself is described in [REST API](api.md).
+The `viewer` token is enough for the requests that only read. With
+sign-in sessions, what a person may do depends on their role in the
+host's namespace: `viewer` reads, `operator` runs operations and
+changes labels, maintenance and descriptions, `admin` also forces power
+actions on claimed hosts and deletes hosts
+([roles](authentication.md#roles-and-permissions)). The API itself is
+described in [REST API](api.md).
 
 ## Listing hosts
 
@@ -306,6 +311,8 @@ The API refuses a request at once:
 
 | Answer | When |
 |---|---|
+| `403` | the caller lacks `hosts.operate` in the host's namespace, or `hosts.force` for a request with `force`; the answer names the permission and the namespace |
+| `404` | the caller may not read the host's namespace: the host is not found, as if it did not exist |
 | `409` | the host has a request that is not done yet (its annotation is there) |
 | `409` | a power action on a `Claimed` host without `force` |
 | `409` | the host's account is paused, or does not exist |
@@ -351,7 +358,7 @@ $ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: applicatio
     "action": "reboot",
     "state": "Pending",
     "message": "",
-    "requestedBy": "admin",
+    "requestedBy": "token:admin",
     "requestedAt": "2026-12-12T10:01:00Z",
     "startedAt": null,
     "finishedAt": null
@@ -360,8 +367,12 @@ $ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: applicatio
 ```
 
 The API answers `202` with the operation as `Pending` and the ID it
-gave the request; `requestedBy` is the role of the token. Add `"force":
-true` to run a power action on a claimed host.
+gave the request; `requestedBy` is the name of who asked:
+`token:admin` for the admin token, `user:alice` for a person signed in
+with a session, `proxy:<name>` behind an authenticating proxy that
+names the person. Add `"force": true` to run a power action on a
+claimed host; that needs the permission `hosts.force` (`admin`) in the
+host's namespace.
 
 ### With kubectl annotate
 
@@ -371,7 +382,7 @@ Write the request yourself as the value of the annotation. Its fields:
 |---|---|---|
 | `id` | yes | a new ID for every request; the API uses 16 random hexadecimal digits |
 | `action` | yes | `refresh`, `inspect`, `power-on`, `power-off`, `power-off-hard`, `reboot` or `reset` |
-| `requestedBy` | no | who asked, free text; it shows in `status.lastOperation` |
+| `requestedBy` | no | who asked, free text; it shows in `status.lastOperation`. The API writes the principal's name here (`token:admin`, `user:alice`); a name of your own, such as `kubectl:alice`, keeps the two apart |
 | `requestedAt` | no, but give it | when, in RFC 3339 (`2026-12-12T10:01:00Z`); it shows in `status.lastOperation` |
 | `force` | no | `true` lets a power action through on a `Claimed` host |
 

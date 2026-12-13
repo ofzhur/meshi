@@ -24,8 +24,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	authv1alpha1 "github.com/ofzhur/meshi/api/auth/v1alpha1"
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/apiserver"
+	"github.com/ofzhur/meshi/internal/auth/audit"
+	"github.com/ofzhur/meshi/internal/auth/config"
 	"github.com/ofzhur/meshi/internal/controller"
 	"github.com/ofzhur/meshi/internal/ispclient"
 	"github.com/ofzhur/meshi/internal/version"
@@ -45,7 +48,7 @@ var namespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 const cacheSyncTimeout = time.Second
 
 // NewScheme returns the scheme meshi reads and writes: client-go's
-// types and meshi's own.
+// types, meshi's own and those of its sign-in (auth.meshi.zhurko.de).
 func NewScheme() (*runtime.Scheme, error) {
 	scheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
@@ -53,6 +56,9 @@ func NewScheme() (*runtime.Scheme, error) {
 	}
 	if err := v1alpha1.AddToScheme(scheme); err != nil {
 		return nil, fmt.Errorf("adding meshi's types to the scheme: %w", err)
+	}
+	if err := authv1alpha1.AddToScheme(scheme); err != nil {
+		return nil, fmt.Errorf("adding the sign-in types to the scheme: %w", err)
 	}
 	return scheme, nil
 }
@@ -74,6 +80,12 @@ func Run(ctx context.Context, cfg *rest.Config, opts Options) error {
 
 // New builds meshi's manager with everything registered; Start runs it.
 // ctx bounds the API's event source (cancel it when the manager stops).
+//
+// In auth mode token with --auth-config, New also makes the sign-in
+// (authStack), which watches the users, role bindings and sessions in
+// --system-namespace only, and only once auth.yaml sets publicURL.
+// Without publicURL meshi serves the shared tokens as without
+// --auth-config, and needs none of the auth CRDs.
 func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, error) {
 	opts, err := opts.Complete()
 	if err != nil {
@@ -106,6 +118,19 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 			mopts.Cache.DefaultNamespaces[ns] = cache.Config{}
 		}
 	}
+	// sysCache is the cache that keeps the sign-in kinds to the system
+	// namespace, when sign-in sessions may be on.
+	var sysCache *systemCache
+	if opts.signInPossible() {
+		mopts.NewCache = func(cfg *rest.Config, o cache.Options) (cache.Cache, error) {
+			c, err := newSystemCache(cfg, o, opts.SystemNamespace)
+			if err != nil {
+				return nil, err
+			}
+			sysCache = c
+			return c, nil
+		}
+	}
 	if opts.LeaderElect {
 		ns, err := leaderElectionNamespace(opts.LeaderElectionNamespace)
 		if err != nil {
@@ -129,8 +154,26 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 	if err := mgr.AddReadyzCheck("ping", healthz.Ping); err != nil {
 		return nil, fmt.Errorf("adding the readiness check: %w", err)
 	}
-	if err := mgr.AddReadyzCheck("cache", cacheSynced(mgr.GetCache())); err != nil {
+	// The cache check leaves out the sign-in kinds: their informers start
+	// when sign-in sessions do, which may be long after the replica is
+	// ready.
+	var synced cache.Cache = mgr.GetCache()
+	if sysCache != nil {
+		synced = sysCache.main
+	}
+	if err := mgr.AddReadyzCheck("cache", cacheSynced(synced)); err != nil {
 		return nil, fmt.Errorf("adding the cache readiness check: %w", err)
+	}
+
+	// The audit log is always on (docs/design.md, "Audit"): in auth mode
+	// none too, where it names the person of --proxy-user-header.
+	auditLog := opts.AuditLog
+	if auditLog == nil {
+		auditLog = os.Stderr
+	}
+	rec := audit.NewRecorder(auditLog, audit.RecorderOptions{})
+	if err := mgr.Add(rec); err != nil {
+		return nil, fmt.Errorf("adding the audit log to the manager: %w", err)
 	}
 
 	isp := ispclient.New(mgr.GetAPIReader(), ispclient.Options{
@@ -156,20 +199,43 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 	if _, err := fs.Stat(uiFiles, "index.html"); err != nil {
 		log.Info("the UI has no index.html: the API serves a page saying it was not built", "uiDir", opts.UIDir)
 	}
-	srv, err := apiserver.New(apiserver.Options{
+	apiOpts := apiserver.Options{
 		Client:              mgr.GetClient(),
 		APIReader:           mgr.GetAPIReader(),
 		Events:              events,
 		BindAddress:         opts.APIBindAddress,
 		AuthMode:            opts.AuthMode,
 		TokensDir:           opts.TokensDir,
+		AllowedHosts:        opts.AllowedHosts,
+		TrustedProxies:      opts.TrustedProxies,
+		ProxyUserHeader:     opts.ProxyUserHeader,
+		Recorder:            rec,
 		DefaultNamespace:    opts.DefaultNamespace,
 		WatchNamespaces:     opts.WatchNamespaces,
 		DefaultSyncInterval: opts.DefaultSyncInterval,
 		UI:                  uiFiles,
 		Version:             version.Version,
 		Log:                 log.WithName("api"),
-	})
+	}
+	var stack *authStack
+	switch {
+	case opts.signInPossible():
+		if stack, err = newAuthStack(mgr, opts, rec, log.WithName("auth")); err != nil {
+			return nil, fmt.Errorf("setting up the sign-in: %w", err)
+		}
+		stack.apiOptions(&apiOpts)
+	case opts.AuthConfig != "":
+		// Auth mode none takes allowedHosts, trustedProxies and the audit
+		// settings of auth.yaml; it serves no sign-in.
+		w := config.NewWatcher(opts.AuthConfig, config.WatcherOptions{
+			Interval: opts.authConfigInterval, Log: log.WithName("auth").WithName("config"), Recorder: rec,
+		})
+		if err := mgr.Add(w); err != nil {
+			return nil, fmt.Errorf("adding the auth configuration's watcher to the manager: %w", err)
+		}
+		apiOpts.AuthConfig = w
+	}
+	srv, err := apiserver.New(apiOpts)
 	if err != nil {
 		return nil, fmt.Errorf("setting up the API server: %w", err)
 	}
@@ -178,6 +244,11 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 	}
 	if err := mgr.AddReadyzCheck("api", apiListening(srv)); err != nil {
 		return nil, fmt.Errorf("adding the API readiness check: %w", err)
+	}
+	if stack != nil {
+		if err := mgr.AddReadyzCheck("auth", stack.ready); err != nil {
+			return nil, fmt.Errorf("adding the sign-in readiness check: %w", err)
+		}
 	}
 	return mgr, nil
 }
@@ -203,16 +274,29 @@ func leaderElectionNamespace(flagValue string) (string, error) {
 	if flagValue != "" {
 		return flagValue, nil
 	}
+	ns, err := podNamespace()
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return "", errors.New("--leader-elect needs --leader-election-namespace when meshi does not run in a pod")
+	case err != nil:
+		return "", fmt.Errorf("the leader election: %w; set --leader-election-namespace", err)
+	}
+	return ns, nil
+}
+
+// podNamespace is the pod's namespace, from namespaceFile; an error with
+// fs.ErrNotExist when meshi does not run in a pod.
+func podNamespace() (string, error) {
 	b, err := os.ReadFile(namespaceFile)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return "", errors.New("--leader-elect needs --leader-election-namespace when meshi does not run in a pod")
+			return "", err
 		}
-		return "", fmt.Errorf("reading the pod's namespace for the leader election: %w", err)
+		return "", fmt.Errorf("reading the pod's namespace: %w", err)
 	}
 	ns := strings.TrimSpace(string(b))
 	if ns == "" {
-		return "", fmt.Errorf("the pod's namespace file %s is empty; set --leader-election-namespace", namespaceFile)
+		return "", fmt.Errorf("the pod's namespace file %s is empty", namespaceFile)
 	}
 	return ns, nil
 }

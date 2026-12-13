@@ -15,13 +15,18 @@ import { Card, EmptyState, Skeleton } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
 import { plural } from '../../lib/format';
 import { useNamespace } from '../../lib/namespace';
+import { ACCOUNT_WRITE_PERMISSIONS, canInList, readOnlyHere } from '../hosts/permissions';
+import { ReadOnlyBadge } from '../hosts/ReadOnlyBadge';
 import { AccountCard } from './AccountCard';
 import { AddAccountDialog } from './AddAccountDialog';
 import { EditAccountDialog } from './EditAccountDialog';
 
 export function AccountsPage() {
-  const { readOnly } = useAuth();
+  const auth = useAuth();
   const [ns] = useNamespace();
+  // Adding needs accounts.write in the namespace shown, or in some
+  // namespace when all are shown; each card asks for its own.
+  const canAdd = canInList(auth, 'accounts.write', ns);
   const accounts = useAccounts(ns);
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<Account | null>(null);
@@ -36,12 +41,15 @@ export function AccountsPage() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight">Accounts</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-lg font-semibold tracking-tight">Accounts</h1>
+            {readOnlyHere(auth, ACCOUNT_WRITE_PERMISSIONS, ns) && <ReadOnlyBadge what="accounts" namespace={ns} />}
+          </div>
           <p className="text-xs text-muted">
             ISP accounts meshi lists servers of{ns ? ` in namespace ${ns}` : ' in all namespaces'}
           </p>
         </div>
-        {!readOnly && (
+        {canAdd && (
           <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => setAdding(true)}>
             Add account
           </Button>
@@ -80,7 +88,7 @@ export function AccountsPage() {
             title="No accounts yet"
             description="Add a Hetzner Robot or Hetzner Cloud account: meshi lists its servers, reads their hardware and keeps them in the inventory."
             action={
-              !readOnly && (
+              canAdd && (
                 <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => setAdding(true)}>
                   Add account
                 </Button>
@@ -94,7 +102,8 @@ export function AccountsPage() {
             <AccountCard
               key={`${a.namespace}/${a.name}`}
               account={a}
-              readOnly={readOnly}
+              canSync={auth.can('accounts.sync', a.namespace)}
+              canWrite={auth.can('accounts.write', a.namespace)}
               onEdit={() => setEditing(a)}
               onDelete={() => {
                 setDeleteError(null);

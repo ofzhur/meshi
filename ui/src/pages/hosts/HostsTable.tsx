@@ -31,7 +31,10 @@ const PAGE_SIZE_KEY = 'meshi.hosts.pageSize';
 export interface HostsTableProps {
   hosts: Host[];
   loading: boolean;
+  /** Shows the selection column. */
   selectable: boolean;
+  /** Which rows have a checkbox: hosts the bulk actions may change. All when absent. */
+  canSelect?: (host: Host) => boolean;
   sorting: SortingState;
   onSortingChange: OnChangeFn<SortingState>;
   rowSelection: RowSelectionState;
@@ -47,6 +50,7 @@ export function HostsTable({
   hosts,
   loading,
   selectable,
+  canSelect,
   sorting,
   onSortingChange,
   rowSelection,
@@ -86,7 +90,7 @@ export function HostsTable({
       }
       if (next.pageIndex !== pagination.pageIndex) onPageIndexChange(next.pageIndex);
     },
-    enableRowSelection: selectable,
+    enableRowSelection: selectable && canSelect ? (row) => canSelect(row.original) : selectable,
     enableSortingRemoval: true,
     autoResetPageIndex: false,
     getCoreRowModel: getCoreRowModel(),
