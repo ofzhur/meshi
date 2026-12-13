@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	authv1alpha1 "github.com/ofzhur/meshi/api/auth/v1alpha1"
 	"github.com/ofzhur/meshi/internal/auth/authz"
 	"github.com/ofzhur/meshi/internal/auth/config"
 )
@@ -32,10 +33,10 @@ const (
 	MaxEmailLength = 254
 	// MaxGroups is the most groups of a sign-in (MeshiSession.spec.groups);
 	// more are refused with too_many_groups.
-	MaxGroups = 1000
+	MaxGroups = authv1alpha1.MaxGroups
 	// MaxGroupLength is the longest group name; a longer one is dropped,
 	// with a warning.
-	MaxGroupLength = 512
+	MaxGroupLength = authv1alpha1.MaxGroupLength
 	// MaxClaimNames is the most claim names recorded
 	// (SignInRecord.claims).
 	MaxClaimNames = 128

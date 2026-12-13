@@ -23,7 +23,8 @@ import (
 //
 //  1. Nobody grants a permission they do not hold: the caller must hold
 //     every permission of a binding's role in every namespace of the
-//     binding (403 escalation).
+//     binding (403 escalation); for an update, of the binding as it is
+//     and as it would be.
 //  2. Nobody creates, changes or deletes a binding that names
 //     themselves: their user, one of their groups, their email or their
 //     subject (403 self_grant).
@@ -264,7 +265,16 @@ func (s *Snapshot) CheckBindingChange(caller *Principal, before, after *Binding,
 				fmt.Sprintf("binding %s names you; another user-admin must change it", b.Name))
 		}
 	}
-	// Rule 1 (and 4, through ValidateBinding).
+	// Rule 1 (and 4, through ValidateBinding). An update is checked as a
+	// new binding as it is and as it would be: a binding that gives more
+	// than the caller holds is changed only by someone who holds it (as
+	// in Kubernetes, where a binding's role cannot change). A deletion
+	// gives nobody anything and is not checked.
+	if before != nil && after != nil {
+		if err := CheckCovers(caller, bindingGrants(before)); err != nil {
+			return err
+		}
+	}
 	if after != nil {
 		if err := CheckCovers(caller, bindingGrants(after)); err != nil {
 			return err

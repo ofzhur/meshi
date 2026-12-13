@@ -29,6 +29,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -52,6 +53,11 @@ const (
 // RevokeTimeout bounds the revocation of the token after a sign-in.
 const RevokeTimeout = 5 * time.Second
 
+// MaxPendingRevocations bounds the revocations that run in the
+// background at once, per provider. Past it, a sign-in revokes its token
+// before it ends.
+const MaxPendingRevocations = 64
+
 // Provider is a GitHub OAuth App. It is safe for concurrent use.
 type Provider struct {
 	p         config.ResolvedProvider
@@ -61,6 +67,11 @@ type Provider struct {
 	now       func() time.Time
 	log       logr.Logger
 	api       string
+
+	// revoking holds a place for each revocation running in the
+	// background; pending counts them for WaitRevocations.
+	revoking chan struct{}
+	pending  sync.WaitGroup
 }
 
 var _ idp.Provider = (*Provider)(nil)
@@ -71,7 +82,10 @@ func Build(_ context.Context, opts idp.BuildOptions) (idp.Provider, error) {
 	if opts.Provider == nil {
 		return nil, errors.New("no provider to build")
 	}
-	p := &Provider{p: *opts.Provider, secret: opts.ClientSecret, client: opts.HTTPClient, readTeams: opts.ReadTeams, now: opts.Now, log: opts.Log}
+	p := &Provider{
+		p: *opts.Provider, secret: opts.ClientSecret, client: opts.HTTPClient, readTeams: opts.ReadTeams, now: opts.Now, log: opts.Log,
+		revoking: make(chan struct{}, MaxPendingRevocations),
+	}
 	if p.p.Preset != config.PresetGitHub {
 		return nil, fmt.Errorf("the provider %s is not a GitHub OAuth App", p.p.ID)
 	}

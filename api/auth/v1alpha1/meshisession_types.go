@@ -9,6 +9,16 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
+// Limits of a sign-in's groups (MeshiSessionSpec.Groups), as the CRD's
+// schema has them: the identity providers and the session store keep to
+// these. TestGroupLimits checks them against the generated CRD.
+const (
+	// MaxGroups is the most groups of a sign-in.
+	MaxGroups = 1000
+	// MaxGroupLength is the longest group name, in bytes.
+	MaxGroupLength = 512
+)
+
 // SessionKind says whose a session is.
 //
 // +kubebuilder:validation:Enum=User;Token

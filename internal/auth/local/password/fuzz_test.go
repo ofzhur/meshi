@@ -31,6 +31,7 @@ func FuzzPHC(f *testing.F) {
 		"$pbkdf2-sha256$i=1,l=16$c29tZXNhbHQ$c29tZXNhbHRzb21lc2FsdA",
 		"$pbkdf2-sha256$i=99999999999$c29tZXNhbHQ$c29tZXNhbHRzb21lc2FsdA",
 		"$2b$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW",
+		"$argon2id$v=19$m=10,t=1,p=1$00000000\r000$00000000000000000000000",
 	} {
 		f.Add(s, "password")
 	}

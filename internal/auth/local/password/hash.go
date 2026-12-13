@@ -136,7 +136,9 @@ var b64 = base64.RawStdEncoding.Strict()
 // written back unchanged, and parameters within bounds. The error is
 // always ErrMalformed, without the string.
 func ParsePHC(s string) (PHC, error) {
-	if len(s) > maxPHCLength || !strings.HasPrefix(s, "$") {
+	// The base64 decoder skips CR and LF, even strict: a string with
+	// them would not be the one String writes.
+	if len(s) > maxPHCLength || !strings.HasPrefix(s, "$") || strings.ContainsAny(s, "\r\n") {
 		return PHC{}, ErrMalformed
 	}
 	parts := strings.Split(s[1:], "$")

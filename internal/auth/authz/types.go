@@ -435,6 +435,7 @@ const (
 	CodeLastUserAdmin      = "last_user_admin"     // 409: a change that leaves no user-admin
 	CodeMisdirectedHost    = "misdirected_host"    // 421: a Host not in the allowlist
 	CodePasswordPolicy     = "password_policy"     // 422: a new password that breaks a rule
+	CodeUnknownUser        = "unknown_user"        // 422: a binding written through the API names no user
 	CodeTooManyFailures    = "too_many_failures"   // 429: the address or user name throttle
 	CodeTooManyStreams     = "too_many_streams"    // 429: an event stream limit
 	CodeAuthUnavailable    = "auth_unavailable"    // 503: no keyring, or the secret store does not answer

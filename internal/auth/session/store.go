@@ -50,9 +50,9 @@ import (
 
 const (
 	// MaxGroups is the most groups a session keeps.
-	MaxGroups = 1000
+	MaxGroups = authv1alpha1.MaxGroups
 	// MaxGroupLength is the longest group name a session keeps.
-	MaxGroupLength = 512
+	MaxGroupLength = authv1alpha1.MaxGroupLength
 	// MaxTokenSessions is the most sessions of one shared token role; a
 	// new one ends the oldest.
 	MaxTokenSessions = 50

@@ -309,6 +309,8 @@ func TestParsePHCRefuses(t *testing.T) {
 		"$pbkdf2-sha512$i=600000$c29tZXNhbHRzb21lc2FsdA$ivf+fieW0XSkO4ug266G8XCK0Fb1q2B2QH0uwQrFHLw",
 		"$2b$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW",
 		good + strings.Repeat("A", maxPHCLength),
+		strings.Replace(good, "c29tZXNh", "c29t\rZXNh", 1), // the decoder skips CR and LF
+		strings.Replace(good, "K13EBUiG", "K13E\nBUiG", 1),
 	} {
 		if _, err := ParsePHC(s); !errors.Is(err, ErrMalformed) {
 			t.Errorf("ParsePHC accepted malformed string %d", i)

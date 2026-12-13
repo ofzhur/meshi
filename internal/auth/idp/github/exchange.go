@@ -25,7 +25,8 @@ import (
 // Exchange implements idp.Provider: it redeems the code with the PKCE
 // verifier, reads the person, their email (with user:email), their
 // memberships of the allowed organizations and, when needed, their teams,
-// and revokes the token. GitHub has no ID token; the nonce is not used.
+// and revokes the token in the background (revokeLater). GitHub has no
+// ID token; the nonce is not used.
 //
 // A GitHub that does not answer, answers 5xx or reports its rate limit
 // is provider_unavailable; a refused token or another answer meshi
@@ -46,7 +47,7 @@ func (p *Provider) Exchange(ctx context.Context, code, verifier, _ string) (*idp
 	}
 	id.Pass("token", "the code was redeemed with the PKCE verifier")
 	at := tok.AccessToken
-	defer p.revoke(ctx, at)
+	defer p.revokeLater(ctx, at)
 
 	if e := p.readUser(ctx, id, at); e != nil {
 		return id, e
@@ -363,6 +364,30 @@ func (a *answer) retryAfter() time.Duration {
 	}
 	return 0
 }
+
+// revokeLater revokes the access token in the background, so that a
+// GitHub that is slow to answer the revocation does not hold up the
+// sign-in. With MaxPendingRevocations already running, it revokes before
+// it returns. Each revocation takes at most RevokeTimeout.
+func (p *Provider) revokeLater(ctx context.Context, at string) {
+	select {
+	case p.revoking <- struct{}{}:
+		p.pending.Add(1)
+		go func() {
+			defer func() {
+				<-p.revoking
+				p.pending.Done()
+			}()
+			p.revoke(ctx, at)
+		}()
+	default:
+		p.revoke(ctx, at)
+	}
+}
+
+// WaitRevocations waits until the revocations running in the background
+// have ended.
+func (p *Provider) WaitRevocations() { p.pending.Wait() }
 
 // revoke revokes the access token (DELETE
 // /applications/{client_id}/token with the app's credentials) once the

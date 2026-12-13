@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
@@ -129,6 +130,8 @@ func (e *env) signIn(login string) (*idp.Identity, error) {
 		e.t.Fatalf("GitHub refused: %v", ae)
 	}
 	id, err := e.p.Exchange(e.t.Context(), q.Get("code"), verifier, "")
+	// The token is revoked in the background; the tests check it.
+	e.waitRevocations()
 	var text []string
 	if err != nil {
 		text = append(text, err.Error())
@@ -156,6 +159,14 @@ func (e *env) mustSignIn(login string) *idp.Identity {
 		e.t.Errorf("a check failed without an error: %+v", id.Checks)
 	}
 	return id
+}
+
+// waitRevocations waits for the revocations the provider runs in the
+// background.
+func (e *env) waitRevocations() {
+	if w, ok := e.p.(interface{ WaitRevocations() }); ok {
+		w.WaitRevocations()
+	}
 }
 
 // wantRevoked checks that every token the fake issued is revoked.
@@ -502,6 +513,32 @@ func TestRevocationFails(t *testing.T) {
 	}
 	if strings.Contains(text, "leakmarker") {
 		t.Error("the token is in the log")
+	}
+}
+
+// A GitHub that does not answer the revocation does not hold up the
+// sign-in: the token is revoked in the background, within RevokeTimeout.
+func TestRevocationInBackground(t *testing.T) {
+	e := setup(t, githubtest.Options{}, orgs)
+	e.fake.SetFaults(githubtest.Faults{Delay: map[githubtest.Endpoint]time.Duration{githubtest.EndpointRevoke: time.Minute}})
+	state, verifier := oauth2.GenerateVerifier(), oauth2.GenerateVerifier()
+	cb, err := e.fake.Authorize(t.Context(), e.p.AuthCodeURL(state, "", verifier, idp.AuthOptions{}), "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	id, err := e.p.Exchange(t.Context(), cb.Query().Get("code"), verifier, "")
+	if err != nil || !id.Passed() {
+		t.Fatalf("sign-in: %v", err)
+	}
+	if d := time.Since(start); d >= github.RevokeTimeout {
+		t.Errorf("the sign-in took %s, waiting for the revocation", d)
+	}
+	// The fake ends the held request when it stops.
+	e.fake.Close()
+	e.waitRevocations()
+	if !strings.Contains(e.logs.text(), "could not be revoked") {
+		t.Errorf("no log line for the revocation that failed: %q", e.logs.text())
 	}
 }
 

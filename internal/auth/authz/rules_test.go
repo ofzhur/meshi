@@ -158,6 +158,16 @@ func TestEscalation(t *testing.T) {
 	before := binding("bob-viewer", RoleViewer, []string{"team-a"}, userSubject("bob"))
 	after := binding("bob-viewer", RoleViewer, []string{"team-a", "team-b"}, userSubject("bob"))
 	wantRule(t, "update to a namespace the caller lacks", s.CheckBindingChange(mgr, before, after, users, t0), http.StatusForbidden, CodeEscalation)
+	// ... and as it is: a binding that gives more than the caller holds
+	// is not rewritten into one the caller could make.
+	carolAdmin := binding("carol-admin", RoleAdmin, []string{"*"}, userSubject("carol"))
+	re := wantRule(t, "rewrite an admin binding into a viewer one", s.CheckBindingChange(mgr, carolAdmin,
+		binding("carol-admin", RoleViewer, []string{"team-a"}, userSubject("bob")), users, t0), http.StatusForbidden, CodeEscalation)
+	if re != nil && (re.Permission != InventoryRead || re.Namespace != AllNamespaces) {
+		t.Errorf("rewrite: lacks %s in %s, want inventory.read in *", re.Permission, re.Namespace)
+	}
+	wantRule(t, "rewrite an admin binding by an admin", s.CheckBindingChange(root, carolAdmin,
+		binding("carol-admin", RoleViewer, []string{"team-a"}, userSubject("bob")), users, t0), 0, "")
 	// Deleting a binding grants nothing.
 	wantRule(t, "delete", s.CheckBindingChange(mgr, binding("carol-admin", RoleAdmin, []string{"*"}, userSubject("carol")), nil, users, t0), 0, "")
 }
