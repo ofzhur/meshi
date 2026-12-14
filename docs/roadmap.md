@@ -27,8 +27,8 @@ wait for them:
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | hosts named after their servers; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | next, first |
-| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS installs on hosts outside any cluster; reverse DNS | next |
-| [Secrets in Vault](#then-secrets-in-vault) | ISP credentials, SSH keys and passwords, sign-in secrets in Vault | planned |
+| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | next |
+| [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
 | [Clusters in the UI](#clusters-in-the-ui) | creating and managing clusters in meshi's UI, once step 2 provisions | planned |
 | [Add-ons](#add-ons) | CNI, DNS, authentication, backups, ingress and Cloudflare on those clusters, with their upgrades, once step 2 provisions | planned |
@@ -380,6 +380,15 @@ What changes:
   it then: the install holds it as a consumer, or a phase of its own
   does. Whether it stays held afterwards, while it runs the new system
   for you, is open.
+- **A key meshi makes, where you give none.** Today an account's SSH
+  key is one you make with `ssh-keygen` and store in a Secret, and
+  meshi never makes one ([SSH inspection](accounts.md#1-generate-a-key)).
+  For installations, and for acquisition, an account without a key gets
+  one that meshi generates: an Ed25519 key pair whose private half stays
+  in meshi's secret store (in Vault where [Vault](#then-secrets-in-vault)
+  is set up) and is never shown or logged, and whose public half is
+  shown on the account and put on the installed system like a key you
+  give. A key you give always wins.
 - **Guarded more than a reset.** An installation erases every disk
   ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/concepts.md#L150)).
   It needs more than what `operator` holds for power actions (which
@@ -436,6 +445,9 @@ allowed to those who may change the host.
 - **After a standalone install**: held until someone releases it, or
   `Available` for clusters at once; who may release it; and does a
   release erase the disks, as step 2 asks too?
+- **Keys meshi generates**: one per account or one per host; how they
+  are rotated; and whether anyone may download the private half (an
+  `admin` right, recorded in the audit log) or only meshi uses it.
 - **Who may install**: `admin` only, or a permission of its own that is
   given to chosen people per namespace?
 
@@ -446,8 +458,12 @@ allowed to those who may change the host.
 Planned, after [host acquisition and OS
 installs](#next-host-acquisition-and-os-installs). meshi keeps ISP
 credentials, SSH keys and its sign-in secrets in Kubernetes Secrets
-today, and SSH passwords will join them. Vault (HashiCorp
-Vault or OpenBao) becomes a second place for them, in phases:
+today, and SSH passwords and the keys meshi generates will join them.
+Vault (HashiCorp Vault or OpenBao) becomes a second place for them.
+Where Vault is set up, it holds all of them: ISP credentials, SSH keys
+(yours and those meshi generates), SSH passwords, the sign-in secrets
+and the API tokens, and later the secrets of step 2 and of the
+add-ons; none stays in a Kubernetes Secret beside it. In phases:
 
 1. **The Vault backend.** An account names a secret in Vault
    (`credentialsRef: {vault: {path: ...}}`) or a Secret, as today; meshi
@@ -455,14 +471,27 @@ Vault or OpenBao) becomes a second place for them, in phases:
    check-and-set; it logs in with its ServiceAccount token, with no
    static Vault token; `meshi vault-config` prints the policy it needs.
    Vault runs in the management cluster as a release of its own, or by
-   side. The chart's default stays Kubernetes Secrets.
+   side. With Vault set up, SSH keys and passwords and the sign-in
+   secrets are kept there too. The chart's default stays Kubernetes
+   Secrets.
 2. **Vault by default.** Vault in the cluster becomes the default of the
-   chart and the clusterctl components together; the sign-in secrets and
-   the shared API tokens move there.
+   chart and the clusterctl components together, so a new installation
+   keeps every secret in Vault from the start.
 3. **Vault enforces namespaces**, with a Vault identity per namespace,
    for installations whose namespaces belong to different teams.
 4. **SSH certificates** from Vault instead of stored keys, and the
    secrets of step 2 and of the [add-ons](#add-ons).
+
+**A paved road.** One walkthrough runs everything, from an empty
+management cluster to a working meshi: Vault or OpenBao in the cluster
+or by side, meshi installed with clusterctl or Helm and wired to Vault,
+sign-in through an identity provider, the first accounts and their
+keys, and, once step 2 works, the first cluster. It comes with phase
+1, is kept true by running it in CI as the kind test runs today, and
+grows with each stage. Today the pieces are spread over [getting
+started](getting-started.md), [installation](install.md), [Cluster
+API](cluster-api.md) and [authentication](authentication.md), and
+Vault has no walkthrough yet.
 
 Until then: encryption at rest for Secrets with a KMS provider, few
 people with `get` and `list` on Secrets, meshi's rights narrowed with
