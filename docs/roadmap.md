@@ -487,7 +487,8 @@ management cluster to a working meshi: Vault or OpenBao in the cluster
 or by side, meshi installed with clusterctl or Helm and wired to Vault,
 sign-in through an identity provider, the first accounts and their
 keys, and, once step 2 works, the first cluster. It comes with phase
-1, is kept true by running it in CI as the kind test runs today, and
+1, is kept true by running it in the [full
+checks](development.md#ci) as the kind test runs today, and
 grows with each stage. Today the pieces are spread over [getting
 started](getting-started.md), [installation](install.md), [Cluster
 API](cluster-api.md) and [authentication](authentication.md), and

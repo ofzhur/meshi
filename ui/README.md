@@ -133,8 +133,9 @@ own users (`alice-chromium`, `new-firefox`, …); only the first project
 signs in as the bootstrap user, whose one-time password the specs read
 from the server's banner. TOTP codes come from `e2e/totp.ts`. The
 servers' audit logs are in `test-results/servers/audit-<port>.log`,
-which some specs read to check what was recorded. CI runs the `token`
-suite in Chromium and the `auth` suite once per browser.
+which some specs read to check what was recorded. The [full
+checks](../docs/development.md#ci) run the `token` suite in Chromium and
+the `auth` suite once per browser.
 
 ## Notes
 
