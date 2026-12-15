@@ -127,6 +127,68 @@ func TestSpecRequired(t *testing.T) {
 	}
 }
 
+// TestHostPriceAndSinceValidation: spec.price takes a decimal string, a
+// three-letter currency and month or hour, all three; spec.since takes a
+// date. kubectl writes these, so the CRD checks them: an unquoted amount
+// in YAML is a number and is refused, and a date and time without a
+// zone, which a date-time field would take and metav1.Time could not
+// decode, is no date.
+func TestHostPriceAndSinceValidation(t *testing.T) {
+	s := needSuite(t)
+	ns := s.namespace(t)
+	host := func(spec map[string]any) map[string]any {
+		base := map[string]any{"accountRef": map[string]any{"name": "robot-main"}, "serverID": "2345601"}
+		for k, v := range spec {
+			base[k] = v
+		}
+		return map[string]any{
+			"apiVersion": v1alpha1.GroupVersion.String(),
+			"kind":       "MeshiHost",
+			"metadata":   map[string]any{"namespace": ns, "name": "robot-main-2345601"},
+			"spec":       base,
+		}
+	}
+	price := func(amount any, currency, period string) map[string]any {
+		return map[string]any{"price": map[string]any{"amount": amount, "currency": currency, "period": period}}
+	}
+	for _, spec := range []map[string]any{
+		price("39.00", "EUR", "month"),
+		price("0", "USD", "hour"),
+		price("0.000001", "EUR", "hour"),
+		price("999999999.999999", "EUR", "month"),
+		{"since": "2024-02-29"},
+		{"since": "2024-03-01", "price": map[string]any{"amount": "49.5", "currency": "EUR", "period": "month"}},
+	} {
+		if err := s.dryRun(host(spec)); err != nil {
+			t.Errorf("spec %v refused: %v", spec, err)
+		}
+	}
+	for _, spec := range []map[string]any{
+		price(39.9, "EUR", "month"), // unquoted in YAML: a number
+		price(39, "EUR", "month"),
+		price("39,90", "EUR", "month"),
+		price("-1", "EUR", "month"),
+		price("1234567890", "EUR", "month"),
+		price("1.1234567", "EUR", "month"),
+		price("39.00", "eur", "month"),
+		price("39.00", "EURO", "month"),
+		price("39.00", "EUR", "week"),
+		{"price": map[string]any{"amount": "39.00", "currency": "EUR"}},
+		{"price": map[string]any{"amount": "39.00", "period": "month"}},
+		{"price": map[string]any{"currency": "EUR", "period": "month"}},
+		{"since": "2024-03-01T00:00:00"},
+		{"since": "2024-03-01T00:00:00Z"},
+		{"since": "2023-02-29"},
+		{"since": "01.03.2024"},
+		{"since": "2024-3-1"},
+		{"since": 20240301},
+	} {
+		if err := s.dryRun(host(spec)); err == nil {
+			t.Errorf("spec %v accepted", spec)
+		}
+	}
+}
+
 // TestHostServerNameSelectable: the CRD lets field selectors take a
 // host's server name (kubectl get mhost --field-selector
 // status.provider.serverName=web-1), which may repeat across accounts,

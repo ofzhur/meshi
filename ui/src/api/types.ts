@@ -96,12 +96,19 @@ export interface Hardware {
   collectedAt: string | null;
 }
 
+/** Where a host's price comes from: set by hand (spec.price), or the ISP's (status.price). */
+export type PriceSource = 'manual' | 'provider';
+
 export interface Price {
   amount: number;
   currency: string;
   /** month or hour. */
   period: string;
+  source: PriceSource;
 }
+
+/** Where a host's since comes from: set by hand (spec.since), the date of firstSeen, or nowhere. */
+export type SinceSource = 'manual' | 'firstSeen' | '';
 
 export interface Consumer {
   apiVersion: string;
@@ -149,8 +156,14 @@ export interface Host {
   description: string;
   labels: Record<string, string>;
   hardware: Hardware | null;
+  /** What the host costs: the price set by hand where there is one, else the ISP's. */
   price: Price | null;
+  /** The ISP's price, also where a price set by hand wins over it. */
+  providerPrice: Price | null;
   consumer: Consumer | null;
+  /** When the server came, YYYY-MM-DD: the date set by hand, else firstSeen's UTC date. */
+  since: string | null;
+  sinceSource: SinceSource;
   firstSeen: string | null;
   lastSeen: string | null;
   detailsUpdated: string | null;
@@ -428,6 +441,8 @@ export interface Summary {
     byProvider: Record<string, number>;
     byLocation: Record<string, number>;
     byPower: Record<PowerState, number>;
+    /** Hosts that are not Missing and have no price, neither set by hand nor the ISP's. */
+    unpriced: number;
   };
   capacity: { cores: number; threads: number; memoryBytes: number; diskBytes: number };
   monthlyCost: { currency: string; amount: number }[];
@@ -477,11 +492,22 @@ export interface AccountPatch {
   inspection?: InspectionInput | null;
 }
 
+/** A price set by hand: all three fields; the amount at most 6 decimals. */
+export interface PriceInput {
+  amount: number;
+  currency: string;
+  period: 'month' | 'hour';
+}
+
 export interface HostPatch {
   maintenance?: boolean;
   description?: string;
   /** Merges: a value sets, null removes. */
   labels?: Record<string, string | null>;
+  /** Sets the price by hand; null removes it, and the ISP's counts again. */
+  price?: PriceInput | null;
+  /** Sets when the server came, YYYY-MM-DD; null removes it, and firstSeen's date counts again. */
+  since?: string | null;
 }
 
 export interface ActionRequest {

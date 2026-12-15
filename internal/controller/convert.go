@@ -153,14 +153,7 @@ func priceFrom(p *provider.Price) *v1alpha1.Price {
 	if p == nil {
 		return nil
 	}
-	amount := strconv.FormatFloat(p.Amount, 'f', -1, 64)
-	switch i := strings.IndexByte(amount, '.'); {
-	case i < 0:
-		amount += ".00"
-	case len(amount)-i == 2:
-		amount += "0"
-	}
-	return &v1alpha1.Price{Amount: amount, Currency: p.Currency, Period: p.Period}
+	return &v1alpha1.Price{Amount: v1alpha1.FormatAmount(p.Amount), Currency: p.Currency, Period: p.Period}
 }
 
 // hardwareFromProvider converts ump's hardware facts: memory 1024-based,

@@ -215,6 +215,10 @@ func TestRobotAccountSync(t *testing.T) {
 		return nil
 	})
 
+	// a price and a date set by hand stay through syncs; Robot states no
+	// price of its own
+	s.yoursSurvivesSync(t, ns, "robot-main", robotHost(fakehetzner.RobotCI), false)
+
 	// host labels follow the account's hostLabels; operators' labels stay
 	h, _ := s.getHost(ns, robotHost(fakehetzner.RobotCI))
 	h.Labels["rack"] = "r12"
@@ -232,6 +236,41 @@ func TestRobotAccountSync(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// yoursSurvivesSync sets a price and a date on a host by hand, has its
+// account sync again, and checks that the sync left both as they were,
+// kept the provider's price in status.price (wantISP: the provider states
+// one) and did not move firstSeen: meshi never writes spec.price or
+// spec.since.
+func (s *testSuite) yoursSurvivesSync(t *testing.T, ns, account, host string, wantISP bool) {
+	t.Helper()
+	before, err := s.getHost(ns, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch := `{"spec":{"price":{"amount":"49.00","currency":"EUR","period":"month"},"since":"2024-03-01"}}`
+	obj := &v1alpha1.MeshiHost{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: host}}
+	if err := s.c.Patch(context.Background(), obj, client.RawPatch(types.MergePatchType, []byte(patch))); err != nil {
+		t.Fatalf("setting a price on %s: %v", host, err)
+	}
+	s.syncAndWait(t, ns, account)
+	after, err := s.getHost(ns, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := after.Spec.Price; p == nil || *p != (v1alpha1.PriceSpec{Amount: "49.00", Currency: "EUR", Period: "month"}) || after.Spec.Since != "2024-03-01" {
+		t.Errorf("%s after a sync: price %+v, since %q", host, after.Spec.Price, after.Spec.Since)
+	}
+	if (after.Status.Price != nil) != wantISP || (wantISP && *after.Status.Price != *before.Status.Price) {
+		t.Errorf("%s after a sync: status.price %+v, before %+v", host, after.Status.Price, before.Status.Price)
+	}
+	if before.Status.FirstSeen == nil || after.Status.FirstSeen == nil || !after.Status.FirstSeen.Equal(before.Status.FirstSeen) {
+		t.Errorf("%s after a sync: firstSeen %v, before %v", host, after.Status.FirstSeen, before.Status.FirstSeen)
+	}
+	if got, source := v1alpha1.EffectivePrice(after); source != v1alpha1.SourceManual || got.Amount != "49.00" {
+		t.Errorf("%s: effective price %+v from %q", host, got, source)
+	}
 }
 
 func TestRobotPowerOperations(t *testing.T) {
@@ -430,6 +469,10 @@ func TestCloudAccountSyncAndPower(t *testing.T) {
 	if h = s.waitOperation(t, ns, name, req); h.Status.LastOperation.State != v1alpha1.OperationSucceeded {
 		t.Errorf("reboot: %+v", h.Status.LastOperation)
 	}
+
+	// a price and a date set by hand stay through syncs, next to the
+	// ISP's price
+	s.yoursSurvivesSync(t, ns, "cloud-main", cloudHost(fakehetzner.CloudStaging), true)
 
 	// a failing provider action fails the operation with the provider's error
 	cloud.FailNextAction(fakehetzner.CloudWebFSN, "action_failed", "the server is locked by a running action")

@@ -202,7 +202,7 @@ shows SYNCED `False` and a LAST SYNC that grows older.
 
 One server of an ISP account. The sync worker creates it when the
 account's listing first has the server and keeps its status current.
-(The price in this example is made up.)
+(The prices in this example are made up.)
 
 ```yaml
 apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
@@ -232,6 +232,12 @@ spec:
   serverID: "100001"
   maintenance: false
   description: public web frontend
+  # Yours, both optional: they win over status.price and firstSeen.
+  price:
+    amount: "14.50"
+    currency: EUR
+    period: month
+  since: "2024-03-01"
 status:
   phase: Available
   provider:
@@ -314,6 +320,8 @@ rest is the operators' and, in step 2, the provisioning controller's.
 | `serverID` | string | | required; at least 1 character; immutable | The provider's ID of the server: the Robot server number, the Cloud server ID. |
 | `maintenance` | boolean | `false` | | Takes the host out of provisioning; phase `Maintenance`. |
 | `description` | string | `""` | at most 1024 characters, in Kubernetes and the API; characters, not bytes (`é` is one) | Free text for the operators. |
+| `price` | [PriceSpec](#pricespec) | | all three fields required | The price you pay for the server, set by hand. It wins over `status.price` in the UI, the API and the summary's monthly cost. meshi never writes it. |
+| `since` | string | | a date, `YYYY-MM-DD`, that exists; at most 10 characters | The day the server came to you, set by hand, from your order or contract. It wins over the date of `status.firstSeen`. meshi never writes it. |
 | `consumerRef` | ObjectReference | | | The object that claimed the host for a cluster (a `MeshiMachine`), with `apiVersion`, `kind`, `namespace`, `name`, `uid`, `resourceVersion` and `fieldPath`; replaced as a whole. Set and cleared by step 2's provisioning controller; phase `Claimed`. |
 
 ### MeshiHost status
@@ -324,10 +332,10 @@ rest is the operators' and, in step 2, the provisioning controller's.
 | `provider` | [ProviderInfo](#providerinfo) | What the provider's listing says of the server. |
 | `addresses` | [HostAddresses](#hostaddresses) | The server's public addresses. |
 | `power` | string | `on`, `off` or `unknown`; see [power](#power). |
-| `price` | [Price](#price) | What the server costs, where the provider says. |
+| `price` | [Price](#price) | What the server costs, where the provider says. `spec.price` wins over it. |
 | `hardware` | [HostHardware](#hosthardware) | What meshi knows of the server's hardware. |
 | `details` | list of [DetailSection](#detailsection) | The provider's facts of the server (ump's describe), by section, for display. Read by `refresh`. |
-| `firstSeen` | time | When a listing first had the server. |
+| `firstSeen` | time | When a listing first had the server. Its date (UTC) is the host's "since" unless `spec.since` is set. |
 | `lastSeen` | time | When a listing last had the server. |
 | `detailsUpdated` | time | When `details` and the provider's hardware were last read. Unset until the first `refresh` succeeds; the host is `Pending` until then. |
 | `lastOperation` | [OperationStatus](#operationstatus) | The last operation asked of the host and how it went. |
@@ -364,13 +372,27 @@ rest is the operators' and, in step 2, the provisioning controller's.
 `status.price`, set from the listing where the provider states a price;
 for a Hetzner Cloud server the server type's monthly net price at the
 server's location. Hetzner Robot states none, so Robot hosts have no
-`price`. All three fields are required when `price` is set.
+`price` until you set one in the spec ([PriceSpec](#pricespec)). All
+three fields are required when `price` is set.
 
 | Field | Type | Description |
 |---|---|---|
 | `amount` | string | The amount as a decimal string, with at least two decimals: `"15.90"`. (The API shows it as a number.) |
 | `currency` | string | `EUR`. |
 | `period` | string | `month` or `hour`. |
+
+### PriceSpec
+
+`spec.price`: the price you set by hand. It has the fields of
+[Price](#price), checked as they are written; the API checks the same
+rules and answers 422 with the field's path. See
+[your price and your date](hosts.md#your-price-and-your-date).
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `amount` | string | required; digits with an optional point and 1 to 6 decimals; at most 9 digits before the point, no leading zero, no sign; at most 16 characters | The amount: `"49"`, `"39.90"`, `"0.0063"`. Quote it in YAML: an unquoted `39.90` is a number, which is refused. The API takes and shows it as a number. |
+| `currency` | string | required; three capital letters | The currency's ISO 4217 code: `EUR`, `USD`. meshi does not convert currencies; the monthly cost has one total per currency. |
+| `period` | string | required; `month` or `hour` | Hourly prices count 730 hours a month. |
 
 ### HostHardware
 

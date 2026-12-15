@@ -22,7 +22,7 @@ meshi has two custom resources, both namespaced, in the API group
 | Kind | Short name | One per | Created by | Holds |
 |---|---|---|---|---|
 | `MeshiAccount` | `macct` | ISP account | you: kubectl, GitOps, the UI or the API | the provider type, the credentials Secret's name, the sync interval, labels for its hosts, SSH inspection settings |
-| `MeshiHost` | `mhost` | server of an account | meshi's sync worker | what the provider says of the server, its hardware, its phase, its last operation; your labels, maintenance flag and description |
+| `MeshiHost` | `mhost` | server of an account | meshi's sync worker | what the provider says of the server, its hardware, its phase, its last operation; your labels, maintenance flag, description, price and date |
 
 Kubernetes is the database; there is no other store. `kubectl get
 mhost` is the inventory, the UI and the [REST API](api.md) show and
@@ -91,7 +91,11 @@ The spec is intent, the status is observation:
 - `spec.accountRef` and `spec.serverID` say which server the host is.
   The sync worker sets them when it creates the host; they cannot
   change afterwards.
-- `spec.maintenance` and `spec.description` are yours.
+- `spec.maintenance`, `spec.description`, `spec.price` and
+  `spec.since` are yours. Your price wins over the provider's
+  (`status.price`), and your date over the day meshi first saw the
+  server (`status.firstSeen`)
+  ([your price and your date](hosts.md#your-price-and-your-date)).
 - `spec.consumerRef` belongs to the provisioning controller of
   [step 2](#step-2-hosts-for-clusters).
 - `status` is meshi's: what the provider's listing says (server name,

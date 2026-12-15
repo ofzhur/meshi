@@ -9,7 +9,7 @@ import { useSummary } from '../../api/queries';
 import { HOST_PHASES, type HostPhase, type Summary } from '../../api/types';
 import { Card, Skeleton } from '../../components/ui/misc';
 import { TONE_DOT, TONE_TEXT } from '../../components/ui/tones';
-import { formatDiskSize, formatMemory, formatMoney, formatNumber } from '../../lib/format';
+import { formatDiskSize, formatMemory, formatMoney, formatNumber, plural } from '../../lib/format';
 import { withNamespace } from '../../lib/namespace';
 import { PHASE_HELP, PHASE_TONE } from '../../lib/status';
 import { cn } from '../../lib/util';
@@ -45,20 +45,32 @@ export function SummaryCards({
           </div>
         )}
       </SummaryCard>
-      <SummaryCard title="Monthly cost" hint="Hourly prices count 730 hours">
+      <SummaryCard
+        title="Monthly cost"
+        hint="Hosts that are not missing. Your prices win over the ISP's; hourly prices count 730 hours."
+      >
         {isPending || !data ? (
           <CardSkeleton />
-        ) : data.monthlyCost.length === 0 ? (
-          <p className="text-sm text-muted">No prices known</p>
         ) : (
-          <ul className="space-y-0.5" data-testid="monthly-cost">
-            {data.monthlyCost.map((c) => (
-              <li key={c.currency} className="flex items-center gap-2">
-                <Wallet className="size-3.5 text-subtle" aria-hidden />
-                <span className="text-lg font-semibold tabular">{formatMoney(c.amount, c.currency)}</span>
-              </li>
-            ))}
-          </ul>
+          <>
+            {data.monthlyCost.length === 0 ? (
+              <p className="text-sm text-muted">No prices known</p>
+            ) : (
+              <ul className="space-y-0.5" data-testid="monthly-cost">
+                {data.monthlyCost.map((c) => (
+                  <li key={c.currency} className="flex items-center gap-2">
+                    <Wallet className="size-3.5 text-subtle" aria-hidden />
+                    <span className="text-lg font-semibold tabular">{formatMoney(c.amount, c.currency)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {data.hosts.unpriced > 0 && (
+              <p className="mt-0.5 text-xs text-muted" data-testid="unpriced" title="Set a price on a host's page">
+                {plural(data.hosts.unpriced, 'host')} without a price
+              </p>
+            )}
+          </>
         )}
       </SummaryCard>
       <SummaryCard title="Accounts">

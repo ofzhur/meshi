@@ -64,6 +64,20 @@ type MeshiHostSpec struct {
 	// +optional
 	Description string `json:"description,omitempty"`
 
+	// Price is what the server costs as you know it. It wins over
+	// status.price, the provider's, in the API, the UI and the monthly
+	// cost; meshi never writes it.
+	// +optional
+	Price *PriceSpec `json:"price,omitempty"`
+
+	// Since is when the server came, as you know it (when you ordered
+	// it, for example): a date, YYYY-MM-DD. It wins over the date of
+	// status.firstSeen; meshi never writes it.
+	// +kubebuilder:validation:Format=date
+	// +kubebuilder:validation:MaxLength=10
+	// +optional
+	Since string `json:"since,omitempty"`
+
 	// ConsumerRef is the object that claimed the host for a cluster (a
 	// MeshiMachine). Set and cleared by the provisioning controller.
 	// +optional
@@ -106,13 +120,32 @@ type HostAddresses struct {
 	IPv6 string `json:"ipv6,omitempty"`
 }
 
-// Price is what a server costs per period. Amount is a decimal string.
+// Price is what a server costs per period, as the provider says (in
+// status). Amount is a decimal string.
 type Price struct {
 	// Amount, e.g. "39.00".
 	Amount string `json:"amount"`
 	// Currency, e.g. EUR.
 	Currency string `json:"currency"`
 	// Period is month or hour.
+	Period string `json:"period"`
+}
+
+// PriceSpec is a price set by hand (in spec): Price's fields, checked.
+type PriceSpec struct {
+	// Amount is a decimal string with a dot and at most 6 decimals, e.g.
+	// "39.00"; quote it in YAML.
+	// +kubebuilder:validation:MaxLength=16
+	// +kubebuilder:validation:Pattern=`^(0|[1-9][0-9]{0,8})([.][0-9]{1,6})?$`
+	// +required
+	Amount string `json:"amount"`
+	// Currency is a three-letter code in capitals, e.g. EUR.
+	// +kubebuilder:validation:Pattern=`^[A-Z]{3}$`
+	// +required
+	Currency string `json:"currency"`
+	// Period is month or hour.
+	// +kubebuilder:validation:Enum=month;hour
+	// +required
 	Period string `json:"period"`
 }
 
@@ -302,7 +335,8 @@ type MeshiHostStatus struct {
 	// +optional
 	Power PowerState `json:"power,omitempty"`
 
-	// Price is what the server costs, where the provider says.
+	// Price is what the server costs, where the provider says;
+	// spec.price wins over it.
 	// +optional
 	Price *Price `json:"price,omitempty"`
 
@@ -314,7 +348,8 @@ type MeshiHostStatus struct {
 	// +optional
 	Details []DetailSection `json:"details,omitempty"`
 
-	// FirstSeen is when a listing first had the server.
+	// FirstSeen is when a listing first had the server; spec.since wins
+	// over its date.
 	// +optional
 	FirstSeen *metav1.Time `json:"firstSeen,omitempty"`
 	// LastSeen is when a listing last had the server.

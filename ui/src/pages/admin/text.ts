@@ -22,7 +22,7 @@ export const ROLE_HELP: Record<Role, string> = {
 export const PERMISSION_HELP: Record<Permission, string> = {
   'inventory.read': 'Read accounts, hosts, the summary and the live updates',
   'hosts.operate': 'Run host actions without force: refresh, inspect, power on and off, reboot, reset',
-  'hosts.update': 'Change host labels, maintenance and description',
+  'hosts.update': 'Change host labels, maintenance, description, price and date',
   'accounts.sync': 'Ask for an account sync',
   'hosts.force': 'Run host actions with force, on hosts a cluster claimed',
   'hosts.delete': 'Delete hosts from the inventory',

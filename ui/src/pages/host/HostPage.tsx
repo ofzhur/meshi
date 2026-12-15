@@ -172,7 +172,7 @@ function HostView({ host }: { host: HostDetail }) {
           <ConditionsPanel host={host} />
         </div>
         <div className="space-y-4">
-          <OverviewPanel host={host} />
+          <OverviewPanel host={host} canUpdate={canUpdate} />
           <SettingsPanel host={host} readOnly={!canUpdate} />
           <LabelEditor
             key={`${host.namespace}/${host.name}`}
@@ -182,7 +182,7 @@ function HostView({ host }: { host: HostDetail }) {
             onSave={(labels) => patch.mutateAsync({ host, patch: { labels } })}
           />
           <InspectionPanel host={host} />
-          <TimesPanel host={host} />
+          <TimesPanel host={host} canUpdate={canUpdate} />
           {canDelete && <DeleteHostPanel host={host} />}
         </div>
       </div>

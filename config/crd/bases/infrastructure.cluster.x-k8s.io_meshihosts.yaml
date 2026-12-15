@@ -152,11 +152,48 @@ spec:
               maintenance:
                 description: Maintenance takes the host out of provisioning.
                 type: boolean
+              price:
+                description: |-
+                  Price is what the server costs as you know it. It wins over
+                  status.price, the provider's, in the API, the UI and the monthly
+                  cost; meshi never writes it.
+                properties:
+                  amount:
+                    description: |-
+                      Amount is a decimal string with a dot and at most 6 decimals, e.g.
+                      "39.00"; quote it in YAML.
+                    maxLength: 16
+                    pattern: ^(0|[1-9][0-9]{0,8})([.][0-9]{1,6})?$
+                    type: string
+                  currency:
+                    description: Currency is a three-letter code in capitals, e.g.
+                      EUR.
+                    pattern: ^[A-Z]{3}$
+                    type: string
+                  period:
+                    description: Period is month or hour.
+                    enum:
+                    - month
+                    - hour
+                    type: string
+                required:
+                - amount
+                - currency
+                - period
+                type: object
               serverID:
                 description: |-
                   ServerID is the provider's ID of the server: the Robot server
                   number, the Cloud server ID.
                 minLength: 1
+                type: string
+              since:
+                description: |-
+                  Since is when the server came, as you know it (when you ordered
+                  it, for example): a date, YYYY-MM-DD. It wins over the date of
+                  status.firstSeen; meshi never writes it.
+                format: date
+                maxLength: 10
                 type: string
             required:
             - accountRef
@@ -277,7 +314,9 @@ spec:
                 format: date-time
                 type: string
               firstSeen:
-                description: FirstSeen is when a listing first had the server.
+                description: |-
+                  FirstSeen is when a listing first had the server; spec.since wins
+                  over its date.
                 format: date-time
                 type: string
               hardware:
@@ -469,7 +508,9 @@ spec:
                 - unknown
                 type: string
               price:
-                description: Price is what the server costs, where the provider says.
+                description: |-
+                  Price is what the server costs, where the provider says;
+                  spec.price wins over it.
                 properties:
                   amount:
                     description: Amount, e.g. "39.00".

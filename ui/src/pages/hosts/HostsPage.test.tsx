@@ -76,6 +76,9 @@ describe('hosts page', () => {
     expect(within(robot).getByText('64 GiB')).toBeInTheDocument();
     expect(within(robot).getByText('2 × 512 GB NVMe')).toBeInTheDocument();
     expect(within(robot).getByText('€39.00/mo')).toBeInTheDocument();
+    // A price set by hand is marked; Robot states none.
+    expect(within(robot).getByTestId('price-cell')).toHaveTextContent('€39.00/mo (yours)');
+    expect(within(robot).getByTestId('price-cell')).toHaveAttribute('title', 'Set by hand; Hetzner Robot states no price');
     expect(within(robot).getByTestId('phase-badge')).toHaveTextContent('Available');
     // Named like the checkbox, so that hosts of one title stay apart.
     expect(within(robot).getByRole('button', { name: 'Copy IPv4 address of worker-07 (robot-main-2345678)' })).toBeInTheDocument();
@@ -84,6 +87,7 @@ describe('hosts page', () => {
     expect(within(cloud).getByText('Hetzner Cloud')).toBeInTheDocument();
     expect(within(cloud).getByText('4 vCPU (shared)')).toBeInTheDocument();
     expect(within(cloud).getByText('€0.0238/h')).toBeInTheDocument();
+    expect(within(cloud).getByTestId('price-cell')).not.toHaveTextContent('yours');
 
     // IPv6 is hidden by default.
     expect(screen.queryByRole('columnheader', { name: /IPv6/ })).not.toBeInTheDocument();
@@ -92,8 +96,21 @@ describe('hosts page', () => {
     const phases = screen.getByRole('group', { name: 'Filter by phase' });
     expect(within(phases).getByRole('button', { name: /Available 2/ })).toBeInTheDocument();
     expect(within(phases).getByRole('button', { name: /Missing 1/ })).toBeInTheDocument();
-    // 39 + 104.30 + 0.0238*730 + 0.0063*730 = 165.27
+    // 39 + 104.30 + 0.0238*730 + 4.60 (edge-1's own price, over the
+    // ISP's 0.0063/h) = 165.27; the Missing old-box does not count.
     expect(screen.getByTestId('monthly-cost')).toHaveTextContent('€165.27');
+    expect(screen.queryByTestId('unpriced')).not.toBeInTheDocument();
+  });
+
+  it('counts the hosts without a price beside the cost, not the missing ones', async () => {
+    const state = createMockState();
+    for (const h of state.hosts) if (h.name === 'robot-main-2345678' || h.name === 'robot-main-2345679') h.price = null;
+    renderApp({ state });
+    await waitForRows(5);
+    expect(await screen.findByTestId('unpriced')).toHaveTextContent('2 hosts without a price');
+    // 0.0238*730 + 4.60
+    expect(screen.getByTestId('monthly-cost')).toHaveTextContent('€21.97');
+    expect(within(row('robot-main-2345678')).getByTestId('price-cell')).toHaveTextContent('—');
   });
 
   it("titles a host whose server's name is empty with the object's name, once", async () => {

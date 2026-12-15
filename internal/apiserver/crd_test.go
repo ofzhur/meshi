@@ -9,13 +9,17 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	"sigs.k8s.io/yaml"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 )
@@ -26,8 +30,17 @@ import (
 // (envtest: KUBEBUILDER_ASSETS, e.g. bin/k8s/1.34.1) and skip without
 // one.
 
+// crdDir is where meshi's CRDs are.
+var crdDir = filepath.Join("..", "..", "config", "crd", "bases")
+
 // crdClient starts an API server with meshi's CRDs for one test.
 func crdClient(t *testing.T) client.WithWatch {
+	t.Helper()
+	return crdClientWith(t, crdDir)
+}
+
+// crdClientWith starts an API server with the CRDs in dir for one test.
+func crdClientWith(t *testing.T, dir string) client.WithWatch {
 	t.Helper()
 	switch {
 	case testing.Short():
@@ -37,7 +50,7 @@ func crdClient(t *testing.T) client.WithWatch {
 	}
 	scheme := testScheme(t)
 	env := &envtest.Environment{
-		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases")},
+		CRDDirectoryPaths:     []string{dir},
 		ErrorIfCRDPathMissing: true,
 		Scheme:                scheme,
 	}
@@ -88,11 +101,19 @@ func TestChecksAgreeWithTheCRDs(t *testing.T) {
 		mod(&a.Spec)
 		return c.Create(ctx, a, client.DryRunAll)
 	}
-	dryRunHost := func(description string) error {
+	dryRunHostSpec := func(mod func(*v1alpha1.MeshiHostSpec)) error {
 		h := bareHost(namespace, "robot-main", "2345678")
 		h.CreationTimestamp = metav1.Time{}
-		h.Spec.Description = description
+		mod(&h.Spec)
 		return c.Create(ctx, h, client.DryRunAll)
+	}
+	dryRunHost := func(description string) error {
+		return dryRunHostSpec(func(s *v1alpha1.MeshiHostSpec) { s.Description = description })
+	}
+	dryRunPrice := func(amount, currency, period string) error {
+		return dryRunHostSpec(func(s *v1alpha1.MeshiHostSpec) {
+			s.Price = &v1alpha1.PriceSpec{Amount: amount, Currency: currency, Period: period}
+		})
 	}
 
 	t.Run("descriptions", func(t *testing.T) {
@@ -173,6 +194,95 @@ func TestChecksAgreeWithTheCRDs(t *testing.T) {
 		}
 	})
 
+	// The API takes amounts as numbers and stores them as strings: what
+	// it takes, the CRD takes, and what it refuses would not be stored.
+	t.Run("prices", func(t *testing.T) {
+		amountProblems := func(p problems) bool {
+			return slices.ContainsFunc(p, func(s string) bool { return strings.HasPrefix(s, "price.amount:") })
+		}
+		for _, tt := range []struct {
+			amount float64
+			ok     bool
+		}{
+			{0, true}, {39, true}, {39.9, true}, {49.5, true}, {0.0119, true}, {0.000001, true},
+			{999999999, true}, {999999999.999999, true}, {1234.5, true},
+			{-1, false}, {-0.01, false}, {1e9, false}, {1234567890, false}, {1.1234567, false}, {0.0000001, false},
+		} {
+			var p problems
+			checkPrice(&p, priceInput{Amount: &tt.amount, Currency: "EUR", Period: "month"})
+			stored := v1alpha1.FormatAmount(tt.amount)
+			apiOK := !amountProblems(p)
+			err := dryRunPrice(stored, "EUR", "month")
+			if apiOK != tt.ok {
+				t.Errorf("amount %v: the API takes it: %v, want %v (%v)", tt.amount, apiOK, tt.ok, p)
+			}
+			if (err == nil) != tt.ok {
+				t.Errorf("amount %v (%q): Kubernetes takes it: %v, want %v (%v)", tt.amount, stored, err == nil, tt.ok, err)
+			}
+		}
+		// The amounts kubectl can write: the CRD's pattern, which the
+		// API's own pattern copies.
+		for _, tt := range []struct {
+			amount string
+			ok     bool
+		}{
+			{"0", true}, {"39", true}, {"39.90", true}, {"0.000001", true}, {"39.900000", true}, {"999999999.999999", true},
+			{"1234567890", false}, {"-1", false}, {"39,90", false}, {"1e3", false}, {" 39", false}, {"39 ", false},
+			{"", false}, {"01", false}, {"39.", false}, {".5", false}, {"1.1234567", false}, {"+1", false},
+		} {
+			err := dryRunPrice(tt.amount, "EUR", "month")
+			if (err == nil) != tt.ok {
+				t.Errorf("amount %q: Kubernetes takes it: %v, want %v (%v)", tt.amount, err == nil, tt.ok, err)
+			}
+			if got := amountPattern.MatchString(tt.amount); got != tt.ok {
+				t.Errorf("amount %q: the API's pattern takes it: %v, want %v", tt.amount, got, tt.ok)
+			}
+		}
+		one := 1.0
+		for _, tt := range []struct {
+			currency, period string
+			ok               bool
+		}{
+			{"EUR", "month", true}, {"USD", "hour", true},
+			{"eur", "month", false}, {"EURO", "month", false}, {"", "month", false}, {"E1R", "month", false}, {"EU", "month", false},
+			{"EUR", "week", false}, {"EUR", "", false}, {"EUR", "Month", false},
+		} {
+			var p problems
+			checkPrice(&p, priceInput{Amount: &one, Currency: tt.currency, Period: tt.period})
+			err := dryRunPrice("1.00", tt.currency, tt.period)
+			if (len(p) == 0) != tt.ok {
+				t.Errorf("%q %q: the API takes it: %v, want %v (%v)", tt.currency, tt.period, len(p) == 0, tt.ok, p)
+			}
+			if (err == nil) != tt.ok {
+				t.Errorf("%q %q: Kubernetes takes it: %v, want %v (%v)", tt.currency, tt.period, err == nil, tt.ok, err)
+			}
+		}
+	})
+
+	t.Run("since", func(t *testing.T) {
+		// Far ahead, so that only the form decides.
+		later := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+		for _, tt := range []struct {
+			since string
+			ok    bool
+		}{
+			{"2024-02-29", true}, {"2024-03-01", true}, {"1999-12-31", true},
+			{"2023-02-29", false}, {"2024-13-01", false}, {"2024-04-31", false}, {"2024-3-1", false}, {"2024-03-1", false},
+			{"2024-03-01T00:00:00", false}, {"2024-03-01T00:00:00Z", false}, {"01.03.2024", false}, {"20240301", false},
+			{"2024-03-01 ", false}, {" 2024-03-01", false}, {"2024/03/01", false},
+		} {
+			var p problems
+			checkSince(&p, tt.since, later)
+			err := dryRunHostSpec(func(s *v1alpha1.MeshiHostSpec) { s.Since = tt.since })
+			if (len(p) == 0) != tt.ok {
+				t.Errorf("since %q: the API takes it: %v, want %v (%v)", tt.since, len(p) == 0, tt.ok, p)
+			}
+			if (err == nil) != tt.ok {
+				t.Errorf("since %q: Kubernetes takes it: %v, want %v (%v)", tt.since, err == nil, tt.ok, err)
+			}
+		}
+	})
+
 	t.Run("through the API", func(t *testing.T) {
 		dir := t.TempDir()
 		writeFile(t, filepath.Join(dir, "admin"), adminToken)
@@ -205,5 +315,114 @@ func TestChecksAgreeWithTheCRDs(t *testing.T) {
 		if got := e.getHost(namespace, h.Name).Spec.Description; got != desc {
 			t.Errorf("stored description of %d bytes, want %d", len(got), len(desc))
 		}
+
+		// A price and a date, written as the API's own (managedFields),
+		// and removed again.
+		rec = e.admin(http.MethodPatch, "/api/v1/hosts/"+namespace+"/"+h.Name, map[string]any{
+			"price": map[string]any{"amount": 999999999.999999, "currency": "EUR", "period": "month"}, "since": "2024-02-29",
+		})
+		expectStatus(t, rec, http.StatusOK)
+		if d := decode[HostDetail](t, rec); d.Price == nil || d.Price.Source != "manual" || d.Since == nil || *d.Since != "2024-02-29" {
+			t.Errorf("answer price %+v since %v", d.Price, d.Since)
+		}
+		stored := e.getHost(namespace, h.Name)
+		if p := stored.Spec.Price; p == nil || *p != (v1alpha1.PriceSpec{Amount: "999999999.999999", Currency: "EUR", Period: "month"}) || stored.Spec.Since != "2024-02-29" {
+			t.Errorf("stored price %+v since %q", stored.Spec.Price, stored.Spec.Since)
+		}
+		if !slices.ContainsFunc(stored.ManagedFields, func(m metav1.ManagedFieldsEntry) bool {
+			return m.Manager == fieldManager && m.FieldsV1 != nil && strings.Contains(string(m.FieldsV1.Raw), `"f:price"`)
+		}) {
+			t.Errorf("managedFields %+v: the price is not the API's (%s)", stored.ManagedFields, fieldManager)
+		}
+		rec = e.admin(http.MethodPatch, "/api/v1/hosts/"+namespace+"/"+h.Name, `{"price": null, "since": null}`)
+		expectStatus(t, rec, http.StatusOK)
+		if stored := e.getHost(namespace, h.Name); stored.Spec.Price != nil || stored.Spec.Since != "" || stored.Spec.Description != desc {
+			t.Errorf("stored spec %+v after removing the price and the date", stored.Spec)
+		}
 	})
+}
+
+// TestOlderCRDRefusesPriceAndSince: on a cluster whose MeshiHost CRD
+// predates spec.price and spec.since (crds.install false, the CRDs not
+// applied before the upgrade), the API's PATCH fails naming the CRD
+// instead of losing the fields, which a plain write would.
+func TestOlderCRDRefusesPriceAndSince(t *testing.T) {
+	dir := t.TempDir()
+	files, err := filepath.Glob(filepath.Join(crdDir, "*.yaml"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("CRDs in %s: %v %v", crdDir, files, err)
+	}
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasSuffix(f, "_meshihosts.yaml") {
+			var crd map[string]any
+			if err := yaml.Unmarshal(data, &crd); err != nil {
+				t.Fatal(err)
+			}
+			for _, v := range crd["spec"].(map[string]any)["versions"].([]any) {
+				schema := v.(map[string]any)["schema"].(map[string]any)["openAPIV3Schema"].(map[string]any)
+				spec := schema["properties"].(map[string]any)["spec"].(map[string]any)["properties"].(map[string]any)
+				if spec["price"] == nil || spec["since"] == nil {
+					t.Fatal("the CRD has no spec.price or spec.since to take away")
+				}
+				delete(spec, "price")
+				delete(spec, "since")
+			}
+			if data, err = yaml.Marshal(crd); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeFile(t, filepath.Join(dir, filepath.Base(f)), string(data))
+	}
+	c := crdClientWith(t, dir)
+	ctx := context.Background()
+	nsObj := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "meshi-test-"}}
+	if err := c.Create(ctx, nsObj); err != nil {
+		t.Fatal(err)
+	}
+	namespace := nsObj.Name
+	h := bareHost(namespace, "robot-main", "2345678")
+	h.CreationTimestamp = metav1.Time{}
+	if err := c.Create(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	tokens := t.TempDir()
+	writeFile(t, filepath.Join(tokens, "admin"), adminToken)
+	srv, err := New(Options{Client: c, TokensDir: tokens, DefaultNamespace: namespace, Version: "v0.1.0-test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &testEnv{t: t, srv: srv, client: c, handler: srv.Handler(), dir: tokens}
+	path := "/api/v1/hosts/" + namespace + "/" + h.Name
+
+	// What the old CRD knows still goes through.
+	rec := e.admin(http.MethodPatch, path, map[string]any{"description": "rack 4"})
+	expectStatus(t, rec, http.StatusOK)
+
+	for body, fields := range map[string]string{
+		`{"price": {"amount": 49, "currency": "EUR", "period": "month"}}`:                       "spec.price",
+		`{"since": "2024-03-01", "description": "moved"}`:                                       "spec.since",
+		`{"price": {"amount": 1, "currency": "EUR", "period": "month"}, "since": "2024-03-01"}`: "spec.price or spec.since",
+	} {
+		rec = e.admin(http.MethodPatch, path, body)
+		expectError(t, rec, http.StatusInternalServerError, CodeInternal,
+			"the MeshiHost CRD in the cluster (meshihosts.infrastructure.cluster.x-k8s.io) is older than meshi and does not know "+fields,
+			"upgrade meshi's CRDs")
+	}
+	if stored := e.getHost(namespace, h.Name); stored.Spec.Description != "rack 4" {
+		t.Errorf("description %q: a refused patch changed it", stored.Spec.Description)
+	}
+
+	// Without Strict, the old CRD drops the price without a word: what
+	// the API's PATCH avoids.
+	patch := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"price":{"amount":"49.00","currency":"EUR","period":"month"}}}`))
+	if err := c.Patch(ctx, &v1alpha1.MeshiHost{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: h.Name}}, patch); err != nil {
+		t.Fatalf("a plain patch: %v", err)
+	}
+	if stored := e.getHost(namespace, h.Name); stored.Spec.Price != nil {
+		t.Errorf("the old CRD kept spec.price %+v; this test no longer shows what Strict is for", stored.Spec.Price)
+	}
 }

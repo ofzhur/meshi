@@ -89,7 +89,11 @@ selectable field. Owner reference to its account (controller:
 true), so deleting an account deletes its hosts.
 
 Spec (operators' intent): `accountRef`, `serverID` (both immutable, set
-at creation by the sync worker), `maintenance`, `description`,
+at creation by the sync worker), `maintenance`, `description`, `price`
+(`PriceSpec`: Price's fields, validated: amount a decimal string,
+currency three capitals, period month or hour) and `since` (a date),
+which meshi never writes and which win over `status.price` and the date
+of `status.firstSeen` (`EffectivePrice`, `Since` in `api/v1alpha1`),
 `consumerRef` (set by step 2's controller). Labels: the operators', plus
 the **system labels** the sync worker sets and keeps
 (`meshi.zhurko.de/account`, `/provider`, `/server-id`, `/kind`,
@@ -287,7 +291,7 @@ A single-page app: hosts table (search, filters, sort, column choice,
 bulk actions), host page (hardware, addresses, provider details,
 labels, operations, conditions), accounts (add with the type's fields,
 sync now, pause, edit, delete), summary cards (hosts by phase, cores,
-memory, monthly cost). Live through the API's event stream, falling
+memory, monthly cost with the hosts without a price). Live through the API's event stream, falling
 back to polling. Light and dark theme.
 
 Without sign-in sessions the UI keeps the shared token in

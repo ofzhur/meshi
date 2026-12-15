@@ -184,8 +184,11 @@ session routes); unknown JSON fields are `400`.
     "description": ["AMD Ryzen 5 3600 Hexa-Core", "64 GB DDR4 RAM", "2 x 512 GB NVMe SSD"],
     "collectedAt": "2026-12-12T10:00:00Z"
   },
-  "price": null,
+  "price": {"amount": 39, "currency": "EUR", "period": "month", "source": "manual"},
+  "providerPrice": null,
   "consumer": null,
+  "since": "2025-06-15",
+  "sinceSource": "manual",
   "firstSeen": "2026-12-01T09:00:00Z",
   "lastSeen": "2026-12-12T10:00:00Z",
   "detailsUpdated": "2026-12-12T10:00:00Z",
@@ -212,12 +215,21 @@ session routes); unknown JSON fields are `400`.
   it (`""` for a Robot server without a name); it may repeat across
   accounts and change at the ISP. The UI names a host by `serverName`,
   or by `name` where `serverName` is empty.
-- `hardware`, `price`, `consumer`, `lastOperation`, the times other than
-  `createdAt` are `null` when unknown; strings are `""`, lists `[]`,
-  maps `{}` (never `null`).
-- `price.amount` is a number (the CRD keeps a decimal string). Hetzner
-  Cloud servers have their server type's monthly net price at their
-  location; Hetzner Robot states no price, so Robot hosts have `null`.
+- `hardware`, `price`, `providerPrice`, `consumer`, `since`,
+  `lastOperation`, the times other than `createdAt` are `null` when
+  unknown; strings are `""`, lists `[]`, maps `{}` (never `null`).
+- `price` is the price that counts: the one set by hand (`spec.price`,
+  `source` `manual`) where there is one, else the provider's (`source`
+  `provider`). `providerPrice` is the provider's alone, whichever wins.
+  `amount` is a number (the CRD keeps a decimal string). Hetzner Cloud
+  servers have their server type's monthly net price at their location;
+  Hetzner Robot states no price, so a Robot host has `null` until you
+  set one.
+- `since` is the day the server came to you, `YYYY-MM-DD`: the date set
+  by hand (`spec.since`, `sinceSource` `manual`), else the UTC date of
+  `firstSeen` (`sinceSource` `firstSeen`); `null` and `""` with
+  neither. It is never `createdAt`, when the object was made. A deleted
+  and re-created host is first seen again, and loses `spec.since`.
 - `consumer` is `{"apiVersion", "kind", "namespace", "name"}`.
 - `lastOperation` is the last operation asked of the host. A request
   the host controller has not taken up yet shows here at once, as
@@ -346,15 +358,18 @@ Any principal.
 {
   "hosts": {"total": 20, "byPhase": {"Available": 15, "Pending": 1, "Maintenance": 2, "Claimed": 0, "Missing": 2},
             "byProvider": {"hetzner-robot": 12, "hetzner-cloud": 8},
-            "byLocation": {"fsn1-dc14": 5}, "byPower": {"on": 18, "off": 2, "unknown": 0}},
+            "byLocation": {"fsn1-dc14": 5}, "byPower": {"on": 18, "off": 2, "unknown": 0}, "unpriced": 3},
   "capacity": {"cores": 248, "threads": 456, "memoryBytes": 1236950581248, "diskBytes": 30786325577728},
   "monthlyCost": [{"currency": "EUR", "amount": 812.4}],
   "accounts": {"total": 3, "ready": 2, "failing": 1}
 }
 ```
 
-`capacity` counts hosts that are not `Missing`. `monthlyCost` sums
-prices per currency; hourly prices count as 730 hours. Every phase and
+`capacity` and `monthlyCost` count hosts that are not `Missing`.
+`monthlyCost` sums each host's price per currency, the one set by hand
+where there is one, else the provider's; hourly prices count as 730
+hours. `hosts.unpriced` is the number of those hosts with no price at
+all (Robot states none). Every phase and
 power key is present (zero when none). Needs `inventory.read`, and
 counts the namespaces where the caller holds it (with `namespace`, that
 one; one the caller cannot read counts nothing).
@@ -460,12 +475,30 @@ object name in its place.
 HostPatch (all optional):
 
 ```json
-{"maintenance": true, "description": "disk 2 replaced", "labels": {"role": "worker", "old": null}}
+{"maintenance": true, "description": "disk 2 replaced", "labels": {"role": "worker", "old": null},
+ "price": {"amount": 49.5, "currency": "EUR", "period": "month"}, "since": "2024-03-01"}
 ```
 
 `labels` merges: a value sets, `null` removes. Keys under
 `meshi.zhurko.de/` and invalid keys or values are `422`. `description`
 takes at most 1024 characters, as for accounts.
+
+`price` sets your price (`spec.price`), which wins over the provider's;
+`null` removes it. It needs all three fields: `amount` a number from 0
+to less than 1,000,000,000 with at most 6 decimals, `currency` three
+capital letters, `period` `month` or `hour`; a wrong value is `422`
+naming the field (`price.amount: ...`); a wrong JSON type (an amount as
+a string) or a field it does not have (`source`) is `400`. `since` sets
+the day the server came to you (`spec.since`): a date, `YYYY-MM-DD`,
+not after today; `null` removes it. The answer shows `price` and
+`since` as they now count. See [your price and your
+date](hosts.md#your-price-and-your-date).
+
+The API writes as field manager `meshi` and has Kubernetes check the
+patch strictly. A cluster whose MeshiHost CRD is older than meshi does
+not know `spec.price` and `spec.since`; there a patch with them is
+`500` with a message that names the CRD and says to upgrade it
+([upgrade](install.md#upgrade)), not a success that drops them.
 
 Deleting a host removes it from the inventory only; if its account
 still lists the server, the next sync brings it back (`Pending`).

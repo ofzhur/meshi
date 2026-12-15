@@ -62,6 +62,10 @@ const listed = (status: 'True' | 'False' = 'True') => ({
 const base = {
   description: '',
   consumer: null,
+  // Robot states no prices: a Robot host has one only where it was set by hand.
+  providerPrice: null,
+  since: '2026-12-01',
+  sinceSource: 'firstSeen' as const,
   firstSeen: '2026-12-01T09:00:00Z',
   lastSeen: '2026-12-12T09:58:00Z',
   detailsUpdated: '2026-12-12T09:00:00Z',
@@ -105,7 +109,7 @@ export function hosts(): HostDetail[] {
         description: ['AMD Ryzen 5 3600 Hexa-Core', '64 GB DDR4 RAM', '2 x 512 GB NVMe SSD'],
         collectedAt: '2026-12-12T09:00:00Z',
       },
-      price: { amount: 39, currency: 'EUR', period: 'month' },
+      price: { amount: 39, currency: 'EUR', period: 'month', source: 'manual' },
       conditions: [listed(), { type: 'Described', status: 'True', reason: 'Described', message: '', lastTransitionTime: '2026-12-12T09:00:00Z' }],
       details: [
         {
@@ -152,7 +156,9 @@ export function hosts(): HostDetail[] {
         description: [],
         collectedAt: '2026-12-12T08:00:00Z',
       },
-      price: { amount: 104.3, currency: 'EUR', period: 'month' },
+      price: { amount: 104.3, currency: 'EUR', period: 'month', source: 'manual' },
+      since: '2023-06-15',
+      sinceSource: 'manual',
       conditions: [listed()],
       inspection: { hostKey: 'SHA256:examplehostkeyfingerprint', lastInspected: '2026-12-12T08:00:00Z', lastError: '' },
       accountCapabilities: ['inventory', 'describe', 'power', 'rescue', 'hardware'],
@@ -186,7 +192,8 @@ export function hosts(): HostDetail[] {
         description: ['CPX 31'],
         collectedAt: '2026-12-12T09:00:00Z',
       },
-      price: { amount: 0.0238, currency: 'EUR', period: 'hour' },
+      price: { amount: 0.0238, currency: 'EUR', period: 'hour', source: 'provider' },
+      providerPrice: { amount: 0.0238, currency: 'EUR', period: 'hour', source: 'provider' },
       conditions: [listed()],
       accountCapabilities: ['inventory', 'describe', 'power', 'rescue', 'hardware'],
       inspectionConfigured: false,
@@ -211,7 +218,9 @@ export function hosts(): HostDetail[] {
       detailsUpdated: null,
       labels: { ...systemLabels('cloud-main', 'hetzner-cloud', '41000002', 'cloud', 'fsn1-dc14', 'cax11') },
       hardware: null,
-      price: { amount: 0.0063, currency: 'EUR', period: 'hour' },
+      // A price set by hand over the ISP's.
+      price: { amount: 4.6, currency: 'EUR', period: 'month', source: 'manual' },
+      providerPrice: { amount: 0.0063, currency: 'EUR', period: 'hour', source: 'provider' },
       conditions: [listed()],
       accountCapabilities: ['inventory', 'describe', 'power', 'rescue', 'hardware'],
       inspectionConfigured: false,

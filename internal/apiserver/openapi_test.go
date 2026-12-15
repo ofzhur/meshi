@@ -282,7 +282,7 @@ func permissionNames() []string {
 
 func TestOpenAPISchemas(t *testing.T) {
 	doc, raw := loadOpenAPI(t)
-	for _, name := range []string{"Host", "HostDetail", "Account", "AccountCreate", "AccountPatch", "HostPatch", "Action", "Operation", "Summary", "Info", "InfoAuth", "PrincipalInfo", "ProviderType", "Error"} {
+	for _, name := range []string{"Host", "HostDetail", "Account", "AccountCreate", "AccountPatch", "HostPatch", "PriceInput", "Price", "Action", "Operation", "Summary", "HostCounts", "Info", "InfoAuth", "PrincipalInfo", "ProviderType", "Error"} {
 		if doc.Components.Schemas[name] == nil {
 			t.Errorf("schema %s is missing", name)
 		}
@@ -329,6 +329,10 @@ func TestOpenAPISchemas(t *testing.T) {
 	}
 	for name, v := range map[string]any{
 		"Host":          Host{},
+		"HostDetail":    HostDetail{},
+		"Price":         Price{},
+		"Summary":       Summary{},
+		"HostCounts":    HostCounts{},
 		"Account":       Account{},
 		"Info":          Info{Principal: PrincipalInfo{User: "u", DisplayName: "d", Provider: "p", Groups: []string{"g"}, AuthTime: &t0}, Auth: InfoAuth{BelowFloor: []config.BelowFloor{{}}}},
 		"PrincipalInfo": PrincipalInfo{User: "u", DisplayName: "d", Provider: "p", Groups: []string{"g"}, AuthTime: &t0},
@@ -347,10 +351,30 @@ func TestOpenAPISchemas(t *testing.T) {
 		"RoleGrant":      authz.RoleGrant{Bindings: []string{"b"}},
 		"RoleDefinition": authz.RoleDefinition{},
 	} {
-		props := doc.Components.Schemas[name].(map[string]any)["properties"].(map[string]any)
+		props := schemaProperties(t, raw, name)
 		for _, f := range jsonFields(t, v) {
-			if props[f] == nil {
+			if !slices.Contains(props, f) {
 				t.Errorf("schema %s lacks %s", name, f)
+			}
+		}
+	}
+	// The bodies the API reads, field for field in both directions: a
+	// field the document names and the API refuses is as wrong as one
+	// the API takes and the document leaves out.
+	for name, v := range map[string]any{
+		"HostPatch":  hostPatch{},
+		"PriceInput": priceInput{},
+	} {
+		props := schemaProperties(t, raw, name)
+		got := jsonFields(t, v)
+		for _, f := range got {
+			if !slices.Contains(props, f) {
+				t.Errorf("schema %s lacks %s, which the API takes", name, f)
+			}
+		}
+		for _, f := range props {
+			if !slices.Contains(got, f) {
+				t.Errorf("schema %s names %s, which the API does not take", name, f)
 			}
 		}
 	}
