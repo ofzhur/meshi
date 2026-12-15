@@ -19,6 +19,7 @@ import type {
   ProviderType,
   Summary,
 } from '../api/types';
+import { compareHosts } from '../lib/host';
 import { accounts, hosts, info, providerTypes } from './fixtures';
 import {
   apiError,
@@ -300,7 +301,8 @@ export function handlers(state: MockState) {
         }
         items.push(toHost(shown(state, h)));
       }
-      items.sort((a, b) => (a.namespace + '/' + a.name).localeCompare(b.namespace + '/' + b.name));
+      // As the API: by namespace, then by title, then by object name.
+      items.sort(compareHosts);
       return HttpResponse.json({ items, total: items.length });
     }),
 

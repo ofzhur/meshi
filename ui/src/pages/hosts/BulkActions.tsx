@@ -17,6 +17,7 @@ import { Checkbox, Field, Input } from '../../components/ui/form';
 import { Menu, MenuItem } from '../../components/ui/Menu';
 import { useToast } from '../../components/ui/toast-context';
 import { plural } from '../../lib/format';
+import { hostLabel, hostTitle, showsObjectName } from '../../lib/host';
 import { isSystemLabel, validateLabelKey, validateLabelValue } from '../../lib/labels';
 import { ACTION_HELP, ACTION_LABEL } from '../../lib/status';
 import { settleAll } from '../../lib/util';
@@ -90,7 +91,10 @@ export function BulkActions({
     try {
       const results = await settleAll(hosts, fn);
       const failed = results
-        .map((r, i) => (r.status === 'rejected' ? `${hosts[i]?.name ?? ''}: ${errorMessage(r.reason)}` : null))
+        .map((r, i) => {
+          const h = hosts[i];
+          return r.status === 'rejected' ? `${h ? hostLabel(h) : ''}: ${errorMessage(r.reason)}` : null;
+        })
         .filter((x): x is string => x !== null);
       if (failed.length === 0) {
         toast.success(`${what}: ${plural(hosts.length, 'host')}`, skipped.join('\n') || undefined);
@@ -276,9 +280,12 @@ function PowerConfirm({
       confirmLabel={ACTION_LABEL[action]}
     >
       <p>{ACTION_HELP[action]}</p>
-      <ul className="max-h-40 overflow-y-auto rounded-md border border-border bg-surface-2/50 px-3 py-2 font-mono text-xs">
+      <ul aria-label="Hosts" className="max-h-40 overflow-y-auto rounded-md border border-border bg-surface-2/50 px-3 py-2 font-mono text-xs">
         {shown.map((h) => (
-          <li key={`${h.namespace}/${h.name}`}>{h.name}</li>
+          <li key={`${h.namespace}/${h.name}`}>
+            {hostTitle(h)}
+            {showsObjectName(h) && <span className="text-muted"> ({h.name})</span>}
+          </li>
         ))}
         {hosts.length > shown.length && <li className="text-muted">… and {hosts.length - shown.length} more</li>}
       </ul>

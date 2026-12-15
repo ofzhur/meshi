@@ -5,6 +5,7 @@
 package apiserver
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -141,6 +142,22 @@ func (f *hostFilter) match(h *Host) bool {
 	return true
 }
 
+// Title is what the UI names a host by: the server's name, or the
+// object's name where the server's name is empty.
+func (h *Host) Title() string {
+	return cmp.Or(h.ServerName, h.Name)
+}
+
+// compareHosts orders hosts as the UI lists them: by namespace, then by
+// title, ignoring case, then by the object's name.
+func compareHosts(a, b *Host) int {
+	return cmp.Or(
+		strings.Compare(a.Namespace, b.Namespace),
+		strings.Compare(strings.ToLower(a.Title()), strings.ToLower(b.Title())),
+		strings.Compare(a.Name, b.Name),
+	)
+}
+
 // handleListHosts answers the hosts of the namespaces where the
 // principal holds inventory.read, filtered by the query.
 func (s *Server) handleListHosts(w http.ResponseWriter, r *http.Request) error {
@@ -165,13 +182,6 @@ func (s *Server) handleListHosts(w http.ResponseWriter, r *http.Request) error {
 	if err := listScope(r).list(r.Context(), s.opts.Client, &list, opts...); err != nil {
 		return fmt.Errorf("listing meshihosts: %w", err)
 	}
-	sort.Slice(list.Items, func(i, j int) bool {
-		a, b := &list.Items[i], &list.Items[j]
-		if a.Namespace != b.Namespace {
-			return a.Namespace < b.Namespace
-		}
-		return a.Name < b.Name
-	})
 	out := HostList{Items: []Host{}}
 	for i := range list.Items {
 		h := NewHost(&list.Items[i])
@@ -179,6 +189,7 @@ func (s *Server) handleListHosts(w http.ResponseWriter, r *http.Request) error {
 			out.Items = append(out.Items, h)
 		}
 	}
+	sort.Slice(out.Items, func(i, j int) bool { return compareHosts(&out.Items[i], &out.Items[j]) < 0 })
 	out.Total = len(out.Items)
 	writeJSON(w, http.StatusOK, out)
 	return nil

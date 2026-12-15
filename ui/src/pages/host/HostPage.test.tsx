@@ -12,11 +12,21 @@ import { server } from '../../test/server';
 
 const ROBOT = '/hosts/default/robot-main-2345678';
 const INSPECTED = '/hosts/default/robot-main-2345679';
+const CLOUD = '/hosts/default/cloud-main-41000001';
+const LAB_HOST = '/hosts/lab/robot-lab-777001';
 const ROBOT_API = '/api/v1/hosts/default/robot-main-2345678';
+
+/** The title of each host's page: the server's name, else the object's. */
+const TITLES: Record<string, string> = {
+  [ROBOT]: 'worker-07',
+  [INSPECTED]: 'db-01',
+  [CLOUD]: 'api-1',
+  [LAB_HOST]: 'old-box',
+};
 
 async function openHost(path: string, opts: Parameters<typeof renderApp>[0] = {}) {
   const r = renderApp({ path, ...opts });
-  await screen.findByRole('heading', { level: 1, name: path.split('/').pop() });
+  await screen.findByRole('heading', { level: 1, name: TITLES[path] });
   return r;
 }
 
@@ -58,6 +68,27 @@ describe('host page', () => {
     expect(screen.getByLabelText('Description')).toHaveValue('disk 2 replaced');
   });
 
+  it("names the host by its server's name, with the object's name under it", async () => {
+    await openHost(ROBOT);
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(/^worker-07$/);
+    const crumbs = screen.getByRole('navigation', { name: 'Breadcrumb' });
+    expect(within(crumbs).getByText('worker-07')).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByTestId('host-object-name')).toHaveTextContent('robot-main-2345678');
+    expect(screen.getByText('#2345678')).toBeInTheDocument();
+  });
+
+  it("names a host whose server's name is empty by the object's name, once", async () => {
+    const state = createMockState();
+    const h = state.hosts.find((x) => x.name === 'robot-lab-777001');
+    if (!h) throw new Error('no robot-lab-777001 in the fixtures');
+    h.serverName = '';
+    renderApp({ path: LAB_HOST, state, signedInAs: 'alice' });
+    expect(await screen.findByRole('heading', { level: 1, name: 'robot-lab-777001' })).toBeInTheDocument();
+    expect(screen.getByRole('navigation', { name: 'Breadcrumb' })).toHaveTextContent('robot-lab-777001');
+    expect(screen.queryByTestId('host-object-name')).not.toBeInTheDocument();
+    expect(screen.getByText('#777001')).toBeInTheDocument();
+  });
+
   it("shows the catalog's description lines and the provider's details", async () => {
     await openHost(ROBOT);
     expect(screen.getByTestId('hardware-source')).toHaveTextContent('catalog');
@@ -72,6 +103,7 @@ describe('host page', () => {
     const { user } = await openHost(ROBOT, { state });
     await user.click(screen.getByRole('button', { name: 'Refresh' }));
     expect(await screen.findByText('Refresh requested')).toBeInTheDocument();
+    expect(screen.getByText('worker-07: the operation runs in the background.')).toBeInTheDocument();
     expect(mutations(state)).toEqual([{ method: 'POST', path: '/api/v1/hosts/default/robot-main-2345678/actions', body: { action: 'refresh' } }]);
     const op = await screen.findByTestId('last-operation');
     expect(op).toHaveAttribute('data-state', 'Pending');
@@ -159,7 +191,7 @@ describe('host page', () => {
     const state = createMockState();
     const { user } = await openHost(ROBOT, { state });
     await user.click(screen.getByRole('button', { name: 'Reboot' }));
-    const dialog = screen.getByRole('dialog', { name: 'Reboot robot-main-2345678?' });
+    const dialog = screen.getByRole('dialog', { name: 'Reboot worker-07?' });
     expect(within(dialog).getByText(/restart \(ACPI\)/)).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -176,7 +208,7 @@ describe('host page', () => {
     const state = createMockState();
     const { user } = await openHost(ROBOT, { state });
     await user.click(screen.getByRole('button', { name: 'Reboot' }));
-    const dialog = screen.getByRole('dialog', { name: 'Reboot robot-main-2345678?' });
+    const dialog = screen.getByRole('dialog', { name: 'Reboot worker-07?' });
     expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus();
     // A second Enter, or a held one, closes the dialog instead of rebooting.
     await user.keyboard('{Enter}');
@@ -193,7 +225,7 @@ describe('host page', () => {
     }
     const { user } = await openHost(ROBOT, { state });
     await user.click(screen.getByRole('button', { name: 'Reboot' }));
-    const dialog = screen.getByRole('dialog', { name: 'Reboot robot-main-2345678?' });
+    const dialog = screen.getByRole('dialog', { name: 'Reboot worker-07?' });
     await user.click(within(dialog).getByRole('button', { name: 'Reboot' }));
     expect(await within(dialog).findByRole('alert')).toHaveTextContent(/is claimed by MeshiMachine default\/example-md-0-abcde; reboot needs force/);
     await user.click(within(dialog).getByRole('checkbox', { name: /Force it/ }));
@@ -202,14 +234,20 @@ describe('host page', () => {
     expect(mutations(state).map((r) => r.body)).toEqual([{ action: 'reboot' }, { action: 'reboot', force: true }]);
   });
 
-  it('needs the host name typed for a hard reset', async () => {
+  it("needs the host's object name typed for a hard reset, and says so", async () => {
     const state = createMockState();
     const { user } = await openHost(ROBOT, { state });
     await user.click(screen.getByRole('button', { name: 'More actions' }));
     await user.click(screen.getByRole('menuitem', { name: 'Reset…' }));
-    const dialog = screen.getByRole('dialog', { name: 'Reset robot-main-2345678?' });
+    const dialog = screen.getByRole('dialog', { name: 'Reset worker-07?' });
+    expect(dialog).toHaveTextContent("Type the host's object name robot-main-2345678 to confirm");
+    expect(dialog).toHaveTextContent('Server #2345678 of account robot-main, host robot-main-2345678.');
     const confirm = within(dialog).getByRole('button', { name: 'Reset' });
     expect(confirm).toBeDisabled();
+    // The title is not the name to type.
+    await user.type(within(dialog).getByRole('textbox', { name: "Type the host's object name robot-main-2345678 to confirm" }), 'worker-07');
+    expect(confirm).toBeDisabled();
+    await user.clear(within(dialog).getByRole('textbox', { name: /to confirm/ }));
     await user.type(within(dialog).getByRole('textbox', { name: /to confirm/ }), 'robot-main-234567');
     expect(confirm).toBeDisabled();
     await user.type(within(dialog).getByRole('textbox', { name: /to confirm/ }), '8');
@@ -223,7 +261,7 @@ describe('host page', () => {
     const { user } = await openHost(ROBOT, { state });
     await user.click(screen.getByRole('button', { name: 'More actions' }));
     await user.click(screen.getByRole('menuitem', { name: 'Power off (hard)…' }));
-    const dialog = screen.getByRole('dialog', { name: 'Power off (hard) robot-main-2345678?' });
+    const dialog = screen.getByRole('dialog', { name: 'Power off (hard) worker-07?' });
     await user.type(within(dialog).getByRole('textbox', { name: /to confirm/ }), 'robot-main-2345678{Enter}');
     await waitFor(() => expect(mutations(state)[0]?.body).toEqual({ action: 'power-off-hard' }));
   });
@@ -251,7 +289,7 @@ describe('host page', () => {
     const state = createMockState();
     const h = state.hosts.find((x) => x.name === 'cloud-main-41000001');
     if (h) h.power = 'off';
-    await openHost('/hosts/default/cloud-main-41000001', { state });
+    await openHost(CLOUD, { state });
     expect(screen.queryByRole('button', { name: 'Inspect' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Power on' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Power off' })).not.toBeInTheDocument();
@@ -281,8 +319,9 @@ describe('host page', () => {
     const state = createMockState();
     const { user, router } = await openHost(ROBOT, { state });
     await user.click(screen.getByRole('button', { name: 'Delete from inventory' }));
-    const dialog = screen.getByRole('dialog', { name: 'Delete robot-main-2345678 from the inventory?' });
+    const dialog = screen.getByRole('dialog', { name: 'Delete worker-07 from the inventory?' });
     expect(within(dialog).getByText(/next sync adds it again/)).toBeInTheDocument();
+    expect(dialog).toHaveTextContent("Type the host's object name robot-main-2345678 to confirm");
     await user.type(within(dialog).getByRole('textbox', { name: /to confirm/ }), 'robot-main-2345678');
     await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/'));
@@ -336,7 +375,7 @@ describe('host page', () => {
     await queryClient.invalidateQueries({ queryKey: ['host'] });
     expect(await screen.findByText(/Could not read the host again/)).toBeInTheDocument();
     expect(screen.getByText(/the Kubernetes API is not reachable/)).toBeInTheDocument();
-    expect(screen.getByRole('heading', { level: 1, name: 'robot-main-2345678' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'worker-07' })).toBeInTheDocument();
   });
 
   it('announces the state of the last operation, not its ticking time', async () => {
@@ -437,8 +476,6 @@ describe('host page', () => {
   });
 });
 
-const LAB_HOST = '/hosts/lab/robot-lab-777001';
-
 describe('host page with permissions per namespace', () => {
   it("gives an operator a lab host's operations, maintenance and labels, not its deletion", async () => {
     const state = createMockState();
@@ -449,7 +486,7 @@ describe('host page with permissions per namespace', () => {
     expect(screen.getByRole('textbox', { name: 'New label key' })).toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: 'Description' })).not.toHaveAttribute('readonly');
     expect(screen.queryByRole('button', { name: 'Delete from inventory' })).not.toBeInTheDocument();
-    const title = screen.getByRole('heading', { level: 1, name: 'robot-lab-777001' }).parentElement as HTMLElement;
+    const title = screen.getByRole('heading', { level: 1, name: 'old-box' }).parentElement as HTMLElement;
     expect(within(title).queryByText('read-only')).not.toBeInTheDocument();
 
     const maintenance = screen.getByRole('switch', { name: 'Maintenance' });
@@ -467,7 +504,7 @@ describe('host page with permissions per namespace', () => {
     expect(screen.queryByRole('textbox', { name: 'New label key' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Delete from inventory' })).not.toBeInTheDocument();
     // The badge beside the host's name, whatever the top bar shows.
-    const title = screen.getByRole('heading', { level: 1, name: 'robot-main-2345678' }).parentElement as HTMLElement;
+    const title = screen.getByRole('heading', { level: 1, name: 'worker-07' }).parentElement as HTMLElement;
     expect(within(title).getByText('read-only')).toHaveAttribute('title', 'You may not change hosts in namespace default');
   });
 
@@ -505,7 +542,7 @@ describe('host page with permissions per namespace', () => {
     const { user } = await openHost(LAB_HOST, { state, signedInAs: 'alice' });
     expect(screen.getByRole('button', { name: 'Delete from inventory' })).toBeInTheDocument();
     await user.click(within(screen.getByRole('group', { name: 'Host actions' })).getByRole('button', { name: 'Reboot' }));
-    const dialog = screen.getByRole('dialog', { name: 'Reboot robot-lab-777001?' });
+    const dialog = screen.getByRole('dialog', { name: 'Reboot old-box?' });
     expect(within(dialog).getByRole('checkbox', { name: /Force it/ })).toBeInTheDocument();
   });
 

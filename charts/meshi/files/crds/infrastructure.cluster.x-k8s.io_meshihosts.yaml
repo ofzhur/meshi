@@ -22,11 +22,11 @@ spec:
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
-    - jsonPath: .spec.accountRef.name
-      name: Account
-      type: string
     - jsonPath: .status.provider.serverName
       name: Server
+      type: string
+    - jsonPath: .spec.accountRef.name
+      name: Account
       type: string
     - jsonPath: .status.addresses.ipv4
       name: IPv4
@@ -506,7 +506,12 @@ spec:
                     description: Product is the server model or the cloud server type.
                     type: string
                   serverName:
-                    description: ServerName is the server's name at the provider.
+                    description: |-
+                      ServerName is the server's name at the provider, updated at every
+                      sync. The UI shows it as the host's title, kubectl in the Server
+                      column, and field selectors take it
+                      (status.provider.serverName=web-1); the object's name stays
+                      <account>-<server ID>.
                     type: string
                   status:
                     description: |-
@@ -524,6 +529,8 @@ spec:
         required:
         - spec
         type: object
+    selectableFields:
+    - jsonPath: .status.provider.serverName
     served: true
     storage: true
     subresources:

@@ -4,7 +4,7 @@
 
 import { expect, test } from '@playwright/test';
 import { ADMIN_TOKEN } from './env';
-import { filterHosts, hostRows, settled, signIn } from './helpers';
+import { filterHosts, hostLink, hostLinks, hostRows, settled, shownHost, signIn } from './helpers';
 
 test.beforeEach(async ({ page }) => {
   await signIn(page);
@@ -18,6 +18,18 @@ test('lists the hosts of Hetzner Robot and Hetzner Cloud accounts', async ({ pag
   const provider = page.getByRole('combobox', { name: 'Provider', exact: true });
   await expect(provider.getByRole('option', { name: 'Hetzner Robot' })).toHaveCount(1);
   await expect(provider.getByRole('option', { name: 'Hetzner Cloud' })).toHaveCount(1);
+
+  // A host is shown by its server's name, the object's name under it.
+  const worker = hostLink(page, { namespace: 'default', name: 'robot-demo-2345601' });
+  await expect(worker).toHaveText('fsn-worker-01');
+  const workerRow = page.getByTestId('host-row').filter({ has: worker });
+  await expect(workerRow.getByTestId('host-object-name')).toHaveText('robot-demo-2345601');
+  await worker.click();
+  await expect(page).toHaveURL((u) => u.pathname === '/hosts/default/robot-demo-2345601');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('fsn-worker-01');
+  await expect(page.getByTestId('host-object-name')).toHaveText('robot-demo-2345601');
+  await page.goBack();
+  await settled(page);
 
   await filterHosts(page, 'Provider', 'hetzner-robot');
   const robot = await hostRows(page);
@@ -60,19 +72,26 @@ test('search narrows the table and clearing it brings the hosts back', async ({ 
   await settled(page);
   const all = await rows.count();
   expect(all).toBeGreaterThan(1);
-  const name = (await rows.first().getByRole('link').first().textContent())?.trim() ?? '';
-  expect(name).not.toBe('');
+  // Titles may repeat (two accounts of one Cloud project): the host is
+  // found by its object name.
+  const host = await shownHost(hostLinks(rows.first()));
 
   const search = page.getByRole('searchbox', { name: 'Search hosts' });
-  await search.fill(name);
+  await search.fill(host.title);
   await expect(page).toHaveURL(/[?&]q=/);
   await settled(page);
-  await expect(rows.filter({ hasNot: page.getByRole('link', { name, exact: true }) })).toHaveCount(0);
-  await expect(page.getByRole('link', { name, exact: true })).toBeVisible();
+  await expect(rows.filter({ hasNot: page.getByRole('link', { name: host.title, exact: true }) })).toHaveCount(0);
+  await expect(hostLink(page, host)).toBeVisible();
   // The search lives in the URL: a reload keeps it.
   await page.reload();
-  await expect(page.getByRole('searchbox', { name: 'Search hosts' })).toHaveValue(name);
-  await expect(page.getByRole('link', { name, exact: true })).toBeVisible();
+  await expect(page.getByRole('searchbox', { name: 'Search hosts' })).toHaveValue(host.title);
+  await expect(hostLink(page, host)).toBeVisible();
+
+  // The object's name finds the host too.
+  await page.getByRole('searchbox', { name: 'Search hosts' }).fill(host.name);
+  await expect(page).toHaveURL(new RegExp(`[?&]q=${encodeURIComponent(host.name)}(&|$)`));
+  await settled(page);
+  await expect(hostLink(page, host)).toBeVisible();
 
   await page.getByRole('searchbox', { name: 'Search hosts' }).fill('e2e-no-such-host');
   await expect(page.getByText('No hosts match these filters')).toBeVisible();

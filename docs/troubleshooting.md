@@ -320,6 +320,18 @@ lists the server, the next sync creates the host again (`Pending`, then
 `Available`). To keep a server away from provisioning, put its host in
 maintenance instead ([hosts](hosts.md#maintenance)).
 
+### Two hosts have the same name in the UI
+
+The UI titles a host with its server's name at the ISP, and server
+names repeat: two accounts, or two Robot servers of one account, can
+each have a `web-1`. The object's name under the title
+(`cloud-main-100001`, `robot-main-2345678`) tells them apart, and so do
+the account and the server ID. A host titled with a number, such as
+`2345678`, is a Robot server without a name: meshi's Robot provider
+reports the server's number as its name. Name it at the ISP, and the
+next sync shows the name
+([host names and server names](hosts.md#host-names-and-server-names)).
+
 ### Robot hosts show power unknown
 
 A Robot listing asks for each ready server's power state separately,

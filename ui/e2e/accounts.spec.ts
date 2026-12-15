@@ -4,7 +4,7 @@
 
 import { expect, test } from '@playwright/test';
 import { CLOUD_TOKEN } from './env';
-import { signIn } from './helpers';
+import { hostLink, settled, signIn } from './helpers';
 
 test('a Hetzner Cloud account is added with a token, synced, and deleted', async ({ page }) => {
   await signIn(page, undefined, '/accounts');
@@ -37,6 +37,17 @@ test('a Hetzner Cloud account is added with a token, synced, and deleted', async
   // Its first sync lists the fake project's servers.
   await expect(card.getByTestId('account-state')).toHaveText('Synced', { timeout: 30_000 });
   await expect(card.getByRole('link', { name: `8 hosts of ${name}` })).toBeVisible();
+
+  // Its servers have the names of cloud-demo's (one fake project, one
+  // namespace): the table shows both hosts as web-fsn-1, and their
+  // object names, account and server ID, tell them apart.
+  await page.goto('/?namespace=default&q=web-fsn-1');
+  await settled(page);
+  for (const account of ['cloud-demo', name]) {
+    await expect(hostLink(page, { namespace: 'default', name: `${account}-51000001` })).toHaveText('web-fsn-1');
+  }
+  await page.goto('/accounts');
+  await expect(card).toBeVisible();
 
   await card.getByRole('button', { name: 'Delete' }).click();
   const confirm = page.getByRole('dialog', { name: `Delete account ${name}?` });

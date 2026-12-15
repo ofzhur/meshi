@@ -46,21 +46,66 @@ export async function settled(page: Page): Promise<void> {
   await expect(page.getByTestId('hosts-updating')).toHaveCount(0);
 }
 
+/** A host as the hosts table shows it: which object it is, and its title. */
+export interface ShownHost {
+  namespace: string;
+  /** The object's name: unique in the namespace. */
+  name: string;
+  /** What the link says: the server's name, else the object's. Titles may repeat. */
+  title: string;
+}
+
+/** The host links of the hosts table (or of a row): they carry the object's namespace and name. */
+export function hostLinks(scope: Page | Locator): Locator {
+  return scope.locator('a[data-host-name]');
+}
+
+/** The table's link to a host, found by its object name, never by its title. */
+export function hostLink(page: Page, host: Pick<ShownHost, 'namespace' | 'name'>): Locator {
+  return page.locator(`a[data-host-namespace="${host.namespace}"][data-host-name="${host.name}"]`);
+}
+
+/** Which host a host link is for, and its title. */
+export async function shownHost(link: Locator): Promise<ShownHost> {
+  const host = {
+    namespace: (await link.getAttribute('data-host-namespace')) ?? '',
+    name: (await link.getAttribute('data-host-name')) ?? '',
+    title: (await link.textContent())?.trim() ?? '',
+  };
+  expect(host.name).not.toBe('');
+  expect(host.title).not.toBe('');
+  return host;
+}
+
 /**
  * Opens the first host the table shows (after the filters given) and
- * returns its name.
+ * returns it. Its page is at its object's name and has its title.
  */
-export async function openFirstHost(page: Page, filters: Partial<Record<'Provider' | 'Power' | 'Phase', string>> = {}): Promise<string> {
+export async function openFirstHost(
+  page: Page,
+  filters: Partial<Record<'Provider' | 'Power' | 'Phase', string>> = {},
+): Promise<ShownHost> {
   await page.goto('/');
   await settled(page);
   for (const [filter, value] of Object.entries(filters)) {
     await filterHosts(page, filter as 'Provider' | 'Power' | 'Phase', value);
   }
   const rows = await hostRows(page);
-  const link = rows.first().getByRole('link').first();
-  const name = (await link.textContent())?.trim() ?? '';
-  expect(name).not.toBe('');
-  await link.click();
-  await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
-  return name;
+  return openShownHost(page, await shownHost(hostLinks(rows.first())));
+}
+
+/** Opens a host from the hosts table, found by its object name, and returns it. */
+export async function openHost(page: Page, host: Pick<ShownHost, 'namespace' | 'name'>): Promise<ShownHost> {
+  await page.goto('/');
+  await settled(page);
+  return openShownHost(page, await shownHost(hostLink(page, host)));
+}
+
+/** Follows a host's link in the table to its page, at its object's name and with its title. */
+async function openShownHost(page: Page, host: ShownHost): Promise<ShownHost> {
+  await hostLink(page, host).click();
+  const path = `/hosts/${encodeURIComponent(host.namespace)}/${encodeURIComponent(host.name)}`;
+  await expect(page).toHaveURL((u) => u.pathname === path);
+  await expect(page.getByRole('heading', { level: 1, name: host.title, exact: true })).toBeVisible();
+  return host;
 }

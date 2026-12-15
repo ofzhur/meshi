@@ -10,6 +10,7 @@ import { Button } from '../../components/ui/Button';
 import { Switch, Textarea } from '../../components/ui/form';
 import { Panel } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
+import { hostTitle } from '../../lib/host';
 
 /** Maintenance and the operators' description of a host. */
 export function SettingsPanel({ host, readOnly }: { host: HostDetail; readOnly: boolean }) {
@@ -46,7 +47,7 @@ export function SettingsPanel({ host, readOnly }: { host: HostDetail; readOnly: 
             maintenance.mutate(
               { host, patch: { maintenance: checked } },
               {
-                onSuccess: () => toast.success(checked ? 'Maintenance on' : 'Maintenance off', host.name),
+                onSuccess: () => toast.success(checked ? 'Maintenance on' : 'Maintenance off', hostTitle(host)),
                 onError: (err) => toast.error('Could not change maintenance', errorMessage(err)),
               },
             )
@@ -79,7 +80,7 @@ export function SettingsPanel({ host, readOnly }: { host: HostDetail; readOnly: 
                 description.mutate(
                   { host, patch: { description: text } },
                   {
-                    onSuccess: () => toast.success('Description saved', host.name),
+                    onSuccess: () => toast.success('Description saved', hostTitle(host)),
                     onError: (err) => toast.error('Could not save the description', errorMessage(err)),
                   },
                 )

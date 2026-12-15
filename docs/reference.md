@@ -297,7 +297,7 @@ status:
 
 | Field | Set by | Description |
 |---|---|---|
-| `name` | the sync worker | `<account>-<serverID>`, see [names](#names). |
+| `name` | the sync worker | `<account>-<serverID>`, see [names](#names). It never changes; the UI shows the server's name first. |
 | `namespace` | the sync worker | The account's namespace. |
 | `labels` | the sync worker and you | The [system labels](#system-labels), the account's `hostLabels`, and yours. |
 | `annotations` | you, the API, meshi | [`meshi.zhurko.de/operation`](#meshizhurkodeoperation) while an operation request is not done; [`meshi.zhurko.de/host-labels`](#meshizhurkodehost-labels) when the account has `hostLabels`. |
@@ -342,7 +342,7 @@ rest is the operators' and, in step 2, the provisioning controller's.
 | Field | Type | Description |
 |---|---|---|
 | `type` | string | The provider type: `hetzner-robot` or `hetzner-cloud`. |
-| `serverName` | string | The server's name at the provider. Hetzner Robot does not require it to be unique; a Robot server without a name shows its number. |
+| `serverName` | string | The server's name at the provider, read again at every sync, so a rename at the ISP shows at the next one. Hetzner Robot does not require it to be unique; a Robot server without a name shows its number. The UI names the host by it, `kubectl get mhost` shows it right after the name, and it is a [selectable field](#meshihost-selectable-fields). |
 | `kind` | string | `bare-metal` or `cloud`. |
 | `product` | string | The server model or the cloud server type, as the provider spells it: `AX41-NVMe`, `cpx31`. |
 | `location` | string | The datacenter, region or zone, lower-cased: `fsn1-dc14`. |
@@ -507,8 +507,8 @@ minutes) no longer holds them.
 | Column | Field | Shown |
 |---|---|---|
 | NAME | `metadata.name` | always |
-| ACCOUNT | `spec.accountRef.name` | always |
 | SERVER | `status.provider.serverName` | always |
+| ACCOUNT | `spec.accountRef.name` | always |
 | IPV4 | `status.addresses.ipv4` | always |
 | PRODUCT | `status.provider.product` | always |
 | LOCATION | `status.provider.location` | always |
@@ -519,7 +519,21 @@ minutes) no longer holds them.
 | TYPE | `status.provider.type` | with `-o wide` |
 | AGE | `metadata.creationTimestamp` | always |
 
-[Hosts](hosts.md#listing-hosts) shows the table.
+[Hosts](hosts.md#listing-hosts) shows the table. kubectl always puts
+NAME first, so the server's name comes right after it.
+
+### MeshiHost selectable fields
+
+Field selectors take a host's server name, besides `metadata.name` and
+`metadata.namespace`, which every kind has:
+
+| Field | Example |
+|---|---|
+| `status.provider.serverName` | `kubectl get mhost --field-selector status.provider.serverName=fsn-worker-01` |
+
+The match is exact and case-sensitive, and a name may match several
+hosts: server names repeat across accounts. A field the table does not
+name is refused (`field label not supported`).
 
 ## MeshiUser
 
@@ -1310,7 +1324,15 @@ it ([a user that cannot be deleted](authentication.md#a-user-that-cannot-be-dele
   other characters become `-`, and the first 8 hexadecimal digits of
   its SHA-256 hash are appended. A name that would be longer than 253
   characters is cut and ends in 8 hexadecimal digits of its hash.
-  Hetzner's server IDs are numbers and appear as they are.
+  Hetzner's server IDs are numbers and appear as they are. The name
+  never changes, also when the server is renamed at the ISP.
+- **Host titles.** The UI shows a host by its server's name,
+  `status.provider.serverName`, with the object's name under it where
+  the two differ, and the API sorts by it. Where the server's name is
+  empty, the host is shown by the object's name; a Robot server without
+  a name has its number as its name. Titles may repeat: two accounts
+  can each have a `web-1`. Paths, keys and type-to-confirm use the
+  object's name, which is unique in its namespace.
 - **Local users** are named by whoever makes them: a lower-case
   DNS-1123 label of at most 63 characters (`alice`). The name is what
   the person types to sign in.

@@ -82,7 +82,10 @@ lists them.
 ### MeshiHost (`mhost`)
 
 One server of an account. Name: `HostName(account, serverID)`, e.g.
-`robot-main-2345678`. Owner reference to its account (controller:
+`robot-main-2345678`; it never changes. The server's name at the ISP,
+`status.provider.serverName`, is read at every sync and is what the UI
+titles the host with, the SERVER printer column right after NAME and a
+selectable field. Owner reference to its account (controller:
 true), so deleting an account deletes its hosts.
 
 Spec (operators' intent): `accountRef`, `serverID` (both immutable, set

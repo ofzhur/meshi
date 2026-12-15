@@ -132,7 +132,7 @@ describe('label editor', () => {
   it('patches the host through the API on the host page', async () => {
     const state = createMockState();
     const { user } = renderApp({ path: '/hosts/default/robot-main-2345678', state });
-    await screen.findByRole('heading', { level: 1, name: 'robot-main-2345678' });
+    await screen.findByRole('heading', { level: 1, name: 'worker-07' });
     await user.type(screen.getByRole('textbox', { name: 'New label key' }), 'team');
     await user.type(screen.getByRole('textbox', { name: 'New label value' }), 'infra{Enter}');
     await user.click(screen.getByRole('button', { name: 'Save labels' }));

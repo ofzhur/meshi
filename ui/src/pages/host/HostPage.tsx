@@ -15,6 +15,7 @@ import { PhaseBadge, PhaseDot, PowerBadge, ProviderLabel } from '../../component
 import { Button } from '../../components/ui/Button';
 import { Card, EmptyState, Panel, Skeleton } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
+import { hostTitle, showsObjectName } from '../../lib/host';
 import { hostsListPath } from '../../lib/namespace';
 import { HostActions } from './HostActions';
 import { LabelEditor } from './LabelEditor';
@@ -84,6 +85,7 @@ function HostView({ host }: { host: HostDetail }) {
   const canUpdate = can('hosts.update', host.namespace);
   const canDelete = can('hosts.delete', host.namespace);
   const readOnly = !canOperate && !canUpdate && !canDelete;
+  const title = hostTitle(host);
   return (
     <div className="space-y-4">
       <nav aria-label="Breadcrumb" className="flex items-center gap-1 text-xs text-muted">
@@ -94,7 +96,7 @@ function HostView({ host }: { host: HostDetail }) {
         <span>{host.namespace}</span>
         <ChevronRight className="size-3" aria-hidden />
         <span aria-current="page" className="text-fg">
-          {host.name}
+          {title}
         </span>
       </nav>
 
@@ -103,14 +105,21 @@ function HostView({ host }: { host: HostDetail }) {
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <PhaseDot phase={host.phase} className="size-2.5" />
-              <h1 className="truncate text-xl font-semibold tracking-tight">{host.name}</h1>
+              <h1 className="truncate text-xl font-semibold tracking-tight">{title}</h1>
               <PhaseBadge phase={host.phase} />
               <PowerBadge power={host.power} />
               <StatusBadges host={host} />
               {readOnly && <ReadOnlyBadge what="hosts" namespace={host.namespace} />}
             </div>
             <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted">
-              {host.serverName && <span className="font-medium text-fg">{host.serverName}</span>}
+              {showsObjectName(host) && (
+                <>
+                  <span className="font-mono text-xs text-fg" title="The host's object name" data-testid="host-object-name">
+                    {host.name}
+                  </span>
+                  <span aria-hidden>·</span>
+                </>
+              )}
               <span className="font-mono text-xs">#{host.serverID}</span>
               <span aria-hidden>·</span>
               <ProviderLabel type={host.provider} kind={host.kind} />
@@ -199,13 +208,14 @@ function DeleteHostPanel({ host }: { host: HostDetail }) {
         onClose={() => setOpen(false)}
         busy={del.isPending}
         danger
-        title={`Delete ${host.name} from the inventory?`}
+        title={`Delete ${hostTitle(host)} from the inventory?`}
         confirmLabel="Delete"
         typeToConfirm={host.name}
+        typeToConfirmWhat="the host's object name"
         onConfirm={() =>
           del.mutate(host, {
             onSuccess: () => {
-              toast.success('Host deleted from the inventory', host.name);
+              toast.success('Host deleted from the inventory', hostTitle(host));
               void navigate(hostsListPath());
             },
             onError: (err) => {

@@ -274,10 +274,17 @@ there are, or how many match the filters (`Matching: 7 hosts`).
 
 ### The table
 
-Each row is a host. The **Host** column shows the host's name, the
-server's name at the provider and its ID, with a colored dot for the
-phase, a wrench for a host in maintenance and a spinner while an
-operation is pending or running. The other columns:
+Each row is a host. The **Host** column shows the host's title, which
+is the server's name at the provider, and under it the host's object
+name (`robot-main-2345678`, where it differs from the title) and the
+server's ID, with a colored dot for the phase, a wrench for a host in
+maintenance and a spinner while an operation is pending or running.
+Where the server's name is empty, the title is the object's name, which
+then shows once; a Robot server without a name has its number as its
+name. Two hosts can have one title, when two accounts each have a
+server of that name; the object's name tells them apart
+([host names](hosts.md#host-names-and-server-names)). The other
+columns:
 
 | Column | Shows |
 |---|---|
@@ -292,10 +299,13 @@ operation is pending or running. The other columns:
 | Price | per month, or per hour where the provider bills by the hour |
 | Last seen | when a listing last had the server |
 
-- Choose a host's name, or anywhere in its row, to open its page.
+- Choose a host's title, or anywhere in its row, to open its page.
+- Without a sort of your own, the hosts come by namespace, then by
+  title, ignoring case, then by object name: the API's order.
 - Choose a column's header to sort by it, again to reverse the order,
   a third time to stop. Hold Shift while you choose a header to sort
-  by a second column too. **Provider** sorts by the name it shows.
+  by a second column too. **Host** sorts by the title, then by the
+  object name; **Provider** sorts by the name it shows.
 - **Columns** shows and hides columns; **Reset to default** brings the
   default set back. The choice is kept in this browser.
 - Below the table: which rows you see (`1–50 of 120`), **Rows per
@@ -306,9 +316,9 @@ operation is pending or running. The other columns:
 
 The bar above the table narrows the list. Everything combines.
 
-- **Search** matches, ignoring case, part of the host's name, the
-  server's name or ID, its addresses, product, location, CPU model or
-  description. Press `/` to jump into it (when no other field has the
+- **Search** matches, ignoring case, part of the host's object name,
+  the server's name or ID, its addresses, product, location, CPU model
+  or description. Press `/` to jump into it (when no other field has the
   focus), Escape to clear it.
 - **Account**, **Provider**, **Location**, **Phase** and **Power**
   each choose one value, or all. **Provider** offers every provider
@@ -387,8 +397,9 @@ The bar runs each action on every selected host:
 - The label dialogs suggest the keys the selected hosts have. Keys
   under `meshi.zhurko.de/` are meshi's own and refused. A label set
   this way merges: other labels stay.
-- The power dialogs list the hosts (the first eight, then `… and 12
-  more`) and say what the action does. Power off and reboot open with
+- The power dialogs list the hosts by title, with the object's name in
+  brackets where it differs (the first eight, then `… and 12 more`),
+  and say what the action does. Power off and reboot open with
   the focus on **Cancel**. When some of the hosts are claimed by a
   cluster, the dialog says so and offers **Force it**; without it, the
   API refuses power actions on those hosts.
@@ -411,15 +422,19 @@ the safety rails around operations.
 
 ![The page of robot-main-2345672: the last operation, hardware from an SSH inspection with disks and network interfaces, the provider's details, the server's facts, maintenance and the description](images/ui-host.png)
 
-A host's page is `/hosts/<namespace>/<name>`, such as
-`/hosts/default/robot-main-2345672`. Above it, **Hosts** returns to
-the list as you left it, followed by the host's namespace.
+A host's page is `/hosts/<namespace>/<name>`, at the host's object
+name, such as `/hosts/default/robot-main-2345672`. Above it, **Hosts**
+returns to the list as you left it, followed by the host's namespace
+and its title.
 
-The header shows the host's name, phase, power, the status the
-provider reports (`provider: running`), the server's name and ID, the
-ISP and its product with the ISP's mark (`Hetzner Robot`), the account
-(a link to the account's hosts), product and location. Below it is the
-last operation.
+The header shows the host's title (the server's name, or the object's
+name where that is empty), its phase, power and the status the
+provider reports (`provider: running`). Under the title: the
+host's object name where it differs, the server's ID, the ISP and its
+product with the ISP's mark (`Hetzner Robot`), the account (a link to
+the account's hosts), product and location. Below it is the last
+operation. A server renamed at the ISP gets its new title at the next
+sync; the page's address stays.
 
 ### Operations
 
@@ -433,15 +448,19 @@ right ask meshi for an [operation](hosts.md#operations):
 | **Power on** | when the host is not on | no |
 | **Power off** | when the host is not off | yes |
 | **Reboot** | always | yes |
-| **⋮ → Power off (hard)…** | always | yes, and you type the host's name |
-| **⋮ → Reset…** | always | yes, and you type the host's name |
+| **⋮ → Power off (hard)…** | always | yes, and you type the host's object name |
+| **⋮ → Reset…** | always | yes, and you type the host's object name |
 
 ![The confirmation of a reset: it says what a reset does and wants the host's name typed](images/ui-confirm-reset.png)
 
-- The dialogs say what the action does to which server. Those that
-  switch off or reboot open with the focus on **Cancel**, so a stray
-  Enter does not confirm them. The button of a typed confirmation
-  stays off until the name is right.
+- The dialogs name the host by its title and say what the action does
+  to which server: its ID, its account and, where it differs from the
+  title, the host's object name. Those that switch off or reboot open
+  with the focus on **Cancel**, so a stray Enter does not confirm them.
+- A typed confirmation wants the host's object name, which is unique,
+  not its title, which may not be: the dialog says `Type the host's
+  object name robot-main-2345672 to confirm`. Its button stays off
+  until the name is right.
 - On a claimed host every power action asks, and offers **Force it**.
   Without `hosts.force` in the namespace the power buttons are off and
   say why.
@@ -496,7 +515,7 @@ brings new provider details and hardware facts with it.
 - **Timeline**: when the host came into the inventory, when its
   server was first and last seen, and when its details were read.
 - **Remove from inventory**: **Delete from inventory**, after you type
-  the host's name. The server is not touched; if the account still
+  the host's object name. The server is not touched; if the account still
   lists it, the next sync brings the host back as `Pending`, without
   your labels and description. A claimed host cannot be deleted.
   [Hosts](hosts.md#removing-a-host) has more.
@@ -506,7 +525,7 @@ them.
 
 Maintenance, the description and the labels need `hosts.update` in the
 host's namespace, and **Delete from inventory** `hosts.delete`. With
-none of them, the page shows `read-only` next to the host's name
+none of them, the page shows `read-only` next to the host's title
 (`You may not change hosts in namespace team-b`) and nothing to change.
 
 ### Labels
@@ -855,7 +874,7 @@ namespace of the host or account:
 - With one namespace chosen where you may change nothing, the hosts
   and accounts pages show `read-only` next to their title (`You may not
   change hosts in namespace team-b`); a host's page shows it next to
-  the host's name.
+  the host's title.
 - On the accounts page, **Sync now** needs `accounts.sync`, and
   **Pause**, **Resume**, **Edit**, **Delete** and **Add account** need
   `accounts.write`.
@@ -889,8 +908,11 @@ and the contrast ratios.
 - **Skip to content** is the first stop of Tab on every page.
 - `/` jumps into the hosts search; Escape clears it. Enter applies the
   label selector.
-- In a table, the host's name is a link; Tab reaches it, the copy
-  buttons, the checkboxes and the column headers, which sort.
+- In a table, the host's title is a link; Tab reaches it, the copy
+  buttons, the checkboxes and the column headers, which sort. A row's
+  checkbox is named after the title and, where it differs, the object
+  name (`Select worker-07 (robot-main-2345678)`), so two hosts of one
+  title stay apart.
 - Menus (**Columns**, **Labels**, **Power**, **⋮**) open with Enter,
   Space or the down arrow; the arrow keys, Home and End move, Escape
   closes.
@@ -902,7 +924,9 @@ and the contrast ratios.
   (not the times that tick), and the messages at the bottom right
   (errors as alerts). The live indicator is a status. Phase dots,
   icons and copy buttons have names, such as `Phase Available`, `In
-  maintenance` and `Copy IPv4 address of robot-main-2345673`.
+  maintenance` and `Copy IPv4 address of worker-07
+  (robot-main-2345678)`: a copy button in the table, like a row's
+  checkbox, names the host by its title and object name.
 - The pictures of Benihime are decoration (the text next to them says
   everything), except the sign-in scene, which has a description. So
   are the ISPs' marks: screen readers hear `Hetzner Robot`.

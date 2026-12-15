@@ -346,11 +346,15 @@ paths:
     get:
       operationId: listHosts
       tags: [hosts]
-      summary: The hosts, filtered, sorted by namespace and name.
+      summary: The hosts, filtered, sorted by namespace and server name.
       description: |
         The hosts of the namespaces where the caller holds `inventory.read`.
         Filters are exact matches and combine (AND); `phase`, `provider`,
         `location` and `power` take comma-separated lists.
+
+        The order is the UI's: by namespace, then by the server's name,
+        ignoring case, then by the object's name. A host with an empty
+        `serverName` sorts by its object name instead.
       x-meshi-permission: inventory.read
       parameters:
         - $ref: "#/components/parameters/NamespaceQuery"
@@ -2851,6 +2855,10 @@ components:
           type: string
         name:
           type: string
+          description: |
+            The object's name, `<account>-<serverID>`. It never changes and
+            is unique in the namespace: paths and type-to-confirm use it.
+          example: robot-main-2345678
         account:
           type: string
         provider:
@@ -2860,6 +2868,12 @@ components:
           type: string
         serverName:
           type: string
+          description: |
+            The server's name at the ISP, as the last sync read it; a Robot
+            server without a name has its number here. The UI names the host
+            by it, or by `name` where it is empty. Names may repeat across
+            accounts and change at the ISP.
+          example: fsn-worker-01
         kind:
           type: string
           example: bare-metal

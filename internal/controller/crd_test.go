@@ -7,12 +7,15 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/fakehetzner"
 )
 
 // dryRun creates obj with a server-side dry run: the API server checks it
@@ -121,5 +124,61 @@ func TestSpecRequired(t *testing.T) {
 	host["spec"] = map[string]any{"accountRef": map[string]any{"name": "robot-main"}, "serverID": "2345601"}
 	if err := s.dryRun(host); err != nil {
 		t.Errorf("a MeshiHost with a spec was refused: %v", err)
+	}
+}
+
+// TestHostServerNameSelectable: the CRD lets field selectors take a
+// host's server name (kubectl get mhost --field-selector
+// status.provider.serverName=web-1), which may repeat across accounts,
+// and no other status field.
+func TestHostServerNameSelectable(t *testing.T) {
+	s := needSuite(t)
+	ns := s.namespace(t)
+	server := func(id int64, name string) fakehetzner.CloudServer {
+		return fakehetzner.CloudServer{ID: id, Name: name, Type: "cx22", Location: "fsn1", IPv4: "198.51.100.40", IPv6Net: "2001:db8:c3:1::/64", Image: "debian-12"}
+	}
+	s.cloudAccount(t, ns, "cloud-main", []fakehetzner.CloudServer{server(52000101, "web-1"), server(52000102, "db-1")}, nil)
+	s.cloudAccount(t, ns, "cloud-b", []fakehetzner.CloudServer{server(52000201, "web-1")}, nil)
+
+	byServerName := func(name string) ([]string, error) {
+		var list v1alpha1.MeshiHostList
+		if err := s.c.List(context.Background(), &list, client.InNamespace(ns), client.MatchingFields{"status.provider.serverName": name}); err != nil {
+			return nil, err
+		}
+		var names []string
+		for _, h := range list.Items {
+			names = append(names, h.Name)
+		}
+		slices.Sort(names)
+		return names, nil
+	}
+	// The names that match first: once they have, all three hosts exist.
+	for _, want := range []struct {
+		name  string
+		hosts []string
+	}{
+		{"web-1", []string{v1alpha1.HostName("cloud-b", "52000201"), v1alpha1.HostName("cloud-main", "52000101")}},
+		{"db-1", []string{v1alpha1.HostName("cloud-main", "52000102")}},
+	} {
+		eventually(t, "hosts of server name "+want.name, func() error {
+			got, err := byServerName(want.name)
+			if err != nil {
+				return err
+			}
+			if !slices.Equal(got, want.hosts) {
+				return fmt.Errorf("hosts %v, want %v", got, want.hosts)
+			}
+			return nil
+		})
+	}
+	// A name no server has finds none of them.
+	if got, err := byServerName("web-2"); err != nil || len(got) != 0 {
+		t.Errorf("hosts of server name web-2: %v, %v, want none", got, err)
+	}
+
+	var list v1alpha1.MeshiHostList
+	err := s.c.List(context.Background(), &list, client.InNamespace(ns), client.MatchingFields{"status.phase": "Available"})
+	if err == nil || !strings.Contains(err.Error(), "field label not supported") {
+		t.Errorf("a field selector on status.phase: %v, want field label not supported", err)
 	}
 }
