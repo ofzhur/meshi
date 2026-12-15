@@ -476,7 +476,8 @@ with its type and default; `make chart-docs` writes it from
 
 ## How the chart is checked
 
-`make chart-check` (CI runs it with Helm 3 and Helm 4) lints the chart,
+`make chart-check` (CI runs it with Helm 4 on every pull request, the
+full checks with Helm 3 as well) lints the chart,
 renders it with every value set in `charts/meshi/ci/` and validates the
 result with kubeconform against Kubernetes' schemas, the
 `MeshiAccount` against its CRD's schema, checks what each value set must

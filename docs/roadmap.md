@@ -35,6 +35,7 @@ wait for them:
 | [Monitoring and self-recovery](#monitoring-and-self-recovery) | vital signs from a central monitoring system; power-cycling hung servers and alerts, off by default; once add-ons work | planned |
 | [Step 3](#step-3-more-providers) | more ISPs: OVHcloud, DigitalOcean, Linode, Vultr, PXE | planned |
 | [ISP firewalls](#isp-firewalls) | firewall profiles at the ISP, attached to hosts; needs a design of its own | later |
+| [Kyverno policies](#policies-with-kyverno) | optional guardrails next to Vault: no Secrets where Vault keeps them, signed images, policy reports for audits; a policy add-on for the clusters meshi provisions | later |
 | [Later](#later) | other ideas, hardware health among them | later |
 
 ## Step 1: the inventory (this version)
@@ -487,7 +488,8 @@ management cluster to a working meshi: Vault or OpenBao in the cluster
 or by side, meshi installed with clusterctl or Helm and wired to Vault,
 sign-in through an identity provider, the first accounts and their
 keys, and, once step 2 works, the first cluster. It comes with phase
-1, is kept true by running it in CI as the kind test runs today, and
+1, is kept true by running it in the [full
+checks](development.md#ci) as the kind test runs today, and
 grows with each stage. Today the pieces are spread over [getting
 started](getting-started.md), [installation](install.md), [Cluster
 API](cluster-api.md) and [authentication](authentication.md), and
@@ -900,8 +902,8 @@ Kamaji brings CoreDNS, kube-proxy and konnectivity and nothing else
 ([Cluster API](cluster-api.md#step-2-a-cluster-from-the-inventory-planned)).
 The plan: meshi installs, configures, upgrades and removes add-ons on
 its clusters: the CNI, DNS, authentication, backups, ingress
-controllers and Cloudflare, and others such as certificates and the
-cloud controller manager. Which project fills each, external-dns,
+controllers and Cloudflare, and others such as certificates, the cloud
+controller manager and [policies](#policies-with-kyverno). Which project fills each, external-dns,
 Velero, cert-manager or Cloudflare's tunnels for example, is to be
 chosen.
 
@@ -1106,6 +1108,77 @@ For the design:
   ports](cluster-api.md#addresses-and-ports)). Deleting a Robot
   firewall lets everything in
   ([hrobot-rs](https://github.com/MathiasPius/hrobot-rs/blob/be17195557e982f537cfe7eaa3564ea3ae96489a/src/api/firewall/mod.rs#L197-L202)).
+
+### Policies with Kyverno
+
+[Kyverno](https://kyverno.io) is a policy engine for Kubernetes. It runs
+as an admission webhook
+([Kyverno](https://github.com/kyverno/website/blob/82cc3559cdfb6637cbfeaf2a41c92920af99df42/src/content/docs/docs/introduction/how-kyverno-works.md#L11)); its
+policies, written in CEL since Kyverno 1.20 retired `ClusterPolicy`
+([1.20](https://github.com/kyverno/website/blob/82cc3559cdfb6637cbfeaf2a41c92920af99df42/src/content/blog/announcing-kyverno-release-1.20/index.md#L29-L51)),
+validate, mutate, generate and delete objects and verify images
+([policy types](https://github.com/kyverno/website/blob/82cc3559cdfb6637cbfeaf2a41c92920af99df42/src/content/docs/docs/policy-types/overview.md#L12-L22)), and
+it records the results in policy reports
+([reports](https://github.com/kyverno/website/blob/82cc3559cdfb6637cbfeaf2a41c92920af99df42/src/content/docs/docs/guides/reports.md#L8-L10)). It keeps no secrets,
+which is [Vault's](#then-secrets-in-vault) job, and it cannot stop
+anyone reading one: admission control sees writes, not get, list or
+watch
+([Kubernetes](https://github.com/kubernetes/website/blob/c315b7c4ff95a2967e21efa395742d9ce8b7ab2d/content/en/docs/reference/access-authn-authz/admission-controllers.md#L34-L38)).
+RBAC and Vault decide who reads.
+
+The idea, optional and off by default, once Vault and the add-ons work:
+
+- **Guardrails in the management cluster.** Policies that come with
+  meshi, for installations that run Kyverno: none of meshi's own
+  Secrets (ISP credentials, SSH keys, sign-in secrets, API tokens) once
+  Vault holds them, while Helm's release records and Cluster API's
+  Secrets stay; meshi's own images only;
+  and the checks meshi's API makes today (a claimed host is not
+  deleted, system labels stay meshi's) for kubectl and GitOps too, the
+  admission webhooks idea above.
+- **Signed images.** The release workflow signs the image it pushes,
+  next to the provenance and SBOM it attaches today, so that a policy
+  can admit meshi's own images only
+  ([image validation](https://github.com/kyverno/website/blob/82cc3559cdfb6637cbfeaf2a41c92920af99df42/src/content/docs/docs/policy-types/image-validating-policy.mdx#L91-L96)).
+- **Evidence for audits.** Policy reports say which objects pass the
+  policies and which fail, as they are now, not as a history: meshi
+  shows them, and keeps or exports them over time as evidence for ISO
+  27001, ISO 27017 and PCI DSS audits, next to Vault's audit log.
+- **On the clusters meshi provisions.** Kyverno as an
+  [add-on](#add-ons), with a set of policies per cluster (image
+  signatures, required labels, a team's own rules), installed and
+  upgraded like the other add-ons. The Pod Security Standards need no
+  Kyverno: Kubernetes enforces them per namespace
+  ([Pod Security Admission](https://github.com/kubernetes/website/blob/c315b7c4ff95a2967e21efa395742d9ce8b7ab2d/content/en/docs/concepts/security/pod-security-admission.md#L15-L24)).
+
+Open:
+
+- **Kyverno, or Kubernetes' own admission policies** for the rules
+  meshi ships? ValidatingAdmissionPolicy (stable since 1.30) and
+  MutatingAdmissionPolicy (stable since 1.36) run CEL in the API server,
+  with nothing to install
+  ([validating](https://github.com/kubernetes/website/blob/c315b7c4ff95a2967e21efa395742d9ce8b7ab2d/content/en/docs/reference/access-authn-authz/validating-admission-policy.md#L12),
+  [mutating](https://github.com/kubernetes/website/blob/c315b7c4ff95a2967e21efa395742d9ce8b7ab2d/content/en/docs/reference/command-line-tools-reference/feature-gates/MutatingAdmissionPolicy.md#L8-L19)).
+  Kyverno would then be for what those cannot do: image signatures,
+  generated objects and reports. And OPA Gatekeeper, for those who run
+  it already?
+- **How to sign.** cosign without keys writes a certificate naming the
+  repository and the workflow
+  ([Fulcio](https://github.com/sigstore/fulcio/blob/a804507cf0b2b7fa39975465da034caf4a0d32e3/config/identity/config.yaml#L299-L322))
+  into Sigstore's public transparency log, for good
+  ([cosign](https://github.com/sigstore/cosign/blob/0958676c7dda55b65384b38942fa787780d22e15/README.md#L95-L100)),
+  which matters while the repository is private. GitHub's artifact
+  attestations in a private repository use GitHub's Sigstore instance,
+  which has no transparency log
+  ([GitHub](https://github.com/github/docs/blob/2304d40f5228d27e67254131817638a885e00c96/content/actions/concepts/security/artifact-attestations.md#L30));
+  which plans offer them is to be checked.
+- **Which policies come with meshi**, and whether they start in audit
+  mode or enforce.
+- **No generated Secrets.** Copying Secrets with a policy needs
+  Kyverno's background controller to be allowed Secrets, which its
+  defaults leave out
+  ([Kyverno](https://github.com/kyverno/website/blob/82cc3559cdfb6637cbfeaf2a41c92920af99df42/src/content/docs/docs/installation/customization.md#L269)), and
+  spreads copies of them; meshi's policies make none.
 
 ## See also
 

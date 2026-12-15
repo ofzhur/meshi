@@ -238,7 +238,7 @@ $ cd ui && npm run dev
 - **Fuzzing**: the parsers of sign-in (`auth.yaml`, the authorization
   header, cookies and session records, passwords, recovery codes,
   TOTP, IDs) and of the API (the Host check, request paths) have fuzz
-  targets. CI runs each for 30 seconds on pushes to `main`; locally,
+  targets. The [full checks](#ci) run each for 30 seconds; locally,
   one at a time:
 
   ```console
@@ -249,8 +249,8 @@ $ cd ui && npm run dev
   regression test.
 - **UI** (`make ui-test`): Vitest and Testing Library, the API mocked.
 - **End to end** (`make ui-e2e`): Playwright drives Chromium against the
-  dev stack. Once: `cd ui && npx playwright install chromium` (CI adds
-  `--with-deps` for the system libraries). `make ui-e2e` runs the
+  dev stack. Once: `cd ui && npx playwright install chromium` (the
+  full checks add `--with-deps` for the system libraries). `make ui-e2e` runs the
   inventory suite against a dev server with the shared tokens only;
   `E2E_SUITE=auth make ui-e2e` runs the sign-in suites
   (`ui/e2e/auth-*.spec.ts`) against four servers on ports 18081
@@ -299,7 +299,7 @@ Dockerfile's otherwise empty stage `ump`.
 The base images (`node:22-alpine`, `golang:1.26`,
 `gcr.io/distroless/static:nonroot`) are pinned by the digest of their
 multi-arch index, so a build uses the same images until the `Dockerfile`
-changes. Dependabot (`.github/dependabot.yml`) opens weekly pull
+changes. Dependabot (`.github/dependabot.yml`) opens monthly pull
 requests with new digests, and with updates of the actions, the Go
 modules and the UI's npm packages. A new Go or Node.js version is
 updated by hand. Dependabot cannot resolve the Go modules while `go.mod`
@@ -307,37 +307,81 @@ replaces ump with `../ump`.
 
 ## CI
 
-`.github/workflows/ci.yml` runs on pull requests and on `main`:
+CI is kept small, because every run costs minutes.
+
+`.github/workflows/ci.yml` runs on pull requests, in one job, Check:
+gofmt, `go vet`, `make test` (envtest, `internal/authtest` and
+`TestChartValueSets` included, the last two checked not to be skipped),
+the UI (`npm ci`, lint, type-check, tests, build), `make build`, and the
+chart with Helm 4 (`make chart-check`, the chart's README up to date,
+`make release-manifests` validated with kubeconform). Each group of
+checks runs even when an earlier one failed, so one run reports every
+failure. It does not run:
+
+- for a draft pull request; it runs once the draft is marked ready, so
+  open one as a draft while you still push to it;
+- for a pull request that changes only documentation: files under
+  `docs/`, Markdown files and `LICENSE` (a change to the chart's README,
+  which `make chart-docs` writes, still runs it);
+- on pushes to `main`. Each pull request was checked against `main` as
+  it was at its last push, so two that pass alone can still break `main`
+  together; the next pull request's Check, or the full checks run on
+  `main` after a series of merges, shows it.
+
+`.github/workflows/full.yml`, the full checks, runs that job and the
+rest:
 
 | Job | What |
 |---|---|
-| Go | gofmt, `go vet`, envtest binaries, `make test` (with `internal/authtest`), `make build` |
-| UI | `npm ci`, lint, type-check, tests, build |
-| Helm (Helm 3 and 4) | `make chart-check`, the chart's README up to date, `make release-manifests` validated with kubeconform |
-| Fuzz | each fuzz target for 30 seconds, on pushes to `main` only; failing inputs kept |
+| CI | the job above |
+| Helm (v3.22.2) | `make chart-check` and the clusterctl components with Helm 3 |
+| Fuzz | each fuzz target for 30 seconds; failing inputs kept |
 | Install into kind | `make kind-test` |
-| Image | the image for linux/amd64 and linux/arm64, not pushed |
+| Image | the image for linux/amd64 and linux/arm64, not pushed; left out in a release, which builds it right after |
 | UI end to end | the inventory suite in Chromium, the report kept on failure |
 | UI sign-in end to end | `E2E_SUITE=auth make ui-e2e`, once each in Chromium, Firefox and WebKit |
 
-Actions are pinned to commit SHAs. The workflow's token may only read
-the repository (`permissions: contents: read`), and checkouts do not
-keep it (`persist-credentials: false`), so a later step cannot push
-with it.
+They run on request, on any branch: in the Actions tab, "Full checks",
+"Run workflow", or
+
+```console
+$ gh workflow run full.yml --ref <branch>
+```
+
+Run them on a pull request that changes the UI's flows, sign-in, the
+chart's installation, the `Dockerfile`, or the workflows and the actions
+they use (Dependabot's updates of the actions included), before it
+merges. A release runs them before it publishes anything
+([releasing](#releasing)); the actions only a release uses run only
+there, so a pre-release tag (`vX.Y.Z-rc.N`) tries them first.
+
+The caches of Go modules and builds and of npm packages that a run on
+`main` saves serve every pull request; those a pull request saves serve
+only that pull request. Running the full checks on `main` now and then,
+after a dependency update for example, keeps CI's job fast.
+
+Every job has a timeout (5 to 30 minutes), so that a job that hangs does
+not run for GitHub's default of six hours. Actions are pinned to commit
+SHAs. The workflows' token may only read the repository (`permissions:
+contents: read`; the release jobs that publish may also write packages
+and releases), and checkouts do not keep it (`persist-credentials:
+false`), so a later step cannot push with it.
 
 ## Releasing
 
 A release is a tag `vX.Y.Z` (or `vX.Y.Z-rc.N`, a pre-release) on
 `main`. `.github/workflows/release.yml` then:
 
-1. builds and pushes the image `ghcr.io/ofzhur/meshi` for linux/amd64
+1. checks that `go.mod` requires a published ump, and runs the [full
+   checks](#ci) on the tag; nothing is published unless both pass;
+2. builds and pushes the image `ghcr.io/ofzhur/meshi` for linux/amd64
    and linux/arm64, tagged `vX.Y.Z`, `X.Y.Z` and `X.Y`, with provenance
    and an SBOM;
-2. packages the chart with version and appVersion `X.Y.Z` and pushes it
+3. packages the chart with version and appVersion `X.Y.Z` and pushes it
    to `oci://ghcr.io/ofzhur/charts/meshi`;
-3. renders clusterctl's `infrastructure-components.yaml` and copies
+4. renders clusterctl's `infrastructure-components.yaml` and copies
    `metadata.yaml` (`make release-manifests`);
-4. creates the GitHub release with those two files and the chart's
+5. creates the GitHub release with those two files and the chart's
    package, and notes generated from the pull requests.
 
 Before tagging:

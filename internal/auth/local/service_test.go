@@ -1775,23 +1775,25 @@ func TestRunnables(t *testing.T) {
 		defer close(done)
 		_ = boot.Start(ctx)
 	}()
-	deadline := time.Now().Add(5 * time.Second)
+	// The user comes first, the bootstrap secret once the password is
+	// hashed: the bootstrapper stops only when both are there.
+	deadline := time.Now().Add(30 * time.Second)
+	var data map[string][]byte
 	for {
 		var u authv1alpha1.MeshiUser
 		if err := e.c.Get(e.ctx, client.ObjectKey{Namespace: testNS, Name: "admin"}, &u); err == nil {
-			break
+			if _, d, err := e.store.Get(e.ctx, e.svc.bootstrapRef(), ""); err == nil {
+				data = d
+				break
+			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("the bootstrapper made no user")
+			t.Fatal("the bootstrapper made no user, or no bootstrap secret")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	cancel()
 	<-done
-	_, data, err := e.store.Get(e.ctx, e.svc.bootstrapRef(), "")
-	if err != nil {
-		t.Fatal(err)
-	}
 	e.secret(string(data[KeyPassword]))
 	ctx, cancel = context.WithCancel(e.ctx)
 	cancel()

@@ -18,7 +18,7 @@
 # The base images are pinned by the digest of their multi-arch index; the
 # tag is there for readers. A build uses the same images until a digest
 # here changes, and Dependabot (.github/dependabot.yml) proposes new ones
-# weekly. The references are written out, not built from ARGs, because
+# monthly. The references are written out, not built from ARGs, because
 # Dependabot only updates literal ones: to build with another Go or
 # Node.js, change the FROM line.
 

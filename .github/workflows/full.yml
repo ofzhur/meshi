@@ -1,0 +1,265 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# The full checks of meshi: CI's job (ci.yml), and what is too long or
+# too broad for every pull request: the chart with Helm 3, the install
+# into kind, the image for linux/amd64 and linux/arm64, the UI's
+# end-to-end tests (the inventory suite in Chromium, the sign-in suites
+# in Chromium, Firefox and WebKit), and each fuzz target for 30 seconds.
+#
+# They run on request, on any branch: Actions, "Full checks", "Run
+# workflow", or `gh workflow run full.yml --ref <branch>`. The release
+# workflow runs them before it publishes anything.
+
+name: Full checks
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+# A literal prefix: called from release.yml, github.workflow is the
+# caller's name, and the same group as the caller's would cancel it.
+concurrency:
+  group: full-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+    working-directory: meshi
+
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  helm3:
+    name: Helm (v3.22.2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # No job pushes: keep the token out of .git/config (and out of
+          # build contexts and caches).
+          persist-credentials: false
+          path: meshi
+      - uses: ./meshi/.github/actions/checkout-ump
+        with:
+          ref: ${{ vars.UMP_REF || 'main' }}
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: meshi/go.mod
+          cache-dependency-path: meshi/go.sum
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          version: v3.22.2
+      - name: Lint, render with each value set and validate (kubeconform), CRDs up to date
+        run: make chart-check
+      - name: clusterctl components
+        run: |
+          make release-manifests
+          make tool-kubeconform
+          kubeconform=$(command -v kubeconform || echo bin/kubeconform)
+          "$kubeconform" -strict -ignore-missing-schemas -summary -kubernetes-version 1.34.0 out/infrastructure-components.yaml
+
+  fuzz:
+    name: Fuzz
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # No job pushes: keep the token out of .git/config (and out of
+          # build contexts and caches).
+          persist-credentials: false
+          path: meshi
+      - uses: ./meshi/.github/actions/checkout-ump
+        with:
+          ref: ${{ vars.UMP_REF || 'main' }}
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: meshi/go.mod
+          cache-dependency-path: meshi/go.sum
+      - name: Each fuzz target for 30 s
+        run: |
+          # go test -fuzz takes one target of one package at a time.
+          targets=$(git grep -nE '^func Fuzz[A-Za-z0-9_]+\(' -- '*_test.go' |
+            sed -E 's/^([^:]+):[0-9]+:func (Fuzz[A-Za-z0-9_]+)\(.*/\1 \2/')
+          [[ -n $targets ]] || { echo "::error::no fuzz targets found"; exit 1; }
+          failed=0
+          while read -r file name; do
+            dir=$(dirname "$file")
+            echo "::group::$name (./$dir)"
+            if ! go test -run '^$' -fuzz "^$name\$" -fuzztime 30s "./$dir"; then
+              echo "::error file=$file::$name failed; the failing input is in $dir/testdata/fuzz/$name"
+              failed=1
+            fi
+            echo "::endgroup::"
+          done <<<"$targets"
+          exit "$failed"
+      - name: Failing inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: fuzz-failing-inputs
+          path: meshi/**/testdata/fuzz/
+          if-no-files-found: ignore
+          retention-days: 30
+
+  kind:
+    name: Install into kind
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # No job pushes: keep the token out of .git/config (and out of
+          # build contexts and caches).
+          persist-credentials: false
+          path: meshi
+          fetch-depth: 0
+      - uses: ./meshi/.github/actions/checkout-ump
+        with:
+          ref: ${{ vars.UMP_REF || 'main' }}
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: meshi/go.mod
+          cache-dependency-path: meshi/go.sum
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          version: v4.3.3
+      # The pinned kind, not the runner image's: that one may be another
+      # version (and has crashed loading images).
+      - name: kind
+        run: GOBIN="$RUNNER_TEMP/bin" go install sigs.k8s.io/kind@v0.33.0
+      - name: Build the image, install the chart, helm test, upgrade, uninstall
+        run: make kind-test KIND="$RUNNER_TEMP/bin/kind"
+
+  docker:
+    name: Image
+    # Not in a release (release.yml runs on a tag push, and the called
+    # workflow sees that event), which builds and pushes the same image
+    # right after these checks. A run on request builds it, on a tag too.
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # No job pushes: keep the token out of .git/config (and out of
+          # build contexts and caches).
+          persist-credentials: false
+          path: meshi
+          fetch-depth: 0
+      - id: ump
+        uses: ./meshi/.github/actions/checkout-ump
+        with:
+          ref: ${{ vars.UMP_REF || 'main' }}
+      - id: version
+        run: echo "version=$(git describe --tags --always --dirty)" >>"$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Build linux/amd64 and linux/arm64 (no push)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: meshi
+          build-contexts: ${{ steps.ump.outputs.build-contexts }}
+          platforms: linux/amd64,linux/arm64
+          push: false
+          build-args: VERSION=${{ steps.version.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  e2e:
+    name: UI end to end
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # No job pushes: keep the token out of .git/config (and out of
+          # build contexts and caches).
+          persist-credentials: false
+          path: meshi
+      - uses: ./meshi/.github/actions/checkout-ump
+        with:
+          ref: ${{ vars.UMP_REF || 'main' }}
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: meshi/go.mod
+          cache-dependency-path: meshi/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: meshi/ui/package-lock.json
+      - name: UI dependencies and build (the dev server embeds it)
+        run: make ui-deps ui-build
+      - name: Playwright's Chromium
+        working-directory: meshi/ui
+        run: npx playwright install --with-deps chromium
+      - name: Playwright against hack/devserver
+        run: make ui-e2e
+      - name: Playwright report
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: playwright-report
+          path: |
+            meshi/ui/playwright-report/
+            meshi/ui/test-results/
+          retention-days: 7
+
+  e2e-auth:
+    name: UI sign-in end to end (${{ matrix.browser }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    env:
+      BROWSER: ${{ matrix.browser }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # No job pushes: keep the token out of .git/config (and out of
+          # build contexts and caches).
+          persist-credentials: false
+          path: meshi
+      - uses: ./meshi/.github/actions/checkout-ump
+        with:
+          ref: ${{ vars.UMP_REF || 'main' }}
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: meshi/go.mod
+          cache-dependency-path: meshi/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: meshi/ui/package-lock.json
+      - name: UI dependencies and build (the dev servers embed it)
+        run: make ui-deps ui-build
+      - name: Playwright's browser
+        working-directory: meshi/ui
+        run: npx playwright install --with-deps "$BROWSER"
+      # The sign-in suites (ui/e2e/auth-*.spec.ts): sessions, local users,
+      # the fake identity providers, idle sign-out, administration, CSRF,
+      # and auth mode none behind a proxy; four dev servers.
+      - name: Playwright sign-in suites against hack/devserver
+        run: E2E_SUITE=auth E2E_BROWSERS="$BROWSER" make ui-e2e
+      - name: Playwright report
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: playwright-auth-report-${{ matrix.browser }}
+          # test-results/servers/ holds the dev servers' audit logs.
+          path: |
+            meshi/ui/playwright-report/
+            meshi/ui/test-results/
+          retention-days: 7

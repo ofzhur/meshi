@@ -2,8 +2,10 @@
 # Author: Oleg Zhurko <oleg@zhurko.de>
 # SPDX-License-Identifier: Apache-2.0
 
-# Weekly update pull requests for the Dockerfile's base images, the
-# GitHub actions, the Go modules and the web UI's npm packages.
+# Monthly update pull requests for the Dockerfile's base images, the
+# GitHub actions, the Go modules and the web UI's npm packages: monthly
+# rather than weekly, because each pull request runs CI. Security updates
+# do not wait for this schedule.
 
 version: 2
 updates:
@@ -15,7 +17,7 @@ updates:
   - package-ecosystem: docker
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     ignore:
       - dependency-name: node
         update-types: ["version-update:semver-major"]
@@ -32,7 +34,7 @@ updates:
       - /
       - /.github/actions/checkout-ump
     schedule:
-      interval: weekly
+      interval: monthly
     groups:
       actions:
         patterns: ["*"]
@@ -44,7 +46,7 @@ updates:
   - package-ecosystem: gomod
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     groups:
       go-minor-and-patch:
         update-types: ["minor", "patch"]
@@ -54,7 +56,7 @@ updates:
   - package-ecosystem: npm
     directory: /ui
     schedule:
-      interval: weekly
+      interval: monthly
     groups:
       ui-minor-and-patch:
         update-types: ["minor", "patch"]

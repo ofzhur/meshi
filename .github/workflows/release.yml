@@ -5,7 +5,8 @@
 # Release of a tag v*: the multi-arch image ghcr.io/ofzhur/meshi, the Helm
 # chart oci://ghcr.io/ofzhur/charts/meshi, and a GitHub release with
 # clusterctl's infrastructure-components.yaml and metadata.yaml and the
-# chart's package. docs/development.md#releasing says how to cut one.
+# chart's package, once the full checks (full.yml) pass on the tag.
+# docs/development.md#releasing says how to cut one.
 
 name: Release
 
@@ -31,12 +32,11 @@ env:
   HELM_VERSION: v4.3.3
 
 jobs:
-  image:
-    name: Image
+  # First, so that a tag made too early stops before the full checks.
+  ump:
+    name: go.mod requires a published ump
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -50,6 +50,27 @@ jobs:
             echo "::error::go.mod replaces github.com/ofzhur/ump; drop the replace and require a released ump before tagging (docs/development.md#releasing)"
             exit 1
           fi
+
+  checks:
+    name: Full checks
+    needs: ump
+    uses: ./.github/workflows/full.yml
+
+  image:
+    name: Image
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # No job pushes: keep the token out of .git/config (and out of
+          # build contexts and caches).
+          persist-credentials: false
+          path: meshi
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
@@ -84,6 +105,7 @@ jobs:
     name: Chart and GitHub release
     needs: image
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
       packages: write
