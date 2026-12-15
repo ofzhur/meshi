@@ -98,13 +98,24 @@ install_args=(
 )
 
 # api ARGS...: an HTTP request from inside the cluster (curl in a pod), its
-# status code on stdout.
+# status code on stdout (000 when curl got no answer). The pod runs to its
+# end and its log is read once: kubectl run -i falls back to the log when
+# it cannot attach, and then printed the code twice.
 api() {
-	local name=api-check-$RANDOM
-	kubectl -n "$NS" run "$name" --quiet --rm -i --restart=Never \
+	local name=api-check-$RANDOM phase=
+	kubectl -n "$NS" run "$name" --restart=Never \
 		--image="$CURL_IMAGE" --image-pull-policy=Never \
 		--overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":65532,"seccompProfile":{"type":"RuntimeDefault"}}}}' \
-		--command -- curl -s -o /dev/null -w '%{http_code}' --retry 5 --retry-connrefused "$@"
+		--command -- curl -s -o /dev/null -w '%{http_code}' --retry 5 --retry-connrefused "$@" >/dev/null ||
+		fail "kubectl run $name failed"
+	for _ in $(seq 120); do
+		phase=$(kubectl -n "$NS" get pod "$name" -o 'jsonpath={.status.phase}')
+		[[ $phase == Succeeded || $phase == Failed ]] && break
+		sleep 1
+	done
+	[[ $phase == Succeeded || $phase == Failed ]] || fail "the pod $name did not finish in 2 minutes (phase ${phase:-unknown})"
+	kubectl -n "$NS" logs "$name"
+	kubectl -n "$NS" delete pod "$name" --wait=false >/dev/null
 }
 
 token() {
