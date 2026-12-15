@@ -218,11 +218,32 @@ func (in *installation) sentinel(label, kind string) string {
 }
 
 // newPassword is a new password, registered as a secret. It cannot be a
-// sentinel: the password policy refuses one that contains "meshi".
+// sentinel: the password policy refuses one that contains "meshi". Its
+// letters and digits alternate, because the policy also refuses one that
+// contains the user name, and a run of random letters held a user name
+// of three letters (uma, vic) now and then.
 func (in *installation) newPassword(label string) string {
-	v := "pw-" + randomString(28) + "-7Q"
+	v := "pw-" + alternating(28) + "-7Q"
 	in.secret(label, v)
 	return v
+}
+
+// alternating is n random characters, a letter then a digit: no two
+// letters in a row.
+func alternating(n int) string {
+	const letters, digits = "abcdefghijklmnopqrstuvwxyz", "0123456789"
+	r := make([]byte, n)
+	if _, err := rand.Read(r); err != nil {
+		panic(err)
+	}
+	for i := range r {
+		if i%2 == 0 {
+			r[i] = letters[int(r[i])%len(letters)]
+		} else {
+			r[i] = digits[int(r[i])%len(digits)]
+		}
+	}
+	return string(r)
 }
 
 // createSecret creates a Secret in meshi's namespace.
