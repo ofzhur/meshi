@@ -181,6 +181,38 @@ func TestDefaults(t *testing.T) {
 
 // TestExplicitZero: a setting given as 0 keeps it, where 0 is in range,
 // and is refused where it is not; it is never taken for the default.
+// TestEmptyListsLeftOut: an empty list or map the file may leave out
+// parses as left out, so the file written back parses the same (the
+// fuzz target found "roleBindings: []"). Lists the file must have stay.
+func TestEmptyListsLeftOut(t *testing.T) {
+	c, err := Parse([]byte(withProviders(provider("x", oidcOK, "extraScopes: []", "requireACR: []", "extraAuthParams: {}")) +
+		"allowedHosts: []\ntrustedProxies: []\nroleBindings: []\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := c.File
+	if f.AllowedHosts != nil || f.TrustedProxies != nil || f.RoleBindings != nil {
+		t.Errorf("allowedHosts %#v, trustedProxies %#v, roleBindings %#v", f.AllowedHosts, f.TrustedProxies, f.RoleBindings)
+	}
+	p := f.IdentityProviders[0]
+	if p.ExtraScopes != nil || p.RequireACR != nil || p.ExtraAuthParams != nil {
+		t.Errorf("extraScopes %#v, requireACR %#v, extraAuthParams %#v", p.ExtraScopes, p.RequireACR, p.ExtraAuthParams)
+	}
+	if p.OIDC == nil || len(p.OIDC.AllowedGroups) != 1 {
+		t.Errorf("oidc %+v", p.OIDC)
+	}
+	// identityProviders: [] is no providers
+	if c, err := Parse([]byte(minimalFile + "identityProviders: []\n")); err != nil {
+		t.Errorf("identityProviders: []: %v", err)
+	} else if c.File.IdentityProviders != nil {
+		t.Errorf("identityProviders: [] parses to %#v", c.File.IdentityProviders)
+	}
+	// a list the file must have keeps its emptiness, and is refused
+	if _, err := Parse([]byte(withProviders(provider("x", "google: {domains: []}")))); err == nil {
+		t.Error("google with domains: [] is accepted")
+	}
+}
+
 func TestExplicitZero(t *testing.T) {
 	c := mustParse(t, minimalFile+"users: {inactiveAfter: 0s}\nlocal:\n  enabled: true\n  password: {history: 0, maxAge: 0s}\n  mfa: {required: false}\ntokens: {uiSignIn: false}\n")
 	if c.File.Users.InactiveAfter.Duration != 0 || c.File.Local.Password.History != 0 || c.MFARequired() || c.UISignIn() {

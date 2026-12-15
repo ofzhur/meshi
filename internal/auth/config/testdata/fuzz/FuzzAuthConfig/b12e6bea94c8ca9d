@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("apiVersion: auth.meshi.zhurko.de/v1alpha1\nkind: AuthConfig\n#0000000000000000000\nroleBindings: []")

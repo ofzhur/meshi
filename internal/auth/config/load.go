@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -111,7 +112,45 @@ func decodeFile(data []byte) (*AuthConfig, map[string]any, error) {
 		}
 		return nil, nil, errors.Join(errs...)
 	}
+	dropEmpty(reflect.ValueOf(&f).Elem())
 	return &f, raw, nil
+}
+
+// dropEmpty sets each empty list and map that its JSON tag marks
+// omitempty to nil, in v and in everything v holds. Written back, such
+// a field is left out and reads as nil, so the file means the same
+// either way: "roleBindings: []" is no bindings, as is no roleBindings.
+// Nothing in meshi tells the two apart.
+func dropEmpty(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.Pointer:
+		if !v.IsNil() {
+			dropEmpty(v.Elem())
+		}
+	case reflect.Slice:
+		for i := range v.Len() {
+			dropEmpty(v.Index(i))
+		}
+	case reflect.Struct:
+		t := v.Type()
+		for i := range t.NumField() {
+			field, fv := t.Field(i), v.Field(i)
+			if !field.IsExported() {
+				continue
+			}
+			if k := fv.Kind(); (k == reflect.Slice || k == reflect.Map) && !fv.IsNil() && fv.Len() == 0 && omitEmpty(field) {
+				fv.SetZero()
+				continue
+			}
+			dropEmpty(fv)
+		}
+	}
+}
+
+// omitEmpty says whether a field's JSON tag has the omitempty option.
+func omitEmpty(f reflect.StructField) bool {
+	_, opts, _ := strings.Cut(f.Tag.Get("json"), ",")
+	return slices.Contains(strings.Split(opts, ","), "omitempty")
 }
 
 // durationPaths are the durations of the file, besides each provider's
