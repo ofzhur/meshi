@@ -131,6 +131,12 @@ type Options struct {
 	// cache holds); empty: all. Accounts are created there only, and
 	// reads of other namespaces find nothing.
 	WatchNamespaces []string
+	// MultiNamespace has Info say multiNamespace to every caller, so
+	// that the UI shows namespaces even while one is in use
+	// (--multi-namespace). Without it, Info says so when WatchNamespaces
+	// has several, or when the caller reads accounts or hosts in several.
+	// Presentation only: the API takes and answers namespaces either way.
+	MultiNamespace bool
 	// DefaultSyncInterval is an account's sync interval when it sets
 	// none (15m).
 	DefaultSyncInterval time.Duration
@@ -229,6 +235,12 @@ type Server struct {
 	addr   net.Addr
 	// started is set once Start runs.
 	started atomic.Bool
+
+	// inUse are the namespaces with accounts or hosts that Info found
+	// last, comma-separated, so that a change to several is logged once.
+	// inUseMu is held while Info reads them from the cache and logs.
+	inUseMu sync.Mutex
+	inUse   string
 }
 
 // siteConfig is what the server takes from auth.yaml besides the hosts,

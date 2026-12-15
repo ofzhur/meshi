@@ -142,10 +142,13 @@ credential is an API token of that project.
 
 1. In the UI, open **Accounts → Add account**.
 2. Choose **Hetzner Cloud** (`hetzner-cloud`), then **Next**.
-3. Name the account `cloud-main`, and keep the namespace `default`. An
-   account name is lower-case letters, digits, `-` and `.`, starts and
-   ends with a letter or a digit, and has at most 40 characters; it
-   becomes the first part of every host name.
+3. Name the account `cloud-main`. It goes into the namespace
+   `default`: while all accounts are in one namespace, the dialog asks
+   for none ([one namespace or
+   several](install.md#one-namespace-or-several)). An account name is
+   lower-case letters, digits, `-` and `.`, starts and ends with a
+   letter or a digit, and has at most 40 characters; it becomes the
+   first part of every host name.
 4. Under **Credentials**, keep **Enter them** and paste the token into
    **API token**.
 5. Leave the other settings (description, sync interval, host labels,

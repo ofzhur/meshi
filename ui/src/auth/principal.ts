@@ -74,14 +74,16 @@ const roleRank = (r: string) => ROLES.indexOf(r as (typeof ROLES)[number]);
 
 /**
  * The roles per namespace in one line, highest role first:
- * "admin in all namespaces; operator in lab, test".
+ * "admin in all namespaces; operator in lab, test". With one namespace
+ * in use (multi false), a role in all namespaces is the role alone.
  */
-export function rolesSummary(roles: readonly RoleGrant[]): string {
+export function rolesSummary(roles: readonly RoleGrant[], multi = true): string {
   if (!roles.length) return 'No role';
   return [...roles]
     .sort((a, b) => roleRank(b.role) - roleRank(a.role))
     .map((g) => {
       const all = g.namespaces.includes(ALL_NAMESPACES) || g.namespaces.length === 0;
+      if (all && !multi) return g.role;
       return `${g.role} in ${all ? 'all namespaces' : [...g.namespaces].sort().join(', ')}`;
     })
     .join('; ');

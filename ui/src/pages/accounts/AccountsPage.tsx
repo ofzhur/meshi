@@ -14,7 +14,7 @@ import { Button } from '../../components/ui/Button';
 import { Card, EmptyState, Skeleton } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
 import { plural } from '../../lib/format';
-import { useNamespace } from '../../lib/namespace';
+import { useMultiNamespace, useNamespace } from '../../lib/namespace';
 import { ACCOUNT_WRITE_PERMISSIONS, canInList, readOnlyHere } from '../hosts/permissions';
 import { ReadOnlyBadge } from '../hosts/ReadOnlyBadge';
 import { AccountCard } from './AccountCard';
@@ -24,6 +24,7 @@ import { EditAccountDialog } from './EditAccountDialog';
 export function AccountsPage() {
   const auth = useAuth();
   const [ns] = useNamespace();
+  const multi = useMultiNamespace();
   // Adding needs accounts.write in the namespace shown, or in some
   // namespace when all are shown; each card asks for its own.
   const canAdd = canInList(auth, 'accounts.write', ns);
@@ -46,7 +47,7 @@ export function AccountsPage() {
             {readOnlyHere(auth, ACCOUNT_WRITE_PERMISSIONS, ns) && <ReadOnlyBadge what="accounts" namespace={ns} />}
           </div>
           <p className="text-xs text-muted">
-            ISP accounts meshi lists servers of{ns ? ` in namespace ${ns}` : ' in all namespaces'}
+            ISP accounts meshi lists servers of{ns ? ` in namespace ${ns}` : multi ? ' in all namespaces' : ''}
           </p>
         </div>
         {canAdd && (
@@ -130,7 +131,7 @@ export function AccountsPage() {
             setDeleteError(null);
             del.mutate(deleting, {
               onSuccess: () => {
-                toast.success('Account deleted', `${deleting.namespace}/${deleting.name}`);
+                toast.success('Account deleted', multi ? `${deleting.namespace}/${deleting.name}` : deleting.name);
                 setDeleting(null);
               },
               onError: (err) => setDeleteError(`Could not delete the account: ${errorMessage(err)}`),

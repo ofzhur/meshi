@@ -712,6 +712,21 @@ itself. The API, too, keeps to the watched namespaces: reads elsewhere
 find nothing, and changes, deletions, syncs and actions on objects there
 answer `404`. Role bindings narrow it further, per person.
 
+By default meshi keeps its accounts and hosts in one namespace
+(`--default-namespace`), and the UI leaves namespaces out while they
+are all there ([install](install.md#one-namespace-or-several)). That
+is presentation only, not a boundary: meshi still watches every
+namespace, and an account that someone creates in another namespace
+is served. To make the one namespace a boundary, watch only it:
+
+```yaml
+defaultNamespace: infra
+watchNamespaces: [infra]
+```
+
+The chart then grants meshi's rules for accounts, hosts and Secrets
+with a Role in `infra` alone.
+
 The chart grants these rights to the ServiceAccount it makes, or, with
 `serviceAccount.create: false`, to the one `serviceAccount.name` names;
 it refuses to render without a name rather than grant meshi's rights,

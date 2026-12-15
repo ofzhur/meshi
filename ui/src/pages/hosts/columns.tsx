@@ -63,7 +63,11 @@ const known = (n: number): number | undefined => (n < 0 ? undefined : n);
 
 const phaseOrder = (p: string) => HOST_PHASES.indexOf(p as (typeof HOST_PHASES)[number]);
 
-export function buildHostColumns({ selectable }: { selectable: boolean }): ColumnDef<Host, unknown>[] {
+/**
+ * The hosts table's columns: a checkbox column when selectable; multi
+ * (namespaces shown) puts the namespace into the host link's title.
+ */
+export function buildHostColumns({ selectable, multi = true }: { selectable: boolean; multi?: boolean }): ColumnDef<Host, unknown>[] {
   const cols: ColumnDef<Host, unknown>[] = [];
   if (selectable) {
     cols.push(
@@ -118,7 +122,7 @@ export function buildHostColumns({ selectable }: { selectable: boolean }): Colum
               <Link
                 to={hostPath(h)}
                 className="block truncate font-medium text-fg hover:text-accent-text hover:underline"
-                title={`${h.namespace}/${h.name}`}
+                title={multi ? `${h.namespace}/${h.name}` : h.name}
                 data-host-namespace={h.namespace}
                 data-host-name={h.name}
               >

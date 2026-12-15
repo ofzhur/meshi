@@ -6,7 +6,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
-import { createMockState, mutations, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
+import { createMockState, mutations, oneNamespaceState, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { TOTP_CODE } from '../../test/mockAuth';
 import { renderApp } from '../../test/render';
 
@@ -427,5 +427,63 @@ describe('accounts page with permissions per namespace', () => {
       expect(within(card(name)).queryByRole('button')).not.toBeInTheDocument();
       expect(within(card(name)).getByText(/^Created/)).toBeInTheDocument();
     }
+  });
+});
+
+describe('accounts page with one namespace in use', () => {
+  it('names no namespace, and adds accounts to the default one without asking', async () => {
+    const state = oneNamespaceState();
+    const { user } = await openAccounts({ state });
+    expect(screen.queryByRole('combobox', { name: 'Namespace' })).not.toBeInTheDocument();
+    expect(screen.getByText('ISP accounts meshi lists servers of')).toBeInTheDocument();
+    expect(within(card('robot-main')).getByText('Hetzner Robot')).toBeInTheDocument();
+    expect(within(card('robot-main')).queryByText('default')).not.toBeInTheDocument();
+    expect(within(card('robot-main')).getByRole('link', { name: /hosts? of robot-main/ })).toHaveAttribute('href', '/?account=robot-main');
+
+    const dialog = await startAdd(user, /Hetzner Cloud/);
+    expect(within(dialog).queryByLabelText(/^Namespace\*?$/)).not.toBeInTheDocument();
+    await user.type(within(dialog).getByLabelText(/^Name\*?$/), 'cloud-two');
+    await user.type(within(dialog).getByLabelText(/API token/), 'example-cloud-token');
+    await user.click(within(dialog).getByRole('button', { name: 'Add account' }));
+    expect(await screen.findByText('Account added')).toBeInTheDocument();
+    expect(screen.getByText('cloud-two: the first sync starts now.')).toBeInTheDocument();
+    expect(mutations(state)).toEqual([
+      { method: 'POST', path: '/api/v1/accounts', body: expect.objectContaining({ namespace: 'default', name: 'cloud-two' }) as unknown },
+    ]);
+  });
+
+  it('ignores a namespace in the address', async () => {
+    await openAccounts({ state: oneNamespaceState(), path: '/accounts?namespace=lab' });
+    expect(screen.getAllByTestId('account-card')).toHaveLength(2);
+  });
+
+  it('shows the namespace field again once an account is in a second namespace', async () => {
+    const state = oneNamespaceState();
+    state.multiNamespace = true;
+    const { user } = await openAccounts({ state });
+    expect(screen.getByRole('combobox', { name: 'Namespace' })).toBeInTheDocument();
+    expect(within(card('robot-main')).getByText('default')).toBeInTheDocument();
+    const dialog = await startAdd(user, /Hetzner Cloud/);
+    expect(within(dialog).getByLabelText(/^Namespace\*?$/)).toHaveValue('default');
+  });
+
+  it('says a refused namespace above the form, as it has no field', async () => {
+    const state = oneNamespaceState();
+    const { user } = await openAccounts({
+      state,
+      overrides: [
+        http.post('*/api/v1/accounts', () =>
+          HttpResponse.json(
+            { error: { code: 'invalid', message: 'namespace: meshi-system holds the sign-in data' } },
+            { status: 422 },
+          ),
+        ),
+      ],
+    });
+    const dialog = await startAdd(user, /Hetzner Cloud/);
+    await user.type(within(dialog).getByLabelText(/^Name\*?$/), 'cloud-two');
+    await user.type(within(dialog).getByLabelText(/API token/), 'example-cloud-token');
+    await user.click(within(dialog).getByRole('button', { name: 'Add account' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('namespace: meshi-system holds the sign-in data');
   });
 });

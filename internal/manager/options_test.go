@@ -45,7 +45,7 @@ func TestFlagsAll(t *testing.T) {
 	o, err := parse(t,
 		"--api-bind-address=127.0.0.1:9080", "--health-probe-bind-address=:9081", "--metrics-bind-address=0",
 		"--leader-elect", "--leader-election-namespace=meshi-system", "--watch-namespaces= team-a,team-b,,team-a ",
-		"--default-namespace=team-b", "--default-sync-interval=30m", "--max-concurrent-operations=8",
+		"--default-namespace=team-b", "--multi-namespace", "--default-sync-interval=30m", "--max-concurrent-operations=8",
 		"--auth-mode=none", "--tokens-dir=/run/tokens", "--ui-dir=/srv/ui",
 	).Complete()
 	if err != nil {
@@ -54,7 +54,7 @@ func TestFlagsAll(t *testing.T) {
 	want := Options{
 		APIBindAddress: "127.0.0.1:9080", HealthProbeBindAddress: ":9081", MetricsBindAddress: "0",
 		LeaderElect: true, LeaderElectionNamespace: "meshi-system", WatchNamespaces: []string{"team-a", "team-b"},
-		DefaultNamespace: "team-b", DefaultSyncInterval: 30 * time.Minute, MaxConcurrentOperations: 8,
+		DefaultNamespace: "team-b", MultiNamespace: true, DefaultSyncInterval: 30 * time.Minute, MaxConcurrentOperations: 8,
 		AuthMode: "none", TokensDir: "/run/tokens", UIDir: "/srv/ui",
 	}
 	if !reflect.DeepEqual(o, want) {

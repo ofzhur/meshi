@@ -5,14 +5,19 @@
 package apiserver
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/auth/authz"
@@ -26,8 +31,8 @@ func TestInfo(t *testing.T) {
 	info := decode[Info](t, rec)
 	want := Info{Version: "v0.1.0-test", Role: "admin", AuthMode: "token", DefaultNamespace: "meshi-system", Namespaces: []string{"default", "meshi-system", "team-b"}}
 	if info.Version != want.Version || info.Role != want.Role || info.AuthMode != want.AuthMode || info.DefaultNamespace != want.DefaultNamespace ||
-		strings.Join(info.Namespaces, ",") != strings.Join(want.Namespaces, ",") || info.ReadOnly {
-		t.Errorf("info %+v, want %+v", info, want)
+		strings.Join(info.Namespaces, ",") != strings.Join(want.Namespaces, ",") || info.ReadOnly || !info.MultiNamespace {
+		t.Errorf("info %+v, want %+v and multiNamespace (accounts in default and team-b)", info, want)
 	}
 	if p := info.Principal; p.Name != "token:admin" || p.Kind != "Token" || p.Method != "token" || p.User != "" || p.AuthTime != nil {
 		t.Errorf("principal %+v, want the admin token", p)
@@ -37,8 +42,8 @@ func TestInfo(t *testing.T) {
 	}
 	// An empty cluster still has the default namespace.
 	e = newEnv(t)
-	if info := decode[Info](t, e.admin(http.MethodGet, "/api/v1/info", nil)); len(info.Namespaces) != 1 || info.Namespaces[0] != "default" {
-		t.Errorf("namespaces %v, want [default]", info.Namespaces)
+	if info := decode[Info](t, e.admin(http.MethodGet, "/api/v1/info", nil)); len(info.Namespaces) != 1 || info.Namespaces[0] != "default" || info.MultiNamespace {
+		t.Errorf("namespaces %v multiNamespace %v, want [default] and false", info.Namespaces, info.MultiNamespace)
 	}
 }
 
@@ -205,13 +210,187 @@ func TestInfoPerPrincipal(t *testing.T) {
 			t.Errorf("%s: namespaces are not a list: %s", tt.session, rec.Body.String())
 		}
 		info := decode[Info](t, rec)
-		if info.Role != tt.role || info.ReadOnly != tt.readOnly || strings.Join(info.Namespaces, ",") != strings.Join(tt.namespaces, ",") {
-			t.Errorf("%s: role %q readOnly %v namespaces %v, want %q %v %v", tt.session, info.Role, info.ReadOnly, info.Namespaces, tt.role, tt.readOnly, tt.namespaces)
+		// Three watched namespaces: namespaces are shown to everyone.
+		if info.Role != tt.role || info.ReadOnly != tt.readOnly || strings.Join(info.Namespaces, ",") != strings.Join(tt.namespaces, ",") || !info.MultiNamespace {
+			t.Errorf("%s: role %q readOnly %v namespaces %v multiNamespace %v, want %q %v %v true", tt.session, info.Role, info.ReadOnly, info.Namespaces, info.MultiNamespace, tt.role, tt.readOnly, tt.namespaces)
 		}
 		user := strings.TrimPrefix(tt.session, "s-")
 		if p := info.Principal; p.Name != "user:"+user || p.Kind != "User" || p.User != user || p.Method != "local" {
 			t.Errorf("%s: principal %+v", tt.session, p)
 		}
+	}
+}
+
+// Info's multiNamespace: the flag, several watched namespaces, or
+// accounts and hosts in several of the namespaces the caller reads. The
+// namespaces a caller may not read do not count, also for a user-admin
+// without inventory.read; what the caller may read alone does not count
+// either.
+func TestInfoMultiNamespace(t *testing.T) {
+	ts := newTestSessions()
+	ts.add("s-admin", "root", authz.RoleGrant{Role: authz.RoleAdmin, Namespaces: []string{authz.AllNamespaces}})
+	ts.add("s-all", "vera", authz.RoleGrant{Role: authz.RoleViewer, Namespaces: []string{authz.AllNamespaces}})
+	ts.add("s-a", "anna", authz.RoleGrant{Role: authz.RoleOperator, Namespaces: []string{"team-a"}})
+	ts.add("s-both", "bert", authz.RoleGrant{Role: authz.RoleViewer, Namespaces: []string{"default", "team-a"}})
+	ts.add("s-access", "carol", authz.RoleGrant{Role: authz.RoleUserAdmin, Namespaces: []string{authz.AllNamespaces}})
+	one := func() []client.Object { return []client.Object{robotAccount(), robotHost("2345678")} }
+	two := func() []client.Object {
+		return append(one(), cloudAccount("team-a", "cloud-a"), cloudHost("team-a", "cloud-a", "4711"))
+	}
+	// A host whose account is gone keeps its namespace in use.
+	leftover := func() []client.Object { return append(one(), cloudHost("team-b", "cloud-gone", "4712")) }
+	callers := []string{"s-admin", "s-all", "s-a", "s-both", "s-access"}
+	for _, tt := range []struct {
+		name string
+		opts func(*Options)
+		objs []client.Object
+		// want per caller, in the order of callers.
+		want []bool
+	}{
+		{"nothing yet", nil, nil, []bool{false, false, false, false, false}},
+		{"one namespace", nil, one(), []bool{false, false, false, false, false}},
+		{"an account in team-a too", nil, two(), []bool{true, true, false, true, false}},
+		{"a host in team-b too", nil, leftover(), []bool{true, true, false, false, false}},
+		{"--multi-namespace", func(o *Options) { o.MultiNamespace = true }, one(), []bool{true, true, true, true, true}},
+		{"two watched namespaces", func(o *Options) { o.WatchNamespaces = []string{"default", "team-a"} }, one(), []bool{true, true, true, true, true}},
+		// team-a is not watched: its account does not count.
+		{"one watched namespace", func(o *Options) { o.WatchNamespaces = []string{"default"} }, two(), []bool{false, false, false, false, false}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newEnvWith(t, envConfig{opts: func(o *Options) {
+				withSessions(ts)(o)
+				if tt.opts != nil {
+					tt.opts(o)
+				}
+			}}, tt.objs...)
+			for i, caller := range callers {
+				rec := e.as(caller, http.MethodGet, "/api/v1/info", nil)
+				expectStatus(t, rec, http.StatusOK)
+				if !strings.Contains(rec.Body.String(), `"multiNamespace":`) {
+					t.Errorf("%s: no multiNamespace: %s", caller, rec.Body.String())
+				}
+				if got := decode[Info](t, rec).MultiNamespace; got != tt.want[i] {
+					t.Errorf("%s: multiNamespace %v, want %v", caller, got, tt.want[i])
+				}
+			}
+		})
+	}
+}
+
+// Detection logs once when accounts and hosts turn to be in several
+// namespaces, naming them, and once when they are in one again.
+func TestInfoLogsNamespacesInUse(t *testing.T) {
+	e := newEnv(t, robotAccount(), robotHost("2345678"))
+	several := func() []string {
+		var out []string
+		for _, l := range e.logs.all() {
+			if strings.Contains(l, "namespace") && strings.Contains(l, "the UI") {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+	info := func() Info {
+		t.Helper()
+		rec := e.admin(http.MethodGet, "/api/v1/info", nil)
+		expectStatus(t, rec, http.StatusOK)
+		return decode[Info](t, rec)
+	}
+	if info().MultiNamespace || len(several()) != 0 {
+		t.Fatalf("one namespace: multiNamespace on, or logged %v", several())
+	}
+	acct := cloudAccount("team-a", "cloud-a")
+	if err := e.client.Create(context.Background(), acct); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if !info().MultiNamespace {
+			t.Fatal("an account in team-a: want multiNamespace")
+		}
+	}
+	lines := several()
+	if len(lines) != 1 || !strings.Contains(lines[0], "several namespaces") || !strings.Contains(lines[0], `"default"`) || !strings.Contains(lines[0], `"team-a"`) {
+		t.Fatalf("want one line naming default and team-a, got %q", lines)
+	}
+	if err := e.client.Delete(context.Background(), acct); err != nil {
+		t.Fatal(err)
+	}
+	if info().MultiNamespace {
+		t.Fatal("the account in team-a deleted: want multiNamespace off")
+	}
+	info()
+	lines = several()
+	if len(lines) != 2 || !strings.Contains(lines[1], "one namespace again") {
+		t.Fatalf("want a second line for one namespace again, got %q", lines)
+	}
+
+	// With the flag the UI does not change: nothing to log.
+	e = newEnvWith(t, envConfig{opts: func(o *Options) { o.MultiNamespace = true }}, robotAccount(), cloudAccount("team-a", "cloud-a"))
+	if !info().MultiNamespace || len(several()) != 0 {
+		t.Errorf("with --multi-namespace: want multiNamespace and no line, got %q", several())
+	}
+}
+
+// An Info request that read the cache before a second namespace got an
+// account, and would log after one that read it later, waits for its
+// turn instead: the change is logged once, and never as "in one
+// namespace again".
+func TestInfoLogsNamespacesInUseInCacheOrder(t *testing.T) {
+	var (
+		armed  atomic.Bool
+		listed = make(chan struct{})
+		resume = make(chan struct{})
+	)
+	// The first Info request waits once it has read the hosts; the
+	// others go on.
+	list := func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+		if err := c.List(ctx, list, opts...); err != nil {
+			return err
+		}
+		if _, ok := list.(*v1alpha1.MeshiHostList); ok && armed.CompareAndSwap(true, false) {
+			close(listed)
+			<-resume
+		}
+		return nil
+	}
+	e := newEnvWith(t, envConfig{interceptors: &interceptor.Funcs{List: list}}, robotAccount(), robotHost("2345678"))
+	info := func(done chan<- int) {
+		done <- e.admin(http.MethodGet, "/api/v1/info", nil).Code
+	}
+	armed.Store(true)
+	first, second := make(chan int, 1), make(chan int, 1)
+	go info(first)
+	<-listed
+	if err := e.client.Create(context.Background(), cloudAccount("team-a", "cloud-a")); err != nil {
+		t.Fatal(err)
+	}
+	go info(second)
+	// The second request waits for the first; give it the time to log
+	// ahead of it if it did not.
+	var codes []int
+	select {
+	case code := <-second:
+		codes = append(codes, code)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(resume)
+	codes = append(codes, <-first)
+	if len(codes) == 1 {
+		codes = append(codes, <-second)
+	}
+	for _, code := range codes {
+		if code != http.StatusOK {
+			t.Errorf("status %d, want 200", code)
+		}
+	}
+	var lines []string
+	for _, l := range e.logs.all() {
+		if strings.Contains(l, "namespace") && strings.Contains(l, "the UI") {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) != 1 || !strings.Contains(lines[0], "several namespaces") {
+		t.Errorf("want one line for several namespaces, got %q", lines)
 	}
 }
 

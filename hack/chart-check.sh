@@ -139,6 +139,7 @@ done
 [[ $(count MeshiAccount "$work/full.yaml") == 2 ]] || fail "full: want two MeshiAccounts"
 args "$work/full.yaml" >"$work/args"
 has "$want_hosts,meshi.example.com" "$work/args" || fail "full: want the Ingress host in --allowed-hosts"
+has '--multi-namespace' "$work/args" || fail "full: want --multi-namespace (multiNamespace)"
 
 for name in auth-oidc auth-local; do
 	args "$work/$name.yaml" >"$work/args"
@@ -201,6 +202,12 @@ notes() {
 notes default
 grep -q "get secret meshi-api-tokens -o jsonpath='{.data.admin}'" "$work/notes" || fail "NOTES default: want the token command"
 if grep -q 'WARNING' "$work/notes"; then fail "NOTES default: want no WARNING"; fi
+# One namespace: the inventory's; several: all.
+has '  kubectl get macct,mhost -n default' "$work/notes" || fail "NOTES default: want kubectl get in the namespace default"
+notes "one watched namespace" --set 'watchNamespaces={infra}'
+has '  kubectl get macct,mhost -n infra' "$work/notes" || fail "NOTES one watched namespace: want kubectl get in infra"
+notes multiNamespace --set multiNamespace=true
+has '  kubectl get macct,mhost -A' "$work/notes" || fail "NOTES multiNamespace: want kubectl get -A"
 notes auth-oidc -f "$CHART/ci/auth-oidc-values.yaml"
 has '       https://meshi.example.com/auth/callback/corp (Example Corp)' "$work/notes" || fail "NOTES auth-oidc: want the redirect URIs"
 grep -q "create secret generic meshi-idp-keycloak --from-literal=client-secret=" "$work/notes" || fail "NOTES auth-oidc: want the client secrets' commands"
@@ -213,6 +220,9 @@ grep -q '^  api.auth.local.password.composition=none, floor letters-and-digits' 
 if grep -q 'meshi-api-tokens' "$work/notes"; then fail "NOTES auth-local: want no token command (tokens are off)"; fi
 notes full -f "$CHART/ci/full-values.yaml"
 grep -q '^WARNING: the Ingress is on and api.trustedProxies is empty' "$work/notes" || fail "NOTES full: want the trustedProxies warning"
+has '  kubectl get macct,mhost -A' "$work/notes" || fail "NOTES full: want kubectl get -A"
+notes "an account in another namespace" --set 'accounts[0].name=a,accounts[0].type=hetzner-cloud,accounts[0].existingSecret=s,accounts[0].namespace=infra'
+has '  kubectl get macct,mhost -A' "$work/notes" || fail "NOTES with an account in infra: want kubectl get -A"
 notes "a wildcard Ingress host" --set ingress.enabled=true --set 'ingress.hosts[0].host=*.example.com'
 grep -q '^NOTE: the Ingress host \*.example.com is a wildcard' "$work/notes" || fail "NOTES: want the wildcard Ingress host note"
 fi
@@ -244,6 +254,7 @@ refuse "existingSecret" --set 'accounts[0].name=a,accounts[0].type=hetzner-robot
 refuse "/accounts/0/name" --set 'accounts[0].name=a-very-long-account-name-that-is-too-long-for-hosts,accounts[0].type=hetzner-robot,accounts[0].existingSecret=s'
 refuse "replicas" --set replicas=2
 refuse "/defaultSyncInterval" --set defaultSyncInterval=often
+refuse "/multiNamespace" --set multiNamespace=maybe
 refuse "api.auth.mode none makes every request to meshi's API port an admin's" --set api.auth.mode=none
 refuse "api.auth.mode none makes every request to meshi's API port an admin's" --set api.auth.mode=none --set networkPolicy.enabled=true
 refuse "api.auth.mode none makes every request to meshi's API port an admin's" --set api.auth.mode=none \
@@ -352,5 +363,7 @@ render "tokens off with an existing ConfigMap" --set api.auth.existingConfigMap=
 has '--tokens-dir=' <(args "$work/out.yaml") || fail "tokens off: want --tokens-dir="
 render "a wildcard Ingress host" --set ingress.enabled=true --set 'ingress.hosts[0].host=*.example.com'
 has "$want_hosts" <(args "$work/out.yaml") || fail "a wildcard Ingress host: want it left out of --allowed-hosts"
+render "namespaces in the UI" --set multiNamespace=true
+has '--multi-namespace' <(args "$work/out.yaml") || fail "multiNamespace: want --multi-namespace"
 
 echo "chart-check: ok"

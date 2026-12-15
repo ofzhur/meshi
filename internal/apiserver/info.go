@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/ofzhur/ump/pkg/provider"
 	_ "github.com/ofzhur/ump/pkg/provider/all" // registers ump's provider types
@@ -36,6 +37,12 @@ type Info struct {
 	// the default one. Else the namespaces it holds it in (those meshi
 	// watches).
 	Namespaces []string `json:"namespaces"`
+	// MultiNamespace says that the UI shows namespaces: --multi-namespace
+	// is set, meshi watches more than one namespace, or accounts or hosts
+	// are in more than one of the namespaces the principal reads. Else
+	// everything the principal sees is in one namespace, and the UI
+	// leaves it out.
+	MultiNamespace bool `json:"multiNamespace"`
 	// ReadOnly says that the principal holds no permission that changes
 	// anything, in any namespace.
 	ReadOnly bool `json:"readOnly"`
@@ -69,10 +76,11 @@ var writePermissions = []authz.Permission{
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	p, _ := authz.FromContext(ctx)
-	names, err := s.infoNamespaces(ctx, p)
+	inUse, err := s.namespacesInUse(ctx)
 	if err != nil {
 		return err
 	}
+	names := s.infoNamespaces(p, inUse)
 	readOnly := true
 	for _, perm := range writePermissions {
 		if all, in := p.Namespaces(perm); all || len(in) > 0 {
@@ -86,6 +94,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) error {
 		AuthMode:         s.opts.AuthMode,
 		DefaultNamespace: s.opts.DefaultNamespace,
 		Namespaces:       names,
+		MultiNamespace:   s.multiNamespace(p, inUse),
 		ReadOnly:         readOnly,
 		Principal:        principalInfoOf(p),
 		Auth:             s.infoAuth(r, p),
@@ -93,19 +102,16 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// infoNamespaces are the namespaces Info lists for p.
-func (s *Server) infoNamespaces(ctx context.Context, p *authz.Principal) ([]string, error) {
-	all, granted := p.Namespaces(authz.InventoryRead)
-	if !all {
-		names := []string{}
-		for _, ns := range granted {
-			if w := s.opts.WatchNamespaces; len(w) == 0 || slices.Contains(w, ns) {
-				names = append(names, ns)
-			}
-		}
-		return names, nil
-	}
-	nss := map[string]bool{s.opts.DefaultNamespace: true}
+// namespacesInUse are the namespaces meshi watches that hold accounts
+// or hosts, sorted. Hosts count whatever their phase. It reads the
+// manager's cache, and logs once when the namespaces in use turn
+// several, or one again, so that an operator sees why the UI shows
+// namespaces. Reading and logging are one step under inUseMu: requests
+// that straddle a change of the cache log it in the cache's order, once.
+func (s *Server) namespacesInUse(ctx context.Context) ([]string, error) {
+	s.inUseMu.Lock()
+	defer s.inUseMu.Unlock()
+	nss := map[string]bool{}
 	var accounts v1alpha1.MeshiAccountList
 	if err := s.opts.Client.List(ctx, &accounts); err != nil {
 		return nil, err
@@ -122,10 +128,75 @@ func (s *Server) infoNamespaces(ctx context.Context, p *authz.Principal) ([]stri
 	}
 	names := make([]string, 0, len(nss))
 	for ns := range nss {
-		names = append(names, ns)
+		if w := s.opts.WatchNamespaces; len(w) == 0 || slices.Contains(w, ns) {
+			names = append(names, ns)
+		}
 	}
 	sort.Strings(names)
+	s.logNamespacesInUse(names)
 	return names, nil
+}
+
+// logNamespacesInUse logs, once per change, that accounts or hosts are
+// in several namespaces, or in one again: unless --multi-namespace or
+// several watched namespaces show namespaces anyway, the UI changes
+// with it for those who read them all. The caller holds inUseMu.
+func (s *Server) logNamespacesInUse(names []string) {
+	if s.opts.MultiNamespace || len(s.opts.WatchNamespaces) > 1 {
+		return
+	}
+	now := strings.Join(names, ",")
+	last := s.inUse
+	s.inUse = now
+	switch several := len(names) > 1; {
+	case now == last:
+	case several:
+		s.opts.Log.Info("accounts and hosts are in several namespaces: the UI shows namespaces", "namespaces", names)
+	case strings.Contains(last, ","):
+		s.opts.Log.Info("accounts and hosts are in one namespace again: the UI leaves namespaces out", "namespaces", names)
+	}
+}
+
+// infoNamespaces are the namespaces Info lists for p, given the
+// namespaces in use.
+func (s *Server) infoNamespaces(p *authz.Principal, inUse []string) []string {
+	all, granted := p.Namespaces(authz.InventoryRead)
+	if !all {
+		names := []string{}
+		for _, ns := range granted {
+			if w := s.opts.WatchNamespaces; len(w) == 0 || slices.Contains(w, ns) {
+				names = append(names, ns)
+			}
+		}
+		return names
+	}
+	names := slices.Clone(inUse)
+	if !slices.Contains(names, s.opts.DefaultNamespace) {
+		names = append(names, s.opts.DefaultNamespace)
+		sort.Strings(names)
+	}
+	return names
+}
+
+// multiNamespace is Info's multiNamespace for p: the flag, several
+// watched namespaces, or accounts and hosts in several namespaces that
+// p reads. The namespaces p may not read do not count, so that it learns
+// nothing of them; a user-admin without inventory.read counts none.
+func (s *Server) multiNamespace(p *authz.Principal, inUse []string) bool {
+	if s.opts.MultiNamespace || len(s.opts.WatchNamespaces) > 1 {
+		return true
+	}
+	all, granted := p.Namespaces(authz.InventoryRead)
+	if all {
+		return len(inUse) > 1
+	}
+	n := 0
+	for _, ns := range inUse {
+		if slices.Contains(granted, ns) {
+			n++
+		}
+	}
+	return n > 1
 }
 
 // roleOf is Info's role of p: the shared token's role, else the highest

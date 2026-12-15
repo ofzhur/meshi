@@ -111,9 +111,11 @@ reaches a real ISP.
 `go run ./hack/devserver -h` lists its flags: `--port` (8080),
 `--address` (127.0.0.1), `--token`, `--viewer-token` (empty turns the
 role off), `--ui-dir` (serve a build from disk), `-v` (the providers'
-calls), `--no-meshi` (the API server, the fakes and the demo accounts
-only, to run `go run ./cmd/meshi --kubeconfig <its kubeconfig>` or the
-image yourself, in a debugger for instance), `--auth` and the sign-in
+calls), `--multi-namespace` (meshi's flag: the UI shows namespaces
+although the demo accounts are all in `default`), `--no-meshi` (the
+API server, the fakes and the demo accounts only, to run `go run
+./cmd/meshi --kubeconfig <its kubeconfig>` or the image yourself, in a
+debugger for instance), `--auth` and the sign-in
 flags below, and `--audit-log` (the audit log's file, `-` for stderr;
 by default `audit.log` in the temporary directory). It needs envtest's
 binaries in `KUBEBUILDER_ASSETS` or `bin/k8s/<version>` (`make
@@ -155,7 +157,9 @@ says how to sign in:
   with an organization and teams; and the role bindings that name their
   groups and emails;
 - the account `cloud-team-b` in the namespace `team-b`, with its own
-  fake Cloud project, for roles per namespace;
+  fake Cloud project, for roles per namespace. With it, accounts are in
+  two namespaces, so the UI shows namespaces (`make dev` has one, and
+  leaves them out);
 - the path of the `auth.yaml` it wrote and a `kubectl` command for the
   `MeshiUser`, `MeshiRoleBinding` and `MeshiSession` objects.
 

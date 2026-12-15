@@ -44,10 +44,19 @@ leaderElection:
 # rights are granted with a Role in each of them instead of a ClusterRole.
 watchNamespaces: []
 
-# -- The namespace of accounts added without one (`--default-namespace`), in
-# the UI and the API, and of the `accounts` below that name none. Empty:
-# the first of `watchNamespaces`, else `default`.
+# -- The namespace of meshi's accounts and hosts (`--default-namespace`):
+# the UI and the API put new accounts there, and so do the `accounts`
+# below that name none. Empty: the first of `watchNamespaces`, else
+# `default`.
 defaultNamespace: ""
+
+# -- Show namespaces in the UI even while every account and host is in
+# one (`--multi-namespace`): the namespace switcher, the add-account
+# dialog's namespace field and the namespace of each account and host.
+# Without it, the UI shows them once accounts or hosts are in several
+# namespaces, or `watchNamespaces` names several. It changes no
+# permission and nothing meshi watches.
+multiNamespace: false
 
 # -- The sync interval of an account that sets none
 # (`--default-sync-interval`), a Go duration of at least 1m.

@@ -61,10 +61,13 @@ export function splitByNamespace<T extends { namespace: string }>(items: T[], al
 /**
  * Says which hosts a bulk action leaves out and why, as
  * "1 host skipped: no permission hosts.update in namespace default";
- * null when none.
+ * without namespaces (one in use) "1 host skipped: no permission
+ * hosts.update". null when none.
  */
 export function skippedNote(count: number, permission: Permission, namespaces: string[], noun = 'host'): string | null {
   if (count === 0) return null;
+  const note = `${plural(count, noun)} skipped: no permission ${permission}`;
+  if (namespaces.length === 0) return note;
   const where = namespaces.length === 1 ? `namespace ${namespaces[0] ?? ''}` : `namespaces ${namespaces.join(', ')}`;
-  return `${plural(count, noun)} skipped: no permission ${permission} in ${where}`;
+  return `${note} in ${where}`;
 }

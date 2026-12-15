@@ -230,7 +230,8 @@ bindings in the UI.
 | replicaCount | int | `1` | Replicas of meshi. The API and the UI run in every replica; the sync worker and the host operations in the leader only. |
 | leaderElection.enabled | bool | `true` | Leader election (`--leader-elect`), with the Lease in the release's namespace. Keep it on: two replicas without it would both sync accounts and run operations. |
 | watchNamespaces | list | `[]` | Namespaces meshi watches for accounts and hosts (`--watch-namespaces`); empty: all of them. With namespaces here and `rbac.scope` `auto`, meshi's rights are granted with a Role in each of them instead of a ClusterRole. |
-| defaultNamespace | string | `""` | The namespace of accounts added without one (`--default-namespace`), in the UI and the API, and of the `accounts` below that name none. Empty: the first of `watchNamespaces`, else `default`. |
+| defaultNamespace | string | `""` | The namespace of meshi's accounts and hosts (`--default-namespace`): the UI and the API put new accounts there, and so do the `accounts` below that name none. Empty: the first of `watchNamespaces`, else `default`. |
+| multiNamespace | bool | `false` | Show namespaces in the UI even while every account and host is in one (`--multi-namespace`): the namespace switcher, the add-account dialog's namespace field and the namespace of each account and host. Without it, the UI shows them once accounts or hosts are in several namespaces, or `watchNamespaces` names several. It changes no permission and nothing meshi watches. |
 | defaultSyncInterval | string | `"15m"` | The sync interval of an account that sets none (`--default-sync-interval`), a Go duration of at least 1m. |
 | maxConcurrentOperations | int | `4` | How many host operations run at once (`--max-concurrent-operations`). |
 | extraArgs | list | `[]` | Further arguments for meshi, such as `--zap-log-level=debug`. |

@@ -15,9 +15,10 @@ import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
 import { Skeleton, Tooltip } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
+import { useMultiNamespace } from '../../lib/namespace';
 import { BindingDialog } from './BindingDialog';
 import { AdminTable, LoadError, RefusalAlert, RoleBadge, SectionHeader, SkeletonRows, Td, Th } from './parts';
-import { bindingSource, isConfigurationBinding, namespacesText, refusalText, subjectText } from './text';
+import { bindingSource, grantText, isConfigurationBinding, namespacesText, refusalText, subjectText } from './text';
 
 const CONFIGURATION = 'Defined in the Helm values or auth.yaml';
 
@@ -37,12 +38,17 @@ export function RoleBindingsPage() {
   );
   // A binding that names the caller is changed by another user-admin.
   const namesMe = (b: RoleBinding) => me !== undefined && b.subjects.some((s) => s.kind === 'User' && s.name === me);
+  // With one namespace in use, bindings for all namespaces need no
+  // Namespaces column; a binding that names namespaces still shows it.
+  const multi = useMultiNamespace();
+  const showNamespaces = multi || items.some((b) => !b.namespaces.includes(ALL_NAMESPACES));
+  const columns = showNamespaces ? 7 : 6;
 
   return (
     <>
       <SectionHeader
         title="Role bindings"
-        description="A binding gives one role in some namespaces, or all, to users, groups, emails or subjects of identity providers. Nobody can give a permission they do not hold, or change a binding that names them."
+        description={`A binding gives one role${multi ? ' in some namespaces, or all,' : ''} to users, groups, emails or subjects of identity providers. Nobody can give a permission they do not hold, or change a binding that names them.`}
         action={
           manage && (
             <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => setEditing('new')}>
@@ -59,7 +65,7 @@ export function RoleBindingsPage() {
           <tr>
             <Th>Name</Th>
             <Th>Role</Th>
-            <Th>Namespaces</Th>
+            {showNamespaces && <Th>Namespaces</Th>}
             <Th>Subjects</Th>
             <Th>Source</Th>
             <Th>Expires</Th>
@@ -70,10 +76,10 @@ export function RoleBindingsPage() {
         </thead>
         <tbody>
           {bindings.isPending ? (
-            <SkeletonRows columns={7} />
+            <SkeletonRows columns={columns} />
           ) : items.length === 0 ? (
             <tr>
-              <Td colSpan={7} className="py-8 text-center text-muted">
+              <Td colSpan={columns} className="py-8 text-center text-muted">
                 No role bindings yet.
               </Td>
             </tr>
@@ -101,7 +107,7 @@ export function RoleBindingsPage() {
                   <Td>
                     <RoleBadge role={b.role} />
                   </Td>
-                  <Td className="text-xs">{namespacesText(b.namespaces)}</Td>
+                  {showNamespaces && <Td className="text-xs">{namespacesText(b.namespaces)}</Td>}
                   <Td>
                     <SubjectList subjects={b.subjects} />
                   </Td>
@@ -190,7 +196,7 @@ export function RoleBindingsPage() {
           }
         >
           <p>
-            Its subjects lose {deleting.role} in {namespacesText(deleting.namespaces)} at their next request, unless another
+            Its subjects lose {grantText(deleting, multi)} at their next request, unless another
             binding gives it to them.
           </p>
         </ConfirmDialog>

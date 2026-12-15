@@ -13,7 +13,7 @@ import { ChangePasswordDialog } from '../../auth/ChangePasswordDialog';
 import { OwnSessionsDialog } from '../../auth/OwnSessionsDialog';
 import { initials, methodLabel, principalName, rolesSummary, tokenRole } from '../../auth/principal';
 import { TwoFactorDialog } from '../../auth/TwoFactorDialog';
-import { useNamespace, withNamespace } from '../../lib/namespace';
+import { useMultiNamespace, useNamespace, withNamespace } from '../../lib/namespace';
 import { nextTheme, setThemePreference, useThemePreference, type ThemePreference } from '../../lib/theme';
 import { cn } from '../../lib/util';
 import { IdleDialog } from '../IdleDialog';
@@ -29,6 +29,7 @@ import { Tooltip } from '../ui/misc';
 export function AppShell() {
   const { info, readOnly, signOut, credential, can } = useAuth();
   const [ns] = useNamespace();
+  const multi = useMultiNamespace();
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -55,7 +56,7 @@ export function AppShell() {
             {can('access.read', '*') && <TopLink to={withNamespace('/admin', ns)}>Administration</TopLink>}
           </nav>
           <div className="ml-auto flex items-center gap-2">
-            <NamespaceSelect namespaces={info.namespaces} />
+            {multi && <NamespaceSelect namespaces={info.namespaces} />}
             <LiveIndicator />
             {readOnly && (
               <Tooltip
@@ -111,6 +112,7 @@ type AccountDialog = 'sessions' | 'password' | 'two-factor' | null;
  */
 function UserMenu() {
   const { info, session, signOut } = useAuth();
+  const multi = useMultiNamespace();
   const methods = useAuthMethods();
   const [dialog, setDialog] = useState<AccountDialog>(null);
   const p = session?.principal ?? null;
@@ -144,7 +146,7 @@ function UserMenu() {
               </span>
             )}
             <span className="hidden max-w-36 truncate lg:inline">{name}</span>
-            {info.role && <RoleBadge role={info.role} title={roles.length ? rolesSummary(roles) : `Signed in as ${info.role}`} />}
+            {info.role && <RoleBadge role={info.role} title={roles.length ? rolesSummary(roles, multi) : `Signed in as ${info.role}`} />}
             <ChevronDown className="size-3.5 text-muted" aria-hidden />
           </span>
         }
@@ -152,7 +154,7 @@ function UserMenu() {
         <div className="max-w-72 px-2 pt-1.5 pb-2 text-xs" data-testid="user-menu-who">
           <p className="truncate text-sm font-semibold text-fg">{name}</p>
           <p className="text-muted">{how}</p>
-          {roles.length > 0 && <p className="mt-1 text-muted">{rolesSummary(roles)}</p>}
+          {roles.length > 0 && <p className="mt-1 text-muted">{rolesSummary(roles, multi)}</p>}
           {s && (
             <p className="mt-1 text-muted">
               Signed in <RelativeTime time={s.createdAt} />, ends <RelativeTime time={s.expiresAt} /> at the latest

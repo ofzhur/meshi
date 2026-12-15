@@ -52,10 +52,24 @@ export interface MockState {
    * Pending.
    */
   operationRequests: Record<string, Operation>;
+  /** meshi's --multi-namespace: info says multiNamespace whatever the namespaces in use. */
+  multiNamespace?: boolean;
 }
 
 export function createMockState(): MockState {
   return { hosts: hosts(), accounts: accounts(), providerTypes, requests: [], auth: createMockAuth(), operationRequests: {} };
+}
+
+/**
+ * A mock state with the accounts and hosts of the namespace default
+ * only, as most installations have: info says multiNamespace false, and
+ * the UI leaves namespaces out.
+ */
+export function oneNamespaceState(): MockState {
+  const state = createMockState();
+  state.hosts = state.hosts.filter((h) => h.namespace === 'default');
+  state.accounts = state.accounts.filter((a) => a.namespace === 'default');
+  return state;
 }
 
 /**
@@ -236,12 +250,18 @@ export function handlers(state: MockState) {
       const writes = (['hosts.operate', 'hosts.update', 'accounts.sync', 'hosts.force', 'hosts.delete', 'accounts.write', 'access.manage'] as const).some(
         (p) => namespaces.some((ns) => callerCan(caller, p, ns)) || callerCan(caller, p, '*'),
       );
+      // As the API: namespaces are shown with the flag, or when the
+      // accounts and hosts the caller reads are in more than one
+      // namespace; those it may not read do not count.
+      const inUse = new Set([...state.accounts.map((a) => a.namespace), ...state.hosts.map((h) => h.namespace)]);
+      const counted = granted === null ? [...inUse] : [...inUse].filter((ns) => granted.includes(ns));
       const methods = state.auth.methods;
       return HttpResponse.json({
         ...base,
         role: highestRole(caller),
         readOnly: !writes,
         namespaces,
+        multiNamespace: state.multiNamespace === true || counted.length > 1,
         principal: caller.principal,
         auth: {
           sessions: methods?.sessions ?? false,

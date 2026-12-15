@@ -108,8 +108,9 @@ identity provider or as local users with two-factor authentication, see
 |---|---|---|
 | `image.tag`, `image.digest` | the chart's appVersion | Pin the image (a digest for immutability). |
 | `replicaCount` | `1` | More replicas serve the API and the UI; the controllers run in the leader only (`leaderElection.enabled`, keep it on). Add `podDisruptionBudget.enabled` with more than one. |
+| `defaultNamespace` | first watched, else `default` | The namespace of meshi's accounts and hosts: the UI and the API put new accounts there ([below](#one-namespace-or-several)). |
+| `multiNamespace` | `false` | Show namespaces in the UI even while accounts and hosts are in one ([below](#one-namespace-or-several)). |
 | `watchNamespaces` | all | Namespaces meshi watches for accounts and hosts. With some, meshi's rights become Roles in them ([below](#restricting-meshi-to-namespaces)). |
-| `defaultNamespace` | first watched, else `default` | Where the UI and the API put accounts that name no namespace. |
 | `defaultSyncInterval` | `15m` | The sync interval of accounts that set none. Hetzner Robot allows 200 requests an hour per account; a listing costs one plus one per server. |
 | `maxConcurrentOperations` | `4` | Host operations (refresh, inspect, power) at once. |
 | `api.auth.mode` | `token` | `none` only behind an authenticating proxy ([below](#behind-an-authenticating-proxy)); the chart then wants `networkPolicy.apiFrom` or `api.auth.allowUnrestrictedNone`. |
@@ -339,6 +340,37 @@ open `https://meshi.example.com` and sign in. Then:
   (`defaultNamespace`). The chart and the API refuse new accounts
   there.
 
+## One namespace or several
+
+meshi keeps its accounts and hosts in one namespace unless you want
+more: `defaultNamespace`, `default` unless you set it. The UI and the
+API put new accounts there, and a host is in its account's namespace.
+While everything is in that one namespace, the UI leaves namespaces
+out: no namespace switcher, no namespace field when you add an
+account, no namespace next to accounts and hosts. Host addresses keep
+it (`/hosts/<namespace>/<name>`).
+
+The UI shows namespaces once you want several:
+
+- with `multiNamespace: true` (the flag `--multi-namespace`), from the
+  start;
+- when `watchNamespaces` names more than one namespace;
+- as soon as accounts or hosts are in more than one namespace, for
+  example after you created an account in another namespace with
+  kubectl. meshi logs it once when it notices, naming the namespaces.
+
+meshi decides this for each person: what counts are the namespaces
+whose accounts or hosts they may read, so that nobody learns of
+namespaces they may not read. Being allowed to read a namespace with
+nothing in it does not count. `GET /api/v1/info` says what it decided
+(`multiNamespace`).
+
+This is presentation only. It changes no permission, and the API
+takes the namespace of every request as before. With one namespace,
+a role binding made in the UI is for every namespace (`["*"]`), which
+also covers namespaces added later
+([authentication](authentication.md#bindings-when-meshi-has-one-namespace)).
+
 ## Restricting meshi to namespaces
 
 By default meshi watches every namespace and its rights are granted
@@ -355,6 +387,20 @@ the ClusterRole, `namespaced` insists on Roles). The namespaces must
 exist before the install. Leader election's Lease and events stay in
 `meshi-system`. `defaultNamespace` and every account from values must
 be among `watchNamespaces`; the chart refuses values that are not.
+
+The hardened variant of one namespace watches only that one:
+
+```yaml
+defaultNamespace: infra
+watchNamespaces: [infra]
+```
+
+The chart then grants meshi's rules for accounts, hosts and their
+Secrets with a Role in `infra` alone, so meshi cannot read or change
+accounts and hosts anywhere else. With sign-in sessions it also keeps
+its own Secrets (the keyring, local users' credentials) in its release
+namespace. The UI shows no namespaces, and an account created in
+another namespace with kubectl is not served.
 
 ## Upgrade
 
@@ -484,6 +530,19 @@ $ kubectl -n meshi-system create secret generic meshi-api-tokens \
 ```
 
 meshi picks the tokens up within a minute or two, without a restart.
+
+The components keep the chart's defaults for namespaces: accounts and
+hosts in `default`, and the UI shows namespaces once they are in
+several ([one namespace or several](#one-namespace-or-several)). To
+show them from the start, add the flag to the Deployment:
+
+```console
+$ kubectl -n meshi-system patch deployment meshi --type=json \
+    -p '[{"op": "add", "path": "/spec/template/spec/containers/0/args/-", "value": "--multi-namespace"}]'
+```
+
+`clusterctl upgrade apply` puts the Deployment back as the release has
+it, so patch it again after an upgrade.
 
 Sign-in takes no clusterctl variables either. The components mount the
 ConfigMap `meshi-auth` (key `auth.yaml`) as optional, and the Role

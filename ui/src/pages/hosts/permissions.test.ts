@@ -71,6 +71,10 @@ describe('skippedNote', () => {
       '2 claimed hosts skipped: no permission hosts.force in namespace lab',
     );
   });
+
+  it('names no namespace without namespaces (one in use)', () => {
+    expect(skippedNote(1, 'hosts.update', [])).toBe('1 host skipped: no permission hosts.update');
+  });
 });
 
 describe('readOnlyHere', () => {

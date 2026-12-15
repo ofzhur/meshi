@@ -301,14 +301,17 @@ names](hosts.md#host-names-and-server-names)).
 Open **Accounts → Add account**, choose the type, and fill in the name,
 the type's credentials and, if you like, a description, the sync
 interval, host labels and an SSH key for inspection. New accounts go
-into the UI's default namespace (the manager's `--default-namespace`,
-`default` unless you set it) unless you choose another. The UI stores
-the credentials in a Secret
-`<name>-credentials` and creates the account. The account appears at
-once; its hosts follow with the first sync. Adding, editing, pausing
-and deleting accounts needs the `admin` role in the account's namespace
-(the permission `accounts.write`); **Sync now** needs `operator`
-(`accounts.sync`) ([web UI](ui.md#roles-and-what-you-may-do)).
+into the default namespace (the manager's `--default-namespace`,
+`default` unless you set it). While all accounts and hosts are in that
+one namespace, the dialog asks for none; once you work with several,
+it has a namespace field ([one namespace or
+several](install.md#one-namespace-or-several)). The UI stores the
+credentials in a Secret `<name>-credentials` and creates the account.
+The account appears at once; its hosts follow with the first sync.
+Adding, editing, pausing and deleting accounts needs the `admin` role
+in the account's namespace (the permission `accounts.write`); **Sync
+now** needs `operator` (`accounts.sync`) ([web
+UI](ui.md#roles-and-what-you-may-do)).
 
 ### With the API
 

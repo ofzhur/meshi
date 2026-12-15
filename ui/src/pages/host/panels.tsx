@@ -22,6 +22,7 @@ import {
   summarizeDisks,
   totalDiskBytes,
 } from '../../lib/format';
+import { useMultiNamespace, withNamespace } from '../../lib/namespace';
 import { ACTION_LABEL, isOperationActive } from '../../lib/status';
 import { cn } from '../../lib/util';
 
@@ -199,6 +200,9 @@ function HardwareBody({ hw, kind }: { hw: Hardware; kind: string }) {
 }
 
 export function OverviewPanel({ host }: { host: HostDetail }) {
+  // With one namespace in use, the host's goes without saying.
+  const multi = useMultiNamespace();
+  const accountParam = `account=${encodeURIComponent(host.account)}`;
   return (
     <Panel title="Server" data-testid="overview-panel">
       <DefinitionList
@@ -210,10 +214,7 @@ export function OverviewPanel({ host }: { host: HostDetail }) {
           {
             label: 'Account',
             value: (
-              <Link
-                to={`/?namespace=${encodeURIComponent(host.namespace)}&account=${encodeURIComponent(host.account)}`}
-                className="text-accent-text hover:underline"
-              >
+              <Link to={multi ? `${withNamespace('/', host.namespace)}&${accountParam}` : `/?${accountParam}`} className="text-accent-text hover:underline">
                 {host.account}
               </Link>
             ),
@@ -224,7 +225,7 @@ export function OverviewPanel({ host }: { host: HostDetail }) {
           { label: 'Location', value: host.location ? <span className="font-mono text-xs">{host.location}</span> : muted },
           { label: 'Architecture', value: host.arch || muted },
           { label: 'Price', value: formatPrice(host.price) },
-          { label: 'Namespace', value: host.namespace },
+          ...(multi ? [{ label: 'Namespace', value: host.namespace }] : []),
           ...(host.consumer
             ? [
                 {

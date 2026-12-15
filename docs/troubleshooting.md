@@ -544,7 +544,7 @@ Test the token outside the browser first:
 ```console
 $ TOKEN=$(kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d)
 $ curl -sS -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/info
-{"version":"v0.1.0","role":"admin","authMode":"token","defaultNamespace":"default","namespaces":["default"],"readOnly":false,"principal":{"name":"token:admin","kind":"Token","method":"token","mfa":false},"auth":{"sessions":false,"methods":["token"]}}
+{"version":"v0.1.0","role":"admin","authMode":"token","defaultNamespace":"default","namespaces":["default"],"multiNamespace":false,"readOnly":false,"principal":{"name":"token:admin","kind":"Token","method":"token","mfa":false},"auth":{"sessions":false,"methods":["token"]}}
 ```
 
 | Symptom | Cause | Fix |

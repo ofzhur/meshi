@@ -63,6 +63,11 @@ type Options struct {
 	// DefaultNamespace is the namespace of new accounts that name none;
 	// empty: "default", or the first of WatchNamespaces.
 	DefaultNamespace string
+	// MultiNamespace has the UI show namespaces even while one is in use
+	// (GET /api/v1/info's multiNamespace). Without it, the UI shows them
+	// once meshi watches several namespaces or accounts and hosts are in
+	// several. It changes no permission and nothing meshi watches.
+	MultiNamespace bool
 	// DefaultSyncInterval is an account's sync interval when it sets none.
 	DefaultSyncInterval time.Duration
 	// MaxConcurrentOperations is how many host operations run at once.
@@ -150,6 +155,7 @@ func (o *Options) BindFlags(fs *flag.FlagSet) {
 	fs.StringVar(&o.LeaderElectionNamespace, "leader-election-namespace", o.LeaderElectionNamespace, "namespace of the leader election Lease (default: the pod's namespace)")
 	fs.Var((*listFlag)(&o.WatchNamespaces), "watch-namespaces", "comma-separated namespaces to watch (default: all)")
 	fs.StringVar(&o.DefaultNamespace, "default-namespace", o.DefaultNamespace, `namespace of new accounts that name none (default: "default", or the first of --watch-namespaces)`)
+	fs.BoolVar(&o.MultiNamespace, "multi-namespace", o.MultiNamespace, "show namespaces in the UI even while accounts and hosts are in one (default: only once they are in several)")
 	fs.DurationVar(&o.DefaultSyncInterval, "default-sync-interval", o.DefaultSyncInterval, "sync interval of accounts that set none (at least 1m)")
 	fs.IntVar(&o.MaxConcurrentOperations, "max-concurrent-operations", o.MaxConcurrentOperations, "host operations that run at once")
 	fs.StringVar(&o.AuthMode, "auth-mode", o.AuthMode, "API authentication: token, or none (only behind an authenticating proxy)")

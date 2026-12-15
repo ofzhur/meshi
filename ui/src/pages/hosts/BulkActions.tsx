@@ -19,6 +19,7 @@ import { useToast } from '../../components/ui/toast-context';
 import { plural } from '../../lib/format';
 import { hostLabel, hostTitle, showsObjectName } from '../../lib/host';
 import { isSystemLabel, validateLabelKey, validateLabelValue } from '../../lib/labels';
+import { useMultiNamespace } from '../../lib/namespace';
 import { ACTION_HELP, ACTION_LABEL } from '../../lib/status';
 import { settleAll } from '../../lib/util';
 import { skippedNote, splitByNamespace } from './permissions';
@@ -52,6 +53,9 @@ export function BulkActions({
   onClear: () => void;
 }) {
   const { client: api, can } = useAuth();
+  // With one namespace in use, the notes of skipped hosts name no namespace.
+  const multi = useMultiNamespace();
+  const where = (s: { namespaces: string[] }) => (multi ? s.namespaces : []);
   const qc = useQueryClient();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
@@ -69,11 +73,11 @@ export function BulkActions({
   const operate = splitByNamespace(selected, (ns) => can('hosts.operate', ns));
   const claimed = splitByNamespace(operate.allowed.filter(isClaimed), (ns) => can('hosts.force', ns));
   const powerHosts = operate.allowed.filter((h) => !claimed.skipped.includes(h));
-  const updateNotes = notes(skippedNote(update.skipped.length, 'hosts.update', update.namespaces));
-  const operateNotes = notes(skippedNote(operate.skipped.length, 'hosts.operate', operate.namespaces));
+  const updateNotes = notes(skippedNote(update.skipped.length, 'hosts.update', where(update)));
+  const operateNotes = notes(skippedNote(operate.skipped.length, 'hosts.operate', where(operate)));
   const powerNotes = [
     ...operateNotes,
-    ...notes(skippedNote(claimed.skipped.length, 'hosts.force', claimed.namespaces, 'claimed host')),
+    ...notes(skippedNote(claimed.skipped.length, 'hosts.force', where(claimed), 'claimed host')),
   ];
 
   /**

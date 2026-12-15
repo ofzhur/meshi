@@ -17,6 +17,7 @@ import { fieldAria } from '../../components/ui/field';
 import { Checkbox, Field, Input, Textarea } from '../../components/ui/form';
 import { Skeleton } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
+import { useMultiNamespace } from '../../lib/namespace';
 import { providerLabel } from '../../lib/providers';
 import { cn } from '../../lib/util';
 import {
@@ -43,6 +44,9 @@ export function AddAccountDialog({ open, onClose, namespace }: { open: boolean; 
 function AddAccountWizard({ onClose, namespace }: { onClose: () => void; namespace: string }) {
   const id = useId();
   const { info, namespacesWith } = useAuth();
+  // With one namespace in use, new accounts go to it (the default one, or
+  // the one the principal may write in) without asking.
+  const multi = useMultiNamespace();
   const grant = namespacesWith('accounts.write');
   const toast = useToast();
   const types = useProviderTypes();
@@ -68,19 +72,21 @@ function AddAccountWizard({ onClose, namespace }: { onClose: () => void; namespa
       problems.namespace = `you may add accounts only in ${grant.names.join(', ')}`;
     }
     setErrors(problems);
-    setGeneral(null);
+    // Without the namespace field, its problem is said above the form.
+    setGeneral(!multi && problems.namespace ? `namespace ${ns}: ${problems.namespace}` : null);
     if (Object.keys(problems).length > 0) return;
     create.mutate(addFormBody(form, type), {
       onSuccess: (acct) => {
-        toast.success('Account added', `${acct.namespace}/${acct.name}: the first sync starts now.`);
+        toast.success('Account added', `${multi ? `${acct.namespace}/` : ''}${acct.name}: the first sync starts now.`);
         onClose();
       },
       onError: (err) => {
         if (err instanceof ApiError && err.status === 422) {
           const byField = err.fieldErrors;
-          const shown = Object.fromEntries(Object.entries(byField).filter(([k]) => FORM_FIELDS.test(k)));
+          const onForm = (k: string) => FORM_FIELDS.test(k) && (multi || k !== 'namespace');
+          const shown = Object.fromEntries(Object.entries(byField).filter(([k]) => onForm(k)));
           setErrors(shown);
-          const rest = Object.entries(byField).filter(([k]) => !FORM_FIELDS.test(k));
+          const rest = Object.entries(byField).filter(([k]) => !onForm(k));
           setGeneral(
             Object.keys(byField).length === 0
               ? err.message
@@ -147,7 +153,7 @@ function AddAccountWizard({ onClose, namespace }: { onClose: () => void; namespa
               {general}
             </p>
           )}
-          <div className="grid grid-cols-[1fr_11rem] gap-3">
+          <div className={cn('grid gap-3', multi && 'grid-cols-[1fr_11rem]')}>
             <Field id={`${id}-name`} label="Name" required error={errors.name} help={`Lower-case, at most ${MAX_ACCOUNT_NAME} characters; host names start with it.`}>
               <Input
                 {...fieldAria(`${id}-name`, errors.name, true)}
@@ -159,21 +165,23 @@ function AddAccountWizard({ onClose, namespace }: { onClose: () => void; namespa
                 onChange={(e) => set({ name: e.target.value })}
               />
             </Field>
-            <Field id={`${id}-ns`} label="Namespace" required error={errors.namespace}>
-              <Input
-                {...fieldAria(`${id}-ns`, errors.namespace)}
-                mono
-                list={`${id}-ns-list`}
-                autoComplete="off"
-                value={form.namespace}
-                onChange={(e) => set({ namespace: e.target.value })}
-              />
-              <datalist id={`${id}-ns-list`}>
-                {namespaces.map((n) => (
-                  <option key={n} value={n} />
-                ))}
-              </datalist>
-            </Field>
+            {multi && (
+              <Field id={`${id}-ns`} label="Namespace" required error={errors.namespace}>
+                <Input
+                  {...fieldAria(`${id}-ns`, errors.namespace)}
+                  mono
+                  list={`${id}-ns-list`}
+                  autoComplete="off"
+                  value={form.namespace}
+                  onChange={(e) => set({ namespace: e.target.value })}
+                />
+                <datalist id={`${id}-ns-list`}>
+                  {namespaces.map((n) => (
+                    <option key={n} value={n} />
+                  ))}
+                </datalist>
+              </Field>
+            )}
           </div>
           <Field id={`${id}-desc`} label="Description" error={errors.description}>
             <Textarea {...fieldAria(`${id}-desc`, errors.description)} rows={2} value={form.description} onChange={(e) => set({ description: e.target.value })} />

@@ -21,11 +21,12 @@ import { RelativeTime } from '../../components/RelativeTime';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { DefinitionList, EmptyState, Panel, Skeleton } from '../../components/ui/misc';
+import { useMultiNamespace } from '../../lib/namespace';
 import { cn } from '../../lib/util';
 import { BindingDialog } from './BindingDialog';
 import { ProviderFacts, ProviderReadiness } from './IdentityProvidersPage';
 import { LoadError } from './parts';
-import { namespacesText, presetLabel } from './text';
+import { inNamespaces, namespacesText, presetLabel } from './text';
 
 /** Why a test sign-in did not pass, by its code (design section 11.2). */
 const TEST_CODE: Record<string, string> = {
@@ -171,6 +172,7 @@ function TestPanel({ provider, manage }: { provider: ProviderStatus; manage: boo
 }
 
 function TestResult({ result: r, onGrant }: { result: ProviderTestResult; onGrant: (s: Subject, context: ReactNode) => void }) {
+  const multi = useMultiNamespace();
   const groups = r.groups ?? [];
   const total = r.groupsTotal ?? groups.length;
   const checks = r.checks ?? [];
@@ -332,7 +334,8 @@ function TestResult({ result: r, onGrant }: { result: ProviderTestResult; onGran
             <ul className="space-y-0.5">
               {perms.map(([ns, list]) => (
                 <li key={ns}>
-                  <span className="text-muted">In {namespacesText([ns])}:</span> <span className="font-mono">{list.join(', ')}</span>
+                  {inNamespaces([ns], multi) && <span className="text-muted">In {namespacesText([ns])}: </span>}
+                  <span className="font-mono">{list.join(', ')}</span>
                 </li>
               ))}
             </ul>

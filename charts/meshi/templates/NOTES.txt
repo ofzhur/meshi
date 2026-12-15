@@ -149,8 +149,13 @@ charts/meshi/files/crds/*.yaml of this version yourself.{{ end }}
 3. Add an ISP account (Hetzner Robot or Hetzner Cloud) in the UI under Accounts,
    or as a MeshiAccount and its credentials Secret with kubectl; then watch the
    inventory fill:
+{{- $inventory := include "meshi.defaultNamespace" . }}
+{{- $several := or .Values.multiNamespace (gt (len .Values.watchNamespaces) 1) }}
+{{- range .Values.accounts }}
+{{- if and .namespace (ne .namespace $inventory) }}{{ $several = true }}{{ end }}
+{{- end }}
 
-  kubectl get macct,mhost -A
+  kubectl get macct,mhost {{ if $several }}-A{{ else }}-n {{ $inventory }}{{ end }}
 {{- if .Values.accounts }}
 {{- if not (.Capabilities.APIVersions.Has "infrastructure.cluster.x-k8s.io/v1alpha1/MeshiAccount") }}
 

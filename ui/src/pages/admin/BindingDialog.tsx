@@ -24,12 +24,14 @@ import { Dialog } from '../../components/ui/Dialog';
 import { fieldAria } from '../../components/ui/field';
 import { Field, Input, Select, Textarea } from '../../components/ui/form';
 import { useToast } from '../../components/ui/toast-context';
+import { useMultiNamespace } from '../../lib/namespace';
 import { cn } from '../../lib/util';
 import { RefusalAlert } from './parts';
 import {
   bindingNameProblem,
+  grantText,
+  inNamespaces,
   namespaceProblem,
-  namespacesText,
   ROLE_HELP,
   ROLE_PERMISSIONS,
   SUBJECT_HELP,
@@ -143,18 +145,41 @@ export interface BindingDialogProps {
 /** Creates or changes a role binding. */
 export function BindingDialog({ binding, initial, context, onClose }: BindingDialogProps) {
   const id = useId();
-  const { can, session } = useAuth();
+  const { can, namespacesWith, session } = useAuth();
   const toast = useToast();
   const providers = useIdentityProviders();
   const users = useUsers();
   const create = useCreateBinding();
   const update = useUpdateBinding();
   const mutation = binding ? update : create;
-  const [form, setForm] = useState<BindingForm>(() => formOf(binding, initial));
-  const [tried, setTried] = useState(false);
-
   const creating = binding === null;
-  const problems = check(form, creating, providers.data?.items);
+  // With one namespace in use, a binding is for all namespaces (["*"]),
+  // which then covers namespaces added later too. The dialog still
+  // offers the namespaces for a binding that names some, and for a role
+  // the caller holds only in some namespaces, as meshi refuses to give
+  // it in all; a new one then starts with those namespaces.
+  const multi = useMultiNamespace();
+  const holdsEverywhere = (role: Role) => ROLE_PERMISSIONS[role].every((perm) => can(perm, ALL_NAMESPACES));
+  const heldIn = (role: Role) => {
+    const grants = ROLE_PERMISSIONS[role].map((perm) => namespacesWith(perm));
+    const names = grants.find((g) => !g.all)?.names ?? [];
+    return names.filter((ns) => grants.every((g) => g.all || g.names.includes(ns)));
+  };
+  /** In one namespace, a new binding for a role held only in some namespaces names those. */
+  const narrowed = (f: BindingForm): BindingForm => {
+    if (multi || !creating || !f.allNamespaces || f.namespaces || holdsEverywhere(f.role)) return f;
+    const names = heldIn(f.role);
+    return names.length > 0 ? { ...f, allNamespaces: false, namespaces: names.join(', ') } : f;
+  };
+  const [start] = useState(() => formOf(binding, initial));
+  const named = !start.allNamespaces;
+  const [form, setForm] = useState<BindingForm>(() => narrowed(start));
+  const [tried, setTried] = useState(false);
+  const showNamespaces = multi || named || !holdsEverywhere(form.role);
+  // Hidden, the choice is all namespaces whatever the form held.
+  const shownForm = showNamespaces ? form : { ...form, allNamespaces: true };
+
+  const problems = check(shownForm, creating, providers.data?.items);
   const shown = tried ? problems : {};
   const busy = mutation.isPending;
 
@@ -168,7 +193,7 @@ export function BindingDialog({ binding, initial, context, onClose }: BindingDia
     set({ subjects: form.subjects.map((s, j) => (j === i ? { ...s, ...patch } : s)) });
 
   // What meshi will refuse: a permission the caller lacks, a binding naming the caller.
-  const spec = specOf(form);
+  const spec = specOf(shownForm);
   const missing = ROLE_PERMISSIONS[form.role]
     .flatMap((perm) => spec.namespaces.map((ns) => ({ perm, ns })))
     .find(({ perm, ns }) => !can(perm, ns));
@@ -179,7 +204,7 @@ export function BindingDialog({ binding, initial, context, onClose }: BindingDia
     setTried(true);
     if (Object.keys(problems).length > 0 || busy) return;
     const done = (b: RoleBinding) => {
-      toast.success(creating ? 'Binding created' : 'Binding saved', `${b.name}: ${b.role} in ${namespacesText(b.namespaces)}`);
+      toast.success(creating ? 'Binding created' : 'Binding saved', `${b.name}: ${grantText(b, multi)}`);
       onClose();
     };
     if (binding) update.mutate({ name: binding.name, body: { ...spec, resourceVersion: binding.resourceVersion } }, { onSuccess: done });
@@ -188,6 +213,8 @@ export function BindingDialog({ binding, initial, context, onClose }: BindingDia
 
   const providerList = providers.data?.items ?? [];
   const userAdmin = form.role === 'user-admin';
+  // Why one namespace shows the choice: the namespaces where the caller holds the role.
+  const heldOnly = !multi && !named && !holdsEverywhere(form.role) ? heldIn(form.role) : [];
 
   return (
     <Dialog
@@ -196,7 +223,11 @@ export function BindingDialog({ binding, initial, context, onClose }: BindingDia
       busy={busy}
       size="lg"
       title={binding ? `Edit binding ${binding.name}` : initial ? 'Grant a role' : 'New role binding'}
-      description="A binding gives one role in some namespaces, or all, to the subjects it names. Nothing changes until you save it."
+      description={
+        showNamespaces
+          ? 'A binding gives one role in some namespaces, or all, to the subjects it names. Nothing changes until you save it.'
+          : 'A binding gives one role to the subjects it names, in every namespace, also those added later. Nothing changes until you save it.'
+      }
       onSubmit={submit}
       footer={
         <>
@@ -231,7 +262,7 @@ export function BindingDialog({ binding, initial, context, onClose }: BindingDia
             {...fieldAria(`${id}-role`, null, true)}
             className="w-56"
             value={form.role}
-            onChange={(e) => set({ role: e.target.value as Role })}
+            onChange={(e) => set(narrowed({ ...form, role: e.target.value as Role }))}
           >
             {ROLES.map((r) => (
               <option key={r} value={r}>
@@ -241,54 +272,61 @@ export function BindingDialog({ binding, initial, context, onClose }: BindingDia
           </Select>
         </Field>
 
-        <fieldset className="grid gap-2" aria-describedby={shown.namespaces ? `${id}-ns-error` : undefined}>
-          <legend className="mb-1 text-xs font-medium">Namespaces</legend>
-          <div className="flex flex-wrap gap-4 text-sm">
-            <label className="inline-flex items-center gap-2">
-              <input
-                type="radio"
-                name={`${id}-ns-mode`}
-                checked={form.allNamespaces || userAdmin}
-                disabled={userAdmin}
-                onChange={() => set({ allNamespaces: true })}
-                className="accent-[var(--c-accent)]"
-              />
-              All namespaces
-            </label>
-            <label className="inline-flex items-center gap-2">
-              <input
-                type="radio"
-                name={`${id}-ns-mode`}
-                checked={!form.allNamespaces && !userAdmin}
-                disabled={userAdmin}
-                onChange={() => set({ allNamespaces: false })}
-                className="accent-[var(--c-accent)]"
-              />
-              These namespaces
-            </label>
-          </div>
-          {userAdmin ? (
-            <p className="text-xs text-muted">user-admin applies to all namespaces.</p>
-          ) : (
-            !form.allNamespaces && (
-              <Input
-                mono
-                aria-label="Namespace names"
-                aria-invalid={shown.namespaces ? true : undefined}
-                autoComplete="off"
-                spellCheck={false}
-                placeholder="team-a, team-b"
-                value={form.namespaces}
-                onChange={(e) => set({ namespaces: e.target.value })}
-              />
-            )
-          )}
-          {shown.namespaces && (
-            <p id={`${id}-ns-error`} role="alert" className="text-xs text-rose-600 dark:text-rose-400">
-              {shown.namespaces}
-            </p>
-          )}
-        </fieldset>
+        {showNamespaces && (
+          <fieldset className="grid gap-2" aria-describedby={shown.namespaces ? `${id}-ns-error` : undefined}>
+            <legend className="mb-1 text-xs font-medium">Namespaces</legend>
+            <div className="flex flex-wrap gap-4 text-sm">
+              <label className="inline-flex items-center gap-2">
+                <input
+                  type="radio"
+                  name={`${id}-ns-mode`}
+                  checked={form.allNamespaces || userAdmin}
+                  disabled={userAdmin}
+                  onChange={() => set({ allNamespaces: true })}
+                  className="accent-[var(--c-accent)]"
+                />
+                All namespaces
+              </label>
+              <label className="inline-flex items-center gap-2">
+                <input
+                  type="radio"
+                  name={`${id}-ns-mode`}
+                  checked={!form.allNamespaces && !userAdmin}
+                  disabled={userAdmin}
+                  onChange={() => set({ allNamespaces: false })}
+                  className="accent-[var(--c-accent)]"
+                />
+                These namespaces
+              </label>
+            </div>
+            {heldOnly.length > 0 && (
+              <p className="text-xs text-muted">
+                You hold {form.role} only in {heldOnly.join(', ')}, so a binding can give it only there.
+              </p>
+            )}
+            {userAdmin ? (
+              <p className="text-xs text-muted">user-admin applies to all namespaces.</p>
+            ) : (
+              !form.allNamespaces && (
+                <Input
+                  mono
+                  aria-label="Namespace names"
+                  aria-invalid={shown.namespaces ? true : undefined}
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="team-a, team-b"
+                  value={form.namespaces}
+                  onChange={(e) => set({ namespaces: e.target.value })}
+                />
+              )
+            )}
+            {shown.namespaces && (
+              <p id={`${id}-ns-error`} role="alert" className="text-xs text-rose-600 dark:text-rose-400">
+                {shown.namespaces}
+              </p>
+            )}
+          </fieldset>
+        )}
 
         <fieldset className="grid gap-2">
           <legend className="mb-1 text-xs font-medium">Subjects</legend>
@@ -395,7 +433,7 @@ export function BindingDialog({ binding, initial, context, onClose }: BindingDia
             <span>
               {namesMe
                 ? 'This binding names you: meshi refuses it. Another user-admin must make it.'
-                : `You do not hold ${missing?.perm} in ${namespacesText([missing?.ns ?? ALL_NAMESPACES])}: meshi refuses to give it.`}
+                : `You do not hold ${missing?.perm}${inNamespaces([missing?.ns ?? ALL_NAMESPACES], showNamespaces)}: meshi refuses to give it.`}
             </span>
           </p>
         )}

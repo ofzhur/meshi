@@ -288,7 +288,8 @@ Any principal.
 
 ```json
 {"version": "v0.1.0", "role": "admin", "authMode": "token",
- "defaultNamespace": "default", "namespaces": ["default"], "readOnly": false,
+ "defaultNamespace": "default", "namespaces": ["default"], "multiNamespace": false,
+ "readOnly": false,
  "principal": {"name": "token:admin", "kind": "Token", "method": "token", "mfa": false},
  "auth": {"sessions": false, "methods": ["token"]}}
 ```
@@ -299,6 +300,13 @@ Any principal.
 - `namespaces` are those the caller reads, sorted: with
   `inventory.read` in all namespaces, those with accounts or hosts plus
   the default one; else those it holds `inventory.read` in.
+- `multiNamespace` is true when the UI should show namespaces: with
+  `--multi-namespace`, when `--watch-namespaces` names more than one,
+  or when the accounts and hosts the caller may read are in more than
+  one namespace. A namespace the caller may read with nothing in it
+  does not count, and neither do those it may not read (a user-admin
+  without an inventory role counts none). It changes nothing the API
+  allows ([one namespace or several](install.md#one-namespace-or-several)).
 - `readOnly` is true when the caller holds no permission that changes
   anything, in any namespace (a viewer).
 - `principal` is who the caller is:

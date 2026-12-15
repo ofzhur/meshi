@@ -26,7 +26,7 @@ wait for them:
 | Stage | What | Status |
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
-| [Inventory fixes](#first-inventory-fixes) | the server's name shown first (done); the ISP in the provider column (done); your price and your date; archived servers; a link to the project (done); one namespace unless you want more | in progress |
+| [Inventory fixes](#first-inventory-fixes) | the server's name shown first (done); the ISP in the provider column (done); your price and your date; archived servers; a link to the project (done); one namespace unless you want more (done) | in progress |
 | [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | next |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
@@ -108,9 +108,9 @@ and power actions on one need `force`.
 
 In progress, as the first piece of work, before [host acquisition and
 OS installs](#next-host-acquisition-and-os-installs). Built so far: the
-server's name shown first, the ISP in the provider column and the link
-to the project. Small changes to what step 1 shows and keeps, each on
-its own.
+server's name shown first, the ISP in the provider column, the link to
+the project, and one namespace unless you want more. Small changes to
+what step 1 shows and keeps, each on its own.
 
 ### The server's name shown first
 
@@ -212,19 +212,29 @@ same under its card, without the version ([UI](ui.md#the-footer)).
 
 ### One namespace unless you want more
 
-Today meshi watches every namespace, or those in `watchNamespaces`;
-accounts can live in any of them, each host in its account's; the UI
-has a namespace switcher; and roles are given per namespace
-([installation](install.md), [authentication](authentication.md)).
-Finding hosts does not need namespaces, and most installations will
-not use them. The plan: one namespace for all accounts and hosts by
-default, without the switcher, and several namespaces as an option for
-those who separate teams or tenants, as Cluster API's own objects do.
+Done. Finding hosts does not need namespaces, and most installations
+do not use them. meshi keeps accounts and hosts in one namespace by
+default, `defaultNamespace` (`default` unless you set it), and while
+they are all there the UI leaves namespaces out: no namespace
+switcher, no namespace field when adding an account, no namespace next
+to accounts and hosts, and role bindings made in the UI are for every
+namespace, also those added later ([installation](install.md#one-namespace-or-several),
+[UI](ui.md#one-namespace)).
 
-Step 2 is affected either way: a cluster's `MeshiMachine`s live in the
-cluster's namespace, so with one inventory namespace they claim hosts
-from another namespace, which is the [open
-question](#open-questions) on claims across namespaces.
+Several namespaces stay an option for those who separate teams or
+tenants, as Cluster API's own objects do. The UI shows them with
+`multiNamespace: true` (`--multi-namespace`), when `watchNamespaces`
+names several, or as soon as the accounts and hosts a person may read
+are in more than one namespace; meshi logs it when that happens.
+`GET /api/v1/info` reports it per person (`multiNamespace`). It is
+presentation only: meshi watches, and the API takes and checks,
+namespaces as before. To make the one namespace a boundary, watch only
+it ([security](security.md#restricting-meshi-to-namespaces)).
+
+Step 2 is affected: a cluster's `MeshiMachine`s live in the cluster's
+namespace, so with the one inventory namespace they claim hosts from
+another namespace, which is the [open question](#open-questions) on
+claims across namespaces.
 
 ## Next: host acquisition and OS installs
 
@@ -823,7 +833,12 @@ Once the first targets work:
   namespace, a `MeshiMachine` in its cluster's: a `Machine`'s
   reference to it names no namespace
   ([Cluster API](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/api/core/v1beta2/common_types.go#L375-L401)).
-  May a machine claim a host in another namespace, and who allows it?
+  The inventory is one namespace by default
+  ([one namespace](#one-namespace-unless-you-want-more)), and clusters
+  live in namespaces of their own, so claims will cross namespaces: a
+  machine claims a host in the inventory namespace. Open is who allows
+  it: which namespaces' clusters may claim hosts from the inventory,
+  and where that is written.
 - **`clusterctl move`.** It moves a cluster's `MeshiMachine`s but not
   the hosts they hold, nor the accounts. Refuse the move for clusters
   on meshi hosts, or let the new management cluster claim the hosts
@@ -866,10 +881,10 @@ Once the first targets work:
 
 What you can do now to be ready: label your hosts the way you will
 want to select them, put the servers that must never become cluster
-machines in maintenance ([hosts](hosts.md)), and, until claims across
-namespaces are decided, keep each account in the namespace where its
-hosts' clusters will live. [Cluster API](cluster-api.md) sets up the
-management cluster today and sketches the step 2 flow and objects,
+machines in maintenance ([hosts](hosts.md)), and keep your accounts in
+the one inventory namespace: step 2's machines will claim hosts from
+there, whatever namespace their clusters live in. [Cluster
+API](cluster-api.md) sets up the management cluster today and sketches the step 2 flow and objects,
 for kubeadm and for Kamaji with Talos workers.
 
 ## After provisioning: clusters in the UI and add-ons

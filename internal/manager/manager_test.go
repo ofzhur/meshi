@@ -7,6 +7,7 @@ package manager
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -210,8 +211,10 @@ func TestRun(t *testing.T) {
 	}
 	var info struct {
 		Role, DefaultNamespace string
+		MultiNamespace         bool
 	}
-	if err := json.Unmarshal([]byte(body), &info); err != nil || info.Role != "admin" || info.DefaultNamespace != "team-a" {
+	// One watched namespace: the account of team-b does not count.
+	if err := json.Unmarshal([]byte(body), &info); err != nil || info.Role != "admin" || info.DefaultNamespace != "team-a" || info.MultiNamespace {
 		t.Errorf("info: %s (%v)", body, err)
 	}
 	if code, _, _ := get(api+"/api/v1/info", ""); code != http.StatusUnauthorized {
@@ -280,7 +283,8 @@ func TestRun(t *testing.T) {
 }
 
 // TestRunDevelopmentProviderURLs: accounts whose Secret names no url use
-// the development URL of their type (hack/devserver).
+// the development URL of their type (hack/devserver). Info's
+// multiNamespace follows the namespaces of the accounts in the cache.
 func TestRunDevelopmentProviderURLs(t *testing.T) {
 	cfg, c := startEnv(t)
 	cloud := fakehetzner.NewDefaultCloud("dev-token")
@@ -310,6 +314,31 @@ func TestRunDevelopmentProviderURLs(t *testing.T) {
 			return fmt.Errorf("%d hosts, want 8", len(list.Items))
 		}
 		return nil
+	})
+
+	// One namespace in use, then two: multiNamespace turns on.
+	multi := func() (bool, error) {
+		code, body, err := get("http://"+opts.APIBindAddress+"/api/v1/info", "")
+		if err != nil {
+			return false, err
+		}
+		var info struct{ MultiNamespace *bool }
+		if err := json.Unmarshal([]byte(body), &info); err != nil || code != http.StatusOK || info.MultiNamespace == nil {
+			return false, fmt.Errorf("info: %d %s (%v)", code, body, err)
+		}
+		return *info.MultiNamespace, nil
+	}
+	if on, err := multi(); err != nil || on {
+		t.Errorf("one namespace in use: multiNamespace %v (%v), want false", on, err)
+	}
+	createNamespace(t, c, "team-a")
+	createCloudAccount(t, c, "team-a", "second", "dev-token", "")
+	waitFor(t, "multiNamespace with an account in team-a", 30*time.Second, func() error {
+		on, err := multi()
+		if err == nil && !on {
+			err = errors.New("multiNamespace is false")
+		}
+		return err
 	})
 	cancel()
 	if err := <-done; err != nil {

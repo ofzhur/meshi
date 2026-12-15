@@ -221,6 +221,12 @@ export interface Info {
   defaultNamespace: string;
   /** The namespaces the principal may read. */
   namespaces: string[];
+  /**
+   * The UI shows namespaces: meshi runs with --multi-namespace, watches
+   * several namespaces, or the accounts and hosts the principal reads are
+   * in several. False: all it sees is in one namespace.
+   */
+  multiNamespace: boolean;
   /** No permission that changes anything, in any namespace. */
   readOnly: boolean;
   /** Who asked; absent from servers without sign-in sessions. */

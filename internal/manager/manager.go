@@ -212,6 +212,7 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 		Recorder:            rec,
 		DefaultNamespace:    opts.DefaultNamespace,
 		WatchNamespaces:     opts.WatchNamespaces,
+		MultiNamespace:      opts.MultiNamespace,
 		DefaultSyncInterval: opts.DefaultSyncInterval,
 		UI:                  uiFiles,
 		Version:             version.Version,

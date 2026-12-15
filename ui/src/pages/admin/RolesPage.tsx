@@ -4,6 +4,7 @@
 
 import { useRoles } from '../../api/admin';
 import { PERMISSIONS } from '../../api/types';
+import { useMultiNamespace } from '../../lib/namespace';
 import { AdminTable, LoadError, RoleBadge, SectionHeader, SkeletonRows, Td, Th } from './parts';
 import { PERMISSION_HELP, ROLE_HELP } from './text';
 
@@ -11,11 +12,17 @@ import { PERMISSION_HELP, ROLE_HELP } from './text';
 export function RolesPage() {
   const roles = useRoles();
   const items = roles.data?.items ?? [];
+  // With one namespace in use, where a role applies goes without saying.
+  const multi = useMultiNamespace();
   return (
     <>
       <SectionHeader
         title="Roles"
-        description="meshi has four roles. viewer, operator and admin apply in the namespaces a binding names, or all; user-admin applies to all namespaces and holds no inventory permission. Someone who manages access and runs hosts holds two bindings."
+        description={
+          multi
+            ? 'meshi has four roles. viewer, operator and admin apply in the namespaces a binding names, or all; user-admin applies to all namespaces and holds no inventory permission. Someone who manages access and runs hosts holds two bindings.'
+            : 'meshi has four roles. user-admin holds no inventory permission. Someone who manages access and runs hosts holds two bindings.'
+        }
       />
       {roles.error && <LoadError what="roles" error={roles.error} />}
       <AdminTable label="Roles" busy={roles.isPending}>
@@ -24,12 +31,12 @@ export function RolesPage() {
             <Th>Role</Th>
             <Th>What it allows</Th>
             <Th>Permissions</Th>
-            <Th>Namespaces</Th>
+            {multi && <Th>Namespaces</Th>}
           </tr>
         </thead>
         <tbody>
           {roles.isPending ? (
-            <SkeletonRows columns={4} />
+            <SkeletonRows columns={multi ? 4 : 3} />
           ) : (
             items.map((r) => (
               <tr key={r.name} className="group/row" data-testid="role-row" aria-label={`Role ${r.name}`}>
@@ -46,7 +53,7 @@ export function RolesPage() {
                     ))}
                   </ul>
                 </Td>
-                <Td className="text-xs whitespace-nowrap">{r.allNamespacesOnly ? 'all only' : 'listed or all'}</Td>
+                {multi && <Td className="text-xs whitespace-nowrap">{r.allNamespacesOnly ? 'all only' : 'listed or all'}</Td>}
               </tr>
             ))
           )}

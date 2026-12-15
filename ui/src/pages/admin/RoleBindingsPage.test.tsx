@@ -4,7 +4,8 @@
 
 import { screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { createMockState, mutations } from '../../test/mockApi';
+import { createMockState, mutations, oneNamespaceState } from '../../test/mockApi';
+import type { RoleGrant } from '../../api/types';
 import { accessReadOnly, createMockAdmin, renderAdmin, type RenderAdminOptions } from '../../test/mockAdminApi';
 
 async function openBindings(opts: RenderAdminOptions = {}) {
@@ -220,5 +221,115 @@ describe('role bindings page', () => {
     expect(screen.queryByRole('button', { name: /^Edit / })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Delete / })).not.toBeInTheDocument();
     expect(within(row('viewers')).getByRole('button', { name: 'View YAML of viewers' })).toBeInTheDocument();
+  });
+});
+
+describe('role bindings with one namespace in use', () => {
+  /** The administration fake with its bindings for all namespaces only. */
+  function allNamespacesOnly() {
+    const admin = createMockAdmin();
+    admin.bindings = admin.bindings.filter((b) => b.namespaces.includes('*'));
+    return admin;
+  }
+
+  it('makes a binding for all namespaces without asking, and names no namespace', async () => {
+    const state = oneNamespaceState();
+    const { user } = await openBindings({ state, admin: allNamespacesOnly() });
+    expect(screen.queryByRole('columnheader', { name: 'Namespaces' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'New binding' }));
+    const dialog = await screen.findByRole('dialog', { name: 'New role binding' });
+    expect(dialog).toHaveAccessibleDescription(/in every namespace, also those added later/);
+    expect(within(dialog).queryByRole('radio', { name: 'All namespaces' })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('textbox', { name: 'Namespace names' })).not.toBeInTheDocument();
+    await user.selectOptions(within(dialog).getByLabelText(/^Role/), 'operator');
+    await user.type(within(dialog).getByRole('combobox', { name: 'Subject 1 name' }), 'bob');
+    await user.click(within(dialog).getByRole('button', { name: 'Create binding' }));
+
+    expect(await screen.findByText('Binding created')).toBeInTheDocument();
+    expect(screen.getByText('bob-operator: operator')).toBeInTheDocument();
+    expect(mutations(state)).toEqual([
+      expect.objectContaining({
+        method: 'POST',
+        path: '/api/v1/rolebindings',
+        body: expect.objectContaining({ name: 'bob-operator', role: 'operator', namespaces: ['*'] }) as unknown,
+      }),
+    ]);
+  });
+
+  it('keeps the namespaces of a binding that names some', async () => {
+    const { user } = await openBindings({ state: oneNamespaceState() });
+    expect(screen.getByRole('columnheader', { name: 'Namespaces' })).toBeInTheDocument();
+    await user.click(within(row('lab-operators')).getByRole('button', { name: 'Edit lab-operators' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Edit binding lab-operators' });
+    expect(within(dialog).getByRole('radio', { name: 'These namespaces' })).toBeChecked();
+    expect(within(dialog).getByRole('textbox', { name: 'Namespace names' })).toHaveValue('lab');
+  });
+
+  /** One namespace in use, signed in as alice with these roles besides user-admin in all namespaces. */
+  async function newBindingAs(...roles: RoleGrant[]) {
+    const state = oneNamespaceState();
+    const alice = state.auth.users.find((u) => u.name === 'alice')!;
+    alice.roles = [{ role: 'user-admin', namespaces: ['*'] }, ...roles];
+    const r = await openBindings({ state, admin: allNamespacesOnly() });
+    await r.user.click(screen.getByRole('button', { name: 'New binding' }));
+    const dialog = await screen.findByRole('dialog', { name: 'New role binding' });
+    return { ...r, state, dialog };
+  }
+
+  it('names the namespaces where the caller holds a role it does not hold in all', async () => {
+    const { user, state, dialog } = await newBindingAs({ role: 'viewer', namespaces: ['*'] }, { role: 'operator', namespaces: ['default'] });
+    // viewer is held in all namespaces: nothing to choose.
+    expect(within(dialog).queryByRole('radio', { name: 'These namespaces' })).not.toBeInTheDocument();
+    await user.selectOptions(within(dialog).getByLabelText(/^Role/), 'operator');
+    expect(within(dialog).getByRole('radio', { name: 'These namespaces' })).toBeChecked();
+    expect(within(dialog).getByRole('textbox', { name: 'Namespace names' })).toHaveValue('default');
+    expect(dialog).toHaveTextContent('You hold operator only in default, so a binding can give it only there.');
+    expect(within(dialog).queryByTestId('binding-warning')).not.toBeInTheDocument();
+    await user.type(within(dialog).getByRole('combobox', { name: 'Subject 1 name' }), 'bob');
+    await user.click(within(dialog).getByRole('button', { name: 'Create binding' }));
+
+    expect(await screen.findByText('Binding created')).toBeInTheDocument();
+    expect(screen.getByText('bob-operator: operator in default')).toBeInTheDocument();
+    expect(mutations(state)).toEqual([
+      expect.objectContaining({
+        method: 'POST',
+        path: '/api/v1/rolebindings',
+        body: expect.objectContaining({ role: 'operator', namespaces: ['default'] }) as unknown,
+      }),
+    ]);
+  });
+
+  it('gives a role held in all namespaces in all of them, also after naming some for another role', async () => {
+    const { user, state, dialog } = await newBindingAs({ role: 'viewer', namespaces: ['*'] }, { role: 'operator', namespaces: ['default'] });
+    await user.selectOptions(within(dialog).getByLabelText(/^Role/), 'operator');
+    expect(within(dialog).getByRole('textbox', { name: 'Namespace names' })).toHaveValue('default');
+    await user.selectOptions(within(dialog).getByLabelText(/^Role/), 'viewer');
+    expect(within(dialog).queryByRole('radio', { name: 'These namespaces' })).not.toBeInTheDocument();
+    await user.type(within(dialog).getByRole('combobox', { name: 'Subject 1 name' }), 'bob');
+    await user.click(within(dialog).getByRole('button', { name: 'Create binding' }));
+
+    expect(await screen.findByText('bob-viewer: viewer')).toBeInTheDocument();
+    expect(mutations(state)).toEqual([
+      expect.objectContaining({ method: 'POST', body: expect.objectContaining({ role: 'viewer', namespaces: ['*'] }) as unknown }),
+    ]);
+  });
+
+  it('shows a user-admin without an inventory role that meshi refuses it in all namespaces', async () => {
+    const { user, dialog } = await newBindingAs();
+    expect(within(dialog).getByRole('radio', { name: 'All namespaces' })).toBeChecked();
+    expect(within(dialog).getByTestId('binding-warning')).toHaveTextContent(
+      'You do not hold inventory.read in all namespaces: meshi refuses to give it.',
+    );
+    expect(dialog).not.toHaveTextContent('You hold viewer only');
+    await user.selectOptions(within(dialog).getByLabelText(/^Role/), 'user-admin');
+    expect(within(dialog).queryByRole('radio', { name: 'All namespaces' })).not.toBeInTheDocument();
+    expect(within(dialog).queryByTestId('binding-warning')).not.toBeInTheDocument();
+  });
+
+  it('says what deleting a binding for all namespaces takes, without the namespaces', async () => {
+    const { user } = await openBindings({ state: oneNamespaceState(), admin: allNamespacesOnly() });
+    await user.click(within(row('viewers')).getByRole('button', { name: 'Delete viewers' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Delete binding viewers?' });
+    expect(dialog).toHaveTextContent('Its subjects lose viewer at their next request');
   });
 });
