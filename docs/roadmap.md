@@ -26,7 +26,7 @@ wait for them:
 | Stage | What | Status |
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
-| [Inventory fixes](#first-inventory-fixes) | hosts named after their servers; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | next, first |
+| [Inventory fixes](#first-inventory-fixes) | hosts named after their servers; the ISP in the provider column (done); your price and your date; archived servers; a link to the project (done); one namespace unless you want more | in progress |
 | [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | next |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
@@ -106,11 +106,11 @@ and power actions on one need `force`.
 
 ## First: inventory fixes
 
-Planned, as the first piece of work, before [host acquisition and OS
-installs](#next-host-acquisition-and-os-installs). Nothing of it is
-built yet. Small changes to what step 1 shows and keeps, each on its
-own; the first two are best done before more installations depend on
-today's names.
+In progress, as the first piece of work, before [host acquisition and
+OS installs](#next-host-acquisition-and-os-installs). Built so far: the
+ISP in the provider column and the link to the project. Small changes
+to what step 1 shows and keeps, each on its own; the first two are best
+done before more installations depend on today's names.
 
 ### Hosts named after their servers
 
@@ -133,13 +133,22 @@ step 2's claims and provider IDs never use the object's name.
 
 ### The ISP in the provider column
 
-Today the UI shows Hetzner Cloud servers with a generic cloud icon and
-the word "Cloud", Robot servers with a server icon and "Robot"
-([UI](https://github.com/ofzhur/meshi/blob/95010bd2b7a94cd18f78ff9c4f0798b3d65761a2/ui/src/lib/status.ts#L64-L67)).
-With more ISPs in [step 3](#step-3-more-providers) that says too
-little. The plan: the column says which ISP and which of its products,
-"Hetzner Cloud" or "Hetzner Robot", with a mark per ISP that step 3's
-providers add to. An ISP's logo is used only where its terms allow it.
+Done. The UI used to show Hetzner Cloud servers with a generic cloud
+icon and the word "Cloud", Robot servers with a server icon and
+"Robot", which says too little once [step 3](#step-3-more-providers)
+brings more ISPs. Now every place that shows a provider (the hosts
+table, its filter, a host's page, the account cards and the add-account
+dialog) names the ISP and its product, "Hetzner Cloud" or "Hetzner
+Robot", after a neutral mark per ISP: its initial in a badge of meshi's
+own colors ([ISP marks](brand.md#isp-marks)). The table sorts by that
+name; the filter lists the provider types the server supports, while
+links keep the account type (`provider=hetzner-robot`).
+
+The names come from one registry in the UI, by account type, which
+step 3's providers add to; where one account type lists several kinds
+of servers, it can name a product per kind. A test fails when a
+supported provider type has no entry. No ISP logo is used: one comes
+only where the ISP's terms allow it.
 
 ### Your price and your date
 
@@ -182,8 +191,11 @@ still lists can be archived; how long the archive is kept.
 
 ### A link to the project
 
-The UI shows where meshi comes from: a link to its repository on GitHub
-and its author, Oleg Zhurko, in the UI's footer or an About page.
+Done. Every page of the UI ends with a footer: meshi's version, linked
+to its release on GitHub when it is one (it moved there from the top
+bar, where it showed only on wide screens), its author, Oleg Zhurko,
+and **Source on GitHub**, the repository. The sign-in page shows the
+same under its card, without the version ([UI](ui.md#the-footer)).
 
 ### One namespace unless you want more
 
@@ -980,9 +992,10 @@ it stops and only alerts; where alerts go.
 
 Planned. ump supports more ISPs than meshi does, and meshi's sync
 worker, operations and API are not specific to Hetzner. Each provider
-comes into meshi with its type in meshi's list of supported types, a
-fake of its API for the tests, and its page in [ISP
-accounts](accounts.md):
+comes into meshi with its type in meshi's list of supported types, its
+ISP, product and mark in the UI's
+[registry](#the-isp-in-the-provider-column), a fake of its API for the
+tests, and its page in [ISP accounts](accounts.md):
 
 | Provider | ump type | What it is |
 |---|---|---|

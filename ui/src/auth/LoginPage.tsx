@@ -8,6 +8,7 @@ import { ApiError } from '../api/client';
 import type { MfaAnswer, SignInStep, TotpEnrollment } from '../api/types';
 import { Logo } from '../components/Logo';
 import { Scene } from '../components/Mascot';
+import { ProjectCredit } from '../components/ProjectCredit';
 import { Button } from '../components/ui/Button';
 import { fieldAria } from '../components/ui/field';
 import { Field, Input } from '../components/ui/form';
@@ -295,6 +296,7 @@ export function LoginPage() {
             )}
             {body}
           </div>
+          <ProjectCredit className="mt-6 justify-center" />
         </div>
       </div>
     </main>

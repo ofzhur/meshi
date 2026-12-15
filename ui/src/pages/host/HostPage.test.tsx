@@ -41,6 +41,15 @@ describe('host page', () => {
 
     const overview = screen.getByTestId('overview-panel');
     expect(within(overview).getByText('192.0.2.18')).toBeInTheDocument();
+    // The provider, in the header and the server's facts: the ISP's mark,
+    // the ISP and its product.
+    const providers = screen.getAllByTestId('provider-label');
+    expect(providers).toHaveLength(2);
+    for (const p of providers) {
+      expect(p).toHaveTextContent('Hetzner Robot');
+      expect(within(p).getByTestId('provider-mark')).toHaveTextContent('H');
+    }
+    expect(within(overview).getByTestId('provider-label')).toBeInTheDocument();
     expect(within(overview).getByRole('button', { name: 'Copy IPv4 address' })).toBeInTheDocument();
     expect(within(overview).getByText('2001:db8:10:8::/64')).toBeInTheDocument();
 

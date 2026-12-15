@@ -410,7 +410,7 @@ export interface ProviderField {
 export interface ProviderType {
   name: string;
   description: string;
-  /** bare-metal or cloud. */
+  /** bare-metal, cloud, or mixed for types that list both. */
   kind: string;
   fields: ProviderField[];
 }

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect, test } from '@playwright/test';
+import { ADMIN_TOKEN } from './env';
 import { filterHosts, hostRows, settled, signIn } from './helpers';
 
 test.beforeEach(async ({ page }) => {
@@ -13,21 +14,45 @@ test('lists the hosts of Hetzner Robot and Hetzner Cloud accounts', async ({ pag
   await hostRows(page);
   await expect(page.getByTestId('hosts-total')).not.toHaveText('0');
 
+  // The filter names the ISP and product; the URL keeps the account type.
+  const provider = page.getByRole('combobox', { name: 'Provider', exact: true });
+  await expect(provider.getByRole('option', { name: 'Hetzner Robot' })).toHaveCount(1);
+  await expect(provider.getByRole('option', { name: 'Hetzner Cloud' })).toHaveCount(1);
+
   await filterHosts(page, 'Provider', 'hetzner-robot');
   const robot = await hostRows(page);
-  await expect(robot.first()).toContainText('Robot');
-  await expect(robot.filter({ hasText: 'Cloud' })).toHaveCount(0);
+  const robotLabel = robot.first().getByTestId('provider-label');
+  await expect(robotLabel).toContainText('Hetzner Robot');
+  await expect(robotLabel.getByTestId('provider-mark')).toHaveText('H');
+  await expect(robot.filter({ hasText: 'Hetzner Cloud' })).toHaveCount(0);
 
   await filterHosts(page, 'Provider', 'hetzner-cloud');
   const cloud = await hostRows(page);
-  await expect(cloud.first()).toContainText('Cloud');
-  await expect(cloud.filter({ hasText: 'Robot' })).toHaveCount(0);
+  await expect(cloud.first().getByTestId('provider-label')).toContainText('Hetzner Cloud');
+  await expect(cloud.filter({ hasText: 'Hetzner Robot' })).toHaveCount(0);
 
   // Both kinds of account are there too.
   await page.getByRole('link', { name: 'Accounts', exact: true }).click();
   const cards = page.getByTestId('account-card');
   await expect(cards.filter({ hasText: 'Hetzner Robot' }).first()).toBeVisible();
   await expect(cards.filter({ hasText: 'Hetzner Cloud' }).first()).toBeVisible();
+});
+
+test('the footer links to the project and names its author', async ({ page }) => {
+  await hostRows(page);
+  const footer = page.getByRole('contentinfo');
+  await expect(footer).toContainText('by Oleg Zhurko');
+  // The version is in the footer, not in the header.
+  const info = await page.request.get('/api/v1/info', { headers: { Authorization: `Bearer ${ADMIN_TOKEN}` } });
+  const { version } = (await info.json()) as { version: string };
+  expect(version).not.toBe('');
+  await expect(footer).toContainText(`meshi ${version}`);
+  await expect(page.getByRole('banner')).not.toContainText(version);
+  // Not followed: CI has no network outside.
+  const source = footer.getByRole('link', { name: /^Source on GitHub/ });
+  await expect(source).toHaveAttribute('href', 'https://github.com/ofzhur/meshi');
+  await expect(source).toHaveAttribute('target', '_blank');
+  await expect(source).toHaveAttribute('rel', 'noopener noreferrer');
 });
 
 test('search narrows the table and clearing it brings the hosts back', async ({ page }) => {
@@ -65,4 +90,16 @@ test('sorts by a column', async ({ page }) => {
   await header.getByRole('button').click();
   await expect(header).toHaveAttribute('aria-sort', /ascending|descending/);
   await expect(page).toHaveURL(/[?&]sort=/);
+});
+
+test('sorts by the provider as it reads', async ({ page }) => {
+  const rows = await hostRows(page);
+  await settled(page);
+  const header = page.getByRole('columnheader', { name: /^Provider\b/ });
+  await header.getByRole('button').click();
+  await expect(header).toHaveAttribute('aria-sort', 'ascending');
+  await expect(page).toHaveURL(/[?&]sort=provider(&|$)/);
+  // "Hetzner Cloud" before "Hetzner Robot".
+  await expect(rows.first().getByTestId('provider-label')).toContainText('Hetzner Cloud');
+  await expect(rows.last().getByTestId('provider-label')).toContainText('Hetzner Robot');
 });

@@ -218,7 +218,7 @@ export function OverviewPanel({ host }: { host: HostDetail }) {
               </Link>
             ),
           },
-          { label: 'Provider', value: <ProviderLabel type={host.provider} /> },
+          { label: 'Provider', value: <ProviderLabel type={host.provider} kind={host.kind} /> },
           { label: 'Kind', value: host.kind || muted },
           { label: 'Product', value: host.product || muted },
           { label: 'Location', value: host.location ? <span className="font-mono text-xs">{host.location}</span> : muted },

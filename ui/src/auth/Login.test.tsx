@@ -17,6 +17,23 @@ describe('login', () => {
     expect(screen.getByLabelText('API token')).toHaveAttribute('type', 'password');
   });
 
+  it('credits the project under the sign-in card, without the version', async () => {
+    const { container } = renderApp({ token: null });
+    const card = await screen.findByTestId('sign-in-card');
+    const credit = screen.getByTestId('project-credit');
+    // Below the card, not in it.
+    expect(card.contains(credit)).toBe(false);
+    expect(card.compareDocumentPosition(credit) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(credit).toHaveTextContent(/^meshi by Oleg Zhurko/);
+    const link = within(credit).getByRole('link', { name: /^Source on GitHub/ });
+    expect(link).toHaveAttribute('href', 'https://github.com/ofzhur/meshi');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    // Nobody is signed in: no version, and no address of anyone.
+    expect(within(credit).getAllByRole('link')).toHaveLength(1);
+    expect(container.textContent).not.toMatch(/v\d+\.\d+\.\d+|@/);
+  });
+
   it('refuses a token the API does not accept', async () => {
     const { user } = renderApp({ token: null });
     await user.type(await screen.findByLabelText('API token'), 'wrong-token');

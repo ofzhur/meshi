@@ -34,7 +34,9 @@ how people sign in and what they may do.
 - **ump does the talking to providers.** meshi imports
   `github.com/ofzhur/ump/pkg/provider` (ump's provider layer as a
   library) and never calls an ISP API itself. Supporting another of
-  ump's providers is adding its type to `SupportedProviderTypes`.
+  ump's providers is adding its type to `SupportedProviderTypes`, and
+  its ISP, product and mark to the UI's registry
+  (`ui/src/lib/providers.ts`; `ui/providers_test.go` checks).
 - **One binary.** `meshi` is the controller manager, the inventory API
   and the UI (embedded) in one process; Helm deploys it.
 - **Imperative actions are requests in objects.** The API (and kubectl)

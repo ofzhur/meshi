@@ -47,7 +47,8 @@ describe('hosts page', () => {
 
     const robot = screen.getAllByTestId('host-row')[2] as HTMLElement;
     expect(within(robot).getByText('worker-07')).toBeInTheDocument();
-    expect(within(robot).getByText('Robot')).toBeInTheDocument();
+    expect(within(robot).getByText('Hetzner Robot')).toBeInTheDocument();
+    expect(within(robot).getByTestId('provider-mark')).toHaveTextContent('H');
     expect(within(robot).getByText('192.0.2.17')).toBeInTheDocument();
     expect(within(robot).getByText('AMD Ryzen 5 3600')).toBeInTheDocument();
     expect(within(robot).getByText('6 cores')).toBeInTheDocument();
@@ -58,7 +59,7 @@ describe('hosts page', () => {
     expect(within(robot).getByRole('button', { name: 'Copy IPv4 address of robot-main-2345678' })).toBeInTheDocument();
 
     const cloud = screen.getAllByTestId('host-row')[0] as HTMLElement;
-    expect(within(cloud).getByText('Cloud')).toBeInTheDocument();
+    expect(within(cloud).getByText('Hetzner Cloud')).toBeInTheDocument();
     expect(within(cloud).getByText('4 vCPU (shared)')).toBeInTheDocument();
     expect(within(cloud).getByText('€0.0238/h')).toBeInTheDocument();
 
@@ -146,6 +147,58 @@ describe('hosts page', () => {
     await user.click(screen.getByRole('button', { name: /Location/ }));
     expect(rowNames()[0]).toBe('robot-lab-777001');
     expect(screen.getByRole('columnheader', { name: /Location/ })).toHaveAttribute('aria-sort', 'ascending');
+  });
+
+  it('sorts by the provider as it reads, keeping the column in the URL', async () => {
+    const state = createMockState();
+    // An account type the UI does not know reads as itself, and sorts so.
+    const lab = state.hosts.find((h) => h.name === 'robot-lab-777001');
+    if (!lab) throw new Error('no robot-lab-777001 in the fixtures');
+    lab.provider = 'acme-metal';
+    const { user, router } = renderApp({ state });
+    await waitForRows(5);
+    await user.click(screen.getByRole('button', { name: /Provider/ }));
+    expect(screen.getByRole('columnheader', { name: /Provider/ })).toHaveAttribute('aria-sort', 'ascending');
+    expect(router.state.location.search).toContain('sort=provider');
+    expect(rowNames()).toEqual([
+      'robot-lab-777001',
+      'cloud-main-41000001',
+      'cloud-main-41000002',
+      'robot-main-2345678',
+      'robot-main-2345679',
+    ]);
+    const first = screen.getAllByTestId('host-row')[0] as HTMLElement;
+    expect(within(first).getByTestId('provider-label')).toHaveTextContent('acme-metal');
+    await user.click(screen.getByRole('button', { name: /Provider/ }));
+    expect(rowNames().slice(0, 2)).toEqual(['robot-main-2345678', 'robot-main-2345679']);
+    expect(router.state.location.search).toContain('sort=-provider');
+  });
+
+  it('offers the providers by name and keeps their account types in the URL', async () => {
+    const { user, router } = renderApp();
+    await waitForRows(5);
+    const select = screen.getByRole('combobox', { name: 'Provider' });
+    // From the server's provider types, ordered by name.
+    await waitFor(() =>
+      expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual([
+        'Provider: all',
+        'Hetzner Cloud',
+        'Hetzner Robot',
+      ]),
+    );
+    await user.selectOptions(select, 'Hetzner Robot');
+    await waitFor(() => expect(rowNames()).toEqual(['robot-main-2345678', 'robot-main-2345679', 'robot-lab-777001']));
+    expect(router.state.location.search).toContain('provider=hetzner-robot');
+    expect(screen.getByRole('list', { name: 'Active filters' })).toHaveTextContent('Provider:Hetzner Robot');
+  });
+
+  it('names several providers from the URL in the filter and the chips', async () => {
+    renderApp({ path: '/?provider=hetzner-robot,hetzner-cloud' });
+    await waitForRows(5);
+    const select = screen.getByRole('combobox', { name: 'Provider' });
+    expect(select).toHaveDisplayValue('Provider: Hetzner Robot, Hetzner Cloud');
+    expect(screen.getByRole('button', { name: 'Remove filter Provider Hetzner Robot' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Remove filter Provider Hetzner Cloud' })).toBeInTheDocument();
   });
 
   it('hides and shows columns, remembering the choice', async () => {
@@ -264,7 +317,7 @@ describe('hosts page', () => {
     expect(router.state.location.search).toContain('page=2');
     expect(range()).toHaveTextContent('26–50 of 65');
 
-    await user.click(within(screen.getAllByTestId('host-row')[0] as HTMLElement).getByText('Robot'));
+    await user.click(within(screen.getAllByTestId('host-row')[0] as HTMLElement).getByText('Hetzner Robot'));
     await screen.findByRole('heading', { level: 1, name: 'robot-main-3000025' });
     await user.click(within(screen.getByRole('navigation', { name: 'Breadcrumb' })).getByRole('link', { name: 'Hosts' }));
     await waitFor(() => expect(range()).toHaveTextContent('26–50 of 65'));
@@ -368,7 +421,7 @@ describe('hosts page', () => {
   it('opens a host from its row', async () => {
     const { user, router } = renderApp();
     await waitForRows(5);
-    await user.click(within(screen.getAllByTestId('host-row')[2] as HTMLElement).getByText('Robot'));
+    await user.click(within(screen.getAllByTestId('host-row')[2] as HTMLElement).getByText('Hetzner Robot'));
     await waitFor(() => expect(router.state.location.pathname).toBe('/hosts/default/robot-main-2345678'));
   });
 

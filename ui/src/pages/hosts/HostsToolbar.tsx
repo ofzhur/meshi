@@ -4,7 +4,7 @@
 
 import { Columns3, FilterX, Search, Tags, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
-import { useAccounts, useSummary } from '../../api/queries';
+import { useAccounts, useProviderTypes, useSummary } from '../../api/queries';
 import { HOST_PHASES, POWER_STATES } from '../../api/types';
 import { Button } from '../../components/ui/Button';
 import { Input, Select } from '../../components/ui/form';
@@ -12,7 +12,7 @@ import { Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator } from '../.
 import { Kbd } from '../../components/ui/misc';
 import { useDebounced, useHotkey } from '../../lib/hooks';
 import { activeFilterCount, type ListFilterKey, type PageFilters } from '../../lib/hostFilters';
-import { providerMeta } from '../../lib/status';
+import { byProviderLabel, providerLabel } from '../../lib/providers';
 import { COLUMN_LABELS, DEFAULT_VISIBILITY } from './columns';
 
 export interface HostsToolbarProps {
@@ -22,8 +22,6 @@ export interface HostsToolbarProps {
   columnVisibility: Record<string, boolean>;
   onColumnVisibilityChange: (v: Record<string, boolean>) => void;
 }
-
-const KNOWN_PROVIDERS = ['hetzner-robot', 'hetzner-cloud'];
 
 export function HostsToolbar({
   namespace,
@@ -35,13 +33,23 @@ export function HostsToolbar({
   const id = useId();
   const summary = useSummary(namespace);
   const accounts = useAccounts(namespace);
+  const providerTypes = useProviderTypes();
 
   const set = (patch: Partial<PageFilters>) => onFiltersChange({ ...filters, ...patch });
   const setList = (key: ListFilterKey, value: string) => set({ [key]: value ? [value] : [] });
 
   const accountNames = [...new Set((accounts.data?.items ?? []).map((a) => a.name))].sort();
   if (filters.account && !accountNames.includes(filters.account)) accountNames.push(filters.account);
-  const providers = [...new Set([...KNOWN_PROVIDERS, ...Object.keys(summary.data?.hosts.byProvider ?? {}), ...(filters.provider ?? [])])];
+  // The types the server takes accounts of, those its hosts have and those
+  // in the URL; by their names. The values stay account types.
+  const chosenProviders = filters.provider ?? [];
+  const providers = byProviderLabel(
+    new Set([
+      ...(providerTypes.data ?? []).map((t) => t.name),
+      ...Object.keys(summary.data?.hosts.byProvider ?? {}),
+      ...chosenProviders,
+    ]),
+  );
   const locations = [...new Set([...Object.keys(summary.data?.hosts.byLocation ?? {}), ...(filters.location ?? [])])].sort();
 
   const active = activeFilterCount(filters);
@@ -62,8 +70,8 @@ export function HostsToolbar({
           label="Provider"
           value={single(filters.provider)}
           onChange={(v) => setList('provider', v)}
-          options={providers.map((p) => ({ value: p, label: providerMeta(p).label }))}
-          multi={(filters.provider ?? []).length > 1 ? filters.provider : undefined}
+          options={providers.map((p) => ({ value: p, label: providerLabel(p) }))}
+          multi={chosenProviders.length > 1 ? chosenProviders.map((p) => providerLabel(p)) : undefined}
         />
         <FilterSelect
           id={`${id}-location`}
@@ -135,7 +143,7 @@ function ActiveFilters({ filters, onChange }: { filters: PageFilters; onChange: 
     if (v) chips.push({ key, value: v, text: v });
   }
   for (const key of ['phase', 'provider', 'location', 'power'] as const) {
-    for (const v of filters[key] ?? []) chips.push({ key, value: v, text: key === 'provider' ? providerMeta(v).label : v });
+    for (const v of filters[key] ?? []) chips.push({ key, value: v, text: key === 'provider' ? providerLabel(v) : v });
   }
   const remove = (key: keyof PageFilters, value: string) => {
     const next = { ...filters };
@@ -183,7 +191,7 @@ function FilterSelect({
   value: string;
   onChange: (v: string) => void;
   options: { value: string; label: string }[];
-  /** Several values from the URL: shown as one option. */
+  /** Several values from the URL, as they read: shown as one option. */
   multi?: string[] | undefined;
 }) {
   return (

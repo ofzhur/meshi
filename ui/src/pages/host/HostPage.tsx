@@ -113,7 +113,7 @@ function HostView({ host }: { host: HostDetail }) {
               {host.serverName && <span className="font-medium text-fg">{host.serverName}</span>}
               <span className="font-mono text-xs">#{host.serverID}</span>
               <span aria-hidden>·</span>
-              <ProviderLabel type={host.provider} />
+              <ProviderLabel type={host.provider} kind={host.kind} />
               <span aria-hidden>·</span>
               <span>
                 account{' '}

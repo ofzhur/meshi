@@ -2,18 +2,20 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { CircleAlert, Cloud, KeyRound, Pause, Pencil, Play, RefreshCw, Server, Trash2 } from 'lucide-react';
+import { CircleAlert, KeyRound, Pause, Pencil, Play, RefreshCw, Trash2 } from 'lucide-react';
 import { Link } from 'react-router';
 import { errorMessage } from '../../api/client';
 import { usePatchAccount, useSyncAccount } from '../../api/queries';
 import type { Account } from '../../api/types';
 import { RelativeTime } from '../../components/RelativeTime';
+import { ProviderMark } from '../../components/status';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
 import { formatGoDuration, plural } from '../../lib/format';
-import { ACCOUNT_STATE, accountState, providerMeta } from '../../lib/status';
+import { providerLabel } from '../../lib/providers';
+import { ACCOUNT_STATE, accountState } from '../../lib/status';
 import { cn } from '../../lib/util';
 
 export function AccountCard({
@@ -34,19 +36,15 @@ export function AccountCard({
   const toast = useToast();
   const sync = useSyncAccount();
   const pause = usePatchAccount();
-  const meta = providerMeta(account.type);
   const state = accountState(account);
   const st = ACCOUNT_STATE[state];
-  const Icon = meta.kind === 'cloud' ? Cloud : Server;
   const problem = account.lastSyncError || account.message;
   const hostsLink = `/?namespace=${encodeURIComponent(account.namespace)}&account=${encodeURIComponent(account.name)}`;
 
   return (
     <Card className="flex flex-col" aria-label={`Account ${account.name}`} data-testid="account-card">
       <div className="flex items-start gap-3 px-4 pt-4">
-        <div className={cn('flex size-9 shrink-0 items-center justify-center rounded-lg', meta.kind === 'cloud' ? 'bg-sky-50 text-sky-600 dark:bg-sky-500/10 dark:text-sky-400' : 'bg-surface-2 text-muted')}>
-          <Icon className="size-4.5" aria-hidden />
-        </div>
+        <ProviderMark type={account.type} size="lg" />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="truncate text-base font-semibold">{account.name}</h2>
@@ -55,7 +53,7 @@ export function AccountCard({
             </Badge>
           </div>
           <p className="text-xs text-muted">
-            {meta.label} · <span className="font-mono">{account.namespace}</span>
+            {providerLabel(account.type)} · <span className="font-mono">{account.namespace}</span>
           </p>
           {account.description && <p className="mt-1 text-sm text-fg">{account.description}</p>}
         </div>

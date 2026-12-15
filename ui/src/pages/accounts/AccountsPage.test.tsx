@@ -38,6 +38,7 @@ describe('accounts page', () => {
     const robot = card('robot-main');
     expect(within(robot).getByTestId('account-state')).toHaveTextContent('Synced');
     expect(within(robot).getByText('Hetzner Robot', { exact: false })).toBeInTheDocument();
+    expect(within(robot).getByTestId('provider-mark')).toHaveTextContent('H');
     expect(within(robot).getByRole('link', { name: '2 hosts of robot-main' })).toHaveAttribute(
       'href',
       '/?namespace=default&account=robot-main',
@@ -51,6 +52,18 @@ describe('accounts page', () => {
     expect(within(lab).getByRole('alert')).toHaveTextContent('listing servers: 401 Unauthorized');
 
     expect(within(card('cloud-main')).getByText('env=prod')).toBeInTheDocument();
+  });
+
+  it('offers each provider type by its ISP and product, with the mark', async () => {
+    const { user } = await openAccounts();
+    await user.click(screen.getByRole('button', { name: 'Add account' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Add an ISP account' });
+    const types = await within(dialog).findAllByRole('radio');
+    expect(types.map((r) => (r as HTMLInputElement).value)).toEqual(['hetzner-robot', 'hetzner-cloud']);
+    for (const name of ['Hetzner Robot', 'Hetzner Cloud']) {
+      const option = within(dialog).getByText(name).closest('label') as HTMLElement;
+      expect(within(option).getByTestId('provider-mark')).toHaveTextContent('H');
+    }
   });
 
   it('adds a Hetzner Cloud account with a token', async () => {
@@ -191,6 +204,8 @@ describe('accounts page', () => {
     const { user } = await openAccounts({ state });
     await user.click(within(card('robot-main')).getByRole('button', { name: 'Edit' }));
     const dialog = screen.getByRole('dialog', { name: 'Edit robot-main' });
+    // The provider as the card names it, not the account type.
+    expect(dialog).toHaveAccessibleDescription('Hetzner Robot · default');
     expect(within(dialog).getByLabelText(/Sync interval/)).toHaveValue('15m');
     await user.clear(within(dialog).getByLabelText('Description'));
     await user.type(within(dialog).getByLabelText('Description'), 'Main project');

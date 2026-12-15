@@ -18,6 +18,7 @@ import { nextTheme, setThemePreference, useThemePreference, type ThemePreference
 import { cn } from '../../lib/util';
 import { IdleDialog } from '../IdleDialog';
 import { Logo } from '../Logo';
+import { ProjectCredit } from '../ProjectCredit';
 import { RelativeTime } from '../RelativeTime';
 import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
@@ -68,9 +69,6 @@ export function AppShell() {
             )}
             {credential !== 'session' && info.role && <RoleBadge role={info.role} title={`Signed in as ${info.role}`} />}
             <ThemeToggle />
-            <span className="hidden font-mono text-[11px] text-subtle xl:inline" title="meshi version">
-              {info.version}
-            </span>
             {credential === 'session' ? (
               <UserMenu />
             ) : (
@@ -84,6 +82,11 @@ export function AppShell() {
       <main id="main" tabIndex={-1} className="mx-auto w-full max-w-[1680px] flex-1 px-4 py-5 outline-none">
         <Outlet />
       </main>
+      <footer className="border-t border-border">
+        <div className="mx-auto max-w-[1680px] px-4 py-3">
+          <ProjectCredit version={info.version} />
+        </div>
+      </footer>
       <IdleDialog />
     </div>
   );

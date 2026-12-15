@@ -653,7 +653,7 @@ Every answer carries:
 | `Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'` | The UI runs only scripts from meshi itself (no inline or third-party scripts), talks only to its own origin, and cannot be embedded in another page. |
 | `X-Frame-Options: DENY` | No framing, for browsers that ignore `frame-ancestors`. |
 | `X-Content-Type-Options: nosniff` | Files are used only as the type they are served as. |
-| `Referrer-Policy: no-referrer` | Links out of the UI do not reveal meshi's address; the callback's query does not travel on. |
+| `Referrer-Policy: no-referrer` | Links out of the UI, such as the footer's to GitHub, do not reveal meshi's address; the callback's query does not travel on. |
 | `Cache-Control: no-store` (`/api`, `/auth`, `/healthz`, `/readyz`) | Answers are not kept by browsers or proxies. |
 | `Strict-Transport-Security: max-age=31536000` (the host of an `https` `publicURL`) | Browsers use https only for that host. |
 

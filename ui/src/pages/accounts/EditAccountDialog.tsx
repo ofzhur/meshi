@@ -14,6 +14,7 @@ import { fieldAria } from '../../components/ui/field';
 import { Checkbox, Field, Input, Textarea } from '../../components/ui/form';
 import { useToast } from '../../components/ui/toast-context';
 import { compactGoDuration, formatGoDuration } from '../../lib/format';
+import { providerLabel } from '../../lib/providers';
 import {
   checkInspection,
   checkInterval,
@@ -135,7 +136,7 @@ function EditAccount({ account, onClose }: { account: Account; onClose: () => vo
       onClose={onClose}
       busy={patch.isPending}
       title={`Edit ${account.name}`}
-      description={`${account.namespace} · ${account.type}`}
+      description={`${providerLabel(account.type)} · ${account.namespace}`}
       onSubmit={submit}
       footer={
         <>

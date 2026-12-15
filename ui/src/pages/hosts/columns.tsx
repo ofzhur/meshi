@@ -22,6 +22,7 @@ import {
   totalDiskBytes,
 } from '../../lib/format';
 import { hostPath } from '../../lib/namespace';
+import { providerLabel } from '../../lib/providers';
 import { isOperationActive, POWER_TONE } from '../../lib/status';
 import { cn } from '../../lib/util';
 
@@ -155,9 +156,14 @@ export function buildHostColumns({ selectable }: { selectable: boolean }): Colum
       header: 'Account',
       cell: ({ getValue }) => <span className="whitespace-nowrap">{getValue()}</span>,
     }) as ColumnDef<Host, unknown>,
-    col.accessor('provider', {
+    // Sorted by what it shows ("Hetzner Cloud" before "Hetzner Robot"),
+    // ignoring case; the id stays the account type's field, as in
+    // ?sort=provider.
+    col.accessor((h) => providerLabel(h.provider, h.kind), {
+      id: 'provider',
       header: 'Provider',
-      cell: ({ getValue }) => <ProviderLabel type={getValue()} short />,
+      sortingFn: 'text',
+      cell: ({ row }) => <ProviderLabel type={row.original.provider} kind={row.original.kind} />,
     }) as ColumnDef<Host, unknown>,
     col.accessor('product', {
       header: 'Product',
