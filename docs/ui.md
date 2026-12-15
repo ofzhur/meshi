@@ -306,10 +306,10 @@ is the server's name at the provider, and under it the host's object
 name (`robot-main-2345678`, where it differs from the title) and the
 server's ID, with a colored dot for the phase, a wrench for a host in
 maintenance and a spinner while an operation is pending or running.
-Where the server's name is empty, the title is the object's name, which
-then shows once; a Robot server without a name has its number as its
-name. Two hosts can have one title, when two accounts each have a
-server of that name; the object's name tells them apart
+Where the server's name is empty, as for a Robot server without a
+name, the title is the object's name, which then shows once. Two hosts
+can have one title, when two accounts each have a server of that name;
+the object's name tells them apart
 ([host names](hosts.md#host-names-and-server-names)). The other
 columns:
 

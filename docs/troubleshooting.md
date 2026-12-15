@@ -326,10 +326,10 @@ The UI titles a host with its server's name at the ISP, and server
 names repeat: two accounts, or two Robot servers of one account, can
 each have a `web-1`. The object's name under the title
 (`cloud-main-100001`, `robot-main-2345678`) tells them apart, and so do
-the account and the server ID. A host titled with a number, such as
-`2345678`, is a Robot server without a name: meshi's Robot provider
-reports the server's number as its name. Name it at the ISP, and the
-next sync shows the name
+the account and the server ID. A Robot host titled with its object's
+name, such as `robot-main-2345680`, has a server without a name in
+Robot, or one named after its number. Give it another name there, and
+the next sync shows it
 ([host names and server names](hosts.md#host-names-and-server-names)).
 
 ### Robot hosts show power unknown

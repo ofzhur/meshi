@@ -127,6 +127,28 @@ func TestSystemLabelsSanitized(t *testing.T) {
 	}
 }
 
+func TestServerName(t *testing.T) {
+	robot, cloud := v1alpha1.ProviderHetznerRobot, v1alpha1.ProviderHetznerCloud
+	for _, c := range []struct {
+		typ      v1alpha1.ProviderType
+		id, name string
+		want     string
+	}{
+		{robot, "2345601", "fsn-worker-01", "fsn-worker-01"},
+		// ump's Robot provider names a server without a name by its number
+		{robot, "2345601", "2345601", ""},
+		{robot, "2345601", "", ""},
+		{robot, "2345601", "2345602", "2345602"},
+		// a Cloud server always has a name, which may be any text
+		{cloud, "51000001", "51000001", "51000001"},
+		{cloud, "51000001", "web-1", "web-1"},
+	} {
+		if got := serverName(c.typ, provider.Machine{ID: c.id, Name: c.name}); got != c.want {
+			t.Errorf("serverName(%s, %q, %q) = %q, want %q", c.typ, c.id, c.name, got, c.want)
+		}
+	}
+}
+
 func TestPowerFromStatus(t *testing.T) {
 	for status, want := range map[string]v1alpha1.PowerState{
 		"running": v1alpha1.PowerOn, "off": v1alpha1.PowerOff, "ready": v1alpha1.PowerUnknown,

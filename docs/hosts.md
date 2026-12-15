@@ -105,6 +105,12 @@ name or one with spaces and capitals, and a server renamed at the ISP
 would need a new object. So a rename at the ISP changes only the SERVER
 column and the UI's title, at the next sync.
 
+A Robot server without a name has no server name in meshi: its SERVER
+column is empty and the UI shows it by its object name. (ump gives such
+a server its number as its name; meshi drops that, and also a name that
+is the server's own number, since the object name and the ID show it
+already.)
+
 Find a host by its server's name with a field selector; it matches
 exactly, and may find a host in each account that uses the name:
 

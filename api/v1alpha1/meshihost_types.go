@@ -75,9 +75,9 @@ type ProviderInfo struct {
 	// Type is the ump provider type.
 	Type ProviderType `json:"type,omitempty"`
 	// ServerName is the server's name at the provider, updated at every
-	// sync. The UI shows it as the host's title, kubectl in the Server
-	// column, and field selectors take it
-	// (status.provider.serverName=web-1); the object's name stays
+	// sync; empty for a Robot server without a name. The UI shows it as
+	// the host's title, kubectl in the Server column, and field selectors
+	// take it (status.provider.serverName=web-1); the object's name stays
 	// <account>-<server ID>.
 	ServerName string `json:"serverName,omitempty"`
 	// Kind is bare-metal or cloud.

@@ -23,9 +23,9 @@ describe('hostTitle', () => {
   });
 
   it("takes a server's name as it is, also where it is the server's number", () => {
-    // A Robot server without a name: meshi's Robot provider reports its
-    // number as its name, and kubectl's SERVER column shows the same.
-    expect(hostTitle(host('default', 'robot-main-2345610', '2345610'))).toBe('2345610');
+    // A Cloud server may be named after its ID. (A Robot server without a
+    // name has no server name: the sync stores none for it.)
+    expect(hostTitle(host('default', 'cloud-main-51000001', '51000001'))).toBe('51000001');
   });
 
   it('keeps the case and characters of the name the ISP has', () => {
@@ -40,11 +40,11 @@ describe('compareHosts', () => {
       host('default', 'robot-main-1', 'Web-2'),
       host('default', 'cloud-main-2', 'web-1'),
       host('default', 'cloud-b-3', 'web-1'),
-      host('default', 'robot-main-4', '4'),
+      host('default', 'cloud-c-4', '4'),
       host('default', 'a-acct-5', ''),
     ];
     expect(hosts.slice().sort(compareHosts).map((h) => `${h.namespace}/${h.name}`)).toEqual([
-      'default/robot-main-4',
+      'default/cloud-c-4',
       'default/a-acct-5',
       'default/cloud-b-3',
       'default/cloud-main-2',

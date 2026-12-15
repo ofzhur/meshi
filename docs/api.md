@@ -209,9 +209,9 @@ session routes); unknown JSON fields are `400`.
 - `name` is the object's name, `<account>-<serverID>`: unique in the
   namespace and never changed, so the paths below use it.
   `serverName` is the server's name at the ISP, as the last sync read
-  it (a Robot server without a name has its number here); it may
-  repeat across accounts and change at the ISP. The UI names a host by
-  `serverName`, or by `name` where `serverName` is empty.
+  it (`""` for a Robot server without a name); it may repeat across
+  accounts and change at the ISP. The UI names a host by `serverName`,
+  or by `name` where `serverName` is empty.
 - `hardware`, `price`, `consumer`, `lastOperation`, the times other than
   `createdAt` are `null` when unknown; strings are `""`, lists `[]`,
   maps `{}` (never `null`).

@@ -441,7 +441,7 @@ func (r *AccountReconciler) updateHost(ctx context.Context, acct *v1alpha1.Meshi
 			status, power = st.Provider.Status, st.Power
 		}
 		st.Provider = v1alpha1.ProviderInfo{
-			Type: acct.Spec.Type, ServerName: m.Name, Kind: string(m.Kind), Product: m.Product,
+			Type: acct.Spec.Type, ServerName: serverName(acct.Spec.Type, m), Kind: string(m.Kind), Product: m.Product,
 			Location: m.Location, Status: status, Arch: m.Arch, Labels: copyMap(m.Labels),
 		}
 		st.Addresses = v1alpha1.HostAddresses{IPv4: m.IPv4, IPv6: m.IPv6}
@@ -472,6 +472,10 @@ func (r *AccountReconciler) markMissing(ctx context.Context, acct *v1alpha1.Mesh
 	was := !meta.IsStatusConditionFalse(h.Status.Conditions, v1alpha1.ConditionListed)
 	now := r.now()
 	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+		// A host stored before meshi kept no name for an unnamed Robot
+		// server may still have its number as its name.
+		p := &h.Status.Provider
+		p.ServerName = serverName(p.Type, provider.Machine{ID: h.Spec.ServerID, Name: p.ServerName})
 		setCondition(&h.Status.Conditions, v1alpha1.ConditionListed, metav1.ConditionFalse, ReasonNotListed,
 			fmt.Sprintf("the last listing of account %s did not have server %s", acct.Name, h.Spec.ServerID), h.Generation, now)
 		h.Status.Phase = v1alpha1.ComputePhase(h)
@@ -481,6 +485,18 @@ func (r *AccountReconciler) markMissing(ctx context.Context, acct *v1alpha1.Mesh
 			"account %s no longer lists server %s", acct.Name, h.Spec.ServerID)
 	}
 	return was, err
+}
+
+// serverName is a server's name at its provider, empty where it has
+// none. ump's Robot provider gives a server that has no name in Robot its
+// number as its name; meshi keeps no name for it, so the UI titles its
+// host by the object's name and kubectl's SERVER column stays empty. A
+// Robot server named after its own number is treated the same.
+func serverName(typ v1alpha1.ProviderType, m provider.Machine) string {
+	if typ == v1alpha1.ProviderHetznerRobot && m.Name == m.ID {
+		return ""
+	}
+	return m.Name
 }
 
 func copyMap(in map[string]string) map[string]string {

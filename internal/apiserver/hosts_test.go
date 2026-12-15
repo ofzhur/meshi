@@ -119,9 +119,8 @@ func TestListHostsOrder(t *testing.T) {
 		robotHost("1", named("Web-2")),
 		cloudHost("default", "cloud-main", "2", named("web-1")),
 		cloudHost("default", "cloud-b", "3", named("web-1")),
-		// A Robot server without a name: meshi's Robot provider reports
-		// its number as its name, and it sorts as any other name.
-		robotHost("4", named("4")),
+		// A name that is a number sorts as any other name.
+		cloudHost("default", "cloud-c", "4", named("4")),
 		bareHost("default", "a-acct", "5"),
 		cloudHost("team-b", "cloud-b", "6", named("aaa")),
 	)
@@ -132,7 +131,7 @@ func TestListHostsOrder(t *testing.T) {
 		got = append(got, h.Namespace+"/"+h.Name+" "+h.Title())
 	}
 	want := []string{
-		"default/robot-main-4 4",
+		"default/cloud-c-4 4",
 		"default/a-acct-5 a-acct-5",
 		"default/cloud-b-3 web-1",
 		"default/cloud-main-2 web-1",
