@@ -421,7 +421,32 @@ or with your values file instead of `--reuse-values`. An upgrade:
   needed ([operations](hosts.md#operations)).
 
 Read the release notes for changes to values. `helm rollback` returns to
-an earlier release, CRDs included; meshi's objects stay as they are.
+an earlier release, CRDs included; meshi's objects stay, except fields
+the older CRDs lack, which go at a host's next write ([CRDs and new
+fields](#crds-and-new-fields)).
+
+### CRDs and new fields
+
+A release may add fields to the CRDs, as the one with
+[your price and your date](hosts.md#your-price-and-your-date) added
+`spec.price` and `spec.since` to MeshiHost. meshi's API needs the CRDs
+of its own version:
+
+- **`crds.install: false`**: apply the new `files/crds/*.yaml` before
+  you upgrade the release ([the chart](helm.md#crds)). With older CRDs,
+  meshi runs, but a change of a host's price or date answers `500` with
+  a message that names the CRD; nothing is lost.
+- **`helm rollback`** to a release before those fields puts its older
+  CRDs back, by design. Kubernetes then drops `spec.price` and
+  `spec.since` from a host the next time anything writes it (a sync, a
+  label, maintenance), without a word. Note them before you roll back,
+  and set them again after the next upgrade:
+
+  ```console
+  $ kubectl get mhost -A -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,PRICE:.spec.price,SINCE:.spec.since'
+  ```
+- **clusterctl**: `clusterctl upgrade apply` brings the CRDs of the new
+  version with it ([clusterctl](#clusterctl)).
 
 ### Upgrading to the release with sign-in
 

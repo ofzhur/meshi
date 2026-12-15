@@ -314,7 +314,9 @@ replaces ump with `../ump`.
 CI is kept small, because every run costs minutes.
 
 `.github/workflows/ci.yml` runs on pull requests, in one job, Check:
-gofmt, `go vet`, `make test` (envtest, `internal/authtest` and
+gofmt, `go vet`, the generated files (`make generate` must change
+nothing: run it after you change the types or their markers, and commit
+what it writes), `make test` (envtest, `internal/authtest` and
 `TestChartValueSets` included, the last two checked not to be skipped),
 the UI (`npm ci`, lint, type-check, tests, build), `make build`, and the
 chart with Helm 4 (`make chart-check`, the chart's README up to date,

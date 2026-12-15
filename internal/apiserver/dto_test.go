@@ -37,10 +37,10 @@ func TestParseAmount(t *testing.T) {
 			t.Errorf("parseAmount(%q) = %v, %v; want %v, %v", tt.in, got, ok, tt.want, tt.ok)
 		}
 	}
-	if p := newPrice(&v1alpha1.Price{Amount: "x", Currency: "EUR", Period: "month"}); p != nil {
+	if p := newPrice(&v1alpha1.Price{Amount: "x", Currency: "EUR", Period: "month"}, v1alpha1.SourceProvider); p != nil {
 		t.Errorf("an unreadable price is %+v, want nil", p)
 	}
-	if p := newPrice(nil); p != nil {
+	if p := newPrice(nil, v1alpha1.SourceProvider); p != nil {
 		t.Errorf("no price is %+v", p)
 	}
 }
@@ -90,6 +90,78 @@ func TestNewHostFallbacks(t *testing.T) {
 	}
 	if string(b) != `{"source":"ssh","arch":"arm64","cpu":{"model":"","cores":0,"threads":0,"type":""},"memoryBytes":0,"disks":[],"nics":[],"description":[],"collectedAt":null}` {
 		t.Errorf("hardware JSON %s", b)
+	}
+}
+
+// TestNewHostEffectivePrice: price is spec.price where it is set, else
+// the provider's; providerPrice is always the provider's.
+func TestNewHostEffectivePrice(t *testing.T) {
+	isp := &v1alpha1.Price{Amount: "15.90", Currency: "EUR", Period: "month"}
+	for _, tt := range []struct {
+		name          string
+		spec          *v1alpha1.PriceSpec
+		status        *v1alpha1.Price
+		price, byISP  *Price
+		priceAsString string
+	}{
+		{"neither", nil, nil, nil, nil, "null"},
+		{"the ISP's", nil, isp, &Price{15.9, "EUR", "month", "provider"}, &Price{15.9, "EUR", "month", "provider"}, ""},
+		{"yours on a Robot host, which has no price of the ISP", &v1alpha1.PriceSpec{Amount: "49.00", Currency: "EUR", Period: "month"}, nil,
+			&Price{49, "EUR", "month", "manual"}, nil, `{"amount":49,"currency":"EUR","period":"month","source":"manual"}`},
+		{"yours wins over the ISP's", &v1alpha1.PriceSpec{Amount: "12.5", Currency: "EUR", Period: "month"}, isp,
+			&Price{12.5, "EUR", "month", "manual"}, &Price{15.9, "EUR", "month", "provider"}, ""},
+		{"yours by the hour", &v1alpha1.PriceSpec{Amount: "0.0119", Currency: "USD", Period: "hour"}, isp,
+			&Price{0.0119, "USD", "hour", "manual"}, &Price{15.9, "EUR", "month", "provider"}, ""},
+		{"an ISP amount that is no number", nil, &v1alpha1.Price{Amount: "n/a", Currency: "EUR", Period: "month"}, nil, nil, ""},
+	} {
+		h := robotHost("1", func(h *v1alpha1.MeshiHost) {
+			h.Spec.Price = tt.spec
+			h.Status.Price = tt.status
+		})
+		got := NewHost(h)
+		same := func(a, b *Price) bool { return (a == nil) == (b == nil) && (a == nil || *a == *b) }
+		if !same(got.Price, tt.price) || !same(got.ProviderPrice, tt.byISP) {
+			t.Errorf("%s: price %+v, providerPrice %+v; want %+v, %+v", tt.name, got.Price, got.ProviderPrice, tt.price, tt.byISP)
+		}
+		if tt.priceAsString != "" {
+			b, err := json.Marshal(got.Price)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(b) != tt.priceAsString {
+				t.Errorf("%s: price JSON %s, want %s", tt.name, b, tt.priceAsString)
+			}
+		}
+	}
+}
+
+// TestNewHostSince: since is spec.since where it is set, else the UTC
+// date of firstSeen, never createdAt.
+func TestNewHostSince(t *testing.T) {
+	late := time.Date(2026, 12, 1, 23, 30, 0, 0, time.FixedZone("-02:00", -2*3600))
+	for _, tt := range []struct {
+		name, since string
+		firstSeen   *metav1.Time
+		want        string
+		source      string
+	}{
+		{"yours", "2024-03-01", mtime(t0), `"2024-03-01"`, "manual"},
+		{"first seen", "", mtime(t0), `"2026-12-12"`, "firstSeen"},
+		{"first seen late in the evening west of UTC: the next day in UTC", "", mtime(late), `"2026-12-02"`, "firstSeen"},
+		{"neither", "", nil, "null", ""},
+	} {
+		h := robotHost("1", func(h *v1alpha1.MeshiHost) {
+			h.Spec.Since = tt.since
+			h.Status.FirstSeen = tt.firstSeen
+		})
+		got := NewHost(h)
+		b, err := json.Marshal(got.Since)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(b) != tt.want || got.SinceSource != tt.source {
+			t.Errorf("%s: since %s %q, want %s %q", tt.name, b, got.SinceSource, tt.want, tt.source)
+		}
 	}
 }
 

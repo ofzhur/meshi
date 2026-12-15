@@ -97,7 +97,11 @@ from `config/crd/bases` by `make generate`; CI checks the two agree):
   the kept CRDs over again;
 - `crds.install: false` leaves them to you, for clusters where CRDs are
   managed apart: apply `files/crds/*.yaml` of the chart's version before
-  installing or upgrading it.
+  installing or upgrading it. With older CRDs, meshi runs, but its API
+  refuses what they do not know, such as a host's own price and date
+  ([upgrade](install.md#upgrade)).
+- `helm rollback` puts the earlier release's CRDs back
+  ([upgrade](install.md#upgrade) says what that drops).
 
 ## The API tokens
 

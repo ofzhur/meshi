@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -136,13 +137,17 @@ func TestSummary(t *testing.T) {
 	if len(s.MonthlyCost) != 1 || s.MonthlyCost[0].Currency != "EUR" || s.MonthlyCost[0].Amount != 95.52 {
 		t.Errorf("monthlyCost %+v, want EUR 95.52", s.MonthlyCost)
 	}
+	// The bare host has no price yet; the Missing one does not count.
+	if s.Hosts.Unpriced != 1 {
+		t.Errorf("unpriced %d, want 1", s.Hosts.Unpriced)
+	}
 	if s.Accounts != (AccountCounts{Total: 3, Ready: 2, Failing: 1}) {
 		t.Errorf("accounts %+v, want 3 total, 2 ready, 1 failing", s.Accounts)
 	}
 
 	rec = e.admin(http.MethodGet, "/api/v1/summary?namespace=team-b", nil)
 	s = decode[Summary](t, rec)
-	if s.Hosts.Total != 1 || s.Hosts.ByPhase["Claimed"] != 1 || s.Accounts.Total != 1 || s.Capacity.Cores != 4 {
+	if s.Hosts.Total != 1 || s.Hosts.ByPhase["Claimed"] != 1 || s.Hosts.Unpriced != 0 || s.Accounts.Total != 1 || s.Capacity.Cores != 4 {
 		t.Errorf("team-b summary %+v", s)
 	}
 
@@ -158,7 +163,7 @@ func TestSummary(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), `"byPhase":{"Available":0,"Claimed":0,"Maintenance":0,"Missing":0,"Pending":0}`) ||
 		!strings.Contains(rec.Body.String(), `"byPower":{"off":0,"on":0,"unknown":0}`) ||
-		!strings.Contains(rec.Body.String(), `"byProvider":{}`) {
+		!strings.Contains(rec.Body.String(), `"byProvider":{}`) || !strings.Contains(rec.Body.String(), `"unpriced":0`) {
 		t.Errorf("empty summary %s", rec.Body.String())
 	}
 }
@@ -173,6 +178,45 @@ func TestSummaryCurrencies(t *testing.T) {
 	s := summarize([]v1alpha1.MeshiHost{*robotHost("1"), *usd, *bad}, nil)
 	if len(s.MonthlyCost) != 2 || s.MonthlyCost[0] != (Cost{Currency: "EUR", Amount: 39}) || s.MonthlyCost[1] != (Cost{Currency: "USD", Amount: 10.5}) {
 		t.Errorf("monthlyCost %+v, want EUR 39 and USD 10.5 in order", s.MonthlyCost)
+	}
+}
+
+// TestSummaryEffectivePrice: the monthly cost sums each host's price set
+// by hand where there is one, else the ISP's; Missing hosts count in
+// neither the cost nor unpriced, even with a price set by hand.
+func TestSummaryEffectivePrice(t *testing.T) {
+	yours := func(amount, currency, period string) func(*v1alpha1.MeshiHost) {
+		return func(h *v1alpha1.MeshiHost) {
+			h.Spec.Price = &v1alpha1.PriceSpec{Amount: amount, Currency: currency, Period: period}
+		}
+	}
+	noISPPrice := func(h *v1alpha1.MeshiHost) { h.Status.Price = nil }
+	missing := func(h *v1alpha1.MeshiHost) {
+		h.Status.Conditions = []metav1.Condition{condition(v1alpha1.ConditionListed, metav1.ConditionFalse, "NotListed", "")}
+	}
+	hosts := []v1alpha1.MeshiHost{
+		// A Robot host: the ISP states no price, yours counts.
+		*robotHost("1", noISPPrice, yours("49.00", "EUR", "month")),
+		// A Robot host without any price.
+		*robotHost("2", noISPPrice),
+		// A Cloud host: yours replaces the ISP's 0.012 an hour.
+		*cloudHost("default", "cloud-main", "4711", yours("10.00", "EUR", "month")),
+		// Yours by the hour: x 730.
+		*cloudHost("default", "cloud-main", "4712", yours("0.02", "EUR", "hour")),
+		// Yours in another currency.
+		*robotHost("3", noISPPrice, yours("12.50", "USD", "month")),
+		// Missing: neither its price nor its lack of one counts.
+		*robotHost("4", missing, yours("1000.00", "EUR", "month")),
+		*robotHost("5", missing, noISPPrice),
+	}
+	s := summarize(hosts, nil)
+	// 49 + 10 + 0.02 x 730 EUR; 12.50 USD.
+	want := []Cost{{Currency: "EUR", Amount: 73.6}, {Currency: "USD", Amount: 12.5}}
+	if !slices.Equal(s.MonthlyCost, want) {
+		t.Errorf("monthlyCost %+v, want %+v", s.MonthlyCost, want)
+	}
+	if s.Hosts.Unpriced != 1 || s.Hosts.Total != 7 || s.Hosts.ByPhase["Missing"] != 2 {
+		t.Errorf("unpriced %d, total %d, missing %d; want 1, 7, 2", s.Hosts.Unpriced, s.Hosts.Total, s.Hosts.ByPhase["Missing"])
 	}
 }
 

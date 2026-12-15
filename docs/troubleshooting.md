@@ -320,6 +320,27 @@ lists the server, the next sync creates the host again (`Pending`, then
 `Available`). To keep a server away from provisioning, put its host in
 maintenance instead ([hosts](hosts.md#maintenance)).
 
+### A price or date is not kept
+
+Changing a host's price or date in the UI or the API answers
+
+```json
+{"error": {"code": "internal", "message": "the MeshiHost CRD in the cluster (meshihosts.infrastructure.cluster.x-k8s.io) is older than meshi and does not know spec.price; upgrade meshi's CRDs (docs/install.md), then try again"}}
+```
+
+The cluster's CRDs are older than meshi: installed with
+`crds.install: false` and not applied again, or put back by a `helm
+rollback`. Apply the CRDs of meshi's version
+([upgrade](install.md#crds-and-new-fields)). Against older CRDs,
+`kubectl patch` is refused with `unknown field` or, depending on the
+kubectl version and its `--validate`, succeeds and drops the fields.
+Check with `kubectl get mhost <name> -o jsonpath='{.spec.price}'`.
+
+A price or date that was there and is gone was most likely dropped by
+a rollback to CRDs without the fields; set it again after the upgrade.
+A host that was deleted and came back has lost them too
+([removing a host](hosts.md#removing-a-host)).
+
 ### Two hosts have the same name in the UI
 
 The UI titles a host with its server's name at the ISP, and server

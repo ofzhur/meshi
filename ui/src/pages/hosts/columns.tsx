@@ -16,7 +16,6 @@ import {
   cpuWeight,
   formatCores,
   formatMemory,
-  formatPrice,
   monthlyAmount,
   summarizeDisks,
   totalDiskBytes,
@@ -26,6 +25,7 @@ import { hostPath } from '../../lib/namespace';
 import { providerLabel } from '../../lib/providers';
 import { isOperationActive, POWER_TONE } from '../../lib/status';
 import { cn } from '../../lib/util';
+import { PriceCell } from './PriceCell';
 
 /** The columns a user can show or hide, in order, with their names. */
 export const COLUMN_LABELS: Record<string, string> = {
@@ -234,7 +234,7 @@ export function buildHostColumns({ selectable, multi = true }: { selectable: boo
       id: 'price',
       header: 'Price',
       sortUndefined: 'last',
-      cell: ({ row }) => <span className="whitespace-nowrap tabular">{formatPrice(row.original.price)}</span>,
+      cell: ({ row }) => <PriceCell host={row.original} />,
       meta: { align: 'right' },
     }) as ColumnDef<Host, unknown>,
     col.accessor((h) => (h.lastSeen ? Date.parse(h.lastSeen) : undefined), {

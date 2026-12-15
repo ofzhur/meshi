@@ -129,7 +129,8 @@ a product Hetzner no longer sells, a product whose catalog entry names
 no CPU, memory or disk, and drives added after the order are not in
 the catalog; such hosts have no or incomplete hardware facts until you
 [inspect them over SSH](#ssh-inspection). Robot states no prices, so
-Robot hosts have none.
+Robot hosts have none until you set one
+([your price and your date](hosts.md#your-price-and-your-date)).
 
 meshi keeps the catalog for 6 hours. When it is due again and Robot
 fails for the moment (the rate limit, an error of Robot's, the network,

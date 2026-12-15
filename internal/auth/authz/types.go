@@ -80,7 +80,7 @@ const (
 	// HostsOperate runs host actions without force: refresh, inspect,
 	// power-on, power-off, power-off-hard, reboot, reset.
 	HostsOperate Permission = "hosts.operate"
-	// HostsUpdate changes a host: labels, settings.
+	// HostsUpdate changes a host: labels, settings, its price and date.
 	HostsUpdate Permission = "hosts.update"
 	// AccountsSync asks for an account's sync.
 	AccountsSync Permission = "accounts.sync"

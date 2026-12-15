@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -37,9 +38,82 @@ type HostList struct {
 
 // hostPatch is the body of PATCH /api/v1/hosts/{namespace}/{name}.
 type hostPatch struct {
-	Maintenance Optional[bool]     `json:"maintenance"`
-	Description Optional[string]   `json:"description"`
-	Labels      map[string]*string `json:"labels"`
+	Maintenance Optional[bool]       `json:"maintenance"`
+	Description Optional[string]     `json:"description"`
+	Labels      map[string]*string   `json:"labels"`
+	Price       Optional[priceInput] `json:"price"`
+	Since       Optional[string]     `json:"since"`
+}
+
+// priceInput is a price set through the API, spec.price with the amount
+// as a number.
+type priceInput struct {
+	Amount   *float64 `json:"amount"`
+	Currency string   `json:"currency"`
+	Period   string   `json:"period"`
+}
+
+// fieldManager names the API's writes to hosts in their managedFields,
+// as controllers.FieldManager does for the sign-in objects.
+const fieldManager = "meshi"
+
+// maxAmount is the first amount a price may not have: the CRD takes nine
+// digits before the point.
+const maxAmount = 1e9
+
+var (
+	// amountPattern and currencyPattern are spec.price's patterns in the
+	// CRD.
+	amountPattern   = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})([.][0-9]{1,6})?$`)
+	currencyPattern = regexp.MustCompile(`^[A-Z]{3}$`)
+)
+
+// checkPrice checks a price set through the API against what the CRD
+// takes, and returns it as spec.price keeps it: the amount with at least
+// two decimals, as the provider's prices have.
+func checkPrice(p *problems, in priceInput) *v1alpha1.PriceSpec {
+	out := &v1alpha1.PriceSpec{Currency: in.Currency, Period: in.Period}
+	switch a := in.Amount; {
+	case a == nil:
+		p.add("price.amount", "is required")
+	case *a < 0:
+		p.add("price.amount", "must not be negative, not %v", *a)
+	case *a >= maxAmount:
+		p.add("price.amount", "must be less than 1000000000, not %v", *a)
+	default:
+		amount := *a
+		if amount == 0 {
+			amount = 0 // not -0
+		}
+		out.Amount = v1alpha1.FormatAmount(amount)
+		if !amountPattern.MatchString(out.Amount) {
+			p.add("price.amount", "must have at most 6 decimals, not %s", out.Amount)
+		}
+	}
+	switch {
+	case in.Currency == "":
+		p.add("price.currency", "is required")
+	case !currencyPattern.MatchString(in.Currency):
+		p.add("price.currency", "must be three capital letters (EUR, USD), not %q", in.Currency)
+	}
+	if in.Period != "month" && in.Period != "hour" {
+		p.add("price.period", "must be month or hour, not %q", in.Period)
+	}
+	return out
+}
+
+// checkSince checks a date set through the API: YYYY-MM-DD, as the CRD's
+// format date takes it, and not after today. Today is the date in the
+// first time zone of the day (UTC+14), so that a person's today is never
+// refused.
+func checkSince(p *problems, v string, now time.Time) {
+	if _, err := time.Parse(v1alpha1.DateLayout, v); err != nil || len(v) != len(v1alpha1.DateLayout) {
+		p.add("since", "must be a date, YYYY-MM-DD, not %q", v)
+		return
+	}
+	if today := now.UTC().Add(14 * time.Hour).Format(v1alpha1.DateLayout); v > today {
+		p.add("since", "must not be after today, not %s", v)
+	}
 }
 
 // actionRequest is the body of POST .../actions.
@@ -241,6 +315,13 @@ func (s *Server) handlePatchHost(w http.ResponseWriter, r *http.Request) error {
 			checkLabelValue(&p, "labels", k, *v)
 		}
 	}
+	var price *v1alpha1.PriceSpec
+	if in.Price.HasValue() {
+		price = checkPrice(&p, in.Price.Value)
+	}
+	if in.Since.HasValue() {
+		checkSince(&p, in.Since.Value, s.now())
+	}
 	if err := p.err(); err != nil {
 		return err
 	}
@@ -269,6 +350,20 @@ func (s *Server) handlePatchHost(w http.ResponseWriter, r *http.Request) error {
 	if in.Description.Set {
 		spec["description"] = in.Description.Value
 	}
+	// null removes spec.price and spec.since: the provider's price and
+	// the date of firstSeen count again.
+	var newFields []string
+	if in.Price.Set {
+		spec["price"] = price
+		newFields = append(newFields, "spec.price")
+	}
+	if in.Since.Set {
+		spec["since"] = nil
+		if in.Since.HasValue() {
+			spec["since"] = in.Since.Value
+		}
+		newFields = append(newFields, "spec.since")
+	}
 	if len(spec) > 0 {
 		patch["spec"] = spec
 	}
@@ -280,11 +375,23 @@ func (s *Server) handlePatchHost(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return fmt.Errorf("encoding the patch of %s: %w", hostRef(ns, name), err)
 		}
-		if err := s.opts.Client.Patch(ctx, h, client.RawPatch(types.MergePatchType, data)); err != nil {
-			if apierrors.IsNotFound(err) {
-				return errNotFound("%s not found", hostRef(ns, name))
-			}
+		// Strict: a CRD older than meshi would drop fields it does not
+		// know without a word; this way it refuses them.
+		err = s.opts.Client.Patch(ctx, h, client.RawPatch(types.MergePatchType, data),
+			client.FieldOwner(fieldManager), client.FieldValidation(metav1.FieldValidationStrict))
+		switch {
+		case apierrors.IsNotFound(err):
+			return errNotFound("%s not found", hostRef(ns, name))
+		case len(newFields) > 0 && unknownFields(err):
+			return newError(http.StatusInternalServerError, CodeInternal,
+				"the MeshiHost CRD in the cluster (meshihosts.%s) is older than meshi and does not know %s; upgrade meshi's CRDs (docs/install.md), then try again",
+				v1alpha1.GroupVersion.Group, strings.Join(newFields, " or "))
+		case err != nil:
 			return fmt.Errorf("patching %s: %w", hostRef(ns, name), err)
+		}
+		if len(newFields) > 0 {
+			s.opts.Log.Info("host price or date changed", "host", ns+"/"+name,
+				"price", patchedValue(in.Price, priceText(price)), "since", patchedValue(in.Since, in.Since.Value), "by", principalOf(r))
 		}
 	} else {
 		var err error
@@ -298,6 +405,32 @@ func (s *Server) handlePatchHost(w http.ResponseWriter, r *http.Request) error {
 	}
 	writeJSON(w, http.StatusOK, d)
 	return nil
+}
+
+// unknownFields says whether the API server refused a write with
+// fieldValidation Strict for fields the CRD does not have.
+func unknownFields(err error) bool {
+	return err != nil && (apierrors.IsBadRequest(err) || apierrors.IsInvalid(err)) && strings.Contains(err.Error(), "unknown field")
+}
+
+// patchedValue is a field of a patch for the log: "unchanged" when the
+// patch leaves it, "removed" when it removes it, else text.
+func patchedValue[T any](o Optional[T], text string) string {
+	switch {
+	case !o.Set:
+		return "unchanged"
+	case o.Null:
+		return "removed"
+	}
+	return text
+}
+
+// priceText is a price for the log: "49.00 EUR/month"; "" for none.
+func priceText(p *v1alpha1.PriceSpec) string {
+	if p == nil {
+		return ""
+	}
+	return p.Amount + " " + p.Currency + "/" + p.Period
 }
 
 // claimedBy names a host's consumer.

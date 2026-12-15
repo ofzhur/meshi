@@ -26,7 +26,7 @@ wait for them:
 | Stage | What | Status |
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
-| [Inventory fixes](#first-inventory-fixes) | the server's name shown first (done); the ISP in the provider column (done); your price and your date; archived servers; a link to the project (done); one namespace unless you want more (done) | in progress |
+| [Inventory fixes](#first-inventory-fixes) | the server's name shown first (done); the ISP in the provider column (done); your price and your date (done); archived servers; a link to the project (done); one namespace unless you want more (done) | in progress |
 | [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | next |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
@@ -108,9 +108,10 @@ and power actions on one need `force`.
 
 In progress, as the first piece of work, before [host acquisition and
 OS installs](#next-host-acquisition-and-os-installs). Built so far: the
-server's name shown first, the ISP in the provider column, the link to
-the project, and one namespace unless you want more. Small changes to
-what step 1 shows and keeps, each on its own.
+server's name shown first, the ISP in the provider column, your price
+and your date, the link to the project, and one namespace unless you
+want more. Small changes to what step 1 shows and keeps, each on its
+own.
 
 ### The server's name shown first
 
@@ -165,19 +166,29 @@ only where the ISP's terms allow it.
 
 ### Your price and your date
 
-- **Price.** A host's price is what the ISP reports, where it reports
-  one (`status.price`). Auction servers often need it written by hand.
-  The plan: a price you set on the host, which wins over the detected
-  one and is marked as yours in the UI; the summary cards and the
-  monthly cost use it.
-- **When the server came.** meshi keeps `status.firstSeen`, when a
-  listing first had the server. The plan: a date you can set by hand
-  (when you ordered it, for example), which wins over `firstSeen`.
-- **What meshi installed, and when.** Once meshi installs operating
-  systems itself ([OS installs](#os-installs-without-a-cluster)), each
-  host keeps a record of its installations: when, which profile and
-  system, who asked, and the operation. The image fields the ISP
-  reports matter less then.
+Done. A host's price was only what the ISP reports, where it reports
+one (`status.price`): Hetzner Robot reports none, and auction servers
+often need theirs written by hand. Its date was when the host object
+was made. Now ([your price and your
+date](hosts.md#your-price-and-your-date)):
+
+- **Your price.** `spec.price` (amount, currency, month or hour) wins
+  over the ISP's. The host's page shows it with `yours` and what the
+  ISP says, the hosts table marks it, and the monthly cost counts it.
+  The cost card also says how many hosts have no price at all.
+- **Your date.** `spec.since`, the day the server came to you (when you
+  ordered it, for example), wins over the day meshi first saw it
+  (`status.firstSeen`), which the host page's Timeline now shows
+  instead of when the object was made.
+- **Changed** on the host's page by operators and admins, with
+  `PATCH /api/v1/hosts/...` (`price`, `since`, `null` removes), or with
+  `kubectl patch`. Kubernetes validates both fields, and the API
+  refuses them, naming the CRD, where the cluster's CRDs are older than
+  meshi ([upgrade](install.md#crds-and-new-fields)). CI now also checks
+  that `make generate` changes nothing.
+
+The record of what meshi installed moved to [OS
+installs](#os-installs-without-a-cluster), which it needs.
 
 ### Archived servers
 
@@ -442,6 +453,9 @@ What changes:
   objects meshi lists, as `ump config os` lists ump's, so step 2's
   question where your own profiles live ([open
   questions](#open-questions)) has to be answered for this already.
+- **What meshi installed, and when.** Each host keeps a record of its
+  installations: when, which profile and system, who asked, and the
+  operation. The image fields the ISP reports matter less then.
 
 What ump adds for it: the installation library meshi can call, already
 on step 2's list. Today the installation lives in ump's command-line
@@ -1063,8 +1077,8 @@ it is planned.
   memory and two NVMe disks" in a machine template. Label selectors
   match strings only, so this needs fields of its own that compare
   against the hosts' hardware facts.
-- **Cost reporting.** Every host's price is in its status, and the UI
-  sums them per month today. Reports over time, per cluster, per
+- **Cost reporting.** Every host's price is in its status or, set by
+  hand, in its spec, and the UI sums them per month today. Reports over time, per cluster, per
   account or per label, need a history that the custom resources do
   not keep.
 - **Multi-tenancy.** Roles per namespace exist: a person sees and

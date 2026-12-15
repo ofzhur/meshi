@@ -16,6 +16,7 @@ import type {
   HostPatch,
   Operation,
   Permission,
+  PriceInput,
   ProviderType,
   Summary,
 } from '../api/types';
@@ -147,6 +148,12 @@ function matchSelector(labels: Record<string, string>, selector: string): boolea
   return true;
 }
 
+/**
+ * As the API's summary: every host in the counts; Missing hosts skipped
+ * first, in neither the capacity, nor the cost, nor unpriced, even with a
+ * price set by hand; then each host's price (the effective one: set by
+ * hand, else the ISP's) in the cost, or the host in unpriced.
+ */
 function summary(state: MockState, ns: string | null, readable: (ns: string) => boolean): Summary {
   const hs = state.hosts.filter((h) => (!ns || h.namespace === ns) && readable(h.namespace));
   const s: Summary = {
@@ -156,6 +163,7 @@ function summary(state: MockState, ns: string | null, readable: (ns: string) => 
       byProvider: {},
       byLocation: {},
       byPower: { on: 0, off: 0, unknown: 0 },
+      unpriced: 0,
     },
     capacity: { cores: 0, threads: 0, memoryBytes: 0, diskBytes: 0 },
     monthlyCost: [],
@@ -167,16 +175,19 @@ function summary(state: MockState, ns: string | null, readable: (ns: string) => 
     s.hosts.byProvider[h.provider] = (s.hosts.byProvider[h.provider] ?? 0) + 1;
     s.hosts.byLocation[h.location] = (s.hosts.byLocation[h.location] ?? 0) + 1;
     s.hosts.byPower[h.power]++;
-    if (h.phase !== 'Missing' && h.hardware) {
+    if (h.phase === 'Missing') continue;
+    if (h.hardware) {
       s.capacity.cores += h.hardware.cpu.cores;
       s.capacity.threads += h.hardware.cpu.threads || h.hardware.cpu.cores;
       s.capacity.memoryBytes += h.hardware.memoryBytes;
       s.capacity.diskBytes += h.hardware.disks.reduce((n, d) => n + d.sizeBytes, 0);
     }
-    if (h.price) {
-      const monthly = h.price.period === 'hour' ? h.price.amount * 730 : h.price.amount;
-      cost.set(h.price.currency, (cost.get(h.price.currency) ?? 0) + monthly);
+    if (!h.price || !h.price.currency) {
+      s.hosts.unpriced++;
+      continue;
     }
+    const monthly = h.price.period === 'hour' ? h.price.amount * 730 : h.price.amount;
+    cost.set(h.price.currency, (cost.get(h.price.currency) ?? 0) + monthly);
   }
   s.monthlyCost = [...cost.entries()].map(([currency, amount]) => ({ currency, amount: Math.round(amount * 100) / 100 }));
   const as = state.accounts.filter((a) => (!ns || a.namespace === ns) && readable(a.namespace));
@@ -201,6 +212,30 @@ function newOperation(action: Operation['action'], requestedBy: string): Operati
 }
 
 const NAME_RE = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/;
+
+/** As the API: the problems of a price set by hand, "field: problem". */
+function priceProblems(p: Partial<PriceInput>): string[] {
+  const out: string[] = [];
+  const a = p.amount;
+  if (a === undefined || a === null) out.push('price.amount: is required');
+  else if (a < 0) out.push(`price.amount: must not be negative, not ${a}`);
+  else if (a >= 1e9) out.push(`price.amount: must be less than 1000000000, not ${a}`);
+  else if ((String(a).split('.')[1] ?? '').length > 6) out.push(`price.amount: must have at most 6 decimals, not ${a}`);
+  if (!p.currency) out.push('price.currency: is required');
+  else if (!/^[A-Z]{3}$/.test(p.currency)) out.push(`price.currency: must be three capital letters (EUR, USD), not "${p.currency}"`);
+  if (p.period !== 'month' && p.period !== 'hour') out.push(`price.period: must be month or hour, not "${p.period ?? ''}"`);
+  return out;
+}
+
+/** As the API: the problems of a since set by hand; today is the date in UTC+14. */
+function sinceProblems(v: string): string[] {
+  const d = new Date(`${v}T00:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== v) {
+    return [`since: must be a date, YYYY-MM-DD, not "${v}"`];
+  }
+  const today = new Date(Date.now() + 14 * 3600_000).toISOString().slice(0, 10);
+  return v > today ? [`since: must not be after today, not ${v}`] : [];
+}
 
 export function handlers(state: MockState) {
   const recordRequest = async (request: Request) => {
@@ -347,8 +382,23 @@ export function handlers(state: MockState) {
           return apiError(422, 'invalid', `labels: key "${k}" is meshi's own (meshi.zhurko.de/...); it cannot be set or removed`);
         }
       }
+      const problems = [
+        ...(body.price ? priceProblems(body.price) : []),
+        ...(typeof body.since === 'string' ? sinceProblems(body.since) : []),
+      ];
+      if (problems.length > 0) return apiError(422, 'invalid', problems.join('; '));
       if (body.maintenance !== undefined) h.maintenance = body.maintenance;
       if (body.description !== undefined) h.description = body.description;
+      // As the API: the price set by hand wins over the ISP's; without
+      // one, the ISP's counts. The same for since and firstSeen's date.
+      if (body.price !== undefined) {
+        h.price = body.price ? { ...body.price, source: 'manual' } : h.providerPrice ? { ...h.providerPrice } : null;
+      }
+      if (body.since !== undefined) {
+        const firstSeen = h.firstSeen ? new Date(h.firstSeen).toISOString().slice(0, 10) : null;
+        h.since = body.since ?? firstSeen;
+        h.sinceSource = body.since ? 'manual' : firstSeen ? 'firstSeen' : '';
+      }
       for (const [k, v] of Object.entries(body.labels ?? {})) {
         if (v === null) delete h.labels[k];
         else h.labels[k] = v;

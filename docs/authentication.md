@@ -324,7 +324,7 @@ namespace of the object it touches.
 |---|---|
 | `inventory.read` | read accounts, hosts, the summary and the event stream of a namespace |
 | `hosts.operate` | host actions without `force`: refresh, inspect, power-on, power-off, power-off-hard, reboot, reset |
-| `hosts.update` | change a host's labels and settings (`PATCH`) |
+| `hosts.update` | change a host's labels, settings, price and date (`PATCH`) |
 | `accounts.sync` | sync an account now |
 | `hosts.force` | host actions with `force` |
 | `hosts.delete` | delete a host |

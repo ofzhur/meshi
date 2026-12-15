@@ -9,8 +9,9 @@ SPDX-License-Identifier: Apache-2.0
 Every server of your ISP accounts is a `MeshiHost` (short name
 `mhost`), created and kept current by meshi's sync worker. This page is
 about working with them: reading the inventory, finding hosts, putting
-them in maintenance, describing and labeling them, running operations,
-getting hardware facts, and dealing with hosts that went missing. How
+them in maintenance, describing and labeling them, giving them your
+price and date, running operations, getting hardware facts, and dealing
+with hosts that went missing. How
 meshi thinks about hosts is in [concepts](concepts.md); every field is
 in the [resource reference](reference.md).
 
@@ -31,7 +32,8 @@ API=http://localhost:8080/api/v1
 The `viewer` token is enough for the requests that only read. With
 sign-in sessions, what a person may do depends on their role in the
 host's namespace: `viewer` reads, `operator` runs operations and
-changes labels, maintenance and descriptions, `admin` also forces power
+changes labels, maintenance, descriptions, prices and dates, `admin`
+also forces power
 actions on claimed hosts and deletes hosts
 ([roles](authentication.md#roles-and-permissions)). The API itself is
 described in [REST API](api.md).
@@ -275,6 +277,68 @@ $ curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'Content-Type: applicati
 ```
 
 The second command clears it again.
+
+## Your price and your date
+
+Each host has a price and a date it has been yours since. By default
+they come from the ISP and from meshi:
+
+- **The price** is the provider's (`status.price`). Hetzner Cloud states
+  the price of each server type; Hetzner Robot states none, so a Robot
+  host has no price.
+- **The date** is the day meshi first saw the server in a listing (the
+  UTC date of `status.firstSeen`). For a server you had before meshi,
+  that is the day you added its account.
+
+Set your own where these are wrong or missing: `spec.price` and
+`spec.since`. They win over the provider's price and first seen
+everywhere: on the host's page, in the hosts table, in the API and in
+the monthly cost. meshi never writes them, so syncs keep them. The UI
+marks them `yours`; the API says `"source": "manual"` and
+`"sinceSource": "manual"`.
+
+```console
+$ kubectl patch mhost robot-main-2345678 --type merge \
+    -p '{"spec":{"price":{"amount":"39.90","currency":"EUR","period":"month"},"since":"2024-03-01"}}'
+$ kubectl patch mhost robot-main-2345678 --type merge -p '{"spec":{"price":null,"since":null}}'
+```
+
+The second command removes both: the host shows the provider's price
+(if it states one) and first seen again.
+
+- `amount` is a string in Kubernetes: quote it, `"39.90"`. A number is
+  refused. It has at most 6 decimals and no sign. `currency` is three
+  capital letters, `period` is `month` or `hour`; all three are needed.
+  `since` is a date, `YYYY-MM-DD` ([PriceSpec](reference.md#pricespec)).
+- Use the same kind of price as the provider: Hetzner's are net,
+  without VAT. meshi does not convert currencies; the monthly cost has
+  one total per currency. Hourly prices count 730 hours a month.
+
+With the API, where `amount` is a number and `null` removes:
+
+```console
+$ curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"price": {"amount": 39.90, "currency": "EUR", "period": "month"}, "since": "2024-03-01"}' \
+    "$API/hosts/default/robot-main-2345678" | jq '{price, providerPrice, since, sinceSource}'
+$ curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"price": null, "since": null}' "$API/hosts/default/robot-main-2345678" > /dev/null
+```
+
+The API answers `422` naming the field (`price.amount: ...`,
+`since: ...`); it also refuses a date after today. Both need
+`hosts.update` in the host's namespace. In the UI, the host's page has
+**Price** in the Server panel and **Since** in the Timeline panel, each
+with a pencil to change it ([a host's page](ui.md#the-panels)).
+
+- Keep each host's price and date in one place. If a GitOps tool
+  applies them from Git, a change in the UI or the API is overwritten
+  at its next sync, or conflicts with it.
+- Like labels, they are part of the host object: [deleting a
+  host](#removing-a-host) loses them. A host the next sync brings back
+  is first seen again that day, so set its date again.
+- The MeshiHost CRD in the cluster must be as new as meshi. With older
+  CRDs the API answers `500` and names the CRD
+  ([upgrade](install.md#crds-and-new-fields)).
 
 ## Labels
 
@@ -670,7 +734,7 @@ when a listing last had the server, and the `Listed` condition's
 `lastTransitionTime` when it went missing. The sync worker records a
 `NotListed` warning event on the host and a `HostsMissing` event on
 the account. A `Missing` host is not counted in the inventory's
-capacity and is never claimed.
+capacity or monthly cost, and is never claimed.
 
 Only a successful listing makes a host `Missing`. When an account
 cannot sync (wrong credentials, a rate limit, the ISP's API down), its
@@ -713,8 +777,8 @@ check, so do not delete claimed hosts with it.
 
 If the account still lists the server, the next sync creates the host
 again, as a new object: `Pending` until its details are read, and
-without what you had given it (labels, description, maintenance), its
-last operation and its recorded SSH host key. meshi has no setting that
+without what you had given it (labels, description, maintenance, your
+price and date), its last operation and its recorded SSH host key. meshi has no setting that
 leaves single servers of an account out of the inventory. To keep a
 server out of clusters, put its host in [maintenance](#maintenance)
 instead of deleting it.

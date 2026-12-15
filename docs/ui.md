@@ -294,8 +294,11 @@ there are, or how many match the filters (`Matching: 7 hosts`).
   filter the table by it, again to stop. Several can be on at once.
 - **Capacity**: cores, threads, memory and disk of the hosts that are
   not `Missing`.
-- **Monthly cost**: the hosts' prices added up per currency; hourly
-  prices count 730 hours.
+- **Monthly cost**: the prices of the hosts that are not `Missing`,
+  added up per currency; a price you set wins over the provider's, and
+  hourly prices count 730 hours. Under the totals, `3 hosts without a
+  price` counts the hosts that have none (Robot states no prices); set
+  them on the hosts' pages.
 - **Accounts**: how many are ready, and how many fail. It links to the
   accounts page.
 
@@ -323,7 +326,7 @@ columns:
 | IPv4, IPv6 | with a button that copies the address; IPv6 is hidden until you show it |
 | CPU | the model, and the cores (`8 cores`, `8c / 16t` with threads, `4 vCPU (shared)` on a cloud server) |
 | Memory, Disks | from the hardware facts; `—` until meshi knows them |
-| Price | per month, or per hour where the provider bills by the hour |
+| Price | per month, or per hour where the provider bills by the hour; a pencil marks a price you set ([your price](hosts.md#your-price-and-your-date)) |
 | Last seen | when a listing last had the server |
 
 - Choose a host's title, or anywhere in its row, to open its page.
@@ -530,7 +533,15 @@ brings new provider details and hardware facts with it.
 - **Server**: the addresses and server ID (each with a copy button),
   the server's name, account, provider (the ISP and its product), kind,
   product, location, architecture, price, the namespace (with
-  several), and the cluster machine that claimed it, if any.
+  several), and the cluster machine that claimed it, if any. The price
+  has a badge: `yours` for one set by hand, with what the provider says
+  under it, `from the ISP` for the provider's. The pencil next to it
+  opens **The price of ...**: amount, currency and `month` or `hour`.
+  The amount takes a point or a comma for the decimals and no
+  thousands separator (`1200`, `39,90`). **Save** without a change
+  keeps the provider's price the provider's. **Use the ISP's price**,
+  or **Remove your price** where the provider states none, removes
+  yours.
 - **Operations**: the **Maintenance** switch, which applies at once,
   and the **Description**, notes for the operators. Type and choose
   **Save description**, or **Cancel**.
@@ -539,8 +550,12 @@ brings new provider details and hardware facts with it.
   fingerprint of its SSH host key, and the last error. While an
   inspection runs it says `Benihime is logged in over SSH and reads the
   hardware. This takes up to a minute.`
-- **Timeline**: when the host came into the inventory, when its
+- **Timeline**: **Since**, the day the server came to you, when its
   server was first and last seen, and when its details were read.
+  Since has a badge: `yours` for a date you set, `first seen` for the
+  day meshi first saw the server (UTC). Its pencil opens a dialog with
+  the date; **Use first seen** removes yours.
+  [Hosts](hosts.md#your-price-and-your-date) has more on both.
 - **Remove from inventory**: **Delete from inventory**, after you type
   the host's object name. The server is not touched; if the account still
   lists it, the next sync brings the host back as `Pending`, without
@@ -550,8 +565,10 @@ brings new provider details and hardware facts with it.
 Times such as `3 minutes ago` show the exact time when you hover over
 them.
 
-Maintenance, the description and the labels need `hosts.update` in the
-host's namespace, and **Delete from inventory** `hosts.delete`. With
+Maintenance, the description, the labels, the price and the date need
+`hosts.update` in the host's namespace, and **Delete from inventory**
+`hosts.delete`; without `hosts.update`, the price and the date have no
+pencil. With
 none of them, the page shows `read-only` next to the host's title
 (`You may not change hosts in namespace team-b`) and nothing to change.
 
@@ -889,7 +906,7 @@ everyone is `admin`.
 | | `viewer` | `operator` | `admin` | `user-admin` |
 |---|---|---|---|---|
 | Hosts page | search, filters, sorting; no checkboxes | selection and bulk actions | the same | no hosts (no inventory permission) |
-| A host's page | everything shown, nothing to change | operations, maintenance, description, labels | also **Force it** and delete | none |
+| A host's page | everything shown, nothing to change | operations, maintenance, description, labels, price and date | also **Force it** and delete | none |
 | Accounts | the cards, with when each account was created | **Sync now** | also add, pause, resume, edit, delete | no accounts |
 | Administration | no | no | no | everything |
 

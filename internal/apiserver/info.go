@@ -328,6 +328,10 @@ type HostCounts struct {
 	ByProvider map[string]int `json:"byProvider"`
 	ByLocation map[string]int `json:"byLocation"`
 	ByPower    map[string]int `json:"byPower"`
+	// Unpriced counts the hosts that count in the monthly cost (those
+	// that are not Missing) but have no price: neither one set by hand
+	// nor the provider's. Robot states none.
+	Unpriced int `json:"unpriced"`
 }
 
 // Capacity sums the hardware of the hosts that are not Missing.
@@ -375,8 +379,10 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) error {
 }
 
 // summarize counts hosts and accounts. Missing hosts count in the host
-// counts only: not in the capacity and not in the cost (their servers
-// are gone from the account).
+// counts only: not in the capacity, not in the cost and not as unpriced
+// (their servers are gone from the account), even with a price set by
+// hand. The cost sums each host's effective price: spec.price where it
+// is set, else the provider's.
 func summarize(hosts []v1alpha1.MeshiHost, accounts []v1alpha1.MeshiAccount) Summary {
 	sum := Summary{
 		Hosts: HostCounts{
@@ -418,13 +424,16 @@ func summarize(hosts []v1alpha1.MeshiHost, accounts []v1alpha1.MeshiAccount) Sum
 				sum.Capacity.DiskBytes += d.SizeBytes
 			}
 		}
-		if p := dto.Price; p != nil && p.Currency != "" {
-			amount := p.Amount
-			if p.Period == "hour" {
-				amount *= hoursPerMonth
-			}
-			cost[p.Currency] += amount
+		p := dto.Price
+		if p == nil || p.Currency == "" {
+			sum.Hosts.Unpriced++
+			continue
 		}
+		amount := p.Amount
+		if p.Period == "hour" {
+			amount *= hoursPerMonth
+		}
+		cost[p.Currency] += amount
 	}
 	for c, a := range cost {
 		sum.MonthlyCost = append(sum.MonthlyCost, Cost{Currency: c, Amount: math.Round(a*100) / 100})

@@ -43,14 +43,24 @@ type Host struct {
 	Description    string            `json:"description"`
 	Labels         map[string]string `json:"labels"`
 	Hardware       *Hardware         `json:"hardware"`
-	Price          *Price            `json:"price"`
-	Consumer       *Consumer         `json:"consumer"`
-	FirstSeen      *time.Time        `json:"firstSeen"`
-	LastSeen       *time.Time        `json:"lastSeen"`
-	DetailsUpdated *time.Time        `json:"detailsUpdated"`
-	LastOperation  *Operation        `json:"lastOperation"`
-	Conditions     []Condition       `json:"conditions"`
-	CreatedAt      time.Time         `json:"createdAt"`
+	// Price is what the host costs: spec.price where it is set (source
+	// manual), else the provider's (source provider).
+	Price *Price `json:"price"`
+	// ProviderPrice is the provider's price (status.price), also where
+	// spec.price wins over it.
+	ProviderPrice *Price    `json:"providerPrice"`
+	Consumer      *Consumer `json:"consumer"`
+	// Since is when the server came, a date (YYYY-MM-DD): spec.since
+	// where it is set (sinceSource manual), else the UTC date of
+	// firstSeen (firstSeen); null without either ("").
+	Since          *string     `json:"since"`
+	SinceSource    string      `json:"sinceSource"`
+	FirstSeen      *time.Time  `json:"firstSeen"`
+	LastSeen       *time.Time  `json:"lastSeen"`
+	DetailsUpdated *time.Time  `json:"detailsUpdated"`
+	LastOperation  *Operation  `json:"lastOperation"`
+	Conditions     []Condition `json:"conditions"`
+	CreatedAt      time.Time   `json:"createdAt"`
 }
 
 // HostDetail is a Host with what only its own page shows.
@@ -103,6 +113,8 @@ type Price struct {
 	Amount   float64 `json:"amount"`
 	Currency string  `json:"currency"`
 	Period   string  `json:"period"`
+	// Source is manual (spec.price) or provider (status.price).
+	Source string `json:"source"`
 }
 
 // Consumer is the object that claimed a host.
@@ -195,6 +207,8 @@ const (
 // NewHost converts a MeshiHost.
 func NewHost(h *v1alpha1.MeshiHost) Host {
 	st := &h.Status
+	price, priceSource := v1alpha1.EffectivePrice(h)
+	since, sinceSource := v1alpha1.Since(h)
 	out := Host{
 		Namespace:      h.Namespace,
 		Name:           h.Name,
@@ -215,8 +229,10 @@ func NewHost(h *v1alpha1.MeshiHost) Host {
 		Description:    h.Spec.Description,
 		Labels:         copyMap(h.Labels),
 		Hardware:       newHardware(st.Hardware),
-		Price:          newPrice(st.Price),
+		Price:          newPrice(price, priceSource),
+		ProviderPrice:  newPrice(st.Price, v1alpha1.SourceProvider),
 		Consumer:       newConsumer(h),
+		SinceSource:    sinceSource,
 		FirstSeen:      timePtr(st.FirstSeen),
 		LastSeen:       timePtr(st.LastSeen),
 		DetailsUpdated: timePtr(st.DetailsUpdated),
@@ -229,6 +245,9 @@ func NewHost(h *v1alpha1.MeshiHost) Host {
 	}
 	if out.Arch == "" && st.Hardware != nil {
 		out.Arch = st.Hardware.Arch
+	}
+	if since != "" {
+		out.Since = &since
 	}
 	return out
 }
@@ -341,9 +360,9 @@ func quantityBytes(q *resource.Quantity) int64 {
 	return q.Value()
 }
 
-// newPrice converts a price; nil when there is none or its amount is not
-// a number.
-func newPrice(p *v1alpha1.Price) *Price {
+// newPrice converts a price from source; nil when there is none or its
+// amount is not a number.
+func newPrice(p *v1alpha1.Price, source string) *Price {
 	if p == nil {
 		return nil
 	}
@@ -351,7 +370,7 @@ func newPrice(p *v1alpha1.Price) *Price {
 	if !ok {
 		return nil
 	}
-	return &Price{Amount: amount, Currency: p.Currency, Period: p.Period}
+	return &Price{Amount: amount, Currency: p.Currency, Period: p.Period, Source: source}
 }
 
 // parseAmount reads a decimal amount ("39.00", "0,0532").

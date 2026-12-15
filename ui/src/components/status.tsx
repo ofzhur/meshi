@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Plug, PlugZap, Power, Server } from 'lucide-react';
-import type { HardwareSource, HostPhase, Operation, PowerState } from '../api/types';
+import type { HardwareSource, Host, HostPhase, Operation, PowerState } from '../api/types';
+import { priceHelp, sinceHelp } from '../lib/price';
 import { providerInfo } from '../lib/providers';
 import { ACTION_LABEL, OPERATION_TONE, PHASE_HELP, PHASE_TONE, POWER_TONE, isOperationActive } from '../lib/status';
 import { cn } from '../lib/util';
@@ -120,6 +121,36 @@ export function HardwareSourceBadge({ source }: { source: HardwareSource }) {
   return (
     <Badge tone={s.tone} title={s.help} data-testid="hardware-source">
       source: {s.label}
+    </Badge>
+  );
+}
+
+/**
+ * Where a host's price comes from: "yours" for one set by hand, which
+ * wins over the ISP's, "from the ISP" otherwise. Its title says what
+ * the ISP states.
+ */
+export function PriceSourceBadge({ host }: { host: Pick<Host, 'price' | 'providerPrice' | 'provider' | 'kind'> }) {
+  if (!host.price) return null;
+  const yours = host.price.source === 'manual';
+  return (
+    <Badge tone={yours ? 'accent' : 'neutral'} data-testid="price-source" title={priceHelp(host)}>
+      {yours ? 'yours' : 'from the ISP'}
+    </Badge>
+  );
+}
+
+/**
+ * Where a host's since comes from: "yours" for a date set by hand, which
+ * wins over first seen, "first seen" for the day a listing first had
+ * the server (UTC).
+ */
+export function SinceSourceBadge({ host }: { host: Pick<Host, 'since' | 'sinceSource' | 'firstSeen'> }) {
+  if (!host.since) return null;
+  const yours = host.sinceSource === 'manual';
+  return (
+    <Badge tone={yours ? 'accent' : 'neutral'} data-testid="since-source" title={sinceHelp(host)}>
+      {yours ? 'yours' : 'first seen'}
     </Badge>
   );
 }

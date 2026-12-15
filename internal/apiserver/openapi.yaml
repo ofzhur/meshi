@@ -143,8 +143,11 @@ paths:
         Over the namespaces where the caller holds `inventory.read` (with
         `namespace`, that one; an unreadable one counts nothing).
         `capacity` and `monthlyCost` count the hosts that are not `Missing`.
-        `monthlyCost` sums prices per currency, hourly prices as 730 hours.
-        Every phase and power key is present (0 when none).
+        `monthlyCost` sums each host's price per currency, hourly prices as
+        730 hours: the price set by hand (`spec.price`) where there is one,
+        else the ISP's. `hosts.unpriced` counts the hosts that are not
+        `Missing` and have neither. Every phase and power key is present (0
+        when none).
       x-meshi-permission: inventory.read
       parameters:
         - $ref: "#/components/parameters/NamespaceQuery"
@@ -439,7 +442,12 @@ paths:
     patch:
       operationId: patchHost
       tags: [hosts]
-      summary: Change a host's maintenance, description or labels.
+      summary: Change a host's maintenance, description, labels, price or date.
+      description: |
+        Only the fields in the body change. `price` and `since` are written
+        with field validation Strict: when the cluster's MeshiHost CRD is
+        older than meshi and lacks them, the answer is a 500 that names the
+        CRD, instead of the fields being dropped.
       x-meshi-permission: hosts.update
       security:
         - bearer: []
@@ -2789,12 +2797,33 @@ components:
           $ref: "#/components/schemas/NullableTime"
     Price:
       type: object
-      required: [amount, currency, period]
+      required: [amount, currency, period, source]
       properties:
         amount:
           type: number
         currency:
           type: string
+        period:
+          type: string
+          enum: [month, hour]
+        source:
+          type: string
+          enum: [manual, provider]
+          description: manual for a price set by hand (`spec.price`), provider for the ISP's (`status.price`).
+    PriceInput:
+      type: object
+      required: [amount, currency, period]
+      additionalProperties: false
+      properties:
+        amount:
+          type: number
+          minimum: 0
+          exclusiveMaximum: 1000000000
+          description: At most 6 decimals. Stored as a decimal string with at least 2 ("49.50").
+        currency:
+          type: string
+          pattern: "^[A-Z]{3}$"
+          example: EUR
         period:
           type: string
           enum: [month, hour]
@@ -2856,8 +2885,8 @@ components:
     Host:
       type: object
       required: [namespace, name, account, provider, serverID, serverName, kind, product, location, providerStatus, arch,
-        ipv4, ipv6, power, phase, maintenance, description, labels, hardware, price, consumer, firstSeen, lastSeen,
-        detailsUpdated, lastOperation, conditions, createdAt]
+        ipv4, ipv6, power, phase, maintenance, description, labels, hardware, price, providerPrice, consumer, since,
+        sinceSource, firstSeen, lastSeen, detailsUpdated, lastOperation, conditions, createdAt]
       properties:
         namespace:
           type: string
@@ -2912,6 +2941,16 @@ components:
             - $ref: "#/components/schemas/Hardware"
             - type: "null"
         price:
+          description: |
+            What the host costs: the price set by hand (`spec.price`, source
+            `manual`) where there is one, else the ISP's (`status.price`,
+            source `provider`). null when neither is known; Hetzner Robot
+            states no prices.
+          oneOf:
+            - $ref: "#/components/schemas/Price"
+            - type: "null"
+        providerPrice:
+          description: The ISP's price, also where a price set by hand wins over it; null when the ISP states none.
           oneOf:
             - $ref: "#/components/schemas/Price"
             - type: "null"
@@ -2919,6 +2958,18 @@ components:
           oneOf:
             - $ref: "#/components/schemas/Consumer"
             - type: "null"
+        since:
+          type: [string, "null"]
+          format: date
+          description: |
+            When the server came, a date: the one set by hand (`spec.since`)
+            where there is one, else the UTC date of `firstSeen`. null when
+            neither is known.
+          example: "2024-03-01"
+        sinceSource:
+          type: string
+          enum: [manual, firstSeen, ""]
+          description: Where `since` comes from; "" when it is null.
         firstSeen:
           $ref: "#/components/schemas/NullableTime"
         lastSeen:
@@ -3020,12 +3071,26 @@ components:
           description: Merges into the labels; a value sets, null removes. Keys under meshi.zhurko.de/ are refused.
           additionalProperties:
             type: [string, "null"]
+        price:
+          description: Sets the price by hand (`spec.price`), which wins over the ISP's; null removes it.
+          oneOf:
+            - $ref: "#/components/schemas/PriceInput"
+            - type: "null"
+        since:
+          type: [string, "null"]
+          format: date
+          description: Sets when the server came (`spec.since`), YYYY-MM-DD and not after today; null removes it, and the date of firstSeen counts again.
       example:
         maintenance: true
         description: disk 2 replaced
         labels:
           role: worker
           old: null
+        price:
+          amount: 49.5
+          currency: EUR
+          period: month
+        since: "2024-03-01"
     AccountInspection:
       type: object
       required: [sshKeySecret, user, port, auto]
@@ -3247,24 +3312,29 @@ components:
       type: object
       additionalProperties:
         type: integer
+    HostCounts:
+      type: object
+      required: [total, byPhase, byProvider, byLocation, byPower, unpriced]
+      properties:
+        total:
+          type: integer
+        byPhase:
+          $ref: "#/components/schemas/Counts"
+        byProvider:
+          $ref: "#/components/schemas/Counts"
+        byLocation:
+          $ref: "#/components/schemas/Counts"
+        byPower:
+          $ref: "#/components/schemas/Counts"
+        unpriced:
+          type: integer
+          description: The hosts that are not Missing and have no price, neither one set by hand nor the ISP's.
     Summary:
       type: object
       required: [hosts, capacity, monthlyCost, accounts]
       properties:
         hosts:
-          type: object
-          required: [total, byPhase, byProvider, byLocation, byPower]
-          properties:
-            total:
-              type: integer
-            byPhase:
-              $ref: "#/components/schemas/Counts"
-            byProvider:
-              $ref: "#/components/schemas/Counts"
-            byLocation:
-              $ref: "#/components/schemas/Counts"
-            byPower:
-              $ref: "#/components/schemas/Counts"
+          $ref: "#/components/schemas/HostCounts"
         capacity:
           type: object
           required: [cores, threads, memoryBytes, diskBytes]

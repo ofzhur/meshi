@@ -2,7 +2,7 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { openFirstHost, openHost, signIn } from './helpers';
 
 // Operations run against the fake Hetzner APIs in the background.
@@ -86,4 +86,78 @@ test('a label is added, kept, and removed', async ({ page }) => {
   await page.getByTestId('labels-panel').getByRole('button', { name: 'Remove label e2e-check' }).click();
   await page.getByTestId('labels-panel').getByRole('button', { name: 'Save labels' }).click();
   await expect(page.getByTestId('labels-panel').getByLabel('Value of label e2e-check')).toHaveCount(0);
+});
+
+/** The monthly cost in euros, as the hosts page's cost card shows it. */
+async function monthlyEuros(page: Page): Promise<number> {
+  await page.goto('/');
+  const cost = page.getByTestId('monthly-cost');
+  await expect(cost).toBeVisible();
+  const m = /€([\d,]+\.\d{2})/.exec(await cost.innerText());
+  if (!m?.[1]) throw new Error(`no euros in the cost card: ${await cost.innerText()}`);
+  return Number(m[1].replace(/,/g, ''));
+}
+
+/** The hosts the cost card counts without a price. */
+async function unpriced(page: Page): Promise<number> {
+  const line = page.getByTestId('unpriced');
+  if ((await line.count()) === 0) return 0;
+  return Number(/^(\d+)/.exec(await line.innerText())?.[1]);
+}
+
+test('a price set by hand counts in the monthly cost, and goes again', async ({ page }) => {
+  // Robot states no prices: fsn-worker-01 has none until one is set.
+  const host = { namespace: 'default', name: 'robot-demo-2345601' };
+  const before = await monthlyEuros(page);
+  const without = await unpriced(page);
+  expect(without).toBeGreaterThan(0);
+
+  await openHost(page, host);
+  const price = page.getByTestId('host-price');
+  await expect(price).toHaveText('—');
+  await price.getByRole('button', { name: 'Edit the price' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByTestId('isp-price')).toHaveText('Hetzner Robot states no price.');
+  await dialog.getByLabel('Amount').fill('49');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('Price saved', { exact: true })).toBeVisible();
+  await expect(price).toContainText('€49.00/mo');
+  await expect(price.getByTestId('price-source')).toHaveText('yours');
+  // Kept in the MeshiHost's spec, not only in the page.
+  await page.reload();
+  await expect(page.getByTestId('host-price')).toContainText('€49.00/mo');
+
+  await expect.poll(() => monthlyEuros(page)).toBeCloseTo(before + 49, 2);
+  expect(await unpriced(page)).toBe(without - 1);
+
+  await openHost(page, host);
+  await page.getByTestId('host-price').getByRole('button', { name: 'Edit the price' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Remove your price' }).click();
+  await expect(page.getByText('Price removed', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('host-price')).toHaveText('—');
+
+  await expect.poll(() => monthlyEuros(page)).toBeCloseTo(before, 2);
+  expect(await unpriced(page)).toBe(without);
+});
+
+test('a date set by hand wins over first seen, and goes again', async ({ page }) => {
+  await openHost(page, { namespace: 'default', name: 'robot-demo-2345601' });
+  const since = page.getByTestId('host-since');
+  await expect(since.getByTestId('since-source')).toHaveText('first seen');
+  const firstSeen = await since.locator('span').first().innerText();
+
+  await since.getByRole('button', { name: 'Edit the date' }).click();
+  await page.getByRole('dialog').getByLabel('Date').fill('2024-02-29');
+  await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('Date saved', { exact: true })).toBeVisible();
+  await expect(since).toContainText('Feb 29, 2024');
+  await expect(since.getByTestId('since-source')).toHaveText('yours');
+  await page.reload();
+  await expect(page.getByTestId('host-since')).toContainText('Feb 29, 2024');
+
+  await page.getByTestId('host-since').getByRole('button', { name: 'Edit the date' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Use first seen' }).click();
+  await expect(page.getByText('Back to first seen', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('host-since')).toContainText(firstSeen);
+  await expect(page.getByTestId('host-since').getByTestId('since-source')).toHaveText('first seen');
 });

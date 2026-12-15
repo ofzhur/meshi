@@ -2,20 +2,29 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { Cpu, FileText, HardDrive, Network } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { Cpu, FileText, HardDrive, Network, Pencil } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import type { Hardware, HostDetail, Operation } from '../../api/types';
 import { CopyValue } from '../../components/CopyButton';
 import { Mascot } from '../../components/Mascot';
 import { RelativeTime } from '../../components/RelativeTime';
-import { ConditionStatus, HardwareSourceBadge, OperationBadge, ProviderLabel } from '../../components/status';
+import {
+  ConditionStatus,
+  HardwareSourceBadge,
+  OperationBadge,
+  PriceSourceBadge,
+  ProviderLabel,
+  SinceSourceBadge,
+} from '../../components/status';
 import { Badge } from '../../components/ui/Badge';
+import { Button } from '../../components/ui/Button';
 import { DefinitionList, EmptyState, Panel } from '../../components/ui/misc';
 import {
   diskTypeLabel,
   formatCores,
   formatDiskSize,
+  formatDate,
   formatDuration,
   formatMemory,
   formatPrice,
@@ -23,8 +32,11 @@ import {
   totalDiskBytes,
 } from '../../lib/format';
 import { useMultiNamespace, withNamespace } from '../../lib/namespace';
+import { ispPriceText } from '../../lib/price';
 import { ACTION_LABEL, isOperationActive } from '../../lib/status';
 import { cn } from '../../lib/util';
+import { PriceDialog } from './PriceDialog';
+import { SinceDialog } from './SinceDialog';
 
 function Sub({ icon, children }: { icon: ReactNode; children: ReactNode }) {
   return (
@@ -38,6 +50,15 @@ function Sub({ icon, children }: { icon: ReactNode; children: ReactNode }) {
 }
 
 const muted = <span className="text-subtle">—</span>;
+
+/** The small pencil next to a value its editors may change. */
+function EditButton({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <Button size="icon-sm" variant="ghost" aria-label={label} title={label} onClick={onClick}>
+      <Pencil className="size-3.5" aria-hidden />
+    </Button>
+  );
+}
 
 export function HardwarePanel({ host }: { host: HostDetail }) {
   const hw = host.hardware;
@@ -199,9 +220,10 @@ function HardwareBody({ hw, kind }: { hw: Hardware; kind: string }) {
   );
 }
 
-export function OverviewPanel({ host }: { host: HostDetail }) {
+export function OverviewPanel({ host, canUpdate }: { host: HostDetail; canUpdate: boolean }) {
   // With one namespace in use, the host's goes without saying.
   const multi = useMultiNamespace();
+  const [editing, setEditing] = useState(false);
   const accountParam = `account=${encodeURIComponent(host.account)}`;
   return (
     <Panel title="Server" data-testid="overview-panel">
@@ -224,7 +246,21 @@ export function OverviewPanel({ host }: { host: HostDetail }) {
           { label: 'Product', value: host.product || muted },
           { label: 'Location', value: host.location ? <span className="font-mono text-xs">{host.location}</span> : muted },
           { label: 'Architecture', value: host.arch || muted },
-          { label: 'Price', value: formatPrice(host.price) },
+          {
+            label: 'Price',
+            value: (
+              <div data-testid="host-price">
+                <span className="flex flex-wrap items-center gap-1.5">
+                  <span className="tabular">{formatPrice(host.price)}</span>
+                  <PriceSourceBadge host={host} />
+                  {canUpdate && <EditButton label="Edit the price" onClick={() => setEditing(true)} />}
+                </span>
+                {host.price?.source === 'manual' && host.providerPrice && (
+                  <span className="block text-xs text-muted">{ispPriceText(host)}</span>
+                )}
+              </div>
+            ),
+          },
           ...(multi ? [{ label: 'Namespace', value: host.namespace }] : []),
           ...(host.consumer
             ? [
@@ -240,6 +276,7 @@ export function OverviewPanel({ host }: { host: HostDetail }) {
             : []),
         ]}
       />
+      {editing && <PriceDialog host={host} onClose={() => setEditing(false)} />}
     </Panel>
   );
 }
@@ -312,17 +349,28 @@ export function ConditionsPanel({ host }: { host: HostDetail }) {
   );
 }
 
-export function TimesPanel({ host }: { host: HostDetail }) {
+export function TimesPanel({ host, canUpdate }: { host: HostDetail; canUpdate: boolean }) {
+  const [editing, setEditing] = useState(false);
   return (
     <Panel title="Timeline">
       <DefinitionList
         items={[
-          { label: 'In inventory since', value: <RelativeTime time={host.createdAt} /> },
+          {
+            label: 'Since',
+            value: (
+              <span className="flex flex-wrap items-center gap-1.5" data-testid="host-since">
+                <span>{formatDate(host.since)}</span>
+                <SinceSourceBadge host={host} />
+                {canUpdate && <EditButton label="Edit the date" onClick={() => setEditing(true)} />}
+              </span>
+            ),
+          },
           { label: 'First seen', value: <RelativeTime time={host.firstSeen} /> },
           { label: 'Last seen', value: <RelativeTime time={host.lastSeen} /> },
           { label: 'Details read', value: <RelativeTime time={host.detailsUpdated} /> },
         ]}
       />
+      {editing && <SinceDialog host={host} onClose={() => setEditing(false)} />}
     </Panel>
   );
 }

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -198,4 +199,58 @@ func ComputePhase(h *MeshiHost) HostPhase {
 		return HostPending
 	}
 	return HostAvailable
+}
+
+// Where a host's effective price and date come from.
+const (
+	// SourceManual: spec.price or spec.since, set by hand.
+	SourceManual = "manual"
+	// SourceProvider: status.price, the provider's.
+	SourceProvider = "provider"
+	// SourceFirstSeen: the date of status.firstSeen.
+	SourceFirstSeen = "firstSeen"
+)
+
+// DateLayout is the layout of spec.since and of the dates Since returns.
+const DateLayout = "2006-01-02"
+
+// EffectivePrice is what a host costs: spec.price where it is set
+// (source SourceManual), else status.price (SourceProvider); nil and ""
+// without either. The price is a copy.
+func EffectivePrice(h *MeshiHost) (*Price, string) {
+	if p := h.Spec.Price; p != nil {
+		return &Price{Amount: p.Amount, Currency: p.Currency, Period: p.Period}, SourceManual
+	}
+	if p := h.Status.Price; p != nil {
+		out := *p
+		return &out, SourceProvider
+	}
+	return nil, ""
+}
+
+// Since is when a host's server came, a date (DateLayout): spec.since
+// where it is set (source SourceManual), else the UTC date of
+// status.firstSeen (SourceFirstSeen); "" and "" without either. Never
+// the object's creation, which says when the object was made.
+func Since(h *MeshiHost) (string, string) {
+	if h.Spec.Since != "" {
+		return h.Spec.Since, SourceManual
+	}
+	if t := h.Status.FirstSeen; t != nil && !t.IsZero() {
+		return t.UTC().Format(DateLayout), SourceFirstSeen
+	}
+	return "", ""
+}
+
+// FormatAmount writes an amount as a decimal string with at least two
+// decimals: 39 is "39.00", 0.0119 is "0.0119".
+func FormatAmount(amount float64) string {
+	s := strconv.FormatFloat(amount, 'f', -1, 64)
+	switch i := strings.IndexByte(s, '.'); {
+	case i < 0:
+		s += ".00"
+	case len(s)-i == 2:
+		s += "0"
+	}
+	return s
 }

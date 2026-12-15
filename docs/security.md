@@ -174,7 +174,7 @@ namespace ([Role bindings](authentication.md#role-bindings)).
 |---|---|
 | `inventory.read` | read hosts, accounts (without credentials), the summary and the event stream |
 | `hosts.operate` | host actions without `force`: refresh, inspect, power operations |
-| `hosts.update` | change a host: labels, settings |
+| `hosts.update` | change a host: labels, settings, its price and date |
 | `accounts.sync` | start an account's sync |
 | `hosts.force` | operations on hosts a cluster machine has claimed (with `hosts.operate`) |
 | `hosts.delete` | delete hosts |

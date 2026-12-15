@@ -163,8 +163,11 @@ func TestHostDTO(t *testing.T) {
 	if h.Hardware == nil || h.Hardware.MemoryBytes != 68719476736 || len(h.Hardware.Disks) != 2 || h.Hardware.Disks[0].SizeBytes != 549755813888 || h.Hardware.CPU.Threads != 12 || h.Hardware.Source != "catalog" {
 		t.Errorf("hardware %+v", h.Hardware)
 	}
-	if h.Price == nil || h.Price.Amount != 39 || h.Price.Currency != "EUR" || h.Price.Period != "month" {
-		t.Errorf("price %+v", h.Price)
+	if h.Price == nil || *h.Price != (Price{Amount: 39, Currency: "EUR", Period: "month", Source: "provider"}) || h.ProviderPrice == nil || *h.ProviderPrice != *h.Price {
+		t.Errorf("price %+v, providerPrice %+v", h.Price, h.ProviderPrice)
+	}
+	if h.Since == nil || *h.Since != "2026-12-11" || h.SinceSource != "firstSeen" {
+		t.Errorf("since %v %q, want firstSeen's date", h.Since, h.SinceSource)
 	}
 	if h.Labels["role"] != "worker" || h.FirstSeen == nil || !h.CreatedAt.Equal(t0.Add(-24*time.Hour)) {
 		t.Errorf("host %+v", h)
@@ -187,8 +190,8 @@ func TestHostDTO(t *testing.T) {
 	}
 	b := raw.Items[0]
 	for key, want := range map[string]string{
-		"hardware": "null", "price": "null", "consumer": "null", "lastOperation": "null",
-		"firstSeen": "null", "lastSeen": "null", "detailsUpdated": "null",
+		"hardware": "null", "price": "null", "providerPrice": "null", "consumer": "null", "lastOperation": "null",
+		"since": "null", "sinceSource": `""`, "firstSeen": "null", "lastSeen": "null", "detailsUpdated": "null",
 		"labels": "{}", "conditions": "[]", "serverName": `""`, "ipv4": `""`, "provider": `""`,
 		"power": `"unknown"`, "phase": `"Pending"`, "maintenance": "false", "createdAt": `"2026-12-11T10:00:00Z"`,
 	} {
@@ -304,6 +307,132 @@ func TestPatchHost(t *testing.T) {
 	}
 	rec = e.admin(http.MethodPatch, "/api/v1/hosts/default/nope", `{"maintenance": true}`)
 	expectError(t, rec, http.StatusNotFound, CodeNotFound, "meshihost default/nope not found")
+}
+
+// TestPatchHostPriceAndSince: a price and a date set by hand win over
+// the ISP's price and firstSeen, null removes them, and what the CRD
+// would refuse is a 422 naming the field.
+func TestPatchHostPriceAndSince(t *testing.T) {
+	e := newEnv(t, robotAccount(), robotHost("2345678", func(h *v1alpha1.MeshiHost) { h.Spec.Description = "rack 4" }))
+	path := "/api/v1/hosts/default/robot-main-2345678"
+	isp := Price{Amount: 39, Currency: "EUR", Period: "month", Source: "provider"}
+
+	rec := e.admin(http.MethodPatch, path, `{"price": {"amount": 49.5, "currency": "EUR", "period": "month"}, "since": "2024-03-01"}`)
+	expectStatus(t, rec, http.StatusOK)
+	d := decode[HostDetail](t, rec)
+	if d.Price == nil || *d.Price != (Price{Amount: 49.5, Currency: "EUR", Period: "month", Source: "manual"}) || d.ProviderPrice == nil || *d.ProviderPrice != isp {
+		t.Errorf("price %+v, providerPrice %+v", d.Price, d.ProviderPrice)
+	}
+	if d.Since == nil || *d.Since != "2024-03-01" || d.SinceSource != "manual" {
+		t.Errorf("since %v %q", d.Since, d.SinceSource)
+	}
+	h := e.getHost("default", "robot-main-2345678")
+	if h.Spec.Price == nil || *h.Spec.Price != (v1alpha1.PriceSpec{Amount: "49.50", Currency: "EUR", Period: "month"}) || h.Spec.Since != "2024-03-01" {
+		t.Errorf("stored price %+v, since %q", h.Spec.Price, h.Spec.Since)
+	}
+	// What the patch does not name stays.
+	if h.Spec.Description != "rack 4" || h.Labels["role"] != "worker" || h.Status.Price == nil || h.Status.Price.Amount != "39.00" {
+		t.Errorf("stored host %+v %v %+v", h.Spec, h.Labels, h.Status.Price)
+	}
+	if got := e.logs.all(); !slices.ContainsFunc(got, func(l string) bool {
+		return strings.Contains(l, "host price or date changed") && strings.Contains(l, "49.50 EUR/month") && strings.Contains(l, "2024-03-01") && strings.Contains(l, "token:admin")
+	}) {
+		t.Errorf("log %q, want the change by token:admin", got)
+	}
+
+	// By the hour, and the date alone.
+	rec = e.admin(http.MethodPatch, path, `{"price": {"amount": 0.0119, "currency": "USD", "period": "hour"}}`)
+	expectStatus(t, rec, http.StatusOK)
+	if d := decode[HostDetail](t, rec); d.Price == nil || *d.Price != (Price{Amount: 0.0119, Currency: "USD", Period: "hour", Source: "manual"}) || d.Since == nil || *d.Since != "2024-03-01" {
+		t.Errorf("price %+v, since %v", d.Price, d.Since)
+	}
+	if p := e.getHost("default", "robot-main-2345678").Spec.Price; p == nil || p.Amount != "0.0119" {
+		t.Errorf("stored price %+v", p)
+	}
+	// Today, wherever it is today already (UTC+14), is not the future.
+	rec = e.admin(http.MethodPatch, path, `{"since": "2026-12-13"}`)
+	expectStatus(t, rec, http.StatusOK)
+
+	// null removes them: the ISP's price and firstSeen's date count again.
+	rec = e.admin(http.MethodPatch, path, `{"price": null, "since": null}`)
+	expectStatus(t, rec, http.StatusOK)
+	d = decode[HostDetail](t, rec)
+	if d.Price == nil || *d.Price != isp || d.Since == nil || *d.Since != "2026-12-11" || d.SinceSource != "firstSeen" {
+		t.Errorf("price %+v, since %v %q after removing them", d.Price, d.Since, d.SinceSource)
+	}
+	if h := e.getHost("default", "robot-main-2345678"); h.Spec.Price != nil || h.Spec.Since != "" || h.Spec.Description != "rack 4" {
+		t.Errorf("stored spec %+v", h.Spec)
+	}
+	// Removing what is not there is fine.
+	rec = e.admin(http.MethodPatch, path, `{"price": null}`)
+	expectStatus(t, rec, http.StatusOK)
+
+	for _, tt := range []struct {
+		body   string
+		status int
+		parts  []string
+	}{
+		{`{"price": {"amount": -1, "currency": "EUR", "period": "month"}}`, 422, []string{"price.amount: must not be negative"}},
+		{`{"price": {"amount": 1e9, "currency": "EUR", "period": "month"}}`, 422, []string{"price.amount: must be less than 1000000000"}},
+		{`{"price": {"amount": 1.1234567, "currency": "EUR", "period": "month"}}`, 422, []string{"price.amount: must have at most 6 decimals, not 1.1234567"}},
+		{`{"price": {"currency": "EUR", "period": "month"}}`, 422, []string{"price.amount: is required"}},
+		{`{"price": {"amount": null, "currency": "EUR", "period": "month"}}`, 422, []string{"price.amount: is required"}},
+		{`{"price": {"amount": 1, "currency": "eur", "period": "month"}}`, 422, []string{`price.currency: must be three capital letters (EUR, USD), not "eur"`}},
+		{`{"price": {"amount": 1, "currency": "EURO", "period": "month"}}`, 422, []string{"price.currency"}},
+		{`{"price": {"amount": 1, "currency": "", "period": "month"}}`, 422, []string{"price.currency: is required"}},
+		{`{"price": {"amount": 1, "period": "month"}}`, 422, []string{"price.currency: is required"}},
+		{`{"price": {"amount": 1, "currency": "EUR", "period": "week"}}`, 422, []string{`price.period: must be month or hour, not "week"`}},
+		{`{"price": {"amount": 1, "currency": "EUR"}}`, 422, []string{"price.period"}},
+		{`{"price": {"amount": -1, "currency": "x", "period": "day"}}`, 422, []string{"price.amount", "price.currency", "price.period"}},
+		{`{"price": {"amount": 1, "currency": "EUR", "period": "month", "source": "manual"}}`, 400, []string{`unknown field "source"`}},
+		{`{"price": {"amount": "39.90", "currency": "EUR", "period": "month"}}`, 400, []string{"amount"}},
+		{`{"price": "39.90"}`, 400, nil},
+		{`{"since": "2024-13-01"}`, 422, []string{`since: must be a date, YYYY-MM-DD, not "2024-13-01"`}},
+		{`{"since": "2023-02-29"}`, 422, []string{"since: must be a date"}},
+		{`{"since": "01.03.2024"}`, 422, []string{"since: must be a date"}},
+		{`{"since": "2024-3-1"}`, 422, []string{"since: must be a date"}},
+		{`{"since": "2024-03-01T00:00:00Z"}`, 422, []string{"since: must be a date"}},
+		{`{"since": ""}`, 422, []string{"since: must be a date"}},
+		{`{"since": "2026-12-14"}`, 422, []string{"since: must not be after today, not 2026-12-14"}},
+		{`{"since": 20240301}`, 400, nil},
+	} {
+		rec := e.admin(http.MethodPatch, path, tt.body)
+		code := CodeInvalid
+		if tt.status == http.StatusBadRequest {
+			code = CodeBadRequest
+		}
+		expectError(t, rec, tt.status, code, tt.parts...)
+	}
+	// Nothing refused was stored.
+	if h := e.getHost("default", "robot-main-2345678"); h.Spec.Price != nil || h.Spec.Since != "" {
+		t.Errorf("stored spec %+v after refusals", h.Spec)
+	}
+}
+
+// Setting a price and a date needs hosts.update, as labels do: an
+// operator may, a viewer may not.
+func TestPatchHostPriceNeedsHostsUpdate(t *testing.T) {
+	ts := newTestSessions()
+	ts.add("s-otto", "otto", authz.RoleGrant{Role: authz.RoleOperator, Namespaces: []string{"default"}})
+	ts.add("s-vera", "vera", authz.RoleGrant{Role: authz.RoleViewer, Namespaces: []string{"default"}})
+	e := newEnvWith(t, envConfig{opts: withSessions(ts)}, robotAccount(), robotHost("2345678"))
+	path := "/api/v1/hosts/default/robot-main-2345678"
+	body := map[string]any{"price": map[string]any{"amount": 49, "currency": "EUR", "period": "month"}, "since": "2024-03-01"}
+
+	rec := e.as("s-vera", http.MethodPatch, path, body)
+	expectError(t, rec, http.StatusForbidden, CodeForbidden, "hosts.update")
+	// The shared viewer token, too.
+	ev := newEnv(t, robotAccount(), robotHost("2345678"))
+	rec = ev.do(http.MethodPatch, path, viewerToken, body)
+	expectError(t, rec, http.StatusForbidden, CodeForbidden, "hosts.update")
+	if h := e.getHost("default", "robot-main-2345678"); h.Spec.Price != nil || h.Spec.Since != "" {
+		t.Fatalf("a refused patch stored %+v", h.Spec)
+	}
+	rec = e.as("s-otto", http.MethodPatch, path, body)
+	expectStatus(t, rec, http.StatusOK)
+	if h := e.getHost("default", "robot-main-2345678"); h.Spec.Price == nil || h.Spec.Price.Amount != "49.00" || h.Spec.Since != "2024-03-01" {
+		t.Errorf("stored %+v", h.Spec)
+	}
 }
 
 func TestDeleteHost(t *testing.T) {

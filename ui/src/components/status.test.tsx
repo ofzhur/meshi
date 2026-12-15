@@ -5,7 +5,7 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type * as Providers from '../lib/providers';
-import { ProviderLabel, ProviderMark } from './status';
+import { PriceSourceBadge, ProviderLabel, ProviderMark, SinceSourceBadge } from './status';
 
 // One made-up ISP with a logo, for the logo slot; every other type is the
 // real registry's.
@@ -70,5 +70,44 @@ describe('ProviderMark', () => {
     expect(img).toHaveAttribute('alt', '');
     expect(img?.getAttribute('src')).not.toMatch(/^https?:/);
     expect(screen.getByTestId('provider-mark')).not.toHaveTextContent('Ex');
+  });
+});
+
+describe('PriceSourceBadge', () => {
+  const isp = { amount: 0.0063, currency: 'EUR', period: 'hour', source: 'provider' } as const;
+  const host = { provider: 'hetzner-cloud', kind: 'cloud', providerPrice: isp };
+
+  it('marks a price set by hand as yours, with what the ISP says', () => {
+    render(<PriceSourceBadge host={{ ...host, price: { amount: 4.6, currency: 'EUR', period: 'month', source: 'manual' } }} />);
+    const badge = screen.getByTestId('price-source');
+    expect(badge).toHaveTextContent(/^yours$/);
+    expect(badge).toHaveAttribute('title', 'Set by hand; Hetzner Cloud says €0.0063/h');
+  });
+
+  it("marks the ISP's price as from the ISP", () => {
+    render(<PriceSourceBadge host={{ ...host, price: isp }} />);
+    expect(screen.getByTestId('price-source')).toHaveTextContent(/^from the ISP$/);
+  });
+
+  it('shows nothing without a price', () => {
+    const { container } = render(<PriceSourceBadge host={{ ...host, price: null, providerPrice: null }} />);
+    expect(container).toBeEmptyDOMElement();
+  });
+});
+
+describe('SinceSourceBadge', () => {
+  it('marks a date set by hand as yours and first seen as first seen', () => {
+    const firstSeen = '2026-12-01T09:00:00Z';
+    const { unmount } = render(<SinceSourceBadge host={{ since: '2023-06-15', sinceSource: 'manual', firstSeen }} />);
+    expect(screen.getByTestId('since-source')).toHaveTextContent(/^yours$/);
+    expect(screen.getByTestId('since-source')).toHaveAttribute('title', 'Set by hand; first seen Dec 1, 2026');
+    unmount();
+    render(<SinceSourceBadge host={{ since: '2026-12-01', sinceSource: 'firstSeen', firstSeen }} />);
+    expect(screen.getByTestId('since-source')).toHaveTextContent(/^first seen$/);
+  });
+
+  it('shows nothing without a date', () => {
+    const { container } = render(<SinceSourceBadge host={{ since: null, sinceSource: '', firstSeen: null }} />);
+    expect(container).toBeEmptyDOMElement();
   });
 });

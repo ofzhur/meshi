@@ -79,37 +79,104 @@ export function cpuWeight(hw: Hardware | null | undefined): number {
   return hw.cpu.threads > 0 ? hw.cpu.threads : hw.cpu.cores;
 }
 
-/** Formats money in its currency: "€39.00". */
-export function formatMoney(amount: number, currency: string): string {
+/**
+ * Formats money in its currency: "€39.00". It shows at least two
+ * decimals and at most maxDecimals; without them, at most two, or four
+ * below 0.1.
+ */
+export function formatMoney(amount: number, currency: string, maxDecimals?: number): string {
+  const max = maxDecimals ?? (amount !== 0 && Math.abs(amount) < 0.1 ? 4 : 2);
   try {
     return new Intl.NumberFormat('en-US', {
       style: 'currency',
       currency: currency || 'EUR',
       minimumFractionDigits: 2,
-      maximumFractionDigits: amount !== 0 && Math.abs(amount) < 0.1 ? 4 : 2,
+      maximumFractionDigits: Math.max(2, max),
     }).format(amount);
   } catch {
     // An unknown currency code.
-    return `${trimNumber(amount, 2)} ${currency}`;
+    return `${trimNumber(amount, Math.max(2, max))} ${currency}`;
   }
+}
+
+/** The most decimals a price set by hand may have, as the API takes it. */
+export const MAX_PRICE_DECIMALS = 6;
+
+/** The decimals of an amount as it is, at least 2 and at most MAX_PRICE_DECIMALS. */
+function amountDecimals(amount: number): number {
+  const s = String(amount);
+  if (s.includes('e')) return MAX_PRICE_DECIMALS;
+  return Math.min(MAX_PRICE_DECIMALS, Math.max(2, (s.split('.')[1] ?? '').length));
 }
 
 const PERIODS: Record<string, string> = { month: 'mo', hour: 'h' };
 
-/** A price with its period: "€39.00/mo", "€0.0119/h". */
-export function formatPrice(price: Price | null | undefined): string {
+/** A price's amount, currency and period, wherever it comes from. */
+export type PriceLike = Pick<Price, 'amount' | 'currency' | 'period'>;
+
+/**
+ * A price with its period, with all its decimals up to six: "€39.00/mo",
+ * "€0.0119/h", "€12.345/mo".
+ */
+export function formatPrice(price: PriceLike | null | undefined): string {
   if (!price) return '—';
   const period = PERIODS[price.period] ?? price.period;
-  return `${formatMoney(price.amount, price.currency)}${period ? `/${period}` : ''}`;
+  return `${formatMoney(price.amount, price.currency, amountDecimals(price.amount))}${period ? `/${period}` : ''}`;
 }
 
 /** Hours a month has for prices by the hour, as the API counts them. */
 export const HOURS_PER_MONTH = 730;
 
 /** A price per month, for sorting and totals. */
-export function monthlyAmount(price: Price | null | undefined): number {
+export function monthlyAmount(price: PriceLike | null | undefined): number {
   if (!price) return -1;
   return price.period === 'hour' ? price.amount * HOURS_PER_MONTH : price.amount;
+}
+
+/** Digits grouped by thousands with commas, "1,200": no decimal comma. */
+const THOUSANDS = /^[1-9]\d{0,2}(,\d{3})+$/;
+
+/**
+ * Reads an amount a person typed: "39.90", "39,90", " 49 ". Returns the
+ * number, or a problem: empty, thousands separators ("1,200" could be
+ * 1200 or 1.2), not a number, negative, too many decimals, too large
+ * (the API takes less than 1,000,000,000).
+ */
+export function parseAmountInput(text: string): { amount: number } | { problem: string } {
+  if (THOUSANDS.test(text.trim())) {
+    return { problem: 'Use a point for decimals and no thousands separator, such as 1200 or 1.2' };
+  }
+  const t = text.trim().replace(',', '.');
+  if (t === '') return { problem: 'Enter an amount' };
+  if (/^-\s*\d/.test(t)) return { problem: 'Not negative' };
+  if (!/^\d+(\.\d+)?$/.test(t)) return { problem: 'Enter a number, such as 39.90' };
+  const decimals = t.split('.')[1] ?? '';
+  if (decimals.length > MAX_PRICE_DECIMALS) return { problem: `At most ${MAX_PRICE_DECIMALS} decimals` };
+  const amount = Number(t);
+  if (!Number.isFinite(amount) || amount >= 1e9) return { problem: 'Less than 1,000,000,000' };
+  return { amount };
+}
+
+/** Says whether text is a date as the API takes it: YYYY-MM-DD, a day that exists. */
+export function isDate(text: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
+  const d = new Date(`${text}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === text;
+}
+
+/** Today in the user's time zone, YYYY-MM-DD: the latest date a since may be. */
+export function todayDate(now: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+const dateFormat = new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
+
+/** A date (YYYY-MM-DD) for reading: "Mar 1, 2024"; "—" for none, the text itself when it is no date. */
+export function formatDate(date: string | null | undefined): string {
+  if (!date) return '—';
+  if (!isDate(date)) return date;
+  return dateFormat.format(new Date(`${date}T00:00:00Z`));
 }
 
 const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [

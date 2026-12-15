@@ -2,12 +2,13 @@
 # Author: Oleg Zhurko <oleg@zhurko.de>
 # SPDX-License-Identifier: Apache-2.0
 
-# CI of meshi on pull requests, in one job: gofmt, go vet, the Go tests
-# (envtest and the sign-in tests of internal/authtest included), the web
-# UI (lint, types, tests, build), the binary, and the Helm chart with
-# Helm 4 (lint, kubeconform, the chart's README, clusterctl's
-# components). Every group of checks runs even when an earlier one
-# failed, so one run reports every failure.
+# CI of meshi on pull requests, in one job: gofmt, go vet, the generated
+# files (make generate changes nothing), the Go tests (envtest and the
+# sign-in tests of internal/authtest included), the web UI (lint, types,
+# tests, build), the binary, and the Helm chart with Helm 4 (lint,
+# kubeconform, the chart's README, clusterctl's components). Every group
+# of checks runs even when an earlier one failed, so one run reports
+# every failure.
 #
 # Kept small, because each run costs minutes: it skips draft pull
 # requests and pull requests that change only documentation, and nothing
@@ -101,6 +102,19 @@ jobs:
       - name: go vet
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: go vet ./...
+      # The deepcopy code, the CRDs, the RBAC role and the chart's copies of
+      # the CRDs are generated from the API types and their markers.
+      - name: Generated files up to date (make generate)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          make generate
+          changed=$(git status --porcelain -- api config charts/meshi/files)
+          if [[ -n $changed ]]; then
+            echo "::error::generated files are out of date: run make generate and commit what it changes"
+            echo "$changed"
+            git diff -- api config charts/meshi/files
+            exit 1
+          fi
       - id: envtest
         name: envtest binaries (kube-apiserver, etcd)
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
