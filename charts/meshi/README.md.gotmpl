@@ -97,7 +97,8 @@ exposing the UI and clusterctl.
   installs in the same release, so they are rendered once the cluster
   serves the CRDs: on a first install that also installs the CRDs, run
   `helm upgrade` once more (NOTES says so). Deleting an account deletes
-  its hosts; `keep: true` leaves it in place when it leaves the values.
+  its hosts but the archived ones; `keep: true` leaves it in place when
+  it leaves the values.
 - **`helm test`** checks that meshi answers `/healthz` through its
   Service.
 - Every object is labeled `cluster.x-k8s.io/provider:

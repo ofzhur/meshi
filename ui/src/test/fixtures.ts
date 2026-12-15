@@ -4,7 +4,7 @@
 
 // Made-up test data: documentation address ranges, invented names and IDs.
 
-import type { Account, HostDetail, Info, ProviderType } from '../api/types';
+import type { Account, HistoryEntry, HostDetail, Info, ProviderType } from '../api/types';
 
 export const NOW = '2026-12-12T10:00:00Z';
 const GiB = 1024 ** 3;
@@ -69,12 +69,22 @@ const base = {
   firstSeen: '2026-12-01T09:00:00Z',
   lastSeen: '2026-12-12T09:58:00Z',
   detailsUpdated: '2026-12-12T09:00:00Z',
+  removedAt: null,
   lastOperation: null,
+  archive: null,
+  historyAt: null,
   createdAt: '2026-12-01T09:00:00Z',
   details: [],
   inspection: null,
   maintenance: false,
+  accountExists: true,
+  history: [],
 };
+
+/** A history entry with the fields it does not use empty. */
+export function historyEntry(e: Partial<HistoryEntry> & Pick<HistoryEntry, 'time' | 'type'>): HistoryEntry {
+  return { phase: '', action: '', state: '', operationID: '', by: '', message: '', ...e };
+}
 
 export function hosts(): HostDetail[] {
   return [
@@ -246,7 +256,58 @@ export function hosts(): HostDetail[] {
       hardware: null,
       price: null,
       conditions: [listed('False')],
+      removedAt: '2026-12-01T09:00:00Z',
       accountCapabilities: ['inventory', 'describe', 'power'],
+      inspectionConfigured: false,
+    },
+    // Archived: a cancelled server the ISP still lists until its term ends.
+    {
+      ...base,
+      namespace: 'default',
+      name: 'robot-main-2345601',
+      account: 'robot-main',
+      provider: 'hetzner-robot',
+      serverID: '2345601',
+      serverName: 'legacy-01',
+      kind: 'bare-metal',
+      product: 'EX41',
+      location: 'fsn1-dc8',
+      providerStatus: 'cancelled',
+      arch: 'amd64',
+      ipv4: '192.0.2.40',
+      ipv6: '',
+      power: 'on',
+      phase: 'Archived',
+      labels: { ...systemLabels('robot-main', 'hetzner-robot', '2345601', 'bare-metal', 'fsn1-dc8', 'EX41') },
+      hardware: null,
+      price: { amount: 49, currency: 'EUR', period: 'month', source: 'manual' },
+      since: '2024-03-01',
+      sinceSource: 'manual',
+      conditions: [listed()],
+      archive: {
+        reason: 'Cancelled at the ISP; the term ends this month',
+        archivedBy: 'token:admin',
+        archivedAt: '2026-12-10T08:00:00Z',
+        price: { amount: 49, currency: 'EUR', period: 'month', source: 'manual' },
+        since: '2024-03-01',
+        sinceSource: 'manual',
+      },
+      history: [
+        historyEntry({ time: '2026-12-01T09:00:00Z', type: 'Discovered' }),
+        historyEntry({ time: '2026-12-01T09:01:00Z', type: 'Phase', phase: 'Available' }),
+        historyEntry({
+          time: '2026-12-05T14:00:00Z',
+          type: 'Operation',
+          action: 'power-off',
+          state: 'Failed',
+          operationID: '0123456789abcdef',
+          by: 'user:alice',
+          message: 'the provider refused the request',
+        }),
+        historyEntry({ time: '2026-12-10T08:00:00Z', type: 'Archived', by: 'token:admin', message: 'Cancelled at the ISP; the term ends this month' }),
+      ],
+      historyAt: '2026-12-10T08:00:00Z',
+      accountCapabilities: ['inventory', 'describe', 'power', 'rescue', 'hardware'],
       inspectionConfigured: false,
     },
   ];

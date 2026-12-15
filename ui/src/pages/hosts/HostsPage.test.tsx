@@ -113,6 +113,37 @@ describe('hosts page', () => {
     expect(within(row('robot-main-2345678')).getByTestId('price-cell')).toHaveTextContent('—');
   });
 
+  it('leaves the archived hosts out, links to them and counts those the ISP still lists', async () => {
+    renderApp();
+    await waitForRows(5);
+    expect(rowNames()).not.toContain('robot-main-2345601');
+    const link = await screen.findByTestId('archived-link');
+    expect(link).toHaveTextContent('1 archived');
+    expect(link).toHaveAttribute('href', '/archive');
+    // legacy-01's €49 counts nowhere.
+    expect(screen.getByTestId('monthly-cost')).toHaveTextContent('€165.27');
+    expect(screen.getByTestId('archived-listed')).toHaveTextContent('Not counted: 1 archived host the ISP still lists');
+  });
+
+  it('counts no archived host as still listed once its account is gone', async () => {
+    const state = createMockState();
+    state.accounts = state.accounts.filter((a) => a.name !== 'robot-main');
+    state.hosts = state.hosts.filter((h) => h.account !== 'robot-main' || h.archive);
+    renderApp({ state });
+    expect(await screen.findByTestId('archived-link')).toHaveTextContent('1 archived');
+    expect(screen.queryByTestId('archived-listed')).not.toBeInTheDocument();
+  });
+
+  it('says nothing of the archive when nothing is archived', async () => {
+    const state = createMockState();
+    state.hosts = state.hosts.filter((h) => !h.archive);
+    renderApp({ state });
+    await waitForRows(5);
+    await screen.findByTestId('monthly-cost');
+    expect(screen.queryByTestId('archived-link')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('archived-listed')).not.toBeInTheDocument();
+  });
+
   it("titles a host whose server's name is empty with the object's name, once", async () => {
     const state = createMockState();
     const lab = state.hosts.find((h) => h.name === 'robot-lab-777001');

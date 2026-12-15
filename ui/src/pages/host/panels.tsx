@@ -4,8 +4,8 @@
 
 import { Cpu, FileText, HardDrive, Network, Pencil } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import { Link } from 'react-router';
 import type { Hardware, HostDetail, Operation } from '../../api/types';
+import { AccountLink } from '../../components/AccountLink';
 import { CopyValue } from '../../components/CopyButton';
 import { Mascot } from '../../components/Mascot';
 import { RelativeTime } from '../../components/RelativeTime';
@@ -31,7 +31,7 @@ import {
   summarizeDisks,
   totalDiskBytes,
 } from '../../lib/format';
-import { useMultiNamespace, withNamespace } from '../../lib/namespace';
+import { useMultiNamespace } from '../../lib/namespace';
 import { ispPriceText } from '../../lib/price';
 import { ACTION_LABEL, isOperationActive } from '../../lib/status';
 import { cn } from '../../lib/util';
@@ -224,7 +224,6 @@ export function OverviewPanel({ host, canUpdate }: { host: HostDetail; canUpdate
   // With one namespace in use, the host's goes without saying.
   const multi = useMultiNamespace();
   const [editing, setEditing] = useState(false);
-  const accountParam = `account=${encodeURIComponent(host.account)}`;
   return (
     <Panel title="Server" data-testid="overview-panel">
       <DefinitionList
@@ -235,11 +234,7 @@ export function OverviewPanel({ host, canUpdate }: { host: HostDetail; canUpdate
           { label: 'Server name', value: host.serverName || muted },
           {
             label: 'Account',
-            value: (
-              <Link to={multi ? `${withNamespace('/', host.namespace)}&${accountParam}` : `/?${accountParam}`} className="text-accent-text hover:underline">
-                {host.account}
-              </Link>
-            ),
+            value: <AccountLink namespace={host.namespace} account={host.account} exists={host.accountExists} />,
           },
           { label: 'Provider', value: <ProviderLabel type={host.provider} kind={host.kind} /> },
           { label: 'Kind', value: host.kind || muted },
@@ -367,6 +362,7 @@ export function TimesPanel({ host, canUpdate }: { host: HostDetail; canUpdate: b
           },
           { label: 'First seen', value: <RelativeTime time={host.firstSeen} /> },
           { label: 'Last seen', value: <RelativeTime time={host.lastSeen} /> },
+          ...(host.removedAt ? [{ label: 'Not listed since', value: <RelativeTime time={host.removedAt} /> }] : []),
           { label: 'Details read', value: <RelativeTime time={host.detailsUpdated} /> },
         ]}
       />

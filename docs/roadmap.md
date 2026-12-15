@@ -26,7 +26,7 @@ wait for them:
 | Stage | What | Status |
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
-| [Inventory fixes](#first-inventory-fixes) | the server's name shown first (done); the ISP in the provider column (done); your price and your date (done); archived servers; a link to the project (done); one namespace unless you want more (done) | in progress |
+| [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
 | [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | next |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
@@ -106,12 +106,13 @@ and power actions on one need `force`.
 
 ## First: inventory fixes
 
-In progress, as the first piece of work, before [host acquisition and
-OS installs](#next-host-acquisition-and-os-installs). Built so far: the
-server's name shown first, the ISP in the provider column, your price
-and your date, the link to the project, and one namespace unless you
+Done, as the first piece of work, before [host acquisition and OS
+installs](#next-host-acquisition-and-os-installs): the server's name
+shown first, the ISP in the provider column, your price and your date,
+archived servers, the link to the project, and one namespace unless you
 want more. Small changes to what step 1 shows and keeps, each on its
-own.
+own. The record of what meshi installed, planned here at first, moved to
+[OS installs](#os-installs-without-a-cluster), which it needs.
 
 ### The server's name shown first
 
@@ -192,26 +193,34 @@ installs](#os-installs-without-a-cluster), which it needs.
 
 ### Archived servers
 
-Today a host whose server is gone stays `Missing`, with everything
-meshi knew, and does not count in capacity or monthly cost; removing
-it deletes the host and what meshi knew about it
-([hosts](hosts.md#missing-hosts)). The plan: an archive for servers
-you decommission.
+Done. A host whose server was gone stayed `Missing`, and removing it
+deleted what meshi knew. Now a person archives a server they gave up
+([archiving a host](hosts.md#archiving-a-host)):
 
-- **What can be archived**: a host that is `Missing`, or that no
-  cluster holds any longer. The UI asks for a reason; an empty one is
-  fine.
-- **What the archive keeps**: when the server came (your date, else
-  `firstSeen`), when it was removed, its price (yours, else the ISP's),
-  its history (the clusters that held it and when, installations,
-  operations) and the reason.
-- **Not counted.** An archived server counts in neither capacity nor
-  monthly cost, also while the ISP still lists it, as Robot does with a
-  cancelled server until the cancellation takes effect.
-
-Open: where the archive lives (the host itself in a phase of its own,
-or a kind of its own that outlives the host); whether a server the ISP
-still lists can be archived; how long the archive is kept.
+- **On the host itself.** `spec.archive` holds the reason, who
+  archived it and when, and its price and date at that moment; the
+  phase is `Archived`, before every other. The host keeps its object,
+  its labels and its history; it has no owner, so it outlives its
+  account, and an account added again with the same name leaves it
+  archived.
+- **What can be archived**: any host no cluster holds and with no
+  operation under way, `Missing` or still listed. The UI asks for an
+  optional reason and warns when the ISP still lists the server without
+  saying it is cancelled. **Restore** undoes it.
+- **Not counted.** An archived server counts in neither the hosts list,
+  capacity nor monthly cost, also while the ISP still lists it; the
+  cost card counts those the ISP still lists. meshi runs no operations
+  on it, the sync keeps its status current, and its listing state shows
+  on the new **Archive** page.
+- **History.** Every host now has `status.history`, the last 100
+  events of its life: discovered, phase changes, missing and listed
+  again, the operations people asked for, archived and restored. Its
+  types are open, so the OS installs and step 2's claims add theirs
+  (installations, the clusters that held the host) without a CRD
+  change.
+- **Kept** until you delete the host, which needs `hosts.delete`.
+  Archiving needs `hosts.update`; it is recorded with its reason in the
+  audit log ([security](security.md#archiving)).
 
 ### A link to the project
 

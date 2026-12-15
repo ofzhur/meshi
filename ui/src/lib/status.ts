@@ -11,6 +11,7 @@ export const PHASE_TONE: Record<HostPhase, Tone> = {
   Maintenance: 'warning',
   Claimed: 'violet',
   Missing: 'danger',
+  Archived: 'neutral',
 };
 
 export const PHASE_HELP: Record<HostPhase, string> = {
@@ -19,6 +20,7 @@ export const PHASE_HELP: Record<HostPhase, string> = {
   Maintenance: 'Held back by an operator',
   Claimed: 'In use by a Cluster API machine',
   Missing: "The account's last listing did not have it",
+  Archived: 'Decommissioned by a person; counted nowhere until restored',
 };
 
 export const POWER_TONE: Record<PowerState, Tone> = { on: 'success', off: 'neutral', unknown: 'warning' };

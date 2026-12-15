@@ -34,7 +34,8 @@ The fields that answer most questions:
 |---|---|---|
 | MeshiAccount | `status.conditions` `Ready`, `Synced` | whether the credentials work (`Ready` is also `False` when the ISP refused them), whether the last listing went through, and why not |
 | MeshiAccount | `status.lastSyncError`, `lastSyncTime`, `lastSyncAttempt` | the last listing's error, the last success, the last try |
-| MeshiHost | `status.phase` | `Pending`, `Available`, `Maintenance`, `Claimed`, `Missing` |
+| MeshiHost | `status.phase` | `Pending`, `Available`, `Maintenance`, `Claimed`, `Missing`, `Archived` |
+| MeshiHost | `status.history` | the host's last 100 events: phase changes, missing and listed again, operations, archived and restored |
 | MeshiHost | `status.lastOperation` | the last operation: action, state, message, who, when |
 | MeshiHost | `status.inspection` | the recorded host key, the last inspection, its error |
 | MeshiHost | `status.conditions` `Listed`, `Described`, `Inspected` | whether the last listing had the server, whether its details and its inspection went through |
@@ -303,15 +304,30 @@ had it.
 
 | Cause | What to do |
 |---|---|
-| The server was cancelled and has ended, or was deleted (Cloud). Robot keeps listing a cancelled server, with the status `cancelled`, until the cancellation takes effect. | Delete the host when you no longer need its record. |
-| The server now belongs to another account. If that account is in meshi too, the server appears there as a new host under a new name (`<account>-<server ID>`); the old host stays `Missing`. | Delete the old host; labels and descriptions do not move with it, set them on the new one. |
+| The server was cancelled and has ended, or was deleted (Cloud). Robot keeps listing a cancelled server, with the status `cancelled`, until the cancellation takes effect. | [Archive the host](hosts.md#archiving-a-host): it keeps its record and leaves the counts. Delete it only if you want no record. |
+| The server now belongs to another account. If that account is in meshi too, the server appears there as a new host under a new name (`<account>-<server ID>`); the old host stays `Missing`. | Archive or delete the old host; labels and descriptions do not move with it, set them on the new one. |
 | The Secret holds the credentials of another account or project (a Cloud token of the wrong project after a rotation): every host is `Missing`, and the other project's servers appear. | Put the right credentials back and sync now: the hosts return to their phase. Delete the hosts the wrong listing created. |
 | A listing left the server out once. | Nothing: the next listing that has the server sets `Listed=True` again. |
 
-Delete a host with `kubectl -n default delete mhost robot-main-2345679`,
-**Delete** on its page in the UI, or `DELETE
-/api/v1/hosts/default/robot-main-2345679`. A claimed host cannot be
-deleted through the API (`409`).
+Archive a host with **Archive…** on its page, or `POST
+/api/v1/hosts/default/robot-main-2345679/archive`. Delete one with
+`kubectl -n default delete mhost robot-main-2345679`, **Delete** on its
+page in the UI, or `DELETE /api/v1/hosts/default/robot-main-2345679`.
+A claimed host cannot be archived, nor deleted through the API
+(`409`).
+
+### An archived host
+
+| What you see | Why | What to do |
+|---|---|---|
+| A host is gone from the hosts page | It was archived. | The summary's `N archived` leads to the archive; its page says who archived it and why. **Restore** brings it back. |
+| `409` `conflict`, `... is archived: meshi runs no operations on archived hosts; restore it first` | An action on an archived host. | Restore it first, if you mean it. |
+| An operation by annotation ends `Failed` with `the host is archived` | The same, asked with kubectl. | Restore it first. |
+| `409` `conflict` when archiving | The host is claimed, has an operation request that is not done yet, or is archived already. | Wait for the operation; a claimed host must be released first. |
+| `500`, `... does not know spec.archive; upgrade meshi's CRDs` | The cluster's MeshiHost CRD is older than meshi. | Apply the CRDs of meshi's version ([upgrade](install.md#crds-and-new-fields)). |
+| `Not counted: N archived hosts the ISP still lists` | Archived servers the ISP still lists: a cancelled Robot server until its term ends, or one nobody cancelled. | Check them at the ISP; the ISP may still bill them. |
+| The account of an archived host shows `deleted` | Its account was deleted; the archived host stayed. | Nothing; delete the host when you no longer need its record. |
+| An archived host is live again, and owned by its account | A rollback to a meshi without the archive, which drops `spec.archive` ([upgrade](install.md#crds-and-new-fields)). | Archive it again after the upgrade. |
 
 ### A deleted host comes back
 
@@ -396,6 +412,7 @@ no interval makes a whole listing fit, and some hosts keep showing
 | `409` `conflict`, an operation is not done yet | The host has an operation request that is not done (its `meshi.zhurko.de/operation` annotation is there), running or waiting. | Wait until the annotation is gone; `status.lastOperation` then shows the outcome. |
 | `409` `conflict`, the host is claimed | A power operation on a host a cluster machine holds. | Make sure you mean it, then send `"force": true`. |
 | `409` `conflict`, the account is paused | Paused accounts run no operations. | Resume the account. |
+| `409` `conflict`, the host is archived | Archived hosts run no operations. | Restore the host first. |
 | `409` `conflict`, the account `is not there; nothing can run its operations` | The host's account does not exist (a host created by hand, or one whose account is being deleted). | Delete the host. |
 | `422` `invalid` for `inspect` | The account has no inspection settings. | [Set up SSH inspection](accounts.md#ssh-inspection). |
 | `422` `invalid` for another action | The account's provider lacks the capability (`power` for the power actions, `describe` for `refresh`); `status.capabilities` of the account lists what it has. | None within meshi; the provider cannot do it. |
@@ -439,6 +456,7 @@ To withdraw a request that has not run yet, see
 | `the operation request cannot be run: operation request: unknown action "restart" (known: refresh, inspect, power-on, power-off, power-off-hard, reboot, reset)` | An annotation written by hand with a wrong action, a missing `id` (`id is empty`) or JSON that does not parse. The annotation is removed. | Write the request again ([hosts](hosts.md#with-kubectl-annotate)). |
 | `the host is claimed by MeshiMachine default/...: a power action on it needs force` | A power action requested by annotation on a claimed host, without `"force": true`. | Make sure you mean it, then request it again with `force`. |
 | `cancelled: the request was removed before the operation ran` | Someone removed the request's annotation while it waited (a paused account, a rate limit). | Ask again if it is still needed. |
+| `the host is archived: meshi runs no operations on archived hosts; restore it first` | A request by annotation on an archived host. | Restore the host first ([archiving a host](hosts.md#archiving-a-host)). |
 | `interrupted: meshi stopped or lost its connection to the API server while the reboot ran, after it may have reached the provider; ...` | meshi stopped (an upgrade, a new leader, a crash) or could not record the outcome while a `reboot` or `reset` ran. meshi does not send these twice. | Look at the server; ask again if it did not reboot. |
 | `interrupted: the request was removed while the operation ran and meshi was stopped; how it went is unknown` | The annotation was removed while meshi was down during an operation. | Look at the server; ask again if needed. |
 | `authentication failed` | The account's credentials stopped working. | The account's `Ready` and `Synced` turn `False` at its next sync; see [bad credentials](#bad-credentials-http-401). |
@@ -548,9 +566,9 @@ create yourself is checked only when an inspection reads it.
 
 With `inspection.auto`, meshi inspects a host by itself only when it is
 listed, on, has an IPv4 address, has had its details read (it is not
-`Pending`), has no facts from an inspection yet, is not claimed, has no
-operation request waiting, and its last inspection did not fail within
-the hour. The account's syncs ask for these inspections, so a host that
+`Pending`), has no facts from an inspection yet, is not archived, is
+not claimed, has no operation request waiting, and its last inspection
+did not fail within the hour. The account's syncs ask for these inspections, so a host that
 meets the conditions is inspected after the next sync. A host without an IPv4 address (an IPv6-only Cloud
 server) cannot be inspected at all. For a host whose last inspection
 failed, request an inspection by hand to see the error at once rather

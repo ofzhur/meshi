@@ -400,11 +400,16 @@ func (r *AccountReconciler) createHost(ctx context.Context, acct *v1alpha1.Meshi
 // refresh request while its details were never read, its status from the
 // listing, and an inspection request when one is due. The power a power
 // operation read while the listing was made is newer than the listing's
-// and stays.
+// and stays. An archived host only has its labels and status recorded:
+// it gets no owner (it outlives its account), no refresh and no
+// inspection.
 func (r *AccountReconciler) updateHost(ctx context.Context, acct *v1alpha1.MeshiAccount, h *v1alpha1.MeshiHost, m provider.Machine, listedAt time.Time) error {
 	now := r.now()
 	needsRefresh := false
-	err := patchMeta(ctx, r.patcher(), h, false, func(h *v1alpha1.MeshiHost) {
+	// A host that gets its owner back is written locked: archived
+	// meanwhile, it must not be owned again.
+	lock := metav1.GetControllerOf(h) == nil
+	err := patchMeta(ctx, r.patcher(), h, lock, func(h *v1alpha1.MeshiHost) {
 		arch := m.Arch
 		if arch == "" && h.Status.Hardware != nil {
 			arch = h.Status.Hardware.Arch
@@ -421,6 +426,10 @@ func (r *AccountReconciler) updateHost(ctx context.Context, acct *v1alpha1.Meshi
 				h.Annotations[v1alpha1.AnnotationHostLabels] = applied
 			}
 		}
+		if isArchived(h) {
+			needsRefresh = false
+			return
+		}
 		if metav1.GetControllerOf(h) == nil {
 			_ = controllerutil.SetControllerReference(acct, h, r.Scheme)
 		}
@@ -434,8 +443,14 @@ func (r *AccountReconciler) updateHost(ctx context.Context, acct *v1alpha1.Meshi
 			return err
 		}
 	}
+	var change phaseChange
 	err = patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
 		st := &h.Status
+		if st.FirstSeen == nil {
+			st.FirstSeen = ptrTime(now)
+		}
+		seedHistory(h)
+		relisted := meta.IsStatusConditionFalse(st.Conditions, v1alpha1.ConditionListed)
 		status, power := m.Status, powerFromStatus(m.Status)
 		if powerReadSince(h, listedAt) {
 			status, power = st.Provider.Status, st.Power
@@ -447,17 +462,18 @@ func (r *AccountReconciler) updateHost(ctx context.Context, acct *v1alpha1.Meshi
 		st.Addresses = v1alpha1.HostAddresses{IPv4: m.IPv4, IPv6: m.IPv6}
 		st.Power = power
 		st.Price = priceFrom(m.Price)
-		if st.FirstSeen == nil {
-			st.FirstSeen = ptrTime(now)
-		}
 		st.LastSeen = ptrTime(now)
 		setCondition(&st.Conditions, v1alpha1.ConditionListed, metav1.ConditionTrue, ReasonListed,
 			fmt.Sprintf("account %s lists server %s", acct.Name, m.ID), h.Generation, now)
-		st.Phase = v1alpha1.ComputePhase(h)
+		if relisted {
+			v1alpha1.AppendHistory(h, v1alpha1.HistoryEntry{Time: metav1.NewTime(now), Type: v1alpha1.HistoryListed, Phase: v1alpha1.ComputePhase(h)})
+		}
+		change = setPhase(h, now)
 	})
 	if err != nil {
 		return err
 	}
+	recordPhaseEvent(r.Recorder, h, change)
 	if acct.Spec.Inspection != nil && acct.Spec.Inspection.Auto && inspectionDue(h, now) {
 		if _, err := requestOperation(ctx, r.patcher(), h, operationRequest(v1alpha1.ActionInspect, now)); err != nil {
 			return err
@@ -467,24 +483,37 @@ func (r *AccountReconciler) updateHost(ctx context.Context, acct *v1alpha1.Meshi
 }
 
 // markMissing records that the listing did not have a host's server; it
-// says whether the host was listed before.
+// says whether a host that is not archived became missing. An archived
+// host's server leaving the listing is what was expected: it is
+// recorded (Listed False, a Missing history entry) without a warning.
 func (r *AccountReconciler) markMissing(ctx context.Context, acct *v1alpha1.MeshiAccount, h *v1alpha1.MeshiHost) (bool, error) {
-	was := !meta.IsStatusConditionFalse(h.Status.Conditions, v1alpha1.ConditionListed)
 	now := r.now()
+	was := false
+	var change phaseChange
 	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+		seedHistory(h)
+		was = !meta.IsStatusConditionFalse(h.Status.Conditions, v1alpha1.ConditionListed)
 		// A host stored before meshi kept no name for an unnamed Robot
 		// server may still have its number as its name.
 		p := &h.Status.Provider
 		p.ServerName = serverName(p.Type, provider.Machine{ID: h.Spec.ServerID, Name: p.ServerName})
 		setCondition(&h.Status.Conditions, v1alpha1.ConditionListed, metav1.ConditionFalse, ReasonNotListed,
 			fmt.Sprintf("the last listing of account %s did not have server %s", acct.Name, h.Spec.ServerID), h.Generation, now)
-		h.Status.Phase = v1alpha1.ComputePhase(h)
+		if was {
+			v1alpha1.AppendHistory(h, v1alpha1.HistoryEntry{Time: metav1.NewTime(now), Type: v1alpha1.HistoryMissing})
+		}
+		change = setPhase(h, now)
 	})
-	if err == nil && was {
-		recordEvent(r.Recorder, h, acct, corev1.EventTypeWarning, ReasonNotListed, "Sync",
-			"account %s no longer lists server %s", acct.Name, h.Spec.ServerID)
+	if err != nil {
+		return false, err
 	}
-	return was, err
+	recordPhaseEvent(r.Recorder, h, change)
+	if !was || isArchived(h) {
+		return false, nil
+	}
+	recordEvent(r.Recorder, h, acct, corev1.EventTypeWarning, ReasonNotListed, "Sync",
+		"account %s no longer lists server %s", acct.Name, h.Spec.ServerID)
+	return true, nil
 }
 
 // serverName is a server's name at its provider, empty where it has

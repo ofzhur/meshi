@@ -376,6 +376,7 @@ func TestInspectionDue(t *testing.T) {
 		"no ipv4":      func(h *v1alpha1.MeshiHost) { h.Status.Addresses.IPv4 = "" },
 		"not read":     func(h *v1alpha1.MeshiHost) { h.Status.DetailsUpdated = nil },
 		"claimed":      func(h *v1alpha1.MeshiHost) { h.Spec.ConsumerRef = &corev1.ObjectReference{Name: "m"} },
+		"archived":     func(h *v1alpha1.MeshiHost) { h.Spec.Archive = &v1alpha1.HostArchive{ArchivedAt: metav1.NewTime(now)} },
 		"pending":      func(h *v1alpha1.MeshiHost) { h.Annotations = map[string]string{v1alpha1.AnnotationOperation: "{}"} },
 		"ssh hardware": func(h *v1alpha1.MeshiHost) { h.Status.Hardware.Source = v1alpha1.HardwareSourceSSH },
 		"missing": func(h *v1alpha1.MeshiHost) {

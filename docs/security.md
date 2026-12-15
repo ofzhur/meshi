@@ -174,10 +174,10 @@ namespace ([Role bindings](authentication.md#role-bindings)).
 |---|---|
 | `inventory.read` | read hosts, accounts (without credentials), the summary and the event stream |
 | `hosts.operate` | host actions without `force`: refresh, inspect, power operations |
-| `hosts.update` | change a host: labels, settings, its price and date |
+| `hosts.update` | change a host: labels, settings, its price and date; archive and restore it |
 | `accounts.sync` | start an account's sync |
 | `hosts.force` | operations on hosts a cluster machine has claimed (with `hosts.operate`) |
-| `hosts.delete` | delete hosts |
+| `hosts.delete` | delete hosts, archived ones too |
 | `accounts.write` | create, change and delete accounts, set and rotate their credentials |
 | `access.read` | read users, bindings, sessions, identity providers and the settings |
 | `access.manage` | create and change users and bindings, reset credentials, end other people's sessions, run test sign-ins |
@@ -740,7 +740,7 @@ such:
 | A user who may | can |
 |---|---|
 | `get`, `list` `meshihosts`, `meshiaccounts` | read the inventory and the accounts' settings (not their credentials) |
-| `patch`, `update` `meshihosts` | request any operation by annotating a host, power operations on claimed hosts included (with `force`) |
+| `patch`, `update` `meshihosts` | request any operation by annotating a host, power operations on claimed hosts included (with `force`); archive a host, which takes it out of the counts and out of its account's ownership |
 | `patch` `meshihosts/status` | clear a host's recorded SSH host key, so that the next inspection trusts whatever key the server presents |
 | `create`, `update` `meshiaccounts` | make meshi read any Secret of the namespace by name (except meshi's own), use it as ISP credentials or as an SSH key, and inspect servers with it |
 | `create`, `update` `secrets` in an account's namespace | change where meshi sends that account's requests ([the `url` setting](#the-url-setting-and-outbound-requests)) |
@@ -949,7 +949,8 @@ to many hosts at once. meshi's safety rails:
   servers but not delete hosts, force claimed ones or change accounts.
   Bind `operator` and `admin` per namespace, only to people who may
   switch those servers.
-- **Paused accounts** run no operations.
+- **Paused accounts** run no operations, and **archived hosts** none
+  at all.
 - **A record.** Every operation is recorded on its host
   (`status.lastOperation`: action, who, when, outcome), with the person
   in `requestedBy` (`user:alice`, `token:admin`, `proxy:<name>`), and
@@ -963,6 +964,21 @@ to many hosts at once. meshi's safety rails:
 Rights that bypass the UI's confirmation, such as `patch` on
 `meshihosts` (the operation annotation), deserve the same care as the
 `admin` role.
+
+### Archiving
+
+Archiving a host needs only `hosts.update`, which `operator` holds. It
+takes the host out of the hosts list, the capacity and the monthly
+cost, and its account no longer owns it. An archived server can still
+be billed: a Robot server you cancelled stays billed until its term
+ends, and archiving cancels nothing at the ISP. So someone with
+`hosts.update` can make a server that is still paid for vanish from the
+cost. Archiving is reversible and recorded: **Restore** brings the host
+back; `spec.archive` says who archived it, when and why; the host's
+history has an `Archived` entry; the `api.write` audit event has the
+reason; and the hosts page counts the archived hosts the ISP still
+lists under the monthly cost (`Not counted: ...`). Check the archive
+from time to time, as you would any cost report.
 
 ## Network exposure
 

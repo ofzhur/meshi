@@ -17,6 +17,7 @@ import (
 	_ "github.com/ofzhur/ump/pkg/provider/all" // registers ump's provider types
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/auth/authz"
@@ -103,11 +104,12 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) error {
 }
 
 // namespacesInUse are the namespaces meshi watches that hold accounts
-// or hosts, sorted. Hosts count whatever their phase. It reads the
-// manager's cache, and logs once when the namespaces in use turn
-// several, or one again, so that an operator sees why the UI shows
-// namespaces. Reading and logging are one step under inUseMu: requests
-// that straddle a change of the cache log it in the cache's order, once.
+// or hosts, sorted. Hosts count whatever their phase, archived ones
+// too. It reads the manager's cache, and logs once when the namespaces
+// in use turn several, or one again, so that an operator sees why the
+// UI shows namespaces. Reading and logging are one step under inUseMu:
+// requests that straddle a change of the cache log it in the cache's
+// order, once.
 func (s *Server) namespacesInUse(ctx context.Context) ([]string, error) {
 	s.inUseMu.Lock()
 	defer s.inUseMu.Unlock()
@@ -329,12 +331,20 @@ type HostCounts struct {
 	ByLocation map[string]int `json:"byLocation"`
 	ByPower    map[string]int `json:"byPower"`
 	// Unpriced counts the hosts that count in the monthly cost (those
-	// that are not Missing) but have no price: neither one set by hand
-	// nor the provider's. Robot states none.
+	// that are neither archived nor Missing) but have no price: neither
+	// one set by hand nor the provider's. Robot states none.
 	Unpriced int `json:"unpriced"`
+	// Archived counts the archived hosts, which no other number counts.
+	Archived int `json:"archived"`
+	// ArchivedListed counts the archived hosts whose server the account
+	// still lists (a cancelled Robot server until its term ends): the
+	// ISP may still bill them. Those of a deleted account do not count:
+	// nothing lists them any more.
+	ArchivedListed int `json:"archivedListed"`
 }
 
-// Capacity sums the hardware of the hosts that are not Missing.
+// Capacity sums the hardware of the hosts that are neither archived nor
+// Missing.
 type Capacity struct {
 	Cores       int64 `json:"cores"`
 	Threads     int64 `json:"threads"`
@@ -378,10 +388,13 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// summarize counts hosts and accounts. Missing hosts count in the host
+// summarize counts hosts and accounts, checking each host in this
+// order. Archived hosts count in hosts.archived only: in no other host
+// count, not in the capacity, not in the cost and not as unpriced, even
+// while the account still lists them. Missing hosts count in the host
 // counts only: not in the capacity, not in the cost and not as unpriced
 // (their servers are gone from the account), even with a price set by
-// hand. The cost sums each host's effective price: spec.price where it
+// hand. The cost sums the others' effective price: spec.price where it
 // is set, else the provider's.
 func summarize(hosts []v1alpha1.MeshiHost, accounts []v1alpha1.MeshiAccount) Summary {
 	sum := Summary{
@@ -396,10 +409,25 @@ func summarize(hosts []v1alpha1.MeshiHost, accounts []v1alpha1.MeshiAccount) Sum
 	for _, p := range powerStates {
 		sum.Hosts.ByPower[string(p)] = 0
 	}
+	// An archived host's Listed condition says what the listing said
+	// while its account was there: once the account is gone, nothing
+	// lists the server any more.
+	syncing := make(map[types.NamespacedName]bool, len(accounts))
+	for i := range accounts {
+		syncing[types.NamespacedName{Namespace: accounts[i].Namespace, Name: accounts[i].Name}] = true
+	}
 	cost := map[string]float64{}
 	for i := range hosts {
 		h := &hosts[i]
 		dto := NewHost(h)
+		if dto.Phase == string(v1alpha1.HostArchived) {
+			sum.Hosts.Archived++
+			if meta.IsStatusConditionTrue(h.Status.Conditions, v1alpha1.ConditionListed) &&
+				syncing[types.NamespacedName{Namespace: h.Namespace, Name: h.Spec.AccountRef.Name}] {
+				sum.Hosts.ArchivedListed++
+			}
+			continue
+		}
 		sum.Hosts.Total++
 		sum.Hosts.ByPhase[dto.Phase]++
 		sum.Hosts.ByPower[dto.Power]++

@@ -188,8 +188,8 @@ log.
 
 Every page has the same bar at the top:
 
-- **Hosts** and **Accounts**, the two lists. The logo goes to the
-  hosts too. **Administration** follows for a user-admin
+- **Hosts**, **Accounts** and **Archive**, the lists. The logo goes to
+  the hosts too. **Administration** follows for a user-admin
   ([administration](#administration)).
 - **Namespace**, once you work with several
   ([one namespace](#one-namespace)): `All namespaces` or one of them.
@@ -284,7 +284,7 @@ version.
 ![The hosts page filtered to Hetzner Robot hosts that are Available, sorted by memory: summary cards, the filters with their chips, and the table](images/ui-hosts.png)
 
 The hosts page (`/`) is the inventory: every server of the accounts in
-the chosen namespace. The count at the top right says how many hosts
+the chosen namespace but the archived ones. The count at the top right says how many hosts
 there are, or how many match the filters (`Matching: 7 hosts`).
 
 ### Summary cards
@@ -292,13 +292,17 @@ there are, or how many match the filters (`Matching: 7 hosts`).
 - **Hosts**: how many, how many are on, off or of unknown power, and a
   bar and a count per phase. The phases are buttons: choose one to
   filter the table by it, again to stop. Several can be on at once.
+  Archived hosts are not counted; `2 archived` after the phases leads
+  to the [archive](#the-archive).
 - **Capacity**: cores, threads, memory and disk of the hosts that are
-  not `Missing`.
-- **Monthly cost**: the prices of the hosts that are not `Missing`,
-  added up per currency; a price you set wins over the provider's, and
-  hourly prices count 730 hours. Under the totals, `3 hosts without a
-  price` counts the hosts that have none (Robot states no prices); set
-  them on the hosts' pages.
+  neither archived nor `Missing`.
+- **Monthly cost**: the prices of the hosts that are neither archived
+  nor `Missing`, added up per currency; a price you set wins over the
+  provider's, and hourly prices count 730 hours. Under the totals, `3
+  hosts without a price` counts the hosts that have none (Robot states
+  no prices); set them on the hosts' pages. `Not counted: 1 archived
+  host the ISP still lists` warns of archived servers the ISP may still
+  bill.
 - **Accounts**: how many are ready, and how many fail. It links to the
   accounts page.
 
@@ -318,7 +322,7 @@ columns:
 
 | Column | Shows |
 |---|---|
-| Phase | `Pending`, `Available`, `Maintenance`, `Claimed` or `Missing` |
+| Phase | `Pending`, `Available`, `Maintenance`, `Claimed` or `Missing`; archived hosts are on the [archive](#the-archive) |
 | Power | `on`, `off` or `unknown` |
 | Account | the host's account |
 | Provider | the ISP and its product, `Hetzner Robot` or `Hetzner Cloud`, after the ISP's mark: its initial in a plain badge, `H` for Hetzner |
@@ -454,15 +458,17 @@ the safety rails around operations.
 
 A host's page is `/hosts/<namespace>/<name>`, at the host's object
 name, such as `/hosts/default/robot-main-2345672`. Above it, **Hosts**
-returns to the list as you left it, followed by the host's namespace
-(with several) and its title.
+returns to the list as you left it (**Archive** to the archive, for an
+archived host), followed by the host's namespace (with several) and its
+title.
 
 The header shows the host's title (the server's name, or the object's
 name where that is empty), its phase, power and the status the
 provider reports (`provider: running`). Under the title: the
 host's object name where it differs, the server's ID, the ISP and its
 product with the ISP's mark (`Hetzner Robot`), the account (a link to
-the account's hosts), product and location. Below it is the last
+the account's hosts, or its name and `deleted` when the account is
+gone), product and location. Below it is the last
 operation. A server renamed at the ISP gets its new title at the next
 sync; the page's address stays.
 
@@ -556,18 +562,40 @@ brings new provider details and hardware facts with it.
   day meshi first saw the server (UTC). Its pencil opens a dialog with
   the date; **Use first seen** removes yours.
   [Hosts](hosts.md#your-price-and-your-date) has more on both.
+- **History**: the host's life, newest first: when it was discovered,
+  its phase changes, when it went missing and was listed again, the
+  operations people asked for (who, and how they ended, a failure in
+  red with its message), and when it was archived and restored. Ten
+  show; **Show all** shows up to 100.
+- **Archive**: **Archive…** asks for an optional reason (at most 1024
+  characters) and archives the host
+  ([archiving a host](hosts.md#archiving-a-host)). When the ISP still
+  lists the server and does not say it is cancelled, the dialog warns
+  that the ISP may still bill it. Off for a claimed host and while an
+  operation is pending or running.
 - **Remove from inventory**: **Delete from inventory**, after you type
   the host's object name. The server is not touched; if the account still
   lists it, the next sync brings the host back as `Pending`, without
   your labels and description. A claimed host cannot be deleted.
+  To keep the record, archive the host instead.
   [Hosts](hosts.md#removing-a-host) has more.
+
+An archived host's page says at the top who archived it, when and why,
+whether the ISP still lists the server, and its price and date when it
+was archived, with **Restore**. It has no operations, no Archive panel,
+and the maintenance switch is off; the price, the date, the
+description and the labels can still be corrected. **Timeline** says
+`Not listed since` when the listing lost the server. When its account
+was deleted, the page says when the server was last listed and
+**Restore** is off: add the account again first. Deleting an archived
+host goes back to the archive.
 
 Times such as `3 minutes ago` show the exact time when you hover over
 them.
 
-Maintenance, the description, the labels, the price and the date need
-`hosts.update` in the host's namespace, and **Delete from inventory**
-`hosts.delete`; without `hosts.update`, the price and the date have no
+Maintenance, the description, the labels, the price and the date,
+**Archive…** and **Restore** need `hosts.update` in the host's
+namespace, and **Delete from inventory** `hosts.delete`; without `hosts.update`, the price and the date have no
 pencil. With
 none of them, the page shows `read-only` next to the host's title
 (`You may not change hosts in namespace team-b`) and nothing to change.
@@ -592,6 +620,29 @@ Saving sends only what you changed. Labels that someone else changed
 in the meantime show in the rows you did not touch and are not
 overwritten. Labels every host of an account should have belong in the
 account's host labels instead ([hosts](hosts.md#labels)).
+
+## The archive
+
+The archive (`/archive`) lists the archived hosts of the chosen
+namespace: servers you gave up, kept with their record and history and
+counted nowhere ([archiving a host](hosts.md#archiving-a-host)). Each
+row has:
+
+| Column | Shows |
+|---|---|
+| Host | the title, a link to the host's page, the object's name and the account; `deleted` next to an account that is gone |
+| ISP | the ISP and its product |
+| Came | the host's date when it was archived |
+| Removed | when the ISP's listing lost the server, or `still listed (cancelled)` and `still listed` while the ISP lists it; `account deleted; last listed <date>` when its account is gone |
+| Price | the price when it was archived |
+| Archived | when, and by whom |
+| Reason | the reason given |
+| Namespace | with several namespaces |
+
+**Restore** (with `hosts.update`) puts a host back into the hosts list
+and the counts; it is off for a host whose account is gone. After a
+restore the focus moves to the next **Restore**, or to the heading.
+Viewers see the archive without it.
 
 ## Accounts
 
@@ -631,7 +682,8 @@ permission in the account's namespace:
 - **Edit** opens the account's settings ([below](#editing-an-account)).
 - **Delete** removes the account after you type its name. Its hosts go
   with it, and so do the Secrets meshi made for it; the servers at the
-  provider are not touched. While one of its hosts is claimed by a
+  provider are not touched. Its archived hosts stay in the archive, and
+  the dialog says how many. While one of its hosts is claimed by a
   cluster, the API refuses, and the dialog says which host.
 
 ### Adding an account
@@ -906,7 +958,8 @@ everyone is `admin`.
 | | `viewer` | `operator` | `admin` | `user-admin` |
 |---|---|---|---|---|
 | Hosts page | search, filters, sorting; no checkboxes | selection and bulk actions | the same | no hosts (no inventory permission) |
-| A host's page | everything shown, nothing to change | operations, maintenance, description, labels, price and date | also **Force it** and delete | none |
+| A host's page | everything shown, nothing to change | operations, maintenance, description, labels, price and date, archive and restore | also **Force it** and delete | none |
+| Archive | the archived hosts | **Restore** | the same | none |
 | Accounts | the cards, with when each account was created | **Sync now** | also add, pause, resume, edit, delete | no accounts |
 | Administration | no | no | no | everything |
 

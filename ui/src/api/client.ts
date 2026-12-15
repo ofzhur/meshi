@@ -361,6 +361,14 @@ export class ApiClient {
   hostAction(namespace: string, name: string, action: ActionRequest) {
     return this.request<OperationAnswer>('POST', `/hosts/${seg(namespace)}/${seg(name)}/actions`, action);
   }
+  /** Archives a host, with an optional reason. */
+  archiveHost(namespace: string, name: string, reason: string) {
+    return this.request<HostDetail>('POST', `/hosts/${seg(namespace)}/${seg(name)}/archive`, { reason });
+  }
+  /** Restores an archived host. */
+  restoreHost(namespace: string, name: string) {
+    return this.request<HostDetail>('DELETE', `/hosts/${seg(namespace)}/${seg(name)}/archive`);
+  }
 
   listAccounts(namespace?: string, signal?: AbortSignal) {
     return this.request<AccountList>(

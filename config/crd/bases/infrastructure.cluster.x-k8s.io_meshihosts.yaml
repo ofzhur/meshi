@@ -100,6 +100,76 @@ spec:
                 required:
                 - name
                 type: object
+              archive:
+                description: |-
+                  Archive, when set, archives the host: a decommissioned server, kept
+                  with what meshi knew of it and its history, and counted in neither
+                  the capacity, the monthly cost nor the host counts. The sync keeps
+                  recording what the listing says of it but asks for no refresh or
+                  inspection, and the host controller runs no operations on it.
+                  Removing it restores the host. meshi never sets or removes it by
+                  itself: the API's archive and restore do, for a person.
+                properties:
+                  archivedAt:
+                    description: ArchivedAt is when it was archived.
+                    format: date-time
+                    type: string
+                  archivedBy:
+                    description: |-
+                      ArchivedBy is who archived it: the principal's name for the API
+                      ("user:alice", "token:admin"), a kubectl user's note otherwise.
+                    maxLength: 256
+                    type: string
+                  price:
+                    description: |-
+                      Price is the host's effective price when it was archived: spec.price
+                      where it was set, else the provider's.
+                    properties:
+                      amount:
+                        description: Amount, e.g. "39.00".
+                        type: string
+                      currency:
+                        description: Currency, e.g. EUR.
+                        type: string
+                      period:
+                        description: Period is month or hour.
+                        type: string
+                    required:
+                    - amount
+                    - currency
+                    - period
+                    type: object
+                  priceSource:
+                    description: |-
+                      PriceSource is where Price came from: manual (spec.price) or
+                      provider (status.price).
+                    enum:
+                    - manual
+                    - provider
+                    type: string
+                  reason:
+                    description: Reason is why, in the words of whoever archived it;
+                      may be empty.
+                    maxLength: 1024
+                    type: string
+                  since:
+                    description: |-
+                      Since is the host's effective date when it was archived, YYYY-MM-DD:
+                      spec.since where it was set, else the date of status.firstSeen.
+                    format: date
+                    maxLength: 10
+                    type: string
+                  sinceSource:
+                    description: |-
+                      SinceSource is where Since came from: manual (spec.since) or
+                      firstSeen.
+                    enum:
+                    - manual
+                    - firstSeen
+                    type: string
+                required:
+                - archivedAt
+                type: object
               consumerRef:
                 description: |-
                   ConsumerRef is the object that claimed the host for a cluster (a
@@ -204,6 +274,8 @@ spec:
               rule: self.accountRef == oldSelf.accountRef
             - message: serverID is immutable
               rule: self.serverID == oldSelf.serverID
+            - message: an archived host cannot be claimed
+              rule: '!has(self.archive) || !has(self.consumerRef)'
           status:
             description: MeshiHostStatus is what meshi observed of the host.
             properties:
@@ -422,6 +494,66 @@ spec:
                 required:
                 - source
                 type: object
+              history:
+                description: |-
+                  History is the host's life, oldest first, at most 100 entries (the
+                  oldest go; MaxHistory): when it was discovered, its phases, the
+                  operations, when its server went missing and came back, when it
+                  was archived and restored. Only meshi's controllers write it.
+                items:
+                  description: HistoryEntry is one event in a host's life.
+                  properties:
+                    action:
+                      description: Action is the operation's action (Operation entries).
+                      maxLength: 32
+                      type: string
+                    by:
+                      description: 'By is who: who asked for the operation, who archived
+                        the host.'
+                      maxLength: 256
+                      type: string
+                    message:
+                      description: |-
+                        Message is the operation's outcome (its first 256 characters), the
+                        reason the host was archived.
+                      maxLength: 1024
+                      type: string
+                    operationID:
+                      description: OperationID is the operation request's ID (Operation
+                        entries).
+                      maxLength: 64
+                      type: string
+                    phase:
+                      description: |-
+                        Phase is the host's phase after it (Phase, Listed and Restored
+                        entries).
+                      maxLength: 32
+                      pattern: ^[A-Z][A-Za-z]*$
+                      type: string
+                    state:
+                      description: |-
+                        State is how the operation ended: Succeeded or Failed (Operation
+                        entries).
+                      maxLength: 32
+                      type: string
+                    time:
+                      description: Time is when it happened.
+                      format: date-time
+                      type: string
+                    type:
+                      description: |-
+                        Type is what happened: Discovered, Phase, Missing, Listed,
+                        Operation, Archived or Restored; later releases add types.
+                      maxLength: 32
+                      pattern: ^[A-Z][A-Za-z]*$
+                      type: string
+                  required:
+                  - time
+                  - type
+                  type: object
+                maxItems: 100
+                type: array
+                x-kubernetes-list-type: atomic
               inspection:
                 description: Inspection is the state of the SSH inspection.
                 properties:
@@ -491,14 +623,11 @@ spec:
                 format: int64
                 type: integer
               phase:
-                description: Phase is Pending, Available, Maintenance, Claimed or
-                  Missing.
-                enum:
-                - Pending
-                - Available
-                - Maintenance
-                - Claimed
-                - Missing
+                description: |-
+                  Phase is Archived, Missing, Claimed, Maintenance, Pending or
+                  Available, the first that applies (docs/concepts.md).
+                maxLength: 32
+                pattern: ^[A-Z][A-Za-z]*$
                 type: string
               power:
                 description: Power is the provider's word on the server's power.

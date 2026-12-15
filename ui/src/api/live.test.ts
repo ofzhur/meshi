@@ -126,6 +126,35 @@ describe('applyHostEvent', () => {
     expect(qc.getQueryData<HostDetail>(key)?.lastOperation?.state).toBe('Running');
   });
 
+  it('reads the detail again when the history grew', () => {
+    const { qc, detail } = setup();
+    const key = qk.host(detail.namespace, detail.name);
+    // Maintenance: the phase changed with the spec's event, which this page stored.
+    qc.setQueryData<HostDetail>(key, { ...detail, maintenance: true, phase: 'Maintenance' });
+    const spec: Host = { ...toHost(detail), maintenance: true, phase: 'Maintenance' };
+    applyHostEvent(qc, { type: 'MODIFIED', object: spec });
+    expect(isInvalid(qc, key)).toBe(false);
+    // The host controller's entry comes in a later event that changes historyAt only.
+    applyHostEvent(qc, { type: 'MODIFIED', object: { ...spec, historyAt: '2026-12-12T11:00:00Z' } });
+    expect(isInvalid(qc, key)).toBe(true);
+  });
+
+  it('takes an archived host out of the hosts lists, and a restored one out of the archive', () => {
+    const { qc, list, detail } = setup();
+    const archive = qk.hosts({ namespace: '', phase: ['Archived'] });
+    qc.setQueryData<HostList>(archive, { items: [], total: 0 });
+    const archived: Host = { ...toHost(detail), phase: 'Archived' };
+    applyHostEvent(qc, { type: 'MODIFIED', object: archived });
+    expect(listOf(qc)?.items.map((h) => h.name)).not.toContain(detail.name);
+    expect(listOf(qc)?.total).toBe(list.total - 1);
+    // A new phase is a new history entry: the detail is read again.
+    expect(isInvalid(qc, qk.host(detail.namespace, detail.name))).toBe(true);
+
+    qc.setQueryData<HostList>(archive, { items: [archived], total: 1 });
+    applyHostEvent(qc, { type: 'MODIFIED', object: { ...archived, phase: 'Available' } });
+    expect(qc.getQueryData<HostList>(archive)).toEqual({ items: [], total: 0 });
+  });
+
   it('ignores hosts that are not in a list', () => {
     const { qc, list } = setup();
     const stranger: Host = { ...list.items[0]!, name: 'cloud-main-49999999' };
@@ -231,6 +260,40 @@ describe('LiveConnection', () => {
     conn = new LiveConnection({ client, queryClient: qc, onMode: () => {}, onUnauthorized: () => {}, fetchImpl, refreshDelayMs: 10 });
     conn.start();
     await vi.waitFor(() => expect(isInvalid(qc, ['info', 'vitest-admin-token-for-the-mock-api-only'])).toBe(true));
+  });
+
+  it("reads the hosts' details again when an account is added or deleted elsewhere", async () => {
+    const { qc, detail } = setup();
+    const key = qk.host(detail.namespace, detail.name);
+    const enc = new TextEncoder();
+    let push: (chunk: string) => void = () => {};
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        push = (chunk) => controller.enqueue(enc.encode(chunk));
+        push('event: ready\ndata: {}\n\n');
+      },
+    });
+    const fetchImpl = vi.fn<typeof fetch>(() =>
+      Promise.resolve(new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })),
+    );
+    const client = new ApiClient({ token: 'vitest-admin-token-for-the-mock-api-only', onUnauthorized: () => {}, fetchImpl });
+    const modes: LiveMode[] = [];
+    conn = new LiveConnection({ client, queryClient: qc, onMode: (m) => modes.push(m), onUnauthorized: () => {}, fetchImpl, refreshDelayMs: 10 });
+    conn.start();
+    await vi.waitFor(() => expect(modes).toContain('live'));
+    // What ready asked for has been read again.
+    qc.setQueryData(key, detail);
+    qc.setQueryData(qk.hosts({ namespace: '' }), listOf(qc));
+    const account = accounts().find((a) => a.name === detail.account)!;
+
+    // A changed account leaves the details alone.
+    push(`event: account\ndata: ${JSON.stringify({ type: 'MODIFIED', object: account })}\n\n`);
+    await vi.waitFor(() => expect(isInvalid(qc, qk.hosts({ namespace: '' }))).toBe(true));
+    expect(isInvalid(qc, key)).toBe(false);
+
+    // A deleted one does not: an archived host gets no event of its own.
+    push(`event: account\ndata: ${JSON.stringify({ type: 'DELETED', object: account })}\n\n`);
+    await vi.waitFor(() => expect(isInvalid(qc, key)).toBe(true));
   });
 
   it('signs out when the stream answers 401, with the reason', async () => {

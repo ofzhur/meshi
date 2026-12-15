@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -68,9 +69,16 @@ func patchWith[T client.Object](ctx context.Context, p patcher, obj T, mutate fu
 			err = p.c.Patch(ctx, obj, patch)
 		}
 		if apierrors.IsConflict(err) {
-			if rerr := p.reader.Get(ctx, key, obj); rerr != nil {
+			// Read into an empty object: decoding into obj would keep what
+			// the fresh copy leaves out (an empty list), and mutate would
+			// then add to the first try's work (a history entry twice).
+			// obj takes the fresh copy only when it was read: a host
+			// deleted meanwhile leaves the caller's copy as it was.
+			fresh := reflect.New(reflect.TypeOf(obj).Elem()).Interface().(T)
+			if rerr := p.reader.Get(ctx, key, fresh); rerr != nil {
 				return rerr
 			}
+			reflect.ValueOf(obj).Elem().Set(reflect.ValueOf(fresh).Elem())
 		}
 		return err
 	})
@@ -116,12 +124,14 @@ func removeOperation(ctx context.Context, c client.Client, h *v1alpha1.MeshiHost
 }
 
 // requestOperation puts an operation request on a host that has none
-// pending; false when it had one (which stays).
+// pending; false when it had one (which stays), or is archived (a person
+// may archive it after the caller read it: meshi asks for no operation
+// on an archived host).
 func requestOperation(ctx context.Context, p patcher, h *v1alpha1.MeshiHost, req v1alpha1.OperationRequest) (bool, error) {
 	added := false
 	err := patchMeta(ctx, p, h, true, func(h *v1alpha1.MeshiHost) {
 		added = false
-		if h.Annotations[v1alpha1.AnnotationOperation] != "" {
+		if h.Annotations[v1alpha1.AnnotationOperation] != "" || isArchived(h) {
 			return
 		}
 		if h.Annotations == nil {

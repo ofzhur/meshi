@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
@@ -183,10 +185,16 @@ func sanitize(s string) string {
 	return strings.Trim(b.String(), "-")
 }
 
-// ComputePhase is a host's phase from its spec and conditions: Missing
-// when the last listing did not have it, then Claimed, Maintenance,
-// Pending until its details were read once, else Available.
+// ComputePhase is a host's phase from its spec and conditions, the first
+// that applies: Archived when spec.archive is set (whatever the listing
+// says), Missing when the last listing did not have it, then Claimed,
+// Maintenance, Pending until its details were read once, else
+// Available. A later gate on Available (a host meshi has not examined
+// yet) goes between Pending and Available.
 func ComputePhase(h *MeshiHost) HostPhase {
+	if h.Spec.Archive != nil {
+		return HostArchived
+	}
 	if c := meta.FindStatusCondition(h.Status.Conditions, ConditionListed); c != nil && c.Status == "False" {
 		return HostMissing
 	}
@@ -199,6 +207,16 @@ func ComputePhase(h *MeshiHost) HostPhase {
 		return HostPending
 	}
 	return HostAvailable
+}
+
+// AppendHistory adds entries to the end of a host's status.history and
+// drops the oldest beyond MaxHistory.
+func AppendHistory(h *MeshiHost, entries ...HistoryEntry) {
+	hist := append(h.Status.History, entries...)
+	if n := len(hist) - MaxHistory; n > 0 {
+		hist = append([]HistoryEntry(nil), hist[n:]...)
+	}
+	h.Status.History = hist
 }
 
 // Where a host's effective price and date come from.
@@ -240,6 +258,23 @@ func Since(h *MeshiHost) (string, string) {
 		return t.UTC().Format(DateLayout), SourceFirstSeen
 	}
 	return "", ""
+}
+
+// IsAccountOwner says whether an owner reference names a MeshiAccount:
+// the sync worker makes a host's account its controller, and an archived
+// host has none, so that it outlives its account.
+func IsAccountOwner(ref metav1.OwnerReference) bool {
+	gv, err := schema.ParseGroupVersion(ref.APIVersion)
+	return err == nil && ref.Kind == "MeshiAccount" && gv.Group == GroupVersion.Group
+}
+
+// NewArchive is the spec.archive that archives a host now: who, when and
+// why, with the host's effective price and date at this moment.
+func NewArchive(h *MeshiHost, reason, by string, at time.Time) *HostArchive {
+	a := &HostArchive{Reason: reason, ArchivedBy: by, ArchivedAt: metav1.NewTime(at)}
+	a.Price, a.PriceSource = EffectivePrice(h)
+	a.Since, a.SinceSource = Since(h)
+	return a
 }
 
 // FormatAmount writes an amount as a decimal string with at least two

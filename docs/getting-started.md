@@ -212,9 +212,10 @@ What happened:
 
 From now on meshi lists the project every 15 minutes. A server you
 create appears as `Pending` and becomes `Available`; a server you
-delete becomes `Missing`, and meshi keeps its host until you remove it.
-The five phases (`Pending`, `Available`, `Maintenance`, `Claimed`,
-`Missing`) are explained in [concepts](concepts.md#phases).
+delete becomes `Missing`, and meshi keeps its host until you archive or
+remove it. The six phases (`Pending`, `Available`, `Maintenance`,
+`Claimed`, `Missing`, `Archived`) are explained in
+[concepts](concepts.md#phases).
 
 ## 5. Add a Hetzner Robot account with YAML
 
@@ -511,7 +512,8 @@ every sync.
 
 If you only tried meshi:
 
-1. Delete the accounts. Their hosts go with them, and so does the
+1. Delete the accounts. Their hosts go with them (archived hosts stay:
+   delete them with `kubectl delete mhost ...`), and so does the
    Secret the UI created for `cloud-main`; delete the Secret you
    applied yourself:
 

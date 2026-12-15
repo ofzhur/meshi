@@ -5,8 +5,11 @@
 // The inventory API's objects, as docs/api.md describes them. Unknown
 // objects and times are null; strings are "", lists [] and maps {}.
 
+/** The phases of the hosts the inventory counts (filters, summary); archived hosts have a page of their own. */
 export const HOST_PHASES = ['Pending', 'Available', 'Maintenance', 'Claimed', 'Missing'] as const;
-export type HostPhase = (typeof HOST_PHASES)[number];
+export type LivePhase = (typeof HOST_PHASES)[number];
+/** A host's phase: a live one, or Archived (decommissioned by a person, counted nowhere). */
+export type HostPhase = LivePhase | 'Archived';
 
 export const POWER_STATES = ['on', 'off', 'unknown'] as const;
 export type PowerState = (typeof POWER_STATES)[number];
@@ -128,6 +131,32 @@ export interface Operation {
   finishedAt: string | null;
 }
 
+/** A host's archive: who archived it, when and why, and what it cost and since when then. */
+export interface HostArchive {
+  reason: string;
+  archivedBy: string;
+  archivedAt: string | null;
+  /** The host's price when it was archived (its effective price then). */
+  price: Price | null;
+  /** When the server came, YYYY-MM-DD, as of the archive. */
+  since: string | null;
+  sinceSource: SinceSource;
+}
+
+/** One event in a host's life; later releases add types. */
+export interface HistoryEntry {
+  time: string | null;
+  /** Discovered, Phase, Missing, Listed, Operation, Archived, Restored, or a later type. */
+  type: string;
+  /** The phase after it (Phase, Listed and Restored entries). */
+  phase: string;
+  action: string;
+  state: string;
+  operationID: string;
+  by: string;
+  message: string;
+}
+
 export interface Condition {
   type: string;
   status: 'True' | 'False' | 'Unknown';
@@ -166,8 +195,17 @@ export interface Host {
   sinceSource: SinceSource;
   firstSeen: string | null;
   lastSeen: string | null;
+  /** When the account's listing lost the server; null while it lists it. */
+  removedAt: string | null;
   detailsUpdated: string | null;
   lastOperation: Operation | null;
+  /** The archive; null when the host is not archived. */
+  archive: HostArchive | null;
+  /**
+   * The time of the last history entry; null without one. Events carry
+   * no history: a change of this says the detail's history grew.
+   */
+  historyAt: string | null;
   conditions: Condition[];
   createdAt: string;
 }
@@ -194,6 +232,10 @@ export interface HostDetail extends Host {
   inspection: Inspection | null;
   accountCapabilities: string[];
   inspectionConfigured: boolean;
+  /** Whether the host's account is there: an archived host outlives it. */
+  accountExists: boolean;
+  /** The host's life, oldest first, at most 100 entries. */
+  history: HistoryEntry[];
 }
 
 export interface AccountInspection {
@@ -437,12 +479,16 @@ export interface ProviderType {
 export interface Summary {
   hosts: {
     total: number;
-    byPhase: Record<HostPhase, number>;
+    byPhase: Record<LivePhase, number>;
     byProvider: Record<string, number>;
     byLocation: Record<string, number>;
     byPower: Record<PowerState, number>;
-    /** Hosts that are not Missing and have no price, neither set by hand nor the ISP's. */
+    /** Hosts that are neither archived nor Missing and have no price, neither set by hand nor the ISP's. */
     unpriced: number;
+    /** Archived hosts, which no other number counts. */
+    archived: number;
+    /** Archived hosts whose server the account still lists: the ISP may still bill them. */
+    archivedListed: number;
   };
   capacity: { cores: number; threads: number; memoryBytes: number; diskBytes: number };
   monthlyCost: { currency: string; amount: number }[];

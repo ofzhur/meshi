@@ -6,6 +6,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
+import { qk } from '../../api/keys';
 import { createMockState, mutations, oneNamespaceState, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { TOTP_CODE } from '../../test/mockAuth';
 import { renderApp } from '../../test/render';
@@ -68,7 +69,10 @@ describe('accounts page', () => {
 
   it('adds a Hetzner Cloud account with a token', async () => {
     const state = createMockState();
-    const { user } = await openAccounts({ state });
+    const { user, queryClient } = await openAccounts({ state });
+    // A host's detail says whether its account exists: it is read again.
+    const detail = qk.host('default', 'robot-main-2345601');
+    queryClient.setQueryData(detail, state.hosts.find((h) => h.name === 'robot-main-2345601'));
     const dialog = await startAdd(user, /Hetzner Cloud/);
     expect(within(dialog).getByRole('heading', { name: 'Add a Hetzner Cloud account' })).toBeInTheDocument();
     const token = within(dialog).getByLabelText(/API token/);
@@ -98,6 +102,7 @@ describe('accounts page', () => {
     ]);
     await waitFor(() => expect(screen.getByRole('region', { name: 'Account cloud-new' })).toBeInTheDocument());
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(queryClient.getQueryState(detail)?.isInvalidated).toBe(true);
   });
 
   it("renders the chosen type's fields: login and password for Robot", async () => {
@@ -255,6 +260,35 @@ describe('accounts page', () => {
     await screen.findByText('Account deleted');
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Account cloud-main' })).not.toBeInTheDocument());
     expect(mutations(state)).toEqual([{ method: 'DELETE', path: '/api/v1/accounts/default/cloud-main', body: undefined }]);
+  });
+
+  it('says the archived hosts of an account stay when it is deleted', async () => {
+    const { user } = await openAccounts();
+    await user.click(within(card('robot-main')).getByRole('button', { name: 'Delete' }));
+    const dialog = screen.getByRole('dialog', { name: 'Delete account robot-main?' });
+    expect(await within(dialog).findByTestId('archived-stay')).toHaveTextContent('Its 1 archived host stays in the archive, without an account.');
+    expect(within(dialog).getByText(/Its 2 hosts are removed from the inventory/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await user.click(within(card('cloud-main')).getByRole('button', { name: 'Delete' }));
+    expect(within(screen.getByRole('dialog', { name: 'Delete account cloud-main?' })).getByTestId('archived-stay')).toHaveTextContent(
+      'Archived hosts would stay in the archive.',
+    );
+  });
+
+  it('keeps the archived hosts of a deleted account', async () => {
+    const state = createMockState();
+    const { user, queryClient } = await openAccounts({ state });
+    // A detail read before, as the archived host's page leaves it.
+    const legacy = qk.host('default', 'robot-main-2345601');
+    queryClient.setQueryData(legacy, state.hosts.find((h) => h.name === 'robot-main-2345601'));
+    await user.click(within(card('robot-main')).getByRole('button', { name: 'Delete' }));
+    const dialog = screen.getByRole('dialog', { name: 'Delete account robot-main?' });
+    await user.type(within(dialog).getByRole('textbox', { name: /to confirm/ }), 'robot-main');
+    await user.click(within(dialog).getByRole('button', { name: 'Delete account' }));
+    await screen.findByText('Account deleted');
+    expect(state.hosts.filter((h) => h.account === 'robot-main').map((h) => h.name)).toEqual(['robot-main-2345601']);
+    // Its detail is read again: it says its account is gone.
+    expect(queryClient.getQueryState(legacy)?.isInvalidated).toBe(true);
   });
 
   it('shows a refused deletion in its dialog', async () => {

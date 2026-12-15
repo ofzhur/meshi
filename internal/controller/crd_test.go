@@ -6,12 +6,15 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
@@ -242,5 +245,117 @@ func TestHostServerNameSelectable(t *testing.T) {
 	err := s.c.List(context.Background(), &list, client.InNamespace(ns), client.MatchingFields{"status.phase": "Available"})
 	if err == nil || !strings.Contains(err.Error(), "field label not supported") {
 		t.Errorf("a field selector on status.phase: %v, want field label not supported", err)
+	}
+}
+
+// TestHostArchiveValidation: spec.archive's limits, and an archived host
+// cannot be claimed.
+func TestHostArchiveValidation(t *testing.T) {
+	s := needSuite(t)
+	ns := s.namespace(t)
+	host := func(spec map[string]any) map[string]any {
+		base := map[string]any{"accountRef": map[string]any{"name": "robot-main"}, "serverID": "2345601"}
+		for k, v := range spec {
+			base[k] = v
+		}
+		return map[string]any{
+			"apiVersion": v1alpha1.GroupVersion.String(),
+			"kind":       "MeshiHost",
+			"metadata":   map[string]any{"namespace": ns, "name": "robot-main-2345601"},
+			"spec":       base,
+		}
+	}
+	archive := func(mutate func(map[string]any)) map[string]any {
+		a := map[string]any{"archivedAt": "2026-12-15T10:00:00Z"}
+		if mutate != nil {
+			mutate(a)
+		}
+		return map[string]any{"archive": a}
+	}
+	for _, spec := range []map[string]any{
+		archive(nil),
+		archive(func(a map[string]any) {
+			a["reason"] = strings.Repeat("r", 1024)
+			a["archivedBy"] = "token:admin"
+			a["price"] = map[string]any{"amount": "39.9000", "currency": "EUR", "period": "month"}
+			a["priceSource"] = "provider"
+			a["since"] = "2024-03-01"
+			a["sinceSource"] = "manual"
+		}),
+	} {
+		if err := s.dryRun(host(spec)); err != nil {
+			t.Errorf("spec %.200v refused: %v", spec, err)
+		}
+	}
+	for _, spec := range []map[string]any{
+		{"archive": map[string]any{"reason": "no time"}},
+		archive(func(a map[string]any) { a["reason"] = strings.Repeat("r", 1025) }),
+		archive(func(a map[string]any) { a["priceSource"] = "isp" }),
+		archive(func(a map[string]any) { a["sinceSource"] = "creation" }),
+		archive(func(a map[string]any) { a["since"] = "2024-03-01T00:00:00Z" }),
+	} {
+		if err := s.dryRun(host(spec)); err == nil {
+			t.Errorf("spec %.200v accepted", spec)
+		}
+	}
+	claimed := archive(nil)
+	claimed["consumerRef"] = map[string]any{"kind": "MeshiMachine", "name": "m-1"}
+	if err := s.dryRun(host(claimed)); err == nil || !strings.Contains(err.Error(), "an archived host cannot be claimed") {
+		t.Errorf("an archived, claimed host: %v", err)
+	}
+}
+
+// TestHostHistoryValidation: status.phase and the history's types are
+// checked for their form, not against a list, so that a later release's
+// phases and entries pass an older CRD; the history holds 100 entries.
+func TestHostHistoryValidation(t *testing.T) {
+	s := needSuite(t)
+	ns := s.namespace(t)
+	ctx := context.Background()
+	h := &v1alpha1.MeshiHost{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "robot-main-2345601"},
+		Spec:       v1alpha1.MeshiHostSpec{AccountRef: v1alpha1.LocalReference{Name: "robot-main"}, ServerID: "2345601"},
+	}
+	if err := s.c.Create(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	status := func(st map[string]any) error {
+		data, err := json.Marshal(map[string]any{"status": st})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.c.Status().Patch(ctx, h.DeepCopy(), client.RawPatch(types.MergePatchType, data), client.DryRunAll)
+	}
+	entry := func(typ string) map[string]any { return map[string]any{"time": "2026-12-15T10:00:00Z", "type": typ} }
+	entries := func(n int) []any {
+		out := make([]any, n)
+		for i := range out {
+			out[i] = entry("Operation")
+		}
+		return out
+	}
+	for _, st := range []map[string]any{
+		{"phase": "Archived"},
+		{"phase": "Retired"},
+		{"history": entries(100)},
+		{"history": []any{entry("Discovered"), entry("Installed"), map[string]any{
+			"time": "2026-12-15T10:00:00Z", "type": "Archived", "by": "token:admin", "message": strings.Repeat("m", 1024),
+		}}},
+	} {
+		if err := status(st); err != nil {
+			t.Errorf("status %.200v refused: %v", st, err)
+		}
+	}
+	for _, st := range []map[string]any{
+		{"phase": "archived"},
+		{"phase": "Retired soon"},
+		{"history": entries(101)},
+		{"history": []any{entry("bad type")}},
+		{"history": []any{map[string]any{"type": "Discovered"}}},
+		{"history": []any{map[string]any{"time": "2026-12-15T10:00:00Z", "type": "Archived", "message": strings.Repeat("m", 1025)}}},
+	} {
+		if err := status(st); err == nil {
+			t.Errorf("status %.200v accepted", st)
+		}
 	}
 }

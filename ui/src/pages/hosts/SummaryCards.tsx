@@ -2,7 +2,7 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { Cpu, HardDrive, MemoryStick, Wallet } from 'lucide-react';
+import { Archive, Cpu, HardDrive, MemoryStick, Wallet } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 import { useSummary } from '../../api/queries';
@@ -31,10 +31,10 @@ export function SummaryCards({
         {isPending || !data ? (
           <CardSkeleton />
         ) : (
-          <HostsByPhase summary={data} phases={phases} onTogglePhase={onTogglePhase} />
+          <HostsByPhase summary={data} namespace={namespace} phases={phases} onTogglePhase={onTogglePhase} />
         )}
       </SummaryCard>
-      <SummaryCard title="Capacity" hint="Hosts that are not missing" className="col-span-2 sm:col-span-1">
+      <SummaryCard title="Capacity" hint="Hosts that are neither archived nor missing" className="col-span-2 sm:col-span-1">
         {isPending || !data ? (
           <CardSkeleton />
         ) : (
@@ -47,7 +47,7 @@ export function SummaryCards({
       </SummaryCard>
       <SummaryCard
         title="Monthly cost"
-        hint="Hosts that are not missing. Your prices win over the ISP's; hourly prices count 730 hours."
+        hint="Hosts that are neither archived nor missing. Your prices win over the ISP's; hourly prices count 730 hours."
       >
         {isPending || !data ? (
           <CardSkeleton />
@@ -68,6 +68,15 @@ export function SummaryCards({
             {data.hosts.unpriced > 0 && (
               <p className="mt-0.5 text-xs text-muted" data-testid="unpriced" title="Set a price on a host's page">
                 {plural(data.hosts.unpriced, 'host')} without a price
+              </p>
+            )}
+            {data.hosts.archivedListed > 0 && (
+              <p
+                className="mt-0.5 text-xs text-amber-700 dark:text-amber-400"
+                data-testid="archived-listed"
+                title="Archived hosts count nowhere, but the ISP still lists these servers and may still bill them"
+              >
+                Not counted: {plural(data.hosts.archivedListed, 'archived host')} the ISP still lists
               </p>
             )}
           </>
@@ -129,10 +138,12 @@ function Stat({ icon, label, value, sub }: { icon: ReactNode; label: string; val
 
 function HostsByPhase({
   summary,
+  namespace,
   phases,
   onTogglePhase,
 }: {
   summary: Summary;
+  namespace: string;
   phases: string[];
   onTogglePhase: (phase: HostPhase) => void;
 }) {
@@ -181,6 +192,17 @@ function HostsByPhase({
             </button>
           );
         })}
+        {summary.hosts.archived > 0 && (
+          <Link
+            to={withNamespace('/archive', namespace)}
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted hover:bg-surface-2 hover:text-fg"
+            title="Archived hosts count nowhere; see them in the archive"
+            data-testid="archived-link"
+          >
+            <Archive className="size-3" aria-hidden />
+            <span className="tabular">{formatNumber(summary.hosts.archived)}</span> archived
+          </Link>
+        )}
       </div>
     </div>
   );

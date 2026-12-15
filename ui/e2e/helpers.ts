@@ -109,3 +109,20 @@ async function openShownHost(page: Page, host: ShownHost): Promise<ShownHost> {
   await expect(page.getByRole('heading', { level: 1, name: host.title, exact: true })).toBeVisible();
   return host;
 }
+
+/** The monthly cost in euros, as the hosts page's cost card shows it. */
+export async function monthlyEuros(page: Page): Promise<number> {
+  await page.goto('/');
+  const cost = page.getByTestId('monthly-cost');
+  await expect(cost).toBeVisible();
+  const m = /€([\d,]+\.\d{2})/.exec(await cost.innerText());
+  if (!m?.[1]) throw new Error(`no euros in the cost card: ${await cost.innerText()}`);
+  return Number(m[1].replace(/,/g, ''));
+}
+
+/** The hosts the cost card counts without a price. */
+export async function unpriced(page: Page): Promise<number> {
+  const line = page.getByTestId('unpriced');
+  if ((await line.count()) === 0) return 0;
+  return Number(/^(\d+)/.exec(await line.innerText())?.[1]);
+}

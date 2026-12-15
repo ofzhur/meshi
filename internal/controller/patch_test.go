@@ -82,6 +82,72 @@ func TestPatchStatus(t *testing.T) {
 	}
 }
 
+// TestPatchStatusDeletedMeanwhile: a write that conflicts with a host
+// deleted meanwhile fails NotFound and leaves the caller's copy as it
+// was (the sync then still knows which server it was).
+func TestPatchStatusDeletedMeanwhile(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(fakeHost()).WithStatusSubresource(&v1alpha1.MeshiHost{}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				// another writer came first, then the host was deleted
+				if err := c.Delete(ctx, fakeHost()); err != nil {
+					return err
+				}
+				return apierrors.NewConflict(schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "meshihosts"}, obj.GetName(), nil)
+			},
+		}).Build()
+	ctx := context.Background()
+	var h v1alpha1.MeshiHost
+	if err := c.Get(ctx, client.ObjectKeyFromObject(fakeHost()), &h); err != nil {
+		t.Fatal(err)
+	}
+	err := patchStatus(ctx, patcher{c: c, reader: c}, &h, func(h *v1alpha1.MeshiHost) { h.Status.Phase = v1alpha1.HostMissing })
+	if !apierrors.IsNotFound(err) {
+		t.Errorf("error %v, want NotFound", err)
+	}
+	if h.Name != fakeHost().Name || h.Spec.ServerID != fakeHost().Spec.ServerID {
+		t.Errorf("the caller's copy is now %q, server %q", h.Name, h.Spec.ServerID)
+	}
+}
+
+// TestRequestOperationArchivedMeanwhile: a person archives the host
+// after the sync read it; the locked write conflicts, and the fresh copy
+// gets no request.
+func TestRequestOperationArchivedMeanwhile(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(fakeHost()).Build()
+	ctx := context.Background()
+	var read, stored v1alpha1.MeshiHost
+	if err := c.Get(ctx, client.ObjectKeyFromObject(fakeHost()), &read); err != nil {
+		t.Fatal(err)
+	}
+	read.DeepCopyInto(&stored)
+	stored.Spec.Archive = &v1alpha1.HostArchive{ArchivedBy: "token:admin", ArchivedAt: metav1.Now()}
+	if err := c.Update(ctx, &stored); err != nil {
+		t.Fatal(err)
+	}
+	added, err := requestOperation(ctx, patcher{c: c, reader: c}, &read, operationRequest(v1alpha1.ActionInspect, time.Now()))
+	if err != nil || added {
+		t.Fatalf("requestOperation: added %v, %v", added, err)
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(fakeHost()), &stored); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := stored.Annotations[v1alpha1.AnnotationOperation]; ok {
+		t.Errorf("the archived host got a request: %s", v)
+	}
+	if read.Spec.Archive == nil {
+		t.Error("the caller's copy is not the fresh one")
+	}
+}
+
 // TestRemoveOperation runs against the API server: a JSON patch's test
 // operation is what keeps a newer request. The host's account is paused,
 // so that the host controller leaves the requests be.

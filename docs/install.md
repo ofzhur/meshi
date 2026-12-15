@@ -429,13 +429,16 @@ fields](#crds-and-new-fields)).
 
 A release may add fields to the CRDs, as the one with
 [your price and your date](hosts.md#your-price-and-your-date) added
-`spec.price` and `spec.since` to MeshiHost. meshi's API needs the CRDs
+`spec.price` and `spec.since` to MeshiHost, and the one with
+[archived hosts](hosts.md#archiving-a-host) added `spec.archive`,
+`status.history` and the phase `Archived`. meshi's API needs the CRDs
 of its own version:
 
 - **`crds.install: false`**: apply the new `files/crds/*.yaml` before
   you upgrade the release ([the chart](helm.md#crds)). With older CRDs,
-  meshi runs, but a change of a host's price or date answers `500` with
-  a message that names the CRD; nothing is lost.
+  meshi runs, but a change of a host's price or date, and archiving a
+  host, answer `500` with a message that names the CRD; nothing is
+  lost.
 - **`helm rollback`** to a release before those fields puts its older
   CRDs back, by design. Kubernetes then drops `spec.price` and
   `spec.since` from a host the next time anything writes it (a sync, a
@@ -444,6 +447,20 @@ of its own version:
 
   ```console
   $ kubectl get mhost -A -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,PRICE:.spec.price,SINCE:.spec.since'
+  ```
+- **Archived hosts and `helm rollback`**: a rollback to a release
+  before the archive is a bigger step back. Kubernetes drops
+  `spec.archive` the next time anything writes the host, and
+  `status.history` at its next sync. Worse, the older meshi does not
+  know the archive at all: it treats archived hosts as live ones,
+  gives them their account as owner again (so deleting the account
+  deletes them), counts them in the capacity and the monthly cost, and
+  runs operations on them. Note the archive before you roll back,
+  restore or delete what you would not want counted, and archive the
+  hosts again after the next upgrade:
+
+  ```console
+  $ kubectl get mhost -A -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,ARCHIVED:.spec.archive.archivedAt,BY:.spec.archive.archivedBy,REASON:.spec.archive.reason'
   ```
 - **clusterctl**: `clusterctl upgrade apply` brings the CRDs of the new
   version with it ([clusterctl](#clusterctl)).

@@ -6,6 +6,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import type { HostDetail } from '../../api/types';
+import { historyEntry } from '../../test/fixtures';
 import { createMockState, mutations, oneNamespaceState, takeUpOperation, VIEWER_TOKEN } from '../../test/mockApi';
 import { renderApp } from '../../test/render';
 import { server } from '../../test/server';
@@ -585,5 +586,207 @@ describe('host page with one namespace in use', () => {
   it('says a host is gone by its name alone', async () => {
     renderApp({ path: '/hosts/default/robot-main-9999999', state: oneNamespaceState() });
     expect(await screen.findByText('robot-main-9999999 is not in the inventory (any more).')).toBeInTheDocument();
+  });
+});
+
+describe('archiving a host', () => {
+  const LEGACY = '/hosts/default/robot-main-2345601';
+  const LEGACY_API = '/api/v1/hosts/default/robot-main-2345601';
+
+  async function openLegacy(opts: Parameters<typeof renderApp>[0] = {}) {
+    const r = renderApp({ path: LEGACY, ...opts });
+    await screen.findByRole('heading', { level: 1, name: 'legacy-01' });
+    return r;
+  }
+
+  it('archives a host with a reason, warning that the ISP may still bill it', async () => {
+    const state = createMockState();
+    const { user } = await openHost(ROBOT, { state });
+    await user.click(within(screen.getByTestId('archive-panel')).getByRole('button', { name: 'Archive…' }));
+    const dialog = screen.getByRole('dialog', { name: 'Archive worker-07?' });
+    expect(within(dialog).getByTestId('archive-still-billed')).toHaveTextContent('(€39.00/mo)');
+    await user.type(within(dialog).getByRole('textbox', { name: /Reason/ }), 'Replaced by worker-12');
+    await user.click(within(dialog).getByRole('button', { name: 'Archive' }));
+    await screen.findByText('Host archived');
+    const banner = await screen.findByTestId('archived-banner');
+    expect(within(banner).getByTestId('archive-reason')).toHaveTextContent('Replaced by worker-12');
+    expect(banner).toHaveTextContent('by token:admin');
+    expect(banner).toHaveTextContent('The ISP still lists the server.');
+    expect(screen.getByTestId('phase-badge')).toHaveTextContent('Archived');
+    expect(screen.queryByRole('group', { name: 'Host actions' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('archive-panel')).not.toBeInTheDocument();
+    expect(screen.getAllByTestId('history-entry')[0]).toHaveAttribute('data-type', 'Archived');
+    expect(mutations(state)).toEqual([{ method: 'POST', path: `${ROBOT_API}/archive`, body: { reason: 'Replaced by worker-12' } }]);
+  });
+
+  it('reads the host again until its history tells of the archive', async () => {
+    const state = createMockState();
+    // As the real API: the answer has the archive; the host controller
+    // writes the history entry a moment later.
+    const overrides = [
+      http.post(`*${ROBOT_API}/archive`, () => {
+        const h = state.hosts.find((x) => x.name === 'robot-main-2345678');
+        if (!h) throw new Error('no robot-main-2345678 in the mock state');
+        const at = '2026-12-15T10:00:00Z';
+        h.archive = { reason: '', archivedBy: 'token:admin', archivedAt: at, price: h.price, since: h.since, sinceSource: h.sinceSource };
+        h.phase = 'Archived';
+        const answer: HostDetail = { ...structuredClone(h) };
+        h.history = [...h.history, historyEntry({ time: at, type: 'Archived', by: 'token:admin' })];
+        return HttpResponse.json(answer);
+      }),
+    ];
+    const { user } = await openHost(ROBOT, { state, overrides });
+    await user.click(screen.getByRole('button', { name: 'Archive…' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Archive' }));
+    await screen.findByTestId('archived-banner');
+    expect(screen.queryAllByTestId('history-entry').filter((e) => e.dataset.type === 'Archived')).toHaveLength(0);
+    await waitFor(() => expect(screen.getAllByTestId('history-entry')[0]).toHaveAttribute('data-type', 'Archived'), { timeout: 4000 });
+  });
+
+  it('gives no billing warning for a server the ISP no longer lists or has cancelled', async () => {
+    const state = createMockState();
+    const robot = state.hosts.find((h) => h.name === 'robot-main-2345678');
+    if (robot) robot.providerStatus = 'cancelled';
+    for (const path of [LAB_HOST, ROBOT]) {
+      const { user, unmount } = await openHost(path, { state });
+      await user.click(screen.getByRole('button', { name: 'Archive…' }));
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      expect(screen.queryByTestId('archive-still-billed')).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it('keeps a reason over 1024 characters from the API, and shows its refusal', async () => {
+    const state = createMockState();
+    const { user } = await openHost(ROBOT, { state });
+    await user.click(screen.getByRole('button', { name: 'Archive…' }));
+    const dialog = screen.getByRole('dialog', { name: 'Archive worker-07?' });
+    const reason = within(dialog).getByRole('textbox', { name: /Reason/ });
+    await user.click(reason);
+    await user.paste('x'.repeat(1025));
+    expect(within(dialog).getByText(/1025 of 1024 characters/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Archive' }));
+    expect(within(dialog).getByText('At most 1024 characters')).toBeInTheDocument();
+    expect(mutations(state)).toEqual([]);
+
+    server.use(
+      http.post(`*${ROBOT_API}/archive`, () =>
+        HttpResponse.json({ error: { code: 'conflict', message: 'meshihost default/robot-main-2345678 is claimed by MeshiMachine default/m-1; a claimed host cannot be archived' } }, { status: 409 }),
+      ),
+    );
+    await user.clear(reason);
+    await user.click(within(dialog).getByRole('button', { name: 'Archive' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('a claimed host cannot be archived');
+  });
+
+  it('cannot archive a claimed host or one with an operation under way', async () => {
+    const state = createMockState();
+    const robot = state.hosts.find((h) => h.name === 'robot-main-2345678');
+    if (!robot) throw new Error('no robot-main-2345678 in the fixtures');
+    robot.consumer = { apiVersion: 'infrastructure.cluster.x-k8s.io/v1alpha1', kind: 'MeshiMachine', namespace: 'default', name: 'example-md-0-abcde' };
+    robot.phase = 'Claimed';
+    const { unmount } = await openHost(ROBOT, { state });
+    expect(screen.getByRole('button', { name: 'Archive…' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Archive…' })).toHaveAttribute('title', 'A claimed host cannot be archived');
+    unmount();
+
+    robot.consumer = null;
+    robot.phase = 'Available';
+    robot.lastOperation = { id: 'op-1', action: 'reboot', state: 'Running', requestedBy: 'token:admin', requestedAt: '2026-12-15T08:00:00Z', startedAt: '2026-12-15T08:00:01Z', finishedAt: null, message: '' };
+    await openHost(ROBOT, { state });
+    expect(screen.getByRole('button', { name: 'Archive…' })).toBeDisabled();
+  });
+
+  it('shows an archived host with its archive, history and Restore, without actions or maintenance', async () => {
+    await openLegacy();
+    const crumbs = screen.getByRole('navigation', { name: 'Breadcrumb' });
+    expect(within(crumbs).getByRole('link', { name: 'Archive' })).toHaveAttribute('href', '/archive');
+    expect(screen.getByTestId('phase-badge')).toHaveTextContent('Archived');
+    const banner = screen.getByTestId('archived-banner');
+    expect(within(banner).getByTestId('archive-reason')).toHaveTextContent('Cancelled at the ISP; the term ends this month');
+    expect(banner).toHaveTextContent('by token:admin');
+    expect(banner).toHaveTextContent('The ISP still lists the server (cancelled).');
+    expect(banner).toHaveTextContent('When archived: €49.00/mo, came Mar 1, 2024');
+    expect(within(banner).getByRole('button', { name: 'Restore legacy-01 (robot-main-2345601)' })).toBeEnabled();
+    expect(screen.queryByRole('group', { name: 'Host actions' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('archive-panel')).not.toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'Maintenance' })).toBeDisabled();
+    expect(screen.getByText('Does not apply to an archived host.')).toBeInTheDocument();
+
+    // Newest first; a failed operation says who asked and why it failed.
+    const entries = within(screen.getByTestId('history-panel')).getAllByTestId('history-entry');
+    expect(entries.map((e) => e.dataset.type)).toEqual(['Archived', 'Operation', 'Phase', 'Discovered']);
+    expect(entries[1]).toHaveTextContent('Power off failed, asked by user:alice');
+    expect(entries[1]).toHaveTextContent('the provider refused the request');
+    expect(entries[0]).toHaveTextContent('Archived by token:admin');
+  });
+
+  it('restores an archived host', async () => {
+    const state = createMockState();
+    const { user } = await openLegacy({ state });
+    await user.click(screen.getByRole('button', { name: 'Restore legacy-01 (robot-main-2345601)' }));
+    await screen.findByText('Host restored');
+    await waitFor(() => expect(screen.queryByTestId('archived-banner')).not.toBeInTheDocument());
+    // The button is gone: the focus goes to the title.
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'legacy-01' })).toHaveFocus());
+    expect(screen.getByTestId('phase-badge')).toHaveTextContent('Available');
+    expect(screen.getByTestId('archive-panel')).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'Host actions' })).toBeInTheDocument();
+    expect(screen.getAllByTestId('history-entry')[0]).toHaveAttribute('data-type', 'Restored');
+    expect(mutations(state)).toEqual([{ method: 'DELETE', path: `${LEGACY_API}/archive`, body: undefined }]);
+  });
+
+  it('shows a viewer an archived host without Restore', async () => {
+    await openLegacy({ token: VIEWER_TOKEN });
+    expect(screen.getByTestId('archived-banner')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Restore/ })).not.toBeInTheDocument();
+  });
+
+  it('says when the account of an archived host was deleted, and offers no restore', async () => {
+    const state = createMockState();
+    state.accounts = state.accounts.filter((a) => a.name !== 'robot-main');
+    await openLegacy({ state });
+    expect(screen.getAllByTestId('account-deleted').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('link', { name: 'robot-main' })).not.toBeInTheDocument();
+    const banner = screen.getByTestId('archived-banner');
+    // Nothing lists the server any more: what the last listing said is all there is.
+    expect(banner).not.toHaveTextContent('The ISP still lists the server');
+    expect(banner).toHaveTextContent('Its account was deleted: the server was last listed Dec 12, 2026');
+    const restore = within(banner).getByRole('button', { name: /^Restore legacy-01/ });
+    expect(restore).toBeDisabled();
+    expect(restore).toHaveAttribute('title', 'Its account was deleted: add the account again to restore the host');
+  });
+
+  it('moves the focus to the banner after archiving', async () => {
+    const state = createMockState();
+    const { user } = await openHost(ROBOT, { state });
+    await user.click(screen.getByRole('button', { name: 'Archive…' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Archive' }));
+    await screen.findByText('Host archived');
+    await waitFor(() => expect(screen.getByTestId('archived-banner')).toHaveFocus());
+  });
+
+  it('goes back to the archive after deleting an archived host', async () => {
+    const state = createMockState();
+    const { user, router } = await openLegacy({ state });
+    await user.click(screen.getByRole('button', { name: 'Delete from inventory' }));
+    const dialog = screen.getByRole('dialog');
+    await user.type(within(dialog).getByRole('textbox'), 'robot-main-2345601');
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    await screen.findByText('Host deleted from the inventory');
+    await waitFor(() => expect(router.state.location.pathname).toBe('/archive'));
+  });
+
+  it('shows the latest ten history entries until asked for all', async () => {
+    const state = createMockState();
+    const legacy = state.hosts.find((h) => h.name === 'robot-main-2345601');
+    if (!legacy) throw new Error('no robot-main-2345601 in the fixtures');
+    legacy.history = Array.from({ length: 12 }, (_, i) =>
+      historyEntry({ time: `2026-12-0${(i % 9) + 1}T0${i % 10}:00:00Z`, type: i % 2 ? 'Phase' : 'Missing', phase: i % 2 ? 'Available' : '' }),
+    );
+    const { user } = await openLegacy({ state });
+    expect(screen.getAllByTestId('history-entry')).toHaveLength(10);
+    await user.click(screen.getByRole('button', { name: 'Show all 12' }));
+    expect(screen.getAllByTestId('history-entry')).toHaveLength(12);
   });
 });

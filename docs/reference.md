@@ -136,7 +136,7 @@ status:
 | `sshKeyRef` | [SecretReference](#secretreference) | | required | A Secret in the account's namespace holding the private key under `ssh-privatekey` ([SSH key Secret](#ssh-key-secret)). |
 | `user` | string | `root` | the API takes at most 64 characters without spaces | The login name. |
 | `port` | integer | `22` | 1 to 65535 | The SSH port. |
-| `auto` | boolean | `false` | | Inspect, without being asked, every host of the account that is listed, on, has an IPv4 address, has had its details read, has no hardware from an inspection yet, is not claimed and has no operation request. The account's syncs ask for these inspections. A host whose last inspection failed is tried again after an hour. |
+| `auto` | boolean | `false` | | Inspect, without being asked, every host of the account that is listed, on, has an IPv4 address, has had its details read, has no hardware from an inspection yet, is not archived, is not claimed and has no operation request. The account's syncs ask for these inspections. A host whose last inspection failed is tried again after an hour. |
 
 ### MeshiAccount status
 
@@ -307,7 +307,7 @@ status:
 | `namespace` | the sync worker | The account's namespace. |
 | `labels` | the sync worker and you | The [system labels](#system-labels), the account's `hostLabels`, and yours. |
 | `annotations` | you, the API, meshi | [`meshi.zhurko.de/operation`](#meshizhurkodeoperation) while an operation request is not done; [`meshi.zhurko.de/host-labels`](#meshizhurkodehost-labels) when the account has `hostLabels`. |
-| `ownerReferences` | the sync worker | The host's account, as its controller ([owner references](#owner-references-and-finalizers)). |
+| `ownerReferences` | the sync worker, the host controller, the API | The host's account, as its controller ([owner references](#owner-references-and-finalizers)). An archived host has none: archiving removes it, restoring adds it back while the account exists. |
 
 ### MeshiHost spec
 
@@ -322,13 +322,14 @@ rest is the operators' and, in step 2, the provisioning controller's.
 | `description` | string | `""` | at most 1024 characters, in Kubernetes and the API; characters, not bytes (`é` is one) | Free text for the operators. |
 | `price` | [PriceSpec](#pricespec) | | all three fields required | The price you pay for the server, set by hand. It wins over `status.price` in the UI, the API and the summary's monthly cost. meshi never writes it. |
 | `since` | string | | a date, `YYYY-MM-DD`, that exists; at most 10 characters | The day the server came to you, set by hand, from your order or contract. It wins over the date of `status.firstSeen`. meshi never writes it. |
-| `consumerRef` | ObjectReference | | | The object that claimed the host for a cluster (a `MeshiMachine`), with `apiVersion`, `kind`, `namespace`, `name`, `uid`, `resourceVersion` and `fieldPath`; replaced as a whole. Set and cleared by step 2's provisioning controller; phase `Claimed`. |
+| `consumerRef` | ObjectReference | | not with `archive` | The object that claimed the host for a cluster (a `MeshiMachine`), with `apiVersion`, `kind`, `namespace`, `name`, `uid`, `resourceVersion` and `fieldPath`; replaced as a whole. Set and cleared by step 2's provisioning controller; phase `Claimed`. |
+| `archive` | [HostArchive](#hostarchive) | | not with `consumerRef` (`an archived host cannot be claimed`) | Set when a person archives the host: a server you gave up. Phase `Archived`; meshi runs no operations on the host and counts it nowhere. Removing it restores the host. See [archiving a host](hosts.md#archiving-a-host). |
 
 ### MeshiHost status
 
 | Field | Type | Description |
 |---|---|---|
-| `phase` | string | `Pending`, `Available`, `Maintenance`, `Claimed` or `Missing`; see [phase](#phase). |
+| `phase` | string | `Archived`, `Missing`, `Claimed`, `Maintenance`, `Pending` or `Available`; see [phase](#phase). |
 | `provider` | [ProviderInfo](#providerinfo) | What the provider's listing says of the server. |
 | `addresses` | [HostAddresses](#hostaddresses) | The server's public addresses. |
 | `power` | string | `on`, `off` or `unknown`; see [power](#power). |
@@ -341,6 +342,7 @@ rest is the operators' and, in step 2, the provisioning controller's.
 | `lastOperation` | [OperationStatus](#operationstatus) | The last operation asked of the host and how it went. |
 | `inspection` | [InspectionStatus](#inspectionstatus) | The state of the SSH inspection; unset before the first one. |
 | `conditions` | list of [Condition](#conditions) | `Listed`, `Described`, `Inspected`; one per type. |
+| `history` | list of [HistoryEntry](#historyentry) | The host's life, oldest first: at most 100 entries; the oldest go first. Only meshi's controllers write it. |
 | `observedGeneration` | integer (int64) | The generation of the spec the status is about. |
 
 ### ProviderInfo
@@ -393,6 +395,60 @@ rules and answers 422 with the field's path. See
 | `amount` | string | required; digits with an optional point and 1 to 6 decimals; at most 9 digits before the point, no leading zero, no sign; at most 16 characters | The amount: `"49"`, `"39.90"`, `"0.0063"`. Quote it in YAML: an unquoted `39.90` is a number, which is refused. The API takes and shows it as a number. |
 | `currency` | string | required; three capital letters | The currency's ISO 4217 code: `EUR`, `USD`. meshi does not convert currencies; the monthly cost has one total per currency. |
 | `period` | string | required; `month` or `hour` | Hourly prices count 730 hours a month. |
+
+### HostArchive
+
+`spec.archive`: who archived the host, when and why, and what it cost
+and since when at that moment. The API's archive route writes it; with
+kubectl you write it yourself (see
+[archiving a host](hosts.md#archiving-a-host)).
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `reason` | string | at most 1024 characters | Why, in the words of whoever archived it; may be empty. |
+| `archivedBy` | string | at most 256 characters | Who: the API writes the principal's name (`user:alice`, `token:admin`). |
+| `archivedAt` | time | required | When. |
+| `price` | [Price](#price) | | The host's price when it was archived: `spec.price` where it was set, else `status.price`. |
+| `priceSource` | string | `manual` or `provider` | Where `price` came from. |
+| `since` | string | a date, `YYYY-MM-DD` | The host's date when it was archived: `spec.since` where it was set, else the date of `status.firstSeen`. |
+| `sinceSource` | string | `manual` or `firstSeen` | Where `since` came from. |
+
+The API keeps `price` and `since` in step when you correct
+`spec.price` or `spec.since` of an archived host.
+
+### HistoryEntry
+
+One entry of `status.history`. The sync worker and the host controller
+append them; nobody else writes the history. meshi's own successful
+refreshes and inspections leave no entry, so that they do not crowd out
+the rest. Nor does a failure of meshi's own refresh or inspection
+right after a failure of the same action asked by meshi: a run of them
+keeps its first entry, even when the message changes;
+`status.lastOperation` (and the condition and event) have the latest.
+
+| Field | Type | Description |
+|---|---|---|
+| `time` | time | When it happened. Required. |
+| `type` | string | What happened, below. Required; a capital letter, then letters, at most 32 characters. Later releases add types. |
+| `phase` | string | The phase after it: `Phase`, `Listed` and `Restored` entries. |
+| `action` | string | The operation's action: `Operation` entries. At most 32 characters. |
+| `state` | string | How the operation ended, `Succeeded` or `Failed`: `Operation` entries. At most 32 characters. |
+| `operationID` | string | The operation request's ID: `Operation` entries. At most 64 characters. |
+| `by` | string | Who asked for the operation, or who archived the host. At most 256 characters. |
+| `message` | string | The operation's message (its first 256 characters), or the reason the host was archived. At most 1024 characters. |
+
+| Type | Written by | When |
+|---|---|---|
+| `Discovered` | either | the first listing had the server, at `status.firstSeen`. A host from an older meshi gets it when meshi first writes its status after the upgrade. |
+| `Phase` | either | the phase changed to `Pending`, `Available`, `Maintenance` or `Claimed`; not for a host's first phase |
+| `Missing` | the sync worker | the account's listing no longer had the server |
+| `Listed` | the sync worker | the listing had it again; `phase` is the phase after (an archived host stays `Archived`) |
+| `Operation` | the host controller | an operation ended, with `action`, `state`, `operationID`, `by` and `message` |
+| `Archived` | either | `spec.archive` was set; `time` is `archivedAt`, `by` and `message` are `archivedBy` and `reason` |
+| `Restored` | either | `spec.archive` was removed; `phase` is the phase after |
+
+"Either" is whichever controller writes the host's status first after
+the change.
 
 ### HostHardware
 
@@ -502,6 +558,7 @@ that applies:
 
 | Phase | When |
 |---|---|
+| `Archived` | `spec.archive` is set |
 | `Missing` | condition `Listed` is `False` |
 | `Claimed` | `spec.consumerRef` is set |
 | `Maintenance` | `spec.maintenance` is `true` |
@@ -1204,15 +1261,19 @@ its objects. The sync worker reports as
 | `MeshiAccount` | `UnsupportedType`, `SecretNotFound`, `SecretUnreadable`, `SecretNotAllowed`, `InvalidSecret`, `BuildFailed` | Warning | the provider could not be built |
 | `MeshiAccount` | `AuthenticationFailed`, `RateLimited`, `ListFailed` | Warning | a listing failed |
 | `MeshiAccount` | `HostsDiscovered` | Normal | a sync found new servers |
-| `MeshiAccount` | `HostsMissing` | Warning | servers are no longer listed |
-| `MeshiHost` | `NotListed` | Warning | the account's listing no longer has the server |
+| `MeshiAccount` | `HostsMissing` | Warning | servers are no longer listed; archived hosts do not count |
+| `MeshiHost` | `NotListed` | Warning | the account's listing no longer has the server; not for an archived host |
+| `MeshiHost` | `Archived` | Normal | the host was archived; the note says by whom and why |
+| `MeshiHost` | `Restored` | Normal | the host was restored from the archive; the note says its phase |
 | `MeshiHost` | `OperationStarted` | Normal | an operation started |
 | `MeshiHost` | `OperationWaiting` | Normal | an operation request waits: for its paused account, or 5 minutes after a rate limit |
 | `MeshiHost` | `OperationSucceeded` | Normal | an operation went through |
-| `MeshiHost` | `OperationFailed` | Warning | an operation failed, was refused, withdrawn (`cancelled`) or interrupted |
+| `MeshiHost` | `OperationFailed` | Warning | an operation failed, was refused, withdrawn (`cancelled`) or interrupted; an operation asked of an archived host fails with `the host is archived` |
 
-`kubectl describe` shows an object's events. Kubernetes keeps events
-for about an hour by default.
+`Archived` and `Restored` come from whichever of the two writes the
+host's new phase first. `kubectl describe` shows an object's events.
+Kubernetes keeps events for about an hour by default. The host's
+[history](#historyentry) keeps longer.
 
 Sign-in records no Kubernetes events: sign-ins, sessions and changes of
 users and bindings go to the [audit log](#audit-events).
@@ -1320,6 +1381,7 @@ the `system-secret` label.
 | Object | Owner | As controller | Deleting the owner |
 |---|---|---|---|
 | `MeshiHost` | its `MeshiAccount` | yes, with `blockOwnerDeletion` | deletes the host |
+| archived `MeshiHost` | none | | leaves it |
 | Secret the API created | the `MeshiAccount` | no | deletes the Secret |
 | Secret you created | none | | leaves it |
 | `meshi-auth-users-<uid>`, `meshi-auth-resets-<uid>` | the `MeshiUser` | no | deletes the Secret |
@@ -1327,6 +1389,16 @@ the `system-secret` label.
 
 The garbage collector of Kubernetes does the deleting. Nothing changes
 at the ISP: the servers stay as they are.
+
+An archived host has no owner, so it outlives its account. Archiving
+through the API removes the owner reference in the same write; for a
+host archived with kubectl, the host controller removes it. The sync
+worker never adds it to an archived host. Restoring through the API
+adds it back in the same write, and is refused (`409`) while the
+account is gone or being deleted. A host restored with kubectl
+(`spec.archive` removed by hand) gets its owner back at the next sync
+that lists its server. An account you add again with the same name
+finds its archived host and leaves it archived.
 
 meshi puts no finalizers on accounts and hosts: deleting them is not
 held up by meshi. A local `MeshiUser` carries the finalizer
@@ -1478,7 +1550,7 @@ shows a line and says what is never recorded.
 | `bootstrap.used` | it was used |
 | `bootstrap.expired` | it expired unused |
 | `access.denied` | a `403`, and a `404` for a namespace the caller cannot read, with permission, namespace and path; CSRF refusals at most 10 per address and minute, then a count |
-| `api.write` | a write to accounts and hosts, done or not: method, path, target, status |
+| `api.write` | a write to accounts and hosts, done or not: method, path, target, status. An archive's `reason` is the reason the person gave; a refused one has the error code. |
 | `api.read` | a read, with `audit.reads: true` only |
 
 ## Metrics
@@ -1533,7 +1605,7 @@ Every error of the API is `{"error": {"code", "message"}}`, with
 | `csrf_header_missing` | 403 | a change without a bearer token and without `X-Meshi-CSRF: 1` |
 | `not_found` | 404 | no such object, or one in a namespace the caller cannot read; a sign-in route while sessions are off |
 | `method_not_allowed` | 405 | a known path, another method; `Allow` names the methods it takes |
-| `conflict` | 409 | already exists, a stale `resourceVersion`, a configuration binding, an operation request that is not done, a claimed host, a paused or missing account, a Secret that is not meshi's, an expired TOTP set-up |
+| `conflict` | 409 | already exists, a stale `resourceVersion`, a configuration binding, an operation request that is not done, a claimed host, an archived host (or, for a restore, one that is not archived), a paused or missing account, a Secret that is not meshi's, an expired TOTP set-up |
 | `last_user_admin` | 409 | the change would leave no enabled user with `access.manage` |
 | `misdirected_host` | 421 | a `Host` meshi does not answer (`--allowed-hosts`) |
 | `invalid` | 422 | validation; the message names the field |

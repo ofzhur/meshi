@@ -34,7 +34,8 @@ become a meshi provider.
   service user, a Hetzner Cloud project token); meshi lists its servers
   in the background, every 15 minutes by default, and keeps one
   `MeshiHost` per server. New servers appear, servers that are gone are
-  marked `Missing`, never deleted behind your back.
+  marked `Missing`, never deleted behind your back. Servers you give up
+  go to an archive, with their record and history, counted nowhere.
 - **Knows the hardware.** CPU, cores, memory and disks from the
   provider's API (Hetzner Cloud server types), from its product catalog
   (Hetzner Robot), or read from the server itself over SSH with a key you
