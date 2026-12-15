@@ -230,7 +230,8 @@ namespaces out:
 A host's page keeps its address, `/hosts/<namespace>/<name>`. The UI
 shows namespaces as soon as you may read accounts or hosts in a
 second namespace, or when meshi runs with `multiNamespace` on. The
-examples on this page show several namespaces.
+screenshots with sign-in sessions show several namespaces, `default`
+and `team-b`; the others show one.
 
 ### The user menu
 
@@ -454,10 +455,10 @@ the safety rails around operations.
 
 ## A host's page
 
-![The page of robot-main-2345672: the last operation, hardware from an SSH inspection with disks and network interfaces, the provider's details, the server's facts, maintenance and the description](images/ui-host.png)
+![The page of nbg-app-01: the last operation, hardware from the Robot catalog with its disks, the provider's details, the server's facts with the price you set, maintenance and the description](images/ui-host.png)
 
 A host's page is `/hosts/<namespace>/<name>`, at the host's object
-name, such as `/hosts/default/robot-main-2345672`. Above it, **Hosts**
+name, such as `/hosts/default/robot-main-2345604`. Above it, **Hosts**
 returns to the list as you left it (**Archive** to the archive, for an
 archived host), followed by the host's namespace (with several) and its
 title.
@@ -495,7 +496,7 @@ right ask meshi for an [operation](hosts.md#operations):
   with the focus on **Cancel**, so a stray Enter does not confirm them.
 - A typed confirmation wants the host's object name, which is unique,
   not its title, which may not be: the dialog says `Type the host's
-  object name robot-main-2345672 to confirm`. Its button stays off
+  object name robot-main-2345604 to confirm`. Its button stays off
   until the name is right.
 - On a claimed host every power action asks, and offers **Force it**.
   Without `hosts.force` in the namespace the power buttons are off and
@@ -573,12 +574,17 @@ brings new provider details and hardware facts with it.
   lists the server and does not say it is cancelled, the dialog warns
   that the ISP may still bill it. Off for a claimed host and while an
   operation is pending or running.
+
+  ![The History, Timeline and Archive panels of nbg-app-01: power off and on, archived and restored, a reboot and a refresh; Since, the date you set, with the badge yours; and Archive…](images/ui-history.png)
+
 - **Remove from inventory**: **Delete from inventory**, after you type
   the host's object name. The server is not touched; if the account still
   lists it, the next sync brings the host back as `Pending`, without
   your labels and description. A claimed host cannot be deleted.
   To keep the record, archive the host instead.
   [Hosts](hosts.md#removing-a-host) has more.
+
+![The page of the archived host staging-nbg-1: who archived it, when and why, that the ISP still lists the server, its price and date when it was archived, and Restore](images/ui-archived-host.png)
 
 An archived host's page says at the top who archived it, when and why,
 whether the ISP still lists the server, and its price and date when it
@@ -623,6 +629,8 @@ account's host labels instead ([hosts](hosts.md#labels)).
 
 ## The archive
 
+![The archive: legacy-web-01, still listed but cancelled, and staging-nbg-1, still listed, each with its ISP, dates, price, who archived it, the reason and Restore](images/ui-archive.png)
+
 The archive (`/archive`) lists the archived hosts of the chosen
 namespace: servers you gave up, kept with their record and history and
 counted nowhere ([archiving a host](hosts.md#archiving-a-host)). Each
@@ -646,7 +654,7 @@ Viewers see the archive without it.
 
 ## Accounts
 
-![The accounts page: cloud-main and robot-main synced, robot-lab failing to sync with HTTP 401](images/ui-accounts.png)
+![The accounts page: cloud-main and robot-main synced, robot-lab not ready because the ISP refused its credentials (HTTP 401)](images/ui-accounts.png)
 
 The accounts page (`/accounts`) has a card per account, in the chosen
 namespace. A card shows:
@@ -665,7 +673,7 @@ namespace. A card shows:
 |---|---|
 | `Synced` | the last sync went through |
 | `Sync failing` | the account is ready, but its last sync failed: the error is on the card |
-| `Not ready` | meshi cannot use the account, for example because its Secret is missing or incomplete: the card says why |
+| `Not ready` | meshi cannot use the account, for example because its Secret is missing or incomplete, or the ISP refused its credentials (HTTP 401): the card says why |
 | `Paused` | no syncs and no operations until it is resumed |
 | `Waiting for first sync` | new; the first sync has not run yet |
 
@@ -695,7 +703,7 @@ each with the ISP's mark and its product:
 
 Then **Next**, and fill in the account:
 
-![Add a Hetzner Cloud account, step two: name, namespace, description, the API token, sync settings and SSH inspection](images/ui-add-account-details.png)
+![Add a Hetzner Cloud account, step two: name, description, the API token, sync settings and SSH inspection](images/ui-add-account-details.png)
 
 - **Name**: lower-case, at most 40 characters. Host names start with
   it (`cloud-lab-100001`).
