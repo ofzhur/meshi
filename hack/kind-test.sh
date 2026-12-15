@@ -114,8 +114,11 @@ api() {
 		sleep 1
 	done
 	[[ $phase == Succeeded || $phase == Failed ]] || fail "the pod $name did not finish in 2 minutes (phase ${phase:-unknown})"
-	kubectl -n "$NS" logs "$name"
-	kubectl -n "$NS" delete pod "$name" --wait=false >/dev/null
+	local out
+	out=$(kubectl -n "$NS" logs "$name") || fail "kubectl logs $name failed"
+	kubectl -n "$NS" delete pod "$name" --wait=false >/dev/null || true
+	[[ $out =~ ^[0-9]{3}$ ]] || fail "the pod $name printed '$out', not a status code"
+	printf '%s' "$out"
 }
 
 token() {

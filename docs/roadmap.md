@@ -1119,7 +1119,7 @@ policies, written in CEL since Kyverno 1.20 retired `ClusterPolicy`
 validate, mutate, generate and delete objects and verify images
 ([policy types](https://github.com/kyverno/website/blob/82cc3559cdfb6637cbfeaf2a41c92920af99df42/src/content/docs/docs/policy-types/overview.md#L12-L22)), and
 it records the results in policy reports
-([reports](https://github.com/kyverno/website/blob/82cc3559cdfb6637cbfeaf2a41c92920af99df42/src/content/docs/docs/guides/reports.md#L10)). It keeps no secrets,
+([reports](https://github.com/kyverno/website/blob/82cc3559cdfb6637cbfeaf2a41c92920af99df42/src/content/docs/docs/guides/reports.md#L8-L10)). It keeps no secrets,
 which is [Vault's](#then-secrets-in-vault) job, and it cannot stop
 anyone reading one: admission control sees writes, not get, list or
 watch
@@ -1129,8 +1129,10 @@ RBAC and Vault decide who reads.
 The idea, optional and off by default, once Vault and the add-ons work:
 
 - **Guardrails in the management cluster.** Policies that come with
-  meshi, for installations that run Kyverno: no Secrets in meshi's
-  namespaces once Vault holds meshi's secrets; meshi's own images only;
+  meshi, for installations that run Kyverno: none of meshi's own
+  Secrets (ISP credentials, SSH keys, sign-in secrets, API tokens) once
+  Vault holds them, while Helm's release records and Cluster API's
+  Secrets stay; meshi's own images only;
   and the checks meshi's API makes today (a claimed host is not
   deleted, system labels stay meshi's) for kubectl and GitOps too, the
   admission webhooks idea above.
@@ -1138,10 +1140,10 @@ The idea, optional and off by default, once Vault and the add-ons work:
   next to the provenance and SBOM it attaches today, so that a policy
   can admit meshi's own images only
   ([image validation](https://github.com/kyverno/website/blob/82cc3559cdfb6637cbfeaf2a41c92920af99df42/src/content/docs/docs/policy-types/image-validating-policy.mdx#L91-L96)).
-- **Evidence for audits.** Policy reports say, per namespace, which
-  objects pass and which fail: evidence for ISO 27001, ISO 27017 and
-  PCI DSS audits, next to Vault's audit log. meshi may show them in its
-  UI.
+- **Evidence for audits.** Policy reports say which objects pass the
+  policies and which fail, as they are now, not as a history: meshi
+  shows them, and keeps or exports them over time as evidence for ISO
+  27001, ISO 27017 and PCI DSS audits, next to Vault's audit log.
 - **On the clusters meshi provisions.** Kyverno as an
   [add-on](#add-ons), with a set of policies per cluster (image
   signatures, required labels, a team's own rules), installed and
@@ -1161,8 +1163,9 @@ Open:
   generated objects and reports. And OPA Gatekeeper, for those who run
   it already?
 - **How to sign.** cosign without keys writes a certificate naming the
-  repository and the workflow into Sigstore's public transparency log,
-  for good
+  repository and the workflow
+  ([Fulcio](https://github.com/sigstore/fulcio/blob/a804507cf0b2b7fa39975465da034caf4a0d32e3/config/identity/config.yaml#L299-L322))
+  into Sigstore's public transparency log, for good
   ([cosign](https://github.com/sigstore/cosign/blob/0958676c7dda55b65384b38942fa787780d22e15/README.md#L95-L100)),
   which matters while the repository is private. GitHub's artifact
   attestations in a private repository use GitHub's Sigstore instance,
@@ -1172,8 +1175,8 @@ Open:
 - **Which policies come with meshi**, and whether they start in audit
   mode or enforce.
 - **No generated Secrets.** Copying Secrets with a policy needs
-  Kyverno's controllers to be allowed Secrets, which its defaults leave
-  out
+  Kyverno's background controller to be allowed Secrets, which its
+  defaults leave out
   ([Kyverno](https://github.com/kyverno/website/blob/82cc3559cdfb6637cbfeaf2a41c92920af99df42/src/content/docs/docs/installation/customization.md#L269)), and
   spreads copies of them; meshi's policies make none.
 

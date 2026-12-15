@@ -323,7 +323,10 @@ failure. It does not run:
 - for a pull request that changes only documentation: files under
   `docs/`, Markdown files and `LICENSE` (a change to the chart's README,
   which `make chart-docs` writes, still runs it);
-- on pushes to `main`: what merges was checked on its pull request.
+- on pushes to `main`. Each pull request was checked against `main` as
+  it was at its last push, so two that pass alone can still break `main`
+  together; the next pull request's Check, or the full checks run on
+  `main` after a series of merges, shows it.
 
 `.github/workflows/full.yml`, the full checks, runs that job and the
 rest:
@@ -346,8 +349,11 @@ $ gh workflow run full.yml --ref <branch>
 ```
 
 Run them on a pull request that changes the UI's flows, sign-in, the
-chart's installation or the `Dockerfile`, before it merges. A release
-runs them before it publishes anything ([releasing](#releasing)).
+chart's installation, the `Dockerfile`, or the workflows and the actions
+they use (Dependabot's updates of the actions included), before it
+merges. A release runs them before it publishes anything
+([releasing](#releasing)); the actions only a release uses run only
+there, so a pre-release tag (`vX.Y.Z-rc.N`) tries them first.
 
 The caches of Go modules and builds and of npm packages that a run on
 `main` saves serve every pull request; those a pull request saves serve

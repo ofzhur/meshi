@@ -11,8 +11,8 @@
 #
 # Kept small, because each run costs minutes: it skips draft pull
 # requests and pull requests that change only documentation, and nothing
-# runs on pushes to main, whose commits were checked on their pull
-# requests. The longer checks (Helm 3, the install into kind, the
+# runs on pushes to main: each pull request was checked against main as
+# it was at its last push. The longer checks (Helm 3, the install into kind, the
 # multi-arch image, the UI's end-to-end tests, fuzzing) are in full.yml,
 # which runs on request and before each release, and calls this
 # workflow too.

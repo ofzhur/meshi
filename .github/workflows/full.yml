@@ -142,8 +142,10 @@ jobs:
 
   docker:
     name: Image
-    # A release builds and pushes the same image right after these checks.
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    # Not in a release (release.yml runs on a tag push, and the called
+    # workflow sees that event), which builds and pushes the same image
+    # right after these checks. A run on request builds it, on a tag too.
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
