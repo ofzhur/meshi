@@ -1366,7 +1366,8 @@ values ([the chart](helm.md#the-deployment)); `extraArgs` adds more.
 | `--leader-elect` | `false` | elect a leader among the replicas; only the leader runs the controllers (the chart turns it on) |
 | `--leader-election-namespace` | the pod's namespace | the namespace of the leader election Lease |
 | `--watch-namespaces` | all | comma-separated namespaces to watch for accounts and hosts |
-| `--default-namespace` | `default`, or the first of `--watch-namespaces` | the namespace of new accounts that name none (the UI preselects it) |
+| `--default-namespace` | `default`, or the first of `--watch-namespaces` | the namespace of meshi's accounts and hosts: new accounts that name none go there |
+| `--multi-namespace` | `false` | show namespaces in the UI even while accounts and hosts are in one. Without it, the UI shows them once `--watch-namespaces` names several, or once the accounts and hosts a person may read are in several namespaces. `GET /api/v1/info` reports the result per person as `multiNamespace`. Changes no permission |
 | `--default-sync-interval` | `15m` | the sync interval of accounts that set none; at least `1m` |
 | `--max-concurrent-operations` | `4` | host operations that run at once |
 | `--auth-mode` | `token` | `token`, or `none` (every request is an admin's; only behind an authenticating proxy) |

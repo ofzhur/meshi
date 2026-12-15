@@ -191,12 +191,13 @@ Every page has the same bar at the top:
 - **Hosts** and **Accounts**, the two lists. The logo goes to the
   hosts too. **Administration** follows for a user-admin
   ([administration](#administration)).
-- **Namespace**: `All namespaces` or one of them. The list holds the
-  namespaces you may read: with access to all of them, the manager's
-  default namespace and every namespace that has accounts or hosts. The
-  choice is in the page's address (`?namespace=default`) and stays as
-  you move between pages; choosing another namespace on a host's page
-  goes back to the hosts list.
+- **Namespace**, once you work with several
+  ([one namespace](#one-namespace)): `All namespaces` or one of them.
+  The list holds the namespaces you may read: with access to all of
+  them, the manager's default namespace and every namespace that has
+  accounts or hosts. The choice is in the page's address
+  (`?namespace=default`) and stays as you move between pages; choosing
+  another namespace on a host's page goes back to the hosts list.
 - The live indicator: whether changes arrive as they happen
   ([live updates](#live-updates)).
 - `read-only`, when you may change nothing in any namespace (a viewer).
@@ -204,6 +205,32 @@ Every page has the same bar at the top:
   [footer](#the-footer).
 - With a token kept in the tab: the token's role, `admin` or `viewer`,
   and **Sign out**. With a session: the user menu.
+
+### One namespace
+
+meshi keeps accounts and hosts in one namespace unless you want more
+([install](install.md#one-namespace-or-several)). While all the
+accounts and hosts you may read are in one namespace, the UI leaves
+namespaces out:
+
+- the top bar has no **Namespace** list, and the pages ignore
+  `?namespace=` in their address;
+- adding an account asks for no namespace: it goes into the default
+  one (or the one where you may add accounts, if that is another);
+- account cards, the hosts table, a host's page and its path above the
+  title show no namespace; the `read-only` badge names none, and your
+  roles in the user menu leave out "in all namespaces" (a role in
+  named namespaces keeps them: `operator in default`);
+- the **Role bindings** and **Roles** pages leave out their
+  **Namespaces** column (**Role bindings** keeps it while a binding
+  names namespaces);
+- a role binding made in the UI is for every namespace, also those
+  added later ([authentication](authentication.md#bindings-when-meshi-has-one-namespace)).
+
+A host's page keeps its address, `/hosts/<namespace>/<name>`. The UI
+shows namespaces as soon as you may read accounts or hosts in a
+second namespace, or when meshi runs with `multiNamespace` on. The
+examples on this page show several namespaces.
 
 ### The user menu
 
@@ -425,7 +452,7 @@ the safety rails around operations.
 A host's page is `/hosts/<namespace>/<name>`, at the host's object
 name, such as `/hosts/default/robot-main-2345672`. Above it, **Hosts**
 returns to the list as you left it, followed by the host's namespace
-and its title.
+(with several) and its title.
 
 The header shows the host's title (the server's name, or the object's
 name where that is empty), its phase, power and the status the
@@ -502,8 +529,8 @@ brings new provider details and hardware facts with it.
 - **Conditions**: type, status, reason, message and since when.
 - **Server**: the addresses and server ID (each with a copy button),
   the server's name, account, provider (the ISP and its product), kind,
-  product, location, architecture, price and namespace, and the
-  cluster machine that claimed it, if any.
+  product, location, architecture, price, the namespace (with
+  several), and the cluster machine that claimed it, if any.
 - **Operations**: the **Maintenance** switch, which applies at once,
   and the **Description**, notes for the operators. Type and choose
   **Save description**, or **Cancel**.
@@ -557,7 +584,8 @@ The accounts page (`/accounts`) has a card per account, in the chosen
 namespace. A card shows:
 
 - the ISP's mark, the name, the state, the ISP and its product
-  (`Hetzner Robot`) and the namespace, and the description;
+  (`Hetzner Robot`), the namespace (with several), and the
+  description;
 - the last sync's error, when there is one;
 - **Hosts** (a link to the account's hosts), **Last sync**,
   **Interval** and **Last attempt**;
@@ -602,10 +630,12 @@ Then **Next**, and fill in the account:
 
 - **Name**: lower-case, at most 40 characters. Host names start with
   it (`cloud-lab-100001`).
-- **Namespace**: the one chosen in the top bar, or the manager's
-  default namespace when all are shown. It must be one where you hold
-  `accounts.write`; the field says which those are. meshi refuses
-  accounts in its own namespace while sign-in sessions are on.
+- **Namespace**, with several namespaces only: the one chosen in the
+  top bar, or the manager's default namespace when all are shown. It
+  must be one where you hold `accounts.write`; the field says which
+  those are. meshi refuses accounts in its own namespace while sign-in
+  sessions are on. With one namespace, the account goes into the
+  default one.
 - **Description**: free text, optional.
 - **Credentials**: **Enter them** (Robot: the web service user's login
   and password; Cloud: a project API token), and meshi keeps them in
@@ -724,8 +754,8 @@ states](authentication.md#user-states) have the details.
 ![The role bindings: those from the configuration with a lock and read-only, and those made in meshi with Edit and delete, each with its role, namespaces, subjects and expiry](images/ui-admin-role-bindings.png)
 
 `/admin/role-bindings` lists the bindings: name and description, role,
-namespaces, subjects, where the binding comes from, and when it
-expires.
+namespaces (with several, or where a binding names them), subjects,
+where the binding comes from, and when it expires.
 
 - **Source** `configuration`: from the Helm values or `auth.yaml`. The
   UI shows it read-only; change it there.
@@ -747,7 +777,11 @@ opens the dialog:
 - **Role**: `viewer`, `operator`, `admin` or `user-admin`, with what it
   allows.
 - **Namespaces**: **All**, or **These** with their names. `user-admin`
-  needs **All**.
+  needs **All**. With one namespace the dialog leaves this out, and a
+  new binding is for all namespaces, also those added later
+  ([authentication](authentication.md#bindings-when-meshi-has-one-namespace)).
+  It shows them still for a role you hold in some namespaces only, and
+  starts with those.
 - **Subjects**, with **Add subject**: a `User` (meshi's user name), a
   `Group`, an `Email` or a `Subject` of an identity provider. The
   dialog warns when the provider cannot match it: Google sends no
@@ -805,9 +839,9 @@ has more.
 
 ### Roles and Settings
 
-`/admin/roles` lists the four roles with their permissions, and what
-each permission allows ([roles and
-permissions](authentication.md#roles-and-permissions)).
+`/admin/roles` lists the four roles with their permissions, what each
+permission allows, and, with several namespaces, where each role
+applies ([roles and permissions](authentication.md#roles-and-permissions)).
 
 `/admin/settings` shows the sign-in settings; the UI only shows them,
 they are changed in the Helm values or `auth.yaml`:

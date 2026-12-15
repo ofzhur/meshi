@@ -6,7 +6,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import type { HostDetail } from '../../api/types';
-import { createMockState, mutations, takeUpOperation, VIEWER_TOKEN } from '../../test/mockApi';
+import { createMockState, mutations, oneNamespaceState, takeUpOperation, VIEWER_TOKEN } from '../../test/mockApi';
 import { renderApp } from '../../test/render';
 import { server } from '../../test/server';
 
@@ -556,5 +556,34 @@ describe('host page with permissions per namespace', () => {
       expect(screen.getAllByText('read-only').length).toBeGreaterThan(0);
       unmount();
     }
+  });
+});
+
+describe('host page with one namespace in use', () => {
+  it('keeps the namespace in its address but leaves it out of the breadcrumb, the links and the details', async () => {
+    const { router } = await openHost(ROBOT, { state: oneNamespaceState() });
+    expect(router.state.location.pathname).toBe(ROBOT);
+    const crumbs = screen.getByRole('navigation', { name: 'Breadcrumb' });
+    expect(crumbs).toHaveTextContent(/^Hostsworker-07$/);
+    expect(within(crumbs).queryByText('default')).not.toBeInTheDocument();
+    for (const link of screen.getAllByRole('link', { name: 'robot-main' })) {
+      expect(link).toHaveAttribute('href', '/?account=robot-main');
+    }
+    const overview = screen.getByTestId('overview-panel');
+    expect(within(overview).queryByText('Namespace')).not.toBeInTheDocument();
+  });
+
+  it('shows the namespace with several in use', async () => {
+    await openHost(ROBOT);
+    expect(screen.getByRole('navigation', { name: 'Breadcrumb' })).toHaveTextContent(/^Hostsdefaultworker-07$/);
+    for (const link of screen.getAllByRole('link', { name: 'robot-main' })) {
+      expect(link).toHaveAttribute('href', '/?namespace=default&account=robot-main');
+    }
+    expect(within(screen.getByTestId('overview-panel')).getByText('Namespace')).toBeInTheDocument();
+  });
+
+  it('says a host is gone by its name alone', async () => {
+    renderApp({ path: '/hosts/default/robot-main-9999999', state: oneNamespaceState() });
+    expect(await screen.findByText('robot-main-9999999 is not in the inventory (any more).')).toBeInTheDocument();
   });
 });

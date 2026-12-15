@@ -79,6 +79,9 @@ spec:
             {{- with .Values.watchNamespaces }}
             - --watch-namespaces={{ join "," . }}
             {{- end }}
+            {{- if .Values.multiNamespace }}
+            - --multi-namespace
+            {{- end }}
             - --default-sync-interval={{ .Values.defaultSyncInterval }}
             - --max-concurrent-operations={{ .Values.maxConcurrentOperations }}
             - --auth-mode={{ $auth.mode }}

@@ -2096,7 +2096,7 @@ components:
             $ref: "#/components/schemas/BelowFloor"
     Info:
       type: object
-      required: [version, role, authMode, defaultNamespace, namespaces, readOnly, principal, auth]
+      required: [version, role, authMode, defaultNamespace, namespaces, multiNamespace, readOnly, principal, auth]
       properties:
         version:
           type: string
@@ -2117,6 +2117,14 @@ components:
             else those it holds inventory.read in.
           items:
             type: string
+        multiNamespace:
+          type: boolean
+          description: |
+            The UI shows namespaces: meshi runs with --multi-namespace, watches
+            more than one namespace, or accounts or hosts are in more than one
+            of the namespaces the caller reads (inventory.read); the others do
+            not count. False: everything the caller sees is in one namespace.
+            It changes nothing the API takes or answers.
         readOnly:
           type: boolean
           description: The caller holds no permission that changes anything, in any namespace.

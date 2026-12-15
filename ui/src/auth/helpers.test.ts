@@ -176,6 +176,16 @@ describe('principal', () => {
       ]),
     ).toBe('admin in all namespaces; operator in lab, test; viewer in default');
     expect(rolesSummary([])).toBe('No role');
+    // With one namespace in use, all namespaces go without saying.
+    expect(
+      rolesSummary(
+        [
+          { role: 'user-admin', namespaces: ['*'] },
+          { role: 'viewer', namespaces: ['lab'] },
+        ],
+        false,
+      ),
+    ).toBe('user-admin; viewer in lab');
   });
 
   it("keeps a person's own sessions out of everyone's", () => {

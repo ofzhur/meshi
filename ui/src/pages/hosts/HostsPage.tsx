@@ -23,7 +23,7 @@ import {
   toggleValue,
   type PageFilters,
 } from '../../lib/hostFilters';
-import { rememberHostsSearch, useNamespace, withNamespace } from '../../lib/namespace';
+import { rememberHostsSearch, useMultiNamespace, useNamespace, withNamespace } from '../../lib/namespace';
 import { loadLocal, objectKey, saveLocal } from '../../lib/util';
 import { BulkActions } from './BulkActions';
 import { DEFAULT_VISIBILITY } from './columns';
@@ -44,6 +44,7 @@ function pageFromParam(v: string | null): number {
 export function HostsPage() {
   const auth = useAuth();
   const [ns] = useNamespace();
+  const multi = useMultiNamespace();
   // The selection is for the bulk actions: a host has a checkbox where
   // they may change it or run operations on it.
   const selectable = BULK_PERMISSIONS.some((p) => canInList(auth, p, ns));
@@ -140,7 +141,7 @@ export function HostsPage() {
             {readOnlyHere(auth, HOST_WRITE_PERMISSIONS, ns) && <ReadOnlyBadge what="hosts" namespace={ns} />}
           </div>
           <p className="text-xs text-muted">
-            Servers of the ISP accounts{ns ? ` in namespace ${ns}` : ' in all namespaces'}
+            Servers of the ISP accounts{ns ? ` in namespace ${ns}` : multi ? ' in all namespaces' : ''}
           </p>
         </div>
         {hosts.data && (

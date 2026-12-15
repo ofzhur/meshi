@@ -422,6 +422,25 @@ takes a name that a `User` subject already names: that binding was
 written for someone else, and the new user gets the name with
 `-<hash>` appended.
 
+### Bindings when meshi has one namespace
+
+While meshi's accounts and hosts are in one namespace, the UI leaves
+namespaces out ([install](install.md#one-namespace-or-several)). The
+binding dialog then offers no choice of namespaces: a binding made
+there is for every namespace (`namespaces: ["*"]`). Such a binding
+also covers namespaces added later: once accounts are in a second
+namespace, the people it names hold the role there too.
+
+To keep a role to some namespaces, name them in the binding: with
+kubectl, through the API, or in the UI with `multiNamespace` on. A
+binding that names namespaces keeps them, and the dialog shows them
+when you edit it.
+
+You can give only what you hold ([rule 1](#rules-for-changing-access)).
+When you hold a role in some namespaces only, such as `operator` in
+`default`, the dialog shows the namespaces for that role and starts a
+new binding with those where you hold it.
+
 ### Rules for changing access
 
 These hold for every change through the UI or the API:

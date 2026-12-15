@@ -57,6 +57,7 @@ flags of [the design](design.md#flags-meshi):
 --leader-election-namespace=$(POD_NAMESPACE)
 --default-namespace=...              defaultNamespace, else the first watched namespace, else default
 --watch-namespaces=a,b               watchNamespaces, when set
+--multi-namespace                    multiNamespace, when true
 --default-sync-interval=15m          defaultSyncInterval
 --max-concurrent-operations=4        maxConcurrentOperations
 --auth-mode=token                    api.auth.mode
@@ -454,7 +455,7 @@ with its type and default; `make chart-docs` writes it from
 | `nameOverride`, `fullnameOverride`, `commonLabels` | the objects' names and labels: [What it renders](#what-it-renders) |
 | `image.repository`, `image.tag`, `image.digest`, `image.pullPolicy`, `imagePullSecrets` | [The Deployment](#the-deployment) |
 | `replicaCount`, `leaderElection.enabled` | [The Deployment](#the-deployment); the API and the UI run in every replica, the sync worker and the operations in the leader only |
-| `watchNamespaces`, `defaultNamespace`, `defaultSyncInterval`, `maxConcurrentOperations`, `extraArgs`, `extraEnv` | [The Deployment](#the-deployment) and [Flags](reference.md#flags) |
+| `watchNamespaces`, `defaultNamespace`, `multiNamespace`, `defaultSyncInterval`, `maxConcurrentOperations`, `extraArgs`, `extraEnv` | [The Deployment](#the-deployment) and [Flags](reference.md#flags); `multiNamespace`: [One namespace or several](install.md#one-namespace-or-several) |
 | `api.auth.mode`, `api.auth.existingSecret`, `api.auth.allowUnrestrictedNone`, `api.auth.proxyUserHeader`, `api.auth.tokens.enabled`, `api.auth.tokens.uiSignIn` | [The API tokens](#the-api-tokens) and [Sign-in methods](authentication.md#sign-in-methods) |
 | `api.allowedHosts`, `api.trustedProxies` | `--allowed-hosts` and `--trusted-proxies`: [The Host check](security.md#the-host-check), [Turning sign-in on](authentication.md#turning-sign-in-on) |
 | `api.auth.publicURL`, `api.auth.existingConfigMap` | [Sign-in](#sign-in) |

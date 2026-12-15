@@ -67,6 +67,43 @@ test('the footer links to the project and names its author', async ({ page }) =>
   await expect(source).toHaveAttribute('rel', 'noopener noreferrer');
 });
 
+test('with every account in one namespace the UI leaves namespaces out', async ({ page }) => {
+  // The dev server of this suite keeps its accounts in default only.
+  const info = await page.request.get('/api/v1/info', { headers: { Authorization: `Bearer ${ADMIN_TOKEN}` } });
+  expect(((await info.json()) as { multiNamespace: boolean }).multiNamespace).toBe(false);
+
+  await hostRows(page);
+  await expect(page.getByRole('combobox', { name: 'Namespace' })).toHaveCount(0);
+
+  // A namespace in the address changes nothing.
+  await page.goto('/?namespace=elsewhere');
+  await hostRows(page);
+  await expect(page.getByTestId('hosts-total')).not.toHaveText('0');
+
+  // A host keeps its address, but its page names no namespace.
+  const worker = hostLink(page, { namespace: 'default', name: 'robot-demo-2345601' });
+  await worker.click();
+  await expect(page).toHaveURL((u) => u.pathname === '/hosts/default/robot-demo-2345601');
+  const breadcrumb = page.getByRole('navigation', { name: 'Breadcrumb' });
+  await expect(breadcrumb).toContainText('fsn-worker-01');
+  await expect(breadcrumb).not.toContainText('default');
+  await expect(page.getByText('Namespace', { exact: true })).toHaveCount(0);
+
+  // Nor do the account cards, and adding an account asks for none.
+  await page.getByRole('link', { name: 'Accounts', exact: true }).click();
+  const card = page.getByTestId('account-card').first();
+  await expect(card).toBeVisible();
+  await expect(card).not.toContainText('· default');
+  await page.getByRole('button', { name: 'Add account' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('radio', { name: /Hetzner Cloud/ }).check();
+  await dialog.getByRole('button', { name: 'Next' }).click();
+  await expect(dialog.getByRole('textbox', { name: 'Name', exact: true })).toBeVisible();
+  await expect(dialog.getByLabel('Namespace')).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
+});
+
 test('search narrows the table and clearing it brings the hosts back', async ({ page }) => {
   const rows = await hostRows(page);
   await settled(page);

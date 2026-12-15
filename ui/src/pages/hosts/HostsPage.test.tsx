@@ -8,7 +8,8 @@ import { describe, expect, it } from 'vitest';
 import { applyHostEvent } from '../../api/live';
 import { toHost } from '../../api/queries';
 import type { PermissionMap, Session } from '../../api/types';
-import { createMockState, mutations, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
+import { createMockState, mutations, oneNamespaceState, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
+import { TOTP_CODE } from '../../test/mockAuth';
 import { renderApp } from '../../test/render';
 
 /** The host link of a row: its text is the title, its data attributes say which host it is. */
@@ -735,5 +736,80 @@ describe('hosts page with permissions per namespace', () => {
     renderApp({ state, signedInAs: 'bob' });
     expect(await screen.findByText('No hosts yet')).toBeInTheDocument();
     expect(await screen.findByRole('link', { name: 'See the accounts' })).toHaveAttribute('href', '/accounts');
+  });
+});
+
+describe('hosts page with one namespace in use', () => {
+  it('has no namespace switcher and names no namespace', async () => {
+    renderApp({ state: oneNamespaceState() });
+    await waitForRows(4);
+    expect(screen.queryByRole('combobox', { name: 'Namespace' })).not.toBeInTheDocument();
+    expect(screen.getByText('Servers of the ISP accounts')).toBeInTheDocument();
+    // Host URLs keep the namespace; the link's title does not name it.
+    const link = within(row('robot-main-2345678')).getByRole('link', { name: 'worker-07' });
+    expect(link).toHaveAttribute('href', '/hosts/default/robot-main-2345678');
+    expect(link).toHaveAttribute('title', 'robot-main-2345678');
+  });
+
+  it('ignores a namespace in the address, which it has no switcher to undo', async () => {
+    const { router } = renderApp({ state: oneNamespaceState(), path: '/?namespace=lab' });
+    await waitForRows(4);
+    expect(router.state.location.search).toBe('?namespace=lab');
+  });
+
+  it('shows the switcher with --multi-namespace', async () => {
+    const state = oneNamespaceState();
+    state.multiNamespace = true;
+    renderApp({ state });
+    await waitForRows(4);
+    expect(screen.getByRole('combobox', { name: 'Namespace' })).toHaveValue('');
+    expect(screen.getByText('Servers of the ISP accounts in all namespaces')).toBeInTheDocument();
+  });
+
+  it('counts only the namespaces the person reads: one of two is one', async () => {
+    const state = createMockState();
+    state.auth.users.push({
+      name: 'lina',
+      displayName: 'Lina Example',
+      method: 'local',
+      password: 'lina-password-1',
+      totp: TOTP_CODE,
+      recoveryCodes: [],
+      mustChangePassword: false,
+      disabled: false,
+      roles: [{ role: 'operator', namespaces: ['lab'], bindings: ['lab-operators'] }],
+    });
+    renderApp({ state, signedInAs: 'lina' });
+    await waitForRows(1);
+    expect(rowNames()).toEqual(['robot-lab-777001']);
+    expect(screen.queryByRole('combobox', { name: 'Namespace' })).not.toBeInTheDocument();
+  });
+
+  it('names no namespace in the hosts a bulk action leaves out', async () => {
+    const state = oneNamespaceState();
+    const claimed = state.hosts.find((h) => h.name === 'robot-main-2345678');
+    if (!claimed) throw new Error('no robot-main-2345678 in the fixtures');
+    claimed.consumer = { apiVersion: 'infrastructure.cluster.x-k8s.io/v1beta2', kind: 'MeshiMachine', namespace: 'cluster-a', name: 'md-0-abc' };
+    claimed.phase = 'Claimed';
+    state.auth.users.push({
+      name: 'opal',
+      displayName: 'Opal Example',
+      method: 'local',
+      password: 'opal-password-1',
+      totp: TOTP_CODE,
+      recoveryCodes: [],
+      mustChangePassword: false,
+      disabled: false,
+      roles: [{ role: 'operator', namespaces: ['default'], bindings: ['operators'] }],
+    });
+    const { user } = renderApp({ state, signedInAs: 'opal' });
+    await waitForRows(4);
+    await user.click(screen.getByRole('checkbox', { name: 'Select worker-07 (robot-main-2345678)' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select db-01 (robot-main-2345679)' }));
+    const bar = screen.getByRole('toolbar', { name: 'Bulk actions' });
+    await user.click(within(bar).getByRole('button', { name: 'Power' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Reboot…' }));
+    const dialog = screen.getByRole('dialog', { name: 'Reboot 1 host?' });
+    expect(within(dialog).getByRole('list', { name: 'Skipped hosts' })).toHaveTextContent(/^1 claimed host skipped: no permission hosts\.force$/);
   });
 });

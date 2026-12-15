@@ -435,7 +435,8 @@ HMAC under the keyring's `audit-name` subkey.
 | `--leader-elect` | false | leader election (the Helm chart turns it on) |
 | `--leader-election-namespace` | | where the lease is; in-cluster: the pod's namespace |
 | `--watch-namespaces` | all | comma-separated namespaces to watch |
-| `--default-namespace` | `default`, or the first of `--watch-namespaces` | the namespace of new accounts that name none (the UI preselects it) |
+| `--default-namespace` | `default`, or the first of `--watch-namespaces` | the namespace of meshi's accounts and hosts: new accounts that name none go there |
+| `--multi-namespace` | false | the UI shows namespaces even while accounts and hosts are in one; without it, only once they are in several or `--watch-namespaces` names several |
 | `--default-sync-interval` | `15m` | an account's syncInterval when it sets none |
 | `--max-concurrent-operations` | `4` | host operations at once |
 | `--auth-mode` | `token` | `token` or `none` |

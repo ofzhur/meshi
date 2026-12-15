@@ -34,6 +34,7 @@ export function info(role: 'admin' | 'viewer' = 'admin'): Info {
     authMode: 'token',
     defaultNamespace: 'default',
     namespaces: ['default', 'lab'],
+    multiNamespace: true,
     readOnly: role === 'viewer',
   };
 }

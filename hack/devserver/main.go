@@ -90,6 +90,8 @@ type config struct {
 	uiDir       string
 	verbose     bool
 	noMeshi     bool
+	// multiNamespace is meshi's --multi-namespace.
+	multiNamespace bool
 	// auth is authToken, authAll or authNone.
 	auth string
 	// publicURL is auth.yaml's publicURL with --auth=all; empty: meshi's
@@ -154,6 +156,7 @@ func parseFlags(args []string, stderr io.Writer) (cfg config, code int) {
 	fs.StringVar(&cfg.viewerToken, "viewer-token", "dev-viewer-token-for-local-development-only", "the API's viewer token; empty turns the role off")
 	fs.StringVar(&cfg.uiDir, "ui-dir", "", "serve the UI from this directory (a build, ui/dist) instead of the one embedded at compile time")
 	fs.BoolVar(&cfg.verbose, "v", false, "log the controllers' and the providers' details")
+	fs.BoolVar(&cfg.multiNamespace, "multi-namespace", false, "meshi's --multi-namespace: the UI shows namespaces although the demo accounts are in one (--auth=all adds team-b, which shows them anyway)")
 	fs.BoolVar(&cfg.noMeshi, "no-meshi", false, "run the stack without meshi (the API server, the fakes, the demo accounts), to run meshi yourself against its kubeconfig")
 	fs.StringVar(&cfg.auth, "auth", authToken, "sign-in: token (the shared tokens, as in a quick start), all (sign-in sessions: fake identity providers, local users and role bindings, with the shared tokens) or none (auth mode none, behind a proxy that names the person)")
 	fs.StringVar(&cfg.publicURL, "public-url", "", "--auth=all: meshi's publicURL, where sign-in sessions are (default http://127.0.0.1:<port>; http://localhost:5173 through the UI's Vite dev server)")
@@ -311,6 +314,7 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 	mopts.HealthProbeBindAddress = "0"
 	mopts.MetricsBindAddress = "0"
 	mopts.DefaultNamespace = namespace
+	mopts.MultiNamespace = cfg.multiNamespace
 	mopts.DefaultSyncInterval = syncInterval
 	mopts.UIDir = cfg.uiDir
 	mopts.Logger = ctrl.Log.WithName("meshi")

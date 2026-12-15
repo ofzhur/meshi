@@ -82,6 +82,8 @@ test('a user-admin makes a user and binds a role in one namespace; the user sees
   operator = user;
   await expect(page.getByTestId('role-badge')).toHaveText('operator');
   await expect(page.getByRole('link', { name: 'Administration' })).toHaveCount(0);
+  // Bound in default alone, the user reads one namespace: the UI shows none.
+  await expect(page.getByRole('combobox', { name: 'Namespace' })).toHaveCount(0);
 
   const hosts = await page.request.get('/api/v1/hosts');
   expect(hosts.status()).toBe(200);

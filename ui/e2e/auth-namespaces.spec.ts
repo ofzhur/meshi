@@ -21,8 +21,11 @@ test('an operator in one namespace and viewer in another acts only where the ope
   await expect(page.getByTestId('role-badge')).toHaveText('operator');
   await expect(page.getByRole('link', { name: 'Administration' })).toHaveCount(0);
 
-  const info = (await (await page.request.get('/api/v1/info')).json()) as { namespaces: string[] };
+  // She reads accounts and hosts in two namespaces: the UI shows them.
+  const info = (await (await page.request.get('/api/v1/info')).json()) as { namespaces: string[]; multiNamespace: boolean };
   expect(info.namespaces).toEqual(expect.arrayContaining(['default', TEAM_NAMESPACE]));
+  expect(info.multiNamespace).toBe(true);
+  await expect(page.getByRole('combobox', { name: 'Namespace' })).toBeVisible();
 
   const hosts = ((await (await page.request.get('/api/v1/hosts')).json()) as { items: Host[] }).items;
   const own = hosts.find((h) => h.namespace === 'default');

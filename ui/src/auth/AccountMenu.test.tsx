@@ -5,7 +5,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import type userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import { ADMIN_TOKEN, createMockState, mutations, VIEWER_TOKEN, type MockState } from '../test/mockApi';
+import { ADMIN_TOKEN, createMockState, mutations, oneNamespaceState, VIEWER_TOKEN, type MockState } from '../test/mockApi';
 import { otherSessions, renderAdmin } from '../test/mockAdminApi';
 import { signInAs, TOTP_CODE, TOTP_SECRET } from '../test/mockAuth';
 import { renderApp } from '../test/render';
@@ -54,6 +54,15 @@ describe('the account menu', () => {
     expect(menu).not.toHaveTextContent(/browser|agent/i);
     // The token-mode sign-out button is not there.
     expect(screen.queryByRole('button', { name: 'Sign out' })).not.toBeInTheDocument();
+  });
+
+  it('names no namespace in the roles with one namespace in use', async () => {
+    const { user } = renderApp({ signedInAs: 'alice', state: oneNamespaceState() });
+    await hostsHeading();
+    expect(within(screen.getByTestId('user-menu')).getByTestId('role-badge')).toHaveAttribute('title', 'user-admin; admin');
+    const menu = await openMenu(user);
+    expect(menu).toHaveTextContent('user-admin; admin');
+    expect(menu).not.toHaveTextContent('namespaces');
   });
 
   it('offers no password to a provider user', async () => {

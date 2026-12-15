@@ -47,9 +47,19 @@ export function namespacesText(namespaces: readonly string[]): string {
   return namespaces.join(', ');
 }
 
-/** "admin in all namespaces", "operator in lab". */
-export function grantText(g: Pick<RoleGrant, 'role' | 'namespaces'>): string {
-  return `${g.role} in ${namespacesText(g.namespaces)}`;
+/**
+ * Where a role or permission applies, to follow its name: " in all
+ * namespaces", " in lab". With one namespace in use (multi false), all
+ * namespaces go without saying: "".
+ */
+export function inNamespaces(namespaces: readonly string[], multi = true): string {
+  if (!multi && (namespaces.length === 0 || namespaces.includes(ALL_NAMESPACES))) return '';
+  return ` in ${namespacesText(namespaces)}`;
+}
+
+/** "admin in all namespaces", "operator in lab"; "admin" with one namespace in use. */
+export function grantText(g: Pick<RoleGrant, 'role' | 'namespaces'>, multi = true): string {
+  return `${g.role}${inNamespaces(g.namespaces, multi)}`;
 }
 
 export const SUBJECT_HELP: Record<Subject['kind'], string> = {

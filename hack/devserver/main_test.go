@@ -186,6 +186,9 @@ func TestCheck(t *testing.T) {
 	if got := splitList(" 10.0.0.0/8, ,::1/128,"); !slices.Equal(got, []string{"10.0.0.0/8", "::1/128"}) {
 		t.Errorf("splitList: %q", got)
 	}
+	if cfg, code := parseFlags([]string{"--multi-namespace"}, &errOut); code != -1 || !cfg.multiNamespace {
+		t.Errorf("--multi-namespace: code %d, multiNamespace %v", code, cfg.multiNamespace)
+	}
 }
 
 func TestOtherLoopback(t *testing.T) {

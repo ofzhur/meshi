@@ -321,6 +321,7 @@
     "defaultNamespace": {
       "anyOf": [{ "const": "" }, { "$ref": "#/definitions/dnsLabel" }]
     },
+    "multiNamespace": { "type": "boolean" },
     "defaultSyncInterval": { "$ref": "#/definitions/duration" },
     "maxConcurrentOperations": { "type": "integer", "minimum": 1 },
     "extraArgs": { "type": "array", "items": { "type": "string" } },

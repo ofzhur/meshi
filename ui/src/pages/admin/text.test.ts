@@ -8,6 +8,7 @@ import { ApiError } from '../../api/client';
 import {
   bindingNameProblem,
   grantText,
+  inNamespaces,
   methodText,
   namespacesText,
   reasonProblem,
@@ -26,8 +27,18 @@ describe('administration texts', () => {
     expect(namespacesText(['*'])).toBe('all namespaces');
     expect(namespacesText(['lab', 'default'])).toBe('lab, default');
     expect(grantText({ role: 'operator', namespaces: ['lab'] })).toBe('operator in lab');
+    expect(grantText({ role: 'admin', namespaces: ['*'] })).toBe('admin in all namespaces');
     expect(subjectText({ kind: 'User', name: 'alice' })).toBe('user alice');
     expect(subjectText({ kind: 'Group', provider: 'corp', name: 'platform-admins' })).toBe('group platform-admins at corp');
+  });
+
+  it('leaves all namespaces unsaid with one namespace in use, and names the others', () => {
+    expect(inNamespaces(['*'])).toBe(' in all namespaces');
+    expect(inNamespaces(['*'], false)).toBe('');
+    expect(inNamespaces([], false)).toBe('');
+    expect(inNamespaces(['lab'], false)).toBe(' in lab');
+    expect(grantText({ role: 'admin', namespaces: ['*'] }, false)).toBe('admin');
+    expect(grantText({ role: 'operator', namespaces: ['lab', 'default'] }, false)).toBe('operator in lab, default');
   });
 
   it('checks names and reasons as the API does', () => {

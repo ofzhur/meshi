@@ -14,6 +14,7 @@ import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
 import { formatGoDuration, plural } from '../../lib/format';
+import { useMultiNamespace, withNamespace } from '../../lib/namespace';
 import { providerLabel } from '../../lib/providers';
 import { ACCOUNT_STATE, accountState } from '../../lib/status';
 import { cn } from '../../lib/util';
@@ -39,7 +40,10 @@ export function AccountCard({
   const state = accountState(account);
   const st = ACCOUNT_STATE[state];
   const problem = account.lastSyncError || account.message;
-  const hostsLink = `/?namespace=${encodeURIComponent(account.namespace)}&account=${encodeURIComponent(account.name)}`;
+  // With one namespace in use, the account's namespace goes without saying.
+  const multi = useMultiNamespace();
+  const accountParam = `account=${encodeURIComponent(account.name)}`;
+  const hostsLink = multi ? `${withNamespace('/', account.namespace)}&${accountParam}` : `/?${accountParam}`;
 
   return (
     <Card className="flex flex-col" aria-label={`Account ${account.name}`} data-testid="account-card">
@@ -53,7 +57,13 @@ export function AccountCard({
             </Badge>
           </div>
           <p className="text-xs text-muted">
-            {providerLabel(account.type)} · <span className="font-mono">{account.namespace}</span>
+            {providerLabel(account.type)}
+            {multi && (
+              <>
+                {' · '}
+                <span className="font-mono">{account.namespace}</span>
+              </>
+            )}
           </p>
           {account.description && <p className="mt-1 text-sm text-fg">{account.description}</p>}
         </div>

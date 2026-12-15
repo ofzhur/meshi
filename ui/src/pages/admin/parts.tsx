@@ -10,8 +10,9 @@ import { Badge } from '../../components/ui/Badge';
 import { fieldAria } from '../../components/ui/field';
 import { Field, Textarea } from '../../components/ui/form';
 import { Card, EmptyState, Skeleton } from '../../components/ui/misc';
+import { useMultiNamespace } from '../../lib/namespace';
 import { cn } from '../../lib/util';
-import { grantText, namespacesText, REASON_MAX, refusal, ROLE_HELP, ROLE_TONE } from './text';
+import { grantText, inNamespaces, REASON_MAX, refusal, ROLE_HELP, ROLE_TONE } from './text';
 
 /** The heading of an administration page, its explanation and its main action. */
 export function SectionHeader({ title, description, action }: { title: string; description: ReactNode; action?: ReactNode }) {
@@ -145,18 +146,22 @@ export function RoleBadge({ role }: { role: Role }) {
   );
 }
 
-/** What someone holds: "admin in all namespaces", one per line. */
+/** What someone holds: "admin in all namespaces", one per line ("admin" with one namespace in use). */
 export function GrantList({ roles, empty = 'No role' }: { roles: RoleGrant[]; empty?: string }) {
+  const multi = useMultiNamespace();
   if (roles.length === 0) return <span className="text-xs text-subtle">{empty}</span>;
   return (
     <ul className="flex flex-col gap-0.5" aria-label="Roles">
-      {roles.map((g) => (
-        <li key={`${g.role}/${g.namespaces.join(',')}`} className="flex flex-wrap items-center gap-1.5 text-xs" title={g.bindings?.length ? `From ${g.bindings.join(', ')}` : undefined}>
-          <RoleBadge role={g.role} />
-          <span className="text-muted">in {namespacesText(g.namespaces)}</span>
-          <span className="sr-only">{grantText(g)}</span>
-        </li>
-      ))}
+      {roles.map((g) => {
+        const where = inNamespaces(g.namespaces, multi);
+        return (
+          <li key={`${g.role}/${g.namespaces.join(',')}`} className="flex flex-wrap items-center gap-1.5 text-xs" title={g.bindings?.length ? `From ${g.bindings.join(', ')}` : undefined}>
+            <RoleBadge role={g.role} />
+            {where && <span className="text-muted">{where.trim()}</span>}
+            <span className="sr-only">{grantText(g, multi)}</span>
+          </li>
+        );
+      })}
     </ul>
   );
 }

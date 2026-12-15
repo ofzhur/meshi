@@ -16,7 +16,7 @@ import { Button } from '../../components/ui/Button';
 import { Card, EmptyState, Panel, Skeleton } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
 import { hostTitle, showsObjectName } from '../../lib/host';
-import { hostsListPath } from '../../lib/namespace';
+import { hostsListPath, useMultiNamespace, withNamespace } from '../../lib/namespace';
 import { HostActions } from './HostActions';
 import { LabelEditor } from './LabelEditor';
 import {
@@ -35,6 +35,7 @@ import { SettingsPanel } from './SettingsPanel';
 export function HostPage() {
   const { namespace = '', name = '' } = useParams();
   const query = useHost(namespace, name);
+  const multi = useMultiNamespace();
 
   if (query.isPending) return <HostSkeleton />;
   const notFound = query.error instanceof ApiError && query.error.status === 404;
@@ -47,7 +48,7 @@ export function HostPage() {
         title={notFound ? 'Host not found' : 'Could not load the host'}
         description={
           notFound
-            ? `${namespace}/${name} is not in the inventory (any more).`
+            ? `${multi ? `${namespace}/` : ''}${name} is not in the inventory (any more).`
             : errorMessage(query.error)
         }
         action={
@@ -86,6 +87,10 @@ function HostView({ host }: { host: HostDetail }) {
   const canDelete = can('hosts.delete', host.namespace);
   const readOnly = !canOperate && !canUpdate && !canDelete;
   const title = hostTitle(host);
+  // With one namespace in use, the breadcrumb and links leave it out; the
+  // page's URL keeps it.
+  const multi = useMultiNamespace();
+  const accountParam = `account=${encodeURIComponent(host.account)}`;
   return (
     <div className="space-y-4">
       <nav aria-label="Breadcrumb" className="flex items-center gap-1 text-xs text-muted">
@@ -93,8 +98,12 @@ function HostView({ host }: { host: HostDetail }) {
           Hosts
         </Link>
         <ChevronRight className="size-3" aria-hidden />
-        <span>{host.namespace}</span>
-        <ChevronRight className="size-3" aria-hidden />
+        {multi && (
+          <>
+            <span>{host.namespace}</span>
+            <ChevronRight className="size-3" aria-hidden />
+          </>
+        )}
         <span aria-current="page" className="text-fg">
           {title}
         </span>
@@ -127,7 +136,7 @@ function HostView({ host }: { host: HostDetail }) {
               <span>
                 account{' '}
                 <Link
-                  to={`/?namespace=${encodeURIComponent(host.namespace)}&account=${encodeURIComponent(host.account)}`}
+                  to={multi ? `${withNamespace('/', host.namespace)}&${accountParam}` : `/?${accountParam}`}
                   className="text-accent-text hover:underline"
                 >
                   {host.account}

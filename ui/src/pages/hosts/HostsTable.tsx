@@ -21,7 +21,7 @@ import { Button } from '../../components/ui/Button';
 import { Select } from '../../components/ui/form';
 import { Skeleton } from '../../components/ui/misc';
 import { formatNumber } from '../../lib/format';
-import { hostPath } from '../../lib/namespace';
+import { hostPath, useMultiNamespace } from '../../lib/namespace';
 import { cn, loadLocal, objectKey, saveLocal } from '../../lib/util';
 import { buildHostColumns } from './columns';
 
@@ -61,7 +61,8 @@ export function HostsTable({
   onPageIndexChange,
 }: HostsTableProps) {
   const navigate = useNavigate();
-  const columns = useMemo(() => buildHostColumns({ selectable }), [selectable]);
+  const multi = useMultiNamespace();
+  const columns = useMemo(() => buildHostColumns({ selectable, multi }), [selectable, multi]);
   const [pageSize, setPageSize] = useState(() => {
     const size = loadLocal<number>(PAGE_SIZE_KEY, 50);
     return PAGE_SIZES.includes(size) ? size : 50;

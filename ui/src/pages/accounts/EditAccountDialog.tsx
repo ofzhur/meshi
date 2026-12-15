@@ -14,6 +14,7 @@ import { fieldAria } from '../../components/ui/field';
 import { Checkbox, Field, Input, Textarea } from '../../components/ui/form';
 import { useToast } from '../../components/ui/toast-context';
 import { compactGoDuration, formatGoDuration } from '../../lib/format';
+import { useMultiNamespace } from '../../lib/namespace';
 import { providerLabel } from '../../lib/providers';
 import {
   checkInspection,
@@ -41,6 +42,7 @@ export function EditAccountDialog({ account, onClose }: { account: Account | nul
 function EditAccount({ account, onClose }: { account: Account; onClose: () => void }) {
   const id = useId();
   const toast = useToast();
+  const multi = useMultiNamespace();
   const types = useProviderTypes();
   const patch = usePatchAccount();
   const type = types.data?.find((t) => t.name === account.type);
@@ -115,7 +117,7 @@ function EditAccount({ account, onClose }: { account: Account; onClose: () => vo
       { account, patch: body },
       {
         onSuccess: () => {
-          toast.success('Account saved', `${account.namespace}/${account.name}`);
+          toast.success('Account saved', multi ? `${account.namespace}/${account.name}` : account.name);
           onClose();
         },
         onError: (err) => {
@@ -136,7 +138,7 @@ function EditAccount({ account, onClose }: { account: Account; onClose: () => vo
       onClose={onClose}
       busy={patch.isPending}
       title={`Edit ${account.name}`}
-      description={`${providerLabel(account.type)} · ${account.namespace}`}
+      description={multi ? `${providerLabel(account.type)} · ${account.namespace}` : providerLabel(account.type)}
       onSubmit={submit}
       footer={
         <>

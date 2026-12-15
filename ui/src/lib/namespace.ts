@@ -2,18 +2,37 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { useCallback } from 'react';
+import { useCallback, useContext } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
+import { AuthContext } from '../auth/auth-context';
+
+/**
+ * Says whether the UI shows namespaces (the API's info.multiNamespace):
+ * meshi runs with --multi-namespace, watches several namespaces, or the
+ * accounts and hosts one reads are in several. Otherwise everything is
+ * in one namespace and the UI leaves it out: no switcher, no namespace
+ * field, no namespace next to names. Host URLs keep the namespace.
+ * Outside the signed-in app, and from a server that does not say, it is
+ * true: namespaces are shown as before.
+ */
+export function useMultiNamespace(): boolean {
+  const auth = useContext(AuthContext);
+  return auth?.info.multiNamespace !== false;
+}
 
 /**
  * The namespace the lists show, in the URL (?namespace=): "" is all
  * namespaces. Changing it on a host's page goes back to the hosts list.
+ * With one namespace (useMultiNamespace false) it is always "": an old
+ * link's ?namespace= is ignored, so that it cannot narrow a list with no
+ * switcher to undo it.
  */
 export function useNamespace(): [string, (ns: string) => void] {
   const [params, setParams] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
-  const ns = params.get('namespace') ?? '';
+  const multi = useMultiNamespace();
+  const ns = multi ? (params.get('namespace') ?? '') : '';
   const set = useCallback(
     (v: string) => {
       if (location.pathname.startsWith('/hosts/')) {
