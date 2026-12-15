@@ -342,7 +342,7 @@ rest is the operators' and, in step 2, the provisioning controller's.
 | Field | Type | Description |
 |---|---|---|
 | `type` | string | The provider type: `hetzner-robot` or `hetzner-cloud`. |
-| `serverName` | string | The server's name at the provider, read again at every sync, so a rename at the ISP shows at the next one. Hetzner Robot does not require it to be unique; a Robot server without a name shows its number. The UI names the host by it, `kubectl get mhost` shows it right after the name, and it is a [selectable field](#meshihost-selectable-fields). |
+| `serverName` | string | The server's name at the provider, read again at every sync, so a rename at the ISP shows at the next one. Hetzner Robot does not require it to be unique, and it is empty for a Robot server without a name (or one named after its own number). The UI names the host by it, `kubectl get mhost` shows it right after the name, and it is a [selectable field](#meshihost-selectable-fields). |
 | `kind` | string | `bare-metal` or `cloud`. |
 | `product` | string | The server model or the cloud server type, as the provider spells it: `AX41-NVMe`, `cpx31`. |
 | `location` | string | The datacenter, region or zone, lower-cased: `fsn1-dc14`. |
@@ -1329,10 +1329,10 @@ it ([a user that cannot be deleted](authentication.md#a-user-that-cannot-be-dele
 - **Host titles.** The UI shows a host by its server's name,
   `status.provider.serverName`, with the object's name under it where
   the two differ, and the API sorts by it. Where the server's name is
-  empty, the host is shown by the object's name; a Robot server without
-  a name has its number as its name. Titles may repeat: two accounts
-  can each have a `web-1`. Paths, keys and type-to-confirm use the
-  object's name, which is unique in its namespace.
+  empty, as for a Robot server without a name, the host is shown by the
+  object's name. Titles may repeat: two accounts can each have a
+  `web-1`. Paths, keys and type-to-confirm use the object's name, which
+  is unique in its namespace.
 - **Local users** are named by whoever makes them: a lower-case
   DNS-1123 label of at most 63 characters (`alice`). The name is what
   the person types to sign in.

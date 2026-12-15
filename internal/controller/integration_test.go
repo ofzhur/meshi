@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/fakehetzner"
@@ -180,6 +181,38 @@ func TestRobotAccountSync(t *testing.T) {
 			return fmt.Errorf("phase %s", h.Status.Phase)
 		}
 		return cond(h.Status.Conditions, v1alpha1.ConditionListed, metav1.ConditionTrue, ReasonListed)
+	})
+
+	// a server without a name in Robot has no server name: the name it
+	// had is cleared, and ump's stand-in, its number, is not kept
+	db := servers[2]
+	if db.Number != fakehetzner.RobotDB {
+		t.Fatalf("server %d is not the database server", db.Number)
+	}
+	db.Name = ""
+	robot.AddServer(db)
+	s.syncAndWait(t, ns, "robot-main")
+	s.waitHost(t, ns, robotHost(fakehetzner.RobotDB), "no server name", func(h *v1alpha1.MeshiHost) error {
+		if h.Status.Provider.ServerName != "" || h.Status.Provider.Product != "AX102" {
+			return fmt.Errorf("provider %+v", h.Status.Provider)
+		}
+		return cond(h.Status.Conditions, v1alpha1.ConditionListed, metav1.ConditionTrue, ReasonListed)
+	})
+
+	// a Missing host stored with its number as its name, as meshi kept
+	// it before, loses that name at the next sync too
+	robot.RemoveServer(fakehetzner.RobotWorker2)
+	old := &v1alpha1.MeshiHost{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: robotHost(fakehetzner.RobotWorker2)}}
+	numberName := fmt.Sprintf(`{"status":{"provider":{"serverName":"%d"}}}`, fakehetzner.RobotWorker2)
+	if err := s.c.Status().Patch(context.Background(), old, client.RawPatch(types.MergePatchType, []byte(numberName))); err != nil {
+		t.Fatalf("storing the number as the name: %v", err)
+	}
+	s.syncAndWait(t, ns, "robot-main")
+	s.waitHost(t, ns, robotHost(fakehetzner.RobotWorker2), "missing, no number as its name", func(h *v1alpha1.MeshiHost) error {
+		if h.Status.Phase != v1alpha1.HostMissing || h.Status.Provider.ServerName != "" {
+			return fmt.Errorf("phase %s, provider %+v", h.Status.Phase, h.Status.Provider)
+		}
+		return nil
 	})
 
 	// host labels follow the account's hostLabels; operators' labels stay

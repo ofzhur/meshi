@@ -2877,10 +2877,10 @@ components:
         serverName:
           type: string
           description: |
-            The server's name at the ISP, as the last sync read it; a Robot
-            server without a name has its number here. The UI names the host
-            by it, or by `name` where it is empty. Names may repeat across
-            accounts and change at the ISP.
+            The server's name at the ISP, as the last sync read it; empty
+            for a Robot server without a name. The UI names the host by it,
+            or by `name` where it is empty. Names may repeat across accounts
+            and change at the ISP.
           example: fsn-worker-01
         kind:
           type: string
