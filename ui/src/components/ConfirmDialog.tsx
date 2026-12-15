@@ -19,6 +19,11 @@ export interface ConfirmDialogProps {
   danger?: boolean;
   /** The text the user must type to confirm (a host or account name). */
   typeToConfirm?: string;
+  /**
+   * What typeToConfirm is, where the title names the object otherwise
+   * ("the host's object name"): the label then says which name to type.
+   */
+  typeToConfirmWhat?: string;
   busy?: boolean;
   /**
    * Why the action failed, shown in the dialog: a modal dialog makes the
@@ -41,6 +46,7 @@ export function ConfirmDialog({
   confirmLabel,
   danger = false,
   typeToConfirm,
+  typeToConfirmWhat,
   busy = false,
   error,
 }: ConfirmDialogProps) {
@@ -59,6 +65,7 @@ export function ConfirmDialog({
         confirmLabel={confirmLabel}
         danger={danger}
         typeToConfirm={typeToConfirm}
+        typeToConfirmWhat={typeToConfirmWhat}
         busy={busy}
         error={error}
       >
@@ -74,6 +81,7 @@ function ConfirmBody({
   confirmLabel,
   danger,
   typeToConfirm,
+  typeToConfirmWhat,
   busy,
   error,
   children,
@@ -100,7 +108,8 @@ function ConfirmBody({
       {typeToConfirm && (
         <div className="mt-4 space-y-1.5">
           <label htmlFor={id} className="block text-xs text-muted">
-            Type <span className="font-mono font-semibold text-fg select-all">{typeToConfirm}</span> to confirm
+            Type {typeToConfirmWhat && <>{typeToConfirmWhat} </>}
+            <span className="font-mono font-semibold text-fg select-all">{typeToConfirm}</span> to confirm
           </label>
           <Input
             id={id}
@@ -109,7 +118,7 @@ function ConfirmBody({
             spellCheck={false}
             value={typed}
             onChange={(e) => setTyped(e.target.value)}
-            aria-label={`Type ${typeToConfirm} to confirm`}
+            aria-label={`Type ${typeToConfirmWhat ? `${typeToConfirmWhat} ` : ''}${typeToConfirm} to confirm`}
           />
         </div>
       )}

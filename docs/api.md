@@ -206,6 +206,12 @@ session routes); unknown JSON fields are `400`.
 }
 ```
 
+- `name` is the object's name, `<account>-<serverID>`: unique in the
+  namespace and never changed, so the paths below use it.
+  `serverName` is the server's name at the ISP, as the last sync read
+  it (a Robot server without a name has its number here); it may
+  repeat across accounts and change at the ISP. The UI names a host by
+  `serverName`, or by `name` where `serverName` is empty.
 - `hardware`, `price`, `consumer`, `lastOperation`, the times other than
   `createdAt` are `null` when unknown; strings are `""`, lists `[]`,
   maps `{}` (never `null`).
@@ -436,7 +442,12 @@ Filters are exact matches and combine (AND); `phase`, `provider`,
 case-insensitively, a substring of the name, server name, server ID,
 IPv4, IPv6, product, location, CPU model or description. `selector` is
 a Kubernetes label selector (`role=worker,env!=dev`); a bad one is
-`400`. Items are sorted by namespace, name; `total` is their number.
+`400`. `total` is the number of items.
+
+Items come in the UI's order: by namespace, then by server name,
+ignoring case, then by object name (`name`), so two servers of one name
+keep a stable order. A host with an empty `serverName` sorts by its
+object name in its place.
 
 HostPatch (all optional):
 

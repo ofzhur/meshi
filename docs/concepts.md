@@ -78,6 +78,14 @@ name is the account's name and the server's ID joined by a hyphen:
 `status.provider.serverName`; it can change and need not be unique,
 while the ID stays the same for the server's life at the provider.
 
+So the object's name is stable and the server's name is what you see
+first: the UI titles a host with the server's name, the object's name
+under it, and sorts and searches by both; `kubectl get mhost` shows
+the server's name right after NAME and selects by it
+(`--field-selector status.provider.serverName=worker-07`). A rename at
+the ISP shows at the next sync and leaves the object as it is
+([host names and server names](hosts.md#host-names-and-server-names)).
+
 The spec is intent, the status is observation:
 
 - `spec.accountRef` and `spec.serverID` say which server the host is.

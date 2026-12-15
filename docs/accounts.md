@@ -292,7 +292,9 @@ robot-main   hetzner-robot   12      True    True     40s         1m
 Hosts are named `<account>-<server ID>`: `robot-main-2345678` for Robot
 server 2345678, `cloud-main-100001` for Cloud server 100001. Keep
 account names short so that host names stay readable; the API and the
-UI take names of up to 40 characters.
+UI take names of up to 40 characters. The UI and `kubectl get mhost`
+show each server's own name first ([host names and server
+names](hosts.md#host-names-and-server-names)).
 
 ### With the UI
 

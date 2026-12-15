@@ -21,6 +21,7 @@ import {
   summarizeDisks,
   totalDiskBytes,
 } from '../../lib/format';
+import { compareHostTitles, hostLabel, hostTitle, showsObjectName } from '../../lib/host';
 import { hostPath } from '../../lib/namespace';
 import { providerLabel } from '../../lib/providers';
 import { isOperationActive, POWER_TONE } from '../../lib/status';
@@ -88,7 +89,7 @@ export function buildHostColumns({ selectable }: { selectable: boolean }): Colum
         cell: ({ row }) =>
           row.getCanSelect() ? (
             <Checkbox
-              aria-label={`Select ${row.original.name}`}
+              aria-label={`Select ${hostLabel(row.original)}`}
               checked={row.getIsSelected()}
               onChange={row.getToggleSelectedHandler()}
             />
@@ -98,26 +99,38 @@ export function buildHostColumns({ selectable }: { selectable: boolean }): Colum
     );
   }
   cols.push(
-    col.accessor('name', {
+    // The server's name first, the object's name under it where it
+    // differs. Sorted by what it shows, ignoring case, then by the
+    // object's name, as the API lists hosts; the id stays "name"
+    // (?sort=name).
+    col.accessor((h) => hostTitle(h), {
       id: 'name',
       header: 'Host',
       enableHiding: false,
+      sortingFn: (a, b) => compareHostTitles(a.original, b.original),
       cell: ({ row }) => {
         const h = row.original;
         return (
           <div className="flex min-w-0 items-center gap-2">
             <PhaseDot phase={h.phase} />
             <div className="min-w-0">
+              {/* Titles may repeat: the data attributes say which host this is. */}
               <Link
                 to={hostPath(h)}
                 className="block truncate font-medium text-fg hover:text-accent-text hover:underline"
                 title={`${h.namespace}/${h.name}`}
+                data-host-namespace={h.namespace}
+                data-host-name={h.name}
               >
-                {h.name}
+                {hostTitle(h)}
               </Link>
               <div className="flex items-center gap-1 truncate text-xs text-muted">
-                {h.serverName && <span className="truncate">{h.serverName}</span>}
-                {h.serverName && <span aria-hidden>·</span>}
+                {showsObjectName(h) && (
+                  <span className="truncate font-mono" data-testid="host-object-name">
+                    {h.name}
+                  </span>
+                )}
+                {showsObjectName(h) && <span aria-hidden>·</span>}
                 <span className="font-mono">#{h.serverID}</span>
               </div>
             </div>
@@ -176,12 +189,12 @@ export function buildHostColumns({ selectable }: { selectable: boolean }): Colum
     col.accessor('ipv4', {
       header: 'IPv4',
       sortingFn: ipv4Sort,
-      cell: ({ row }) => <CopyValue value={row.original.ipv4} what={`IPv4 address of ${row.original.name}`} />,
+      cell: ({ row }) => <CopyValue value={row.original.ipv4} what={`IPv4 address of ${hostLabel(row.original)}`} />,
       meta: { className: 'min-w-32' },
     }) as ColumnDef<Host, unknown>,
     col.accessor('ipv6', {
       header: 'IPv6',
-      cell: ({ row }) => <CopyValue value={row.original.ipv6} what={`IPv6 address of ${row.original.name}`} className="max-w-52" />,
+      cell: ({ row }) => <CopyValue value={row.original.ipv6} what={`IPv6 address of ${hostLabel(row.original)}`} className="max-w-52" />,
     }) as ColumnDef<Host, unknown>,
     col.accessor((h) => known(cpuWeight(h.hardware)), {
       id: 'cpu',

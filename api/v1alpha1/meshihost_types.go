@@ -74,7 +74,11 @@ type MeshiHostSpec struct {
 type ProviderInfo struct {
 	// Type is the ump provider type.
 	Type ProviderType `json:"type,omitempty"`
-	// ServerName is the server's name at the provider.
+	// ServerName is the server's name at the provider, updated at every
+	// sync. The UI shows it as the host's title, kubectl in the Server
+	// column, and field selectors take it
+	// (status.provider.serverName=web-1); the object's name stays
+	// <account>-<server ID>.
 	ServerName string `json:"serverName,omitempty"`
 	// Kind is bare-metal or cloud.
 	Kind string `json:"kind,omitempty"`
@@ -350,8 +354,9 @@ type MeshiHostStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=meshihosts,scope=Namespaced,categories=cluster-api;meshi,shortName=mhost
 // +kubebuilder:metadata:labels="cluster.x-k8s.io/provider=infrastructure-meshi"
-// +kubebuilder:printcolumn:name="Account",type=string,JSONPath=`.spec.accountRef.name`
+// +kubebuilder:selectablefield:JSONPath=`.status.provider.serverName`
 // +kubebuilder:printcolumn:name="Server",type=string,JSONPath=`.status.provider.serverName`
+// +kubebuilder:printcolumn:name="Account",type=string,JSONPath=`.spec.accountRef.name`
 // +kubebuilder:printcolumn:name="IPv4",type=string,JSONPath=`.status.addresses.ipv4`
 // +kubebuilder:printcolumn:name="Product",type=string,JSONPath=`.status.provider.product`
 // +kubebuilder:printcolumn:name="Location",type=string,JSONPath=`.status.provider.location`

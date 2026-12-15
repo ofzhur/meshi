@@ -36,7 +36,7 @@ For operators who install meshi and keep its inventory.
 | Document | What it covers |
 |---|---|
 | [REST API](api.md) | Every endpoint of the API: credentials, roles and permissions, errors, the inventory, the event stream, sign-in, the own session, and the access routes (users, role bindings, sessions, identity providers). The machine-readable description is served at `/api/v1/openapi.yaml` (source: `internal/apiserver/openapi.yaml`). |
-| [Resource reference](reference.md) | Every field of `MeshiAccount`, `MeshiHost`, `MeshiUser`, `MeshiRoleBinding` and `MeshiSession` and of `auth.yaml`, their printer columns and conditions, labels and annotations, the events meshi records, the Secrets, owner references and names, the flags, audit events, metrics, error codes and password rules. |
+| [Resource reference](reference.md) | Every field of `MeshiAccount`, `MeshiHost`, `MeshiUser`, `MeshiRoleBinding` and `MeshiSession` and of `auth.yaml`, their printer columns, selectable fields and conditions, labels and annotations, the events meshi records, the Secrets, owner references and names, the flags, audit events, metrics, error codes and password rules. |
 | [Helm chart values](../charts/meshi/README.md) | Every value of the chart, with its default; [the chart](helm.md#values) groups them and says where each is explained. |
 | [Flags](reference.md#flags) | The `meshi` binary's command line. |
 | [Third-party notices](../THIRD_PARTY_NOTICES.md) | Material from others that meshi contains, with its licence. |

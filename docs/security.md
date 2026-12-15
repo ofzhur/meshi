@@ -922,10 +922,11 @@ to many hosts at once. meshi's safety rails:
   which only `admin` holds.
 - **Confirmation in the UI.** The UI asks before it switches a server
   off or reboots it, and for `power-off-hard` and `reset` you type the
-  host's name. It asks before every bulk power action, and before it
-  sends `force` for a claimed host. The dialogs that switch off or
-  reboot open with the focus on **Cancel**, so a stray Enter closes
-  them instead of confirming.
+  host's object name, which is unique, not the server's name it shows
+  as the title, which may repeat. It asks before every bulk power
+  action, and before it sends `force` for a claimed host. The dialogs
+  that switch off or reboot open with the focus on **Cancel**, so a
+  stray Enter closes them instead of confirming.
 - **No second reboot.** A `reboot` or `reset` that meshi was running
   when it stopped is not sent again by the next leader; it ends
   `Failed` (`interrupted: ...`) for you to check the server.

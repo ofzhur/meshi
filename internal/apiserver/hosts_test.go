@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -55,7 +56,7 @@ func TestListHosts(t *testing.T) {
 		query string
 		want  []string
 	}{
-		{"", []string{"default/cloud-main-4711", "default/cloud-main-4713", "default/robot-main-2345678", "default/robot-main-2345679", "default/robot-main-2345680", "team-b/cloud-b-4712"}},
+		{"", []string{"default/cloud-main-4713", "default/cloud-main-4711", "default/robot-main-2345678", "default/robot-main-2345679", "default/robot-main-2345680", "team-b/cloud-b-4712"}},
 		{"namespace=team-b", []string{"team-b/cloud-b-4712"}},
 		{"account=robot-main", []string{"default/robot-main-2345678", "default/robot-main-2345679", "default/robot-main-2345680"}},
 		{"phase=Available", []string{"default/cloud-main-4711", "default/robot-main-2345678"}},
@@ -105,6 +106,42 @@ func TestListHosts(t *testing.T) {
 	e.t = t
 	rec := e.admin(http.MethodGet, "/api/v1/hosts?selector=role%3D%3D%3Dx", nil)
 	expectError(t, rec, http.StatusBadRequest, CodeBadRequest, "is not a label selector")
+}
+
+// TestListHostsOrder: hosts come by namespace, then by the name the UI
+// shows (the server's, ignoring case, else the object's), then by the
+// object's name, so two servers of one name keep their order.
+func TestListHostsOrder(t *testing.T) {
+	named := func(name string) func(*v1alpha1.MeshiHost) {
+		return func(h *v1alpha1.MeshiHost) { h.Status.Provider.ServerName = name }
+	}
+	e := newEnv(t,
+		robotHost("1", named("Web-2")),
+		cloudHost("default", "cloud-main", "2", named("web-1")),
+		cloudHost("default", "cloud-b", "3", named("web-1")),
+		// A Robot server without a name: meshi's Robot provider reports
+		// its number as its name, and it sorts as any other name.
+		robotHost("4", named("4")),
+		bareHost("default", "a-acct", "5"),
+		cloudHost("team-b", "cloud-b", "6", named("aaa")),
+	)
+	rec := e.admin(http.MethodGet, "/api/v1/hosts", nil)
+	expectStatus(t, rec, http.StatusOK)
+	var got []string
+	for _, h := range decode[HostList](t, rec).Items {
+		got = append(got, h.Namespace+"/"+h.Name+" "+h.Title())
+	}
+	want := []string{
+		"default/robot-main-4 4",
+		"default/a-acct-5 a-acct-5",
+		"default/cloud-b-3 web-1",
+		"default/cloud-main-2 web-1",
+		"default/robot-main-1 Web-2",
+		"team-b/cloud-b-6 aaa",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("order\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
 }
 
 func TestHostDTO(t *testing.T) {

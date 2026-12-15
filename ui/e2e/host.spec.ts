@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect, test } from '@playwright/test';
-import { openFirstHost, signIn } from './helpers';
+import { openFirstHost, openHost, signIn } from './helpers';
 
 // Operations run against the fake Hetzner APIs in the background.
 const OPERATION_TIMEOUT = 45_000;
@@ -13,7 +13,10 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('a host shows its hardware, addresses and provider details', async ({ page }) => {
-  await openFirstHost(page, { Provider: 'hetzner-robot' });
+  // fsn-worker-01: its product is in Robot's catalog, so its hardware is
+  // known without an inspection (the first Robot host by name,
+  // auction-01, has a product the catalog does not list).
+  await openHost(page, { namespace: 'default', name: 'robot-demo-2345601' });
   const hardware = page.getByTestId('hardware-panel');
   await expect(hardware).toBeVisible();
   await expect(hardware.getByTestId('hardware-source')).toBeVisible({ timeout: OPERATION_TIMEOUT });
@@ -50,11 +53,11 @@ test('Refresh runs and succeeds', async ({ page }) => {
 });
 
 test('power off turns a running server off', async ({ page }) => {
-  const name = await openFirstHost(page, { Provider: 'hetzner-cloud', Power: 'on' });
+  const host = await openFirstHost(page, { Provider: 'hetzner-cloud', Power: 'on' });
   await expect(page.getByTestId('power-badge')).toHaveText('power on');
 
   await page.getByRole('group', { name: 'Host actions' }).getByRole('button', { name: 'Power off' }).click();
-  const dialog = page.getByRole('dialog', { name: `Power off ${name}?` });
+  const dialog = page.getByRole('dialog', { name: `Power off ${host.title}?` });
   await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: 'Power off', exact: true }).click();
   await expect(dialog).toBeHidden();

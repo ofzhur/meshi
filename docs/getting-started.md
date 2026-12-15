@@ -180,11 +180,11 @@ hosts page of the UI fills by itself; with kubectl, watch the hosts:
 
 ```console
 $ kubectl get mhost -w
-NAME                ACCOUNT      SERVER      IPV4           PRODUCT   LOCATION   CORES   MEMORY   POWER   PHASE       AGE
-cloud-main-100001   cloud-main   web-01      203.0.113.11   cpx31     fsn1                        on      Pending     2s
-cloud-main-100002   cloud-main   worker-01   203.0.113.12   ccx33     nbg1                        on      Pending     2s
-cloud-main-100001   cloud-main   web-01      203.0.113.11   cpx31     fsn1       4       8Gi      on      Available   4s
-cloud-main-100002   cloud-main   worker-01   203.0.113.12   ccx33     nbg1       8       32Gi     on      Available   4s
+NAME                SERVER      ACCOUNT      IPV4           PRODUCT   LOCATION   CORES   MEMORY   POWER   PHASE       AGE
+cloud-main-100001   web-01      cloud-main   203.0.113.11   cpx31     fsn1                        on      Pending     2s
+cloud-main-100002   worker-01   cloud-main   203.0.113.12   ccx33     nbg1                        on      Pending     2s
+cloud-main-100001   web-01      cloud-main   203.0.113.11   cpx31     fsn1       4       8Gi      on      Available   4s
+cloud-main-100002   worker-01   cloud-main   203.0.113.12   ccx33     nbg1       8       32Gi     on      Available   4s
 ```
 
 kubectl prints a line each time a host changes, so you may see more
@@ -196,8 +196,9 @@ What happened:
 1. **The sync.** meshi's sync worker listed the project's servers and
    created one `MeshiHost` per server, named after the account and the
    server's ID at Hetzner: `cloud-main-100001` is Cloud server 100001.
-   The listing gave the server's name, addresses, server type (the
-   PRODUCT column), location and power.
+   The listing gave the server's name (the SERVER column, the name the
+   UI shows first), addresses, server type (the PRODUCT column),
+   location and power.
 2. **Pending.** A new host is `Pending`: listed, but its details not
    read yet. The sync worker asked for a `refresh` of every new host.
 3. **Available.** The refresh read the server's details and its
@@ -305,11 +306,11 @@ until it is inspected over SSH ([ISP accounts](accounts.md#ssh-inspection)).
 
 ```console
 $ kubectl get mhost
-NAME                 ACCOUNT      SERVER      IPV4           PRODUCT     LOCATION    CORES   MEMORY   POWER   PHASE       AGE
-cloud-main-100001    cloud-main   web-01      203.0.113.11   cpx31       fsn1        4       8Gi      on      Available   6m
-cloud-main-100002    cloud-main   worker-01   203.0.113.12   ccx33       nbg1        8       32Gi     on      Available   6m
-robot-main-2345678   robot-main   worker-07   192.0.2.17     AX41-NVMe   fsn1-dc14   6       64Gi     on      Available   1m
-robot-main-2345679   robot-main   db-01       192.0.2.18     AX102       nbg1-dc3    16      128Gi    on      Available   1m
+NAME                 SERVER      ACCOUNT      IPV4           PRODUCT     LOCATION    CORES   MEMORY   POWER   PHASE       AGE
+cloud-main-100001    web-01      cloud-main   203.0.113.11   cpx31       fsn1        4       8Gi      on      Available   6m
+cloud-main-100002    worker-01   cloud-main   203.0.113.12   ccx33       nbg1        8       32Gi     on      Available   6m
+robot-main-2345678   worker-07   robot-main   192.0.2.17     AX41-NVMe   fsn1-dc14   6       64Gi     on      Available   1m
+robot-main-2345679   db-01       robot-main   192.0.2.18     AX102       nbg1-dc3    16      128Gi    on      Available   1m
 ```
 
 `mhost` is the short name of `meshihosts`, `macct` of `meshiaccounts`;
@@ -368,11 +369,13 @@ status:
 The UI's hosts page shows the same inventory with search, filters by
 account, provider, location, phase and power, sorting by any column,
 and summary cards above the table (hosts by phase, cores, memory and
-disk, monthly cost, accounts). Choose `robot-main-2345678` to open its page
-(`/hosts/default/robot-main-2345678`). It shows the server (addresses,
-product, location, power, price), its hardware, the provider's details
-(for a Robot server its contract, features and reset types), its
-labels, its operations and its conditions.
+disk, monthly cost, accounts). Each host is shown by its server's
+name, with the host's object name under it. Choose `worker-07` (the
+server's name; `robot-main-2345678` is under it) to open its page
+(`/hosts/default/robot-main-2345678`), headed `worker-07`. It shows the
+server (addresses, product, location, power, price), its hardware, the
+provider's details (for a Robot server its contract, features and
+reset types), its labels, its operations and its conditions.
 
 The UI is a view of the same objects: what you change there, kubectl
 sees, and the other way round. [Web UI](ui.md) is a tour of all of it.
@@ -384,15 +387,15 @@ not claim a host in maintenance. It does not switch the server off,
 stop its syncs or refuse operations. Use it while you work on a server,
 or to keep a server that has other uses out of clusters.
 
-On the page of `robot-main-2345679`, switch **Maintenance** on. Or with
-kubectl:
+On the page of `db-01` (`robot-main-2345679`), switch **Maintenance**
+on. Or with kubectl:
 
 ```console
 $ kubectl patch mhost robot-main-2345679 --type merge -p '{"spec":{"maintenance":true}}'
 meshihost.infrastructure.cluster.x-k8s.io/robot-main-2345679 patched
 $ kubectl get mhost robot-main-2345679
-NAME                 ACCOUNT      SERVER   IPV4         PRODUCT   LOCATION   CORES   MEMORY   POWER   PHASE         AGE
-robot-main-2345679   robot-main   db-01    192.0.2.18   AX102     nbg1-dc3   16      128Gi    on      Maintenance   3m
+NAME                 SERVER   ACCOUNT      IPV4         PRODUCT   LOCATION   CORES   MEMORY   POWER   PHASE         AGE
+robot-main-2345679   db-01    robot-main   192.0.2.18   AX102     nbg1-dc3   16      128Gi    on      Maintenance   3m
 ```
 
 Note why, for the next person, in the host's description. Type it into
@@ -414,9 +417,10 @@ does, or changes it: `refresh`, `inspect`, and the power actions.
 again; it only reads. On a Robot account it costs about three of the
 hour's 200 requests.
 
-In the UI, choose **Refresh** on the page of `robot-main-2345678`. The
-UI says the refresh was requested, and the host's page shows the
-operation as it goes from `Pending` to `Running` to `Succeeded`.
+In the UI, choose **Refresh** on the page of `worker-07`
+(`robot-main-2345678`). The UI says the refresh was requested, and the
+host's page shows the operation as it goes from `Pending` to `Running`
+to `Succeeded`.
 
 The same with the API, which the UI uses. A host takes one operation
 at a time, and the API answers `409` while a request is not done yet,
@@ -474,9 +478,9 @@ $ kubectl label mhost robot-main-2345678 role=worker
 $ kubectl label mhost cloud-main-100002 role=worker
 $ kubectl label mhost robot-main-2345679 role=db
 $ kubectl get mhost -l role=worker
-NAME                 ACCOUNT      SERVER      IPV4           PRODUCT     LOCATION    CORES   MEMORY   POWER   PHASE       AGE
-cloud-main-100002    cloud-main   worker-01   203.0.113.12   ccx33       nbg1        8       32Gi     on      Available   12m
-robot-main-2345678   robot-main   worker-07   192.0.2.17     AX41-NVMe   fsn1-dc14   6       64Gi     on      Available   7m
+NAME                 SERVER      ACCOUNT      IPV4           PRODUCT     LOCATION    CORES   MEMORY   POWER   PHASE       AGE
+cloud-main-100002    worker-01   cloud-main   203.0.113.12   ccx33       nbg1        8       32Gi     on      Available   12m
+robot-main-2345678   worker-07   robot-main   192.0.2.17     AX41-NVMe   fsn1-dc14   6       64Gi     on      Available   7m
 ```
 
 Your labels combine with the system labels:

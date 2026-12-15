@@ -26,7 +26,7 @@ wait for them:
 | Stage | What | Status |
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
-| [Inventory fixes](#first-inventory-fixes) | hosts named after their servers; the ISP in the provider column (done); your price and your date; archived servers; a link to the project (done); one namespace unless you want more | in progress |
+| [Inventory fixes](#first-inventory-fixes) | the server's name shown first (done); the ISP in the provider column (done); your price and your date; archived servers; a link to the project (done); one namespace unless you want more | in progress |
 | [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | next |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
@@ -108,28 +108,41 @@ and power actions on one need `force`.
 
 In progress, as the first piece of work, before [host acquisition and
 OS installs](#next-host-acquisition-and-os-installs). Built so far: the
-ISP in the provider column and the link to the project. Small changes
-to what step 1 shows and keeps, each on its own; the first two are best
-done before more installations depend on today's names.
+server's name shown first, the ISP in the provider column and the link
+to the project. Small changes to what step 1 shows and keeps, each on
+its own.
 
-### Hosts named after their servers
+### The server's name shown first
 
-Today a host's name is its account's name and the server's ID,
-`robot-main-2345678`
-([HostName](https://github.com/ofzhur/meshi/blob/95010bd2b7a94cd18f78ff9c4f0798b3d65761a2/api/v1alpha1/meta.go#L135-L150)),
-although the ID is in its own field and label, and the server's name at
-the ISP is in `spec.provider.serverName`. The plan: a host is named and
-shown by the server's real name.
+Done. A host's object name stays its account's name and the server's
+ID, `robot-main-2345678`, for hosts that exist and for new ones: no
+host is renamed or made again. The server's name at the ISP, which the
+sync reads into `status.provider.serverName`, is what people see first
+instead ([host names and server names](hosts.md#host-names-and-server-names)):
 
-What has to be settled: a Kubernetes name is unique in its namespace,
-lowercase and limited in its characters, and cannot change, while
-server names at an ISP may repeat across accounts, hold other
-characters, or be renamed at the ISP later. So either the object takes
-the server's name where it is a valid name and free, with today's name
-as the fallback, or the object's name stays stable and the server's
-name becomes the name that the UI, the API and `kubectl get mhost` show
-first. Hosts that exist are renamed, or kept, when meshi is upgraded;
-step 2's claims and provider IDs never use the object's name.
+- **The UI** titles a host with the server's name: the link in the
+  hosts table, the host page's heading and breadcrumb, the bulk
+  actions' lists, the dialogs and the messages. The object's name shows
+  under the title where the two differ; where the server's name is
+  empty, the object's name is the title. The table sorts by the title,
+  and its search finds either name. Typed confirmations still want the
+  object's name, and say so ([UI](ui.md#the-table)).
+- **The API** lists hosts by namespace, then server name, then object
+  name, the order the UI shows ([REST API](api.md#hosts)).
+- **kubectl** shows the server's name in the SERVER column right after
+  NAME, which kubectl always puts first, and selects by it:
+  `kubectl get mhost --field-selector status.provider.serverName=web-1`
+  ([selectable fields](reference.md#meshihost-selectable-fields)).
+
+Why not name the object after the server: a Kubernetes name is unique
+in its namespace, lower-case, limited in its characters, and cannot
+change. Server names promise none of that: they repeat across accounts (two
+accounts may each have a `web-1`), Hetzner Robot lets a server have no
+name or one that is no valid object name (`DB server #1`), and a server
+renamed at the ISP would need its host deleted and made again, losing
+its identity, its events and the links to it. A stable name with the
+server's name shown first works for every server and never changes
+under scripts, links or the step 2 claims, which use the object.
 
 ### The ISP in the provider column
 
@@ -405,8 +418,8 @@ What changes:
 - **Guarded more than a reset.** An installation erases every disk
   ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/concepts.md#L150)).
   It needs more than what `operator` holds for power actions (which
-  right exactly is open); the UI asks for the host's name typed out,
-  as for `reset`; it is refused on a `Claimed` host; and it is recorded
+  right exactly is open); the UI asks for the host's object name typed
+  out, as for `reset`; it is refused on a `Claimed` host; and it is recorded
   like every operation, with who asked, when and how it went, on the
   host and in the audit log ([safety
   rails](security.md#operations-blast-radius-and-safety-rails)). ump's

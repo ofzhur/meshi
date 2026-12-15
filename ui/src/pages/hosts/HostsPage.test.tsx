@@ -11,9 +11,21 @@ import type { PermissionMap, Session } from '../../api/types';
 import { createMockState, mutations, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { renderApp } from '../../test/render';
 
-/** The host names of the table's rows, in order. */
+/** The host link of a row: its text is the title, its data attributes say which host it is. */
+function hostLink(r: HTMLElement): HTMLElement | undefined {
+  return within(r)
+    .getAllByRole('link')
+    .find((l) => l.dataset.hostName !== undefined);
+}
+
+/** The object names of the table's rows, in order. */
 function rowNames(): string[] {
-  return screen.getAllByTestId('host-row').map((r) => within(r).getAllByRole('link')[0]?.textContent ?? '');
+  return screen.getAllByTestId('host-row').map((r) => hostLink(r)?.dataset.hostName ?? '');
+}
+
+/** The titles of the table's rows, in order: what their links say. */
+function rowTitles(): string[] {
+  return screen.getAllByTestId('host-row').map((r) => hostLink(r)?.textContent ?? '');
 }
 
 async function waitForRows(n: number) {
@@ -26,7 +38,7 @@ function manyHosts(state: MockState, n: number) {
   if (!proto) throw new Error('no robot-main-2345678 in the fixtures');
   state.hosts = Array.from({ length: n }, (_, i) => {
     const id = String(3000000 + i);
-    return { ...structuredClone(proto), name: `robot-main-${id}`, serverID: id };
+    return { ...structuredClone(proto), name: `robot-main-${id}`, serverID: id, serverName: `host-${id}` };
   });
   window.localStorage.setItem('meshi.hosts.pageSize', '25');
 }
@@ -37,16 +49,24 @@ describe('hosts page', () => {
   it('lists the hosts of both Hetzner accounts with their hardware and the summary', async () => {
     renderApp();
     await waitForRows(5);
+    // By namespace, then by the server's name.
+    expect(rowTitles()).toEqual(['api-1', 'db-01', 'edge-1', 'worker-07', 'old-box']);
     expect(rowNames()).toEqual([
       'cloud-main-41000001',
+      'robot-main-2345679',
       'cloud-main-41000002',
       'robot-main-2345678',
-      'robot-main-2345679',
       'robot-lab-777001',
     ]);
 
-    const robot = screen.getAllByTestId('host-row')[2] as HTMLElement;
-    expect(within(robot).getByText('worker-07')).toBeInTheDocument();
+    const robot = screen.getAllByTestId('host-row')[3] as HTMLElement;
+    const link = within(robot).getByRole('link', { name: 'worker-07' });
+    expect(link).toHaveAttribute('href', '/hosts/default/robot-main-2345678');
+    expect(link).toHaveAttribute('data-host-namespace', 'default');
+    expect(link).toHaveAttribute('data-host-name', 'robot-main-2345678');
+    // The object's name under the title, with the server ID.
+    expect(within(robot).getByTestId('host-object-name')).toHaveTextContent('robot-main-2345678');
+    expect(within(robot).getByText('#2345678')).toBeInTheDocument();
     expect(within(robot).getByText('Hetzner Robot')).toBeInTheDocument();
     expect(within(robot).getByTestId('provider-mark')).toHaveTextContent('H');
     expect(within(robot).getByText('192.0.2.17')).toBeInTheDocument();
@@ -56,7 +76,8 @@ describe('hosts page', () => {
     expect(within(robot).getByText('2 × 512 GB NVMe')).toBeInTheDocument();
     expect(within(robot).getByText('€39.00/mo')).toBeInTheDocument();
     expect(within(robot).getByTestId('phase-badge')).toHaveTextContent('Available');
-    expect(within(robot).getByRole('button', { name: 'Copy IPv4 address of robot-main-2345678' })).toBeInTheDocument();
+    // Named like the checkbox, so that hosts of one title stay apart.
+    expect(within(robot).getByRole('button', { name: 'Copy IPv4 address of worker-07 (robot-main-2345678)' })).toBeInTheDocument();
 
     const cloud = screen.getAllByTestId('host-row')[0] as HTMLElement;
     expect(within(cloud).getByText('Hetzner Cloud')).toBeInTheDocument();
@@ -72,6 +93,54 @@ describe('hosts page', () => {
     expect(within(phases).getByRole('button', { name: /Missing 1/ })).toBeInTheDocument();
     // 39 + 104.30 + 0.0238*730 + 0.0063*730 = 165.27
     expect(screen.getByTestId('monthly-cost')).toHaveTextContent('€165.27');
+  });
+
+  it("titles a host whose server's name is empty with the object's name, once", async () => {
+    const state = createMockState();
+    const lab = state.hosts.find((h) => h.name === 'robot-lab-777001');
+    if (!lab) throw new Error('no robot-lab-777001 in the fixtures');
+    lab.serverName = '';
+    renderApp({ state });
+    await waitForRows(5);
+    expect(rowTitles()).toEqual(['api-1', 'db-01', 'edge-1', 'worker-07', 'robot-lab-777001']);
+    expect(within(row('robot-lab-777001')).queryByTestId('host-object-name')).not.toBeInTheDocument();
+    expect(within(row('robot-lab-777001')).getByText('#777001')).toBeInTheDocument();
+    expect(within(row('robot-lab-777001')).getByRole('button', { name: 'Copy IPv4 address of robot-lab-777001' })).toBeInTheDocument();
+  });
+
+  it("finds a host by its object name as well as by its server's name", async () => {
+    const { user } = renderApp();
+    await waitForRows(5);
+    await user.type(screen.getByRole('searchbox', { name: 'Search hosts' }), 'robot-main-2345679');
+    await waitFor(() => expect(rowTitles()).toEqual(['db-01']));
+  });
+
+  it('sorts by the title, ignoring case, then by the object name', async () => {
+    const state = createMockState();
+    const proto = state.hosts.find((h) => h.name === 'cloud-main-41000002');
+    if (!proto) throw new Error('no cloud-main-41000002 in the fixtures');
+    // Another account with a server of the same name, and one in capitals.
+    state.hosts.push(
+      { ...structuredClone(proto), account: 'cloud-b', name: 'cloud-b-41000002' },
+      { ...structuredClone(proto), account: 'cloud-b', name: 'cloud-b-41000009', serverID: '41000009', serverName: 'Cache-1' },
+    );
+    const { user, router } = renderApp({ state });
+    await waitForRows(7);
+    expect(rowTitles()).toEqual(['api-1', 'Cache-1', 'db-01', 'edge-1', 'edge-1', 'worker-07', 'old-box']);
+    expect(rowNames().slice(3, 5)).toEqual(['cloud-b-41000002', 'cloud-main-41000002']);
+    // Two rows of one title tell their hosts apart.
+    expect(screen.getByRole('checkbox', { name: 'Select edge-1 (cloud-b-41000002)' })).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Select edge-1 (cloud-main-41000002)' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Copy IPv4 address of edge-1 (cloud-b-41000002)' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Copy IPv4 address of edge-1 (cloud-main-41000002)' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^Host/ }));
+    expect(router.state.location.search).toContain('sort=name');
+    expect(rowTitles()).toEqual(['api-1', 'Cache-1', 'db-01', 'edge-1', 'edge-1', 'old-box', 'worker-07']);
+    expect(rowNames().slice(3, 5)).toEqual(['cloud-b-41000002', 'cloud-main-41000002']);
+    await user.click(screen.getByRole('button', { name: /^Host/ }));
+    expect(rowTitles()).toEqual(['worker-07', 'old-box', 'edge-1', 'edge-1', 'db-01', 'Cache-1', 'api-1']);
+    expect(rowNames().slice(2, 4)).toEqual(['cloud-main-41000002', 'cloud-b-41000002']);
   });
 
   it('searches as the user types and puts the search in the URL', async () => {
@@ -160,17 +229,18 @@ describe('hosts page', () => {
     await user.click(screen.getByRole('button', { name: /Provider/ }));
     expect(screen.getByRole('columnheader', { name: /Provider/ })).toHaveAttribute('aria-sort', 'ascending');
     expect(router.state.location.search).toContain('sort=provider');
+    // Hosts of one provider stay in the list's order.
     expect(rowNames()).toEqual([
       'robot-lab-777001',
       'cloud-main-41000001',
       'cloud-main-41000002',
-      'robot-main-2345678',
       'robot-main-2345679',
+      'robot-main-2345678',
     ]);
     const first = screen.getAllByTestId('host-row')[0] as HTMLElement;
     expect(within(first).getByTestId('provider-label')).toHaveTextContent('acme-metal');
     await user.click(screen.getByRole('button', { name: /Provider/ }));
-    expect(rowNames().slice(0, 2)).toEqual(['robot-main-2345678', 'robot-main-2345679']);
+    expect(rowNames().slice(0, 2)).toEqual(['robot-main-2345679', 'robot-main-2345678']);
     expect(router.state.location.search).toContain('sort=-provider');
   });
 
@@ -187,7 +257,7 @@ describe('hosts page', () => {
       ]),
     );
     await user.selectOptions(select, 'Hetzner Robot');
-    await waitFor(() => expect(rowNames()).toEqual(['robot-main-2345678', 'robot-main-2345679', 'robot-lab-777001']));
+    await waitFor(() => expect(rowNames()).toEqual(['robot-main-2345679', 'robot-main-2345678', 'robot-lab-777001']));
     expect(router.state.location.search).toContain('provider=hetzner-robot');
     expect(screen.getByRole('list', { name: 'Active filters' })).toHaveTextContent('Provider:Hetzner Robot');
   });
@@ -216,8 +286,8 @@ describe('hosts page', () => {
     const state = createMockState();
     const { user } = renderApp({ state });
     await waitForRows(5);
-    await user.click(screen.getByRole('checkbox', { name: 'Select robot-main-2345678' }));
-    await user.click(screen.getByRole('checkbox', { name: 'Select cloud-main-41000001' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select worker-07 (robot-main-2345678)' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select api-1 (cloud-main-41000001)' }));
     const bar = screen.getByRole('toolbar', { name: 'Bulk actions' });
     expect(bar).toHaveTextContent('2 hosts selected');
     await user.click(within(bar).getByRole('button', { name: 'Maintenance on' }));
@@ -255,11 +325,12 @@ describe('hosts page', () => {
     const state = createMockState();
     const { user } = renderApp({ state });
     await waitForRows(5);
-    await user.click(screen.getByRole('checkbox', { name: 'Select robot-main-2345678' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select worker-07 (robot-main-2345678)' }));
     await user.click(within(screen.getByRole('toolbar', { name: 'Bulk actions' })).getByRole('button', { name: 'Power' }));
     await user.click(screen.getByRole('menuitem', { name: 'Power off…' }));
     const dialog = screen.getByRole('dialog', { name: 'Power off 1 host?' });
-    expect(within(dialog).getByText('robot-main-2345678')).toBeInTheDocument();
+    // The hosts by title, with the object's name where it differs.
+    expect(within(within(dialog).getByRole('list', { name: 'Hosts' })).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['worker-07 (robot-main-2345678)']);
     expect(mutations(state)).toHaveLength(0);
     await user.click(within(dialog).getByRole('button', { name: 'Power off' }));
     await waitFor(() =>
@@ -285,9 +356,7 @@ describe('hosts page', () => {
     };
     renderApp({ state });
     await waitForRows(5);
-    const row = screen.getAllByTestId('host-row').find((r) => within(r).queryByText('robot-main-2345678'));
-    if (!row) throw new Error('no row of robot-main-2345678');
-    expect(within(row).getByRole('img', { name: 'Operation reboot pending' })).toBeInTheDocument();
+    expect(within(row('robot-main-2345678')).getByRole('img', { name: 'Operation reboot pending' })).toBeInTheDocument();
     expect(screen.getAllByRole('img', { name: /^Operation / })).toHaveLength(1);
   });
 
@@ -318,7 +387,7 @@ describe('hosts page', () => {
     expect(range()).toHaveTextContent('26–50 of 65');
 
     await user.click(within(screen.getAllByTestId('host-row')[0] as HTMLElement).getByText('Hetzner Robot'));
-    await screen.findByRole('heading', { level: 1, name: 'robot-main-3000025' });
+    await screen.findByRole('heading', { level: 1, name: 'host-3000025' });
     await user.click(within(screen.getByRole('navigation', { name: 'Breadcrumb' })).getByRole('link', { name: 'Hosts' }));
     await waitFor(() => expect(range()).toHaveTextContent('26–50 of 65'));
 
@@ -377,8 +446,8 @@ describe('hosts page', () => {
       ],
     });
     await waitForRows(5);
-    await user.click(screen.getByRole('checkbox', { name: 'Select robot-main-2345678' }));
-    await user.click(screen.getByRole('checkbox', { name: 'Select cloud-main-41000001' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select worker-07 (robot-main-2345678)' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select api-1 (cloud-main-41000001)' }));
     await user.click(within(screen.getByRole('toolbar', { name: 'Bulk actions' })).getByRole('button', { name: 'Labels' }));
     await user.click(screen.getByRole('menuitem', { name: 'Add or set a label…' }));
     const dialog = screen.getByRole('dialog', { name: 'Set a label on 2 hosts' });
@@ -387,7 +456,7 @@ describe('hosts page', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Set label' }));
     const alert = await within(dialog).findByRole('alert');
     expect(alert).toHaveTextContent('1 of 2 failed');
-    expect(alert).toHaveTextContent('robot-main-2345678: labels: example refusal');
+    expect(alert).toHaveTextContent('worker-07 (robot-main-2345678): labels: example refusal');
   });
 
   it('puts the focus on Cancel when a bulk power dialog opens', async () => {
@@ -421,7 +490,7 @@ describe('hosts page', () => {
   it('opens a host from its row', async () => {
     const { user, router } = renderApp();
     await waitForRows(5);
-    await user.click(within(screen.getAllByTestId('host-row')[2] as HTMLElement).getByText('Hetzner Robot'));
+    await user.click(within(screen.getAllByTestId('host-row')[3] as HTMLElement).getByText('Hetzner Robot'));
     await waitFor(() => expect(router.state.location.pathname).toBe('/hosts/default/robot-main-2345678'));
   });
 
@@ -452,14 +521,18 @@ describe('hosts page', () => {
   });
 });
 
-/** The table row of host name. */
+/** The table row of the host with this object name (titles may repeat). */
 function row(name: string): HTMLElement {
-  const r = screen.getAllByTestId('host-row').find((x) => within(x).queryByRole('link', { name }));
+  const r = screen.getAllByTestId('host-row').find((x) => hostLink(x)?.dataset.hostName === name);
   if (!r) throw new Error(`no row for ${name}`);
   return r;
 }
 
-/** Adds two Robot hosts to lab: robot-lab-777002, available, and robot-lab-777003, claimed by a cluster. */
+/**
+ * Adds two Robot hosts to lab: robot-lab-777002, available, and
+ * robot-lab-777003, claimed by a cluster. Both have the server name of
+ * robot-main-2345678, worker-07.
+ */
 function moreLabHosts(state: MockState) {
   const proto = state.hosts.find((h) => h.name === 'robot-main-2345678');
   if (!proto) throw new Error('no robot-main-2345678 in the fixtures');
@@ -494,7 +567,7 @@ describe('hosts page with permissions per namespace', () => {
     moreLabHosts(state);
     const { user } = renderApp({ state, signedInAs: 'otto' });
     await waitForRows(7);
-    expect(within(row('robot-lab-777002')).getByRole('checkbox', { name: 'Select robot-lab-777002' })).toBeInTheDocument();
+    expect(within(row('robot-lab-777002')).getByRole('checkbox', { name: 'Select worker-07 (robot-lab-777002)' })).toBeInTheDocument();
     for (const name of ['robot-main-2345678', 'robot-main-2345679', 'cloud-main-41000001', 'cloud-main-41000002']) {
       expect(within(row(name)).queryByRole('checkbox')).not.toBeInTheDocument();
     }
@@ -525,7 +598,7 @@ describe('hosts page with permissions per namespace', () => {
   it("shows an operator their namespace's hosts without the read-only badge", async () => {
     renderApp({ path: '/?namespace=lab', signedInAs: 'otto' });
     await waitForRows(1);
-    expect(screen.getByRole('checkbox', { name: 'Select robot-lab-777001' })).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Select old-box (robot-lab-777001)' })).toBeInTheDocument();
     const title = screen.getByRole('heading', { level: 1, name: 'Hosts' }).parentElement as HTMLElement;
     expect(within(title).queryByText('read-only')).not.toBeInTheDocument();
   });
@@ -548,19 +621,18 @@ describe('hosts page with permissions per namespace', () => {
     await waitForRows(7);
 
     // Only a claimed host: no power action can run on it.
-    await user.click(screen.getByRole('checkbox', { name: 'Select robot-lab-777003' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select worker-07 (robot-lab-777003)' }));
     const bar = screen.getByRole('toolbar', { name: 'Bulk actions' });
     await user.click(within(bar).getByRole('button', { name: 'Power' }));
     expect(screen.getByRole('menuitem', { name: /Reboot…/ })).toBeDisabled();
     expect(screen.getByRole('menuitem', { name: /Reboot…/ })).toHaveTextContent('needs hosts.force');
     await user.keyboard('{Escape}');
 
-    await user.click(screen.getByRole('checkbox', { name: 'Select robot-lab-777002' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select worker-07 (robot-lab-777002)' }));
     await user.click(within(bar).getByRole('button', { name: 'Power' }));
     await user.click(screen.getByRole('menuitem', { name: 'Reboot…' }));
     const dialog = screen.getByRole('dialog', { name: 'Reboot 1 host?' });
-    expect(within(dialog).getByText('robot-lab-777002')).toBeInTheDocument();
-    expect(within(dialog).queryByText('robot-lab-777003')).not.toBeInTheDocument();
+    expect(within(within(dialog).getByRole('list', { name: 'Hosts' })).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['worker-07 (robot-lab-777002)']);
     expect(within(dialog).getByRole('list', { name: 'Skipped hosts' })).toHaveTextContent(
       '1 claimed host skipped: no permission hosts.force in namespace lab',
     );
@@ -630,7 +702,7 @@ describe('hosts page with permissions per namespace', () => {
     });
     await waitForRows(7);
     for (const name of ['robot-main-2345678', 'robot-main-2345679', 'robot-lab-777002', 'robot-lab-777003']) {
-      await user.click(screen.getByRole('checkbox', { name: `Select ${name}` }));
+      await user.click(within(row(name)).getByRole('checkbox'));
     }
     await user.click(within(screen.getByRole('toolbar', { name: 'Bulk actions' })).getByRole('button', { name: 'Power' }));
     await user.click(screen.getByRole('menuitem', { name: 'Reboot…' }));

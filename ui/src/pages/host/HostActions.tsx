@@ -12,9 +12,10 @@ import { Button } from '../../components/ui/Button';
 import { Checkbox } from '../../components/ui/form';
 import { Menu, MenuItem } from '../../components/ui/Menu';
 import { useToast } from '../../components/ui/toast-context';
+import { hostTitle, showsObjectName } from '../../lib/host';
 import { ACTION_HELP, ACTION_LABEL, isOperationActive } from '../../lib/status';
 
-/** How an action is confirmed: not at all, with a dialog, or by typing the host's name. */
+/** How an action is confirmed: not at all, with a dialog, or by typing the host's object name. */
 const CONFIRM: Record<HostAction, 'none' | 'dialog' | 'type'> = {
   refresh: 'none',
   inspect: 'none',
@@ -62,7 +63,7 @@ export function HostActions({ host, canForce }: { host: HostDetail; canForce: bo
       { host, action, force },
       {
         onSuccess: () => {
-          toast.success(`${ACTION_LABEL[action]} requested`, `${host.name}: the operation runs in the background.`);
+          toast.success(`${ACTION_LABEL[action]} requested`, `${hostTitle(host)}: the operation runs in the background.`);
           setConfirm(null);
         },
         onError: (err) => {
@@ -206,16 +207,21 @@ function ActionConfirm({
       busy={busy}
       error={error}
       danger={action !== 'power-on'}
-      title={`${ACTION_LABEL[action]} ${host.name}?`}
+      title={`${ACTION_LABEL[action]} ${hostTitle(host)}?`}
       confirmLabel={ACTION_LABEL[action]}
       typeToConfirm={hard ? host.name : undefined}
+      typeToConfirmWhat="the host's object name"
     >
       <p>{ACTION_HELP[action]}</p>
-      {host.serverName && (
-        <p className="text-xs text-muted">
-          Server <span className="font-medium text-fg">{host.serverName}</span> (#{host.serverID}) of account {host.account}.
-        </p>
-      )}
+      <p className="text-xs text-muted">
+        Server #{host.serverID} of account {host.account}
+        {showsObjectName(host) && (
+          <>
+            , host <span className="font-mono text-fg">{host.name}</span>
+          </>
+        )}
+        .
+      </p>
       {claimed && (
         <label htmlFor={id} className="flex items-start gap-2 rounded-md bg-amber-50 p-2 text-xs text-amber-900 dark:bg-amber-500/10 dark:text-amber-200">
           <Checkbox id={id} checked={force} onChange={(e) => setForce(e.target.checked)} className="mt-0.5" />

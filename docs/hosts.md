@@ -40,21 +40,21 @@ described in [REST API](api.md).
 
 ```console
 $ kubectl get mhost
-NAME                 ACCOUNT      SERVER      IPV4           PRODUCT     LOCATION    CORES   MEMORY   POWER     PHASE         AGE
-cloud-main-100001    cloud-main   web-01      203.0.113.11   cpx31       fsn1        4       8Gi      on        Available     12d
-cloud-main-100002    cloud-main   worker-01   203.0.113.12   ccx33       nbg1        8       32Gi     on        Available     12d
-robot-main-2345678   robot-main   worker-07   192.0.2.17     AX41-NVMe   fsn1-dc14   6       64Gi     on        Available     12d
-robot-main-2345679   robot-main   db-01       192.0.2.18     AX102       nbg1-dc3    16      128Gi    on        Maintenance   12d
-robot-main-2345680   robot-main   arm-01      192.0.2.19     RX170       fsn1-dc14   80      128Gi    on        Available     12d
-robot-main-2345681   robot-main   build-01    192.0.2.20     EX44        hel1-dc2    14      64Gi     off       Available     12d
-robot-main-2345682   robot-main   legacy-01   192.0.2.21     EX44        hel1-dc2    14      64Gi     unknown   Missing       12d
+NAME                 SERVER      ACCOUNT      IPV4           PRODUCT     LOCATION    CORES   MEMORY   POWER     PHASE         AGE
+cloud-main-100001    web-01      cloud-main   203.0.113.11   cpx31       fsn1        4       8Gi      on        Available     12d
+cloud-main-100002    worker-01   cloud-main   203.0.113.12   ccx33       nbg1        8       32Gi     on        Available     12d
+robot-main-2345678   worker-07   robot-main   192.0.2.17     AX41-NVMe   fsn1-dc14   6       64Gi     on        Available     12d
+robot-main-2345679   db-01       robot-main   192.0.2.18     AX102       nbg1-dc3    16      128Gi    on        Maintenance   12d
+robot-main-2345680   arm-01      robot-main   192.0.2.19     RX170       fsn1-dc14   80      128Gi    on        Available     12d
+robot-main-2345681   build-01    robot-main   192.0.2.20     EX44        hel1-dc2    14      64Gi     off       Available     12d
+robot-main-2345682   legacy-01   robot-main   192.0.2.21     EX44        hel1-dc2    14      64Gi     unknown   Missing       12d
 ```
 
 | Column | Field | Notes |
 |---|---|---|
-| NAME | `metadata.name` | the account's name and the server's ID |
+| NAME | `metadata.name` | the account's name and the server's ID; kubectl always shows it first |
+| SERVER | `status.provider.serverName` | the server's name at the provider ([names](#host-names-and-server-names)) |
 | ACCOUNT | `spec.accountRef.name` | |
-| SERVER | `status.provider.serverName` | the server's name at the provider |
 | IPV4 | `status.addresses.ipv4` | the primary public IPv4 address |
 | PRODUCT | `status.provider.product` | the Robot product, the Cloud server type |
 | LOCATION | `status.provider.location` | the datacenter or location, lower-cased |
@@ -74,9 +74,9 @@ inspected ([hardware facts](#hardware-facts)).
 
 ```console
 $ kubectl get mhost -o wide
-NAME                 ACCOUNT      SERVER      IPV4           PRODUCT     LOCATION    CORES   MEMORY   POWER     PHASE         TYPE            AGE
-cloud-main-100001    cloud-main   web-01      203.0.113.11   cpx31       fsn1        4       8Gi      on        Available     hetzner-cloud   12d
-robot-main-2345678   robot-main   worker-07   192.0.2.17     AX41-NVMe   fsn1-dc14   6       64Gi     on        Available     hetzner-robot   12d
+NAME                 SERVER      ACCOUNT      IPV4           PRODUCT     LOCATION    CORES   MEMORY   POWER     PHASE         TYPE            AGE
+cloud-main-100001    web-01      cloud-main   203.0.113.11   cpx31       fsn1        4       8Gi      on        Available     hetzner-cloud   12d
+robot-main-2345678   worker-07   robot-main   192.0.2.17     AX41-NVMe   fsn1-dc14   6       64Gi     on        Available     hetzner-robot   12d
 ...
 ```
 
@@ -87,6 +87,34 @@ Other ways to list:
 - `kubectl get meshi` lists accounts and hosts together; `kubectl get
   cluster-api` lists them with every other Cluster API object.
 - `kubectl get mhost --show-labels` adds the labels.
+
+### Host names and server names
+
+A host has two names. Its object name, `<account>-<server ID>`
+(`robot-main-2345678`), is the one Kubernetes knows: it is unique in
+the namespace and never changes, so kubectl, the API's paths and
+scripts use it. The server's name at the ISP, `worker-07`, is the one
+people know: meshi reads it again at every sync into
+`status.provider.serverName`, shows it in the SERVER column right after
+NAME, and the UI shows it first.
+
+The object is not named after the server because a Kubernetes name
+cannot change, while server names can: they repeat across accounts (two
+accounts may each have a `web-1`), Hetzner Robot lets a server have no
+name or one with spaces and capitals, and a server renamed at the ISP
+would need a new object. So a rename at the ISP changes only the SERVER
+column and the UI's title, at the next sync.
+
+Find a host by its server's name with a field selector; it matches
+exactly, and may find a host in each account that uses the name:
+
+```console
+$ kubectl get mhost --field-selector status.provider.serverName=worker-07
+NAME                 SERVER      ACCOUNT      IPV4         PRODUCT     LOCATION    CORES   MEMORY   POWER   PHASE       AGE
+robot-main-2345678   worker-07   robot-main   192.0.2.17   AX41-NVMe   fsn1-dc14   6       64Gi     on      Available   12d
+```
+
+The API's search (`q`) and the UI's search box find either name.
 
 ## Looking at one host
 
@@ -175,13 +203,21 @@ $ curl -s -G -H "Authorization: Bearer $TOKEN" "$API/hosts" --data-urlencode 'q=
 ```
 
 `q` matches, ignoring case, part of the name, server name, server ID,
-addresses, product, location, CPU model or description.
+addresses, product, location, CPU model or description. The hosts come
+by namespace, then by server name (the object's name where it is
+empty), as the UI lists them.
+
+```console
+$ curl -s -H "Authorization: Bearer $TOKEN" "$API/hosts?q=worker-07" | jq -r '.items[] | "\(.name) \(.serverName)"'
+robot-main-2345678 worker-07
+```
 
 ### In the UI
 
 The hosts table has the same search and filters, sorts by any column
 and lets you choose the columns; the summary cards above it count hosts
-by phase. The filters and the page (`?page=2`) are in the page's
+by phase. It shows each host by its server's name, with the object's
+name under it where the two differ. The filters and the page (`?page=2`) are in the page's
 address, so a link or the browser's Back returns to the same view. See
 [web UI](ui.md).
 
