@@ -35,6 +35,10 @@ The sign-in page depends on how meshi is set up
 - With `--auth-mode none` there is no sign-in page
   ([below](#behind-an-authenticating-proxy)).
 
+Under the sign-in card, the page says where meshi comes from: `meshi
+by Oleg Zhurko` and **Source on GitHub**, as in the
+[footer](#the-footer), without the version.
+
 While the UI asks the API who you are, it shows `Connecting to
 meshi…`. When the API does not answer, or answers with an error, it
 says `Cannot reach the meshi API` with the reason, and **Try again**.
@@ -196,7 +200,8 @@ Every page has the same bar at the top:
 - The live indicator: whether changes arrive as they happen
   ([live updates](#live-updates)).
 - `read-only`, when you may change nothing in any namespace (a viewer).
-- The theme switch ([themes](#themes)) and meshi's version.
+- The theme switch ([themes](#themes)). meshi's version is in the
+  [footer](#the-footer).
 - With a token kept in the tab: the token's role, `admin` or `viewer`,
   and **Sign out**. With a session: the user menu.
 
@@ -230,6 +235,23 @@ Its items:
   password and a code first.
 - **Sign out** ends this session on the server.
 
+## The footer
+
+Every page ends with a line that says where meshi comes from, such as
+`meshi v0.1.0 by Oleg Zhurko · Source on GitHub`:
+
+- meshi's version. A release links to its page on GitHub
+  (`https://github.com/ofzhur/meshi/releases/tag/v0.1.0`); a build
+  between releases, such as `v0.1.0-3-gabc1234`, or `dev`, has no link.
+- Its author, Oleg Zhurko.
+- **Source on GitHub**: meshi's repository,
+  [github.com/ofzhur/meshi](https://github.com/ofzhur/meshi).
+
+The links open in a new tab, and GitHub does not learn meshi's address
+from them ([browser security headers](security.md#browser-security-headers)).
+The sign-in page shows the same line under its card, without the
+version.
+
 ## The hosts page
 
 ![The hosts page filtered to Hetzner Robot hosts that are Available, sorted by memory: summary cards, the filters with their chips, and the table](images/ui-hosts.png)
@@ -261,7 +283,8 @@ operation is pending or running. The other columns:
 |---|---|
 | Phase | `Pending`, `Available`, `Maintenance`, `Claimed` or `Missing` |
 | Power | `on`, `off` or `unknown` |
-| Account, Provider | the host's account and its provider |
+| Account | the host's account |
+| Provider | the ISP and its product, `Hetzner Robot` or `Hetzner Cloud`, after the ISP's mark: its initial in a plain badge, `H` for Hetzner |
 | Product, Location | from the provider's listing |
 | IPv4, IPv6 | with a button that copies the address; IPv6 is hidden until you show it |
 | CPU | the model, and the cores (`8 cores`, `8c / 16t` with threads, `4 vCPU (shared)` on a cloud server) |
@@ -272,7 +295,7 @@ operation is pending or running. The other columns:
 - Choose a host's name, or anywhere in its row, to open its page.
 - Choose a column's header to sort by it, again to reverse the order,
   a third time to stop. Hold Shift while you choose a header to sort
-  by a second column too.
+  by a second column too. **Provider** sorts by the name it shows.
 - **Columns** shows and hides columns; **Reset to default** brings the
   default set back. The choice is kept in this browser.
 - Below the table: which rows you see (`1–50 of 120`), **Rows per
@@ -288,7 +311,10 @@ The bar above the table narrows the list. Everything combines.
   description. Press `/` to jump into it (when no other field has the
   focus), Escape to clear it.
 - **Account**, **Provider**, **Location**, **Phase** and **Power**
-  each choose one value, or all.
+  each choose one value, or all. **Provider** offers every provider
+  meshi supports and any other its hosts have, by name (`Hetzner
+  Cloud`, `Hetzner Robot`); the page's address keeps the account type
+  (`provider=hetzner-robot`).
 - The label selector takes a Kubernetes label selector, such as
   `role=worker,env!=dev` or `meshi.zhurko.de/arch=arm64`, and applies
   it when you press Enter or leave the field. The [system
@@ -326,7 +352,8 @@ The column IDs for `sort` are `name`, `phase`, `power`, `account`,
 Another filter, another order or another namespace starts again at the
 first page. A page past the last shows the last one. The selects show
 one value; a link with several (`phase=Available,Maintenance`) shows
-them as one entry, `Phase: Available, Maintenance`. `/hosts` is the
+them as one entry, `Phase: Available, Maintenance`, and providers by
+name (`Provider: Hetzner Robot, Hetzner Cloud`). `/hosts` is the
 same list as `/`, with the same parameters.
 
 For example,
@@ -390,8 +417,9 @@ the list as you left it, followed by the host's namespace.
 
 The header shows the host's name, phase, power, the status the
 provider reports (`provider: running`), the server's name and ID, the
-provider, the account (a link to the account's hosts), product and
-location. Below it is the last operation.
+ISP and its product with the ISP's mark (`Hetzner Robot`), the account
+(a link to the account's hosts), product and location. Below it is the
+last operation.
 
 ### Operations
 
@@ -454,9 +482,9 @@ brings new provider details and hardware facts with it.
   types), with when it was read.
 - **Conditions**: type, status, reason, message and since when.
 - **Server**: the addresses and server ID (each with a copy button),
-  the server's name, account, provider, kind, product, location,
-  architecture, price and namespace, and the cluster machine that
-  claimed it, if any.
+  the server's name, account, provider (the ISP and its product), kind,
+  product, location, architecture, price and namespace, and the
+  cluster machine that claimed it, if any.
 - **Operations**: the **Maintenance** switch, which applies at once,
   and the **Description**, notes for the operators. Type and choose
   **Save description**, or **Cancel**.
@@ -509,8 +537,8 @@ account's host labels instead ([hosts](hosts.md#labels)).
 The accounts page (`/accounts`) has a card per account, in the chosen
 namespace. A card shows:
 
-- the name, the state, the provider and namespace, and the
-  description;
+- the ISP's mark, the name, the state, the ISP and its product
+  (`Hetzner Robot`) and the namespace, and the description;
 - the last sync's error, when there is one;
 - **Hosts** (a link to the account's hosts), **Last sync**,
   **Interval** and **Last attempt**;
@@ -544,7 +572,8 @@ permission in the account's namespace:
 
 ### Adding an account
 
-**Add account** opens a dialog in two steps. First, choose the type:
+**Add account** opens a dialog in two steps. First, choose the type,
+each with the ISP's mark and its product:
 
 ![Add an ISP account, step one: Hetzner Robot or Hetzner Cloud](images/ui-add-account.png)
 
@@ -875,7 +904,10 @@ and the contrast ratios.
   icons and copy buttons have names, such as `Phase Available`, `In
   maintenance` and `Copy IPv4 address of robot-main-2345673`.
 - The pictures of Benihime are decoration (the text next to them says
-  everything), except the sign-in scene, which has a description.
+  everything), except the sign-in scene, which has a description. So
+  are the ISPs' marks: screen readers hear `Hetzner Robot`.
+- The footer's links, which leave meshi, tell screen readers that they
+  open in a new tab.
 - With reduced motion asked for in the operating system, nothing
   moves.
 

@@ -18,7 +18,7 @@ the shape is agreed on before the code is written. The
 A good bug report says what you did, what you expected and what
 happened, with:
 
-- meshi's version (`GET /api/v1/info`, or the image tag);
+- meshi's version (the UI's footer, `GET /api/v1/info`, or the image tag);
 - the account and the host as YAML (`kubectl get macct,mhost -o yaml`),
   their conditions and events;
 - meshi's log around the time of the problem.

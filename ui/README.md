@@ -64,7 +64,10 @@ src/auth/        sign-in: the token (in sessionStorage without sessions), provid
                  users with their steps, the idle limit, the user menu's dialogs
 src/components/  shell, status badges, dialogs and the ui/ primitives
 src/pages/       hosts list, host page, accounts, administration (admin/)
-src/lib/         formatting, labels, filters and the list's page in the URL, theme
+src/lib/         formatting, labels, filters and the list's page in the URL, theme,
+                 the ISPs and products by account type (providers.ts; every
+                 supported type needs an entry, ui/providers_test.go checks),
+                 the project's link and author (project.ts)
 src/test/        fixtures, the mock API and render helpers for tests
 e2e/             Playwright tests
 ```

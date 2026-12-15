@@ -2,7 +2,7 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { ArrowLeft, ArrowRight, CircleAlert, Cloud, Server } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CircleAlert } from 'lucide-react';
 import { useId, useState } from 'react';
 import { ApiError, errorMessage } from '../../api/client';
 import { useCreateAccount, useProviderTypes } from '../../api/queries';
@@ -10,13 +10,14 @@ import type { ProviderType } from '../../api/types';
 import { useAuth } from '../../auth/auth-context';
 import { KeyValueEditor } from '../../components/KeyValueEditor';
 import { Mascot } from '../../components/Mascot';
+import { ProviderMark } from '../../components/status';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
 import { fieldAria } from '../../components/ui/field';
 import { Checkbox, Field, Input, Textarea } from '../../components/ui/form';
 import { Skeleton } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
-import { providerMeta } from '../../lib/status';
+import { providerLabel } from '../../lib/providers';
 import { cn } from '../../lib/util';
 import {
   addFormBody,
@@ -97,7 +98,7 @@ function AddAccountWizard({ onClose, namespace }: { onClose: () => void; namespa
     });
   };
 
-  const title = step === 'type' ? 'Add an ISP account' : `Add a ${type ? providerMeta(type.name).label : ''} account`;
+  const title = step === 'type' ? 'Add an ISP account' : `Add a ${type ? providerLabel(type.name) : ''} account`;
   const namespaces = writableNamespaces(grant, info);
 
   return (
@@ -300,8 +301,6 @@ function TypeStep({
   return (
     <div role="radiogroup" aria-label="Provider type" className="grid gap-2 sm:grid-cols-2">
       {(types ?? []).map((t) => {
-        const meta = providerMeta(t.name);
-        const Icon = t.kind === 'cloud' ? Cloud : Server;
         const checked = selected === t.name;
         return (
           <label
@@ -323,9 +322,9 @@ function TypeStep({
                 className="mt-1 accent-[var(--c-accent)]"
                 aria-describedby={`type-${t.name}-desc`}
               />
-              <Icon className={cn('mt-0.5 size-5 shrink-0', t.kind === 'cloud' ? 'text-sky-500' : 'text-muted')} aria-hidden />
+              <ProviderMark type={t.name} size="md" className="mt-0.5" />
               <span className="min-w-0">
-                <span className="block text-sm font-medium">{meta.label}</span>
+                <span className="block text-sm font-medium">{providerLabel(t.name)}</span>
                 <span id={`type-${t.name}-desc`} className="block text-xs text-muted">
                   {t.description} <span className="font-mono">({t.name}, {t.kind})</span>
                 </span>

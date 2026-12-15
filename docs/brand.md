@@ -73,6 +73,25 @@ Paths below are relative to `ui/`; a bare name is in
 - Pictures respect `prefers-reduced-motion`: they do not move unless
   motion is allowed, and nothing blinks.
 
+### ISP marks
+
+Where the UI names a provider, a small mark comes before the ISP's
+name and product (`Hetzner Robot`): the ISP's initial, `H` for Hetzner,
+in a rounded badge drawn with meshi's own tokens (`--c-fg` on
+`--c-surface-3`, ringed with `--c-border-strong`), so it works in both
+themes.
+
+- Never the ISP's colors, and never a status color: the mark says which
+  ISP, not how a host is doing.
+- An ISP's logo only where the ISP's terms allow it, and each one is
+  recorded in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+  meshi uses no Hetzner logo or color.
+- The text always names the ISP; the mark is decoration and hidden from
+  screen readers.
+- A new ISP gets an initial or two of its own, different from the
+  others, in `ui/src/lib/providers.ts`. A provider type the UI does not
+  know shows its type with a server icon in the badge.
+
 ## Colors
 
 Two themes, both built from the same palette. The light theme is warm
@@ -134,6 +153,7 @@ has a contrast of 2.8, dark has 6.1. Contrast ratios (WCAG 2.2):
 | accent text on background | 5.2 | 10.6 |
 | accent text on accent soft | 5.0 | 8.9 |
 | focus ring on background | 3.7 | 10.6 |
+| ISP mark (text on surface 3) | 13.2 | 10.6 |
 
 Every text pair meets AA (4.5); the focus ring meets the 3.0 needed for
 interface parts. Ginger 500 itself is 2.6 on the light background,
@@ -145,7 +165,8 @@ Phases keep their own colors, the same in both themes, from Tailwind's
 palette: Available is emerald, Pending sky, Maintenance amber, Claimed
 violet, Missing rose (`ui/src/lib/status.ts`). A status is always written as well as colored.
 Ginger is the brand, not a status: nothing turns orange because it is
-in trouble.
+in trouble. Nor are providers: the [ISP marks](#isp-marks) stay
+neutral.
 
 ## Type
 

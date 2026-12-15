@@ -55,21 +55,6 @@ export function isOperationActive(state: OperationState | undefined): boolean {
   return state === 'Pending' || state === 'Running';
 }
 
-export interface ProviderMeta {
-  label: string;
-  short: string;
-  kind: 'bare-metal' | 'cloud' | 'other';
-}
-
-const PROVIDERS: Record<string, ProviderMeta> = {
-  'hetzner-robot': { label: 'Hetzner Robot', short: 'Robot', kind: 'bare-metal' },
-  'hetzner-cloud': { label: 'Hetzner Cloud', short: 'Cloud', kind: 'cloud' },
-};
-
-export function providerMeta(type: string): ProviderMeta {
-  return PROVIDERS[type] ?? { label: type || 'unknown', short: type || 'unknown', kind: 'other' };
-}
-
 export type AccountState = 'paused' | 'error' | 'failing' | 'synced' | 'pending';
 
 /** One state of an account for its badge. */

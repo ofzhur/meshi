@@ -58,6 +58,8 @@ describe('the sign-in page with sessions', () => {
     expect(screen.getByRole('form', { name: 'Sign in' })).toBeInTheDocument();
     expect(screen.queryByLabelText('API token')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Use an API token' })).toHaveAttribute('aria-expanded', 'false');
+    // Under the card: the project's credit, without the version.
+    expect(screen.getByTestId('project-credit')).toHaveTextContent(/^meshi by Oleg Zhurko·Source on GitHub/);
   });
 
   it('remembers the provider whose button was chosen', async () => {

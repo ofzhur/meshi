@@ -23,6 +23,24 @@ test('an admin signs in, sees the inventory and signs out', async ({ page }) => 
   await expect(page.getByRole('form', { name: 'Sign in' })).toBeVisible();
 });
 
+test('the sign-in page credits the project, without the version', async ({ page }) => {
+  await page.goto('/');
+  const card = page.getByTestId('sign-in-card');
+  await expect(card).toBeVisible();
+  const credit = page.getByTestId('project-credit');
+  await expect(credit).toContainText('meshi by Oleg Zhurko');
+  await expect(credit.getByRole('link')).toHaveCount(1);
+  // Not followed: CI has no network outside.
+  const source = credit.getByRole('link', { name: /^Source on GitHub/ });
+  await expect(source).toHaveAttribute('href', 'https://github.com/ofzhur/meshi');
+  await expect(source).toHaveAttribute('target', '_blank');
+  await expect(source).toHaveAttribute('rel', 'noopener noreferrer');
+  // Under the card.
+  const cardBox = await card.boundingBox();
+  const creditBox = await credit.boundingBox();
+  expect(cardBox && creditBox && creditBox.y >= cardBox.y + cardBox.height).toBe(true);
+});
+
 test('a token the API does not know is refused', async ({ page }) => {
   await page.goto('/');
   await page.getByLabel('API token').fill('e2e-not-a-token');

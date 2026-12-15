@@ -641,7 +641,7 @@ host name of its own and route `/` to the Service `meshi`, port 80
 
 When you open an issue, include:
 
-- meshi's version: `GET /api/v1/info`, or the image tag
+- meshi's version: the UI's footer, `GET /api/v1/info`, or the image tag
   (`kubectl -n meshi-system get deploy meshi -o jsonpath='{.spec.template.spec.containers[0].image}'`);
 - the account and host as YAML (`kubectl get macct,mhost -o yaml`),
   their conditions and events;

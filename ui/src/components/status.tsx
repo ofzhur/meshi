@@ -2,9 +2,10 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { Cloud, Plug, PlugZap, Power, Server, ServerCog } from 'lucide-react';
+import { Plug, PlugZap, Power, Server } from 'lucide-react';
 import type { HardwareSource, HostPhase, Operation, PowerState } from '../api/types';
-import { ACTION_LABEL, OPERATION_TONE, PHASE_HELP, PHASE_TONE, POWER_TONE, isOperationActive, providerMeta } from '../lib/status';
+import { providerInfo } from '../lib/providers';
+import { ACTION_LABEL, OPERATION_TONE, PHASE_HELP, PHASE_TONE, POWER_TONE, isOperationActive } from '../lib/status';
 import { cn } from '../lib/util';
 import { Badge } from './ui/Badge';
 import { Spinner } from './ui/Spinner';
@@ -40,14 +41,57 @@ export function PowerBadge({ power }: { power: PowerState }) {
   );
 }
 
-/** The provider's icon and name. */
-export function ProviderLabel({ type, short = false }: { type: string; short?: boolean }) {
-  const meta = providerMeta(type);
-  const Icon = meta.kind === 'cloud' ? Cloud : meta.kind === 'bare-metal' ? Server : ServerCog;
+const MARK_SIZE = {
+  sm: 'size-4 rounded-[4px] text-[10px]',
+  md: 'size-5 rounded-[5px] text-[11px]',
+  lg: 'size-9 rounded-lg text-base',
+} as const;
+
+const MARK_ICON_SIZE: Record<keyof typeof MARK_SIZE, string> = { sm: 'size-2.5', md: 'size-3', lg: 'size-4.5' };
+
+/**
+ * The ISP's mark: its monogram in a neutral badge, drawn with meshi's own
+ * colors in both themes, never the ISP's. A server icon stands in for a
+ * provider the UI does not know. Decoration only: the text next to it
+ * names the provider.
+ */
+export function ProviderMark({ type, size = 'sm', className }: { type: string; size?: keyof typeof MARK_SIZE; className?: string }) {
+  const { isp } = providerInfo(type);
   return (
-    <span className="inline-flex items-center gap-1.5 whitespace-nowrap" title={meta.label}>
-      <Icon className={cn('size-3.5 shrink-0', meta.kind === 'cloud' ? 'text-sky-500' : 'text-muted')} aria-hidden />
-      <span>{short ? meta.short : meta.label}</span>
+    <span
+      aria-hidden
+      data-testid="provider-mark"
+      className={cn(
+        'inline-flex shrink-0 items-center justify-center overflow-hidden bg-surface-3 leading-none font-semibold text-fg ring-1 ring-border-strong select-none ring-inset',
+        MARK_SIZE[size],
+        className,
+      )}
+    >
+      {isp?.logo ? (
+        <img src={isp.logo} alt="" className="size-full object-contain" />
+      ) : isp ? (
+        isp.monogram
+      ) : (
+        <Server className={cn(MARK_ICON_SIZE[size], 'text-muted')} />
+      )}
+    </span>
+  );
+}
+
+/**
+ * The provider: the ISP's mark and the ISP and product, "Hetzner Robot".
+ * A host's kind picks the product of account types that list several.
+ */
+export function ProviderLabel({ type, kind, className }: { type: string; kind?: string; className?: string }) {
+  const { label } = providerInfo(type, kind);
+  return (
+    <span
+      className={cn('inline-flex items-center gap-1.5 whitespace-nowrap', className)}
+      title={type ? `Account type ${type}` : undefined}
+      data-testid="provider-label"
+    >
+      <ProviderMark type={type} />
+      <span>{label}</span>
     </span>
   );
 }
