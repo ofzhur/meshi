@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ChevronRight, CircleAlert, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { ApiError, errorMessage } from '../../api/client';
 import { useDeleteHost, useHost, usePatchHost } from '../../api/queries';
@@ -15,8 +15,11 @@ import { PhaseBadge, PhaseDot, PowerBadge, ProviderLabel } from '../../component
 import { Button } from '../../components/ui/Button';
 import { Card, EmptyState, Panel, Skeleton } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
+import { AccountLink } from '../../components/AccountLink';
 import { hostTitle, showsObjectName } from '../../lib/host';
-import { hostsListPath, useMultiNamespace, withNamespace } from '../../lib/namespace';
+import { hostsListPath, useMultiNamespace, useNamespace, withNamespace } from '../../lib/namespace';
+import { ArchivedBanner, ArchivePanel } from './ArchivePanels';
+import { HistoryPanel } from './HistoryPanel';
 import { HostActions } from './HostActions';
 import { LabelEditor } from './LabelEditor';
 import {
@@ -87,16 +90,34 @@ function HostView({ host }: { host: HostDetail }) {
   const canDelete = can('hosts.delete', host.namespace);
   const readOnly = !canOperate && !canUpdate && !canDelete;
   const title = hostTitle(host);
+  const archived = host.phase === 'Archived';
   // With one namespace in use, the breadcrumb and links leave it out; the
   // page's URL keeps it.
   const multi = useMultiNamespace();
-  const accountParam = `account=${encodeURIComponent(host.account)}`;
+  const [ns] = useNamespace();
+  // An archive or a restore removes the control that was used: the focus
+  // goes to what takes its place, the banner or the title.
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const bannerRef = useRef<HTMLElement>(null);
+  const [focusAfter, setFocusAfter] = useState<'banner' | 'title' | null>(null);
+  useEffect(() => {
+    const target = focusAfter === 'banner' && archived ? bannerRef.current : focusAfter === 'title' && !archived ? titleRef.current : null;
+    if (!target) return;
+    target.focus();
+    setFocusAfter(null);
+  }, [focusAfter, archived]);
   return (
     <div className="space-y-4">
       <nav aria-label="Breadcrumb" className="flex items-center gap-1 text-xs text-muted">
-        <Link to={hostsListPath()} className="hover:text-fg hover:underline">
-          Hosts
-        </Link>
+        {archived ? (
+          <Link to={withNamespace('/archive', ns)} className="hover:text-fg hover:underline">
+            Archive
+          </Link>
+        ) : (
+          <Link to={hostsListPath()} className="hover:text-fg hover:underline">
+            Hosts
+          </Link>
+        )}
         <ChevronRight className="size-3" aria-hidden />
         {multi && (
           <>
@@ -114,7 +135,9 @@ function HostView({ host }: { host: HostDetail }) {
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <PhaseDot phase={host.phase} className="size-2.5" />
-              <h1 className="truncate text-xl font-semibold tracking-tight">{title}</h1>
+              <h1 ref={titleRef} tabIndex={-1} className="truncate text-xl font-semibold tracking-tight focus:outline-none">
+                {title}
+              </h1>
               <PhaseBadge phase={host.phase} />
               <PowerBadge power={host.power} />
               <StatusBadges host={host} />
@@ -133,14 +156,8 @@ function HostView({ host }: { host: HostDetail }) {
               <span aria-hidden>·</span>
               <ProviderLabel type={host.provider} kind={host.kind} />
               <span aria-hidden>·</span>
-              <span>
-                account{' '}
-                <Link
-                  to={multi ? `${withNamespace('/', host.namespace)}&${accountParam}` : `/?${accountParam}`}
-                  className="text-accent-text hover:underline"
-                >
-                  {host.account}
-                </Link>
+              <span className="inline-flex items-center gap-1">
+                account <AccountLink namespace={host.namespace} account={host.account} exists={host.accountExists} />
               </span>
               {host.product && (
                 <>
@@ -156,7 +173,7 @@ function HostView({ host }: { host: HostDetail }) {
               )}
             </p>
           </div>
-          {canOperate && <HostActions host={host} canForce={can('hosts.force', host.namespace)} />}
+          {canOperate && !archived && <HostActions host={host} canForce={can('hosts.force', host.namespace)} />}
         </div>
         {host.lastOperation && (
           <div className="mt-3">
@@ -165,10 +182,15 @@ function HostView({ host }: { host: HostDetail }) {
         )}
       </Card>
 
+      {archived && (
+        <ArchivedBanner ref={bannerRef} host={host} canUpdate={canUpdate} namespace={ns} onRestored={() => setFocusAfter('title')} />
+      )}
+
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="space-y-4 lg:col-span-2">
           <HardwarePanel host={host} />
           <ProviderDetailsPanel host={host} />
+          <HistoryPanel host={host} />
           <ConditionsPanel host={host} />
         </div>
         <div className="space-y-4">
@@ -183,6 +205,7 @@ function HostView({ host }: { host: HostDetail }) {
           />
           <InspectionPanel host={host} />
           <TimesPanel host={host} canUpdate={canUpdate} />
+          {canUpdate && !archived && <ArchivePanel host={host} onArchived={() => setFocusAfter('banner')} />}
           {canDelete && <DeleteHostPanel host={host} />}
         </div>
       </div>
@@ -195,11 +218,15 @@ function DeleteHostPanel({ host }: { host: HostDetail }) {
   const del = useDeleteHost();
   const toast = useToast();
   const navigate = useNavigate();
+  const [ns] = useNamespace();
+  // Back where the host was listed: an archived host in the archive.
+  const back = host.phase === 'Archived' ? withNamespace('/archive', ns) : hostsListPath();
   return (
     <Panel title="Remove from inventory" className="border-rose-200 dark:border-rose-900/60">
       <p className="text-sm text-muted">
-        Deletes this host from meshi&apos;s inventory. The server at the provider is not touched: if the account still
-        lists it, the next sync brings it back as Pending.
+        Deletes this host from meshi&apos;s inventory{host.phase === 'Archived' ? ' and the archive' : ''}, with its
+        history. The server at the provider is not touched: if the account still lists it, the next sync brings it back
+        as a new host, Pending.{host.phase !== 'Archived' && ' To keep its record, archive it instead.'}
       </p>
       <Button
         className="mt-3"
@@ -225,7 +252,7 @@ function DeleteHostPanel({ host }: { host: HostDetail }) {
           del.mutate(host, {
             onSuccess: () => {
               toast.success('Host deleted from the inventory', hostTitle(host));
-              void navigate(hostsListPath());
+              void navigate(back);
             },
             onError: (err) => {
               setOpen(false);

@@ -4,6 +4,7 @@
 
 import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useApi } from '../auth/auth-context';
+import { historyBehind } from '../lib/archive';
 import { isOperationActive } from '../lib/status';
 import { ApiError, isAuthUnavailable } from './client';
 import { qk } from './keys';
@@ -19,6 +20,7 @@ import type {
   HostFilters,
   HostList,
   HostPatch,
+  HostPhase,
   Operation,
   PasswordChange,
 } from './types';
@@ -141,9 +143,13 @@ export function useHost(namespace: string, name: string) {
   return useQuery({
     queryKey: qk.host(namespace, name),
     queryFn: async ({ signal }) => withRequestedOperation(qc, await api.getHost(namespace, name, signal)),
-    // Follow a running operation closely unless the stream tells us.
-    refetchInterval: (q) =>
-      mode !== 'live' && isOperationActive(q.state.data?.lastOperation?.state) ? 2000 : pollInterval,
+    // Follow a running operation closely unless the stream tells us, and
+    // a host this page archived or restored until its history tells of it
+    // (events carry no history).
+    refetchInterval: (q) => {
+      if (awaitsHistory(qc, q.state.data)) return 1000;
+      return mode !== 'live' && isOperationActive(q.state.data?.lastOperation?.state) ? 2000 : pollInterval;
+    },
   });
 }
 
@@ -158,25 +164,59 @@ export function useAccounts(namespace: string) {
   });
 }
 
+/** The archived hosts, of a namespace or all (""). */
+export function useArchivedHosts(namespace: string) {
+  return useHosts(namespace ? { namespace, phase: ['Archived'] } : { phase: ['Archived'] });
+}
+
 /** The Host of a HostDetail: lists hold Hosts. */
 export function toHost(d: HostDetail): Host {
-  const { details: _details, inspection: _inspection, accountCapabilities: _caps, inspectionConfigured: _ic, ...host } = d;
+  const {
+    details: _details,
+    inspection: _inspection,
+    accountCapabilities: _caps,
+    inspectionConfigured: _ic,
+    accountExists: _ae,
+    history: _history,
+    ...host
+  } = d;
   return host;
+}
+
+/**
+ * Whether a list of these filters shows a host in this phase: a list
+ * without a phase filter leaves archived hosts out, as the API does.
+ */
+export function listShowsPhase(filters: HostFilters | undefined, phase: HostPhase): boolean {
+  const phases = filters?.phase ?? [];
+  return phases.length > 0 ? phases.includes(phase) : phase !== 'Archived';
+}
+
+/**
+ * Puts a host's new state into every cached list that has it; a list
+ * that no longer shows it in its new phase (archived, restored) loses it.
+ */
+export function placeHost(qc: QueryClient, host: Host): void {
+  for (const [key, old] of qc.getQueriesData<HostList>({ queryKey: qk.hostsAll })) {
+    if (!old) continue;
+    const i = old.items.findIndex((h) => h.namespace === host.namespace && h.name === host.name);
+    if (i < 0) continue;
+    const filters = key[1] as HostFilters | undefined;
+    if (listShowsPhase(filters, host.phase)) {
+      const items = old.items.slice();
+      items[i] = host;
+      qc.setQueryData<HostList>(key, { ...old, items });
+    } else {
+      qc.setQueryData<HostList>(key, { items: old.items.filter((_, j) => j !== i), total: Math.max(0, old.total - 1) });
+    }
+  }
 }
 
 /** Puts a host's new state into its detail and every list that has it. */
 export function storeHost(qc: QueryClient, fresh: HostDetail): void {
   const detail = withRequestedOperation(qc, fresh);
   qc.setQueryData(qk.host(detail.namespace, detail.name), detail);
-  const host = toHost(detail);
-  qc.setQueriesData<HostList>({ queryKey: qk.hostsAll }, (old) => {
-    if (!old) return old;
-    const i = old.items.findIndex((h) => h.namespace === host.namespace && h.name === host.name);
-    if (i < 0) return old;
-    const items = old.items.slice();
-    items[i] = host;
-    return { ...old, items };
-  });
+  placeHost(qc, toHost(detail));
 }
 
 /**
@@ -190,6 +230,34 @@ const REQUEST_GRACE_MS = 30_000;
 const requestedOps = new WeakMap<QueryClient, Map<string, { op: Operation; at: number }>>();
 
 const hostKey = (h: HostRef) => `${h.namespace}/${h.name}`;
+
+/**
+ * How long a host's detail is read again every second after this page
+ * archived or restored it, while its history does not tell of it yet.
+ */
+const HISTORY_GRACE_MS = 30_000;
+
+/** Until when each host's history is awaited, for each query client. */
+const awaitedHistory = new WeakMap<QueryClient, Map<string, number>>();
+
+function awaitHistory(qc: QueryClient, host: HostRef): void {
+  let m = awaitedHistory.get(qc);
+  if (!m) awaitedHistory.set(qc, (m = new Map<string, number>()));
+  m.set(hostKey(host), Date.now() + HISTORY_GRACE_MS);
+}
+
+/** Whether this page waits for a host's history to tell of its archiving or restoring. */
+export function awaitsHistory(qc: QueryClient, d: HostDetail | undefined): boolean {
+  if (!d) return false;
+  const m = awaitedHistory.get(qc);
+  const until = m?.get(hostKey(d));
+  if (until === undefined) return false;
+  if (Date.now() > until || !historyBehind(d)) {
+    m?.delete(hostKey(d));
+    return false;
+  }
+  return true;
+}
 
 /** Forgets an operation requested on a host (the host is gone). */
 export function forgetRequestedOperation(qc: QueryClient, host: HostRef): void {
@@ -260,6 +328,15 @@ export function invalidateAccounts(qc: QueryClient): Promise<unknown> {
   ]);
 }
 
+/**
+ * Reads the hosts' details again when an account is added or deleted: a
+ * detail says whether its account exists, and an archived host gets no
+ * event when its account goes or comes back.
+ */
+export function invalidateAccountOfHosts(qc: QueryClient): Promise<unknown> {
+  return qc.invalidateQueries({ queryKey: qk.hostAll });
+}
+
 /** Reads the API's info again: an account added or deleted may add or take away a namespace. */
 export function invalidateNamespaces(qc: QueryClient): Promise<unknown> {
   return qc.invalidateQueries({ queryKey: qk.infoAll });
@@ -291,6 +368,34 @@ export function useHostAction() {
     onSuccess: (answer, { host }) => {
       recordOperation(qc, host, answer.operation);
       void qc.invalidateQueries({ queryKey: qk.host(host.namespace, host.name) });
+    },
+  });
+}
+
+/** Archives a host, with an optional reason. */
+export function useArchiveHost() {
+  const api = useApi();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ host, reason }: { host: HostRef; reason: string }) => api.archiveHost(host.namespace, host.name, reason),
+    onSuccess: (detail) => {
+      awaitHistory(qc, detail);
+      storeHost(qc, detail);
+      void invalidateHosts(qc);
+    },
+  });
+}
+
+/** Restores an archived host. */
+export function useRestoreHost() {
+  const api = useApi();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (host: HostRef) => api.restoreHost(host.namespace, host.name),
+    onSuccess: (detail) => {
+      awaitHistory(qc, detail);
+      storeHost(qc, detail);
+      void invalidateHosts(qc);
     },
   });
 }
@@ -328,6 +433,7 @@ export function useCreateAccount() {
     mutationFn: (body: AccountCreate) => api.createAccount(body),
     onSuccess: () => {
       void invalidateAccounts(qc);
+      void invalidateAccountOfHosts(qc);
       void invalidateNamespaces(qc);
     },
   });
@@ -363,6 +469,7 @@ export function useDeleteAccount() {
     onSuccess: () => {
       void invalidateAccounts(qc);
       void invalidateHosts(qc);
+      void invalidateAccountOfHosts(qc);
       void invalidateNamespaces(qc);
     },
   });

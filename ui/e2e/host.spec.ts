@@ -2,8 +2,8 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { expect, test, type Page } from '@playwright/test';
-import { openFirstHost, openHost, signIn } from './helpers';
+import { expect, test } from '@playwright/test';
+import { monthlyEuros, openFirstHost, openHost, signIn, unpriced } from './helpers';
 
 // Operations run against the fake Hetzner APIs in the background.
 const OPERATION_TIMEOUT = 45_000;
@@ -87,23 +87,6 @@ test('a label is added, kept, and removed', async ({ page }) => {
   await page.getByTestId('labels-panel').getByRole('button', { name: 'Save labels' }).click();
   await expect(page.getByTestId('labels-panel').getByLabel('Value of label e2e-check')).toHaveCount(0);
 });
-
-/** The monthly cost in euros, as the hosts page's cost card shows it. */
-async function monthlyEuros(page: Page): Promise<number> {
-  await page.goto('/');
-  const cost = page.getByTestId('monthly-cost');
-  await expect(cost).toBeVisible();
-  const m = /€([\d,]+\.\d{2})/.exec(await cost.innerText());
-  if (!m?.[1]) throw new Error(`no euros in the cost card: ${await cost.innerText()}`);
-  return Number(m[1].replace(/,/g, ''));
-}
-
-/** The hosts the cost card counts without a price. */
-async function unpriced(page: Page): Promise<number> {
-  const line = page.getByTestId('unpriced');
-  if ((await line.count()) === 0) return 0;
-  return Number(/^(\d+)/.exec(await line.innerText())?.[1]);
-}
 
 test('a price set by hand counts in the monthly cost, and goes again', async ({ page }) => {
   // Robot states no prices: fsn-worker-01 has none until one is set.

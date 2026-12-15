@@ -181,8 +181,14 @@ func commaList(v string) []string {
 	return out
 }
 
+// match says whether a host matches the filter. Archived hosts match
+// only a phase filter that names Archived: the hosts list is of the
+// inventory that counts, and the archive asks for them.
 func (f *hostFilter) match(h *Host) bool {
 	if f.account != "" && h.Account != f.account {
+		return false
+	}
+	if len(f.phases) == 0 && h.Phase == string(v1alpha1.HostArchived) {
 		return false
 	}
 	if len(f.phases) > 0 && !slices.Contains(f.phases, h.Phase) {
@@ -325,12 +331,103 @@ func (s *Server) handlePatchHost(w http.ResponseWriter, r *http.Request) error {
 	if err := p.err(); err != nil {
 		return err
 	}
-	if _, err := s.getHost(r.Context(), ns, name); err != nil {
+	current, err := s.getHost(r.Context(), ns, name)
+	if err != nil {
 		return err
+	}
+	var newFields []string
+	if in.Price.Set {
+		newFields = append(newFields, "spec.price")
+	}
+	if in.Since.Set {
+		newFields = append(newFields, "spec.since")
 	}
 
 	// A merge patch of just what the request names: labels it does not
-	// name stay, so nothing needs reading first and nothing conflicts.
+	// name stay. Maintenance and a price or date depend on the host as it
+	// is (maintenance does not apply to an archived host; an archived
+	// host's record follows its price and date), so their write is locked
+	// to the resourceVersion they were decided from: when the host changed
+	// meanwhile, it is read again past the cache and the patch made again.
+	// Labels and a description alone need no lock.
+	locked := in.Maintenance.Set || in.Price.Set || in.Since.Set
+	ctx, cancel := writeContext(r)
+	defer cancel()
+	var h *v1alpha1.MeshiHost
+	attempt := 0
+	err = retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		if attempt > 0 {
+			fresh, err := s.freshHost(ctx, ns, name)
+			if err != nil {
+				return err
+			}
+			current = fresh
+		}
+		attempt++
+		patch, err := hostMergePatch(current, in, price)
+		if err != nil {
+			return err
+		}
+		if len(patch) == 0 {
+			h = current
+			return nil
+		}
+		if locked {
+			meta, _ := patch["metadata"].(map[string]any)
+			if meta == nil {
+				meta = map[string]any{}
+				patch["metadata"] = meta
+			}
+			meta["resourceVersion"] = current.ResourceVersion
+		}
+		data, err := json.Marshal(patch)
+		if err != nil {
+			return fmt.Errorf("encoding the patch of %s: %w", hostRef(ns, name), err)
+		}
+		// Into a new object, each time. Strict: a CRD older than meshi
+		// would drop fields it does not know without a word; this way it
+		// refuses them.
+		h = &v1alpha1.MeshiHost{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
+		return s.opts.Client.Patch(ctx, h, client.RawPatch(types.MergePatchType, data),
+			client.FieldOwner(fieldManager), client.FieldValidation(metav1.FieldValidationStrict))
+	})
+	switch {
+	case err == nil:
+	case apierrors.IsNotFound(err):
+		return errNotFound("%s not found", hostRef(ns, name))
+	case apierrors.IsConflict(err):
+		return errConflict("%s keeps changing; try again", hostRef(ns, name))
+	case len(newFields) > 0 && unknownFields(err):
+		return newError(http.StatusInternalServerError, CodeInternal,
+			"the MeshiHost CRD in the cluster (meshihosts.%s) is older than meshi and does not know %s; upgrade meshi's CRDs (docs/install.md), then try again",
+			v1alpha1.GroupVersion.Group, strings.Join(newFields, " or "))
+	default:
+		if _, ok := err.(*apiError); ok {
+			return err
+		}
+		return fmt.Errorf("patching %s: %w", hostRef(ns, name), err)
+	}
+	if len(newFields) > 0 {
+		s.opts.Log.Info("host price or date changed", "host", ns+"/"+name,
+			"price", patchedValue(in.Price, priceText(price)), "since", patchedValue(in.Since, in.Since.Value), "by", principalOf(r))
+	}
+	d, err := s.hostDetail(ctx, h)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, d)
+	return nil
+}
+
+// hostMergePatch is the merge patch of a PATCH request on host h: just
+// what the request names, and an archived host's record when its price
+// or date changes. Maintenance is refused on an archived host.
+func hostMergePatch(h *v1alpha1.MeshiHost, in hostPatch, price *v1alpha1.PriceSpec) (map[string]any, error) {
+	// An archived host's record may still be corrected (price, date,
+	// description, labels); maintenance means nothing for it.
+	if h.Spec.Archive != nil && in.Maintenance.Set {
+		return nil, errConflict("%s is archived: maintenance does not apply to it; restore it first", hostRef(h.Namespace, h.Name))
+	}
 	patch := map[string]any{}
 	if len(in.Labels) > 0 {
 		lbls := map[string]any{}
@@ -352,59 +449,52 @@ func (s *Server) handlePatchHost(w http.ResponseWriter, r *http.Request) error {
 	}
 	// null removes spec.price and spec.since: the provider's price and
 	// the date of firstSeen count again.
-	var newFields []string
 	if in.Price.Set {
 		spec["price"] = price
-		newFields = append(newFields, "spec.price")
 	}
 	if in.Since.Set {
 		spec["since"] = nil
 		if in.Since.HasValue() {
 			spec["since"] = in.Since.Value
 		}
-		newFields = append(newFields, "spec.since")
+	}
+	if h.Spec.Archive != nil && (in.Price.Set || in.Since.Set) {
+		spec["archive"] = archiveCorrection(h, in, price)
 	}
 	if len(spec) > 0 {
 		patch["spec"] = spec
 	}
-	ctx, cancel := writeContext(r)
-	defer cancel()
-	h := &v1alpha1.MeshiHost{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
-	if len(patch) > 0 {
-		data, err := json.Marshal(patch)
-		if err != nil {
-			return fmt.Errorf("encoding the patch of %s: %w", hostRef(ns, name), err)
-		}
-		// Strict: a CRD older than meshi would drop fields it does not
-		// know without a word; this way it refuses them.
-		err = s.opts.Client.Patch(ctx, h, client.RawPatch(types.MergePatchType, data),
-			client.FieldOwner(fieldManager), client.FieldValidation(metav1.FieldValidationStrict))
-		switch {
-		case apierrors.IsNotFound(err):
-			return errNotFound("%s not found", hostRef(ns, name))
-		case len(newFields) > 0 && unknownFields(err):
-			return newError(http.StatusInternalServerError, CodeInternal,
-				"the MeshiHost CRD in the cluster (meshihosts.%s) is older than meshi and does not know %s; upgrade meshi's CRDs (docs/install.md), then try again",
-				v1alpha1.GroupVersion.Group, strings.Join(newFields, " or "))
-		case err != nil:
-			return fmt.Errorf("patching %s: %w", hostRef(ns, name), err)
-		}
-		if len(newFields) > 0 {
-			s.opts.Log.Info("host price or date changed", "host", ns+"/"+name,
-				"price", patchedValue(in.Price, priceText(price)), "since", patchedValue(in.Since, in.Since.Value), "by", principalOf(r))
-		}
-	} else {
-		var err error
-		if h, err = s.getHost(ctx, ns, name); err != nil {
-			return err
+	return patch, nil
+}
+
+// archiveCorrection is the merge patch of an archived host's
+// spec.archive when its price or date is set or removed: the archive's
+// price and date are the host's as it left, and a change to them now
+// corrects that record.
+func archiveCorrection(h *v1alpha1.MeshiHost, in hostPatch, price *v1alpha1.PriceSpec) map[string]any {
+	next := h.DeepCopy()
+	if in.Price.Set {
+		next.Spec.Price = price
+	}
+	if in.Since.Set {
+		next.Spec.Since = in.Since.Value
+	}
+	out := map[string]any{}
+	if in.Price.Set {
+		p, source := v1alpha1.EffectivePrice(next)
+		out["price"], out["priceSource"] = nil, nil
+		if p != nil {
+			out["price"], out["priceSource"] = p, source
 		}
 	}
-	d, err := s.hostDetail(ctx, h)
-	if err != nil {
-		return err
+	if in.Since.Set {
+		since, source := v1alpha1.Since(next)
+		out["since"], out["sinceSource"] = nil, nil
+		if since != "" {
+			out["since"], out["sinceSource"] = since, source
+		}
 	}
-	writeJSON(w, http.StatusOK, d)
-	return nil
+	return out
 }
 
 // unknownFields says whether the API server refused a write with
@@ -505,12 +595,11 @@ func actionCapability(action string) provider.Capability {
 
 // checkAction refuses an action the host or its account cannot take now.
 func (s *Server) checkAction(ctx context.Context, h *v1alpha1.MeshiHost, in *actionRequest) error {
+	if h.Spec.Archive != nil {
+		return errConflict("%s is archived: meshi runs no operations on archived hosts; restore it first", hostRef(h.Namespace, h.Name))
+	}
 	if v, ok := h.Annotations[v1alpha1.AnnotationOperation]; ok {
-		what := "an operation request"
-		if req, err := v1alpha1.ParseOperationRequest(v); err == nil {
-			what = fmt.Sprintf("a %s request (id %s)", req.Action, req.ID)
-		}
-		return errConflict("%s has %s that is not done yet; wait for it", hostRef(h.Namespace, h.Name), what)
+		return errConflict("%s has %s that is not done yet; wait for it", hostRef(h.Namespace, h.Name), requestName(v))
 	}
 	if v1alpha1.IsPowerAction(in.Action) && h.Spec.ConsumerRef != nil && !in.Force {
 		return errConflict("%s is claimed by %s; %s needs force", hostRef(h.Namespace, h.Name), claimedBy(h), in.Action)

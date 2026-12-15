@@ -13,7 +13,8 @@ import type { Tone } from '../../components/ui/tones';
 /** What each role allows (design section 4.2). */
 export const ROLE_HELP: Record<Role, string> = {
   viewer: 'Reads the inventory: accounts, hosts and the summary.',
-  operator: 'Everything a viewer does, plus host actions without force, host labels and settings, and account syncs.',
+  operator:
+    'Everything a viewer does, plus host actions without force, host labels, settings, prices and dates, archiving and restoring hosts, and account syncs.',
   admin: 'Everything an operator does, plus forced actions, deleting hosts, and adding, changing and deleting accounts.',
   'user-admin': 'Manages users, role bindings and sessions, in all namespaces. Holds no inventory permission.',
 };
@@ -22,10 +23,10 @@ export const ROLE_HELP: Record<Role, string> = {
 export const PERMISSION_HELP: Record<Permission, string> = {
   'inventory.read': 'Read accounts, hosts, the summary and the live updates',
   'hosts.operate': 'Run host actions without force: refresh, inspect, power on and off, reboot, reset',
-  'hosts.update': 'Change host labels, maintenance, description, price and date',
+  'hosts.update': 'Change host labels, maintenance, description, price and date; archive and restore hosts',
   'accounts.sync': 'Ask for an account sync',
   'hosts.force': 'Run host actions with force, on hosts a cluster claimed',
-  'hosts.delete': 'Delete hosts from the inventory',
+  'hosts.delete': 'Delete hosts from the inventory and the archive',
   'accounts.write': 'Add, change and delete accounts, and store their credentials',
   'access.read': 'See users, role bindings, sessions, identity providers and settings',
   'access.manage': "Create and change users and role bindings, reset credentials, end other people's sessions, test sign-in",

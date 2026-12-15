@@ -80,13 +80,14 @@ const (
 	// HostsOperate runs host actions without force: refresh, inspect,
 	// power-on, power-off, power-off-hard, reboot, reset.
 	HostsOperate Permission = "hosts.operate"
-	// HostsUpdate changes a host: labels, settings, its price and date.
+	// HostsUpdate changes a host: labels, settings, its price and date;
+	// it also archives and restores hosts.
 	HostsUpdate Permission = "hosts.update"
 	// AccountsSync asks for an account's sync.
 	AccountsSync Permission = "accounts.sync"
 	// HostsForce runs host actions with force.
 	HostsForce Permission = "hosts.force"
-	// HostsDelete deletes hosts.
+	// HostsDelete deletes hosts, archived ones included.
 	HostsDelete Permission = "hosts.delete"
 	// AccountsWrite creates, changes and deletes accounts, and stores or
 	// replaces their credentials.

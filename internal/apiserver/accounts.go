@@ -844,20 +844,35 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) err
 	if err != nil {
 		return err
 	}
-	// The account's hosts go with it; a claimed host cannot be deleted,
-	// so neither can its account.
+	// The account's hosts go with it (the garbage collector deletes what
+	// it owns), its archived hosts stay (they have no owner); a claimed
+	// host cannot be deleted, so neither can its account.
 	var hosts v1alpha1.MeshiHostList
 	if err := s.opts.Client.List(r.Context(), &hosts, client.InNamespace(ns)); err != nil {
 		return fmt.Errorf("listing the meshihosts of %s: %w", accountRef(ns, name), err)
 	}
+	var archived []*v1alpha1.MeshiHost
 	for i := range hosts.Items {
 		h := &hosts.Items[i]
-		if h.Spec.AccountRef.Name == name && h.Spec.ConsumerRef != nil {
+		if h.Spec.AccountRef.Name != name {
+			continue
+		}
+		if h.Spec.ConsumerRef != nil {
 			return errConflict("%s is claimed by %s; %s cannot be deleted while one of its hosts is claimed", hostRef(ns, h.Name), claimedBy(h), accountRef(ns, name))
+		}
+		if h.Spec.Archive != nil && slices.ContainsFunc(h.OwnerReferences, v1alpha1.IsAccountOwner) {
+			archived = append(archived, h)
 		}
 	}
 	ctx, cancel := writeContext(r)
 	defer cancel()
+	// An archived host still owned by the account (archived with kubectl
+	// while the host controller had not run yet) is let go first.
+	for _, h := range archived {
+		if err := s.disownArchived(ctx, h); err != nil {
+			return err
+		}
+	}
 	opts := []client.DeleteOption{client.PropagationPolicy(metav1.DeletePropagationBackground)}
 	if acct.UID != "" {
 		opts = append(opts, client.Preconditions{UID: &acct.UID})
@@ -874,6 +889,26 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) err
 	s.opts.Log.Info("account deleted", "account", ns+"/"+name, "by", principalOf(r))
 	w.WriteHeader(http.StatusNoContent)
 	return nil
+}
+
+// disownArchived removes an archived host's owner references to its
+// account, so that deleting the account leaves the host.
+func (s *Server) disownArchived(ctx context.Context, h *v1alpha1.MeshiHost) error {
+	err := s.patchHostLocked(ctx, h.Namespace, h.Name, h.DeepCopy(), func(h *v1alpha1.MeshiHost) ([]map[string]any, error) {
+		kept := slices.DeleteFunc(slices.Clone(h.OwnerReferences), v1alpha1.IsAccountOwner)
+		switch {
+		case h.Spec.Archive == nil || len(kept) == len(h.OwnerReferences):
+			// restored meanwhile, or let go already
+			return nil, nil
+		case len(kept) == 0:
+			return []map[string]any{{"op": "remove", "path": "/metadata/ownerReferences"}}, nil
+		}
+		return []map[string]any{{"op": "replace", "path": "/metadata/ownerReferences", "value": kept}}, nil
+	})
+	if ae, ok := err.(*apiError); ok && ae.Status == http.StatusNotFound {
+		return nil // deleted meanwhile
+	}
+	return err
 }
 
 func (s *Server) handleSyncAccount(w http.ResponseWriter, r *http.Request) error {

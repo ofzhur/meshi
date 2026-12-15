@@ -5,6 +5,7 @@
 import type { RouteObject } from 'react-router';
 import { AppShell } from './components/layout/AppShell';
 import { AccountsPage } from './pages/accounts/AccountsPage';
+import { ArchivePage } from './pages/archive/ArchivePage';
 import { AdminIndex, AdminLayout } from './pages/admin/AdminLayout';
 import { IdentityProviderPage } from './pages/admin/IdentityProviderPage';
 import { IdentityProvidersPage } from './pages/admin/IdentityProvidersPage';
@@ -26,6 +27,7 @@ export const routes: RouteObject[] = [
       { path: 'hosts', element: <HostsRedirect /> },
       { path: 'hosts/:namespace/:name', element: <HostPage /> },
       { path: 'accounts', element: <AccountsPage /> },
+      { path: 'archive', element: <ArchivePage /> },
       {
         // Users, role bindings, sessions, identity providers, roles and
         // settings; shown to principals with access.read. A test sign-in

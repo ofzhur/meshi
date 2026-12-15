@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -195,10 +196,18 @@ func repeatable(action string) bool {
 // syncPhase recomputes the host's phase, and closes a last operation that
 // is not done although its request is gone (removed while it waited, or
 // while a meshi that stopped mid-operation was away): no reconcile would
-// ever finish it.
+// ever finish it. An archived host loses its account's owner reference,
+// so that deleting the account leaves it: archived with kubectl, or
+// while meshi was away, it may still have one.
 func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) error {
+	if isArchived(h) && accountOwned(h) {
+		if err := r.disown(ctx, h); err != nil {
+			return err
+		}
+	}
 	now := metav1.NewTime(r.now())
 	var closed *v1alpha1.OperationStatus
+	var change phaseChange
 	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
 		closed = nil
 		if op := h.Status.LastOperation; op != nil && !isFinal(op.State) && h.Annotations[v1alpha1.AnnotationOperation] == "" {
@@ -208,17 +217,40 @@ func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) e
 			}
 			op.State, op.Message, op.FinishedAt = v1alpha1.OperationFailed, msg, now.DeepCopy()
 			closed = op.DeepCopy()
+			seedHistory(h)
+			recordOperation(h, &v1alpha1.OperationRequest{ID: op.ID, Action: op.Action, RequestedBy: op.RequestedBy}, op.State, msg, now.Time)
 		}
-		h.Status.Phase = v1alpha1.ComputePhase(h)
+		change = setPhase(h, now.Time)
 		h.Status.ObservedGeneration = h.Generation
 	})
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
-	if err == nil && closed != nil {
+	if err != nil {
+		return err
+	}
+	recordPhaseEvent(r.Recorder, h, change)
+	if closed != nil {
 		r.event(h, nil, corev1.EventTypeWarning, EventOperationFailed, closed.Action, "%s failed: %s", closed.Action, closed.Message)
 	}
-	return err
+	return nil
+}
+
+// disown removes an archived host's owner references to its account.
+func (r *HostReconciler) disown(ctx context.Context, h *v1alpha1.MeshiHost) error {
+	err := patchMeta(ctx, r.patcher(), h, true, func(h *v1alpha1.MeshiHost) {
+		if isArchived(h) && accountOwned(h) {
+			h.OwnerReferences = slices.DeleteFunc(slices.Clone(h.OwnerReferences), isAccountOwner)
+		}
+	})
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil
+	case err != nil:
+		return err
+	}
+	logf.FromContext(ctx).Info("the archived host no longer belongs to its account", "account", h.Spec.AccountRef.Name)
+	return nil
 }
 
 // reject records a request that could not be read as failed, with as
@@ -242,6 +274,10 @@ func (r *HostReconciler) reject(ctx context.Context, h *v1alpha1.MeshiHost, valu
 // else Running, then Succeeded or Failed.
 func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value string, opReq *v1alpha1.OperationRequest) (ctrl.Result, error) {
 	log := logf.FromContext(ctx).WithValues("operation", opReq.ID, "action", opReq.Action)
+	if isArchived(h) {
+		return r.finish(ctx, h, value, opReq, nil, failed(errors.New(
+			"the host is archived: meshi runs no operations on archived hosts; restore it first")))
+	}
 	var acct v1alpha1.MeshiAccount
 	acctKey := types.NamespacedName{Namespace: h.Namespace, Name: h.Spec.AccountRef.Name}
 	if err := r.Get(ctx, acctKey, &acct); err != nil {
@@ -260,9 +296,10 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 	}
 
 	started := metav1.NewTime(r.now())
+	var change phaseChange
 	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
 		h.Status.LastOperation = operationStatus(opReq, v1alpha1.OperationRunning, "", &started, nil)
-		h.Status.Phase = v1alpha1.ComputePhase(h)
+		change = setPhase(h, started.Time)
 		h.Status.ObservedGeneration = h.Generation
 	})
 	if err != nil {
@@ -271,6 +308,7 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 		}
 		return ctrl.Result{}, err
 	}
+	recordPhaseEvent(r.Recorder, h, change)
 	log.Info("running the operation")
 	r.event(h, nil, corev1.EventTypeNormal, EventOperationStarted, opReq.Action, "%s requested by %s", opReq.Action, requester(opReq))
 
@@ -565,9 +603,10 @@ func (r *HostReconciler) power(ctx context.Context, h *v1alpha1.MeshiHost, a *is
 func (r *HostReconciler) wait(ctx context.Context, h *v1alpha1.MeshiHost, opReq *v1alpha1.OperationRequest, msg string, after time.Duration) (ctrl.Result, error) {
 	last := h.Status.LastOperation
 	already := last != nil && last.ID == opReq.ID && last.State == v1alpha1.OperationPending && last.Message == msg
+	var change phaseChange
 	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
 		h.Status.LastOperation = operationStatus(opReq, v1alpha1.OperationPending, msg, nil, nil)
-		h.Status.Phase = v1alpha1.ComputePhase(h)
+		change = setPhase(h, r.now())
 		h.Status.ObservedGeneration = h.Generation
 	})
 	if err != nil {
@@ -576,6 +615,7 @@ func (r *HostReconciler) wait(ctx context.Context, h *v1alpha1.MeshiHost, opReq 
 		}
 		return ctrl.Result{}, err
 	}
+	recordPhaseEvent(r.Recorder, h, change)
 	if !already {
 		r.event(h, nil, corev1.EventTypeNormal, EventOperationWaiting, opReq.Action, "%s waits: %s", opReq.Action, msg)
 	}
@@ -591,12 +631,15 @@ func (r *HostReconciler) finish(ctx context.Context, h *v1alpha1.MeshiHost, valu
 		state, msg = v1alpha1.OperationFailed, out.err.Error()
 	}
 	msg = truncate(msg, 4096)
+	var change phaseChange
 	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
 		if out.mutate != nil {
 			out.mutate(h)
 		}
 		h.Status.LastOperation = operationStatus(opReq, state, msg, started, &now)
-		h.Status.Phase = v1alpha1.ComputePhase(h)
+		seedHistory(h)
+		recordOperation(h, opReq, state, msg, now.Time)
+		change = setPhase(h, now.Time)
 		h.Status.ObservedGeneration = h.Generation
 	})
 	if err != nil {
@@ -605,6 +648,7 @@ func (r *HostReconciler) finish(ctx context.Context, h *v1alpha1.MeshiHost, valu
 		}
 		return ctrl.Result{}, err
 	}
+	recordPhaseEvent(r.Recorder, h, change)
 	if arch := v1alpha1.LabelValue(out.arch); arch != "" && h.Labels[v1alpha1.LabelArch] == "" {
 		err := patchMeta(ctx, r.patcher(), h, false, func(h *v1alpha1.MeshiHost) {
 			if h.Labels == nil {

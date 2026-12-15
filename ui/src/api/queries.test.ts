@@ -6,7 +6,7 @@ import { QueryClient } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hosts } from '../test/fixtures';
 import { ApiError } from './client';
-import { recordOperation, shouldRetry, toHost, withRequestedOperation } from './queries';
+import { listShowsPhase, recordOperation, shouldRetry, toHost, withRequestedOperation } from './queries';
 import type { Host, Operation } from './types';
 
 function host(): Host {
@@ -77,5 +77,15 @@ describe('shouldRetry', () => {
   it('leaves a 503 auth_unavailable to the retry after Retry-After', () => {
     expect(shouldRetry(0, new ApiError(503, 'auth_unavailable', 'x', { retryAfter: 30 }))).toBe(false);
     expect(shouldRetry(0, new ApiError(503, 'unavailable', 'x'))).toBe(true);
+  });
+});
+
+describe('listShowsPhase', () => {
+  it('leaves archived hosts out of a list unless its phase filter names Archived', () => {
+    expect(listShowsPhase(undefined, 'Available')).toBe(true);
+    expect(listShowsPhase({ namespace: '' }, 'Archived')).toBe(false);
+    expect(listShowsPhase({ namespace: '', phase: ['Archived'] }, 'Archived')).toBe(true);
+    expect(listShowsPhase({ namespace: '', phase: ['Archived'] }, 'Missing')).toBe(false);
+    expect(listShowsPhase({ namespace: '', phase: ['Missing', 'Available'] }, 'Missing')).toBe(true);
   });
 });

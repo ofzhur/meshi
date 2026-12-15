@@ -297,12 +297,12 @@ func lastInspectionFailure(h *v1alpha1.MeshiHost) time.Time {
 // inspection of a host: it is listed, on, has an IPv4 address and its
 // details were read, no inspection read its hardware yet, it has no
 // operation request pending, it is not claimed (a cluster's machine need
-// not take meshi's key), and its last inspection did not fail within
-// InspectionRetry.
+// not take meshi's key) nor archived, and its last inspection did not
+// fail within InspectionRetry.
 func inspectionDue(h *v1alpha1.MeshiHost, now time.Time) bool {
 	switch {
 	case h.Status.Power != v1alpha1.PowerOn, h.Status.Addresses.IPv4 == "", h.Status.DetailsUpdated == nil,
-		h.Spec.ConsumerRef != nil, h.Annotations[v1alpha1.AnnotationOperation] != "",
+		h.Spec.ConsumerRef != nil, isArchived(h), h.Annotations[v1alpha1.AnnotationOperation] != "",
 		h.Status.Hardware != nil && h.Status.Hardware.Source == v1alpha1.HardwareSourceSSH,
 		meta.IsStatusConditionFalse(h.Status.Conditions, v1alpha1.ConditionListed):
 		return false

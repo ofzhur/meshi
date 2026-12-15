@@ -307,6 +307,21 @@ func TestRobotPowerOperations(t *testing.T) {
 		t.Errorf("resets sent: %v", resets)
 	}
 	s.waitEvent(t, ns, name, EventOperationStarted)
+
+	// the history has the three operations, who asked and how they went,
+	// and not meshi's own refresh
+	var ops []string
+	for _, e := range h.Status.History {
+		if e.Type == v1alpha1.HistoryOperation {
+			ops = append(ops, e.Action+" "+e.State+" "+e.By)
+		}
+	}
+	if want := []string{"power-off Succeeded admin", "power-on Succeeded admin", "reset Succeeded admin"}; !slices.Equal(ops, want) {
+		t.Errorf("operations in the history %q, want %q", ops, want)
+	}
+	if h.Status.History[0].Type != v1alpha1.HistoryDiscovered {
+		t.Errorf("history %+v", h.Status.History)
+	}
 }
 
 func TestClaimedHostRefusesPowerActions(t *testing.T) {

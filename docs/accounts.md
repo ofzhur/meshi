@@ -417,7 +417,8 @@ robot-main   hetzner-robot   12      True    True     11m         false    3d
   `status.lastSyncAttempt` the last one at all, `status.lastSyncError`
   the error of the last one (empty when it went through).
 - `status.hosts` is the number of servers the last successful listing
-  found,
+  found, archived ones the ISP still lists included (the hosts page
+  leaves them out),
   `status.capabilities` what the provider can do (`inventory`,
   `describe`, `power`, `hardware`, ...).
 
@@ -532,8 +533,22 @@ $ kubectl -n default delete macct robot-main
 or **Delete** in the UI, or `DELETE /api/v1/accounts/default/robot-main`.
 
 - The account's hosts go with it: they are owned by the account, and
-  Kubernetes deletes them. Their labels, descriptions and operation
-  history go too.
+  Kubernetes deletes them. Their labels, descriptions and history go
+  too.
+- Its archived hosts stay: they have no owner. They keep their record
+  and history in the archive, where the UI shows their account as
+  deleted; they cannot be restored until you add the account again.
+  The UI's dialog says how many stay. The API first lets go
+  of an archived host the account still owns (one archived with
+  kubectl a moment before); with kubectl, archive at least a few
+  seconds before you delete the account, so that the host controller
+  has removed the owner reference
+  ([archiving a host](hosts.md#archiving-a-host)).
+- An account you add again with the same name finds its archived hosts
+  and leaves them archived: it does not own them, and the summary
+  counts none of them (its `status.hosts` still counts those the ISP
+  lists). Restore one to count it again; restoring gives it the new
+  account as its owner.
 - The UI and the API refuse (`409`) while one of the account's hosts is
   claimed by a cluster (`consumerRef`); the message names the host and
   its consumer. kubectl does not check: do not delete such an account
@@ -545,7 +560,8 @@ or **Delete** in the UI, or `DELETE /api/v1/accounts/default/robot-main`.
   token, change the Robot web service password).
 
 To stop syncing but keep the hosts, [pause](#pausing-an-account) the
-account instead.
+account instead. To keep the record of servers you gave up, archive
+their hosts first.
 
 ## SSH inspection
 
@@ -668,10 +684,11 @@ servers.
 - **By itself**, with `auto: true`: meshi inspects every host of the
   account that is listed, on, has an IPv4 address, has had its details
   read (it is not `Pending`), has no facts from an inspection yet, is
-  not claimed by a cluster and has no operation request waiting. A host
-  whose inspection failed is not tried again by itself within the
-  hour. The account's syncs ask for these inspections, so they start
-  with the next sync (at once when you have just changed the account).
+  not archived, is not claimed by a cluster and has no operation request
+  waiting. A host whose inspection failed is not tried again by itself
+  within the hour. The account's syncs ask for these inspections, so
+  they start with the next sync (at once when you have just changed the
+  account).
 
 A host without an IPv4 address cannot be inspected: meshi logs in at
 that address only.

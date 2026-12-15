@@ -325,8 +325,9 @@ Things to know:
 - **Removing an account from the values deletes it, and its hosts with
   it** (with their labels, descriptions and maintenance flags; the
   servers at the ISP are not touched, and a new account lists them
-  again). `keep: true` leaves the account in place when it leaves the
-  values or the release is uninstalled.
+  again). Its archived hosts stay: they have no owner, and a new account
+  of the same name leaves them archived. `keep: true` leaves the account
+  in place when it leaves the values or the release is uninstalled.
 - An account from values is Helm's: change it in the values, not with
   the UI, or the next upgrade puts the values back.
 - With `watchNamespaces`, every account's namespace must be one of them.

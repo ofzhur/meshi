@@ -10,8 +10,8 @@ Every server of your ISP accounts is a `MeshiHost` (short name
 `mhost`), created and kept current by meshi's sync worker. This page is
 about working with them: reading the inventory, finding hosts, putting
 them in maintenance, describing and labeling them, giving them your
-price and date, running operations, getting hardware facts, and dealing
-with hosts that went missing. How
+price and date, running operations, getting hardware facts, dealing
+with hosts that went missing, and archiving servers you gave up. How
 meshi thinks about hosts is in [concepts](concepts.md); every field is
 in the [resource reference](reference.md).
 
@@ -31,10 +31,10 @@ API=http://localhost:8080/api/v1
 
 The `viewer` token is enough for the requests that only read. With
 sign-in sessions, what a person may do depends on their role in the
-host's namespace: `viewer` reads, `operator` runs operations and
-changes labels, maintenance, descriptions, prices and dates, `admin`
-also forces power
-actions on claimed hosts and deletes hosts
+host's namespace: `viewer` reads, `operator` runs operations,
+changes labels, maintenance, descriptions, prices and dates, and
+archives and restores hosts, `admin` also forces power actions on
+claimed hosts and deletes hosts
 ([roles](authentication.md#roles-and-permissions)). The API itself is
 described in [REST API](api.md).
 
@@ -63,7 +63,7 @@ robot-main-2345682   legacy-01   robot-main   192.0.2.21     EX44        hel1-dc
 | CORES | `status.hardware.cpu.cores` | physical cores; a cloud server's vCPUs |
 | MEMORY | `status.hardware.memory` | |
 | POWER | `status.power` | `on`, `off` or `unknown` |
-| PHASE | `status.phase` | `Pending`, `Available`, `Maintenance`, `Claimed` or `Missing` |
+| PHASE | `status.phase` | `Pending`, `Available`, `Maintenance`, `Claimed`, `Missing` or `Archived` |
 | TYPE | `status.provider.type` | with `-o wide` only: `hetzner-robot` or `hetzner-cloud` |
 | AGE | `metadata.creationTimestamp` | since the sync worker created the host |
 
@@ -584,9 +584,12 @@ meshi records Kubernetes events on a host as its operations go:
 paused account, or after a rate limit), `OperationSucceeded`, and
 `OperationFailed` as a warning (also for a withdrawn or interrupted
 request), each with the action and the message. A host that drops
-out of its account's listing gets a `NotListed` warning. The host
-controller reports as `meshi.zhurko.de/host-controller`, the sync
-worker as `meshi.zhurko.de/sync-worker`.
+out of its account's listing gets a `NotListed` warning, unless it is
+[archived](#archiving-a-host). `Archived` and `Restored` say when a
+person archived or restored the host (the note says who and why, or
+the phase after). The host controller reports as
+`meshi.zhurko.de/host-controller`, the sync worker as
+`meshi.zhurko.de/sync-worker`.
 
 ```console
 $ kubectl describe mhost robot-main-2345678
@@ -595,7 +598,8 @@ $ kubectl get events --field-selector involvedObject.kind=MeshiHost,involvedObje
 
 `describe` lists the events at the end. Kubernetes keeps events for
 about an hour by default; `status.lastOperation` keeps the last
-operation until the next one replaces it.
+operation until the next one replaces it, and the host's
+[history](#history) keeps the last 100 changes.
 
 ### Withdrawing a request
 
@@ -671,9 +675,9 @@ inspection reads the server itself.
    ([operations](#operations)). Or set `auto: true` in the account's
    inspection settings, and meshi inspects by itself every host that
    is listed, on, has an IPv4 address, has had its details read, has no
-   facts from an inspection yet, is not claimed, has no request waiting
-   and whose last inspection did not fail within the hour; the
-   account's syncs ask for these inspections.
+   facts from an inspection yet, is not archived, is not claimed, has
+   no request waiting and whose last inspection did not fail within the
+   hour; the account's syncs ask for these inspections.
 3. The inspection logs in to the host's IPv4 address, runs one shell
    script of read-only commands ([what it
    runs](accounts.md#what-an-inspection-runs)) within 60 seconds, and
@@ -753,14 +757,103 @@ What to do:
 3. If the server moved to another account that meshi also syncs, that
    account has its own host for it, under its own name; the old host
    stays `Missing`.
-4. If the server is gone for good, or now belongs to another account,
-   [remove the host](#removing-a-host).
+4. If the server is gone for good, [archive the host](#archiving-a-host):
+   it keeps its record and leaves the counts. Remove it only if you
+   want no record ([removing a host](#removing-a-host)).
 5. If the server was missing from a listing only for a while, there is
    nothing to do: the next sync that lists it makes the host `Listed`
    again, and its phase returns to what it was.
 
 [Troubleshooting](troubleshooting.md#hosts) has more on hosts stuck
 `Pending` or `Missing`.
+
+## Archiving a host
+
+Archive a host when you give its server up: cancelled, returned or
+replaced. An archived host keeps its record (the server's name, where
+it was, what it cost, since when, who archived it and why) and its
+history. It is counted nowhere: not in the hosts list, the capacity,
+the monthly cost or the hosts without a price. meshi runs no operations
+on it, and nothing can claim it. Its phase is `Archived`.
+
+In the UI, open the host and press **Archive…** in the Archive panel.
+Give a reason if you like (at most 1024 characters). The archived hosts
+are on the **Archive** page. With the API:
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"reason": "returned to Hetzner"}' "$API/hosts/default/robot-main-2345682/archive"
+curl -s -H "Authorization: Bearer $TOKEN" "$API/hosts?phase=Archived" | jq -r '.items[].name'
+```
+
+Archiving needs `hosts.update` (`operator` has it). It is refused
+(`409`) for a claimed host, a host with an operation request that is
+not done yet, and a host that is archived already.
+
+Archiving does not cancel anything at the ISP. A Robot server you
+cancelled stays in Robot's listing, with the provider status
+`cancelled`, until its term ends, and Hetzner bills it until then. The
+UI warns when you archive a server the ISP still lists without saying
+it is cancelled: it may still be billed. The hosts page counts the
+archived hosts the ISP still lists under the monthly cost (`Not
+counted: 1 archived host the ISP still lists`). Those of a deleted
+account do not count: nothing lists them any more.
+
+What meshi keeps doing for an archived host:
+
+- The sync still reads it: provider status, addresses, power and
+  `lastSeen` stay current, and the `Listed` condition says whether the
+  ISP still lists the server. When the listing drops it, the host
+  stays `Archived`; it records no `NotListed` event and is left out of
+  the account's `HostsMissing` event. Listed again, it stays archived.
+- meshi does not read its details, inspect it or run operations on it.
+  An operation asked with kubectl ends `Failed` with `the host is
+  archived`.
+- It has no owner reference to its account, so it stays when the
+  account is deleted. An account added again with the same name finds
+  it and leaves it archived.
+
+You can still correct its record: its price, date, description and
+labels. The archive's price and date follow a corrected price or date.
+Maintenance does not apply to an archived host.
+
+**Restore** a host (on its page or the Archive page, or `DELETE
+$API/hosts/<namespace>/<name>/archive`) to count it again. It gets its
+owner reference back, and its phase is what it would be without the
+archive (`Missing` if the ISP no longer lists the server). A host whose
+account was deleted cannot be restored (`409`, and the UI's Restore is
+off): nothing would sync it, and it would count as the live server its
+last listing had, for good. Add the account again first, or delete the
+host.
+
+With kubectl, set `spec.archive` yourself; the host controller removes
+the owner reference. Remove `spec.archive` to restore, while the
+account exists; the next sync that lists the server gives the host its
+owner back:
+
+```sh
+kubectl patch mhost robot-main-2345682 --type merge \
+  -p '{"spec":{"archive":{"reason":"returned","archivedBy":"kubectl:jane","archivedAt":"2026-12-15T10:00:00Z"}}}'
+kubectl patch mhost robot-main-2345682 --type json -p '[{"op":"remove","path":"/spec/archive"}]'
+```
+
+The API also records the host's price and date in the archive, and the
+`api.write` audit event has the reason; kubectl does neither. See
+[HostArchive](reference.md#hostarchive).
+
+### History
+
+Every host has a history in `status.history`: when it was discovered,
+its phase changes, when it went missing and was listed again, the
+operations people asked for (who, and how they ended), and when it was
+archived and restored. meshi's own successful refreshes and inspections
+leave no entry, and its own failed ones only the first of a run of
+failures of the same action. It keeps the last 100 entries, and only meshi's
+controllers write it. The host's page shows it, newest first:
+
+```sh
+kubectl get mhost robot-main-2345682 -o jsonpath='{range .status.history[*]}{.time} {.type} {.phase}{.action} {.by}{"\n"}{end}'
+```
 
 ## Removing a host
 
@@ -773,7 +866,10 @@ $ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" "$API/hosts/default/robot-
 ```
 
 The API refuses to delete a `Claimed` host (`409`); kubectl does not
-check, so do not delete claimed hosts with it.
+check, so do not delete claimed hosts with it. Deleting needs
+`hosts.delete` (`admin`), also for an archived host. To keep a record
+of a server you gave up, [archive](#archiving-a-host) its host
+instead.
 
 If the account still lists the server, the next sync creates the host
 again, as a new object: `Pending` until its details are read, and
@@ -783,5 +879,5 @@ leaves single servers of an account out of the inventory. To keep a
 server out of clusters, put its host in [maintenance](#maintenance)
 instead of deleting it.
 
-Deleting an account deletes all of its hosts
+Deleting an account deletes all of its hosts but the archived ones
 ([concepts](concepts.md#ownership-and-deletion)).

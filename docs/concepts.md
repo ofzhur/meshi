@@ -91,18 +91,21 @@ The spec is intent, the status is observation:
 - `spec.accountRef` and `spec.serverID` say which server the host is.
   The sync worker sets them when it creates the host; they cannot
   change afterwards.
-- `spec.maintenance`, `spec.description`, `spec.price` and
-  `spec.since` are yours. Your price wins over the provider's
-  (`status.price`), and your date over the day meshi first saw the
-  server (`status.firstSeen`)
+- `spec.maintenance`, `spec.description`, `spec.price`,
+  `spec.since` and `spec.archive` are yours. Your price wins over the
+  provider's (`status.price`), and your date over the day meshi first
+  saw the server (`status.firstSeen`)
   ([your price and your date](hosts.md#your-price-and-your-date)).
+  `spec.archive` archives a server you gave up
+  ([archiving a host](hosts.md#archiving-a-host)).
 - `spec.consumerRef` belongs to the provisioning controller of
   [step 2](#step-2-hosts-for-clusters).
 - `status` is meshi's: what the provider's listing says (server name,
   product, location, provider status, addresses, power, price), the
   hardware, the provider's details, when the server was first and last
   seen, the last operation, the state of the SSH inspection, the
-  conditions `Listed`, `Described` and `Inspected`, and the phase.
+  conditions `Listed`, `Described` and `Inspected`, the phase, and the
+  host's history (`status.history`, the last 100 events of its life).
 
 ## The sync worker
 
@@ -132,10 +135,11 @@ account:
    goes through, so that the host controller reads its details and
    hardware. With the account's `spec.inspection.auto` set, a host may
    also get an `inspect` request
-   ([below](#requests-meshi-makes-by-itself)).
+   ([below](#requests-meshi-makes-by-itself)). An archived host gets
+   its status updated as well, but no owner reference and no request.
 4. For every host of the account that the listing did not have: sets
-   condition `Listed=False` (reason `NotListed`) and phase `Missing`.
-   The host is not deleted.
+   condition `Listed=False` (reason `NotListed`) and phase `Missing`,
+   or keeps `Archived`. The host is not deleted.
 5. Records the sync in the account's status: `Synced=True` (reason
    `Synced`), `lastSyncTime`, `lastSyncAttempt`, `hosts` (the number
    of servers listed), `capabilities`, and `observedGeneration`, the
@@ -152,6 +156,7 @@ The sync worker records Kubernetes events on the account when a sync
 fails (with the condition's reason), when it finds new servers
 (`HostsDiscovered`) and when servers are no longer listed
 (`HostsMissing`), and on each host that goes missing (`NotListed`).
+Archived hosts are left out of `HostsMissing` and get no `NotListed`.
 The [resource reference](reference.md#events) lists every event meshi
 records.
 
@@ -205,7 +210,8 @@ states](#operation-states)).
 
 A host's phase says where it is in its life in the inventory. meshi
 computes it; you change it only through what it is computed from
-(`spec.maintenance`, and in step 2 `spec.consumerRef`).
+(`spec.maintenance`, `spec.archive`, and in step 2
+`spec.consumerRef`).
 
 ```mermaid
 stateDiagram-v2
@@ -224,23 +230,32 @@ stateDiagram-v2
   Claimed --> Missing: not listed
   Missing --> Available: listed again
   Missing --> [*]: deleted
+  Available --> Archived: archived
+  Missing --> Archived: archived
+  Archived --> Available: restored
+  Archived --> Missing: restored, not listed
 ```
+
+Every phase but `Claimed` can be archived; the diagram shows the two
+usual ones. A restored host takes whatever phase the rest says.
 
 | Phase | Means | Entered when | Left when |
 |---|---|---|---|
-| `Pending` | listed, details not read yet | the sync worker creates the host | the first `refresh` succeeds (`status.detailsUpdated` is set), maintenance is turned on, or a listing lacks it |
-| `Available` | listed and described, free to be provisioned | the first refresh succeeded; maintenance is turned off; a consumer releases the host; a missing host is listed again | maintenance is turned on, the host is claimed, or a listing lacks it |
-| `Maintenance` | taken out of provisioning by an operator | you set `spec.maintenance: true` | you set it to `false`, or a listing lacks it |
+| `Pending` | listed, details not read yet | the sync worker creates the host; the host is restored | the first `refresh` succeeds (`status.detailsUpdated` is set), maintenance is turned on, a listing lacks it, or a person archives it |
+| `Available` | listed and described, free to be provisioned | the first refresh succeeded; maintenance is turned off; a consumer releases the host; a missing host is listed again; the host is restored | maintenance is turned on, the host is claimed, a listing lacks it, or a person archives it |
+| `Maintenance` | taken out of provisioning by an operator | you set `spec.maintenance: true`; the host is restored | you set it to `false`, a listing lacks it, or a person archives it |
 | `Claimed` | a consumer (in step 2 a `MeshiMachine`) holds the host | `spec.consumerRef` is set | `spec.consumerRef` is cleared, or a listing lacks it |
-| `Missing` | the account's last successful listing did not have the server | a successful sync does not list it (`Listed=False`) | a later sync lists it again, or you delete the host |
+| `Missing` | the account's last successful listing did not have the server | a successful sync does not list it (`Listed=False`); the host is restored | a later sync lists it again, you archive or delete the host |
+| `Archived` | a person decommissioned the server; counted nowhere, no operations | `spec.archive` is set | `spec.archive` is removed (restore) |
 
 The phase is the first of these that applies:
 
-1. `Missing` when condition `Listed` is `False`;
-2. `Claimed` when `spec.consumerRef` is set;
-3. `Maintenance` when `spec.maintenance` is true;
-4. `Pending` when the details were never read;
-5. `Available` otherwise.
+1. `Archived` when `spec.archive` is set;
+2. `Missing` when condition `Listed` is `False`;
+3. `Claimed` when `spec.consumerRef` is set;
+4. `Maintenance` when `spec.maintenance` is true;
+5. `Pending` when the details were never read;
+6. `Available` otherwise.
 
 So a host that is listed again returns to whatever the rest says
 (`Maintenance` if you had put it in maintenance), maintenance on a
@@ -352,7 +367,8 @@ The rules:
 
 meshi asks for two operations on its own, and both only read. The
 sync worker writes them as requests like anyone else's, with
-`requestedBy: meshi`, and only on a host that has no request waiting:
+`requestedBy: meshi`, and only on a host that is not archived and has
+no request waiting:
 
 - `refresh` for a host whose details were never read: when the sync
   worker creates the host, and again at every sync until a refresh goes
@@ -432,11 +448,13 @@ both: at every sync the account's value replaces the host's.
 
 ## Ownership and deletion
 
-- Every host has an owner reference to its account, as the account's
-  controller. Deleting an account makes the Kubernetes garbage
-  collector delete its hosts. The API and the UI refuse to delete an
-  account while one of its hosts is claimed (`409`); kubectl does not
-  check.
+- Every host but an archived one has an owner reference to its
+  account, as the account's controller. Deleting an account makes the
+  Kubernetes garbage collector delete its hosts. Archived hosts have
+  no owner and stay, with their record and history; the UI and the
+  API show their account as deleted. The API and the UI refuse to
+  delete an account while one of its hosts is claimed (`409`);
+  kubectl does not check.
 - The Secrets the API or the UI created for an account
   (`<account>-credentials`, `<account>-ssh`, labeled
   `meshi.zhurko.de/managed-by: meshi` and `meshi.zhurko.de/account`)
@@ -457,7 +475,8 @@ both: at every sync the account's value replaces the host's.
 
 - **Delete a host.** A server that is gone from its account's listing
   makes its host `Missing`; only you delete hosts, or the garbage
-  collector when you delete the account.
+  collector when you delete the account. Neither does it archive or
+  restore one: only people do.
 - **Switch power.** A sync only reads the power state. Power changes
   only on an operation request that someone made.
 - **Change a server.** An inspection logs in and runs read-only

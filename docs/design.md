@@ -45,8 +45,9 @@ how people sign in and what they may do.
   outcome in the host's status. Nothing that changes a server runs in
   an HTTP handler.
 - **Nothing destructive by itself.** A server that disappears from a
-  listing becomes `Missing`, it is not deleted; power is never switched
-  by a sync; an SSH inspection only reads.
+  listing becomes `Missing`; meshi never deletes it, and only a person
+  archives or deletes it. Power is never switched by a sync; an SSH
+  inspection only reads.
 
 ## Objects
 
@@ -86,7 +87,8 @@ One server of an account. Name: `HostName(account, serverID)`, e.g.
 `status.provider.serverName`, is read at every sync and is what the UI
 titles the host with, the SERVER printer column right after NAME and a
 selectable field. Owner reference to its account (controller:
-true), so deleting an account deletes its hosts.
+true), so deleting an account deletes its hosts; an archived host has
+none and stays.
 
 Spec (operators' intent): `accountRef`, `serverID` (both immutable, set
 at creation by the sync worker), `maintenance`, `description`, `price`
@@ -94,7 +96,10 @@ at creation by the sync worker), `maintenance`, `description`, `price`
 currency three capitals, period month or hour) and `since` (a date),
 which meshi never writes and which win over `status.price` and the date
 of `status.firstSeen` (`EffectivePrice`, `Since` in `api/v1alpha1`),
-`consumerRef` (set by step 2's controller). Labels: the operators', plus
+`consumerRef` (set by step 2's controller), `archive` (`HostArchive`:
+reason, archivedBy, archivedAt, and the effective price and date then,
+`NewArchive`; CEL refuses it together with `consumerRef`). Labels: the
+operators', plus
 the **system labels** the sync worker sets and keeps
 (`meshi.zhurko.de/account`, `/provider`, `/server-id`, `/kind`,
 `/location`, `/product`, `/arch`; the host controller also sets a
@@ -109,14 +114,32 @@ product, location, status, arch, labels), `addresses` (ipv4, ipv6),
 `power`, `price` (decimal string), `hardware`, `details` (ump's describe
 sections as text), `firstSeen`, `lastSeen`, `detailsUpdated`,
 `lastOperation`, `inspection`, conditions `Listed`, `Described`,
-`Inspected`. The account's listings keep `power` and
+`Inspected`, and `history` (`HistoryEntry`, at most `MaxHistory` = 100,
+`AppendHistory` drops the oldest; written by the controllers only; the
+type is a pattern, not an enum, so later types need no CRD change).
+The account's listings keep `power` and
 `provider.status` current, except while a power operation of the host
 has just read the power (it is newer); one recorded as `Running` for
 longer than the operation timeout does not hold them.
 
-Phase (`ComputePhase`): `Missing` when the last successful listing did
-not have it (condition Listed=False), else `Claimed` (consumerRef),
-`Maintenance`, `Pending` (details never read), `Available`.
+Phase (`ComputePhase`), the first that applies: `Archived`
+(spec.archive), `Missing` (the last successful listing did not have
+it, condition Listed=False), `Claimed` (consumerRef), `Maintenance`,
+`Pending` (details never read), `Available`.
+
+History: `setPhase` (in `internal/controller`) recomputes the phase
+inside a status patch's mutate and appends an `Archived`, `Restored` or
+`Phase` entry for a change (none for a first phase, none to or from
+`Missing`, which the sync's `Missing` and `Listed` entries tell). The
+mutate decides from the object it gets: after a conflict it runs again
+on a fresh copy (`patchStatus` reads it into a new object), so an entry
+is never added twice. Operations that end add an `Operation` entry,
+except meshi's own successful `refresh` and `inspect`, and a failure of
+meshi's own `refresh` or `inspect` right after a failure of the same
+action asked by meshi, whatever its message (a server that never lets
+meshi in would fill the history). A history
+from an older meshi is seeded with `Discovered` (and `Missing`) at the
+controllers' first status write (every host is reconciled at start).
 
 Hardware precedence: `ssh` (inspection) > `api` (cloud server type) >
 `catalog` (Robot product catalog). A refresh never replaces facts of a
@@ -183,10 +206,16 @@ flag):
    controller reads them; with `inspection.auto`, a host that is due
    gets an `inspect` request ([auto inspection](#host-controller-meshihost-reconciler)).
    A host an operator deletes during the sync does not fail it; the
-   next sync creates it again.
+   next sync creates it again. An archived host gets its status
+   (provider info, addresses, power, lastSeen, Listed=True) but no
+   owner reference, refresh or inspect. A host without an owner is
+   adopted with a patch locked to its resourceVersion, so one archived
+   during the sync is not owned again.
 5. Every host of the account the listing did not have: Listed=False
-   (reason NotListed), phase Missing. Never deleted. A listing that
-   says it left kinds of servers out (ump's `Partial`) marks none.
+   (reason NotListed), phase Missing (an archived host stays Archived,
+   with no NotListed event, and is not counted in HostsMissing). meshi
+   never deletes it. A listing that says it left kinds of servers out
+   (ump's `Partial`) marks none.
 6. Status: Synced=True, lastSyncTime, hosts, capabilities, and
    `observedGeneration` the generation the sync started from: a spec
    that changed during the sync is synced again at once.
@@ -249,11 +278,15 @@ event. An operation that is running in this process runs to its end.
 Auto inspection: when the account's inspection has `auto` set, the
 sync worker, at each sync, asks for an `inspect` of every host that
 is listed, on, has an IPv4 address, has had its details read, has no
-`ssh` hardware, is not claimed, has no operation request, and whose
-last inspection did not fail within the hour.
+`ssh` hardware, is not archived, is not claimed, has no operation
+request, and whose last inspection did not fail within the hour.
 
 Every reconcile also recomputes `status.phase` (the operators change
-`maintenance`, step 2 sets `consumerRef`).
+`maintenance` and `archive`, step 2 sets `consumerRef`), records the
+Archived or Restored event, and removes the account's owner reference
+from an archived host (one archived with kubectl). An operation request
+on an archived host ends Failed (`the host is archived: ...`) without
+running.
 
 ### Inspection
 
@@ -280,6 +313,9 @@ are pure functions, tested on recorded outputs.
 
 Described in [api.md](api.md). Runs in every replica (not leader
 elected), reads through the manager's cache, writes through the client.
+Archiving and restoring write a JSON patch with a `test` of
+`metadata.resourceVersion`, with strict field validation: the archive
+and the owner reference change in one write, or not at all.
 Every request goes through [the request
 pipeline](#the-request-pipeline); every route names the permission it
 needs. Serves the UI's files with an SPA fallback and strict security

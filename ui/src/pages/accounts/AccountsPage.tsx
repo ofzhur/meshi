@@ -5,7 +5,7 @@
 import { CircleAlert, Plus } from 'lucide-react';
 import { useState } from 'react';
 import { errorMessage } from '../../api/client';
-import { useAccounts, useDeleteAccount } from '../../api/queries';
+import { useAccounts, useDeleteAccount, useHosts } from '../../api/queries';
 import type { Account } from '../../api/types';
 import { useAuth } from '../../auth/auth-context';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
@@ -138,12 +138,33 @@ export function AccountsPage() {
             });
           }}
         >
-          <p>
-            Its {plural(deleting.hosts, 'host')} are removed from the inventory with it, and so are the Secrets meshi made for
-            it. The servers at the provider are not touched.
-          </p>
+          <DeleteAccountText account={deleting} />
         </ConfirmDialog>
       )}
     </div>
+  );
+}
+
+/**
+ * What deleting an account takes with it: its hosts go, its archived
+ * hosts stay (they have no owner). Until the counts are read, the
+ * account's last listing says how many hosts it has.
+ */
+function DeleteAccountText({ account }: { account: Account }) {
+  const of = { namespace: account.namespace, account: account.name };
+  const live = useHosts(of).data?.total;
+  const archived = useHosts({ ...of, phase: ['Archived'] }).data?.total ?? 0;
+  return (
+    <>
+      <p>
+        Its {plural(live ?? account.hosts, 'host')} {(live ?? account.hosts) === 1 ? 'is' : 'are'} removed from the inventory
+        with it, and so are the Secrets meshi made for it. The servers at the provider are not touched.
+      </p>
+      <p className="mt-2" data-testid="archived-stay">
+        {archived > 0
+          ? `Its ${plural(archived, 'archived host')} ${archived === 1 ? 'stays' : 'stay'} in the archive, without an account.`
+          : 'Archived hosts would stay in the archive.'}
+      </p>
+    </>
   );
 }

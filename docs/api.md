@@ -136,7 +136,7 @@ A `401` carries `WWW-Authenticate: Bearer realm="meshi"`; a `429` and a
 | 403 | `forbidden`, `escalation`, `self_grant`, `csrf_header_missing` |
 | 404 | `not_found` |
 | 405 | `method_not_allowed` (a known path, another method; `Allow` names the methods it takes) |
-| 409 | `conflict` (already exists, an operation request is not done, a host is claimed, the account is paused or missing, the Secret is not meshi's, a stale `resourceVersion`, a binding of `auth.yaml`), `last_user_admin` |
+| 409 | `conflict` (already exists, an operation request is not done, a host is claimed, a host is archived (or, to restore it, is not), the account is paused or missing, the Secret is not meshi's, a stale `resourceVersion`, a binding of `auth.yaml`), `last_user_admin` |
 | 421 | `misdirected_host` |
 | 422 | `invalid` (validation: the message names the field), `unknown_user`, `password_policy` |
 | 429 | `too_many_failures`, `too_many_streams` |
@@ -192,6 +192,7 @@ session routes); unknown JSON fields are `400`.
   "firstSeen": "2026-12-01T09:00:00Z",
   "lastSeen": "2026-12-12T10:00:00Z",
   "detailsUpdated": "2026-12-12T10:00:00Z",
+  "removedAt": null,
   "lastOperation": {
     "id": "6f1c0f3e9b2a4d1e",
     "action": "reboot",
@@ -202,6 +203,8 @@ session routes); unknown JSON fields are `400`.
     "startedAt": "2026-12-12T10:01:01Z",
     "finishedAt": "2026-12-12T10:01:04Z"
   },
+  "archive": null,
+  "historyAt": "2026-12-12T10:01:04Z",
   "conditions": [
     {"type": "Listed", "status": "True", "reason": "Listed", "message": "", "lastTransitionTime": "2026-12-01T09:00:00Z"}
   ],
@@ -216,8 +219,9 @@ session routes); unknown JSON fields are `400`.
   accounts and change at the ISP. The UI names a host by `serverName`,
   or by `name` where `serverName` is empty.
 - `hardware`, `price`, `providerPrice`, `consumer`, `since`,
-  `lastOperation`, the times other than `createdAt` are `null` when
-  unknown; strings are `""`, lists `[]`, maps `{}` (never `null`).
+  `lastOperation`, `archive`, the times other than `createdAt` are
+  `null` when unknown; strings are `""`, lists `[]`, maps `{}` (never
+  `null`).
 - `price` is the price that counts: the one set by hand (`spec.price`,
   `source` `manual`) where there is one, else the provider's (`source`
   `provider`). `providerPrice` is the provider's alone, whichever wins.
@@ -231,11 +235,30 @@ session routes); unknown JSON fields are `400`.
   neither. It is never `createdAt`, when the object was made. A deleted
   and re-created host is first seen again, and loses `spec.since`.
 - `consumer` is `{"apiVersion", "kind", "namespace", "name"}`.
+- `removedAt` is when the account's listing lost the server (the
+  `Listed` condition turned `False`); `null` while the ISP lists it.
+- `historyAt` is the time of the last entry of the host's history
+  (`null` without one). Host events carry no history: a client that
+  watches hosts reads the detail again when `historyAt` changes. Times
+  are to the second: an entry recorded in the same second as the one
+  before leaves `historyAt` as it was.
+- `archive` is `null` unless the host is archived (`phase`
+  `Archived`):
+
+  ```json
+  {"reason": "returned", "archivedBy": "user:alice", "archivedAt": "2026-12-12T11:00:00Z",
+   "price": {"amount": 39, "currency": "EUR", "period": "month", "source": "manual"},
+   "since": "2025-06-15", "sinceSource": "manual"}
+  ```
+
+  `price` and `since` are the host's as it was archived. An archive
+  written with kubectl without them shows the host's current ones.
 - `lastOperation` is the last operation asked of the host. A request
   the host controller has not taken up yet shows here at once, as
   `Pending` ([actions](#hosts)), although the host's
   `status.lastOperation` still holds the operation before it.
-- `phase`: `Pending`, `Available`, `Maintenance`, `Claimed`, `Missing`.
+- `phase`: `Archived`, `Missing`, `Claimed`, `Maintenance`, `Pending`,
+  `Available` ([phase](reference.md#phase)).
 - `power`: `on`, `off`, `unknown`.
 - `hardware.source`: `catalog`, `api`, `ssh`.
 - `hardware.memoryBytes` is 1024-based as RAM is sold (64 GB = 64 × 2^30);
@@ -253,11 +276,23 @@ session routes); unknown JSON fields are `400`.
   ],
   "inspection": {"hostKey": "SHA256:...", "lastInspected": "2026-12-12T10:00:00Z", "lastError": ""},
   "accountCapabilities": ["inventory", "describe", "rename", "rdns", "power", "rescue", "hardware"],
-  "inspectionConfigured": true
+  "inspectionConfigured": true,
+  "accountExists": true,
+  "history": [
+    {"time": "2026-12-01T09:00:00Z", "type": "Discovered", "phase": "", "action": "", "state": "",
+     "operationID": "", "by": "", "message": ""},
+    {"time": "2026-12-12T10:01:04Z", "type": "Operation", "phase": "", "action": "reboot", "state": "Succeeded",
+     "operationID": "6f1c0f3e9b2a4d1e", "by": "token:admin", "message": ""}
+  ]
 }
 ```
 
-`inspection` is `null` before the first inspection.
+`inspection` is `null` before the first inspection. `accountExists` is
+`false` when the host's account is gone: an archived host outlives it.
+`history` is `status.history`, oldest first, at most 100 entries; the
+[types](reference.md#historyentry) are `Discovered`, `Phase`,
+`Missing`, `Listed`, `Operation`, `Archived` and `Restored`, and later
+releases add more.
 
 ### Account
 
@@ -358,19 +393,25 @@ Any principal.
 {
   "hosts": {"total": 20, "byPhase": {"Available": 15, "Pending": 1, "Maintenance": 2, "Claimed": 0, "Missing": 2},
             "byProvider": {"hetzner-robot": 12, "hetzner-cloud": 8},
-            "byLocation": {"fsn1-dc14": 5}, "byPower": {"on": 18, "off": 2, "unknown": 0}, "unpriced": 3},
+            "byLocation": {"fsn1-dc14": 5}, "byPower": {"on": 18, "off": 2, "unknown": 0}, "unpriced": 3,
+            "archived": 4, "archivedListed": 1},
   "capacity": {"cores": 248, "threads": 456, "memoryBytes": 1236950581248, "diskBytes": 30786325577728},
   "monthlyCost": [{"currency": "EUR", "amount": 812.4}],
   "accounts": {"total": 3, "ready": 2, "failing": 1}
 }
 ```
 
-`capacity` and `monthlyCost` count hosts that are not `Missing`.
-`monthlyCost` sums each host's price per currency, the one set by hand
-where there is one, else the provider's; hourly prices count as 730
-hours. `hosts.unpriced` is the number of those hosts with no price at
-all (Robot states none). Every phase and
-power key is present (zero when none). Needs `inventory.read`, and
+Archived hosts count in `hosts.archived` only: not in `total`,
+`byPhase`, `byProvider`, `byLocation`, `byPower`, `capacity` or
+`monthlyCost`. `hosts.archivedListed` is how many of them the ISP
+still lists (a cancelled Robot server until its term ends): the ISP may
+still bill them. Those of a deleted account do not count: nothing lists
+them any more. `capacity` and `monthlyCost` count the hosts that are
+neither archived nor `Missing`. `monthlyCost` sums each host's price
+per currency, the one set by hand where there is one, else the
+provider's; hourly prices count as 730 hours. `hosts.unpriced` is the
+number of those hosts with no price at all (Robot states none). Every
+phase but `Archived` and every power key is present (zero when none). Needs `inventory.read`, and
 counts the namespaces where the caller holds it (with `namespace`, that
 one; one the caller cannot read counts nothing).
 
@@ -382,7 +423,7 @@ one; one the caller cannot read counts nothing).
 | `POST /api/v1/accounts` | `accounts.write` | AccountCreate | `201` Account |
 | `GET /api/v1/accounts/{namespace}/{name}` | `inventory.read` | | Account |
 | `PATCH /api/v1/accounts/{namespace}/{name}` | `accounts.write` | AccountPatch | Account |
-| `DELETE /api/v1/accounts/{namespace}/{name}` | `accounts.write` | | `204`; its hosts go with it; `409` when one is claimed |
+| `DELETE /api/v1/accounts/{namespace}/{name}` | `accounts.write` | | `204`; its hosts go with it, archived ones stay; `409` when one is claimed |
 | `POST /api/v1/accounts/{namespace}/{name}/sync` | `accounts.sync` | | `202` Account; sets the sync-requested annotation |
 
 AccountCreate:
@@ -447,8 +488,11 @@ account on an existing Secret `409`), `inspection` (as in create, or
 `null` to remove it; the SSH Secret the API made, `<name>-ssh`, is
 deleted with it, a Secret named with `existingSecret` never).
 
-Deleting an account deletes its hosts, so it is `409` while one of them
-is claimed (`consumerRef`), as deleting the claimed host itself is.
+Deleting an account deletes its hosts but the archived ones, so it is
+`409` while one of them is claimed (`consumerRef`), as deleting the
+claimed host itself is. Archived hosts stay: they have no owner. The
+API first removes the account's owner reference from an archived host
+that still has one (archived with kubectl a moment before).
 
 ### Hosts
 
@@ -459,9 +503,13 @@ is claimed (`consumerRef`), as deleting the claimed host itself is.
 | `PATCH /api/v1/hosts/{namespace}/{name}` | `hosts.update` | HostPatch | HostDetail |
 | `DELETE /api/v1/hosts/{namespace}/{name}` | `hosts.delete` | | `204`; `409` when claimed |
 | `POST /api/v1/hosts/{namespace}/{name}/actions` | `hosts.operate`; `hosts.force` too with `force` | Action | `202` `{"operation": Operation}` |
+| `POST /api/v1/hosts/{namespace}/{name}/archive` | `hosts.update` | `{"reason": "..."}`, optional | HostDetail |
+| `DELETE /api/v1/hosts/{namespace}/{name}/archive` | `hosts.update` | | HostDetail |
 
 Filters are exact matches and combine (AND); `phase`, `provider`,
-`location` and `power` take comma-separated lists. `q` matches,
+`location` and `power` take comma-separated lists. The list leaves
+archived hosts out unless `phase` names `Archived`:
+`?phase=Archived` lists the archive. `q` matches,
 case-insensitively, a substring of the name, server name, server ID,
 IPv4, IPv6, product, location, CPU model or description. `selector` is
 a Kubernetes label selector (`role=worker,env!=dev`); a bad one is
@@ -501,7 +549,48 @@ not know `spec.price` and `spec.since`; there a patch with them is
 ([upgrade](install.md#upgrade)), not a success that drops them.
 
 Deleting a host removes it from the inventory only; if its account
-still lists the server, the next sync brings it back (`Pending`).
+still lists the server, the next sync brings it back (`Pending`). To
+keep a record of a server you gave up, archive it instead.
+
+An archived host takes the PATCH of `price`, `since`, `description` and
+`labels`, to correct its record; `maintenance` is `409`. A change of
+`price` or `since` changes the archive's `price` and `since` with it.
+A patch with `price`, `since` or `maintenance` is locked to the host's
+`resourceVersion`, as archiving is: a host archived or restored
+meanwhile is read again and checked again.
+
+#### Archive and restore
+
+`POST .../archive` archives a host: a server you gave up. meshi keeps
+its record and history, counts it nowhere (the hosts list, the
+capacity, the monthly cost) and runs no operations on it. The body is
+optional (none, or an empty one with any Content-Type); `reason` takes
+at most 1024 characters (`422` beyond). The
+API writes `spec.archive` (the reason, `archivedBy` the caller's
+principal name, `archivedAt` now, the host's price and date) and
+removes the host's owner reference to its account in the same write,
+locked to the host's `resourceVersion`: a host that changed meanwhile
+is read again and checked again. The `api.write` audit event has the
+reason as its `reason`. It answers:
+
+- `409` when the host is claimed, has an operation request that is not
+  done yet, or is archived already,
+- `422` when the reason is too long,
+- `500` when the cluster's MeshiHost CRD is older than meshi and does
+  not know `spec.archive` (upgrade the CRDs).
+
+`DELETE .../archive` restores it: it removes `spec.archive` and adds
+the owner reference back in the same write. `409` when the host is not
+archived, and when its account is gone or being deleted: nothing would
+sync the host, so it would count as the live server its last listing
+had, for good. Add the account again first, or delete the host. The
+answer's `phase` is the host's phase without the archive.
+
+Both answer at once; the host controller adds the `Archived` or
+`Restored` entry to the history and records the event a moment later.
+An archived host's actions are `409`; one asked with kubectl ends
+`Failed` (`the host is archived`). See
+[archiving a host](hosts.md#archiving-a-host).
 
 Action:
 
@@ -521,6 +610,7 @@ answers `202` with the operation as `Pending`:
 
 - `409` when the host has an operation request that is not done yet
   (the annotation is there),
+- `409` when the host is archived,
 - `409` for a power action on a claimed host without `force`,
 - `409` when the host's account does not exist (`... is not there;
   nothing can run its operations`),

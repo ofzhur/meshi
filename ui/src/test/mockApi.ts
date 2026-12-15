@@ -115,11 +115,13 @@ export function mutations(state: MockState): RecordedRequest[] {
 const API = '*/api/v1';
 
 function toHost(h: HostDetail) {
-  const { details: _d, inspection: _i, accountCapabilities: _c, inspectionConfigured: _ic, ...rest } = h;
+  const { details: _d, inspection: _i, accountCapabilities: _c, inspectionConfigured: _ic, accountExists: _ae, history: _h, ...rest } = h;
   return rest;
 }
 
+/** As ComputePhase: the first that applies, Archived first. */
 function phaseOf(h: HostDetail): HostDetail['phase'] {
+  if (h.archive) return 'Archived';
   if (h.conditions.some((c) => c.type === 'Listed' && c.status === 'False')) return 'Missing';
   if (h.consumer) return 'Claimed';
   if (h.maintenance) return 'Maintenance';
@@ -149,21 +151,26 @@ function matchSelector(labels: Record<string, string>, selector: string): boolea
 }
 
 /**
- * As the API's summary: every host in the counts; Missing hosts skipped
- * first, in neither the capacity, nor the cost, nor unpriced, even with a
- * price set by hand; then each host's price (the effective one: set by
- * hand, else the ISP's) in the cost, or the host in unpriced.
+ * As the API's summary, checking each host in this order: archived hosts
+ * first, counted in hosts.archived only (and in archivedListed while an
+ * account that is still there lists them), in no other number; then every host in the
+ * counts, Missing hosts skipped next, in neither the capacity, nor the
+ * cost, nor unpriced, even with a price set by hand; then each host's
+ * price (the effective one: set by hand, else the ISP's) in the cost, or
+ * the host in unpriced.
  */
 function summary(state: MockState, ns: string | null, readable: (ns: string) => boolean): Summary {
   const hs = state.hosts.filter((h) => (!ns || h.namespace === ns) && readable(h.namespace));
   const s: Summary = {
     hosts: {
-      total: hs.length,
+      total: 0,
       byPhase: { Pending: 0, Available: 0, Maintenance: 0, Claimed: 0, Missing: 0 },
       byProvider: {},
       byLocation: {},
       byPower: { on: 0, off: 0, unknown: 0 },
       unpriced: 0,
+      archived: 0,
+      archivedListed: 0,
     },
     capacity: { cores: 0, threads: 0, memoryBytes: 0, diskBytes: 0 },
     monthlyCost: [],
@@ -171,6 +178,14 @@ function summary(state: MockState, ns: string | null, readable: (ns: string) => 
   };
   const cost = new Map<string, number>();
   for (const h of hs) {
+    if (h.phase === 'Archived') {
+      s.hosts.archived++;
+      // A deleted account lists nothing any more.
+      const listed = h.conditions.some((c) => c.type === 'Listed' && c.status === 'True');
+      if (listed && state.accounts.some((a) => a.namespace === h.namespace && a.name === h.account)) s.hosts.archivedListed++;
+      continue;
+    }
+    s.hosts.total++;
     s.hosts.byPhase[h.phase]++;
     s.hosts.byProvider[h.provider] = (s.hosts.byProvider[h.provider] ?? 0) + 1;
     s.hosts.byLocation[h.location] = (s.hosts.byLocation[h.location] ?? 0) + 1;
@@ -267,6 +282,8 @@ export function handlers(state: MockState) {
 
   const findHost = (ns: string, name: string) => state.hosts.find((h) => h.namespace === ns && h.name === name);
   const findAccount = (ns: string, name: string) => state.accounts.find((a) => a.namespace === ns && a.name === name);
+  /** A host's detail as the API answers it: whether its account is there is read now. */
+  const detail = (h: HostDetail): HostDetail => structuredClone({ ...shown(state, h), accountExists: findAccount(h.namespace, h.account) !== undefined });
 
   return [
     ...authHandlers(state.auth, recordRequest),
@@ -339,7 +356,8 @@ export function handlers(state: MockState) {
         if (!readable(h.namespace)) continue;
         if (ns && h.namespace !== ns) continue;
         if (account && h.account !== account) continue;
-        if (phase && !phase.includes(h.phase)) continue;
+        // As the API: archived hosts only for a phase filter that names Archived.
+        if (phase ? !phase.includes(h.phase) : h.phase === 'Archived') continue;
         if (provider && !provider.includes(h.provider)) continue;
         if (location && !location.includes(h.location)) continue;
         if (power && !power.includes(h.power)) continue;
@@ -366,7 +384,7 @@ export function handlers(state: MockState) {
       if (denied) return denied;
       const h = findHost(String(params.ns), String(params.name));
       if (!h || !reads(caller)(h.namespace)) return apiError(404, 'not_found', `meshihost ${String(params.ns)}/${String(params.name)} not found`);
-      return HttpResponse.json(shown(state, h));
+      return HttpResponse.json(detail(h));
     }),
 
     http.patch(`${API}/hosts/:ns/:name`, async ({ request, params }) => {
@@ -387,6 +405,11 @@ export function handlers(state: MockState) {
         ...(typeof body.since === 'string' ? sinceProblems(body.since) : []),
       ];
       if (problems.length > 0) return apiError(422, 'invalid', problems.join('; '));
+      // As the API: an archived host's record may be corrected, but
+      // maintenance does not apply to it.
+      if (h.archive && body.maintenance !== undefined) {
+        return apiError(409, 'conflict', `meshihost ${h.namespace}/${h.name} is archived: maintenance does not apply to it; restore it first`);
+      }
       if (body.maintenance !== undefined) h.maintenance = body.maintenance;
       if (body.description !== undefined) h.description = body.description;
       // As the API: the price set by hand wins over the ISP's; without
@@ -404,8 +427,64 @@ export function handlers(state: MockState) {
         else h.labels[k] = v;
       }
       h.labels = { ...h.labels };
+      // As the API: the archive's price and date are the host's as it
+      // left; a change to them corrects that record.
+      if (h.archive && body.price !== undefined) h.archive = { ...h.archive, price: h.price ? { ...h.price } : null };
+      if (h.archive && body.since !== undefined) h.archive = { ...h.archive, since: h.since, sinceSource: h.sinceSource };
       h.phase = phaseOf(h);
-      return HttpResponse.json(structuredClone(shown(state, h)));
+      return HttpResponse.json(detail(h));
+    }),
+
+    http.post(`${API}/hosts/:ns/:name/archive`, async ({ request, params }) => {
+      const { denied, body: raw, caller } = await accept(request);
+      if (denied) return denied;
+      const body = (raw ?? {}) as { reason?: string };
+      const h = findHost(String(params.ns), String(params.name));
+      if (!h || !reads(caller)(h.namespace)) return apiError(404, 'not_found', `meshihost ${String(params.ns)}/${String(params.name)} not found`);
+      const no = need(caller, 'hosts.update', h.namespace);
+      if (no) return no;
+      const reason = body.reason ?? '';
+      const length = [...reason].length;
+      if (length > 1024) return apiError(422, 'invalid', `reason: must be at most 1024 characters, not ${length}`);
+      const key = `${h.namespace}/${h.name}`;
+      if (h.archive) return apiError(409, 'conflict', `meshihost ${key} is archived already`);
+      if (h.consumer) {
+        return apiError(409, 'conflict', `meshihost ${key} is claimed by ${h.consumer.kind} ${h.consumer.namespace}/${h.consumer.name}; a claimed host cannot be archived`);
+      }
+      const waiting = state.operationRequests[key];
+      if (waiting) return apiError(409, 'conflict', `meshihost ${key} has a ${waiting.action} request (id ${waiting.id}) that is not done yet; wait for it`);
+      const at = new Date(Math.floor(Date.now() / 1000) * 1000).toISOString().replace('.000Z', 'Z');
+      // As the API: the host's effective price and date now; and as the
+      // host controller then, an Archived history entry.
+      h.archive = { reason, archivedBy: caller.principal.name, archivedAt: at, price: h.price ? { ...h.price } : null, since: h.since, sinceSource: h.sinceSource };
+      h.history = [...h.history, { time: at, type: 'Archived', phase: '', action: '', state: '', operationID: '', by: caller.principal.name, message: reason }].slice(-100);
+      h.historyAt = at;
+      h.phase = phaseOf(h);
+      return HttpResponse.json(detail(h));
+    }),
+
+    http.delete(`${API}/hosts/:ns/:name/archive`, async ({ request, params }) => {
+      const { denied, caller } = await accept(request);
+      if (denied) return denied;
+      const h = findHost(String(params.ns), String(params.name));
+      if (!h || !reads(caller)(h.namespace)) return apiError(404, 'not_found', `meshihost ${String(params.ns)}/${String(params.name)} not found`);
+      const no = need(caller, 'hosts.update', h.namespace);
+      if (no) return no;
+      if (!h.archive) return apiError(409, 'conflict', `meshihost ${h.namespace}/${h.name} is not archived`);
+      // As the API: nothing would sync a host whose account is gone.
+      if (!findAccount(h.namespace, h.account)) {
+        return apiError(
+          409,
+          'conflict',
+          `meshihost ${h.namespace}/${h.name}: its account ${h.account} is gone; add the account again before restoring the host, or delete the host`,
+        );
+      }
+      h.archive = null;
+      h.phase = phaseOf(h);
+      const at = new Date().toISOString();
+      h.history = [...h.history, { time: at, type: 'Restored', phase: h.phase, action: '', state: '', operationID: '', by: '', message: '' }].slice(-100);
+      h.historyAt = at;
+      return HttpResponse.json(detail(h));
     }),
 
     http.delete(`${API}/hosts/:ns/:name`, async ({ request, params }) => {
@@ -433,6 +512,7 @@ export function handlers(state: MockState) {
       const no = need(caller, 'hosts.operate', h.namespace) ?? (body.force ? need(caller, 'hosts.force', h.namespace) : null);
       if (no) return no;
       const key = `${h.namespace}/${h.name}`;
+      if (h.archive) return apiError(409, 'conflict', `meshihost ${key} is archived: meshi runs no operations on archived hosts; restore it first`);
       const waiting = state.operationRequests[key];
       if (waiting) {
         return apiError(
@@ -553,10 +633,13 @@ export function handlers(state: MockState) {
       const no = need(caller, 'accounts.write', a.namespace);
       if (no) return no;
       state.accounts = state.accounts.filter((x) => x !== a);
+      // As the API: the account's hosts go with it, its archived hosts
+      // stay (they have no owner).
+      const goes = (h: HostDetail) => h.namespace === a.namespace && h.account === a.name && !h.archive;
       for (const h of state.hosts) {
-        if (h.namespace === a.namespace && h.account === a.name) delete state.operationRequests[`${h.namespace}/${h.name}`];
+        if (goes(h)) delete state.operationRequests[`${h.namespace}/${h.name}`];
       }
-      state.hosts = state.hosts.filter((h) => !(h.namespace === a.namespace && h.account === a.name));
+      state.hosts = state.hosts.filter((h) => !goes(h));
       return new HttpResponse(null, { status: 204 });
     }),
 

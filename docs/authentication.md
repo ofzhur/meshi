@@ -324,10 +324,10 @@ namespace of the object it touches.
 |---|---|
 | `inventory.read` | read accounts, hosts, the summary and the event stream of a namespace |
 | `hosts.operate` | host actions without `force`: refresh, inspect, power-on, power-off, power-off-hard, reboot, reset |
-| `hosts.update` | change a host's labels, settings, price and date (`PATCH`) |
+| `hosts.update` | change a host's labels, settings, price and date (`PATCH`); archive and restore a host |
 | `accounts.sync` | sync an account now |
 | `hosts.force` | host actions with `force` |
-| `hosts.delete` | delete a host |
+| `hosts.delete` | delete a host, an archived one too |
 | `accounts.write` | create, change and delete accounts, and set or replace their credentials |
 | `access.read` | list users, role bindings, sessions, identity providers and the settings |
 | `access.manage` | create and change users and bindings, reset credentials, end other people's sessions, run a test sign-in |

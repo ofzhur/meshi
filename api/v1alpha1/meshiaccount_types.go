@@ -118,9 +118,9 @@ type InspectionSpec struct {
 
 	// Auto has the sync worker ask for an inspection of every host of
 	// the account whose hardware no inspection has read yet: listed,
-	// powered on, with an IPv4 address and its details read, not claimed,
-	// with no operation asked for, and not within an hour of a failed
-	// inspection.
+	// powered on, with an IPv4 address and its details read, not
+	// archived, not claimed, with no operation asked for, and not within
+	// an hour of a failed inspection.
 	// +optional
 	Auto bool `json:"auto,omitempty"`
 }

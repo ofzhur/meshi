@@ -9,7 +9,13 @@ import type { QueryClient } from '@tanstack/react-query';
 import { ApiError, isAuthUnavailable, isUnauthorized, retryAfterMs, type ApiClient } from './client';
 import { qk } from './keys';
 import type { LiveMode } from './live-context';
-import { forgetRequestedOperation, invalidateNamespaces, withRequestedOperation } from './queries';
+import {
+  forgetRequestedOperation,
+  invalidateAccountOfHosts,
+  invalidateNamespaces,
+  placeHost,
+  withRequestedOperation,
+} from './queries';
 import { readEventStream, type SSEMessage } from './sse';
 import type { Account, AccountList, Host, HostDetail, HostList, WatchEvent } from './types';
 
@@ -18,25 +24,25 @@ const sameObject = (a: { namespace: string; name: string }, b: { namespace: stri
 
 /**
  * Applies a host event to the caches: the host replaces its copy in every
- * cached list and in its detail; a deleted host leaves the lists. Whether
- * a changed host still matches a list's filters is the server's to say:
- * the caller refetches the lists soon after (scheduleRefresh).
+ * cached list and in its detail; a deleted host leaves the lists, and so
+ * does a host in a phase a list does not show (archived, restored).
+ * Whether a changed host still matches a list's other filters is the
+ * server's to say: the caller refetches the lists soon after
+ * (scheduleRefresh).
  */
 export function applyHostEvent(qc: QueryClient, ev: WatchEvent<Host>): void {
   if (ev.type === 'DELETED') forgetRequestedOperation(qc, ev.object);
   const host = ev.type === 'DELETED' ? ev.object : withRequestedOperation(qc, ev.object);
-  qc.setQueriesData<HostList>({ queryKey: qk.hostsAll }, (old) => {
-    if (!old) return old;
-    const i = old.items.findIndex((h) => sameObject(h, host));
-    if (i < 0) return old;
-    if (ev.type === 'DELETED') {
-      const items = old.items.filter((_, j) => j !== i);
-      return { items, total: Math.max(0, old.total - 1) };
-    }
-    const items = old.items.slice();
-    items[i] = host;
-    return { ...old, items };
-  });
+  if (ev.type === 'DELETED') {
+    qc.setQueriesData<HostList>({ queryKey: qk.hostsAll }, (old) => {
+      if (!old) return old;
+      const i = old.items.findIndex((h) => sameObject(h, host));
+      if (i < 0) return old;
+      return { items: old.items.filter((_, j) => j !== i), total: Math.max(0, old.total - 1) };
+    });
+  } else {
+    placeHost(qc, host);
+  }
 
   const key = qk.host(host.namespace, host.name);
   if (ev.type === 'DELETED') {
@@ -49,8 +55,11 @@ export function applyHostEvent(qc: QueryClient, ev: WatchEvent<Host>): void {
   // its answer would overwrite the event. Read again instead.
   const reading = qc.getQueryState(key)?.fetchStatus === 'fetching';
   qc.setQueryData<HostDetail>(key, { ...old, ...host });
-  // What only the detail has (provider details, inspection) changes with
-  // a refresh or an inspection: read it again then.
+  // What only the detail has (provider details, inspection, history)
+  // changes with a refresh, an inspection or a new history entry: read
+  // it again then. A phase that follows the spec (maintenance, the
+  // archive) changes with the spec's event; its history entry comes with
+  // a later one that changes historyAt only.
   const opChanged =
     old.lastOperation?.id !== host.lastOperation?.id || old.lastOperation?.state !== host.lastOperation?.state;
   if (
@@ -58,6 +67,8 @@ export function applyHostEvent(qc: QueryClient, ev: WatchEvent<Host>): void {
     old.detailsUpdated !== host.detailsUpdated ||
     old.hardware?.collectedAt !== host.hardware?.collectedAt ||
     old.account !== host.account ||
+    old.phase !== host.phase ||
+    old.historyAt !== host.historyAt ||
     (opChanged && host.lastOperation && !['Pending', 'Running'].includes(host.lastOperation.state))
   ) {
     void qc.invalidateQueries({ queryKey: key });
@@ -242,8 +253,10 @@ export class LiveConnection {
       void qc.invalidateQueries({ queryKey: qk.hostsAll });
       void qc.invalidateQueries({ queryKey: qk.summaryAll });
       if (this.accountsDirty) {
-        // An account added or deleted elsewhere: its namespace may be new or gone.
+        // An account added or deleted elsewhere: its namespace may be new or
+        // gone, and its hosts' details say whether it exists.
         void qc.invalidateQueries({ queryKey: qk.accountsAll });
+        void invalidateAccountOfHosts(qc);
         void invalidateNamespaces(qc);
       }
       this.accountsDirty = false;

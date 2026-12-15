@@ -53,14 +53,40 @@ type Host struct {
 	// Since is when the server came, a date (YYYY-MM-DD): spec.since
 	// where it is set (sinceSource manual), else the UTC date of
 	// firstSeen (firstSeen); null without either ("").
-	Since          *string     `json:"since"`
-	SinceSource    string      `json:"sinceSource"`
-	FirstSeen      *time.Time  `json:"firstSeen"`
-	LastSeen       *time.Time  `json:"lastSeen"`
-	DetailsUpdated *time.Time  `json:"detailsUpdated"`
-	LastOperation  *Operation  `json:"lastOperation"`
-	Conditions     []Condition `json:"conditions"`
-	CreatedAt      time.Time   `json:"createdAt"`
+	Since       *string    `json:"since"`
+	SinceSource string     `json:"sinceSource"`
+	FirstSeen   *time.Time `json:"firstSeen"`
+	LastSeen    *time.Time `json:"lastSeen"`
+	// RemovedAt is when the account's listing lost the server (the Listed
+	// condition's change to False); null while it lists it.
+	RemovedAt      *time.Time `json:"removedAt"`
+	DetailsUpdated *time.Time `json:"detailsUpdated"`
+	LastOperation  *Operation `json:"lastOperation"`
+	// Archive is the host's archive; null when it is not archived.
+	Archive *HostArchive `json:"archive"`
+	// HistoryAt is the time of the last entry of the host's history
+	// (status.history); null without one. A new entry changes it, so a
+	// watcher of hosts, whose events carry no history, knows to read the
+	// detail again; but times are to the second, and an entry recorded in
+	// the same second as the one before leaves it as it was.
+	HistoryAt  *time.Time  `json:"historyAt"`
+	Conditions []Condition `json:"conditions"`
+	CreatedAt  time.Time   `json:"createdAt"`
+}
+
+// HostArchive is a host's spec.archive.
+type HostArchive struct {
+	Reason     string     `json:"reason"`
+	ArchivedBy string     `json:"archivedBy"`
+	ArchivedAt *time.Time `json:"archivedAt"`
+	// Price is what the host cost when it was archived (its effective
+	// price then); an archive written without one (with kubectl) shows
+	// the effective price now.
+	Price *Price `json:"price"`
+	// Since is when the server came, as of the archive (YYYY-MM-DD); as
+	// Price, else the effective date now. null without either.
+	Since       *string `json:"since"`
+	SinceSource string  `json:"sinceSource"`
 }
 
 // HostDetail is a Host with what only its own page shows.
@@ -70,6 +96,23 @@ type HostDetail struct {
 	Inspection           *Inspection     `json:"inspection"`
 	AccountCapabilities  []string        `json:"accountCapabilities"`
 	InspectionConfigured bool            `json:"inspectionConfigured"`
+	// AccountExists says whether the host's account is there: an
+	// archived host outlives it.
+	AccountExists bool `json:"accountExists"`
+	// History is the host's life, oldest first (status.history).
+	History []HistoryEntry `json:"history"`
+}
+
+// HistoryEntry is one event in a host's life.
+type HistoryEntry struct {
+	Time        *time.Time `json:"time"`
+	Type        string     `json:"type"`
+	Phase       string     `json:"phase"`
+	Action      string     `json:"action"`
+	State       string     `json:"state"`
+	OperationID string     `json:"operationID"`
+	By          string     `json:"by"`
+	Message     string     `json:"message"`
 }
 
 // Hardware is what is known of a host's hardware.
@@ -237,8 +280,15 @@ func NewHost(h *v1alpha1.MeshiHost) Host {
 		LastSeen:       timePtr(st.LastSeen),
 		DetailsUpdated: timePtr(st.DetailsUpdated),
 		LastOperation:  hostOperation(h),
+		Archive:        newArchive(h),
 		Conditions:     newConditions(st.Conditions),
 		CreatedAt:      h.CreationTimestamp.UTC(),
+	}
+	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionListed); c != nil && c.Status == metav1.ConditionFalse {
+		out.RemovedAt = timePtr(&c.LastTransitionTime)
+	}
+	if n := len(st.History); n > 0 {
+		out.HistoryAt = timePtr(&st.History[n-1].Time)
 	}
 	if out.Provider == "" {
 		out.Provider = h.Labels[v1alpha1.LabelProvider]
@@ -252,6 +302,44 @@ func NewHost(h *v1alpha1.MeshiHost) Host {
 	return out
 }
 
+// newArchive converts a host's spec.archive; nil when it is not archived.
+func newArchive(h *v1alpha1.MeshiHost) *HostArchive {
+	a := h.Spec.Archive
+	if a == nil {
+		return nil
+	}
+	out := &HostArchive{Reason: a.Reason, ArchivedBy: a.ArchivedBy, ArchivedAt: timePtr(&a.ArchivedAt)}
+	price, priceSource := a.Price, a.PriceSource
+	if price == nil {
+		price, priceSource = v1alpha1.EffectivePrice(h)
+	}
+	if priceSource == "" {
+		priceSource = v1alpha1.SourceProvider
+	}
+	out.Price = newPrice(price, priceSource)
+	since, sinceSource := a.Since, a.SinceSource
+	if since == "" {
+		since, sinceSource = v1alpha1.Since(h)
+	}
+	if since != "" {
+		out.Since, out.SinceSource = &since, sinceSource
+	}
+	return out
+}
+
+// newHistory converts a host's status.history.
+func newHistory(h *v1alpha1.MeshiHost) []HistoryEntry {
+	out := make([]HistoryEntry, 0, len(h.Status.History))
+	for i := range h.Status.History {
+		e := &h.Status.History[i]
+		out = append(out, HistoryEntry{
+			Time: timePtr(&e.Time), Type: e.Type, Phase: string(e.Phase), Action: e.Action, State: e.State,
+			OperationID: e.OperationID, By: e.By, Message: e.Message,
+		})
+	}
+	return out
+}
+
 // NewHostDetail converts a MeshiHost with what its account (nil when it
 // is gone) says.
 func NewHostDetail(h *v1alpha1.MeshiHost, account *v1alpha1.MeshiAccount) HostDetail {
@@ -259,6 +347,8 @@ func NewHostDetail(h *v1alpha1.MeshiHost, account *v1alpha1.MeshiAccount) HostDe
 		Host:                NewHost(h),
 		Details:             []DetailSection{},
 		AccountCapabilities: []string{},
+		AccountExists:       account != nil,
+		History:             newHistory(h),
 	}
 	for _, s := range h.Status.Details {
 		sec := DetailSection{Name: s.Name, Fields: []DetailField{}}

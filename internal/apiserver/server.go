@@ -303,6 +303,8 @@ var apiRoutes = []route{
 	apiRoute(http.MethodPatch, "/api/v1/hosts/{namespace}/{name}", authz.HostsUpdate, func(s *Server) apiHandler { return s.handlePatchHost }),
 	apiRoute(http.MethodDelete, "/api/v1/hosts/{namespace}/{name}", authz.HostsDelete, func(s *Server) apiHandler { return s.handleDeleteHost }),
 	apiRoute(http.MethodPost, "/api/v1/hosts/{namespace}/{name}/actions", authz.HostsOperate, func(s *Server) apiHandler { return s.handleAction }),
+	apiRoute(http.MethodPost, "/api/v1/hosts/{namespace}/{name}/archive", authz.HostsUpdate, func(s *Server) apiHandler { return s.handleArchiveHost }),
+	apiRoute(http.MethodDelete, "/api/v1/hosts/{namespace}/{name}/archive", authz.HostsUpdate, func(s *Server) apiHandler { return s.handleRestoreHost }),
 	apiRoute(http.MethodGet, "/api/v1/events", authz.InventoryRead, func(s *Server) apiHandler { return s.handleEvents }),
 }
 
@@ -552,7 +554,7 @@ func (s *Server) serveRoute(rt route) http.Handler {
 		if err != nil {
 			s.answer(rec, r, err)
 		}
-		s.recordRequest(r, p, start, rec.status, err)
+		s.recordRequest(r, p, start, rec.status, rec.reason, err)
 	})
 }
 
@@ -718,10 +720,29 @@ func isAPIPath(p string) bool { return p == "/api" || strings.HasPrefix(p, "/api
 // browser navigates to (/auth/login/..., /auth/callback/...).
 func isAuthPath(p string) bool { return p == "/auth" || strings.HasPrefix(p, "/auth/") }
 
-// statusRecorder remembers an answer's status for the log.
+// statusRecorder remembers an answer's status for the log, and the
+// reason a person gave for the audit event (setAuditReason).
 type statusRecorder struct {
 	http.ResponseWriter
 	status int
+	reason string
+}
+
+// setAuditReason gives the request's api.write event the reason a person
+// gave (an archive's): the event's reason when the request goes through,
+// where a failed one has its error's code.
+func setAuditReason(w http.ResponseWriter, reason string) {
+	for {
+		switch rw := w.(type) {
+		case *statusRecorder:
+			rw.reason = reason
+			return
+		case interface{ Unwrap() http.ResponseWriter }:
+			w = rw.Unwrap()
+		default:
+			return
+		}
+	}
 }
 
 func (r *statusRecorder) WriteHeader(code int) {

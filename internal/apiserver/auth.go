@@ -280,8 +280,9 @@ func (s *Server) recordCSRFDenied(r *http.Request, code string) {
 
 // recordRequest records api.write for every write to accounts and hosts
 // by a principal, whatever its outcome, and, with auth.yaml's
-// audit.reads, api.read for every read.
-func (s *Server) recordRequest(r *http.Request, p *authz.Principal, start time.Time, status int, err error) {
+// audit.reads, api.read for every read. reason is the reason a person
+// gave (an archive's); a failed request has its error's code instead.
+func (s *Server) recordRequest(r *http.Request, p *authz.Principal, start time.Time, status int, reason string, err error) {
 	event := audit.APIWrite
 	if safeMethod(r.Method) {
 		if !s.site.Load().auditReads {
@@ -300,9 +301,11 @@ func (s *Server) recordRequest(r *http.Request, p *authz.Principal, start time.T
 		Source:    RequestOrigin(r).Source(),
 		RequestID: requestID(r),
 		Target:    targetOf(r),
+		Reason:    reason,
 		Details:   map[string]string{"method": r.Method, "path": r.URL.Path, "status": strconv.Itoa(status)},
 	}
 	if status >= http.StatusBadRequest {
+		e.Reason = ""
 		e.Outcome = audit.Failure
 		if err != nil {
 			e.Reason = asAPIError(err).Code

@@ -10,9 +10,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// HostPhase is where a host is in its life in the inventory.
+// HostPhase is where a host is in its life in the inventory: Pending,
+// Available, Maintenance, Claimed, Missing or Archived. Later releases
+// may add phases, so the CRD checks a phase's form, not a list.
 //
-// +kubebuilder:validation:Enum=Pending;Available;Maintenance;Claimed;Missing
+// +kubebuilder:validation:MaxLength=32
+// +kubebuilder:validation:Pattern=`^[A-Z][A-Za-z]*$`
 type HostPhase string
 
 const (
@@ -26,6 +29,9 @@ const (
 	HostClaimed HostPhase = "Claimed"
 	// HostMissing: the account's last successful listing did not have it.
 	HostMissing HostPhase = "Missing"
+	// HostArchived: decommissioned by a person (spec.archive); kept with
+	// its history and counted nowhere, until restored or deleted.
+	HostArchived HostPhase = "Archived"
 )
 
 // PowerState is the provider's word on a host's power.
@@ -45,6 +51,7 @@ const (
 //
 // +kubebuilder:validation:XValidation:rule="self.accountRef == oldSelf.accountRef",message="accountRef is immutable"
 // +kubebuilder:validation:XValidation:rule="self.serverID == oldSelf.serverID",message="serverID is immutable"
+// +kubebuilder:validation:XValidation:rule="!has(self.archive) || !has(self.consumerRef)",message="an archived host cannot be claimed"
 type MeshiHostSpec struct {
 	// AccountRef names the MeshiAccount, in the host's namespace, that
 	// lists the server.
@@ -78,10 +85,57 @@ type MeshiHostSpec struct {
 	// +optional
 	Since string `json:"since,omitempty"`
 
+	// Archive, when set, archives the host: a decommissioned server, kept
+	// with what meshi knew of it and its history, and counted in neither
+	// the capacity, the monthly cost nor the host counts. The sync keeps
+	// recording what the listing says of it but asks for no refresh or
+	// inspection, and the host controller runs no operations on it.
+	// Removing it restores the host. meshi never sets or removes it by
+	// itself: the API's archive and restore do, for a person.
+	// +optional
+	Archive *HostArchive `json:"archive,omitempty"`
+
 	// ConsumerRef is the object that claimed the host for a cluster (a
 	// MeshiMachine). Set and cleared by the provisioning controller.
 	// +optional
 	ConsumerRef *corev1.ObjectReference `json:"consumerRef,omitempty"`
+}
+
+// HostArchive records that a host was archived: by whom, when and why,
+// and what it cost and since when at that moment.
+type HostArchive struct {
+	// Reason is why, in the words of whoever archived it; may be empty.
+	// +kubebuilder:validation:MaxLength=1024
+	// +optional
+	Reason string `json:"reason,omitempty"`
+	// ArchivedBy is who archived it: the principal's name for the API
+	// ("user:alice", "token:admin"), a kubectl user's note otherwise.
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	ArchivedBy string `json:"archivedBy,omitempty"`
+	// ArchivedAt is when it was archived.
+	// +required
+	ArchivedAt metav1.Time `json:"archivedAt"`
+	// Price is the host's effective price when it was archived: spec.price
+	// where it was set, else the provider's.
+	// +optional
+	Price *Price `json:"price,omitempty"`
+	// PriceSource is where Price came from: manual (spec.price) or
+	// provider (status.price).
+	// +kubebuilder:validation:Enum=manual;provider
+	// +optional
+	PriceSource string `json:"priceSource,omitempty"`
+	// Since is the host's effective date when it was archived, YYYY-MM-DD:
+	// spec.since where it was set, else the date of status.firstSeen.
+	// +kubebuilder:validation:Format=date
+	// +kubebuilder:validation:MaxLength=10
+	// +optional
+	Since string `json:"since,omitempty"`
+	// SinceSource is where Since came from: manual (spec.since) or
+	// firstSeen.
+	// +kubebuilder:validation:Enum=manual;firstSeen
+	// +optional
+	SinceSource string `json:"sinceSource,omitempty"`
 }
 
 // ProviderInfo is what the provider's listing says of the server.
@@ -301,6 +355,73 @@ type OperationStatus struct {
 	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
 }
 
+// History entry types. Later stages add their own (Claimed and Released
+// with clusters, Installed with OS installs): the CRD checks a type's
+// form, not a list.
+const (
+	// HistoryDiscovered: a listing first had the server (at firstSeen).
+	HistoryDiscovered = "Discovered"
+	// HistoryPhase: the phase changed, to Phase (Pending, Available,
+	// Maintenance, Claimed); Missing, listed again, archived and restored
+	// have entries of their own.
+	HistoryPhase = "Phase"
+	// HistoryMissing: the account's listing no longer had the server.
+	HistoryMissing = "Missing"
+	// HistoryListed: the listing had the server again after it was
+	// missing; Phase is the phase after.
+	HistoryListed = "Listed"
+	// HistoryOperation: an operation ended, with its action, state, ID,
+	// who asked and its message. meshi's own successful refreshes and
+	// inspections are left out.
+	HistoryOperation = "Operation"
+	// HistoryArchived: a person archived the host; By and Message are who
+	// and why.
+	HistoryArchived = "Archived"
+	// HistoryRestored: the archive was removed; Phase is the phase after.
+	HistoryRestored = "Restored"
+)
+
+// MaxHistory is how many entries status.history keeps; the oldest go
+// first.
+const MaxHistory = 100
+
+// HistoryEntry is one event in a host's life.
+type HistoryEntry struct {
+	// Time is when it happened.
+	Time metav1.Time `json:"time"`
+	// Type is what happened: Discovered, Phase, Missing, Listed,
+	// Operation, Archived or Restored; later releases add types.
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:Pattern=`^[A-Z][A-Za-z]*$`
+	Type string `json:"type"`
+	// Phase is the host's phase after it (Phase, Listed and Restored
+	// entries).
+	// +optional
+	Phase HostPhase `json:"phase,omitempty"`
+	// Action is the operation's action (Operation entries).
+	// +kubebuilder:validation:MaxLength=32
+	// +optional
+	Action string `json:"action,omitempty"`
+	// State is how the operation ended: Succeeded or Failed (Operation
+	// entries).
+	// +kubebuilder:validation:MaxLength=32
+	// +optional
+	State string `json:"state,omitempty"`
+	// OperationID is the operation request's ID (Operation entries).
+	// +kubebuilder:validation:MaxLength=64
+	// +optional
+	OperationID string `json:"operationID,omitempty"`
+	// By is who: who asked for the operation, who archived the host.
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	By string `json:"by,omitempty"`
+	// Message is the operation's outcome (its first 256 characters), the
+	// reason the host was archived.
+	// +kubebuilder:validation:MaxLength=1024
+	// +optional
+	Message string `json:"message,omitempty"`
+}
+
 // InspectionStatus is the state of the SSH inspection of a host.
 type InspectionStatus struct {
 	// HostKey is the SHA256 fingerprint of the SSH host key the first
@@ -319,7 +440,8 @@ type InspectionStatus struct {
 
 // MeshiHostStatus is what meshi observed of the host.
 type MeshiHostStatus struct {
-	// Phase is Pending, Available, Maintenance, Claimed or Missing.
+	// Phase is Archived, Missing, Claimed, Maintenance, Pending or
+	// Available, the first that applies (docs/concepts.md).
 	// +optional
 	Phase HostPhase `json:"phase,omitempty"`
 
@@ -367,6 +489,15 @@ type MeshiHostStatus struct {
 	// Inspection is the state of the SSH inspection.
 	// +optional
 	Inspection *InspectionStatus `json:"inspection,omitempty"`
+
+	// History is the host's life, oldest first, at most 100 entries (the
+	// oldest go; MaxHistory): when it was discovered, its phases, the
+	// operations, when its server went missing and came back, when it
+	// was archived and restored. Only meshi's controllers write it.
+	// +kubebuilder:validation:MaxItems=100
+	// +listType=atomic
+	// +optional
+	History []HistoryEntry `json:"history,omitempty"`
 
 	// Conditions: Listed (the last listing had the server), Described
 	// (its details were read), Inspected (an inspection went through).

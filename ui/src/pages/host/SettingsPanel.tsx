@@ -26,6 +26,7 @@ export function SettingsPanel({ host, readOnly }: { host: HostDetail; readOnly: 
     if (text === seen) setText(host.description);
   }
   const dirty = text !== host.description;
+  const archived = host.phase === 'Archived';
 
   return (
     <Panel title="Operations" data-testid="settings-panel">
@@ -35,13 +36,15 @@ export function SettingsPanel({ host, readOnly }: { host: HostDetail; readOnly: 
             Maintenance
           </label>
           <p id={`${id}-maint-help`} className="text-xs text-muted">
-            A host in maintenance is not given to clusters.
+            {archived
+              ? 'Does not apply to an archived host.'
+              : 'A host in maintenance is not given to clusters.'}
           </p>
         </div>
         <Switch
           id={`${id}-maint`}
           checked={host.maintenance}
-          disabled={readOnly || maintenance.isPending}
+          disabled={readOnly || archived || maintenance.isPending}
           aria-describedby={`${id}-maint-help`}
           onChange={(checked) =>
             maintenance.mutate(

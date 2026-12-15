@@ -2,7 +2,7 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { useId, type HTMLAttributes, type ReactNode } from 'react';
+import { useId, type HTMLAttributes, type ReactNode, type Ref } from 'react';
 import { cn } from '../../lib/util';
 
 /** A hint shown on hover and keyboard focus of its child. */
@@ -83,7 +83,7 @@ export function Kbd({ children }: { children: ReactNode }) {
   );
 }
 
-export function Card({ className, children, ...rest }: HTMLAttributes<HTMLElement>) {
+export function Card({ className, children, ...rest }: HTMLAttributes<HTMLElement> & { ref?: Ref<HTMLElement> }) {
   return (
     <section className={cn('rounded-xl border border-border bg-surface shadow-xs dark:shadow-none', className)} {...rest}>
       {children}
