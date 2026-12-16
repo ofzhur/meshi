@@ -108,10 +108,16 @@ type OperationRequest struct {
 	RequestedAt time.Time `json:"requestedAt"`
 	// Force lets a power action through on a claimed host.
 	Force bool `json:"force,omitempty"`
+	// Params are the action's parameters, strings by name (set-rdns: ip
+	// and name); an action that takes none has none. They are no
+	// secrets: anyone who reads the host reads them. CheckParams says
+	// what an action takes; a meshi older than the field ignores it.
+	Params map[string]string `json:"params,omitempty"`
 }
 
 // ParseOperationRequest reads an operation annotation's value and checks
-// the action.
+// the action and its parameters, which it returns as the action uses
+// them (CheckParams).
 func ParseOperationRequest(value string) (*OperationRequest, error) {
 	var r OperationRequest
 	if err := json.Unmarshal([]byte(value), &r); err != nil {
@@ -123,6 +129,11 @@ func ParseOperationRequest(value string) (*OperationRequest, error) {
 	if !slices.Contains(Actions, r.Action) {
 		return nil, fmt.Errorf("operation request: unknown action %q (known: %s)", r.Action, strings.Join(Actions, ", "))
 	}
+	params, problems := CheckParams(r.Action, r.Params)
+	if len(problems) > 0 {
+		return nil, fmt.Errorf("operation request: %w", problems)
+	}
+	r.Params = params
 	return &r, nil
 }
 

@@ -65,8 +65,9 @@ ISPs, and reports in the account's status:
   gets HTTP 401 makes it `False`, reason `AuthenticationFailed`);
 - condition `Synced`: the last listing went through;
 - `capabilities`: what ump says the provider can do (`inventory`,
-  `describe`, `rename`, `rdns`, `power`, `rescue`, `hardware`). In step
-  1 meshi uses `inventory`, `describe`, `hardware` and `power`.
+  `describe`, `rename`, `rdns`, `power`, `rescue`, `hardware`). meshi
+  uses `inventory`, `describe`, `hardware`, `power` and `rdns`
+  (reverse DNS).
 
 ### Hosts
 
@@ -201,9 +202,9 @@ longer `syncInterval`; [ISP accounts](accounts.md#rate-limit-and-sync-interval)
 has the numbers per provider.
 
 meshi also runs at most two ISP calls of one account at a time, so a
-burst of operations does not use up a limit in a moment. A `refresh`
-or power operation that the ISP refuses for its rate limit does not
-fail: it waits 5 minutes and runs again ([operation
+burst of operations does not use up a limit in a moment. A `refresh`,
+power or `set-rdns` operation that the ISP refuses for its rate limit
+does not fail: it waits 5 minutes and runs again ([operation
 states](#operation-states)).
 
 ## Phases
@@ -276,13 +277,14 @@ does, is an operation:
 
 | Action | Does |
 |---|---|
-| `refresh` | reads the provider's details of the server and the hardware the provider states |
+| `refresh` | reads the provider's details of the server, the hardware the provider states and the reverse DNS entries of its addresses |
 | `inspect` | logs in over SSH and reads the hardware (read-only commands) |
 | `power-on` | switches the server on |
 | `power-off` | asks the operating system to shut down (ACPI) |
 | `power-off-hard` | cuts the power |
 | `reboot` | asks the operating system to reboot (ACPI) |
 | `reset` | resets the server (hard) |
+| `set-rdns` | sets or removes the reverse DNS entry of one of the server's addresses at the ISP; takes the parameters `ip` and `name` |
 
 What each does per provider, and when it is refused, is in
 [hosts](hosts.md#operations).
@@ -295,6 +297,10 @@ object, into the host's `meshi.zhurko.de/operation` annotation:
 ```json
 {"id": "6f1c0f3e9b2a4d1e", "action": "reboot", "requestedBy": "token:admin", "requestedAt": "2026-12-12T10:01:00Z", "force": false}
 ```
+
+An action that takes parameters has them in `params`, plain strings
+that are never secrets (`{"ip": "192.0.2.17", "name":
+"mail.example.com"}` for `set-rdns`); the other actions take none.
 
 The UI, the API and `kubectl annotate` all do this. Through the UI or
 the API, `requestedBy` is the name of who asked: `token:admin` for the
@@ -325,7 +331,7 @@ stateDiagram-v2
 
 | State | Means |
 |---|---|
-| `Pending` | asked for, not started. The API answers a request with it, and shows it as the host's `lastOperation` at once; the host's `status.lastOperation` shows the request once the host controller takes it up (until then the operation before it). A request on a paused account waits in it, with a message saying so, until the account is resumed; a `refresh` or power operation that hit the ISP's rate limit waits in it for 5 minutes and runs again. |
+| `Pending` | asked for, not started. The API answers a request with it, and shows it as the host's `lastOperation` at once; the host's `status.lastOperation` shows the request once the host controller takes it up (until then the operation before it). A request on a paused account waits in it, with a message saying so, until the account is resumed; a `refresh`, power or `set-rdns` operation that hit the ISP's rate limit waits in it for 5 minutes and runs again. |
 | `Running` | the host controller is running it; `startedAt` is set |
 | `Succeeded` | it went through; `finishedAt` is set |
 | `Failed` | it did not go through, it was refused, or it was withdrawn or interrupted; `message` says why |
@@ -346,22 +352,28 @@ The rules:
 - **Restarts repeat what is safe to repeat.** If meshi stops while an
   operation runs (an upgrade, a new leader, a crash), the request is
   still there and the next leader takes it up: `refresh`, `inspect`,
-  `power-on`, `power-off` and `power-off-hard` run again, as a second
-  run does no harm. A `reboot` or `reset` may already have reached the
-  ISP, and a second one would reboot the server again, so it is not
-  sent again: it ends `Failed` with a message beginning `interrupted:`.
-  Check the server and ask again if it is still needed.
+  `power-on`, `power-off`, `power-off-hard` and `set-rdns` run again,
+  as a second run does no harm. Every other action is not sent again: a
+  `reboot` or `reset` may already have reached the ISP, and a second
+  one would reboot the server again. It ends `Failed` with a message
+  beginning `interrupted:`. Check the server and ask again if it is
+  still needed.
 - **Withdrawing.** Removing the annotation of a request that has not
   run ends it as `Failed` (`cancelled: the request was removed before
   the operation ran`). An operation that is running runs to its end.
 - **Checks.** The host's account must exist; a power action on a
   `Claimed` host needs `force`; `inspect` needs inspection settings on
   the account and an IPv4 address on the host; `refresh` needs the
-  provider's `describe` capability and the power actions its `power`
-  capability. The API refuses such a request at once (all but the
-  missing IPv4 address, which fails the inspection); a request written
-  with kubectl is checked by the host controller and ends as `Failed`
-  with a message.
+  provider's `describe` capability, the power actions its `power`
+  capability and `set-rdns` its `rdns` capability and one of the
+  host's addresses; parameters must be those the action takes. The API
+  refuses such a request at once (all but the missing IPv4 address,
+  which fails the inspection); a request written with kubectl is
+  checked by the host controller and ends as `Failed` with a message.
+- **Permissions.** The API checks each action's permission:
+  `hosts.operate` for every action, and `hosts.update` too for
+  `set-rdns`. A request written with kubectl bypasses meshi's
+  authorization: whoever may patch the host may ask for any action.
 
 ### Requests meshi makes by itself
 
@@ -483,9 +495,12 @@ both: at every sync the account's value replaces the host's.
   commands, and only on request or when the account's `auto` is set.
   It never accepts an SSH host key that differs from the one it
   recorded first.
-- **Change anything at the ISP during a sync.** Renaming, reverse DNS,
-  rescue systems, reinstalling, cancelling: ump can do some of these
-  for its own commands, meshi's step 1 does none of them.
+- **Change anything at the ISP unless asked.** A sync and a refresh
+  only read. meshi changes a setting at the ISP only on an operation
+  request someone made: the power actions, and `set-rdns`, which sets
+  or removes the reverse DNS entry of one of the host's addresses.
+  Renaming, rescue systems, reinstalling and cancelling it does not
+  do.
 - **Touch what is yours.** Your labels, descriptions and maintenance
   flags, and Secrets you created, are left as they are. The one
   exception is a label whose key the account's `hostLabels` also sets:

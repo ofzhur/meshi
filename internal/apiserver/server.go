@@ -554,7 +554,7 @@ func (s *Server) serveRoute(rt route) http.Handler {
 		if err != nil {
 			s.answer(rec, r, err)
 		}
-		s.recordRequest(r, p, start, rec.status, rec.reason, err)
+		s.recordRequest(r, p, start, rec.status, rec.reason, rec.details, err)
 	})
 }
 
@@ -721,27 +721,52 @@ func isAPIPath(p string) bool { return p == "/api" || strings.HasPrefix(p, "/api
 func isAuthPath(p string) bool { return p == "/auth" || strings.HasPrefix(p, "/auth/") }
 
 // statusRecorder remembers an answer's status for the log, and the
-// reason a person gave for the audit event (setAuditReason).
+// reason a person gave and the details of what was asked for the audit
+// event (setAuditReason, setAuditDetails).
 type statusRecorder struct {
 	http.ResponseWriter
-	status int
-	reason string
+	status  int
+	reason  string
+	details map[string]string
+}
+
+// recorderOf is the statusRecorder under w; nil when there is none.
+func recorderOf(w http.ResponseWriter) *statusRecorder {
+	for {
+		switch rw := w.(type) {
+		case *statusRecorder:
+			return rw
+		case interface{ Unwrap() http.ResponseWriter }:
+			w = rw.Unwrap()
+		default:
+			return nil
+		}
+	}
 }
 
 // setAuditReason gives the request's api.write event the reason a person
 // gave (an archive's): the event's reason when the request goes through,
 // where a failed one has its error's code.
 func setAuditReason(w http.ResponseWriter, reason string) {
-	for {
-		switch rw := w.(type) {
-		case *statusRecorder:
-			rw.reason = reason
-			return
-		case interface{ Unwrap() http.ResponseWriter }:
-			w = rw.Unwrap()
-		default:
-			return
-		}
+	if rec := recorderOf(w); rec != nil {
+		rec.reason = reason
+	}
+}
+
+// setAuditDetails adds to the details of the request's api.write event
+// what was asked (a host action's action, force and params), whatever
+// its outcome; never a secret. The event's own details (method, path,
+// status) win over keys of the same name.
+func setAuditDetails(w http.ResponseWriter, details map[string]string) {
+	rec := recorderOf(w)
+	if rec == nil {
+		return
+	}
+	if rec.details == nil {
+		rec.details = map[string]string{}
+	}
+	for k, v := range details {
+		rec.details[k] = v
 	}
 }
 

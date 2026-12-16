@@ -149,7 +149,7 @@ status:
 | `lastSyncError` | string | The error of the last sync (the provider could not be built, the listing failed, hosts could not be updated), cut to 4096 bytes (ending `...`; the `Synced` condition's message keeps up to 32 KiB); empty after a sync that went through. |
 | `lastSyncRequest` | string | The value of the [sync-requested](#meshizhurkodesync-requested) annotation that the last sync answered. |
 | `hosts` | integer | The number of servers the last successful listing found. |
-| `capabilities` | list of strings | What ump says the account's provider can do: `inventory`, `describe`, `rename`, `rdns`, `power`, `rescue`, `hardware`. meshi checks `describe` before a `refresh` and `power` before a power action. |
+| `capabilities` | list of strings | What ump says the account's provider can do: `inventory`, `describe`, `rename`, `rdns`, `power`, `rescue`, `hardware`. meshi checks `describe` before a `refresh`, `power` before a power action and `rdns` before a `set-rdns`, and reads the reverse DNS at a `refresh` only with `rdns`. |
 
 ### MeshiAccount conditions
 
@@ -253,6 +253,11 @@ status:
   addresses:
     ipv4: 203.0.113.11
     ipv6: 2001:db8:c1:11::/64
+  reverseDNS:
+  - address: 203.0.113.11
+    name: web-01.example.com
+  - address: 2001:db8:c1:11::1
+    name: web-01.example.com
   power: "on"
   price:
     amount: "15.90"
@@ -332,6 +337,7 @@ rest is the operators' and, in step 2, the provisioning controller's.
 | `phase` | string | `Archived`, `Missing`, `Claimed`, `Maintenance`, `Pending` or `Available`; see [phase](#phase). |
 | `provider` | [ProviderInfo](#providerinfo) | What the provider's listing says of the server. |
 | `addresses` | [HostAddresses](#hostaddresses) | The server's public addresses. |
+| `reverseDNS` | list of [PTRRecord](#ptrrecord) | The reverse DNS entries the ISP has for the server's addresses; at most 256. |
 | `power` | string | `on`, `off` or `unknown`; see [power](#power). |
 | `price` | [Price](#price) | What the server costs, where the provider says. `spec.price` wins over it. |
 | `hardware` | [HostHardware](#hosthardware) | What meshi knows of the server's hardware. |
@@ -368,6 +374,25 @@ rest is the operators' and, in step 2, the provisioning controller's.
 |---|---|---|
 | `ipv4` | string | The primary public IPv4 address. |
 | `ipv6` | string | The primary public IPv6 address or prefix: `2001:db8:10:7::/64`. |
+
+### PTRRecord
+
+`status.reverseDNS`: the reverse DNS (PTR) entries of the server's
+addresses, the primary IPv4 first, then the other addresses that have
+one. The host controller reads them at every `refresh` where the
+account's provider has the `rdns` capability, and again after a
+`set-rdns`; reading them may fail without failing the refresh, and
+then the entries read before stay. They are kept apart from
+`addresses`, which every sync rewrites. Hetzner Robot's entries are
+read from the account's list, which meshi keeps until a `set-rdns` of
+the account or until it builds the account's provider again; Hetzner
+Cloud always has one for the IPv4 address (its default name where none
+was set). See [hosts](hosts.md#reverse-dns).
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `address` | string | required; at most 64 characters | The address, in its canonical form: `192.0.2.17`, `2001:db8:10:7::25`. |
+| `name` | string | at most 255 characters | The name the address points to; empty for an address without one. |
 
 ### Price
 
@@ -517,8 +542,8 @@ A DetailField:
 | Field | Type | Validation | Description |
 |---|---|---|---|
 | `id` | string | required | The operation request's ID. |
-| `action` | string | required | `refresh`, `inspect`, `power-on`, `power-off`, `power-off-hard`, `reboot` or `reset`. |
-| `state` | string | required; `Pending`, `Running`, `Succeeded` or `Failed` | Where the operation is. `Pending`: not started, or put back: it waits while the account is paused, and a `refresh` or power operation that hit the provider's rate limit runs again 5 minutes later; the message says which. `Running`: running. `Succeeded`, `Failed`: done; `Failed` also for a request that was withdrawn (`cancelled: ...`) or interrupted (`interrupted: ...`, see [the operation annotation](#meshizhurkodeoperation)). |
+| `action` | string | required | `refresh`, `inspect`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset` or `set-rdns`. |
+| `state` | string | required; `Pending`, `Running`, `Succeeded` or `Failed` | Where the operation is. `Pending`: not started, or put back: it waits while the account is paused, and a `refresh`, power or `set-rdns` operation that hit the provider's rate limit runs again 5 minutes later; the message says which. `Running`: running. `Succeeded`, `Failed`: done; `Failed` also for a request that was withdrawn (`cancelled: ...`) or interrupted (`interrupted: ...`, see [the operation annotation](#meshizhurkodeoperation)). |
 | `message` | string | | What happened; the error when it failed. |
 | `requestedBy` | string | | Who asked: the name of the person or token that asked through the API (`user:alice`, `user:github-octocat`, `token:admin`, `proxy:alice@example.com` in auth mode `none` behind a proxy that names people, `anonymous` without one), `meshi` for the requests meshi makes by itself, or the note of a request written with kubectl. Hosts operated before this version show the role alone (`admin`). |
 | `requestedAt` | time | | When it was asked for. |
@@ -1169,22 +1194,41 @@ request in JSON:
 
 ```json
 {"id": "6f1c0f3e9b2a4d1e", "action": "reboot", "requestedBy": "token:admin", "requestedAt": "2026-12-12T10:01:00Z", "force": false}
+{"id": "0a9e7c41d2b35f68", "action": "set-rdns", "requestedBy": "user:alice", "requestedAt": "2026-12-12T10:05:00Z", "params": {"ip": "192.0.2.17", "name": "mail.example.com"}}
 ```
 
 | Field | Type | Validation | Description |
 |---|---|---|---|
 | `id` | string | required, not empty | Identifies the request; a new request needs a new ID. The API uses 16 random hexadecimal digits. |
-| `action` | string | required; `refresh`, `inspect`, `power-on`, `power-off`, `power-off-hard`, `reboot` or `reset` | The operation. |
+| `action` | string | required; `refresh`, `inspect`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset` or `set-rdns` | The operation. |
 | `requestedBy` | string | | Who asked. |
 | `requestedAt` | time | RFC 3339 when given | When. |
 | `force` | boolean | | Lets a power action through on a `Claimed` host. |
+| `params` | map of strings | at most 16; names of a lower-case letter, then letters and digits, at most 32 characters; values of at most 256 bytes of text without control characters; only those the action takes | The action's parameters. Only `set-rdns` takes any: `ip`, one of the host's public addresses, and `name`, a fully qualified host name (one trailing dot is dropped), or `""` to remove the entry; both are required. Never a secret: anyone who reads the host reads them, and the API records them in its audit log and log. A meshi older than this field ignores it. |
+
+The actions, what each needs and whether it runs again after an
+interruption:
+
+| Action | Permission (API) | Capability | Parameters | Runs again after an interruption |
+|---|---|---|---|---|
+| `refresh` | `hosts.operate` | `describe` | | yes |
+| `inspect` | `hosts.operate` | | | yes |
+| `power-on`, `power-off`, `power-off-hard` | `hosts.operate` | `power` | | yes |
+| `reboot`, `reset` | `hosts.operate` | `power` | | no |
+| `set-rdns` | `hosts.operate` and `hosts.update` | `rdns` | `ip`, `name` | yes |
+
+The permissions are the API's. A request written with kubectl bypasses
+meshi's authorization: whoever may patch the host in Kubernetes may
+ask for any action. The host controller checks the action, its
+parameters, the address of a `set-rdns` and the capability.
 
 The host controller runs the request, records it in
 `status.lastOperation` and removes the annotation. Until the controller
 takes a request up, `status.lastOperation` holds the operation before
 it; the API shows the request at once as the host's `lastOperation`,
 `Pending` ([API](api.md#hosts)). A value that is not such a request
-(malformed JSON, an empty `id`, an unknown action) ends as a `Failed`
+(malformed JSON, an empty `id`, an unknown action, `params` the action
+does not take or refuses) ends as a `Failed`
 operation with the error, and the annotation is removed.
 A request whose `id` is that of the finished `status.lastOperation` is
 removed without running again. [Hosts](hosts.md#with-kubectl-annotate)
@@ -1194,9 +1238,9 @@ While a request waits (`Pending`: a paused account, a rate limit) the
 annotation stays. If meshi stops while an operation runs (a rolling
 upgrade, a lost leader lease, a crash), or cannot record how it went,
 the annotation stays too, and the request is taken up again: `refresh`,
-`inspect`, `power-on`, `power-off` and `power-off-hard` run again; a
-`reboot` or `reset`, which may already have reached the provider, is
-not sent again but ends `Failed` with `interrupted: meshi stopped or
+`inspect`, `power-on`, `power-off`, `power-off-hard` and `set-rdns` run
+again; every other action is not sent again. A `reboot` or `reset`,
+which may already have reached the provider, ends `Failed` with `interrupted: meshi stopped or
 lost its connection to the API server while the reboot ran, after it
 may have reached the provider; check the server and ask again if it is
 still needed` (`startedAt` kept), and the annotation is removed.

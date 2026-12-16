@@ -549,6 +549,26 @@ brings new provider details and hardware facts with it.
   keeps the provider's price the provider's. **Use the ISP's price**,
   or **Remove your price** where the provider states none, removes
   yours.
+
+  Where the account's provider keeps reverse DNS (the `rdns`
+  capability), each address has its reverse DNS name under it, `PTR
+  mail.example.com`, or `PTR none`; `PTR not read yet: refresh the
+  host` until meshi has read the host's entries (a host not refreshed
+  since the upgrade that brought reverse DNS; an archived host shows
+  only the names read before). The IPv6 prefix lists
+  the addresses of it that have an entry, and **Other addresses** an
+  additional address with one. With `hosts.operate` and `hosts.update`
+  in the host's namespace, a pencil next to a name opens **Reverse DNS
+  of ...**: type the name (a fully qualified host name, such as
+  `mail.example.com`) and **Save**, or **Remove the entry**; **Add a
+  reverse DNS entry** under the IPv6 prefix asks for an address of it
+  too. Like the action buttons, both are off while an operation runs
+  on the host. The change runs as the operation `set-rdns`, which the
+  page follows as any other, and the name shows once it is done. On
+  Hetzner Cloud, removing the entry of the IPv4 address gives it the
+  ISP's default name again, so the dialog offers no removal of an
+  IPv4 address that has the default name. Everyone else sees the names
+  only ([reverse DNS](hosts.md#reverse-dns)).
 - **Operations**: the **Maintenance** switch, which applies at once,
   and the **Description**, notes for the operators. Type and choose
   **Save description**, or **Cancel**.
@@ -966,7 +986,7 @@ everyone is `admin`.
 | | `viewer` | `operator` | `admin` | `user-admin` |
 |---|---|---|---|---|
 | Hosts page | search, filters, sorting; no checkboxes | selection and bulk actions | the same | no hosts (no inventory permission) |
-| A host's page | everything shown, nothing to change | operations, maintenance, description, labels, price and date, archive and restore | also **Force it** and delete | none |
+| A host's page | everything shown, nothing to change | operations, reverse DNS, maintenance, description, labels, price and date, archive and restore | also **Force it** and delete | none |
 | Archive | the archived hosts | **Restore** | the same | none |
 | Accounts | the cards, with when each account was created | **Sync now** | also add, pause, resume, edit, delete | no accounts |
 | Administration | no | no | no | everything |

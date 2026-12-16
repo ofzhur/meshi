@@ -111,7 +111,9 @@ Host selectors of step 2 match on these.
 
 Status (observed): `phase`, `provider` (type, serverName, kind,
 product, location, status, arch, labels), `addresses` (ipv4, ipv6),
-`power`, `price` (decimal string), `hardware`, `details` (ump's describe
+`reverseDNS` (`PTRRecord`: address, name; at most `MaxReverseDNS` =
+256; written by the host controller only, so the sync, which rewrites
+`addresses`, never drops it), `power`, `price` (decimal string), `hardware`, `details` (ump's describe
 sections as text), `firstSeen`, `lastSeen`, `detailsUpdated`,
 `lastOperation`, `inspection`, conditions `Listed`, `Described`,
 `Inspected`, and `history` (`HistoryEntry`, at most `MaxHistory` = 100,
@@ -224,16 +226,52 @@ flag):
 
 Runs operation requests (`meshi.zhurko.de/operation` annotation, an
 `OperationRequest`), one per host at a time, several hosts at once
-(`--max-concurrent-operations`, default 4):
+(`--max-concurrent-operations`, default 4).
+
+The actions are a table in `api/v1alpha1` (`LookupAction`): each
+action's permission of the API (`hosts.operate`, or `hosts.update` for
+one that changes a setting at the ISP), its provider capability and
+the parameters it takes, each with a check that may normalize the
+value. An `OperationRequest` has `params`, a map of non-secret strings
+(`CheckParams`: at most `MaxParams` = 16, names `^[a-z][a-zA-Z0-9]{0,31}$`,
+values of at most 256 bytes of text, only those the action takes, the
+required ones present); `ParseOperationRequest` refuses a request whose
+parameters fail, so the API and the host controller check alike. The
+API checks the route's `hosts.operate`, then the parameters, then the
+action's own permission and `hosts.force` for `force` (`403`), and
+answers a problem with the parameters (`422`) only after those; its
+`api.write` event records the `action`, `force` and the checked
+`params`, also for a `403` of the action's permissions.
 
 - `refresh`: ump `Describe` -> `details`; ump `Hardware` -> `hardware`
   unless a higher source has it; `detailsUpdated`, Described condition.
-  ErrHardwareUnknown is not an error.
+  ErrHardwareUnknown is not an error. Where the provider has the `rdns`
+  capability, ump `ReverseDNS.PTRs` -> `reverseDNS`; a failure of
+  that read leaves the entries as they were and is noted in the
+  message, not an error.
 - `inspect`: SSH inspection with the account's inspection settings ->
   `hardware` (source ssh), `inspection`, Inspected condition.
 - `power-on`, `power-off` (ACPI), `power-off-hard`, `reboot` (ACPI),
   `reset` (hard): ump `Power`. Refused on a claimed host unless
   `force`. The host's power is read again after the action.
+- `set-rdns` (params `ip`, `name`): checks that `ip` is one of the
+  host's public addresses (`HasAddress`: the IPv4, inside the IPv6
+  prefix, or an address `reverseDNS` lists), then ump
+  `ReverseDNS.SetPTR` (an empty name removes the entry), then reads
+  the entries again until the change shows, every 2 seconds for at
+  most 20 (Hetzner Cloud applies it in an action ump does not wait
+  for; after a removal, only no name, or Hetzner Cloud's default name
+  of an IPv4 address, counts as shown: any other name is the one the
+  address had, whatever `reverseDNS` recorded), and records them in
+  `reverseDNS`. A failed
+  read after the change is noted in the message; the operation
+  succeeded. Robot's provider keeps the account's list of entries once
+  read, so the change and the reads of that list are kept apart
+  (`ispclient.Account.Change` and `Read`, a lock per account shared by
+  the providers built for it): a read that overlapped the change could
+  keep the list from before it. Robot's list is read again once only;
+  when it does not show the change, the account's provider is built
+  again (`Cache.Rebuild`), so the next refresh reads the list afresh.
 
 An operation that finds the architecture (a refresh's hardware, an
 inspection) sets the `meshi.zhurko.de/arch` label when the host has
@@ -248,8 +286,8 @@ and set state Pending with a message saying why:
 
 - Paused accounts: the request waits (requeue in 1 minute) until the
   account is resumed.
-- Rate limits: a `refresh` or power operation the provider refuses for
-  its rate limit (HTTP 429, Robot's `RATE_LIMIT_EXCEEDED`) goes back to
+- Rate limits: a `refresh`, power or `set-rdns` operation the provider
+  refuses for its rate limit (HTTP 429, Robot's `RATE_LIMIT_EXCEEDED`) goes back to
   Pending (`... hit the provider's rate limit (...): the operation runs
   again in 5m0s`) and runs again after 5 minutes. An action the
   provider accepted, where only waiting for it to finish failed
@@ -259,10 +297,12 @@ and set state Pending with a message saying why:
 A manager that stops mid-operation (a rolling upgrade, a lost leader
 lease, a crash), or cannot record the outcome, leaves the request and
 a `Running` lastOperation. When the request is taken up again (by the
-next leader, or after the failed write), `refresh`, `inspect`,
-`power-on`, `power-off` and `power-off-hard` run again (a second run
-does no harm). A `reboot` or `reset`, which may have reached the
-provider already, is not sent again: it is recorded as Failed (`interrupted:
+next leader, or after the failed write), the actions of an explicit
+allowlist (`repeatableActions`: `refresh`, `inspect`, `power-on`,
+`power-off`, `power-off-hard`, `set-rdns`) run again (a second run
+does no harm). Every other action, a `reboot`, a `reset` and any
+action added later unless it is put on the list, may have reached the
+provider already and is not sent again: it is recorded as Failed (`interrupted:
 meshi stopped or lost its connection to the API server while the
 reboot ran, ...`; startedAt kept) and removes the annotation.
 

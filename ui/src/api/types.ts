@@ -19,7 +19,7 @@ export type HardwareSource = 'catalog' | 'api' | 'ssh';
 export const OPERATION_STATES = ['Pending', 'Running', 'Succeeded', 'Failed'] as const;
 export type OperationState = (typeof OPERATION_STATES)[number];
 
-export const HOST_ACTIONS = ['refresh', 'inspect', 'power-on', 'power-off', 'power-off-hard', 'reboot', 'reset'] as const;
+export const HOST_ACTIONS = ['refresh', 'inspect', 'power-on', 'power-off', 'power-off-hard', 'reboot', 'reset', 'set-rdns'] as const;
 export type HostAction = (typeof HOST_ACTIONS)[number];
 
 /** Actions that change a host's power; refused on a claimed host without force. */
@@ -227,9 +227,22 @@ export interface Inspection {
   lastError: string;
 }
 
+/** A reverse DNS (PTR) entry of one of a host's addresses at the ISP. */
+export interface PTRRecord {
+  address: string;
+  /** The name the address points to; "" for an address without one. */
+  name: string;
+}
+
 export interface HostDetail extends Host {
   details: DetailSection[];
   inspection: Inspection | null;
+  /**
+   * The reverse DNS entries the ISP has for the server's addresses, read at
+   * every refresh where the account's provider has the rdns capability;
+   * the primary IPv4 first.
+   */
+  reverseDNS: PTRRecord[];
   accountCapabilities: string[];
   inspectionConfigured: boolean;
   /** Whether the host's account is there: an archived host outlives it. */
@@ -559,6 +572,15 @@ export interface HostPatch {
 export interface ActionRequest {
   action: HostAction;
   force?: boolean;
+  /** The action's parameters: set-rdns takes ip and name (empty removes the entry); the others none. */
+  params?: Record<string, string>;
+}
+
+/** The parameters of set-rdns. */
+export interface SetRDNSParams {
+  ip: string;
+  /** A fully qualified host name; "" removes the entry. */
+  name: string;
 }
 
 export interface OperationAnswer {

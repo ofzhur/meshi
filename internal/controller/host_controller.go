@@ -44,9 +44,9 @@ const (
 )
 
 // HostReconciler is the host controller: it runs the operations asked of
-// MeshiHosts through their operation annotation (refresh, inspect and the
-// power actions), one per host at a time, records how they went in
-// status.lastOperation and keeps the hosts' phase current
+// MeshiHosts through their operation annotation (refresh, inspect, the
+// power actions and set-rdns), one per host at a time, records how they
+// went in status.lastOperation and keeps the hosts' phase current
 // (docs/design.md, "Host controller").
 type HostReconciler struct {
 	client.Client
@@ -185,12 +185,26 @@ func isFinal(s v1alpha1.OperationState) bool {
 	return s == v1alpha1.OperationSucceeded || s == v1alpha1.OperationFailed
 }
 
+// repeatableActions are the actions an operation that was interrupted
+// while it ran may simply run again from the start: the reads, switching
+// the power on or off (the providers do nothing to a server already in
+// that state), and setting a reverse DNS entry (setting it again sets
+// the same). Not a reboot or reset, whose second run reboots the server
+// again, nor any action added later unless it is put here.
+var repeatableActions = []string{
+	v1alpha1.ActionRefresh,
+	v1alpha1.ActionInspect,
+	v1alpha1.ActionPowerOn,
+	v1alpha1.ActionPowerOff,
+	v1alpha1.ActionPowerOffHard,
+	v1alpha1.ActionSetRDNS,
+}
+
 // repeatable says whether an operation that was interrupted while it ran
-// may simply run again: the reads, and switching the power on or off
-// (the providers do nothing to a server already in that state); not a
-// reboot or reset, whose second run reboots the server again.
+// may run again (repeatableActions); every other one ends Failed with
+// "interrupted".
 func repeatable(action string) bool {
-	return action != v1alpha1.ActionReboot && action != v1alpha1.ActionReset
+	return slices.Contains(repeatableActions, action)
 }
 
 // syncPhase recomputes the host's phase, and closes a last operation that
@@ -349,6 +363,8 @@ func (r *HostReconciler) do(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1
 		return r.refresh(ctx, h, a)
 	case v1alpha1.IsPowerAction(opReq.Action):
 		return r.power(ctx, h, a, opReq.Action)
+	case opReq.Action == v1alpha1.ActionSetRDNS:
+		return r.setRDNS(ctx, h, a, opReq.Params)
 	}
 	return failed(fmt.Errorf("unknown action %q", opReq.Action))
 }
@@ -419,6 +435,10 @@ func (r *HostReconciler) refresh(ctx context.Context, h *v1alpha1.MeshiHost, a *
 		}
 	}
 
+	// The reverse DNS entries come last: reading them may fail without
+	// failing the refresh.
+	ptrs, ptrNote := r.readReverseDNS(ctx, a, m)
+
 	now := r.now()
 	var next *v1alpha1.HostHardware
 	if hw != nil {
@@ -434,6 +454,9 @@ func (r *HostReconciler) refresh(ctx context.Context, h *v1alpha1.MeshiHost, a *
 	if hwNote != "" {
 		msg += "; " + hwNote
 	}
+	if ptrNote != "" {
+		msg += "; " + ptrNote
+	}
 	return outcome{
 		message: msg,
 		arch:    archOf(next),
@@ -444,6 +467,9 @@ func (r *HostReconciler) refresh(ctx context.Context, h *v1alpha1.MeshiHost, a *
 			h.Status.DetailsUpdated = ptrTime(now)
 			if next != nil {
 				h.Status.Hardware = mergeHardware(h.Status.Hardware, next.DeepCopy())
+			}
+			if ptrs != nil {
+				h.Status.ReverseDNS = ptrs.records()
 			}
 			setCondition(&h.Status.Conditions, v1alpha1.ConditionDescribed, metav1.ConditionTrue, ReasonDescribed, msg, h.Generation, now)
 		},

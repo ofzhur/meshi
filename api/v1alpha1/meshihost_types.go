@@ -174,6 +174,21 @@ type HostAddresses struct {
 	IPv6 string `json:"ipv6,omitempty"`
 }
 
+// PTRRecord is the reverse DNS (PTR) entry of one of a host's public
+// addresses.
+type PTRRecord struct {
+	// Address is the IP address.
+	// +kubebuilder:validation:MaxLength=64
+	Address string `json:"address"`
+	// Name is the name the address points to; empty when it has no entry.
+	// +kubebuilder:validation:MaxLength=255
+	// +optional
+	Name string `json:"name,omitempty"`
+}
+
+// MaxReverseDNS is how many entries status.reverseDNS keeps.
+const MaxReverseDNS = 256
+
 // Price is what a server costs per period, as the provider says (in
 // status). Amount is a decimal string.
 type Price struct {
@@ -311,10 +326,14 @@ const (
 	ActionPowerOffHard = "power-off-hard"
 	ActionReboot       = "reboot"
 	ActionReset        = "reset"
+	// ActionSetRDNS sets or removes the reverse DNS entry of one of the
+	// host's public addresses (parameters ip and name).
+	ActionSetRDNS = "set-rdns"
 )
 
-// Actions are every operation action, in display order.
-var Actions = []string{ActionRefresh, ActionInspect, ActionPowerOn, ActionPowerOff, ActionPowerOffHard, ActionReboot, ActionReset}
+// Actions are every operation action, in display order. LookupAction
+// says what each needs and takes.
+var Actions = []string{ActionRefresh, ActionInspect, ActionPowerOn, ActionPowerOff, ActionPowerOffHard, ActionReboot, ActionReset, ActionSetRDNS}
 
 // PowerActions are the actions that change a host's power.
 var PowerActions = []string{ActionPowerOn, ActionPowerOff, ActionPowerOffHard, ActionReboot, ActionReset}
@@ -336,7 +355,7 @@ type OperationStatus struct {
 	// ID is the operation request's ID.
 	ID string `json:"id"`
 	// Action is one of refresh, inspect, power-on, power-off,
-	// power-off-hard, reboot, reset.
+	// power-off-hard, reboot, reset, set-rdns.
 	Action string `json:"action"`
 	// State is Pending, Running, Succeeded or Failed.
 	State OperationState `json:"state"`
@@ -452,6 +471,18 @@ type MeshiHostStatus struct {
 	// Addresses are the server's public addresses.
 	// +optional
 	Addresses HostAddresses `json:"addresses,omitempty"`
+
+	// ReverseDNS are the reverse DNS (PTR) entries of the server's public
+	// addresses, as the provider has them: the primary IPv4 first (with
+	// an empty name when it has none), then every other address that has
+	// an entry. The host controller reads them at every refresh where the
+	// account's provider manages reverse DNS (capability rdns), and again
+	// after a set-rdns; they are kept apart from Addresses, which the
+	// sync rewrites. At most 256 entries (MaxReverseDNS).
+	// +kubebuilder:validation:MaxItems=256
+	// +listType=atomic
+	// +optional
+	ReverseDNS []PTRRecord `json:"reverseDNS,omitempty"`
 
 	// Power is the provider's word on the server's power.
 	// +optional

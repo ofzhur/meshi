@@ -146,12 +146,25 @@ func TestCacheGet(t *testing.T) {
 	if _, err := d.Provider.(provider.Inventory).List(ctx); err == nil {
 		t.Error("the rotated (wrong) token was not used")
 	}
-	if d.slots != a.slots {
-		t.Error("a rebuilt account must share the slots of the old one")
+	if d.slots != a.slots || d.kept != a.kept {
+		t.Error("a rebuilt account must share the slots and the lock of the old one")
 	}
-	cache.Forget(types.NamespacedName{Namespace: "default", Name: "main"})
-	if e, err := cache.Get(ctx, acct); err != nil || e == d {
+	key := types.NamespacedName{Namespace: "default", Name: "main"}
+	cache.Rebuild(key)
+	f, err := cache.Get(ctx, acct)
+	if err != nil || f == d || f.Provider == d.Provider {
+		t.Errorf("after Rebuild: not built again (%v)", err)
+	}
+	if f.slots != d.slots || f.kept != d.kept {
+		t.Error("Rebuild must keep the slots and the lock")
+	}
+	cache.Forget(key)
+	e, err := cache.Get(ctx, acct)
+	if err != nil || e == f {
 		t.Errorf("after Forget: %v", err)
+	}
+	if e.slots == f.slots || e.kept == f.kept {
+		t.Error("Forget must drop the slots and the lock")
 	}
 }
 
@@ -313,6 +326,91 @@ func TestDo(t *testing.T) {
 	<-a.slots
 	if err := a.Do(context.Background(), func(context.Context) error { return want }); err != want {
 		t.Errorf("fn's error: %v", err)
+	}
+}
+
+// TestChangeAndRead checks that a Change call never overlaps a Read call
+// of the same account, while Read calls overlap each other.
+func TestChangeAndRead(t *testing.T) {
+	a := &Account{Name: "main", Namespace: "default", slots: make(chan struct{}, 4), kept: &sync.RWMutex{}}
+	var changing, reading, readPeak atomic.Int32
+	var overlaps atomic.Int32
+	var wg sync.WaitGroup
+	for i := 0; i < 12; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if i%4 == 0 {
+				_ = a.Change(context.Background(), func(context.Context) error {
+					changing.Add(1)
+					if reading.Load() > 0 {
+						overlaps.Add(1)
+					}
+					time.Sleep(10 * time.Millisecond)
+					if reading.Load() > 0 {
+						overlaps.Add(1)
+					}
+					changing.Add(-1)
+					return nil
+				})
+				return
+			}
+			_ = a.Read(context.Background(), func(context.Context) error {
+				n := reading.Add(1)
+				if changing.Load() > 0 {
+					overlaps.Add(1)
+				}
+				for {
+					p := readPeak.Load()
+					if n <= p || readPeak.CompareAndSwap(p, n) {
+						break
+					}
+				}
+				time.Sleep(10 * time.Millisecond)
+				reading.Add(-1)
+				return nil
+			})
+		}()
+	}
+	wg.Wait()
+	if overlaps.Load() != 0 {
+		t.Errorf("a change overlapped a read %d times", overlaps.Load())
+	}
+	if readPeak.Load() < 2 {
+		t.Errorf("reads ran one at a time (peak %d)", readPeak.Load())
+	}
+
+	// A read waits for the change that runs, and then sees it.
+	started, release := make(chan struct{}), make(chan struct{})
+	var value atomic.Int32
+	go func() {
+		_ = a.Change(context.Background(), func(context.Context) error {
+			close(started)
+			<-release
+			value.Store(1)
+			return nil
+		})
+	}()
+	<-started
+	// A plain call of the account does not wait for the change.
+	if err := a.Do(context.Background(), func(context.Context) error { return nil }); err != nil {
+		t.Errorf("Do during a change: %v", err)
+	}
+	read := make(chan int32)
+	go func() {
+		_ = a.Read(context.Background(), func(context.Context) error {
+			read <- value.Load()
+			return nil
+		})
+	}()
+	select {
+	case got := <-read:
+		t.Fatalf("a read ran during the change (saw %d)", got)
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(release)
+	if got := <-read; got != 1 {
+		t.Errorf("the read after the change saw %d, want 1", got)
 	}
 }
 

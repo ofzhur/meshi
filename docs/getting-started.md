@@ -133,9 +133,9 @@ credential is an API token of that project.
 1. In the Hetzner Cloud Console, open the project, then **Security →
    API tokens**, and generate a token.
 2. Choose the permission. **Read** is enough for this tutorial and for
-   the inventory: listing, refreshes, hardware facts. Power operations
-   need **Read & Write**; with a Read token they are refused by
-   Hetzner.
+   the inventory: listing, refreshes, hardware facts, reverse DNS
+   names. Power operations and reverse DNS changes need **Read &
+   Write**; with a Read token they are refused by Hetzner.
 3. Copy the token. The Console shows it only once.
 
 ### Add the account

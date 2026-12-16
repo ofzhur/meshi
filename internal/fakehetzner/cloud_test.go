@@ -265,6 +265,48 @@ func TestCloudActionsRun(t *testing.T) {
 	}
 }
 
+// TestCloudReadToken: a token made with Read permission lists and reads,
+// and Hetzner Cloud refuses its writes with 403 forbidden; the full
+// token still works.
+func TestCloudReadToken(t *testing.T) {
+	c := NewDefaultCloud("tok")
+	c.SetActionDuration(0)
+	c.SetReadToken("read-tok")
+	ctx := context.Background()
+	m := provider.Machine{ID: strconv.Itoa(CloudWebFSN), IPv4: "198.51.100.11"}
+
+	p := cloudProvider(t, c, "read-tok")
+	if ms, err := p.(provider.Inventory).List(ctx); err != nil || len(ms) != 8 {
+		t.Fatalf("listing with the Read token: %d machines, %v", len(ms), err)
+	}
+	rd := p.(provider.ReverseDNS)
+	if ptrs, err := rd.PTRs(ctx, m); err != nil || len(ptrs) == 0 {
+		t.Errorf("PTRs with the Read token: %+v %v", ptrs, err)
+	}
+	err := rd.SetPTR(ctx, m, netip.MustParseAddr("198.51.100.11"), "other.example.net")
+	var apiErr *provider.APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden || apiErr.Code != "forbidden" {
+		t.Fatalf("SetPTR with the Read token: %v", err)
+	}
+	if s, _ := c.Server(CloudWebFSN); s.PTRv4 != "web-fsn-1.example.net" {
+		t.Errorf("the refused write changed the entry: %q", s.PTRv4)
+	}
+	if err := p.(provider.Power).PowerOff(ctx, m, false); err == nil {
+		t.Error("power off with the Read token went through")
+	}
+
+	full := cloudProvider(t, c, "tok")
+	if err := full.(provider.ReverseDNS).SetPTR(ctx, m, netip.MustParseAddr("198.51.100.11"), "other.example.net"); err != nil {
+		t.Fatalf("SetPTR with the full token: %v", err)
+	}
+	if s, _ := c.Server(CloudWebFSN); s.PTRv4 != "other.example.net" {
+		t.Errorf("PTRv4 %q", s.PTRv4)
+	}
+	if _, err := cloudProvider(t, c, "wrong").(provider.Inventory).List(ctx); err == nil {
+		t.Error("an unknown token listed")
+	}
+}
+
 func TestCloudRescueRDNSRename(t *testing.T) {
 	c := NewDefaultCloud("tok")
 	c.SetActionDuration(0)

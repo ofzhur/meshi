@@ -1,0 +1,228 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package v1alpha1
+
+import (
+	"fmt"
+	"net/netip"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestActionTable(t *testing.T) {
+	if len(actionTable) != len(Actions) {
+		t.Errorf("the table has %d actions, Actions %d", len(actionTable), len(Actions))
+	}
+	for _, a := range Actions {
+		info, ok := LookupAction(a)
+		if !ok {
+			t.Errorf("%s is not in the table", a)
+			continue
+		}
+		if info.Permission != PermissionHostsOperate && info.Permission != PermissionHostsUpdate {
+			t.Errorf("%s needs %q", a, info.Permission)
+		}
+		if IsPowerAction(a) && info.Capability != CapabilityPower {
+			t.Errorf("power action %s needs capability %q", a, info.Capability)
+		}
+	}
+	if _, ok := LookupAction("format-disks"); ok {
+		t.Error("an unknown action is in the table")
+	}
+	info, _ := LookupAction(ActionSetRDNS)
+	if info.Permission != PermissionHostsUpdate || info.Capability != CapabilityReverseDNS ||
+		!reflect.DeepEqual(info.ParamNames(), []string{ParamIP, ParamName}) {
+		t.Errorf("set-rdns: %+v", info)
+	}
+	// A copy: the caller cannot change the table.
+	info.Params[0].Name = "changed"
+	if again, _ := LookupAction(ActionSetRDNS); again.Params[0].Name != ParamIP {
+		t.Error("LookupAction hands out the table's parameters")
+	}
+	for _, a := range []string{ActionRefresh, ActionInspect, ActionReboot} {
+		if info, _ := LookupAction(a); len(info.Params) != 0 || info.Permission != PermissionHostsOperate {
+			t.Errorf("%s: %+v", a, info)
+		}
+	}
+}
+
+func TestCheckParams(t *testing.T) {
+	long := strings.Repeat("a", MaxParamValueLength+1)
+	many := map[string]string{}
+	for i := range MaxParams + 1 {
+		many[fmt.Sprintf("p%d", i)] = "x"
+	}
+	for _, tt := range []struct {
+		name   string
+		action string
+		params map[string]string
+		want   map[string]string
+		errs   []string // fields, in order
+		texts  []string // in the error
+	}{
+		{name: "no parameters", action: ActionRefresh},
+		{name: "an empty map is none", action: ActionReboot, params: map[string]string{}},
+		{name: "parameters of an action that takes none", action: ActionRefresh, params: map[string]string{"ip": "192.0.2.1"},
+			errs: []string{"params"}, texts: []string{"refresh takes no parameters"}},
+		{name: "set", action: ActionSetRDNS, params: map[string]string{"ip": "192.0.2.11", "name": "web-1.example.com."},
+			want: map[string]string{"ip": "192.0.2.11", "name": "web-1.example.com"}},
+		{name: "remove", action: ActionSetRDNS, params: map[string]string{"ip": "2001:DB8:10:1::1", "name": ""},
+			want: map[string]string{"ip": "2001:db8:10:1::1", "name": ""}},
+		{name: "IPv4-mapped", action: ActionSetRDNS, params: map[string]string{"ip": "::ffff:192.0.2.11", "name": "a.example.com"},
+			want: map[string]string{"ip": "192.0.2.11", "name": "a.example.com"}},
+		{name: "missing", action: ActionSetRDNS, params: map[string]string{"ip": "192.0.2.11"},
+			errs: []string{"params.name"}, texts: []string{"params.name: is required"}},
+		{name: "none at all", action: ActionSetRDNS,
+			errs: []string{"params.ip", "params.name"}},
+		{name: "unknown", action: ActionSetRDNS, params: map[string]string{"ip": "192.0.2.11", "name": "", "ttl": "60"},
+			errs: []string{"params.ttl"}, texts: []string{"set-rdns takes no parameter ttl (it takes ip and name)"}},
+		{name: "bad name of a parameter", action: ActionSetRDNS, params: map[string]string{"IP": "192.0.2.11", "name": ""},
+			errs: []string{"params"}, texts: []string{`"IP" is no parameter name`}},
+		{name: "too long", action: ActionSetRDNS, params: map[string]string{"ip": "192.0.2.11", "name": long},
+			errs: []string{"params.name"}, texts: []string{"longer than 256 bytes"}},
+		{name: "control characters", action: ActionSetRDNS, params: map[string]string{"ip": "192.0.2.11", "name": "a\nb.example.com"},
+			errs: []string{"params.name"}, texts: []string{"without control characters"}},
+		{name: "not UTF-8", action: ActionSetRDNS, params: map[string]string{"ip": "192.0.2.11", "name": "\xff.example.com"},
+			errs: []string{"params.name"}},
+		{name: "too many", action: ActionSetRDNS, params: many,
+			errs: []string{"params"}, texts: []string{"at most 16 parameters, not 17"}},
+		{name: "no address", action: ActionSetRDNS, params: map[string]string{"ip": "web-1", "name": ""},
+			errs: []string{"params.ip"}, texts: []string{`"web-1" is no IP address`}},
+		{name: "a prefix is no address", action: ActionSetRDNS, params: map[string]string{"ip": "2001:db8::/64", "name": ""},
+			errs: []string{"params.ip"}},
+		{name: "a zone", action: ActionSetRDNS, params: map[string]string{"ip": "fe80::1%eth0", "name": ""},
+			errs: []string{"params.ip"}},
+		{name: "both wrong", action: ActionSetRDNS, params: map[string]string{"ip": "x", "name": "x"},
+			errs: []string{"params.ip", "params.name"}},
+	} {
+		got, problems := CheckParams(tt.action, tt.params)
+		var fields []string
+		for _, p := range problems {
+			fields = append(fields, p.Field)
+		}
+		if !reflect.DeepEqual(fields, tt.errs) {
+			t.Errorf("%s: problems %v, want fields %v", tt.name, problems, tt.errs)
+			continue
+		}
+		for _, text := range tt.texts {
+			if !strings.Contains(problems.Error(), text) {
+				t.Errorf("%s: %q lacks %q", tt.name, problems.Error(), text)
+			}
+		}
+		if len(tt.errs) == 0 && !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("%s: %v, want %v", tt.name, got, tt.want)
+		}
+		if len(tt.errs) > 0 && got != nil {
+			t.Errorf("%s: parameters %v with problems", tt.name, got)
+		}
+	}
+}
+
+func TestCheckPTRName(t *testing.T) {
+	label63 := strings.Repeat("a", 63)
+	long := strings.Repeat(label63+".", 4) + "com" // 4*64+3 = 259
+	for _, tt := range []struct {
+		in, want, err string
+	}{
+		{in: "", want: ""},
+		{in: "web-1.example.com", want: "web-1.example.com"},
+		{in: "web-1.example.com.", want: "web-1.example.com"},
+		{in: "Web-1.Example.COM", want: "Web-1.Example.COM"},
+		{in: "static.11.100.51.198.clients.example.net", want: "static.11.100.51.198.clients.example.net"},
+		{in: label63 + ".example.com", want: label63 + ".example.com"},
+		{in: "xn--bcher-kva.example", want: "xn--bcher-kva.example"},
+		{in: ".", err: "no host name"},
+		{in: "web-1", err: "no fully qualified host name"},
+		{in: "web-1.", err: "no fully qualified host name"},
+		{in: "web..example.com", err: "empty label"},
+		{in: ".example.com", err: "empty label"},
+		{in: "web-1.example.com..", err: "empty label"},
+		{in: label63 + "a.example.com", err: "longer than 63"},
+		{in: long, err: "longer than 253 characters"},
+		{in: "-web.example.com", err: "hyphen"},
+		{in: "web-.example.com", err: "hyphen"},
+		{in: "web_1.example.com", err: "letters, digits, hyphens and dots only"},
+		{in: "web 1.example.com", err: "letters, digits, hyphens and dots only"},
+		{in: "bücher.example", err: "letters, digits, hyphens and dots only"},
+		{in: "192.0.2.11", err: "ends in a number"},
+		{in: "host.example.123", err: "ends in a number"},
+	} {
+		got, err := CheckPTRName(tt.in)
+		switch {
+		case tt.err != "" && (err == nil || !strings.Contains(err.Error(), tt.err)):
+			t.Errorf("CheckPTRName(%q) = %q, %v; want an error with %q", tt.in, got, err, tt.err)
+		case tt.err == "" && (err != nil || got != tt.want):
+			t.Errorf("CheckPTRName(%q) = %q, %v; want %q", tt.in, got, err, tt.want)
+		}
+	}
+}
+
+func TestHasAddress(t *testing.T) {
+	h := &MeshiHost{Status: MeshiHostStatus{
+		Addresses: HostAddresses{IPv4: "192.0.2.11", IPv6: "2001:db8:10:1::/64"},
+		ReverseDNS: []PTRRecord{
+			{Address: "192.0.2.11", Name: "web-1.example.com"},
+			{Address: "203.0.113.21", Name: "extra.example.com"},
+		},
+	}}
+	single := &MeshiHost{Status: MeshiHostStatus{Addresses: HostAddresses{IPv6: "2001:db8:c1:1::1"}}}
+	for _, tt := range []struct {
+		host *MeshiHost
+		ip   string
+		want bool
+	}{
+		{h, "192.0.2.11", true},
+		{h, "::ffff:192.0.2.11", true},
+		{h, "2001:db8:10:1::1", true},
+		{h, "2001:db8:10:1:ffff::2", true},
+		{h, "203.0.113.21", true},
+		{h, "192.0.2.12", false},
+		{h, "2001:db8:10:2::1", false},
+		{h, "203.0.113.22", false},
+		{single, "2001:db8:c1:1::1", true},
+		{single, "2001:db8:c1:1::2", false},
+		{&MeshiHost{}, "192.0.2.11", false},
+	} {
+		if got := HasAddress(tt.host, netip.MustParseAddr(tt.ip)); got != tt.want {
+			t.Errorf("HasAddress(%v, %s) = %v", tt.host.Status.Addresses, tt.ip, got)
+		}
+	}
+	if got := PublicAddresses(h); got != "192.0.2.11, 2001:db8:10:1::/64" {
+		t.Errorf("PublicAddresses = %q", got)
+	}
+	if got := PublicAddresses(&MeshiHost{}); got != "none known" {
+		t.Errorf("PublicAddresses of none = %q", got)
+	}
+}
+
+func TestParseOperationRequestParams(t *testing.T) {
+	r, err := ParseOperationRequest(`{"id":"a1","action":"set-rdns","requestedAt":"2026-12-15T10:00:00Z","params":{"ip":"192.0.2.11","name":"web-1.example.com."}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(r.Params, map[string]string{"ip": "192.0.2.11", "name": "web-1.example.com"}) {
+		t.Errorf("params %v", r.Params)
+	}
+	if want := `"params":{"ip":"192.0.2.11","name":"web-1.example.com"}`; !strings.Contains(r.String(), want) {
+		t.Errorf("String() = %s, lacks %s", r.String(), want)
+	}
+	// No params: none in the annotation either.
+	r, err = ParseOperationRequest(`{"id":"a2","action":"refresh","requestedAt":"2026-12-15T10:00:00Z"}`)
+	if err != nil || r.Params != nil || strings.Contains(r.String(), "params") {
+		t.Errorf("refresh: %+v %v", r, err)
+	}
+	for _, tt := range []struct{ value, want string }{
+		{`{"id":"b1","action":"refresh","params":{"ip":"192.0.2.11"}}`, "refresh takes no parameters"},
+		{`{"id":"b2","action":"set-rdns","params":{"ip":"192.0.2.11"}}`, "params.name: is required"},
+		{`{"id":"b3","action":"set-rdns","params":{"ip":"192.0.2.11","name":"web_1.example.com"}}`, "params.name:"},
+		{`{"id":"b4","action":"set-rdns","params":{"ip":"192.0.2.11","name":"","user":"root"}}`, "params.user:"},
+		{`{"id":"b5","action":"set-rdns","params":{"ip":1,"name":""}}`, "cannot unmarshal"},
+	} {
+		if _, err := ParseOperationRequest(tt.value); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: %v, want %q", tt.value, err, tt.want)
+		}
+	}
+}

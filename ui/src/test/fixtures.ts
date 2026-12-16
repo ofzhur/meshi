@@ -79,6 +79,7 @@ const base = {
   maintenance: false,
   accountExists: true,
   history: [],
+  reverseDNS: [],
 };
 
 /** A history entry with the fields it does not use empty. */
@@ -130,7 +131,8 @@ export function hosts(): HostDetail[] {
           ],
         },
       ],
-      accountCapabilities: ['inventory', 'describe', 'power', 'rescue', 'hardware'],
+      reverseDNS: [{ address: '192.0.2.17', name: 'worker-07.example.com' }],
+      accountCapabilities: ['inventory', 'describe', 'rdns', 'power', 'rescue', 'hardware'],
       inspectionConfigured: true,
     },
     {
@@ -205,7 +207,12 @@ export function hosts(): HostDetail[] {
       price: { amount: 0.0238, currency: 'EUR', period: 'hour', source: 'provider' },
       providerPrice: { amount: 0.0238, currency: 'EUR', period: 'hour', source: 'provider' },
       conditions: [listed()],
-      accountCapabilities: ['inventory', 'describe', 'power', 'rescue', 'hardware'],
+      // Hetzner Cloud always has an entry for the IPv4: its default name where none was set.
+      reverseDNS: [
+        { address: '198.51.100.10', name: 'api-1.example.com' },
+        { address: '2001:db8:20::1', name: 'api-1.example.com' },
+      ],
+      accountCapabilities: ['inventory', 'describe', 'rdns', 'power', 'rescue', 'hardware'],
       inspectionConfigured: false,
     },
     {

@@ -262,8 +262,14 @@ func TestRobotRescueRDNSRename(t *testing.T) {
 	if len(ptrs) != 2 || ptrs[1].Name != "two.example.net" {
 		t.Errorf("PTRs after set: %+v", ptrs)
 	}
+	if ptr, ok := r.PTR("2001:db8:10:2::1"); !ok || ptr != "two.example.net" {
+		t.Errorf("the fake's entry %q, %v", ptr, ok)
+	}
 	if err := rd.SetPTR(ctx, m, v6, ""); err != nil {
 		t.Fatal(err)
+	}
+	if _, ok := r.PTR("2001:db8:10:2::1"); ok {
+		t.Error("the removed entry is still there")
 	}
 	if err := rd.SetPTR(ctx, m, netip.MustParseAddr("192.0.2.99"), "x.example.net"); err == nil {
 		t.Error("PTR of a foreign address accepted")

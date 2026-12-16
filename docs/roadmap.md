@@ -27,7 +27,7 @@ wait for them:
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
-| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | next |
+| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress (reverse DNS done) |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
 | [Clusters in the UI](#clusters-in-the-ui) | creating and managing clusters in meshi's UI, once step 2 provisions | planned |
@@ -260,8 +260,8 @@ claims across namespaces.
 
 Planned after the [inventory fixes](#first-inventory-fixes), before
 [secrets in Vault](#then-secrets-in-vault) and [step
-2](#step-2-provisioning). Nothing of it is built yet. Four changes to
-the inventory:
+2](#step-2-provisioning). Reverse DNS is done; the rest is not built
+yet. Four changes to the inventory:
 
 - a host becomes `Available` only after meshi has examined the server
   itself, its **acquisition**, through the ISP's rescue system and SSH,
@@ -271,7 +271,8 @@ the inventory:
   examination;
 - **installing an operating system** on a host from the UI or the API,
   for servers that are to run outside any cluster;
-- the **reverse DNS** of a host's addresses, from the UI or the API.
+- the **reverse DNS** of a host's addresses, from the UI or the API
+  (done: [reverse DNS](#reverse-dns)).
 
 Step 2 builds on them: it claims only `Available` hosts, and it
 installs with the same installation. Acquisition through a rescue
@@ -410,7 +411,7 @@ Design points and risks:
 
 ### OS installs without a cluster
 
-Today meshi's seven operations install nothing
+Today meshi's eight operations install nothing
 ([operations](hosts.md#operations)). ump installs with `ump server
 reinstall`: it brings the server into ump's rescue system, runs its
 installer with a profile (operating system, disk layout, users and
@@ -474,14 +475,32 @@ The server must reach ump's storage for the installer and the image.
 
 ### Reverse DNS
 
-Today meshi shows a host's addresses and cannot change their reverse
-DNS. ump can: `ump server rdns get`, `set` and `delete` read and write
-the PTR records of a server's public addresses at Hetzner Robot and
-Hetzner Cloud
-([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/cli.md#L48-L51)).
-The plan: the PTR record of each public address on the host page, with
-an operation to set or remove it, recorded like every operation and
-allowed to those who may change the host.
+Done. meshi reads the reverse DNS (PTR) entries of a host's addresses
+at every refresh into `status.reverseDNS`, kept apart from
+`status.addresses`, which the sync rewrites
+([reverse DNS](hosts.md#reverse-dns)):
+
+- **The host page** shows the name next to each address in the
+  **Server** panel; who holds `hosts.operate` and `hosts.update` sets
+  or removes an entry in a dialog, everyone else sees the names.
+- **The operation `set-rdns`** takes the parameters `ip` and `name`
+  (`""` removes the entry), and is recorded like every operation:
+  `status.lastOperation`, the history, events and the audit log.
+- **Operations take parameters.** An operation request has `params`,
+  non-secret strings that a table in the API types checks per action,
+  with each action's permission and capability. The API checks the
+  action's own permission on top of the route's (`set-rdns` needs
+  `hosts.update`), and the audit log records the action, `force` and
+  the parameters.
+- **Only what is safe to repeat runs again** after meshi stopped mid
+  operation: an explicit list of actions, so that an action added later
+  is never sent twice by mistake.
+
+Left for later: meshi's ump keeps Hetzner Robot's list of entries until
+a `set-rdns` or until meshi builds the account's provider again, so an
+entry changed in Robot's web interface shows late. A newer ump (merged,
+not yet released) reads the list again after 10 minutes; meshi takes it
+with its next ump version.
 
 ### Open questions on acquisition and installs
 

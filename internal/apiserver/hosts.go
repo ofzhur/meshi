@@ -12,9 +12,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -120,6 +122,9 @@ func checkSince(p *problems, v string, now time.Time) {
 type actionRequest struct {
 	Action string `json:"action"`
 	Force  bool   `json:"force"`
+	// Params are the action's parameters (set-rdns: ip and name);
+	// v1alpha1.CheckParams says what each action takes.
+	Params map[string]string `json:"params"`
 }
 
 // OperationAnswer is the answer of POST .../actions.
@@ -581,16 +586,23 @@ func newOperationID() string {
 	return hex.EncodeToString(b[:])
 }
 
+// lookupAction is the table of actions the API checks requests against;
+// a variable so that tests can give an action another permission.
+var lookupAction = v1alpha1.LookupAction
+
 // actionCapability is the provider capability an action needs; "" for
 // none (an inspection is SSH, not the provider).
 func actionCapability(action string) provider.Capability {
-	switch {
-	case action == v1alpha1.ActionRefresh:
-		return provider.CapDescribe
-	case v1alpha1.IsPowerAction(action):
-		return provider.CapPower
-	}
-	return ""
+	info, _ := lookupAction(action)
+	return provider.Capability(info.Capability)
+}
+
+// actionPermission is the permission an action needs besides the
+// route's hosts.operate: set-rdns changes the server's reverse DNS at
+// the ISP, as a change of the host needs hosts.update.
+func actionPermission(action string) authz.Permission {
+	info, _ := lookupAction(action)
+	return authz.Permission(info.Permission)
 }
 
 // checkAction refuses an action the host or its account cannot take now.
@@ -615,6 +627,13 @@ func (s *Server) checkAction(ctx context.Context, h *v1alpha1.MeshiHost, in *act
 	if in.Action == v1alpha1.ActionInspect && acct.Spec.Inspection == nil {
 		return errInvalid("action: inspect needs inspection settings (an SSH key) on %s", accountRef(acct.Namespace, acct.Name))
 	}
+	if in.Action == v1alpha1.ActionSetRDNS {
+		// CheckParams made it an address.
+		if ip, err := netip.ParseAddr(in.Params[v1alpha1.ParamIP]); err != nil || !v1alpha1.HasAddress(h, ip) {
+			return errInvalid("params.%s: %s is not one of the public addresses of %s (%s)",
+				v1alpha1.ParamIP, in.Params[v1alpha1.ParamIP], hostRef(h.Namespace, h.Name), v1alpha1.PublicAddresses(h))
+		}
+	}
 	// An account that never synced has no capabilities yet; the host
 	// controller has the last word then.
 	if need := actionCapability(in.Action); need != "" && len(acct.Status.Capabilities) > 0 && !slices.Contains(acct.Status.Capabilities, string(need)) {
@@ -636,13 +655,34 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
 	if !slices.Contains(v1alpha1.Actions, in.Action) {
 		return errInvalid("action: must be one of %s, not %q", strings.Join(v1alpha1.Actions, ", "), in.Action)
 	}
-	// The route needs hosts.operate; force needs hosts.force too, whatever
-	// the action and whether the host is claimed.
+	setAuditDetails(w, map[string]string{"action": in.Action, "force": strconv.FormatBool(in.Force)})
+	// The params are checked before the permissions, so that the audit
+	// event has them (once they pass their checks) even when a permission
+	// refuses the request; their problems are answered after the
+	// permissions, as a 403 comes before a 422.
+	params, problems := v1alpha1.CheckParams(in.Action, in.Params)
+	if len(problems) == 0 && len(params) > 0 {
+		b, _ := json.Marshal(params)
+		setAuditDetails(w, map[string]string{"params": string(b)})
+	}
+	// The route needs hosts.operate whatever the action; an action may
+	// need a permission of its own too (set-rdns: hosts.update), and
+	// force needs hosts.force, whatever the action and whether the host
+	// is claimed.
+	if perm := actionPermission(in.Action); perm != authz.HostsOperate {
+		if err := s.require(r, perm, ns); err != nil {
+			return err
+		}
+	}
 	if in.Force {
 		if err := s.require(r, authz.HostsForce, ns); err != nil {
 			return err
 		}
 	}
+	if len(problems) > 0 {
+		return errInvalid("%s", problems.Error())
+	}
+	in.Params = params
 	h, err := s.getHost(r.Context(), ns, name)
 	if err != nil {
 		return err
@@ -653,6 +693,7 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
 		RequestedBy: principalOf(r),
 		RequestedAt: s.now().UTC().Truncate(time.Second),
 		Force:       in.Force,
+		Params:      params,
 	}
 	ctx, cancel := writeContext(r)
 	defer cancel()
@@ -687,7 +728,11 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
 		}
 		return err
 	}
-	s.opts.Log.Info("operation requested", "host", ns+"/"+name, "action", req.Action, "id", req.ID, "force", req.Force, "by", req.RequestedBy)
+	kv := []any{"host", ns + "/" + name, "action", req.Action, "id", req.ID, "force", req.Force, "by", req.RequestedBy}
+	if len(req.Params) > 0 {
+		kv = append(kv, "params", req.Params)
+	}
+	s.opts.Log.Info("operation requested", kv...)
 	// As the host's lastOperation shows the request until the host
 	// controller takes it up.
 	writeJSON(w, http.StatusAccepted, OperationAnswer{Operation: *pendingOperation(&req)})

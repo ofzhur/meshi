@@ -363,8 +363,17 @@ export function useHostAction() {
   const api = useApi();
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ host, action, force }: { host: HostRef; action: HostAction; force?: boolean }) =>
-      api.hostAction(host.namespace, host.name, force ? { action, force } : { action }),
+    mutationFn: ({
+      host,
+      action,
+      force,
+      params,
+    }: {
+      host: HostRef;
+      action: HostAction;
+      force?: boolean;
+      params?: Record<string, string>;
+    }) => api.hostAction(host.namespace, host.name, { action, ...(force ? { force } : {}), ...(params ? { params } : {}) }),
     onSuccess: (answer, { host }) => {
       recordOperation(qc, host, answer.operation);
       void qc.invalidateQueries({ queryKey: qk.host(host.namespace, host.name) });

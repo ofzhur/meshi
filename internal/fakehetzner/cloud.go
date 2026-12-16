@@ -229,6 +229,7 @@ type Cloud struct {
 	mu             sync.Mutex
 	rec            recorder
 	token          string
+	readToken      string
 	servers        map[int64]*CloudServer
 	actions        map[int64]*cloudAction
 	nextAction     int64
@@ -346,6 +347,16 @@ func (c *Cloud) SetToken(token string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.token = token
+}
+
+// SetReadToken sets a second API token, one made with Read permission
+// ("" for none): requests with it read, and every write (any method but
+// GET and HEAD) is refused with 403 forbidden, as Hetzner Cloud refuses
+// the writes of a Read token.
+func (c *Cloud) SetReadToken(token string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.readToken = token
 }
 
 // SetActionDuration sets how long actions run before they succeed; 0
@@ -478,8 +489,14 @@ func (c *Cloud) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("RateLimit-Remaining", strconv.Itoa(max(0, 3600-c.rec.total)))
 	w.Header().Set("RateLimit-Reset", strconv.FormatInt(c.now().Add(time.Hour).Unix(), 10))
 	auth := req.Header.Get("Authorization")
-	if !strings.HasPrefix(auth, "Bearer ") || subtle.ConstantTimeCompare([]byte(strings.TrimPrefix(auth, "Bearer ")), []byte(c.token)) != 1 {
+	bearer, ok := strings.CutPrefix(auth, "Bearer ")
+	readOnly := ok && c.readToken != "" && subtle.ConstantTimeCompare([]byte(bearer), []byte(c.readToken)) == 1
+	if !ok || (subtle.ConstantTimeCompare([]byte(bearer), []byte(c.token)) != 1 && !readOnly) {
 		cloudError(w, http.StatusUnauthorized, "unauthorized", "unable to authenticate")
+		return
+	}
+	if readOnly && req.Method != http.MethodGet && req.Method != http.MethodHead {
+		cloudError(w, http.StatusForbidden, "forbidden", "insufficient permissions for this request")
 		return
 	}
 	if failure != nil {
@@ -579,7 +596,7 @@ func (c *Cloud) serverJSON(s *CloudServer) map[string]any {
 	if s.IPv4 != "" {
 		ptr := s.PTRv4
 		if ptr == "" {
-			ptr = "static." + reverse(s.IPv4) + ".clients.example.net"
+			ptr = "static." + reverse(s.IPv4) + ".clients.your-server.de" // Hetzner Cloud's default
 		}
 		publicNet["ipv4"] = map[string]any{"id": s.ID + 1000, "ip": s.IPv4, "blocked": false, "dns_ptr": ptr}
 	}
