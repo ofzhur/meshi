@@ -307,6 +307,13 @@ $ make chart-check        # lint the chart and validate what it renders
 target, the UI's dev server, the tests (unit, envtest, Playwright,
 Helm, kind), the image and how releases are cut.
 
+## The name
+
+Meshi is the name of my dog, a Shiba Inu. I just didn't know what else
+to call the project. The name has no special meaning and nothing to do
+with any other project. That is what she is called at home; in the
+pictures she goes by Benihime ([brand](docs/brand.md)).
+
 ## Contributing
 
 Issues and pull requests are welcome; see
