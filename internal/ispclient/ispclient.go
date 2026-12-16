@@ -91,6 +91,7 @@ type Cache struct {
 	mu       sync.Mutex
 	accounts map[types.NamespacedName]*Account
 	slots    map[types.NamespacedName]chan struct{}
+	kept     map[types.NamespacedName]*sync.RWMutex
 }
 
 // New returns a Cache that reads Secrets with reader. Hand it the
@@ -100,7 +101,10 @@ func New(reader client.Reader, opts Options) *Cache {
 	if opts.Concurrency <= 0 {
 		opts.Concurrency = DefaultConcurrency
 	}
-	return &Cache{reader: reader, opts: opts, accounts: map[types.NamespacedName]*Account{}, slots: map[types.NamespacedName]chan struct{}{}}
+	return &Cache{
+		reader: reader, opts: opts, accounts: map[types.NamespacedName]*Account{},
+		slots: map[types.NamespacedName]chan struct{}{}, kept: map[types.NamespacedName]*sync.RWMutex{},
+	}
 }
 
 // Account is the ump provider of an account.
@@ -118,6 +122,9 @@ type Account struct {
 	generation    int64
 	secretVersion string
 	slots         chan struct{}
+	// kept keeps Read calls apart from Change calls; shared, like slots,
+	// with the account's provider built before and after.
+	kept *sync.RWMutex
 }
 
 // Capabilities are what the provider can do, as ump names them
@@ -147,6 +154,27 @@ func (a *Account) Do(ctx context.Context, fn func(ctx context.Context) error) er
 	}
 	defer func() { <-a.slots }()
 	return fn(ctx)
+}
+
+// Change runs fn like Do while no Read call of the account runs. fn
+// changes something the provider keeps a copy of after reading it
+// (Robot's list of reverse DNS entries, read once for the whole
+// account): a read that overlapped the change could fetch the list
+// before the change arrived and keep that old copy. The wait for the
+// other calls to end does not stop when ctx ends; each is one provider
+// call.
+func (a *Account) Change(ctx context.Context, fn func(ctx context.Context) error) error {
+	a.kept.Lock()
+	defer a.kept.Unlock()
+	return a.Do(ctx, fn)
+}
+
+// Read runs fn like Do, but not while a Change call runs: fn reads what
+// a Change call changes.
+func (a *Account) Read(ctx context.Context, fn func(ctx context.Context) error) error {
+	a.kept.RLock()
+	defer a.kept.RUnlock()
+	return a.Do(ctx, fn)
 }
 
 // Supported says whether meshi takes accounts of a provider type.
@@ -204,9 +232,14 @@ func (c *Cache) Get(ctx context.Context, acct *v1alpha1.MeshiAccount) (*Account,
 		slots = make(chan struct{}, c.opts.Concurrency)
 		c.slots[key] = slots
 	}
+	kept := c.kept[key]
+	if kept == nil {
+		kept = &sync.RWMutex{}
+		c.kept[key] = kept
+	}
 	a := &Account{
 		Provider: p, Type: acct.Spec.Type, Namespace: acct.Namespace, Name: acct.Name,
-		uid: acct.UID, generation: acct.Generation, secretVersion: secret.ResourceVersion, slots: slots,
+		uid: acct.UID, generation: acct.Generation, secretVersion: secret.ResourceVersion, slots: slots, kept: kept,
 	}
 	c.accounts[key] = a
 	return a, nil
@@ -232,6 +265,17 @@ func (c *Cache) Forget(key types.NamespacedName) {
 	defer c.mu.Unlock()
 	delete(c.accounts, key)
 	delete(c.slots, key)
+	delete(c.kept, key)
+}
+
+// Rebuild drops the provider of an account but keeps its slots, so that
+// the next Get builds it again and the new provider reads afresh what
+// the old one kept (Robot's list of reverse DNS entries). Calls running
+// on the old provider finish on it.
+func (c *Cache) Rebuild(key types.NamespacedName) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.accounts, key)
 }
 
 func (c *Cache) providerOptions(key types.NamespacedName) provider.Options {

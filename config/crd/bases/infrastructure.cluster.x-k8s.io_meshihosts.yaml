@@ -579,7 +579,7 @@ spec:
                   action:
                     description: |-
                       Action is one of refresh, inspect, power-on, power-off,
-                      power-off-hard, reboot, reset.
+                      power-off-hard, reboot, reset, set-rdns.
                     type: string
                   finishedAt:
                     format: date-time
@@ -695,6 +695,35 @@ spec:
                     - hetzner-cloud
                     type: string
                 type: object
+              reverseDNS:
+                description: |-
+                  ReverseDNS are the reverse DNS (PTR) entries of the server's public
+                  addresses, as the provider has them: the primary IPv4 first (with
+                  an empty name when it has none), then every other address that has
+                  an entry. The host controller reads them at every refresh where the
+                  account's provider manages reverse DNS (capability rdns), and again
+                  after a set-rdns; they are kept apart from Addresses, which the
+                  sync rewrites. At most 256 entries (MaxReverseDNS).
+                items:
+                  description: |-
+                    PTRRecord is the reverse DNS (PTR) entry of one of a host's public
+                    addresses.
+                  properties:
+                    address:
+                      description: Address is the IP address.
+                      maxLength: 64
+                      type: string
+                    name:
+                      description: Name is the name the address points to; empty when
+                        it has no entry.
+                      maxLength: 255
+                      type: string
+                  required:
+                  - address
+                  type: object
+                maxItems: 256
+                type: array
+                x-kubernetes-list-type: atomic
             type: object
         required:
         - spec

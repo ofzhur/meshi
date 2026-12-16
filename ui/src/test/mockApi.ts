@@ -20,7 +20,9 @@ import type {
   ProviderType,
   Summary,
 } from '../api/types';
+import { POWER_ACTIONS } from '../api/types';
 import { compareHosts } from '../lib/host';
+import { checkPTRName } from '../lib/rdns';
 import { accounts, hosts, info, providerTypes } from './fixtures';
 import {
   apiError,
@@ -95,9 +97,50 @@ export function takeUpOperation(
     startedAt: now,
     finishedAt: opState === 'Succeeded' || opState === 'Failed' ? now : null,
   };
+  const set = opState === 'Succeeded' ? opParams.get(req) : undefined;
+  if (set) {
+    // As set-rdns: the entry changes, and the entries are read again.
+    const rest = h.reverseDNS.filter((e) => e.address !== set.ip);
+    const removed = set.name === '';
+    // Hetzner Cloud gives an IPv4 address its default name back.
+    const fallback = removed && h.provider === 'hetzner-cloud' && !set.ip.includes(':') ? `static.${set.ip.split('.').reverse().join('.')}.clients.your-server.de` : '';
+    const name = removed ? fallback : set.name;
+    h.reverseDNS = name || set.ip === h.ipv4 ? [...rest, { address: set.ip, name }] : rest;
+    h.reverseDNS.sort((a, b) => (a.address === h.ipv4 ? -1 : b.address === h.ipv4 ? 1 : a.address.localeCompare(b.address)));
+    op.message = removed ? `removed the reverse DNS entry of ${set.ip}` : `set the reverse DNS of ${set.ip} to ${set.name}`;
+  }
   h.lastOperation = op;
   if (opState === 'Succeeded' || opState === 'Failed') delete state.operationRequests[key];
   return op;
+}
+
+/** The parameters of the set-rdns requests waiting, by request. */
+const opParams = new WeakMap<Operation, { ip: string; name: string }>();
+
+/** As v1alpha1.CheckParams: the problems of an action's parameters, "field: problem". */
+function paramProblems(action: Operation['action'], params: Record<string, string>): string[] {
+  const keys = Object.keys(params).sort();
+  if (action !== 'set-rdns') return keys.length ? [`params: ${action} takes no parameters`] : [];
+  const out: string[] = [];
+  for (const k of keys) if (k !== 'ip' && k !== 'name') out.push(`params.${k}: set-rdns takes no parameter ${k} (it takes ip and name)`);
+  if (out.length) return out;
+  if (!('ip' in params)) out.push('params.ip: is required');
+  else if (!/^[0-9a-fA-F:.]+$/.test(params.ip ?? '') || !(params.ip ?? '').match(/[.:]/)) out.push(`params.ip: "${params.ip}" is no IP address`);
+  if (!('name' in params)) out.push('params.name: is required');
+  else if (params.name) {
+    const checked = checkPTRName(params.name);
+    if ('problem' in checked) out.push(`params.name: "${params.name}": ${checked.problem}`);
+  }
+  return out;
+}
+
+/** As v1alpha1.HasAddress, roughly: the primary IPv4, an address of the IPv6 prefix, or one with an entry. */
+function ownsAddress(h: HostDetail, ip: string): boolean {
+  if (!ip) return false;
+  if (ip === h.ipv4 || h.reverseDNS.some((e) => e.address === ip)) return true;
+  const base = h.ipv6.split('/')[0] ?? '';
+  if (!base || !ip.includes(':')) return false;
+  return ip.toLowerCase().startsWith(base.replace(/::$/, ':').toLowerCase());
 }
 
 /** A host as the API shows it: with a request the host controller has not taken up as its lastOperation. */
@@ -505,12 +548,18 @@ export function handlers(state: MockState) {
     http.post(`${API}/hosts/:ns/:name/actions`, async ({ request, params }) => {
       const { denied, body: raw, caller } = await accept(request);
       if (denied) return denied;
-      const body = raw as { action: Operation['action']; force?: boolean };
+      const body = raw as { action: Operation['action']; force?: boolean; params?: Record<string, string> | null };
       const h = findHost(String(params.ns), String(params.name));
       if (!h || !reads(caller)(h.namespace)) return apiError(404, 'not_found', 'not found');
-      // As the API: the route needs hosts.operate, and force hosts.force too.
-      const no = need(caller, 'hosts.operate', h.namespace) ?? (body.force ? need(caller, 'hosts.force', h.namespace) : null);
+      // As the API: the route needs hosts.operate, set-rdns hosts.update
+      // too, and force hosts.force.
+      const no =
+        need(caller, 'hosts.operate', h.namespace) ??
+        (body.action === 'set-rdns' ? need(caller, 'hosts.update', h.namespace) : null) ??
+        (body.force ? need(caller, 'hosts.force', h.namespace) : null);
       if (no) return no;
+      const problems = paramProblems(body.action, body.params ?? {});
+      if (problems.length) return apiError(422, 'invalid', problems.join('; '));
       const key = `${h.namespace}/${h.name}`;
       if (h.archive) return apiError(409, 'conflict', `meshihost ${key} is archived: meshi runs no operations on archived hosts; restore it first`);
       const waiting = state.operationRequests[key];
@@ -521,15 +570,32 @@ export function handlers(state: MockState) {
           `meshihost ${key} has a ${waiting.action} request (id ${waiting.id}) that is not done yet; wait for it`,
         );
       }
-      if (h.consumer && !body.force && body.action !== 'refresh' && body.action !== 'inspect') {
+      if (h.consumer && !body.force && POWER_ACTIONS.includes(body.action)) {
         return apiError(409, 'conflict', `meshihost ${key} is claimed by ${h.consumer.kind} ${h.consumer.namespace}/${h.consumer.name}; ${body.action} needs force`);
       }
       if (body.action === 'inspect' && !h.inspectionConfigured) {
         return apiError(422, 'invalid', `action: inspect needs inspection settings (an SSH key) on ${h.account}`);
       }
+      if (body.action === 'set-rdns') {
+        const ip = body.params?.ip ?? '';
+        if (!ownsAddress(h, ip)) {
+          return apiError(
+            422,
+            'invalid',
+            `params.ip: ${ip} is not one of the public addresses of meshihost ${key} (${[h.ipv4, h.ipv6].filter(Boolean).join(', ') || 'none known'})`,
+          );
+        }
+        if (!h.accountCapabilities.includes('rdns')) {
+          return apiError(422, 'invalid', `action: set-rdns needs the rdns capability, which the ${h.provider} provider of meshiaccount ${h.namespace}/${h.account} lacks`);
+        }
+      }
       // As the API: the request waits in an annotation, and the host
       // shows it as Pending until the host controller takes it up.
       const op = newOperation(body.action, caller.principal.name);
+      if (body.action === 'set-rdns' && body.params) {
+        const checked = checkPTRName(body.params.name ?? '');
+        opParams.set(op, { ip: body.params.ip ?? '', name: 'name' in checked ? checked.name : '' });
+      }
       state.operationRequests[key] = op;
       return HttpResponse.json({ operation: op }, { status: 202 });
     }),

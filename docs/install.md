@@ -415,10 +415,18 @@ or with your values file instead of `--reuse-values`. An upgrade:
 - keeps the API tokens as the Secret holds them (rotated tokens and
   roles turned off included);
 - restarts meshi; the API is back as soon as the new pod is ready. A
-  refresh, inspection, power on or power off that was running when the
-  leader stopped runs again; a reboot or reset is not sent twice: it
-  ends Failed with `interrupted: ...`, and you ask again if it is still
-  needed ([operations](hosts.md#operations)).
+  refresh, inspection, power on or power off, or reverse DNS change
+  that was running when the leader stopped runs again; a reboot or
+  reset is not sent twice: it ends Failed with `interrupted: ...`, and
+  you ask again if it is still needed ([operations](hosts.md#operations)).
+
+Upgrading to the release with [reverse DNS](hosts.md#reverse-dns): the
+hosts that exist then show their reverse DNS after their next refresh;
+until then the host page says `PTR not read yet`. Refresh them from the
+Hosts page (select, **Refresh**). On a Hetzner Robot account each
+refresh costs about 3 of the 200 requests an hour
+([accounts](accounts.md#rate-limit-and-sync-interval)): refresh a
+large account in batches.
 
 Read the release notes for changes to values. `helm rollback` returns to
 an earlier release, CRDs included; meshi's objects stay, except fields
@@ -462,6 +470,14 @@ of its own version:
   ```console
   $ kubectl get mhost -A -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,ARCHIVED:.spec.archive.archivedAt,BY:.spec.archive.archivedBy,REASON:.spec.archive.reason'
   ```
+- **Reverse DNS and `helm rollback`**: the release with [reverse
+  DNS](hosts.md#reverse-dns) added `status.reverseDNS` to MeshiHost, the
+  action `set-rdns` and the `params` of an operation request. A
+  release before it ignores `params`, does not know `set-rdns` (a
+  request still waiting ends `Failed` with `unknown action`), and its
+  older CRDs drop `status.reverseDNS` at a host's next status write.
+  Nothing changes at the ISP: the entries stay there as they are, and
+  the first refresh after the next upgrade reads them again.
 - **clusterctl**: `clusterctl upgrade apply` brings the CRDs of the new
   version with it ([clusterctl](#clusterctl)).
 

@@ -24,6 +24,8 @@ const CONFIRM: Record<HostAction, 'none' | 'dialog' | 'type'> = {
   reboot: 'dialog',
   'power-off-hard': 'type',
   reset: 'type',
+  // Asked for in the Server panel's reverse DNS dialog, not here.
+  'set-rdns': 'none',
 };
 
 const POWER: HostAction[] = ['power-on', 'power-off', 'power-off-hard', 'reboot', 'reset'];

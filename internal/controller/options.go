@@ -6,7 +6,8 @@
 // (AccountReconciler), which lists each MeshiAccount's servers through ump
 // and keeps a MeshiHost per server, and the host controller
 // (HostReconciler), which runs the operations asked of hosts (refresh,
-// inspect, power) and records their outcome. Both run in the leader only.
+// inspect, power, reverse DNS) and records their outcome. Both run in the
+// leader only.
 //
 // The two write different fields of a host's status, each with a merge
 // patch of only what it changed, locked to the resourceVersion it read

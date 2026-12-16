@@ -256,6 +256,15 @@ func (r *Robot) SetPTR(ip, ptr string) {
 	r.rdns[ip] = ptr
 }
 
+// PTR returns the reverse DNS entry of an address; false when it has
+// none.
+func (r *Robot) PTR(ip string) (string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ptr, ok := r.rdns[ip]
+	return ptr, ok
+}
+
 // Fail injects a failure: matching requests get it as their answer.
 func (r *Robot) Fail(f Failure) {
 	r.mu.Lock()

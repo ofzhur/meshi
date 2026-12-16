@@ -538,14 +538,19 @@ paths:
         host's `lastOperation` shows the request from then on: as the answer
         has it (`Pending`) until the host controller takes it up, then as the
         controller records it; its `requestedBy` is the caller's principal
-        (`user:alice`, `token:admin`). Needs `hosts.operate`, and with
-        `force` also `hosts.force` (403 otherwise). Refused with 409 when the
-        host has a request that is not done yet, for a power action on a
-        claimed host without `force`, on an archived host, and when the
-        account is paused; with
-        422 for `inspect` when the account has no inspection, and for an
-        action whose capability the account's provider lacks (`power` for
-        the power actions, `describe` for `refresh`).
+        (`user:alice`, `token:admin`). Needs `hosts.operate` for every
+        action, `set-rdns` also `hosts.update`, and with `force` also
+        `hosts.force` (403 otherwise). Refused with 409 when the host has a
+        request that is not done yet, for a power action on a claimed host
+        without `force`, on an archived host, and when the account is
+        paused; with 422 for `inspect` when the account has no inspection,
+        for an action whose capability the account's provider lacks
+        (`power` for the power actions, `describe` for `refresh`, `rdns`
+        for `set-rdns`), for parameters the action does not take or lacks
+        (`params`), and for a `set-rdns` address that is not one of the
+        host's public addresses. The `api.write` audit event records the
+        action, `force` and the parameters that pass their checks, also
+        when `set-rdns`'s or `force`'s permission refuses the request.
       x-meshi-permission: hosts.operate
       security:
         - bearer: []
@@ -2984,11 +2989,14 @@ components:
           $ref: "#/components/schemas/Operation"
     ActionName:
       type: string
-      enum: [refresh, inspect, power-on, power-off, power-off-hard, reboot, reset]
+      enum: [refresh, inspect, power-on, power-off, power-off-hard, reboot, reset, set-rdns]
     Action:
       type: object
       required: [action]
       additionalProperties: false
+      description: |
+        An action and, for `set-rdns`, its parameters. The other actions
+        take none: `params` must then be left out, `null` or `{}`.
       properties:
         action:
           $ref: "#/components/schemas/ActionName"
@@ -2996,6 +3004,63 @@ components:
           type: boolean
           default: false
           description: Lets a power action through on a claimed host.
+        params:
+          description: |
+            The action's parameters, strings by name; no secrets (anyone who
+            reads the host reads them in its operation annotation). At most
+            16, names of a lower-case letter then letters and digits (at most
+            32 characters), values of at most 256 bytes of text without
+            control characters. A name the action does not take is refused
+            with 422.
+          oneOf:
+            - $ref: "#/components/schemas/SetRDNSParams"
+            - type: object
+              maxProperties: 0
+            - type: "null"
+      example:
+        action: set-rdns
+        params:
+          ip: 192.0.2.11
+          name: web-1.example.com
+    SetRDNSParams:
+      type: object
+      required: [ip, name]
+      additionalProperties: false
+      description: |
+        The parameters of `set-rdns`, which sets the reverse DNS (PTR) entry
+        of one of the host's public addresses. Needs `hosts.update` and an
+        account whose provider has the `rdns` capability. A Hetzner Cloud
+        token with Read permission refuses the change: the operation fails
+        with Hetzner's message.
+      properties:
+        ip:
+          type: string
+          maxLength: 256
+          description: |
+            One of the host's public addresses: its IPv4, an address in its
+            IPv6 prefix, or an address its `reverseDNS` lists.
+          example: 192.0.2.11
+        name:
+          type: string
+          maxLength: 256
+          description: |
+            The name the address is to point to: a fully qualified host name
+            (labels of letters, digits and hyphens, at most 253 characters;
+            one trailing dot is trimmed). An empty name removes the entry;
+            Hetzner Cloud then gives an IPv4 address its default name again;
+            an IPv6 entry is gone.
+          example: web-1.example.com
+    PTRRecord:
+      type: object
+      required: [address, name]
+      properties:
+        address:
+          type: string
+          example: 192.0.2.11
+        name:
+          type: string
+          description: The name the address points to; "" when it has no entry.
+          example: web-1.example.com
     Host:
       type: object
       required: [namespace, name, account, provider, serverID, serverName, kind, product, location, providerStatus, arch,
@@ -3231,12 +3296,22 @@ components:
       allOf:
         - $ref: "#/components/schemas/Host"
         - type: object
-          required: [details, inspection, accountCapabilities, inspectionConfigured, accountExists, history]
+          required: [details, reverseDNS, inspection, accountCapabilities, inspectionConfigured, accountExists, history]
           properties:
             details:
               type: array
               items:
                 $ref: "#/components/schemas/DetailSection"
+            reverseDNS:
+              type: array
+              description: |
+                The reverse DNS (PTR) entries of the host's public addresses, as
+                the ISP has them (`status.reverseDNS`): the primary IPv4 first,
+                then every other address that has an entry. Read at every
+                refresh where the account's provider has the `rdns` capability,
+                and after a `set-rdns`; [] before they were read.
+              items:
+                $ref: "#/components/schemas/PTRRecord"
             inspection:
               description: null before the first inspection.
               oneOf:

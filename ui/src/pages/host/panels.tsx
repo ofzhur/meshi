@@ -33,9 +33,11 @@ import {
 } from '../../lib/format';
 import { useMultiNamespace } from '../../lib/namespace';
 import { ispPriceText } from '../../lib/price';
+import { groupPTRs } from '../../lib/rdns';
 import { ACTION_LABEL, isOperationActive } from '../../lib/status';
 import { cn } from '../../lib/util';
 import { PriceDialog } from './PriceDialog';
+import { ReverseDNSDialog } from './ReverseDNSDialog';
 import { SinceDialog } from './SinceDialog';
 
 function Sub({ icon, children }: { icon: ReactNode; children: ReactNode }) {
@@ -51,10 +53,17 @@ function Sub({ icon, children }: { icon: ReactNode; children: ReactNode }) {
 
 const muted = <span className="text-subtle">—</span>;
 
-/** The small pencil next to a value its editors may change. */
-function EditButton({ label, onClick }: { label: string; onClick: () => void }) {
+/** The small pencil next to a value its editors may change; with a reason, off and saying why. */
+function EditButton({ label, onClick, disabledReason }: { label: string; onClick: () => void; disabledReason?: string }) {
   return (
-    <Button size="icon-sm" variant="ghost" aria-label={label} title={label} onClick={onClick}>
+    <Button
+      size="icon-sm"
+      variant="ghost"
+      aria-label={label}
+      title={disabledReason ?? label}
+      disabled={disabledReason !== undefined}
+      onClick={onClick}
+    >
       <Pencil className="size-3.5" aria-hidden />
     </Button>
   );
@@ -220,16 +229,184 @@ function HardwareBody({ hw, kind }: { hw: Hardware; kind: string }) {
   );
 }
 
-export function OverviewPanel({ host, canUpdate }: { host: HostDetail; canUpdate: boolean }) {
+/** Why the reverse DNS buttons are off while an operation runs, as the host's action buttons are. */
+const OPERATION_RUNNING = 'An operation is running on this host';
+
+/**
+ * The reverse DNS name of an address under it, and for those who may set
+ * it a pencil that opens the dialog. notRead: meshi has not read the
+ * host's entries yet, so there is no name to show, not even none.
+ */
+function PTRLine({
+  address,
+  name,
+  notRead = false,
+  onEdit,
+  busy = false,
+}: {
+  address: string;
+  name: string | undefined;
+  notRead?: boolean;
+  onEdit?: () => void;
+  busy?: boolean;
+}) {
+  return (
+    <span className="flex flex-wrap items-center gap-1 text-xs text-muted" data-testid="ptr" data-address={address}>
+      <span title="The reverse DNS (PTR) entry at the ISP">PTR</span>{' '}
+      {name ? (
+        <span className="font-mono break-all text-fg">{name}</span>
+      ) : notRead ? (
+        <span className="text-subtle">not read yet: refresh the host</span>
+      ) : (
+        <span className="text-subtle">none</span>
+      )}
+      {onEdit && (
+        <EditButton label={`Edit the reverse DNS of ${address}`} onClick={onEdit} disabledReason={busy ? OPERATION_RUNNING : undefined} />
+      )}
+    </span>
+  );
+}
+
+/** An address of the host and, where its ISP keeps them, the reverse DNS name of each of its addresses. */
+function AddressValue({
+  value,
+  what,
+  entries,
+  notRead = false,
+  onEdit,
+  onAdd,
+  busy = false,
+}: {
+  value: string;
+  what: string;
+  entries: { address: string; name: string | undefined; own?: boolean }[];
+  notRead?: boolean;
+  onEdit?: (address: string) => void;
+  onAdd?: () => void;
+  busy?: boolean;
+}) {
+  return (
+    <div className="grid gap-0.5">
+      <CopyValue value={value} what={what} />
+      {entries.map((e) =>
+        e.own ? (
+          <PTRLine
+            key={e.address}
+            address={e.address}
+            name={e.name}
+            notRead={notRead}
+            onEdit={onEdit && (() => onEdit(e.address))}
+            busy={busy}
+          />
+        ) : (
+          <span key={e.address} className="grid gap-0.5">
+            <span className="font-mono text-xs break-all">{e.address}</span>
+            <PTRLine address={e.address} name={e.name} onEdit={onEdit && (() => onEdit(e.address))} busy={busy} />
+          </span>
+        ),
+      )}
+      {onAdd && (
+        <span>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="-ml-2"
+            disabled={busy}
+            title={busy ? OPERATION_RUNNING : undefined}
+            onClick={onAdd}
+          >
+            Add a reverse DNS entry
+          </Button>
+        </span>
+      )}
+    </div>
+  );
+}
+
+export function OverviewPanel({
+  host,
+  canUpdate,
+  canSetRDNS = false,
+}: {
+  host: HostDetail;
+  canUpdate: boolean;
+  /** Whether the principal may set reverse DNS entries: hosts.operate and hosts.update, an account with the rdns capability. */
+  canSetRDNS?: boolean;
+}) {
   // With one namespace in use, the host's goes without saying.
   const multi = useMultiNamespace();
   const [editing, setEditing] = useState(false);
+  // The address whose reverse DNS entry is edited; '' for a new one of the IPv6 prefix.
+  const [rdns, setRDNS] = useState<string | null>(null);
+  const ptrs = groupPTRs(host);
+  // An archived host cannot be refreshed: it shows the entries read
+  // before it was archived, and no "not read yet" line asking for a refresh.
+  const archived = host.phase === 'Archived';
+  const showPTRs = host.reverseDNS.length > 0 || (host.accountCapabilities.includes('rdns') && !archived);
+  // Once read, the entries always have the primary IPv4's (with an empty
+  // name where it has none): no entries at all means not read yet.
+  const notRead = host.reverseDNS.length === 0;
+  // As the host's action buttons: off while an operation runs (the API
+  // would refuse the request).
+  const busy = isOperationActive(host.lastOperation?.state);
+  const onEdit = canSetRDNS ? (address: string) => setRDNS(address) : undefined;
   return (
     <Panel title="Server" data-testid="overview-panel">
       <DefinitionList
         items={[
-          { label: 'IPv4', value: <CopyValue value={host.ipv4} what="IPv4 address" /> },
-          { label: 'IPv6', value: <CopyValue value={host.ipv6} what="IPv6 address" /> },
+          {
+            label: 'IPv4',
+            value:
+              showPTRs && host.ipv4 ? (
+                <AddressValue
+                  value={host.ipv4}
+                  what="IPv4 address"
+                  entries={[{ address: host.ipv4, name: ptrs.ipv4?.name, own: true }]}
+                  notRead={notRead}
+                  onEdit={onEdit}
+                  busy={busy}
+                />
+              ) : (
+                <CopyValue value={host.ipv4} what="IPv4 address" />
+              ),
+          },
+          {
+            label: 'IPv6',
+            value:
+              showPTRs && host.ipv6 ? (
+                <AddressValue
+                  value={host.ipv6}
+                  what="IPv6 address"
+                  entries={ptrs.ipv6.map((e) => ({ address: e.address, name: e.name, own: e.address === host.ipv6 }))}
+                  onEdit={onEdit}
+                  onAdd={canSetRDNS && host.ipv6.includes('/') ? () => setRDNS('') : undefined}
+                  busy={busy}
+                />
+              ) : (
+                <CopyValue value={host.ipv6} what="IPv6 address" />
+              ),
+          },
+          ...(showPTRs && ptrs.other.length > 0
+            ? [
+                {
+                  label: 'Other addresses',
+                  value: (
+                    <div className="grid gap-1.5">
+                      {ptrs.other.map((e) => (
+                        <AddressValue
+                          key={e.address}
+                          value={e.address}
+                          what="address"
+                          entries={[{ address: e.address, name: e.name, own: true }]}
+                          onEdit={onEdit}
+                          busy={busy}
+                        />
+                      ))}
+                    </div>
+                  ),
+                },
+              ]
+            : []),
           { label: 'Server ID', value: <CopyValue value={host.serverID} what="server ID" /> },
           { label: 'Server name', value: host.serverName || muted },
           {
@@ -272,6 +449,7 @@ export function OverviewPanel({ host, canUpdate }: { host: HostDetail; canUpdate
         ]}
       />
       {editing && <PriceDialog host={host} onClose={() => setEditing(false)} />}
+      {rdns !== null && <ReverseDNSDialog host={host} address={rdns || null} onClose={() => setRDNS(null)} />}
     </Panel>
   );
 }

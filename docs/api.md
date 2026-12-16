@@ -90,7 +90,8 @@ Each route needs a permission. Roles hold permissions per namespace
 - A path with a namespace needs the permission there. Other paths need
   it in some namespace, and the handler checks the rest:
   `accounts.write` in a new account's namespace, `hosts.force` for a
-  forced action.
+  forced action, `hosts.update` for an action that changes a setting
+  at the ISP (`set-rdns`).
 - Lists, the summary and the event stream hold only the namespaces
   where the caller holds `inventory.read`. `?namespace=` of a namespace
   the caller cannot read finds nothing.
@@ -275,6 +276,10 @@ session routes); unknown JSON fields are `400`.
     {"name": "Contract", "fields": [{"key": "paid_until", "label": "Paid until", "value": "2027-01-01"}]}
   ],
   "inspection": {"hostKey": "SHA256:...", "lastInspected": "2026-12-12T10:00:00Z", "lastError": ""},
+  "reverseDNS": [
+    {"address": "192.0.2.17", "name": "worker-07.example.com"},
+    {"address": "2001:db8:10:7::25", "name": "mail.example.com"}
+  ],
   "accountCapabilities": ["inventory", "describe", "rename", "rdns", "power", "rescue", "hardware"],
   "inspectionConfigured": true,
   "accountExists": true,
@@ -287,7 +292,12 @@ session routes); unknown JSON fields are `400`.
 }
 ```
 
-`inspection` is `null` before the first inspection. `accountExists` is
+`inspection` is `null` before the first inspection. `reverseDNS` is
+`status.reverseDNS`: the reverse DNS (PTR) entries the ISP has for the
+server's addresses, the primary IPv4 first, as the last `refresh` or
+`set-rdns` read them; `[]` before the first read and where the
+account's provider has no `rdns` capability. A `name` of `""` is an
+address without one. `accountExists` is
 `false` when the host's account is gone: an archived host outlives it.
 `history` is `status.history`, oldest first, at most 100 entries; the
 [types](reference.md#historyentry) are `Discovered`, `Phase`,
@@ -502,7 +512,7 @@ that still has one (archived with kubectl a moment before).
 | `GET /api/v1/hosts/{namespace}/{name}` | `inventory.read` | | HostDetail |
 | `PATCH /api/v1/hosts/{namespace}/{name}` | `hosts.update` | HostPatch | HostDetail |
 | `DELETE /api/v1/hosts/{namespace}/{name}` | `hosts.delete` | | `204`; `409` when claimed |
-| `POST /api/v1/hosts/{namespace}/{name}/actions` | `hosts.operate`; `hosts.force` too with `force` | Action | `202` `{"operation": Operation}` |
+| `POST /api/v1/hosts/{namespace}/{name}/actions` | `hosts.operate`; `hosts.update` too for `set-rdns`; `hosts.force` too with `force` | Action | `202` `{"operation": Operation}` |
 | `POST /api/v1/hosts/{namespace}/{name}/archive` | `hosts.update` | `{"reason": "..."}`, optional | HostDetail |
 | `DELETE /api/v1/hosts/{namespace}/{name}/archive` | `hosts.update` | | HostDetail |
 
@@ -596,17 +606,40 @@ Action:
 
 ```json
 {"action": "reboot", "force": false}
+{"action": "set-rdns", "params": {"ip": "192.0.2.17", "name": "mail.example.com"}}
 ```
 
 `action` is one of `refresh`, `inspect`, `power-on`, `power-off`,
-`power-off-hard`, `reboot`, `reset`. The API writes an
+`power-off-hard`, `reboot`, `reset`, `set-rdns`. `params` are the
+action's parameters, strings by name; only `set-rdns` takes any:
+
+- `ip`: one of the host's public addresses: its IPv4, an address of
+  its IPv6 prefix, or another address its `reverseDNS` lists. The API
+  keeps its canonical form (`2001:DB8::1` becomes `2001:db8::1`).
+- `name`: the name the address is to point to, a fully qualified host
+  name (one trailing dot is dropped); `""` removes the entry, and
+  Hetzner Cloud then gives an IPv4 address its default name again.
+  A Hetzner Cloud token with Read permission cannot set entries: the
+  operation fails with Hetzner's message.
+
+`params` of `{}` or `null` are none. The API writes an
 `OperationRequest` (a new random ID, `requestedBy` the caller's
 principal name: `user:alice`, `token:admin`, `proxy:<name>` or
-`anonymous`) into the host's `meshi.zhurko.de/operation` annotation and
-answers `202` with the operation as `Pending`:
+`anonymous`, and the `params` as checked) into the host's
+`meshi.zhurko.de/operation` annotation and answers `202` with the
+operation as `Pending`. Its `api.write` audit event has the `action`,
+`force` (`true` or `false`) and, once they pass their checks, the
+`params` as JSON in its `details`, whether the request went through or
+not. A caller without `hosts.operate` is refused before the body is
+read: that event has only the method, path and status. It answers:
 
-- `403` with `force` when the caller lacks `hosts.force` in the host's
-  namespace,
+- `403` for `set-rdns` when the caller lacks `hosts.update` in the
+  host's namespace, and with `force` when it lacks `hosts.force`,
+- `422` for `params` the action does not take (any for an action other
+  than `set-rdns`, or other names than `ip` and `name`), a missing
+  one, or one the action refuses (`params.name: "worker_1.example.com"
+  is no host name: ...`), and for an `ip` that is not one of the
+  host's public addresses,
 
 - `409` when the host has an operation request that is not done yet
   (the annotation is there),
@@ -616,7 +649,7 @@ answers `202` with the operation as `Pending`:
   nothing can run its operations`),
 - `422` for `inspect` when the account has no inspection, or an action
   whose capability the account's provider lacks (`power` for the power
-  actions, `describe` for `refresh`); an account that has not synced
+  actions, `describe` for `refresh`, `rdns` for `set-rdns`); an account that has not synced
   yet has no capabilities, and then the host controller checks,
 - `409` when the account is paused.
 
@@ -633,8 +666,8 @@ takes it up, then as the controller records it (`Running`, then
 `Succeeded` or `Failed`). This holds for requests written with kubectl
 too; one that is no valid request shows once the controller records
 it as `Failed`. The host's `status.lastOperation` in Kubernetes has a
-request only once the controller takes it up. A `refresh` or power
-operation that hits the provider's rate limit goes back to `Pending`
+request only once the controller takes it up. A `refresh`, power or
+`set-rdns` operation that hits the provider's rate limit goes back to `Pending`
 and runs again 5 minutes later. Removing the annotation withdraws a
 request: one the controller holds `Pending` ends `Failed` (`cancelled:
 ...`); one it never took up is gone, and `lastOperation` shows the

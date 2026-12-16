@@ -117,6 +117,9 @@ func startSuite() (*testSuite, error) {
 	if err != nil {
 		return fail(err)
 	}
+	// set-rdns waits for Hetzner Cloud's change a short while only; set
+	// before the controllers run
+	ptrSettle, ptrPoll = 3*time.Second, 200*time.Millisecond
 	if err := Setup(mgr, Options{DefaultSyncInterval: time.Hour, MaxConcurrentOperations: 6}); err != nil {
 		return fail(err)
 	}
@@ -357,6 +360,14 @@ func (s *testSuite) syncAndWait(t *testing.T, ns, name string) *v1alpha1.MeshiAc
 func (s *testSuite) requestOperation(t *testing.T, ns, host, action string, force bool) v1alpha1.OperationRequest {
 	t.Helper()
 	req := v1alpha1.OperationRequest{ID: newOperationID(), Action: action, RequestedBy: "admin", RequestedAt: time.Now().UTC(), Force: force}
+	s.annotateOperation(t, ns, host, req.String())
+	return req
+}
+
+// requestOperationWith asks for an operation with parameters.
+func (s *testSuite) requestOperationWith(t *testing.T, ns, host, action string, params map[string]string) v1alpha1.OperationRequest {
+	t.Helper()
+	req := v1alpha1.OperationRequest{ID: newOperationID(), Action: action, RequestedBy: "admin", RequestedAt: time.Now().UTC(), Params: params}
 	s.annotateOperation(t, ns, host, req.String())
 	return req
 }

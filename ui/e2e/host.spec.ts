@@ -144,3 +144,51 @@ test('a date set by hand wins over first seen, and goes again', async ({ page })
   await expect(page.getByTestId('host-since')).toContainText(firstSeen);
   await expect(page.getByTestId('host-since').getByTestId('since-source')).toHaveText('first seen');
 });
+
+test('a reverse DNS entry is set, shown and removed', async ({ page }) => {
+  // fsn-worker-02: the fake Robot has fsn-worker-02.example.net for its
+  // IPv4, and nothing in its IPv6 prefix 2001:db8:10:2::/64.
+  await openHost(page, { namespace: 'default', name: 'robot-demo-2345602' });
+  const panel = page.getByTestId('overview-panel');
+  const ipv4 = panel.locator('[data-testid="ptr"][data-address="192.0.2.12"]');
+  const original = 'fsn-worker-02.example.net';
+  await expect(ipv4).toContainText(original, { timeout: OPERATION_TIMEOUT });
+  const op = page.getByTestId('last-operation');
+
+  const setName = async (address: string, name: string) => {
+    await panel.getByRole('button', { name: `Edit the reverse DNS of ${address}` }).click();
+    const dialog = page.getByRole('dialog', { name: `Reverse DNS of ${address}` });
+    await dialog.getByLabel('Name').fill(name);
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(op).toHaveAttribute('data-state', 'Succeeded', { timeout: OPERATION_TIMEOUT });
+  };
+
+  // The IPv4's name changes, and goes back to what it was.
+  await setName('192.0.2.12', 'mail.example.com');
+  await expect(page.getByTestId('operation-state')).toContainText('Set reverse DNS');
+  await expect(ipv4).toContainText('mail.example.com');
+  await page.reload();
+  await expect(page.getByTestId('overview-panel').locator('[data-testid="ptr"][data-address="192.0.2.12"]')).toContainText('mail.example.com');
+  await setName('192.0.2.12', original);
+  await expect(ipv4).toContainText(original);
+
+  // An address of the IPv6 prefix gets an entry, which is removed again.
+  const ipv6 = panel.locator('[data-testid="ptr"][data-address="2001:db8:10:2::25"]');
+  await expect(ipv6).toHaveCount(0);
+  await panel.getByRole('button', { name: 'Add a reverse DNS entry' }).click();
+  const add = page.getByRole('dialog', { name: 'A reverse DNS entry in 2001:db8:10:2::/64' });
+  await add.getByLabel('Address').fill('2001:db8:10:2::25');
+  await add.getByLabel('Name').fill('v6.example.com');
+  await add.getByRole('button', { name: 'Save' }).click();
+  await expect(add).toBeHidden();
+  await expect(op).toHaveAttribute('data-state', 'Succeeded', { timeout: OPERATION_TIMEOUT });
+  await expect(ipv6).toContainText('v6.example.com');
+
+  await panel.getByRole('button', { name: 'Edit the reverse DNS of 2001:db8:10:2::25' }).click();
+  await page.getByRole('dialog', { name: 'Reverse DNS of 2001:db8:10:2::25' }).getByRole('button', { name: 'Remove the entry' }).click();
+  await expect(page.getByText('Reverse DNS removal requested')).toBeVisible();
+  await expect(op).toHaveAttribute('data-state', 'Succeeded', { timeout: OPERATION_TIMEOUT });
+  await expect(ipv6).toHaveCount(0);
+  await expect(ipv4).toContainText(original);
+});

@@ -388,19 +388,21 @@ annotation ([concepts](concepts.md#operations)).
 
 | Action | `hetzner-robot` | `hetzner-cloud` | Needs |
 |---|---|---|---|
-| `refresh` | reads the server's record from Robot (contract, addresses, features, power state and reset types, rescue system) and its product's hardware from Robot's product catalog | reads the server from the Cloud API (type, image, location, networks, traffic, protection) and its server type's hardware | the provider's `describe` capability |
+| `refresh` | reads the server's record from Robot (contract, addresses, features, power state and reset types, rescue system), its product's hardware from Robot's product catalog and the [reverse DNS](#reverse-dns) entries of its addresses | reads the server from the Cloud API (type, image, location, networks, traffic, protection, reverse DNS entries) and its server type's hardware | the provider's `describe` capability |
 | `inspect` | logs in over SSH and reads the hardware with read-only commands ([hardware facts](#hardware-facts)) | the same | inspection settings on the account |
 | `power-on` | presses the power button; nothing when the server is on | the `poweron` action | the `power` capability |
 | `power-off` | presses the power button, which asks the operating system to shut down (ACPI); nothing when the server is off | the `shutdown` action (ACPI) | the `power` capability |
 | `power-off-hard` | holds the power button, which cuts the power; nothing when the server is off | the `poweroff` action, which cuts the power | the `power` capability |
 | `reboot` | Robot's software reset (`sw`), which asks the operating system to reboot; a server that is off is switched on instead | the `reboot` action (ACPI) | the `power` capability |
 | `reset` | Robot's hardware reset (`hw`); a server that is off is switched on instead | the `reset` action (hard) | the `power` capability |
+| `set-rdns` | sets, changes or removes the reverse DNS entry of one address with Robot's `/rdns` API, then reads the account's entries again | the `change_dns_ptr` action; removing the entry of an IPv4 address gives it Hetzner Cloud's default name again | the `rdns` capability, the parameters `ip` and `name`, and the permission `hosts.update` besides `hosts.operate` ([reverse DNS](#reverse-dns)) |
 
-Both Hetzner providers have the `describe` and `power` capabilities
-(see the account's `status.capabilities`). A [Hetzner Cloud
-token](accounts.md#create-an-api-token) needs Read & Write permission
-for the power actions; with a read-only token the account lists and
-refreshes, and power actions fail.
+Both Hetzner providers have the `describe`, `power` and `rdns`
+capabilities (see the account's `status.capabilities`). A [Hetzner
+Cloud token](accounts.md#create-an-api-token) needs Read & Write
+permission for the power actions and `set-rdns`; with a Read token the
+account lists and refreshes, and power actions and `set-rdns` fail
+with Hetzner's message.
 
 Robot accepts a power action and returns, and the server then takes its
 time; on Hetzner Cloud meshi follows the action until Hetzner reports it
@@ -409,7 +411,8 @@ a Robot server has not changed yet, the next sync shows where it ended.
 
 `refresh` and `inspect` only read. Power actions act on the server
 whatever runs on it: `power-off-hard` and `reset` do not let the
-operating system shut down.
+operating system shut down. `set-rdns` changes one entry at the ISP
+and nothing on the server.
 
 ### When an operation is refused
 
@@ -417,24 +420,29 @@ The API refuses a request at once:
 
 | Answer | When |
 |---|---|
-| `403` | the caller lacks `hosts.operate` in the host's namespace, or `hosts.force` for a request with `force`; the answer names the permission and the namespace |
+| `403` | the caller lacks `hosts.operate` in the host's namespace, `hosts.update` for `set-rdns`, or `hosts.force` for a request with `force`; the answer names the permission and the namespace |
 | `404` | the caller may not read the host's namespace: the host is not found, as if it did not exist |
 | `409` | the host has a request that is not done yet (its annotation is there) |
 | `409` | a power action on a `Claimed` host without `force` |
 | `409` | the host's account is paused, or does not exist |
-| `422` | an action that is not one of the seven |
+| `422` | an action that is not one of the eight |
+| `422` | `params` the action does not take: any for an action other than `set-rdns`, or a name other than `ip` and `name`; a `set-rdns` without both |
+| `422` | a `set-rdns` whose `ip` is not one of the host's public addresses, or whose `name` is no host name |
 | `422` | `inspect` on a host whose account has no inspection settings |
-| `422` | an action whose capability the account's provider lacks (`describe` for `refresh`, `power` for the power actions); checked once the account has synced and reported its capabilities |
+| `422` | an action whose capability the account's provider lacks (`describe` for `refresh`, `power` for the power actions, `rdns` for `set-rdns`); checked once the account has synced and reported its capabilities |
 
-A request written with kubectl skips these checks; the host controller
-makes them, and a request it refuses ends as `Failed` with a message
+A request written with kubectl skips these checks, and meshi's
+permissions too: whoever may patch the host in Kubernetes may ask for
+any action, `set-rdns` included. The host controller checks the
+request itself (the action, its parameters, the address, the
+capability), and a request it refuses ends as `Failed` with a message
 saying why. The exception is a paused account: there the request waits
 as `Pending`, with a message saying so, and runs once you resume the
 account. An `inspect` of a host without an IPv4 address passes the API
 and fails when it runs: meshi logs in at that address only.
 
-A `refresh` or power operation that the ISP refuses for its rate limit
-is not failed either: it goes back to `Pending` with a message such as
+A `refresh`, power or `set-rdns` operation that the ISP refuses for its
+rate limit is not failed either: it goes back to `Pending` with a message such as
 `reboot hit the provider's rate limit (...): the operation runs again
 in 5m0s`, and runs again 5 minutes later. Its annotation stays until
 then, so the API refuses other requests for the host meanwhile.
@@ -451,6 +459,9 @@ check the power before asking again`.
 
 In the UI, the host's page has the operations, and the hosts table runs
 `refresh`, `power-on`, `power-off` and `reboot` on the selected hosts.
+The reverse DNS entries are edited next to the addresses in the
+**Server** panel ([reverse DNS](#reverse-dns)); the hosts table does
+not set them.
 When the API refuses a power action, its dialog stays open with the
 reason; on a claimed host, tick **Force it** there and confirm again.
 With the API:
@@ -478,7 +489,14 @@ gave the request; `requestedBy` is the name of who asked:
 with a session, `proxy:<name>` behind an authenticating proxy that
 names the person. Add `"force": true` to run a power action on a
 claimed host; that needs the permission `hosts.force` (`admin`) in the
-host's namespace.
+host's namespace. `set-rdns` takes its parameters in `params`:
+
+```console
+$ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"action": "set-rdns", "params": {"ip": "192.0.2.17", "name": "mail.example.com"}}' \
+    "$API/hosts/default/robot-main-2345678/actions" | jq .operation.state
+"Pending"
+```
 
 ### With kubectl annotate
 
@@ -487,10 +505,11 @@ Write the request yourself as the value of the annotation. Its fields:
 | Field | Required | Value |
 |---|---|---|
 | `id` | yes | a new ID for every request; the API uses 16 random hexadecimal digits |
-| `action` | yes | `refresh`, `inspect`, `power-on`, `power-off`, `power-off-hard`, `reboot` or `reset` |
+| `action` | yes | `refresh`, `inspect`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset` or `set-rdns` |
 | `requestedBy` | no | who asked, free text; it shows in `status.lastOperation`. The API writes the principal's name here (`token:admin`, `user:alice`); a name of your own, such as `kubectl:alice`, keeps the two apart |
 | `requestedAt` | no, but give it | when, in RFC 3339 (`2026-12-12T10:01:00Z`); it shows in `status.lastOperation` |
 | `force` | no | `true` lets a power action through on a `Claimed` host |
+| `params` | for `set-rdns` | the action's parameters, an object of strings: `{"ip": "192.0.2.17", "name": "mail.example.com"}`; `name` `""` removes the entry. Other actions take none. Never put a secret here: anyone who reads the host reads them, and the API's audit log records those it gets |
 
 Ready to paste; set the host, the action and your note in the first
 lines:
@@ -498,7 +517,7 @@ lines:
 ```sh
 ns=default
 host=robot-main-2345678
-action=reboot   # refresh, inspect, power-on, power-off, power-off-hard, reboot or reset
+action=reboot   # refresh, inspect, power-on, power-off, power-off-hard, reboot, reset or set-rdns (needs params, see below)
 by=kubectl      # free text for requestedBy
 id=$(openssl rand -hex 8)
 request=$(printf '{"id":"%s","action":"%s","requestedBy":"%s","requestedAt":"%s"}' \
@@ -508,7 +527,8 @@ kubectl -n "$ns" annotate mhost "$host" "meshi.zhurko.de/operation=$request"
 
 Without `openssl`, `id=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')`
 makes the same kind of ID. For a power action on a claimed host, add
-`,"force":true` before the closing brace of the format.
+`,"force":true` before the closing brace of the format; for `set-rdns`,
+add `,"params":{"ip":"192.0.2.17","name":"mail.example.com"}`.
 
 Do not use `--overwrite`. `kubectl annotate` refuses to replace an
 annotation that is there, and an annotation that is there is a request
@@ -520,9 +540,10 @@ removes the annotation and runs nothing.
 
 If meshi stops while an operation runs (an upgrade, a new leader, a
 crash), the annotation stays and the next leader takes the request up
-again. `refresh`, `inspect`, `power-on`, `power-off` and
-`power-off-hard` simply run again. A `reboot` or `reset` is not sent a
-second time, since the first may have reached the ISP: it ends
+again. `refresh`, `inspect`, `power-on`, `power-off`,
+`power-off-hard` and `set-rdns` simply run again: a second run does
+what the first did. Every other action is not sent a second time,
+since the first may have reached the ISP. A `reboot` or `reset` ends
 `Failed` with `interrupted: meshi stopped or lost its connection to
 the API server while the reboot ran, after it may have reached the
 provider; check the server and ask again if it is still needed`.
@@ -622,6 +643,90 @@ Removing the annotation does not stop an operation that is already
 operation, removing the annotation ends it as `Failed` with
 `interrupted: the request was removed while the operation ran and
 meshi was stopped; how it went is unknown`.)
+
+## Reverse DNS
+
+A host's `status.reverseDNS` lists the reverse DNS (PTR) entries the
+ISP has for the server's addresses: the primary IPv4 first, then the
+other addresses that have one. meshi reads them at every `refresh`
+where the account's provider has the `rdns` capability (both Hetzner
+providers have it), and again after a `set-rdns`. A sync does not
+touch them: it rewrites `status.addresses`, and the entries are kept
+apart from those.
+
+```console
+$ kubectl get mhost robot-main-2345678 -o jsonpath='{range .status.reverseDNS[*]}{.address} {.name}{"\n"}{end}'
+192.0.2.17 worker-07.example.com
+```
+
+If reading them fails, the refresh still succeeds: its message says
+`reading the reverse DNS failed, the entries read before stay: ...`,
+and the entries read before stay. The refresh's message otherwise ends
+with how many names it found, such as `reverse DNS: 2 names`.
+
+What the two ISPs keep:
+
+- **Hetzner Robot** keeps the entries for the whole account. meshi
+  reads the account's list once and keeps it; a `set-rdns` on any host
+  of the account makes it read the list again, and no other read of
+  the list runs while the change is sent. If the list read right after
+  the change does not show it, meshi drops the list it keeps, so that
+  the next refresh reads it again. An entry you change in
+  Robot's web interface shows in meshi once meshi builds the account's
+  provider again: after a change of the account or its Secret, or a
+  restart of meshi. An address of the IPv6 prefix, an additional IPv4
+  address or one of a subnet shows only once it has an entry.
+- **Hetzner Cloud** always has an entry for the IPv4 address: where
+  none was set, its default name, such as
+  `static.17.2.0.192.clients.your-server.de`. Removing the entry of
+  the IPv4 address gives it that default name again (the UI offers no
+  removal of an entry that has it already); an entry of an IPv6
+  address is gone once removed. Hetzner applies a change in an
+  action that takes a moment: meshi reads the entries again for up to
+  20 seconds until the change shows, and when it does not, the
+  operation's message ends with `the provider does not show it yet: a
+  refresh reads the entries again` (for a removal, `the provider still
+  shows <name> for it: a refresh reads the entries again`). An action
+  that fails at Hetzner after it was accepted shows only that way.
+
+### Setting an entry
+
+`set-rdns` sets the entry of one address, or removes it. It takes two
+parameters, both required:
+
+| Parameter | Value |
+|---|---|
+| `ip` | the host's primary IPv4 address, an address of its IPv6 prefix, or another address `status.reverseDNS` lists for it. Any form of the address; meshi keeps the canonical one (`2001:DB8::1` becomes `2001:db8::1`) |
+| `name` | a fully qualified host name, such as `mail.example.com`: labels of 1 to 63 letters, digits and hyphens, none starting or ending with a hyphen, at most 253 characters, not ending in a number; one trailing dot is dropped. `""` removes the entry |
+
+It needs `hosts.operate` and `hosts.update` in the host's namespace
+(the roles `operator` and `admin` have both), and an account whose
+provider has the `rdns` capability. It runs on a claimed host without
+`force`: it changes nothing on the server. With a [Hetzner Cloud
+Read token](accounts.md#create-an-api-token) it fails with Hetzner's
+message (`insufficient permissions`).
+
+In the UI, the **Server** panel of the host's page shows the name
+under each address (`PTR mail.example.com`, or `PTR none`), or `PTR
+not read yet: refresh the host` for a host whose entries meshi has not
+read (one not refreshed since the upgrade that brought reverse DNS; an
+archived host, which cannot be refreshed, shows no such line).
+Who may set it gets a pencil next to it, which opens a dialog to set
+or remove the entry, and **Add a reverse DNS entry** under the IPv6
+prefix for an address of it that has none yet; both are off while an
+operation runs on the host. Everyone else sees the names only.
+
+With the API or kubectl, see [from the UI or the API](#from-the-ui-or-the-api)
+and [with kubectl annotate](#with-kubectl-annotate). The operation's
+message says what it did: `set the reverse DNS of 192.0.2.17 to
+mail.example.com`, or `removed the reverse DNS entry of
+2001:db8:10:7::25`. It is recorded as every operation is: in
+`status.lastOperation`, the host's history and events, and, when asked
+through the API, its audit log with the parameters.
+
+Mail servers often check that the name points back to the address
+too. Set that record (`A` or `AAAA`) at your DNS provider: meshi does
+not.
 
 ## Hardware facts
 

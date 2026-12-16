@@ -20,6 +20,7 @@ sign-in; this page has what protects it. To report a vulnerability, see
 |---|---|
 | ISP credentials (Robot web service users, Cloud API tokens) in Secrets | meshi's ServiceAccount reads them; anyone who can read Secrets in the account's namespace |
 | Power operations on every server of every account | whoever holds `hosts.operate` in the host's namespace (`hosts.force` for claimed hosts); the shared `admin` token; anyone who may patch `MeshiHost` objects |
+| The reverse DNS entries of every server's addresses at the ISP | whoever holds `hosts.operate` and `hosts.update` in the host's namespace; the shared `admin` token; anyone who may patch `MeshiHost` objects |
 | SSH keys for inspection, which log in to the servers | meshi's ServiceAccount; anyone who can read Secrets in the account's namespace |
 | The inventory: addresses, prices, hardware with serial numbers, contract details | whoever holds `inventory.read` in the namespace; both shared tokens; anyone who may read `MeshiHost` objects |
 | Outbound HTTPS to each account's API URL, outbound SSH to the hosts | whoever can create accounts or write their Secrets decides where to |
@@ -173,8 +174,8 @@ namespace ([Role bindings](authentication.md#role-bindings)).
 | Permission | Allows |
 |---|---|
 | `inventory.read` | read hosts, accounts (without credentials), the summary and the event stream |
-| `hosts.operate` | host actions without `force`: refresh, inspect, power operations |
-| `hosts.update` | change a host: labels, settings, its price and date; archive and restore it |
+| `hosts.operate` | host actions without `force`: refresh, inspect, power operations; every action needs it |
+| `hosts.update` | change a host: labels, settings, its price and date; archive and restore it; with `hosts.operate`, set the reverse DNS of its addresses (`set-rdns`) |
 | `accounts.sync` | start an account's sync |
 | `hosts.force` | operations on hosts a cluster machine has claimed (with `hosts.operate`) |
 | `hosts.delete` | delete hosts, archived ones too |
@@ -548,7 +549,7 @@ namespace, name), `reason` (a code, or the reason a person gave) and
 | `keyring.created`, `keyring.rotated` | the keyring, with key IDs only |
 | `bootstrap.created`, `bootstrap.used`, `bootstrap.expired` | the first administrator's password |
 | `access.denied` | every `403`, and every `404` for a namespace the person cannot read |
-| `api.write` | every change to accounts and hosts, done or not |
+| `api.write` | every change to accounts and hosts, done or not; for a host action, its `action`, `force` and `params` in `details` |
 | `api.read` | every read, with `api.auth.audit.reads: true` only |
 
 ### What is never recorded
@@ -740,7 +741,7 @@ such:
 | A user who may | can |
 |---|---|
 | `get`, `list` `meshihosts`, `meshiaccounts` | read the inventory and the accounts' settings (not their credentials) |
-| `patch`, `update` `meshihosts` | request any operation by annotating a host, power operations on claimed hosts included (with `force`); archive a host, which takes it out of the counts and out of its account's ownership |
+| `patch`, `update` `meshihosts` | request any operation by annotating a host, power operations on claimed hosts included (with `force`) and `set-rdns`, past meshi's own permissions; archive a host, which takes it out of the counts and out of its account's ownership |
 | `patch` `meshihosts/status` | clear a host's recorded SSH host key, so that the next inspection trusts whatever key the server presents |
 | `create`, `update` `meshiaccounts` | make meshi read any Secret of the namespace by name (except meshi's own), use it as ISP credentials or as an SSH key, and inspect servers with it |
 | `create`, `update` `secrets` in an account's namespace | change where meshi sends that account's requests ([the `url` setting](#the-url-setting-and-outbound-requests)) |
@@ -813,9 +814,10 @@ records the person.
   are never changed or deleted by meshi.
 - **Least privilege at the ISP.** For Hetzner Cloud accounts that only
   need the inventory, use a token with Read permission: power
-  operations through meshi are then impossible, whatever happens to
-  meshi. A Robot web service user has the rights of the web service,
-  resets included. See [ISP accounts](accounts.md).
+  operations and reverse DNS changes (`set-rdns`) through meshi are
+  then impossible, whatever happens to meshi. A Robot web service user
+  has the rights of the web service, resets and reverse DNS entries
+  included. See [ISP accounts](accounts.md).
 - **TOTP seeds** are stored as they are, since meshi needs them to check
   codes; passwords and recovery codes only as hashes. Encryption at rest
   for Secrets ([above](#what-meshis-serviceaccount-may-do)) protects the
@@ -942,24 +944,47 @@ to many hosts at once. meshi's safety rails:
   action, and before it sends `force` for a claimed host. The dialogs
   that switch off or reboot open with the focus on **Cancel**, so a
   stray Enter closes them instead of confirming.
-- **No second reboot.** A `reboot` or `reset` that meshi was running
-  when it stopped is not sent again by the next leader; it ends
-  `Failed` (`interrupted: ...`) for you to check the server.
+- **No second reboot.** An operation that meshi was running when it
+  stopped runs again under the next leader only if its action is on a
+  list of those that do no harm the second time: `refresh`, `inspect`,
+  `power-on`, `power-off`, `power-off-hard` and `set-rdns`. A `reboot`
+  or `reset`, and any action added later that is not put on the list,
+  is not sent again; it ends `Failed` (`interrupted: ...`) for you to
+  check the server.
 - **Roles.** `viewer` cannot request anything; `operator` can switch
   servers but not delete hosts, force claimed ones or change accounts.
   Bind `operator` and `admin` per namespace, only to people who may
   switch those servers.
+- **Each action's own permission.** Every action needs `hosts.operate`;
+  an action that changes a setting at the ISP needs what changing the
+  host needs too: `set-rdns` needs `hosts.update`. A table in the API
+  types names each action's permission, capability and parameters, and
+  both the API and the host controller check requests against it.
+- **Parameters, not secrets.** An operation's `params` are plain,
+  bounded strings (at most 16, names of letters and digits, values of
+  at most 256 bytes without control characters); an action refuses
+  any it does not take. They show in the audit log, the host's
+  annotation and meshi's log, so no action takes a secret as a
+  parameter.
 - **Paused accounts** run no operations, and **archived hosts** none
   at all.
 - **A record.** Every operation is recorded on its host
   (`status.lastOperation`: action, who, when, outcome), with the person
   in `requestedBy` (`user:alice`, `token:admin`, `proxy:<name>`), and
-  as `api.write` in the [audit log](#the-audit-log). The change that
+  as `api.write` in the [audit log](#the-audit-log), whose `details`
+  have the `action`, `force` (`true` or `false`) and, for an action
+  that takes them, the `params` as JSON
+  (`{"ip":"192.0.2.17","name":"mail.example.com"}`), also when a
+  permission refuses the request (params that fail their checks are
+  left out; a caller without `hosts.operate` is refused before the
+  request is read, so its event has none of them). The change that
   requested it is in the Kubernetes audit log too, where your cluster
   keeps one (as made by meshi's ServiceAccount when it came through the
   API).
 - **The ISP's rights.** A Hetzner Cloud token with Read permission makes
-  power operations impossible for that account.
+  power operations and `set-rdns` impossible for that account: give an
+  account the least it needs. A Read token is enough for an inventory
+  that meshi only reads ([accounts](accounts.md#create-an-api-token)).
 
 Rights that bypass the UI's confirmation, such as `patch` on
 `meshihosts` (the operation annotation), deserve the same care as the

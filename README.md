@@ -22,7 +22,7 @@ ump's provider layer as a library, so every provider ump supports can
 become a meshi provider.
 
 > **Status: step 1, the inventory.** meshi keeps the inventory and
-> operates hosts (refresh, hardware inspection, power). Provisioning
+> operates hosts (refresh, hardware inspection, power, reverse DNS). Provisioning
 > hosts into clusters (`MeshiCluster`, `MeshiMachine`,
 > `MeshiMachineTemplate`) is step 2: until then Cluster API installs
 > meshi, but cannot create workload clusters on its hosts. See
@@ -40,9 +40,10 @@ become a meshi provider.
   provider's API (Hetzner Cloud server types), from its product catalog
   (Hetzner Robot), or read from the server itself over SSH with a key you
   provide (read-only commands).
-- **Operates hosts.** Refresh, inspect, power on, power off, reboot and
-  reset, from the UI, the API or a `kubectl annotate`. Every operation
-  is recorded on the host with who asked, when, and how it went.
+- **Operates hosts.** Refresh, inspect, power on, power off, reboot,
+  reset and set the reverse DNS of a server's addresses, from the UI,
+  the API or a `kubectl annotate`. Every operation is recorded on the
+  host with who asked, when, and how it went.
 - **Is Kubernetes-native.** Accounts and hosts are custom resources:
   `kubectl get mhost` is the inventory table, labels select hosts, GitOps
   creates accounts, RBAC and audit logs apply. There is no other
@@ -103,8 +104,8 @@ flowchart LR
 ```
 
 The sync worker lists each account's servers through ump and keeps the
-`MeshiHost` objects current. Changes to a server (power, inspection)
-are requested by annotating its host; the host controller runs them
+`MeshiHost` objects current. Changes to a server (power, inspection,
+reverse DNS) are requested by annotating its host; the host controller runs them
 through ump and records the outcome. The API and the UI are a view of
 these objects. It is all one binary, one Deployment: the controllers
 run in the leader, the API and the UI in every replica.

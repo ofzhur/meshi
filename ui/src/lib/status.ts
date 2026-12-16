@@ -40,6 +40,7 @@ export const ACTION_LABEL: Record<HostAction, string> = {
   'power-off-hard': 'Power off (hard)',
   reboot: 'Reboot',
   reset: 'Reset',
+  'set-rdns': 'Set reverse DNS',
 };
 
 /** What an action does, for confirmations. */
@@ -51,6 +52,7 @@ export const ACTION_HELP: Record<HostAction, string> = {
   'power-off-hard': 'Cuts the power at once, as pulling the plug. Unsaved data is lost.',
   reboot: 'Asks the operating system to restart (ACPI).',
   reset: 'Resets the server at once, as pressing the reset button. Unsaved data is lost.',
+  'set-rdns': "Sets or removes the reverse DNS (PTR) entry of one of the host's addresses at the ISP.",
 };
 
 export function isOperationActive(state: OperationState | undefined): boolean {

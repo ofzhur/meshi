@@ -204,8 +204,8 @@ hetzner-cloud: rate limit exceeded (rate_limit_exceeded, HTTP 429)
 
 The ISP refused requests over its limit. meshi waits **5 minutes** and
 tries again; until a listing goes through, the hosts stay as they are.
-A `refresh` or power operation that hits the limit does not fail
-either: it goes back to `Pending` (`... hit the provider's rate limit
+A `refresh`, power or `set-rdns` operation that hits the limit does
+not fail either: it goes back to `Pending` (`... hit the provider's rate limit
 (...): the operation runs again in 5m0s`) and runs again 5 minutes
 later. If Hetzner Cloud accepted the action and only waiting for it
 hit the limit, the operation ends `Failed` (`... was accepted, but
@@ -403,6 +403,35 @@ no interval makes a whole listing fit, and some hosts keep showing
 - **Cloud:** facts come from the server type with every refresh; a host
   without them has not been refreshed yet (it is `Pending`).
 
+### A reverse DNS entry does not show
+
+- **Set in Robot's web interface.** meshi reads a Robot account's
+  entries once and keeps them until a `set-rdns` on a host of the
+  account, a change of the account or its Secret, or a restart of
+  meshi. Any of these makes the next refresh show the entry.
+- **Set with `set-rdns` on Hetzner Cloud, and the message ends with
+  `the provider does not show it yet`, or for a removal with `the
+  provider still shows <name> for it: a refresh reads the entries
+  again`.** Hetzner applies the change in an action, and it took
+  longer than meshi waits (20 seconds), or it failed at Hetzner.
+  Refresh the host a minute later; if the entry is still the old one,
+  look at the server's actions in the Cloud Console.
+- **Set with `set-rdns` on Robot, and the message ends with `the
+  provider does not show it yet` (or `the provider still shows <name>
+  for it` for a removal).** Robot accepted the change, and its
+  list did not have it when meshi read it right after. meshi then drops
+  the list it keeps: refresh the host to read it again, and check the
+  entry in Robot if it is still the old one.
+- **The refresh's message says `reading the reverse DNS failed`.** The
+  entries shown are those read before; the message has the ISP's
+  error. The next refresh tries again.
+- **`PTR not read yet: refresh the host`.** The host was not refreshed
+  since meshi reads reverse DNS (hosts that existed at the upgrade):
+  refresh it. An archived host cannot be refreshed and shows no such
+  line: restore it first.
+- **No `PTR` line at all.** The account's provider lacks the `rdns`
+  capability.
+
 ## Operations
 
 ### The API refuses an operation
@@ -415,7 +444,8 @@ no interval makes a whole listing fit, and some hosts keep showing
 | `409` `conflict`, the host is archived | Archived hosts run no operations. | Restore the host first. |
 | `409` `conflict`, the account `is not there; nothing can run its operations` | The host's account does not exist (a host created by hand, or one whose account is being deleted). | Delete the host. |
 | `422` `invalid` for `inspect` | The account has no inspection settings. | [Set up SSH inspection](accounts.md#ssh-inspection). |
-| `422` `invalid` for another action | The account's provider lacks the capability (`power` for the power actions, `describe` for `refresh`); `status.capabilities` of the account lists what it has. | None within meshi; the provider cannot do it. |
+| `422` `invalid` for another action | The account's provider lacks the capability (`power` for the power actions, `describe` for `refresh`, `rdns` for `set-rdns`); `status.capabilities` of the account lists what it has. | None within meshi; the provider cannot do it. |
+| `422` `invalid` with `params...` | Parameters the action does not take or refuses, or a `set-rdns` `ip` that is not one of the host's public addresses. | Send the parameters the action takes ([setting an entry](hosts.md#setting-an-entry)). |
 | `403` `forbidden` | The request was made with the viewer token. | Use the admin token. |
 
 ### An operation stays Pending
@@ -453,7 +483,10 @@ To withdraw a request that has not run yet, see
 
 | Message contains | Cause | Fix |
 |---|---|---|
-| `the operation request cannot be run: operation request: unknown action "restart" (known: refresh, inspect, power-on, power-off, power-off-hard, reboot, reset)` | An annotation written by hand with a wrong action, a missing `id` (`id is empty`) or JSON that does not parse. The annotation is removed. | Write the request again ([hosts](hosts.md#with-kubectl-annotate)). |
+| `the operation request cannot be run: operation request: unknown action "restart" (known: refresh, inspect, power-on, power-off, power-off-hard, reboot, reset, set-rdns)` | An annotation written by hand with a wrong action, a missing `id` (`id is empty`) or JSON that does not parse. The annotation is removed. | Write the request again ([hosts](hosts.md#with-kubectl-annotate)). |
+| `the operation request cannot be run: operation request: params.name: ...` | A request by annotation with `params` the action does not take, without one it requires, or with a value it refuses (a name that is no host name). | Write the request again with the parameters [the action takes](hosts.md#setting-an-entry). |
+| `192.0.2.99 is not one of the host's public addresses (...)` | A `set-rdns` by annotation for an address of another server. | Use one of the addresses the message lists, or one of the host's IPv6 prefix. |
+| `setting the reverse DNS of ... failed: hetzner-cloud: insufficient permissions ...` | The Hetzner Cloud project token has Read permission only. | Use a Read & Write token ([accounts](accounts.md#create-an-api-token)), or set the entry in the Cloud Console. |
 | `the host is claimed by MeshiMachine default/...: a power action on it needs force` | A power action requested by annotation on a claimed host, without `"force": true`. | Make sure you mean it, then request it again with `force`. |
 | `cancelled: the request was removed before the operation ran` | Someone removed the request's annotation while it waited (a paused account, a rate limit). | Ask again if it is still needed. |
 | `the host is archived: meshi runs no operations on archived hosts; restore it first` | A request by annotation on an archived host. | Restore the host first ([archiving a host](hosts.md#archiving-a-host)). |
@@ -464,7 +497,7 @@ To withdraw a request that has not run yet, see
 | `the server is locked by another action; try again later` | Hetzner Cloud is running another action on the server (a backup, an action from the Console). | Retry when it is done. |
 | `a manual reset is already in progress` | Robot: a reset that a technician carries out is pending for the server. | Wait for it; see the server in Robot. |
 | `the reset failed at Hetzner; try again or contact support` | Robot could not reset the server. | Retry; if it fails again, Hetzner's support. |
-| `the hetzner-robot provider cannot switch the power of servers` | The account's provider lacks the capability (requested by annotation; the API refuses such a request). | None within meshi. |
+| `the hetzner-robot provider cannot switch the power of servers`, `the ... provider does not manage reverse DNS (capability rdns)` | The account's provider lacks the capability (requested by annotation; the API refuses such a request). | None within meshi. |
 | `the provider of account robot-main cannot be built: ...` | The account is not `Ready`. | See [Ready is False](#ready-is-false). |
 | `meshiaccount default/robot-main does not exist` | The host names an account that is not there: a host created by hand, or one whose account is being deleted. | Delete the host. |
 | `the operation did not finish within 10m0s` | The operation took longer than 10 minutes (an ISP that did not answer, an action that never completed). | Check the server at the ISP, then retry. |

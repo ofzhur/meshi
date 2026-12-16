@@ -79,6 +79,8 @@ What meshi spends:
 | One refresh of a host | about 3: the server, its power and reset state, its rescue state |
 | The product catalog (hardware facts) | 1, at most once in 6 hours per account (again after meshi restarts, or after the account or its Secret changes) |
 | A power operation | about 3: read the power state, press the button or reset, read the power state again |
+| The reverse DNS entries | 1 for the account's whole list, read at the first refresh after meshi builds the account's provider and at the first read after a `set-rdns`; meshi keeps it in between, so other refreshes spend nothing on it |
+| A `set-rdns` | 2 or 3: set or remove the entry (creating one takes a second request), read the account's list again |
 | An inspection | none (SSH to the server) |
 
 A sync every `syncInterval` costs `(ready servers + 1) × 60 / interval
@@ -116,8 +118,8 @@ shorten it afterwards.
 
 When a sync hits the limit, the account's `Synced` condition turns
 `False`, its hosts are left as they are, and meshi tries again in 5
-minutes. A refresh or power operation that hits it waits 5 minutes
-(`Pending`) and runs again. See
+minutes. A refresh, power or `set-rdns` operation that hits it waits 5
+minutes (`Pending`) and runs again. See
 [troubleshooting](troubleshooting.md#rate-limits).
 
 ### Hardware facts
@@ -149,15 +151,16 @@ One account is one Cloud project. To create its token:
    tokens**, and generate a token.
 2. Choose the permission:
    - **Read** is enough for the inventory: listing, refreshes, hardware
-     facts. Hetzner refuses power operations to such a token, and they
-     fail with Hetzner's error.
+     facts, the reverse DNS entries. Hetzner refuses power operations
+     and reverse DNS changes to such a token, and they fail with
+     Hetzner's error (`insufficient permissions`).
    - **Read & Write** is needed for power operations (power on, power
-     off, reboot, reset).
+     off, reboot, reset) and for setting reverse DNS (`set-rdns`).
 3. Copy the token; the Console shows it only once.
 
 A Read token is the safer choice when you want meshi to see the
-servers but never switch them: no one can power a server through meshi
-then, whatever meshi's own settings say.
+servers but never change them: no one can power a server or change its
+reverse DNS through meshi then, whatever meshi's own settings say.
 
 ### The Secret
 
@@ -183,8 +186,9 @@ it:
 | Work | Cloud requests |
 |---|---|
 | One sync | 1 per 50 servers (the list is paged); the power state comes with the list |
-| One refresh of a host | 2 |
+| One refresh of a host | 3, one of them for the reverse DNS entries |
 | A power operation | a few: the action, then its progress until it is done |
+| A `set-rdns` | 2 (the server, the action), then 1 every 2 seconds until the change shows, for at most 20 seconds |
 
 The default `syncInterval` of 15m suits projects of any size. A
 project that hits the limit gets HTTP 429; meshi then waits 5 minutes,

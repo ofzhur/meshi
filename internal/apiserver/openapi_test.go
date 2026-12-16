@@ -282,7 +282,7 @@ func permissionNames() []string {
 
 func TestOpenAPISchemas(t *testing.T) {
 	doc, raw := loadOpenAPI(t)
-	for _, name := range []string{"Host", "HostDetail", "Account", "AccountCreate", "AccountPatch", "HostPatch", "PriceInput", "Price", "HostArchive", "HistoryEntry", "ArchiveRequest", "Action", "Operation", "Summary", "HostCounts", "Info", "InfoAuth", "PrincipalInfo", "ProviderType", "Error"} {
+	for _, name := range []string{"Host", "HostDetail", "Account", "AccountCreate", "AccountPatch", "HostPatch", "PriceInput", "Price", "HostArchive", "HistoryEntry", "ArchiveRequest", "Action", "SetRDNSParams", "PTRRecord", "Operation", "Summary", "HostCounts", "Info", "InfoAuth", "PrincipalInfo", "ProviderType", "Error"} {
 		if doc.Components.Schemas[name] == nil {
 			t.Errorf("schema %s is missing", name)
 		}
@@ -333,6 +333,7 @@ func TestOpenAPISchemas(t *testing.T) {
 		"Price":         Price{},
 		"HostArchive":   HostArchive{},
 		"HistoryEntry":  HistoryEntry{},
+		"PTRRecord":     PTRRecord{},
 		"Summary":       Summary{},
 		"HostCounts":    HostCounts{},
 		"Account":       Account{},
@@ -364,9 +365,13 @@ func TestOpenAPISchemas(t *testing.T) {
 	// field the document names and the API refuses is as wrong as one
 	// the API takes and the document leaves out.
 	for name, v := range map[string]any{
-		"HostPatch":      hostPatch{},
-		"PriceInput":     priceInput{},
-		"ArchiveRequest": archiveRequest{},
+		"HostPatch":       hostPatch{},
+		"PriceInput":      priceInput{},
+		"ArchiveRequest":  archiveRequest{},
+		"Action":          actionRequest{},
+		"AccountCreate":   accountCreate{},
+		"AccountPatch":    accountPatch{},
+		"InspectionInput": inspectionInput{},
 	} {
 		props := schemaProperties(t, raw, name)
 		got := jsonFields(t, v)

@@ -194,7 +194,11 @@ function HostView({ host }: { host: HostDetail }) {
           <ConditionsPanel host={host} />
         </div>
         <div className="space-y-4">
-          <OverviewPanel host={host} canUpdate={canUpdate} />
+          <OverviewPanel
+            host={host}
+            canUpdate={canUpdate}
+            canSetRDNS={canOperate && canUpdate && !archived && host.accountCapabilities.includes('rdns')}
+          />
           <SettingsPanel host={host} readOnly={!canUpdate} />
           <LabelEditor
             key={`${host.namespace}/${host.name}`}

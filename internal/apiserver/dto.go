@@ -92,15 +92,26 @@ type HostArchive struct {
 // HostDetail is a Host with what only its own page shows.
 type HostDetail struct {
 	Host
-	Details              []DetailSection `json:"details"`
-	Inspection           *Inspection     `json:"inspection"`
-	AccountCapabilities  []string        `json:"accountCapabilities"`
-	InspectionConfigured bool            `json:"inspectionConfigured"`
+	Details []DetailSection `json:"details"`
+	// ReverseDNS are the reverse DNS entries of the host's public
+	// addresses (status.reverseDNS): the primary IPv4 first, then the
+	// other addresses that have one; [] before they were read.
+	ReverseDNS           []PTRRecord `json:"reverseDNS"`
+	Inspection           *Inspection `json:"inspection"`
+	AccountCapabilities  []string    `json:"accountCapabilities"`
+	InspectionConfigured bool        `json:"inspectionConfigured"`
 	// AccountExists says whether the host's account is there: an
 	// archived host outlives it.
 	AccountExists bool `json:"accountExists"`
 	// History is the host's life, oldest first (status.history).
 	History []HistoryEntry `json:"history"`
+}
+
+// PTRRecord is the reverse DNS entry of one address; name "" when it
+// has none.
+type PTRRecord struct {
+	Address string `json:"address"`
+	Name    string `json:"name"`
 }
 
 // HistoryEntry is one event in a host's life.
@@ -346,6 +357,7 @@ func NewHostDetail(h *v1alpha1.MeshiHost, account *v1alpha1.MeshiAccount) HostDe
 	out := HostDetail{
 		Host:                NewHost(h),
 		Details:             []DetailSection{},
+		ReverseDNS:          []PTRRecord{},
 		AccountCapabilities: []string{},
 		AccountExists:       account != nil,
 		History:             newHistory(h),
@@ -356,6 +368,9 @@ func NewHostDetail(h *v1alpha1.MeshiHost, account *v1alpha1.MeshiAccount) HostDe
 			sec.Fields = append(sec.Fields, DetailField{Key: f.Key, Label: f.Label, Value: f.Value})
 		}
 		out.Details = append(out.Details, sec)
+	}
+	for _, e := range h.Status.ReverseDNS {
+		out.ReverseDNS = append(out.ReverseDNS, PTRRecord{Address: e.Address, Name: e.Name})
 	}
 	if in := h.Status.Inspection; in != nil {
 		out.Inspection = &Inspection{HostKey: in.HostKey, LastInspected: timePtr(in.LastInspected), LastError: in.LastError}
