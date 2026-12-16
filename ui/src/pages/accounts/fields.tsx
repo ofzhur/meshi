@@ -148,8 +148,8 @@ export function RadioRow<T extends string>({
 }
 
 /**
- * SSH inspection settings: a key (pasted, an existing Secret, kept, or
- * none), a password (write-only: set, kept, replaced or removed), the
+ * SSH inspection settings: a key (one meshi makes for new settings,
+ * pasted, an existing Secret, kept, or none), a password (write-only: set, kept, replaced or removed), the
  * opt-in to send it to a new host key, user, port, auto.
  */
 export function InspectionFields({
@@ -166,10 +166,13 @@ export function InspectionFields({
   const id = useId();
   const set = (patch: Partial<InspectionForm>) => onChange({ ...value, ...patch });
   const keyOptions: { value: InspectionForm['keyMode']; label: string }[] = [
+    // A key of meshi's own for settings that are new; for saved ones it
+    // is the account's "New key…".
+    ...(value.saved ? [] : [{ value: 'generate' as const, label: 'meshi makes a key' }]),
     ...(value.keySaved ? [{ value: 'keep' as const, label: 'Keep the current key' }] : []),
     { value: 'paste', label: 'Paste a private key' },
     { value: 'existing', label: 'Use an existing Secret' },
-    { value: 'none', label: 'No key' },
+    { value: 'none', label: 'No key (password only)' },
   ];
   const passwordError = errors['inspection.password'];
   return (
@@ -200,6 +203,12 @@ export function InspectionFields({
             onChange={(keyMode) => set({ keyMode })}
             options={keyOptions}
           />
+          {value.keyMode === 'generate' && (
+            <p className="text-xs text-muted" data-testid="generate-key-help">
+              meshi makes a key for the account and shows its public half on the account's card: put it in the servers'
+              authorized_keys. With Inspect automatically off, meshi inspects a host only when someone asks.
+            </p>
+          )}
           {value.keyMode === 'paste' && (
             <Field
               id={`${id}-key`}

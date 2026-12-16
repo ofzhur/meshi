@@ -34,24 +34,41 @@ describe('the inspection form', () => {
 
   it('starts from the saved settings without the key or the password', () => {
     const f = inspectionFormOf(saved);
-    expect(f).toMatchObject({ keyMode: 'keep', keySaved: true, passwordMode: 'keep', passwordSaved: true, password: '', user: 'admin', port: '2222' });
+    expect(f).toMatchObject({
+      saved: true,
+      keyMode: 'keep',
+      keySaved: true,
+      passwordMode: 'keep',
+      passwordSaved: true,
+      password: '',
+      user: 'admin',
+      port: '2222',
+    });
     expect(inspectionInput(f)).toEqual({ user: 'admin', port: 2222, auto: true });
     expect(inspectionFormOf({ ...saved, sshKeySecret: '' })).toMatchObject({ keyMode: 'none', keySaved: false });
-    expect(inspectionFormOf(null)).toMatchObject({ enabled: true, keyMode: 'paste', passwordMode: 'set', passwordSaved: false });
+    expect(inspectionFormOf(null)).toEqual(emptyInspection());
+  });
+
+  it('starts new settings on, not automatic, with a key meshi makes: the key left out of the request', () => {
+    const f = emptyInspection();
+    expect(f).toMatchObject({ enabled: true, saved: false, keyMode: 'generate', passwordMode: 'set', auto: false });
+    expect(checkInspection(f)).toEqual({});
+    expect(inspectionInput(f)).toEqual({ user: 'root', port: 22, auto: false });
   });
 
   it('sends null for a key or password taken away, and the opt-in only with a password', () => {
     const f = { ...inspectionFormOf(saved), keyMode: 'none' as const, passwordToNewHostKey: true };
     expect(inspectionInput(f)).toEqual({ user: 'admin', port: 2222, auto: true, sshPrivateKey: null, passwordToNewHostKey: true });
     expect(inspectionInput({ ...f, keyMode: 'keep', passwordMode: 'remove' })).toEqual({ user: 'admin', port: 2222, auto: true, password: null });
-    // A new account has nothing to take away.
-    const add = { ...emptyInspection(), enabled: true, keyMode: 'none' as const, password: 'pw', passwordToNewHostKey: true };
-    expect(inspectionInput(add)).toEqual({ user: 'root', port: 22, auto: false, password: 'pw', passwordToNewHostKey: true });
-    expect(inspectionInput({ ...add, password: '' })).toEqual({ user: 'root', port: 22, auto: false });
+    // New settings without a key say so: left out, meshi would make one.
+    const add = { ...emptyInspection(), keyMode: 'none' as const, password: 'pw', passwordToNewHostKey: true };
+    expect(inspectionInput(add)).toEqual({ user: 'root', port: 22, auto: false, sshPrivateKey: null, password: 'pw', passwordToNewHostKey: true });
+    // Saved settings without a key have none to take away.
+    expect(inspectionInput(inspectionFormOf({ ...saved, sshKeySecret: '' }))).toEqual({ user: 'admin', port: 2222, auto: true });
   });
 
   it('needs a key or a password, and a new password where one replaces the saved one', () => {
-    const add = { ...emptyInspection(), enabled: true, keyMode: 'none' as const };
+    const add = { ...emptyInspection(), keyMode: 'none' as const };
     expect(checkInspection(add)).toEqual({ inspection: 'give a key, a password or both: meshi logs in with one of them' });
     expect(checkInspection({ ...add, password: 'pw' })).toEqual({});
     const edit = { ...inspectionFormOf(saved), passwordMode: 'set' as const };

@@ -317,6 +317,13 @@ releases add more.
   "credentialsSecret": "robot-main-credentials",
   "hostLabels": {},
   "inspection": {"sshKeySecret": "robot-main-ssh", "passwordSet": false, "passwordToNewHostKey": false, "user": "root", "port": 22, "auto": false},
+  "ssh": {
+    "publicKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJPphGimEHK50dSB7Wo+UdlHuO2EB3In5JIRsQvbKO25 meshi:default/robot-main",
+    "fingerprintSHA256": "SHA256:Go0Lc+ji1AhDLyaxkv1CW6wioG6Sn60JT7bz69XSoCE",
+    "fingerprintMD5": "0f:d0:d5:3a:30:3c:ac:6a:46:03:3e:bd:d6:3d:ed:16",
+    "generated": true,
+    "message": ""
+  },
   "ready": true,
   "synced": true,
   "message": "",
@@ -335,6 +342,20 @@ releases add more.
 - `inspection` is `null` when not configured. `sshKeySecret` is the
   Secret with the key (`""` for an account with a password only);
   `passwordSet` says whether the account has a password, never which.
+- `ssh` is the public half of the account's key and its fingerprints,
+  `generated` when meshi made it, or `message` when meshi cannot use
+  the key (the other fields are `""` then). It is `null` without a key,
+  and while meshi has not read the key yet. Most answers take it from
+  the account's `status.ssh` ([reference](reference.md#accountssh)),
+  with the line and both fingerprints worked out again from the one key
+  in its `publicKey`, so the fingerprints are always those of the line;
+  a `publicKey` that is not exactly one key is `null`. The
+  answer of a request that wrote or changed the key (a create, a patch,
+  a new key) takes it from that key, so it never shows the old one.
+  After such a request has replaced or removed a key meshi made, the
+  other answers (`GET`, the list, the event stream) have `null` until the
+  account controller has read the account's key again, not the old key
+  `status.ssh` still holds. There is no way to get the private half.
 - `message` is the message of the first condition that is not True,
   else `""`.
 - Credentials, keys and passwords are never returned.
@@ -437,6 +458,7 @@ one; one the caller cannot read counts nothing).
 | `PATCH /api/v1/accounts/{namespace}/{name}` | `accounts.write` | AccountPatch | Account |
 | `DELETE /api/v1/accounts/{namespace}/{name}` | `accounts.write` | | `204`; its hosts go with it, archived ones stay; `409` when one is claimed |
 | `POST /api/v1/accounts/{namespace}/{name}/sync` | `accounts.sync` | | `202` Account; sets the sync-requested annotation |
+| `POST /api/v1/accounts/{namespace}/{name}/ssh-key` | `accounts.write` | | Account; a new SSH key meshi makes ([below](#a-new-ssh-key)) |
 
 AccountCreate:
 
@@ -469,11 +491,23 @@ AccountCreate:
   `<name>-credentials` (labeled `meshi.zhurko.de/managed-by: meshi` and
   `meshi.zhurko.de/account: <name>`, owned by the account), then the
   account.
-- `inspection` is optional and needs a key, a password or both (`422`
-  with neither). The key: with `sshPrivateKey` the API checks it parses
-  (`422` if not) and creates `<name>-ssh` (type
-  `kubernetes.io/ssh-auth`, labeled and owned as above); or it names an
-  `existingSecret`. The password: `password` (at most 1024 bytes, no
+- `inspection` is optional. The key, one of four ways:
+  - `sshPrivateKey` left out or `""`, and no `existingSecret`: meshi
+    makes an Ed25519 key and creates `<name>-ssh` with it (type
+    `kubernetes.io/ssh-auth`, labeled and owned as above). The account
+    gets the annotation `meshi.zhurko.de/ssh-key: generated SHA256:...`.
+  - `sshPrivateKey`: the API checks it parses and has no passphrase
+    (`422` if not) and creates `<name>-ssh` with it (annotation
+    `given SHA256:...`).
+  - `existingSecret`: the account names that Secret; the API writes
+    nothing.
+  - `"sshPrivateKey": null`: no key. The account then needs a password
+    (`422` otherwise: `inspection: the account would have neither a key
+    nor a password to log in with; give a password, or leave
+    sshPrivateKey out for a key meshi makes`).
+
+  A Secret `<name>-ssh` that the API did not make is `409`. The answer's
+  `ssh` has the new key's public half. The password: `password` (at most 1024 bytes, no
   control characters, else `422`; the answer never repeats it) goes
   into `<name>-ssh-password` (type `kubernetes.io/basic-auth`, key
   `password`, labeled and owned as above); a Secret of that name is
@@ -506,10 +540,13 @@ as in create; a `url` set in the Secret with kubectl stays; for an
 account on an existing Secret `409`), `inspection` (as in create, or
 `null` to remove it; the SSH Secrets the API made, `<name>-ssh` and
 `<name>-ssh-password`, are deleted with it, a Secret named with
-`existingSecret` or by kubectl never).
+`existingSecret` or by kubectl never). An `inspection` for an account
+that has none yet takes the key as in create: left out, meshi makes
+one.
 
-In a patch's `inspection`, a key or a password left out (or `""`) is
-kept, a new one replaces it (written into `<name>-ssh` or
+In a patch's `inspection` for an account that has inspection already, a
+key or a password left out (or `""`) is kept (meshi makes no key then:
+that is the [new key](#a-new-ssh-key) request), a new one replaces it (written into `<name>-ssh` or
 `<name>-ssh-password`; a Secret of that name the API did not make is
 `409`, and so is a new password for an account that names a password
 Secret of its own, whatever its name: change that Secret with
@@ -519,16 +556,55 @@ a key or a password: removing the last one is `422` (`inspection: the
 account would have neither a key nor a password to log in with; keep
 one, or turn inspection off (inspection: null)`). `user`, `port`, `auto`
 and `passwordToNewHostKey` are taken as sent, their defaults when left
-out. The audit event `api.write` records `sshKey` and `password` as
-`set`, `replaced` or `removed`, with the caller; never a value. A patch
+out. The API keeps the account's `meshi.zhurko.de/ssh-key` annotation
+with the key it writes into `<name>-ssh`, and removes it when the
+account stops naming that Secret. The audit event `api.write` records
+`sshKey` and `password` as `set`, `replaced` or `removed`, `sshKey` as
+`generated` for a key meshi made, with the caller; never a value. A patch
 checks every Secret it writes (the credentials, the key, the password)
 before it writes the first, so a `409` for one of them changes nothing.
+When another request (or kubectl) writes `<name>-ssh` between the
+patch's key and its change of the account, the patch changes nothing on
+the account and answers `409` (`the SSH key of meshiaccount
+default/robot-main changed meanwhile; ask again`): the annotation names
+the key that went in last.
 
 Deleting an account deletes its hosts but the archived ones, so it is
 `409` while one of them is claimed (`consumerRef`), as deleting the
 claimed host itself is. Archived hosts stay: they have no owner. The
 API first removes the account's owner reference from an archived host
 that still has one (archived with kubectl a moment before).
+
+#### A new SSH key
+
+`POST /api/v1/accounts/{namespace}/{name}/ssh-key`, without a body,
+makes a new Ed25519 key for an account with inspection and writes it
+into `<name>-ssh`: the data of a Secret the API made is replaced, and a
+missing one is created, labeled and owned as above. `sshKeyRef` then
+names `<name>-ssh` and the annotation says `generated`. An account that
+logs in with a password only gets the key next to its password; one
+that names a Secret of its own is pointed at `<name>-ssh`, and its
+Secret stays as it is. The answer is the Account with the new key's
+`ssh`.
+
+- `422` for an account without inspection (`inspection: meshiaccount
+  default/robot-main has no SSH settings (spec.inspection); turn SSH on
+  first`).
+- `409` when a Secret `<name>-ssh` is there that the API did not make,
+  with advice; and when another key went into `<name>-ssh` before the
+  account named the new one (`the SSH key of meshiaccount
+  default/robot-main changed meanwhile; ask again`), which leaves the
+  account as it was.
+- `403` without `accounts.write` in the namespace, `404` for an account
+  that is not there or that the caller may not read.
+- The audit event `api.write` records `sshKey: rotated` when the key
+  replaced one in `<name>-ssh`, `sshKey: generated` when the Secret was
+  new; meshi's log has `account SSH key rotated` (or `generated`) with
+  the new fingerprint and the caller.
+
+Servers that hold the old public key keep it, and no longer let meshi
+in by key: meshi removes nothing from them
+([accounts](accounts.md#a-new-key)).
 
 ### Hosts
 

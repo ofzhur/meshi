@@ -152,7 +152,10 @@ credential is an API token of that project.
 4. Under **Credentials**, keep **Enter them** and paste the token into
    **API token**.
 5. Leave the other settings (description, sync interval, host labels,
-   SSH inspection) as they are, and choose **Add account**.
+   SSH inspection) as they are, and choose **Add account**. SSH
+   inspection is on with a key meshi makes, and inspects nothing until
+   you ask: the account's card shows the key's public half for the
+   servers' `authorized_keys` ([SSH inspection](accounts.md#ssh-inspection)).
 
 The UI stores the token in a Secret `cloud-main-credentials` and
 creates the `MeshiAccount` `cloud-main` that refers to it, both in the

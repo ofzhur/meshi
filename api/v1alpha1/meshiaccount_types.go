@@ -188,6 +188,44 @@ type MeshiAccountStatus struct {
 	// (inventory, describe, rename, rdns, power, rescue, hardware).
 	// +optional
 	Capabilities []string `json:"capabilities,omitempty"`
+
+	// SSH is the account's SSH key as the sync worker last read it from
+	// the Secret spec.inspection.sshKeyRef names: its public half and
+	// fingerprints, for display; never the private half. Absent when the
+	// account names no key Secret.
+	// +optional
+	SSH *AccountSSH `json:"ssh,omitempty"`
+}
+
+// AccountSSH is the public half of an account's SSH key, or why it
+// could not be read.
+type AccountSSH struct {
+	// PublicKey is the public key as one authorized_keys line: type,
+	// base64 and the comment meshi:<namespace>/<account>.
+	// +optional
+	PublicKey string `json:"publicKey,omitempty"`
+
+	// FingerprintSHA256 is the key's SHA256 fingerprint (SHA256:...).
+	// +optional
+	FingerprintSHA256 string `json:"fingerprintSHA256,omitempty"`
+
+	// FingerprintMD5 is the key's MD5 fingerprint (aa:bb:...), as Hetzner
+	// Robot shows keys.
+	// +optional
+	FingerprintMD5 string `json:"fingerprintMD5,omitempty"`
+
+	// Generated says that meshi made the key: the Secret is
+	// <account>-ssh, managed by meshi for the account, and the
+	// meshi.zhurko.de/ssh-key annotation says generated with this key's
+	// fingerprint.
+	// +optional
+	Generated bool `json:"generated,omitempty"`
+
+	// Message says why the key could not be read: the Secret is not
+	// there, is one meshi writes for itself, has no ssh-privatekey, or
+	// holds no usable key. Empty when it was read.
+	// +optional
+	Message string `json:"message,omitempty"`
 }
 
 // MeshiAccount is an ISP account (a Hetzner Robot web service user, a

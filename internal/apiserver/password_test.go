@@ -61,7 +61,7 @@ func TestCreateAccountPassword(t *testing.T) {
 	e := newEnv(t)
 	rec := e.admin(http.MethodPost, "/api/v1/accounts", map[string]any{
 		"name": "cloud-pw", "type": "hetzner-cloud", "credentials": map[string]string{"token": "example-token"},
-		"inspection": map[string]any{"password": sshPassword1, "passwordToNewHostKey": true},
+		"inspection": map[string]any{"sshPrivateKey": nil, "password": sshPassword1, "passwordToNewHostKey": true},
 	})
 	expectStatus(t, rec, http.StatusCreated)
 	answers := []string{rec.Body.String()}
@@ -231,8 +231,8 @@ func TestPatchAccountPassword(t *testing.T) {
 		t.Errorf("audit detail password %q, want removed", d)
 	}
 
-	// A password alone sets inspection up.
-	got = patch(`{"inspection":{"password":"`+sshPassword2+`","user":"admin"}}`, http.StatusOK)
+	// A password alone sets inspection up (no key: null).
+	got = patch(`{"inspection":{"sshPrivateKey":null,"password":"`+sshPassword2+`","user":"admin"}}`, http.StatusOK)
 	if in := got.Inspection; in == nil || in.SSHKeySecret != "" || !in.PasswordSet || in.User != "admin" {
 		t.Errorf("inspection %+v", got.Inspection)
 	}

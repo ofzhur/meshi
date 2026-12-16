@@ -112,6 +112,11 @@ status:
   lastSyncRequest: "2026-12-12T09:58:41.512345678Z"
   hosts: 5
   capabilities: [inventory, describe, rename, rdns, power, rescue, hardware]
+  ssh:
+    publicKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJPphGimEHK50dSB7Wo+UdlHuO2EB3In5JIRsQvbKO25 meshi:default/robot-main
+    fingerprintSHA256: SHA256:Go0Lc+ji1AhDLyaxkv1CW6wioG6Sn60JT7bz69XSoCE
+    fingerprintMD5: 0f:d0:d5:3a:30:3c:ac:6a:46:03:3e:bd:d6:3d:ed:16
+    generated: true
   # conditions: Ready and Synced, see below
 ```
 
@@ -158,6 +163,27 @@ well](accounts.md#a-password-instead-of-a-key-or-as-well)).
 | `lastSyncRequest` | string | The value of the [sync-requested](#meshizhurkodesync-requested) annotation that the last sync answered. |
 | `hosts` | integer | The number of servers the last successful listing found. |
 | `capabilities` | list of strings | What ump says the account's provider can do: `inventory`, `describe`, `rename`, `rdns`, `power`, `rescue`, `hardware`. meshi checks `describe` before a `refresh`, `power` before a power action and `rdns` before a `set-rdns`, and reads the reverse DNS at a `refresh` only with `rdns`. |
+| `ssh` | [AccountSSH](#accountssh) | The public half of the key `spec.inspection.sshKeyRef` names, or why meshi cannot use it. Absent without `sshKeyRef`. |
+
+### AccountSSH
+
+`status.ssh` of a `MeshiAccount`. The account controller reads the key
+Secret through the API server (not a cache) at each reconcile, a paused
+account's included, and writes this when it changed. It never holds the
+private half, and it does not wake the account: a Secret changed with
+kubectl shows here after the account's next reconcile (within its sync
+interval; at once on Sync now or a change to its spec or annotations; a
+paused account's only on such a change or when it is resumed). meshi's
+API and UI work the line and both fingerprints out of `publicKey` again,
+and show nothing for a `publicKey` that is not exactly one key.
+
+| Field | Type | Description |
+|---|---|---|
+| `publicKey` | string | The public half as a line of `authorized_keys`: type, key and the comment `meshi:<namespace>/<name>` (`ssh-ed25519 AAAA... meshi:default/robot-main`), for every key, yours too. |
+| `fingerprintSHA256` | string | `SHA256:...`, as `ssh-keygen -l` shows it. |
+| `fingerprintMD5` | string | The older form (`0f:d0:d5:...`), as Robot's key management shows it. |
+| `generated` | boolean | Whether meshi made the key: `sshKeyRef` names `<name>-ssh`, a Secret the API made, and the account's [ssh-key annotation](#meshizhurkodessh-key) says `generated` with this key's fingerprint. |
+| `message` | string | Why meshi cannot use the key; the other fields are empty then. `secret robot-main-ssh is not there`; `... is one meshi writes for itself (label meshi.zhurko.de/system-secret); an account cannot use it`; `... has no ssh-privatekey`; `the ssh-privatekey of secret robot-main-ssh is protected by a passphrase; meshi needs a key without one`; `... is no private key meshi can read (OpenSSH or PEM; ed25519, ECDSA or RSA)`. When the Secret cannot be read at all (no right, the API server away), `status.ssh` stays as it was. |
 
 ### MeshiAccount conditions
 
@@ -1264,6 +1290,19 @@ runs to its end; one left `Running` by a meshi that stopped ends
 `Failed` with `interrupted: the request was removed while the
 operation ran and meshi was stopped; how it went is unknown`.
 
+### meshi.zhurko.de/ssh-key
+
+On a `MeshiAccount`, written by the API: who made the key in the
+account's Secret `<name>-ssh`, and its fingerprint:
+`generated SHA256:...` for a key meshi made, `given SHA256:...` for a
+key someone pasted. The API writes it whenever it writes a key into
+`<name>-ssh` and removes it when the account stops naming that Secret.
+`status.ssh.generated` is `true` only when the annotation says
+`generated` with the fingerprint of the key in the Secret, so a key put
+into the Secret with kubectl shows as not generated. A change of the
+annotation wakes the account controller, which updates `status.ssh`.
+Do not change it.
+
 ### meshi.zhurko.de/host-labels
 
 On a `MeshiHost`, kept by the sync worker: the label keys it put on the
@@ -1415,20 +1454,21 @@ stringData:
 ### Secrets the API creates
 
 When an account is created or changed through the API or the UI with
-the credentials, the key or the password themselves, the API creates
-the Secrets:
+the credentials, the key or the password themselves, or with inspection
+and no key (meshi makes one), the API creates the Secrets:
 
 | Secret | Type | Holds |
 |---|---|---|
 | `<account>-credentials` | `Opaque` | the credentials |
-| `<account>-ssh` | `kubernetes.io/ssh-auth` | the SSH private key |
+| `<account>-ssh` | `kubernetes.io/ssh-auth` | the SSH private key: one you sent, or an Ed25519 key meshi made, in OpenSSH form, with the comment `meshi:<namespace>/<account>` |
 | `<account>-ssh-password` | `kubernetes.io/basic-auth` | the SSH password, under `password` |
 
 All are labeled as [above](#labels-of-secrets-the-api-creates) and
 owned by the account. Changing the credentials through the API
 replaces the settings it sends in `<account>-credentials` and keeps a
 `url` set there with kubectl; a new key or password replaces the data
-of `<account>-ssh` or `<account>-ssh-password`. Removing or moving the
+of `<account>-ssh` or `<account>-ssh-password`, and so does a new key
+(`POST /api/v1/accounts/<namespace>/<name>/ssh-key`). Removing or moving the
 inspection settings, the key or the password deletes `<account>-ssh`
 or `<account>-ssh-password`, the Secrets the API made, and never the
 credentials Secret, even when the inspection named it. An account that
@@ -1583,7 +1623,7 @@ shows a line and says what is never recorded.
 | `requestID` | the request's ID, 16 hexadecimal digits; error pages show it as the reference |
 | `target` | `kind` (`MeshiUser`, `MeshiRoleBinding`, `MeshiSession`, `MeshiAccount`, `MeshiHost`, `Secret`, `Provider`), `namespace`, `name` |
 | `reason` | a code, or the reason a person gave |
-| `details` | more facts, never a secret: `method`, `provider`, `count`, a binding before and after; for `api.write`, a host action's `action`, `force` and `params`, and an account's `sshKey` and `password` (`set`, `replaced`, `removed`) and `account` |
+| `details` | more facts, never a secret: `method`, `provider`, `count`, a binding before and after; for `api.write`, a host action's `action`, `force` and `params`, and an account's `sshKey` (`set`, `generated`, `replaced`, `rotated`, `removed`) and `password` (`set`, `replaced`, `removed`) and `account` |
 
 | Event | When |
 |---|---|
@@ -1628,7 +1668,7 @@ shows a line and says what is never recorded.
 | `bootstrap.used` | it was used |
 | `bootstrap.expired` | it expired unused |
 | `access.denied` | a `403`, and a `404` for a namespace the caller cannot read, with permission, namespace and path; CSRF refusals at most 10 per address and minute, then a count |
-| `api.write` | a write to accounts and hosts, done or not: method, path, target, status. An archive's `reason` is the reason the person gave; a refused one has the error code. For a host action, its `action`, `force` and `params` in `details`. For an account's inspection, `sshKey` and `password` (`set`, `replaced`, `removed`, never a value) in `details`, and `account` (its namespace and name) when it is created with inspection settings. |
+| `api.write` | a write to accounts and hosts, done or not: method, path, target, status. An archive's `reason` is the reason the person gave; a refused one has the error code. For a host action, its `action`, `force` and `params` in `details`. For an account's inspection, `sshKey` (`set`, `generated`, `replaced`, `removed`) and `password` (`set`, `replaced`, `removed`) in `details`, never a value, and `account` (its namespace and name) when it is created with inspection settings. A new key (`POST .../ssh-key`) records `sshKey: rotated` when it replaced the key in `<name>-ssh`, else `sshKey: generated`. |
 | `api.read` | a read, with `audit.reads: true` only |
 
 ## Metrics

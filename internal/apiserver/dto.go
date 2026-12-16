@@ -11,12 +11,14 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/crypto/ssh"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/auth/authz"
+	"github.com/ofzhur/meshi/internal/sshkey"
 )
 
 // The API's objects (docs/api.md). Unknown objects and times are null;
@@ -232,6 +234,7 @@ type Account struct {
 	CredentialsSecret string             `json:"credentialsSecret"`
 	HostLabels        map[string]string  `json:"hostLabels"`
 	Inspection        *AccountInspection `json:"inspection"`
+	SSH               *AccountSSH        `json:"ssh"`
 	Ready             bool               `json:"ready"`
 	Synced            bool               `json:"synced"`
 	Message           string             `json:"message"`
@@ -254,6 +257,16 @@ type AccountInspection struct {
 	User                 string `json:"user"`
 	Port                 int32  `json:"port"`
 	Auto                 bool   `json:"auto"`
+}
+
+// AccountSSH is the public half of an account's SSH key and its
+// fingerprints, or why it could not be read; never the private half.
+type AccountSSH struct {
+	PublicKey         string `json:"publicKey"`
+	FingerprintSHA256 string `json:"fingerprintSHA256"`
+	FingerprintMD5    string `json:"fingerprintMD5"`
+	Generated         bool   `json:"generated"`
+	Message           string `json:"message"`
 }
 
 // Defaults of an account's inspection.
@@ -420,8 +433,49 @@ func NewAccount(a *v1alpha1.MeshiAccount, defaultSyncInterval time.Duration) Acc
 		if out.Inspection.Port == 0 {
 			out.Inspection.Port = defaultInspectionPort
 		}
+		// the key the sync worker last read; none once no key Secret is
+		// named, whatever an older status says
+		if st := a.Status.SSH; st != nil && in.SSHKeyRef != nil {
+			out.SSH = statusSSH(a, st)
+		}
 	}
 	return out
+}
+
+// statusSSH is the account's status.ssh as the API shows it. The line
+// and both fingerprints are worked out again from the one key its
+// publicKey holds (sshkey.Describe), never taken from the status as
+// they are, so that the fingerprints shown are always those of the line
+// the UI's copy button copies. A publicKey that is not exactly one key
+// shows as nil, and so does a generated key the account no longer
+// names (staleGeneratedKey). A message comes alone.
+func statusSSH(a *v1alpha1.MeshiAccount, st *v1alpha1.AccountSSH) *AccountSSH {
+	if st.Message != "" {
+		return &AccountSSH{Message: st.Message}
+	}
+	pub, _, _, rest, err := ssh.ParseAuthorizedKey([]byte(st.PublicKey))
+	if err != nil || strings.TrimSpace(string(rest)) != "" {
+		return nil
+	}
+	if st.Generated && staleGeneratedKey(a, pub) {
+		return nil
+	}
+	d := sshkey.Describe(pub, a.Namespace, a.Name)
+	return &AccountSSH{PublicKey: d.Line, FingerprintSHA256: d.SHA256, FingerprintMD5: d.MD5, Generated: st.Generated}
+}
+
+// staleGeneratedKey says whether pub, the key of a status.ssh that says
+// generated, is not the key meshi made that the account names: sshKeyRef
+// names another Secret than <account>-ssh, or the ssh-key annotation
+// does not say generated with pub's fingerprint. Each key the API
+// writes into <account>-ssh changes that annotation, and moving off the
+// Secret removes it, so such a status is one the account controller
+// read before the change and has not read again yet (or one written by
+// someone else than meshi). A key changed with kubectl is not generated
+// and shows as it is.
+func staleGeneratedKey(a *v1alpha1.MeshiAccount, pub ssh.PublicKey) bool {
+	return a.Spec.Inspection == nil || refName(a.Spec.Inspection.SSHKeyRef) != sshkey.SecretName(a.Name) ||
+		a.Annotations[v1alpha1.AnnotationSSHKey] != sshkey.Annotation(true, pub)
 }
 
 // effectiveSyncInterval is the account's sync interval, or the default.

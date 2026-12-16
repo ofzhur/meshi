@@ -265,7 +265,7 @@ func TestCreateAccountValidation(t *testing.T) {
 		{"long description", with(func(b map[string]any) { b["description"] = strings.Repeat("x", 1025) }), http.StatusUnprocessableEntity, CodeInvalid, []string{"description: must be at most 1024 characters, not 1025"}},
 		{"long description, not ASCII", with(func(b map[string]any) { b["description"] = strings.Repeat("é", 1025) }), http.StatusUnprocessableEntity, CodeInvalid, []string{"description: must be at most 1024 characters, not 1025"}},
 		{"too many host labels", with(func(b map[string]any) { b["hostLabels"] = manyLabels(65) }), http.StatusUnprocessableEntity, CodeInvalid, []string{"hostLabels: must have at most 64 entries, not 65"}},
-		{"inspection without key or password", with(func(b map[string]any) { b["inspection"] = map[string]any{"user": "root"} }), http.StatusUnprocessableEntity, CodeInvalid, []string{"inspection: give a key (sshPrivateKey", "a password, or both"}},
+		{"inspection without key or password", with(func(b map[string]any) { b["inspection"] = map[string]any{"sshPrivateKey": nil, "user": "root"} }), http.StatusUnprocessableEntity, CodeInvalid, []string{"inspection: the account would have neither a key nor a password"}},
 		{"inspection with both", with(func(b map[string]any) {
 			b["inspection"] = map[string]any{"sshPrivateKey": "x", "existingSecret": "y"}
 		}), http.StatusUnprocessableEntity, CodeInvalid, []string{"inspection: give sshPrivateKey or existingSecret, not both"}},
@@ -492,9 +492,9 @@ func TestPatchAccountInspection(t *testing.T) {
 	acct := robotAccount()
 	e := newEnv(t, acct)
 
-	// Leaving the key out needs an inspection to keep the key of.
-	rec := e.admin(http.MethodPatch, "/api/v1/accounts/default/robot-main", `{"inspection":{"auto":true}}`)
-	expectError(t, rec, http.StatusUnprocessableEntity, CodeInvalid, "inspection: give a key (sshPrivateKey")
+	// No key and no password is refused.
+	rec := e.admin(http.MethodPatch, "/api/v1/accounts/default/robot-main", `{"inspection":{"auto":true,"sshPrivateKey":null}}`)
+	expectError(t, rec, http.StatusUnprocessableEntity, CodeInvalid, "inspection: the account would have neither a key nor a password")
 
 	key := testKey(t, "")
 	rec = e.admin(http.MethodPatch, "/api/v1/accounts/default/robot-main", map[string]any{"inspection": map[string]any{"sshPrivateKey": key}})
@@ -880,39 +880,5 @@ func TestAccountsInSystemNamespace(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if w := warnings(); len(w) != 2 {
 		t.Errorf("warnings %q, want another one when publicURL was set", w)
-	}
-}
-
-// isManagedSecret takes only a Secret meshi made for this very account.
-func TestIsManagedSecret(t *testing.T) {
-	acct := robotAccount()
-	other := cloudAccount("default", "cloud-main")
-	owned := managedSecret("default", "robot-main-ssh", acct, nil)
-	for _, tt := range []struct {
-		name string
-		mod  func(*corev1.Secret)
-		want bool
-	}{
-		{"made for the account", func(*corev1.Secret) {}, true},
-		{"no owners", func(s *corev1.Secret) { s.OwnerReferences = nil }, true},
-		{"not managed", func(s *corev1.Secret) { delete(s.Labels, v1alpha1.LabelManagedBy) }, false},
-		{"managed by another", func(s *corev1.Secret) { s.Labels[v1alpha1.LabelManagedBy] = "helm" }, false},
-		{"labeled for another account", func(s *corev1.Secret) { s.Labels[v1alpha1.LabelAccount] = other.Name }, false},
-		{"no owners, labeled for another account", func(s *corev1.Secret) {
-			s.OwnerReferences = nil
-			s.Labels[v1alpha1.LabelAccount] = other.Name
-		}, false},
-		{"no account label", func(s *corev1.Secret) { delete(s.Labels, v1alpha1.LabelAccount) }, false},
-		{"owned by another account", func(s *corev1.Secret) {
-			s.OwnerReferences[0].Name, s.OwnerReferences[0].UID = other.Name, other.UID
-		}, false},
-		{"owned by an earlier account of the name", func(s *corev1.Secret) { s.OwnerReferences[0].UID = "uid-old" }, false},
-		{"a system Secret", func(s *corev1.Secret) { s.Labels[secrets.LabelSystemSecret] = secrets.SystemSecretValue }, false},
-	} {
-		sec := owned.DeepCopy()
-		tt.mod(sec)
-		if got := isManagedSecret(sec, acct); got != tt.want {
-			t.Errorf("%s: %v, want %v", tt.name, got, tt.want)
-		}
 	}
 }

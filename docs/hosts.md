@@ -771,8 +771,10 @@ inspection reads the server itself.
 
 ### Getting facts over SSH
 
-1. Give the account inspection settings: a Secret with an SSH private
-   key without a passphrase (key `ssh-privatekey`), a Secret with a
+1. Give the account inspection settings: a key meshi makes (the
+   default for an account added in the UI or the API; its public half
+   is on the account's card), or a Secret with an SSH private key
+   without a passphrase (key `ssh-privatekey`), a Secret with a
    password (key `password`), or both, and the account's
    `spec.inspection` naming them, with the login user (`root` by
    default) and port (22). Authorize the matching public key for that

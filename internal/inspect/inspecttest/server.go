@@ -82,7 +82,10 @@ type Server struct {
 	hostSigner ssh.Signer
 	certSigner ssh.Signer
 	hostKey    string
-	password   string
+	// keys are the keys the server lets in besides ClientSigner's
+	// (Authorize), in their wire form.
+	keys     [][]byte
+	password string
 	// secondFactor is a second keyboard-interactive prompt after the
 	// password, which no answer satisfies; "": none.
 	secondFactor string
@@ -204,6 +207,15 @@ func (s *Server) SetPassword(password string) {
 	s.cfg = s.config()
 }
 
+// Authorize lets key in as well as ClientSigner's: a key meshi made for
+// an account, say. New connections see it.
+func (s *Server) Authorize(key ssh.PublicKey) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.keys = append(s.keys, key.Marshal())
+	s.cfg = s.config()
+}
+
 // SetMethods makes the server offer only these login methods
 // (MethodPublicKey, MethodPassword, MethodKeyboardInteractive), of those
 // it has a credential for; none: every one. New connections see it.
@@ -248,16 +260,16 @@ func (s *Server) attempt(method string, accepted bool) {
 }
 
 // config is the server's configuration with its host keys and login
-// methods: ClientSigner's key, and the password when there is one;
-// s.mu is held.
+// methods: ClientSigner's key and those Authorize added, and the
+// password when there is one; s.mu is held.
 func (s *Server) config() *ssh.ServerConfig {
-	allowed := s.ClientSigner.PublicKey().Marshal()
+	allowed := append([][]byte{s.ClientSigner.PublicKey().Marshal()}, s.keys...)
 	password, second := s.password, s.secondFactor
 	refused := errors.New("refused")
 	cfg := &ssh.ServerConfig{}
 	if s.offers(MethodPublicKey) {
 		cfg.PublicKeyCallback = func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			ok := string(key.Marshal()) == string(allowed)
+			ok := slices.ContainsFunc(allowed, func(k []byte) bool { return string(k) == string(key.Marshal()) })
 			s.attempt(MethodPublicKey, ok)
 			if !ok {
 				return nil, refused

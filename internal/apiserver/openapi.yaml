@@ -200,10 +200,19 @@ paths:
         (labeled `meshi.zhurko.de/managed-by: meshi` and
         `meshi.zhurko.de/account: <name>`, owned by the account), then the
         account. With `inspection.sshPrivateKey` it creates `<name>-ssh`
-        (type `kubernetes.io/ssh-auth`) likewise, and with
-        `inspection.password` `<name>-ssh-password` (type
-        `kubernetes.io/basic-auth`, key `password`). The answer never holds
-        the key or the password. Refused with 422: an
+        (type `kubernetes.io/ssh-auth`) likewise; with `inspection` whose
+        `sshPrivateKey` is left out or "" and without
+        `inspection.existingSecret`, it generates an Ed25519 key for the
+        account into `<name>-ssh` (`sshPrivateKey: null` means no key, for
+        an account with a password only); and with `inspection.password`
+        it creates `<name>-ssh-password` (type `kubernetes.io/basic-auth`,
+        key `password`). A key it writes sets the account's annotation
+        `meshi.zhurko.de/ssh-key` (`generated SHA256:...` or `given
+        SHA256:...`), and the audit event `api.write` records `sshKey:
+        generated` or `sshKey: set`. The answer's `ssh` is the public half
+        of that key (of an `existingSecret`, read now; null while it is not
+        there), never the private half, and the answer never holds the
+        password. A Secret of one of those names that is there is 409. Refused with 422: an
         `existingSecret` or `inspection.existingSecret` that names a Secret
         meshi writes for itself (label `meshi.zhurko.de/system-secret`),
         and, while sign-in sessions are on, an account in meshi's own
@@ -268,17 +277,28 @@ paths:
         `inspection` sets, replaces or removes the key and the password:
         a new `sshPrivateKey` or `password` is written into the account's
         `<name>-ssh` or `<name>-ssh-password` Secret, `null` removes it
-        (and deletes that Secret when the API made it), and leaving it out
-        keeps it. The account must keep a key or a password, or turn
-        inspection off (`inspection: null`). The audit event `api.write`
-        records `sshKey` and `password` as `set`, `replaced` or `removed`,
+        (and deletes that Secret when the API made it, a key meshi
+        generated with it), and leaving it out keeps it. `inspection` for
+        an account that has none follows create's rule: a key left out
+        and no `existingSecret` gets a key meshi generates. The account
+        must keep a key or a password, or turn inspection off
+        (`inspection: null`). A key written into `<name>-ssh` sets the
+        annotation `meshi.zhurko.de/ssh-key` (`generated` or `given` and
+        its SHA256 fingerprint); the annotation goes when the account no
+        longer names `<name>-ssh`. The answer's `ssh` is the key the
+        request wrote or named (an `existingSecret`, read now; null while
+        it is not there), never the one before. The audit event `api.write`
+        records `sshKey` as `set`, `generated`, `replaced` or `removed` and
+        `password` as `set`, `replaced` or `removed`,
         never a value. An `inspection.existingSecret` that names a Secret
         meshi writes for itself is refused with 422. A Secret of those
         names (or the credentials Secret) that the API did not make is
         409, checked before the request writes any Secret, so a 409
         changes nothing. A new `password` for an account whose
         `passwordRef` names a Secret of its own (any name) is 409 as
-        well: change the password in that Secret with kubectl.
+        well: change the password in that Secret with kubectl. A key
+        that another write replaced in `<name>-ssh` before the account
+        named it is 409 too, and the account stays as it was.
       x-meshi-permission: accounts.write
       security:
         - bearer: []
@@ -365,6 +385,54 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /api/v1/accounts/{namespace}/{name}/ssh-key:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Name"
+    post:
+      operationId: newAccountSSHKey
+      tags: [accounts]
+      summary: Make a new key for the account.
+      description: |
+        No body. meshi generates an Ed25519 key and writes it into the
+        account's Secret `<name>-ssh` (created, owned by the account, when
+        it is not there), sets the annotation `meshi.zhurko.de/ssh-key` to
+        `generated SHA256:...`, and points `inspection.sshKeyRef` at
+        `<name>-ssh` where it named no key (a password only) or a Secret of
+        the account's own, which stays as it is. Servers that hold the key
+        before keep it: they no longer let meshi in by key until the new
+        public key is in their `authorized_keys`, and meshi removes nothing
+        from them. The answer's `ssh` is the new key's public half. The
+        audit event `api.write` records `sshKey: rotated` when the data of
+        `<name>-ssh` was replaced, else `sshKey: generated`. 422 for an
+        account without inspection settings (turn SSH on first); 409 when
+        a Secret `<name>-ssh` is there that meshi does not manage, and when
+        another key went into `<name>-ssh` before the account named the
+        new one (the account stays as it was).
+      x-meshi-permission: accounts.write
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      responses:
+        "200":
+          description: The account with its new key.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Invalid"
         "500":
           $ref: "#/components/responses/Internal"
   /api/v1/hosts:
@@ -3414,9 +3482,31 @@ components:
           type: integer
         auto:
           type: boolean
+    AccountSSH:
+      type: object
+      description: The public half of the account's SSH key and its fingerprints, or why it could not be read; never the private half.
+      required: [publicKey, fingerprintSHA256, fingerprintMD5, generated, message]
+      properties:
+        publicKey:
+          type: string
+          description: The public key as one authorized_keys line, without options; its comment is meshi:<namespace>/<name>. "" when it could not be read.
+          example: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJPphGimEHK50dSB7Wo+UdlHuO2EB3In5JIRsQvbKO25 meshi:default/robot-main
+        fingerprintSHA256:
+          type: string
+          example: SHA256:Go0Lc+ji1AhDLyaxkv1CW6wioG6Sn60JT7bz69XSoCE
+        fingerprintMD5:
+          type: string
+          description: As Hetzner Robot shows keys.
+          example: 0f:d0:d5:3a:30:3c:ac:6a:46:03:3e:bd:d6:3d:ed:16
+        generated:
+          type: boolean
+          description: meshi made the key (it is in <name>-ssh, managed by meshi, and the annotation meshi.zhurko.de/ssh-key says generated with this key's fingerprint).
+        message:
+          type: string
+          description: Why the key could not be read (its Secret is not there, is one meshi writes for itself, has no ssh-privatekey, or holds no usable key); "" when it was read.
     Account:
       type: object
-      required: [namespace, name, type, description, paused, syncInterval, credentialsSecret, hostLabels, inspection,
+      required: [namespace, name, type, description, paused, syncInterval, credentialsSecret, hostLabels, inspection, ssh,
         ready, synced, message, lastSyncTime, lastSyncAttempt, lastSyncError, hosts, capabilities, conditions, createdAt]
       properties:
         namespace:
@@ -3442,6 +3532,18 @@ components:
           description: null when not configured.
           oneOf:
             - $ref: "#/components/schemas/AccountInspection"
+            - type: "null"
+        ssh:
+          description: |
+            The account's SSH key as meshi last read it (status.ssh), its
+            line and fingerprints worked out again from the one key in
+            status.ssh.publicKey; in the answer of a request that wrote or
+            named a key, that key. null without a key Secret, and while
+            meshi has not read it yet: also while status.ssh still shows a
+            key meshi made that the account no longer names, and when its
+            publicKey is not exactly one key.
+          oneOf:
+            - $ref: "#/components/schemas/AccountSSH"
             - type: "null"
         ready:
           type: boolean
@@ -3482,16 +3584,19 @@ components:
       description: |
         A key, a password or both (neither is refused with 422). The key:
         sshPrivateKey (the API checks it parses and stores it in the Secret
-        <name>-ssh) or existingSecret (a Secret holding the key under
-        ssh-privatekey). The password: password (stored in the Secret
-        <name>-ssh-password). With both, meshi tries the key first. In a
-        patch of an account that has inspection settings, leaving a key or
-        the password out (or "") keeps it, and null removes it; the account
-        must keep one of them.
+        <name>-ssh), existingSecret (a Secret holding the key under
+        ssh-privatekey), or, for an account without inspection settings
+        (create, or a patch that adds them), neither: meshi generates an
+        Ed25519 key into <name>-ssh. sshPrivateKey null there means no key
+        (a password is then required). The password: password (stored in
+        the Secret <name>-ssh-password). With both, meshi tries the key
+        first. In a patch of an account that has inspection settings,
+        leaving a key or the password out (or "") keeps it, and null
+        removes it; the account must keep one of them.
       properties:
         sshPrivateKey:
           type: [string, "null"]
-          description: A private key without a passphrase, OpenSSH or PEM; null removes the key (patch).
+          description: A private key without a passphrase, OpenSSH or PEM. Left out or "" for an account without inspection settings, meshi generates one; null means no key (create) or removes it (patch).
         existingSecret:
           type: string
         password:

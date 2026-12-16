@@ -298,6 +298,7 @@ var apiRoutes = []route{
 	apiRoute(http.MethodPatch, "/api/v1/accounts/{namespace}/{name}", authz.AccountsWrite, func(s *Server) apiHandler { return s.handlePatchAccount }),
 	apiRoute(http.MethodDelete, "/api/v1/accounts/{namespace}/{name}", authz.AccountsWrite, func(s *Server) apiHandler { return s.handleDeleteAccount }),
 	apiRoute(http.MethodPost, "/api/v1/accounts/{namespace}/{name}/sync", authz.AccountsSync, func(s *Server) apiHandler { return s.handleSyncAccount }),
+	apiRoute(http.MethodPost, "/api/v1/accounts/{namespace}/{name}/ssh-key", authz.AccountsWrite, func(s *Server) apiHandler { return s.handleNewSSHKey }),
 	apiRoute(http.MethodGet, "/api/v1/hosts", authz.InventoryRead, func(s *Server) apiHandler { return s.handleListHosts }),
 	apiRoute(http.MethodGet, "/api/v1/hosts/{namespace}/{name}", authz.InventoryRead, func(s *Server) apiHandler { return s.handleGetHost }),
 	apiRoute(http.MethodPatch, "/api/v1/hosts/{namespace}/{name}", authz.HostsUpdate, func(s *Server) apiHandler { return s.handlePatchHost }),

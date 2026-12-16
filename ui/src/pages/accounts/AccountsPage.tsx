@@ -116,7 +116,10 @@ export function AccountsPage() {
       )}
 
       <AddAccountDialog open={adding} onClose={() => setAdding(false)} namespace={ns} />
-      <EditAccountDialog account={editing} onClose={() => setEditing(null)} />
+      <EditAccountDialog
+        account={editing && (items.find((a) => a.namespace === editing.namespace && a.name === editing.name) ?? editing)}
+        onClose={() => setEditing(null)}
+      />
       {deleting && (
         <ConfirmDialog
           open

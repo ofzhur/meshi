@@ -38,8 +38,9 @@ become a meshi provider.
   go to an archive, with their record and history, counted nowhere.
 - **Knows the hardware.** CPU, cores, memory and disks from the
   provider's API (Hetzner Cloud server types), from its product catalog
-  (Hetzner Robot), or read from the server itself over SSH with a key or
-  a password you provide (read-only commands).
+  (Hetzner Robot), or read from the server itself over SSH with a key
+  meshi makes for the account, or a key or a password you give
+  (read-only commands).
 - **Operates hosts.** Refresh, inspect, power on, power off, reboot,
   reset and set the reverse DNS of a server's addresses, from the UI,
   the API or a `kubectl annotate`. Every operation is recorded on the

@@ -506,6 +506,11 @@ both: at every sync the account's value replaces the host's.
   or removes the reverse DNS entry of one of the host's addresses.
   Renaming, rescue systems, reinstalling and cancelling it does not
   do.
+- **Make or replace an SSH key.** meshi makes a key for an account only
+  when someone turns SSH on for it through the API or the UI without a
+  key of their own, and a new key only when someone asks for one. It
+  never puts a key on a server or takes one off
+  ([SSH inspection](accounts.md#1-generate-a-key)).
 - **Touch what is yours.** Your labels, descriptions and maintenance
   flags, and Secrets you created, are left as they are. The one
   exception is a label whose key the account's `hostLabels` also sets:

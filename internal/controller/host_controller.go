@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/crypto/ssh"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -34,6 +33,7 @@ import (
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/inspect"
 	"github.com/ofzhur/meshi/internal/ispclient"
+	"github.com/ofzhur/meshi/internal/sshkey"
 )
 
 // Event reasons of the host controller.
@@ -527,14 +527,10 @@ func (r *HostReconciler) runInspection(ctx context.Context, h *v1alpha1.MeshiHos
 		return failed(fmt.Errorf("account %s has neither a key nor a password for inspections (spec.inspection.sshKeyRef, spec.inspection.passwordRef)", acct.Name))
 	}
 	target := inspect.Target{Address: address, Port: int(spec.Port), User: spec.User, PasswordToNewHostKey: spec.PasswordToNewHostKey}
-	if ref := spec.SSHKeyRef; ref != nil {
-		pem, key, err := r.inspectionSecret(ctx, acct.Namespace, ref.Name, v1alpha1.SSHPrivateKey)
+	if spec.SSHKeyRef != nil {
+		signer, _, err := sshkey.Load(ctx, r.APIReader, acct)
 		if err != nil {
 			return failed(err)
-		}
-		signer, err := ssh.ParsePrivateKey(pem)
-		if err != nil {
-			return failed(fmt.Errorf("the %s of secret %s is no usable private key (a key with a passphrase is not): %w", v1alpha1.SSHPrivateKey, key, err))
 		}
 		target.Signer = signer
 	}
@@ -602,9 +598,10 @@ func (r *HostReconciler) notCredentials(ctx context.Context, namespace, name str
 }
 
 // inspectionSecret reads the value under dataKey of a Secret an account
-// names for its inspection, through the API server (Secrets are not
-// cached), and refuses a Secret meshi writes for itself. Its errors name
-// the Secret and the key, never a value.
+// names for its inspection (the password; the key goes through
+// sshkey.Load), through the API server (Secrets are not cached), and
+// refuses a Secret meshi writes for itself. Its errors name the Secret
+// and the key, never a value.
 func (r *HostReconciler) inspectionSecret(ctx context.Context, namespace, name, dataKey string) ([]byte, types.NamespacedName, error) {
 	var secret corev1.Secret
 	key := types.NamespacedName{Namespace: namespace, Name: name}

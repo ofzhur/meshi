@@ -71,8 +71,11 @@ export const MAX_PASSWORD_BYTES = 1024;
 
 export interface InspectionForm {
   enabled: boolean;
-  /** paste a key, name an existing Secret, keep the account's key (edit), or none. */
-  keyMode: 'paste' | 'existing' | 'keep' | 'none';
+  /**
+   * let meshi make a key (new settings), paste a key, name an existing
+   * Secret, keep the account's key (edit), or none (password only).
+   */
+  keyMode: 'generate' | 'paste' | 'existing' | 'keep' | 'none';
   sshPrivateKey: string;
   existingSecret: string;
   /**
@@ -83,6 +86,8 @@ export interface InspectionForm {
   /** Write-only: never filled from the account. */
   password: string;
   passwordToNewHostKey: boolean;
+  /** The account has inspection settings (edit): a key left out of the request is kept. */
+  saved: boolean;
   /** The account has a key, a password (edit): what "none" and "remove" take away. */
   keySaved: boolean;
   passwordSaved: boolean;
@@ -91,14 +96,16 @@ export interface InspectionForm {
   auto: boolean;
 }
 
+/** New settings: on, with a key meshi makes, not automatic. */
 export const emptyInspection = (): InspectionForm => ({
-  enabled: false,
-  keyMode: 'paste',
+  enabled: true,
+  keyMode: 'generate',
   sshPrivateKey: '',
   existingSecret: '',
   passwordMode: 'set',
   password: '',
   passwordToNewHostKey: false,
+  saved: false,
   keySaved: false,
   passwordSaved: false,
   user: 'root',
@@ -108,11 +115,11 @@ export const emptyInspection = (): InspectionForm => ({
 
 /** The form of an account's saved inspection settings (edit): the key and password kept, never shown. */
 export function inspectionFormOf(saved: AccountInspection | null): InspectionForm {
-  if (!saved) return { ...emptyInspection(), enabled: true };
+  if (!saved) return emptyInspection();
   return {
     ...emptyInspection(),
-    enabled: true,
     keyMode: saved.sshKeySecret ? 'keep' : 'none',
+    saved: true,
     keySaved: Boolean(saved.sshKeySecret),
     passwordMode: saved.passwordSet ? 'keep' : 'set',
     passwordSaved: saved.passwordSet,
@@ -123,7 +130,7 @@ export function inspectionFormOf(saved: AccountInspection | null): InspectionFor
   };
 }
 
-/** Whether the settings end with a key. */
+/** Whether the settings end with a key: one meshi makes counts. */
 export function hasKey(f: InspectionForm): boolean {
   return f.keyMode !== 'none';
 }
@@ -169,13 +176,15 @@ export function checkInspection(f: InspectionForm): Record<string, string> {
 
 /**
  * The request of checked settings. A key or password kept is left out,
- * one taken away is null (the API keeps what a patch leaves out).
+ * one taken away is null (the API keeps what a patch leaves out). New
+ * settings leave the key out for a key meshi makes and send null for
+ * none.
  */
 export function inspectionInput(f: InspectionForm): InspectionInput {
   const out: InspectionInput = { user: f.user.trim() || 'root', port: Number(f.port || '22'), auto: f.auto };
   if (f.keyMode === 'paste') out.sshPrivateKey = f.sshPrivateKey.trim() + '\n';
   if (f.keyMode === 'existing') out.existingSecret = f.existingSecret.trim();
-  if (f.keyMode === 'none' && f.keySaved) out.sshPrivateKey = null;
+  if (f.keyMode === 'none' && (f.keySaved || !f.saved)) out.sshPrivateKey = null;
   // The password as typed: spaces at its ends are part of it.
   if (f.passwordMode === 'set' && f.password !== '') out.password = f.password;
   if (f.passwordMode === 'remove') out.password = null;

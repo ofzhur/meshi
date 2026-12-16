@@ -2,7 +2,7 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { CircleAlert } from 'lucide-react';
+import { CircleAlert, TriangleAlert } from 'lucide-react';
 import { useId, useState } from 'react';
 import { ApiError, errorMessage } from '../../api/client';
 import { usePatchAccount, useProviderTypes } from '../../api/queries';
@@ -26,6 +26,7 @@ import {
   type InspectionForm,
 } from './accountForm';
 import { CredentialFields, InspectionFields, RadioRow } from './fields';
+import { SSHKeyBlock } from './SSHKey';
 
 type InspectionMode = 'keep' | 'change' | 'remove';
 
@@ -41,6 +42,10 @@ function sameMap(a: Record<string, string>, b: Record<string, string>): boolean 
   return ka.length === Object.keys(b).length && ka.every((k) => a[k] === b[k]);
 }
 
+/**
+ * Edits an account. The account may change while the dialog is open (a
+ * new SSH key): what it shows follows, the form keeps what was entered.
+ */
 export function EditAccountDialog({ account, onClose }: { account: Account | null; onClose: () => void }) {
   if (!account) return null;
   return <EditAccount account={account} onClose={onClose} />;
@@ -99,6 +104,12 @@ function EditAccount({ account, onClose }: { account: Account; onClose: () => vo
     }
     return { patch: p, problems };
   };
+
+  // A save that deletes or replaces the key meshi made: servers that hold
+  // its public half no longer let meshi in by key.
+  const dropsGeneratedKey =
+    Boolean(account.ssh?.generated) &&
+    (inspMode === 'remove' || (inspMode === 'change' && ['paste', 'existing', 'none'].includes(insp.keyMode)));
 
   const submit = () => {
     const { patch: body, problems } = buildPatch();
@@ -207,6 +218,14 @@ function EditAccount({ account, onClose }: { account: Account; onClose: () => vo
           <p className="-mt-2 text-xs text-muted" data-testid="inspection-now">
             {account.inspection ? `Now: ${inspectionSummary(account.inspection)}.` : 'Not set up.'}
           </p>
+          <SSHKeyBlock
+            account={account}
+            canWrite
+            onNewKey={() =>
+              // The account has a key now: "No key" would take it away.
+              setInsp((f) => (f.keySaved ? f : { ...f, keySaved: true, keyMode: f.keyMode === 'none' ? 'keep' : f.keyMode }))
+            }
+          />
           <RadioRow
             name={`${id}-insp`}
             label="SSH inspection"
@@ -224,6 +243,17 @@ function EditAccount({ account, onClose }: { account: Account; onClose: () => vo
           {inspMode === 'remove' && (
             <p className="text-xs text-muted">
               The inspection settings go; the key and password Secrets meshi made for the account are deleted.
+            </p>
+          )}
+          {dropsGeneratedKey && (
+            <p
+              data-testid="generated-key-warning"
+              className="flex items-start gap-1.5 rounded-md bg-amber-50 px-2 py-1.5 text-xs text-amber-900 dark:bg-amber-500/10 dark:text-amber-200"
+            >
+              <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+              <span>
+                The key meshi made is deleted or replaced when you save. Servers that hold it no longer let meshi in by key.
+              </span>
             </p>
           )}
         </section>

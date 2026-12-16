@@ -605,7 +605,48 @@ the account:
 | `the password of secret default/robot-main-root-password is empty` | The Secret's `password` holds only a line break. | Store the password. |
 
 The API refuses a key with a passphrase when you send it; a Secret you
-create yourself is checked only when an inspection reads it.
+create yourself is checked when an inspection reads it, and by the
+account controller, which says what is wrong in the account's
+`status.ssh` ([below](#the-account-shows-no-ssh-key-or-says-why-not)).
+
+### The server refuses meshi's new key
+
+After **New key…** (or `POST .../ssh-key`), inspections fail with
+`logging in as root: the server refused the key` (reason
+`LoginRefused`) on servers that have only the old public key: meshi
+logs in with the new key alone, and it removes nothing from the
+servers and adds nothing to them. Put the new public key (the
+account's card, or `status.ssh.publicKey`) into the user's
+`authorized_keys` on each server, and remove the old line. Compare the fingerprints: `ssh-keygen -lf
+~/.ssh/authorized_keys` on the server lists those of every key in the
+file, and the card shows the account's.
+
+The answer of the request, and so the card, shows the new key at once.
+The account's `status.ssh` shows it once the account controller has
+read it, usually within seconds; until then the card may say
+`reading the key…`, never the key meshi made before.
+
+### The account shows no SSH key, or says why not
+
+The account's card shows the public key of the Secret
+`spec.inspection.sshKeyRef` names, from `status.ssh`. `reading the key…`
+means the account controller has not read it yet: after a change to the
+account it does within seconds; a Secret you changed with kubectl shows
+after the account's next reconcile (within its sync interval; at once on
+**Sync now** or a change to its spec or annotations; a paused account's
+only on such a change or when it is resumed). `status.ssh.message` says why meshi cannot use the key:
+
+| `status.ssh.message` | Fix |
+|---|---|
+| `secret robot-main-ssh is not there` | Create it in the account's namespace, or correct `sshKeyRef`. |
+| `secret robot-main-ssh is one meshi writes for itself (label meshi.zhurko.de/system-secret); an account cannot use it` | Name a Secret of your own. |
+| `secret robot-main-ssh has no ssh-privatekey` | Store the key under `ssh-privatekey` ([SSH inspection](accounts.md#3-store-the-key-in-a-secret)). |
+| `the ssh-privatekey of secret robot-main-ssh is protected by a passphrase; meshi needs a key without one` | Store a key without a passphrase (`ssh-keygen -p -N '' -f ./meshi-inspect` removes it from a copy). |
+| `the ssh-privatekey of secret robot-main-ssh is no private key meshi can read (OpenSSH or PEM; ed25519, ECDSA or RSA)` | Store a private key in one of those forms, not the public one. |
+
+When meshi cannot read the Secret at all (it may not read Secrets in
+the namespace, or the API server is away), `status.ssh` stays as it
+was, and meshi's log says why.
 
 ### Auto inspection skips a host
 

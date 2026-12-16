@@ -27,7 +27,7 @@ wait for them:
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
-| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress (reverse DNS and SSH with a password done) |
+| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress (reverse DNS, SSH with a password and keys meshi generates done) |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
 | [Clusters in the UI](#clusters-in-the-ui) | creating and managing clusters in meshi's UI, once step 2 provisions | planned |
@@ -260,8 +260,9 @@ claims across namespaces.
 
 Planned after the [inventory fixes](#first-inventory-fixes), before
 [secrets in Vault](#then-secrets-in-vault) and [step
-2](#step-2-provisioning). Reverse DNS and SSH with a password are done;
-the rest is not built yet. Four changes to the inventory:
+2](#step-2-provisioning). Reverse DNS, SSH with a password and the keys
+meshi generates ([a key meshi makes](#os-installs-without-a-cluster))
+are done; the rest is not built yet. Four changes to the inventory:
 
 - a host becomes `Available` only after meshi has examined the server
   itself, its **acquisition**, through the ISP's rescue system and SSH,
@@ -394,10 +395,10 @@ inspections, later for acquisition through the running system:
   cannot, and one password for a whole account opens every server that
   has it.
 
-Left for later: meshi putting its own key on a server after a password
-login (an opt-in per account, with `from=` and `restrict`) comes with
-the keys meshi generates ([OS installs](#os-installs-without-a-cluster));
-rescue boots, which arm the rescue system with the account's key (given
+Left for later: meshi putting the key it generated for the account on a
+server after a password login (an opt-in per account, with `from=` and
+`restrict`) is still to come; it is for a key meshi generated only, not
+for one you give; rescue boots, which arm the rescue system with the account's key (given
 or generated) so that meshi needs no rescue password, come with
 acquisition through the rescue system.
 Many servers take no password logins, and the systems ump installs set
@@ -433,15 +434,17 @@ What changes:
   it then: the install holds it as a consumer, or a phase of its own
   does. Whether it stays held afterwards, while it runs the new system
   for you, is open.
-- **A key meshi makes, where you give none.** Today an account's SSH
-  key is one you make with `ssh-keygen` and store in a Secret, and
-  meshi never makes one ([SSH inspection](accounts.md#1-generate-a-key)).
-  For installations, and for acquisition, an account without a key gets
-  one that meshi generates: an Ed25519 key pair whose private half stays
-  in meshi's secret store (in Vault where [Vault](#then-secrets-in-vault)
-  is set up) and is never shown or logged, and whose public half is
-  shown on the account and put on the installed system like a key you
-  give. A key you give always wins.
+- **A key meshi makes, where you give none.** Done, through the API
+  and the UI ([SSH inspection](accounts.md#1-generate-a-key)): an
+  account added with SSH on and no key of your own gets an Ed25519 key
+  that meshi generates, in the Secret `<account>-ssh` (in Vault once
+  [Vault](#then-secrets-in-vault) is set up). Its private half is never
+  shown, logged or downloadable; its public half and fingerprints are
+  on the account's card and in `status.ssh`. A new key comes only when
+  someone asks for one. Accounts in GitOps and in the Helm chart name a
+  Secret of their own, and a key you give always wins. Installations
+  will put the public half on the installed system like a key you
+  give.
 - **Guarded more than a reset.** An installation erases every disk
   ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/concepts.md#L150)).
   It needs more than what `operator` holds for power actions (which
@@ -516,15 +519,16 @@ with its next ump version.
   account, next to the key ([SSH with a password](#ssh-with-a-password));
   a per-host override only if it is asked for.
 - **meshi's key after a password login**: answered: meshi keeps using
-  the password; an opt-in per account will put meshi's key on the
-  server once, recorded in the host's history, with the keys meshi
-  generates.
+  the password; an opt-in per account will put the key meshi generated
+  for the account on the server once, recorded in the host's history.
+  It is still to come, and only for a key meshi generated.
 - **After a standalone install**: held until someone releases it, or
   `Available` for clusters at once; who may release it; and does a
   release erase the disks, as step 2 asks too?
-- **Keys meshi generates**: one per account or one per host; how they
-  are rotated; and whether anyone may download the private half (an
-  `admin` right, recorded in the audit log) or only meshi uses it.
+- **Keys meshi generates**: answered: one Ed25519 key per account, a
+  new key only when someone asks for one (**New key…**, `POST
+  .../ssh-key`), and no download of the private half: only meshi uses
+  it ([SSH inspection](accounts.md#1-generate-a-key)).
 - **Who may install**: `admin` only, or a permission of its own that is
   given to chosen people per namespace?
 
@@ -535,7 +539,7 @@ with its next ump version.
 Planned, after [host acquisition and OS
 installs](#next-host-acquisition-and-os-installs). meshi keeps ISP
 credentials, SSH keys and passwords and its sign-in secrets in
-Kubernetes Secrets today, and the keys meshi generates will join them.
+Kubernetes Secrets today, the keys meshi generates included.
 Vault (HashiCorp Vault or OpenBao) becomes a second place for them.
 Where Vault is set up, it holds all of them: ISP credentials, SSH keys
 (yours and those meshi generates), SSH passwords, the sign-in secrets

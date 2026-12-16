@@ -61,6 +61,23 @@ const (
 	// account's hostLabels, so that it can remove those the account no
 	// longer has. Only the sync worker writes it.
 	AnnotationHostLabels = Domain + "/host-labels"
+	// AnnotationSSHKey on a MeshiAccount says who made the key the API
+	// last wrote into the account's Secret <account>-ssh, and which key
+	// that is: "generated SHA256:..." for a key meshi made, "given
+	// SHA256:..." for one somebody gave (the SHA256 fingerprint of its
+	// public half). The API writes it with every key it writes into that
+	// Secret and removes it when the account stops naming the Secret. A
+	// key is meshi's own only while the Secret is the one meshi manages
+	// for the account and its key has the fingerprint the annotation
+	// names after "generated" (internal/sshkey).
+	AnnotationSSHKey = Domain + "/ssh-key"
+)
+
+// Values of AnnotationSSHKey: the word, a space, the key's SHA256
+// fingerprint.
+const (
+	SSHKeyGenerated = "generated"
+	SSHKeyGiven     = "given"
 )
 
 // Condition types.
