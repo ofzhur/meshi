@@ -470,6 +470,20 @@ export function useSyncAccount() {
   });
 }
 
+/**
+ * Makes a new SSH key for an account. The answer carries the new key's
+ * public half; the list is not fetched again, as it would show the old
+ * key until the account controller reads the new one.
+ */
+export function useNewSSHKey() {
+  const api = useApi();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (account: HostRef) => api.newSSHKey(account.namespace, account.name),
+    onSuccess: (acct) => storeAccount(qc, acct),
+  });
+}
+
 export function useDeleteAccount() {
   const api = useApi();
   const qc = useQueryClient();

@@ -30,6 +30,7 @@ import (
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/auth/authz"
 	"github.com/ofzhur/meshi/internal/secrets"
+	"github.com/ofzhur/meshi/internal/sshkey"
 )
 
 // Limits of an account's fields.
@@ -65,9 +66,11 @@ type accountCreate struct {
 }
 
 // inspectionInput is an account's inspection settings in a request: a
-// key, a password or both. In a patch of an account that has inspection
-// settings, a key or password left out (or "") is kept, and null removes
-// it.
+// key, a password or both. Settings for an account that has none (a new
+// account, or a patch that adds them) with the key left out (or "") and
+// no existingSecret get a key meshi generates; sshPrivateKey null means
+// no key. In a patch of an account that has inspection settings, a key
+// or password left out (or "") is kept, and null removes it.
 type inspectionInput struct {
 	SSHPrivateKey        Optional[string] `json:"sshPrivateKey"`
 	ExistingSecret       string           `json:"existingSecret"`
@@ -84,6 +87,13 @@ func (in *inspectionInput) newKey() string {
 		return in.SSHPrivateKey.Value
 	}
 	return ""
+}
+
+// generates says whether the settings get a key meshi generates: old
+// (the account's settings before) are none, and the input neither gives
+// a key, names a Secret, nor says null.
+func (in *inspectionInput) generates(old *v1alpha1.InspectionSpec) bool {
+	return old == nil && !in.SSHPrivateKey.Null && in.newKey() == "" && in.ExistingSecret == ""
 }
 
 // newPassword is the password the input gives; "": none.
@@ -109,8 +119,8 @@ type accountPatch struct {
 func credentialsSecretName(account string) string { return account + "-credentials" }
 
 // sshSecretName is the name of the Secret the API makes for an account's
-// SSH key.
-func sshSecretName(account string) string { return account + "-ssh" }
+// SSH key, given or generated.
+func sshSecretName(account string) string { return sshkey.SecretName(account) }
 
 // sshPasswordSecretName is the name of the Secret the API makes for an
 // account's SSH login password.
@@ -293,8 +303,9 @@ func checkSecretName(p *problems, field, name string) {
 
 // checkInspection checks inspection settings. old are the settings a
 // patch changes (nil: a new account, or one without inspection): a key or
-// password the input leaves out is kept from them. The settings must end
-// with a key, a password or both. No message holds the password.
+// password the input leaves out is kept from them, and without them a
+// key left out is one meshi generates. The settings must end with a key,
+// a password or both. No message holds the password.
 func checkInspection(p *problems, in *inspectionInput, old *v1alpha1.InspectionSpec) {
 	key := in.newKey()
 	switch {
@@ -321,12 +332,15 @@ func checkInspection(p *problems, in *inspectionInput, old *v1alpha1.InspectionS
 	if old != nil {
 		oldKey, oldPassword = old.SSHKeyRef, old.PasswordRef
 	}
-	hasKey := key != "" || in.ExistingSecret != "" || (!in.SSHPrivateKey.Null && oldKey != nil)
+	hasKey := key != "" || in.ExistingSecret != "" || in.generates(old) || (!in.SSHPrivateKey.Null && oldKey != nil)
 	hasPassword := in.newPassword() != "" || (!in.Password.Null && oldPassword != nil)
 	if !hasKey && !hasPassword {
-		if in.SSHPrivateKey.Null || in.Password.Null {
+		switch {
+		case old == nil && in.SSHPrivateKey.Null:
+			p.add("inspection", "the account would have neither a key nor a password to log in with; give a password, or leave sshPrivateKey out for a key meshi makes")
+		case in.SSHPrivateKey.Null || in.Password.Null:
 			p.add("inspection", "the account would have neither a key nor a password to log in with; keep one, or turn inspection off (inspection: null)")
-		} else {
+		default:
 			p.add("inspection", "give a key (sshPrivateKey: a private key in OpenSSH or PEM form; existingSecret: a Secret holding it under %s), a password, or both", v1alpha1.SSHPrivateKey)
 		}
 	}
@@ -398,31 +412,6 @@ func secretChange(before, after string, written bool) string {
 // managedLabels are the labels of a Secret the API makes for an account.
 func managedLabels(account string) map[string]string {
 	return map[string]string{v1alpha1.LabelManagedBy: v1alpha1.ManagedByMeshi, v1alpha1.LabelAccount: v1alpha1.LabelValue(account)}
-}
-
-// isManagedSecret says whether a Secret is one meshi made for the
-// account, so that the API may replace or delete it: labeled managed-by
-// meshi, with the account label naming this account, without meshi's
-// system-secret label, and, when it has owners, owned by the account (its
-// UID too, when the account has one). A Secret labeled for another
-// account, or one without owners whose account label names another
-// account, is not.
-func isManagedSecret(sec *corev1.Secret, a *v1alpha1.MeshiAccount) bool {
-	if sec.Labels[v1alpha1.LabelManagedBy] != v1alpha1.ManagedByMeshi || isSystemSecret(sec) {
-		return false
-	}
-	if sec.Labels[v1alpha1.LabelAccount] != v1alpha1.LabelValue(a.Name) {
-		return false
-	}
-	if len(sec.OwnerReferences) == 0 {
-		return true
-	}
-	for _, ref := range sec.OwnerReferences {
-		if ref.Kind == "MeshiAccount" && ref.Name == a.Name && (a.UID == "" || ref.UID == a.UID) {
-			return true
-		}
-	}
-	return false
 }
 
 // isSystemSecret says whether a Secret is one meshi writes for itself
@@ -630,14 +619,22 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 		}
 	}
 	var inspection *v1alpha1.InspectionSpec
+	var key *newSSHKey
+	var annotations map[string]string
 	if in.Inspection != nil {
+		var err error
+		if key, err = keyOf(in.Inspection, nil, in.Namespace, in.Name); err != nil {
+			cleanup()
+			return err
+		}
 		keyName := in.Inspection.ExistingSecret
-		if key := in.Inspection.newKey(); key != "" {
+		if key != nil {
 			keyName = sshSecretName(in.Name)
-			if err := createSecret(sshSecret(in.Namespace, keyName, in.Name, key)); err != nil {
+			if err := createSecret(sshSecret(in.Namespace, keyName, in.Name, key.private)); err != nil {
 				cleanup()
 				return err
 			}
+			annotations = map[string]string{v1alpha1.AnnotationSSHKey: key.annotation()}
 		}
 		var passwordName string
 		if password := in.Inspection.newPassword(); password != "" {
@@ -650,11 +647,11 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 		inspection = inspectionSpec(in.Inspection, keyName, passwordName)
 		// the event's target has no name yet: the details name the account
 		setAuditDetails(w, map[string]string{"account": in.Namespace + "/" + in.Name})
-		auditSecretChanges(w, nil, inspection, in.Inspection)
+		auditSecretChanges(w, nil, inspection, in.Inspection, key)
 	}
 
 	acct := &v1alpha1.MeshiAccount{
-		ObjectMeta: metav1.ObjectMeta{Namespace: in.Namespace, Name: in.Name},
+		ObjectMeta: metav1.ObjectMeta{Namespace: in.Namespace, Name: in.Name, Annotations: annotations},
 		Spec: v1alpha1.MeshiAccountSpec{
 			Type:           v1alpha1.ProviderType(in.Type),
 			CredentialsRef: v1alpha1.SecretReference{Name: credName},
@@ -682,19 +679,87 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 		}
 	}
 	s.opts.Log.Info("account created", "account", acct.Namespace+"/"+acct.Name, "type", acct.Spec.Type, "by", principalOf(r))
+	if key != nil && key.generated {
+		s.opts.Log.Info("account SSH key generated", "account", acct.Namespace+"/"+acct.Name, "fingerprint", key.public.SHA256, "by", principalOf(r))
+	}
 	if inspection != nil && inspection.PasswordRef != nil {
 		s.opts.Log.Info("account SSH password set", "account", acct.Namespace+"/"+acct.Name, "by", principalOf(r))
 	}
-	writeJSON(w, http.StatusCreated, NewAccount(acct, s.opts.DefaultSyncInterval))
+	out := NewAccount(acct, s.opts.DefaultSyncInterval)
+	if inspection != nil && inspection.SSHKeyRef != nil {
+		out.SSH = s.answerSSH(ctx, acct, key)
+	}
+	writeJSON(w, http.StatusCreated, out)
 	return nil
 }
 
+// newSSHKey is a key a request writes into the account's Secret
+// <account>-ssh: one it gives (pasted) or one meshi generates.
+type newSSHKey struct {
+	private   []byte
+	public    sshkey.Public
+	pub       ssh.PublicKey
+	generated bool
+}
+
+// annotation is the account's meshi.zhurko.de/ssh-key for the key.
+func (k *newSSHKey) annotation() string { return sshkey.Annotation(k.generated, k.pub) }
+
+// keyOf is the key that settings write into <account>-ssh: the pasted
+// one, a generated one where they get one (old: the account's settings
+// before; nil for none), or nil where they write no key.
+func keyOf(in *inspectionInput, old *v1alpha1.InspectionSpec, ns, account string) (*newSSHKey, error) {
+	switch {
+	case in.newKey() != "":
+		signer, err := ssh.ParsePrivateKey([]byte(in.newKey()))
+		if err != nil {
+			// checked before: no key material in an answer
+			return nil, errInvalid("inspection.sshPrivateKey: is not an SSH private key meshi can read")
+		}
+		pub := signer.PublicKey()
+		return &newSSHKey{private: []byte(in.newKey()), pub: pub, public: sshkey.Describe(pub, ns, account)}, nil
+	case in.generates(old):
+		return generateKey(ns, account)
+	}
+	return nil, nil
+}
+
+// generateKey makes a new key for an account.
+func generateKey(ns, account string) (*newSSHKey, error) {
+	private, pub, err := sshkey.Generate(ns, account)
+	if err != nil {
+		return nil, fmt.Errorf("making a key for %s: %w", accountRef(ns, account), err)
+	}
+	return &newSSHKey{private: private, pub: pub, public: sshkey.Describe(pub, ns, account), generated: true}, nil
+}
+
+// answerSSH is the ssh of the answer to a request that wrote or changed
+// the account's key, so that it never shows the key before: the key the
+// request wrote, else the one the Secret sshKeyRef names (an
+// existingSecret, read now; nil when it is not there yet).
+func (s *Server) answerSSH(ctx context.Context, acct *v1alpha1.MeshiAccount, key *newSSHKey) *AccountSSH {
+	if key != nil {
+		return &AccountSSH{PublicKey: key.public.Line, FingerprintSHA256: key.public.SHA256, FingerprintMD5: key.public.MD5, Generated: key.generated}
+	}
+	_, info, err := sshkey.Load(ctx, s.reader, acct)
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil
+	case err != nil:
+		if msg := sshkey.Problem(err, refName(acct.Spec.Inspection.SSHKeyRef)); msg != "" {
+			return &AccountSSH{Message: msg}
+		}
+		return nil
+	}
+	return &AccountSSH{PublicKey: info.Public.Line, FingerprintSHA256: info.Public.SHA256, FingerprintMD5: info.Public.MD5, Generated: info.Generated}
+}
+
 // sshSecret is the Secret the API makes for an account's SSH key.
-func sshSecret(ns, name, account, key string) *corev1.Secret {
+func sshSecret(ns, name, account string, key []byte) *corev1.Secret {
 	return &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: managedLabels(account)},
 		Type:       corev1.SecretTypeSSHAuth,
-		Data:       map[string][]byte{v1alpha1.SSHPrivateKey: []byte(key)},
+		Data:       map[string][]byte{v1alpha1.SSHPrivateKey: key},
 	}
 }
 
@@ -709,9 +774,10 @@ func sshPasswordSecret(ns, name, account, password string) *corev1.Secret {
 }
 
 // auditSecretChanges records in the request's api.write event what it
-// did to the inspection's key and password (sshKey, password: set,
-// replaced or removed), never a value.
-func auditSecretChanges(w http.ResponseWriter, before, after *v1alpha1.InspectionSpec, in *inspectionInput) {
+// did to the inspection's key and password (sshKey: set, generated,
+// replaced or removed; password: set, replaced or removed), never a
+// value. key is the key the request writes; nil for none.
+func auditSecretChanges(w http.ResponseWriter, before, after *v1alpha1.InspectionSpec, in *inspectionInput, key *newSSHKey) {
 	ref := func(s *v1alpha1.InspectionSpec, key bool) string {
 		if s == nil {
 			return ""
@@ -722,8 +788,11 @@ func auditSecretChanges(w http.ResponseWriter, before, after *v1alpha1.Inspectio
 		return refName(s.PasswordRef)
 	}
 	details := map[string]string{}
-	wroteKey, wrotePassword := in != nil && in.newKey() != "", in != nil && in.newPassword() != ""
-	if c := secretChange(ref(before, true), ref(after, true), wroteKey); c != "" {
+	wrotePassword := in != nil && in.newPassword() != ""
+	if c := secretChange(ref(before, true), ref(after, true), key != nil); c != "" {
+		if c == "set" && key != nil && key.generated {
+			c = "generated"
+		}
 		details["sshKey"] = c
 	}
 	if c := secretChange(ref(before, false), ref(after, false), wrotePassword); c != "" {
@@ -806,11 +875,18 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 		oldKey, oldPassword = refName(oldInspection.SSHKeyRef), refName(oldInspection.PasswordRef)
 	}
 	var ii *inspectionInput
+	// the key the request writes into <account>-ssh: pasted, or one meshi
+	// generates for settings that add inspection
+	var key *newSSHKey
 	if in.Inspection.HasValue() {
 		ii = &in.Inspection.Value
+		var err error
+		if key, err = keyOf(ii, oldInspection, acct.Namespace, acct.Name); err != nil {
+			return err
+		}
 		var keyName string
 		switch {
-		case ii.newKey() != "":
+		case key != nil:
 			keyName = sshSecretName(acct.Name)
 		case ii.ExistingSecret != "":
 			keyName = ii.ExistingSecret
@@ -835,7 +911,7 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 			return err
 		}
 	}
-	if ii != nil && ii.newKey() != "" {
+	if key != nil {
 		if err := s.checkManagedSecret(ctx, acct, sshSecretName(acct.Name), keyAdvice); err != nil {
 			return err
 		}
@@ -856,7 +932,7 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 	// Recorded before the writes: a request that fails part of the way
 	// still says what it set out to change.
 	if in.Inspection.Set {
-		auditSecretChanges(w, oldInspection, newInspection, ii)
+		auditSecretChanges(w, oldInspection, newInspection, ii, key)
 	}
 
 	if in.Credentials.HasValue() {
@@ -864,18 +940,29 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 			return err
 		}
 	}
-	if ii != nil && ii.newKey() != "" {
-		if err := s.putManagedSecret(ctx, acct, sshSecret(acct.Namespace, sshSecretName(acct.Name), acct.Name, ii.newKey()), keyAdvice); err != nil {
+	// the resourceVersion of <account>-ssh after the request's key went in
+	var keyWritten string
+	if key != nil {
+		if keyWritten, err = s.putManagedSecret(ctx, acct, sshSecret(acct.Namespace, sshSecretName(acct.Name), acct.Name, key.private), keyAdvice); err != nil {
 			return err
 		}
 	}
 	if ii != nil && ii.newPassword() != "" {
-		if err := s.putManagedSecret(ctx, acct, sshPasswordSecret(acct.Namespace, sshPasswordSecretName(acct.Name), acct.Name, ii.newPassword()), passwordAdvice); err != nil {
+		if _, err := s.putManagedSecret(ctx, acct, sshPasswordSecret(acct.Namespace, sshPasswordSecretName(acct.Name), acct.Name, ii.newPassword()), passwordAdvice); err != nil {
 			return err
 		}
 	}
 
+	// set by an attempt that found another key in <account>-ssh than the
+	// request's own, or could not read it: that attempt changes nothing
+	var keyChanged bool
+	var keyErr error
 	patched, err := s.patchAccount(ctx, acct, func(a *v1alpha1.MeshiAccount) {
+		if key != nil {
+			if keyChanged, keyErr = s.keyChanged(ctx, a, keyWritten); keyChanged || keyErr != nil {
+				return
+			}
+		}
 		if in.Description.Set {
 			a.Spec.Description = in.Description.Value
 		}
@@ -890,10 +977,23 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 		}
 		if in.Inspection.Set {
 			a.Spec.Inspection = newInspection
+			// Says which key the API wrote into <account>-ssh, and goes
+			// when the account names that Secret no more.
+			switch {
+			case key != nil:
+				setAnnotation(a, v1alpha1.AnnotationSSHKey, key.annotation())
+			case newInspection == nil || refName(newInspection.SSHKeyRef) != sshSecretName(a.Name):
+				delete(a.Annotations, v1alpha1.AnnotationSSHKey)
+			}
 		}
 	})
-	if err != nil {
+	switch {
+	case err != nil:
 		return err
+	case keyErr != nil:
+		return keyErr
+	case keyChanged:
+		return errKeyChanged(acct)
 	}
 	if in.Inspection.Set {
 		// Only the key and password Secrets the API makes go, and only
@@ -910,9 +1010,34 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 		if c := secretChange(oldPassword, refName(inspectionPasswordRef(patched)), in.Inspection.HasValue() && in.Inspection.Value.newPassword() != ""); c != "" {
 			s.opts.Log.Info("account SSH password "+c, "account", patched.Namespace+"/"+patched.Name, "by", principalOf(r))
 		}
+		if key != nil && key.generated {
+			s.opts.Log.Info("account SSH key generated", "account", patched.Namespace+"/"+patched.Name, "fingerprint", key.public.SHA256, "by", principalOf(r))
+		}
 	}
-	writeJSON(w, http.StatusOK, NewAccount(patched, s.opts.DefaultSyncInterval))
+	out := NewAccount(patched, s.opts.DefaultSyncInterval)
+	// A request that wrote or changed the key answers with that key, not
+	// the one the sync worker last read.
+	if newRef := inspectionKeyRef(patched); newRef != "" && (key != nil || (ii != nil && ii.ExistingSecret != "") || newRef != oldKey) {
+		out.SSH = s.answerSSH(ctx, patched, key)
+	}
+	writeJSON(w, http.StatusOK, out)
 	return nil
+}
+
+// inspectionKeyRef is the name of the account's key Secret; "" for none.
+func inspectionKeyRef(a *v1alpha1.MeshiAccount) string {
+	if a.Spec.Inspection == nil {
+		return ""
+	}
+	return refName(a.Spec.Inspection.SSHKeyRef)
+}
+
+// setAnnotation sets an annotation of an object.
+func setAnnotation(a *v1alpha1.MeshiAccount, key, value string) {
+	if a.Annotations == nil {
+		a.Annotations = map[string]string{}
+	}
+	a.Annotations[key] = value
 }
 
 // inspectionPasswordRef is the account's password Secret reference; nil
@@ -982,7 +1107,7 @@ func (s *Server) managedCredentials(ctx context.Context, acct *v1alpha1.MeshiAcc
 		}
 		return nil, fmt.Errorf("reading %s: %w", secretRef(key.Namespace, key.Name), err)
 	}
-	if !isManagedSecret(&sec, acct) {
+	if !sshkey.ManagedSecret(&sec, acct) {
 		return nil, errConflict("%s uses the existing %s, which meshi does not manage; change that Secret instead", accountRef(acct.Namespace, acct.Name), secretRef(key.Namespace, key.Name))
 	}
 	return &sec, nil
@@ -1049,27 +1174,37 @@ func unmanagedSecret(nn types.NamespacedName, advice string) error {
 // that is there and that meshi does not manage for the account; one
 // that is not there passes.
 func (s *Server) checkManagedSecret(ctx context.Context, acct *v1alpha1.MeshiAccount, name, advice string) error {
+	_, err := s.managedSecretThere(ctx, acct, name, advice)
+	return err
+}
+
+// managedSecretThere says whether a Secret of the name is there, and
+// refuses (409, with advice) one that meshi does not manage for the
+// account.
+func (s *Server) managedSecretThere(ctx context.Context, acct *v1alpha1.MeshiAccount, name, advice string) (bool, error) {
 	nn := types.NamespacedName{Namespace: acct.Namespace, Name: name}
 	var sec corev1.Secret
 	if err := s.reader.Get(ctx, nn, &sec); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil
+			return false, nil
 		}
-		return fmt.Errorf("reading %s: %w", secretRef(nn.Namespace, nn.Name), err)
+		return false, fmt.Errorf("reading %s: %w", secretRef(nn.Namespace, nn.Name), err)
 	}
-	if !isManagedSecret(&sec, acct) {
-		return unmanagedSecret(nn, advice)
+	if !sshkey.ManagedSecret(&sec, acct) {
+		return true, unmanagedSecret(nn, advice)
 	}
-	return nil
+	return true, nil
 }
 
 // putManagedSecret writes want's data into the Secret of its name that
-// the API manages for the account, or makes it, owned by the account.
-// A Secret of that name meshi does not manage is left alone, and the
-// answer (409) gives advice. Errors never hold the data.
-func (s *Server) putManagedSecret(ctx context.Context, acct *v1alpha1.MeshiAccount, want *corev1.Secret, advice string) error {
+// the API manages for the account, or makes it, owned by the account,
+// and returns the Secret's resourceVersion after the write. A Secret of
+// that name meshi does not manage is left alone, and the answer (409)
+// gives advice. Errors never hold the data.
+func (s *Server) putManagedSecret(ctx context.Context, acct *v1alpha1.MeshiAccount, want *corev1.Secret, advice string) (string, error) {
 	nn := types.NamespacedName{Namespace: want.Namespace, Name: want.Name}
-	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+	var written string
+	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		var sec corev1.Secret
 		err := s.reader.Get(ctx, nn, &sec)
 		if apierrors.IsNotFound(err) {
@@ -1083,12 +1218,13 @@ func (s *Server) putManagedSecret(ctx context.Context, acct *v1alpha1.MeshiAccou
 				}
 				return fmt.Errorf("creating %s: %w", secretRef(nn.Namespace, nn.Name), err)
 			}
+			written = sec.ResourceVersion
 			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("reading %s: %w", secretRef(nn.Namespace, nn.Name), err)
 		}
-		if !isManagedSecret(&sec, acct) {
+		if !sshkey.ManagedSecret(&sec, acct) {
 			return unmanagedSecret(nn, advice)
 		}
 		sec.Data = want.Data
@@ -1099,8 +1235,35 @@ func (s *Server) putManagedSecret(ctx context.Context, acct *v1alpha1.MeshiAccou
 			}
 			return fmt.Errorf("updating %s: %w", secretRef(nn.Namespace, nn.Name), err)
 		}
+		written = sec.ResourceVersion
 		return nil
 	})
+	return written, err
+}
+
+// keyChanged says whether the account's Secret <account>-ssh is no
+// longer as the request's own write left it (written: the
+// resourceVersion putManagedSecret returned): another request, or
+// kubectl, wrote another key into it meanwhile, or deleted it. The
+// account's patch reads it on every attempt and changes nothing when it
+// did, so that the ssh-key annotation names the key the Secret holds:
+// the request whose key landed last sets it.
+func (s *Server) keyChanged(ctx context.Context, a *v1alpha1.MeshiAccount, written string) (bool, error) {
+	nn := types.NamespacedName{Namespace: a.Namespace, Name: sshSecretName(a.Name)}
+	var sec corev1.Secret
+	if err := s.reader.Get(ctx, nn, &sec); err != nil {
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, fmt.Errorf("reading %s: %w", secretRef(nn.Namespace, nn.Name), err)
+	}
+	return sec.ResourceVersion != written, nil
+}
+
+// errKeyChanged is the answer (409) to a request whose key another
+// write replaced before the account named it.
+func errKeyChanged(a *v1alpha1.MeshiAccount) error {
+	return errConflict("the SSH key of %s changed meanwhile; ask again", accountRef(a.Namespace, a.Name))
 }
 
 // deleteManagedSecret deletes a Secret the account no longer uses, when
@@ -1114,7 +1277,7 @@ func (s *Server) deleteManagedSecret(ctx context.Context, acct *v1alpha1.MeshiAc
 		}
 		return
 	}
-	if !isManagedSecret(&sec, acct) {
+	if !sshkey.ManagedSecret(&sec, acct) {
 		return
 	}
 	if err := s.opts.Client.Delete(ctx, &sec, client.Preconditions{UID: &sec.UID}); err != nil && !apierrors.IsNotFound(err) {
@@ -1195,6 +1358,80 @@ func (s *Server) disownArchived(ctx context.Context, h *v1alpha1.MeshiHost) erro
 		return nil // deleted meanwhile
 	}
 	return err
+}
+
+// handleNewSSHKey makes a new key for an account and writes it into the
+// account's Secret <account>-ssh (made, owned by the account, when it is
+// not there), and points sshKeyRef at that Secret where it named none or
+// a Secret of the account's own (which stays as it is). Servers that
+// hold the key before keep it: meshi removes nothing from them.
+func (s *Server) handleNewSSHKey(w http.ResponseWriter, r *http.Request) error {
+	ns, name := r.PathValue("namespace"), r.PathValue("name")
+	acct, err := s.getAccount(r.Context(), ns, name)
+	if err != nil {
+		return err
+	}
+	if acct.Spec.Inspection == nil {
+		return errInvalid("inspection: %s has no SSH settings (spec.inspection); turn SSH on first", accountRef(ns, name))
+	}
+	ctx, cancel := writeContext(r)
+	defer cancel()
+	secret := sshSecretName(acct.Name)
+	advice := sshKeyAdvice(acct, refName(acct.Spec.Inspection.SSHKeyRef))
+	there, err := s.managedSecretThere(ctx, acct, secret, advice)
+	if err != nil {
+		return err
+	}
+	key, err := generateKey(ns, name)
+	if err != nil {
+		return err
+	}
+	change := "generated"
+	if there {
+		change = "rotated"
+	}
+	// Recorded before the writes, as for a patch.
+	setAuditDetails(w, map[string]string{"sshKey": change})
+	written, err := s.putManagedSecret(ctx, acct, sshSecret(ns, secret, name, key.private), advice)
+	if err != nil {
+		return err
+	}
+	// set as in a patch: an attempt that finds another key in the Secret
+	// changes nothing
+	var keyChanged bool
+	var keyErr error
+	patched, err := s.patchAccount(ctx, acct, func(a *v1alpha1.MeshiAccount) {
+		keyChanged, keyErr = false, nil
+		if a.Spec.Inspection == nil {
+			// turned off meanwhile: nothing to point at the key
+			return
+		}
+		if keyChanged, keyErr = s.keyChanged(ctx, a, written); keyChanged || keyErr != nil {
+			return
+		}
+		a.Spec.Inspection.SSHKeyRef = &v1alpha1.SecretReference{Name: secret}
+		setAnnotation(a, v1alpha1.AnnotationSSHKey, key.annotation())
+	})
+	if err != nil {
+		return err
+	}
+	if patched.Spec.Inspection == nil {
+		if !usesSecret(patched, secret) {
+			s.deleteManagedSecret(ctx, patched, secret)
+		}
+		return errConflict("%s turned SSH off meanwhile; turn it on and ask again", accountRef(ns, name))
+	}
+	if keyErr != nil {
+		return keyErr
+	}
+	if keyChanged {
+		return errKeyChanged(patched)
+	}
+	s.opts.Log.Info("account SSH key "+change, "account", ns+"/"+name, "fingerprint", key.public.SHA256, "by", principalOf(r))
+	out := NewAccount(patched, s.opts.DefaultSyncInterval)
+	out.SSH = s.answerSSH(ctx, patched, key)
+	writeJSON(w, http.StatusOK, out)
+	return nil
 }
 
 func (s *Server) handleSyncAccount(w http.ResponseWriter, r *http.Request) error {

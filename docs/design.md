@@ -76,7 +76,12 @@ False) and `Synced` (last listing went through), `observedGeneration`
 (the generation the last sync worked from), `lastSyncTime`,
 `lastSyncAttempt`, `lastSyncError` (at most 4096 bytes),
 `lastSyncRequest`, `hosts`, `capabilities` (what ump says the provider
-can do). The condition reasons are constants in `internal/ispclient`
+can do), `ssh` (the public half of the key `sshKeyRef` names, its
+fingerprints, whether meshi made it, or why meshi cannot use it; never
+the private half). The annotation `meshi.zhurko.de/ssh-key`
+(`generated SHA256:...` or `given SHA256:...`), which the API writes
+with each key it puts into `<account>-ssh`, says who made that key.
+The condition reasons are constants in `internal/ispclient`
 (why a provider could not be built) and `internal/controller`
 (`convert.go`); [reference](reference.md#meshiaccount-conditions)
 lists them.
@@ -159,6 +164,7 @@ internal/version/       the version, stamped at build time
 internal/ispclient/     ump adapter: account + Secret -> ump provider (cached)
 internal/controller/    MeshiAccount (sync worker) and MeshiHost (operations) reconcilers
 internal/inspect/       SSH hardware inspection: run read-only commands, parse
+internal/sshkey/        account SSH keys: generate, describe (public line, fingerprints), load from the Secret
 internal/fakehetzner/   fake Hetzner Robot and Cloud APIs (tests, dev server)
 internal/apiserver/     REST API (docs/api.md), the request pipeline, permissions, live events, the UI's files
 internal/auth/          sign-in: principals and permissions, tokens, sessions, providers, local users, audit
@@ -189,6 +195,16 @@ On each reconcile (requeued after `syncInterval`, or at once when the
 `sync-requested` annotation has a new value, or when spec changes; at
 most two accounts sync at once, `MaxConcurrentSyncs`, which has no
 flag):
+
+First `status.ssh`: with `inspection.sshKeyRef`,
+the reconciler loads the key with `sshkey.Load` through the API reader
+(no cache, no Secret watch, no new RBAC) and describes it; a problem
+with the Secret becomes `status.ssh.message`, an error reading it
+leaves `status.ssh` as it was. Without `sshKeyRef`, `status.ssh` goes.
+It is patched only when it changed, before the paused and not-due
+checks (a paused account's in its Paused patch), and touches no sync
+field. A change to the account's ssh-key annotation wakes the
+reconciler, so a new key from the API shows at once. Then:
 
 1. Paused: set Synced=False/Paused, requeue nothing.
 2. Build the provider (Ready condition); on error Ready=False with the
@@ -359,6 +375,37 @@ memory installed; MemTotal of /proc/meminfo where lsmem is missing),
 name nvme*), ssd (ROTA 0), hdd (ROTA 1); loop, ram, zram, nbd, sr, fd,
 md and dm- devices and empty ones are left out. Timeout 60s. Parsers
 are pure functions, tested on recorded outputs.
+
+### SSH keys
+
+`internal/sshkey` holds what the API, the host controller and the
+account controller share about an account's key. `Generate` makes an
+Ed25519 key in OpenSSH form with the comment `meshi:<namespace>/<name>`;
+`Describe` gives the public line and both fingerprints of any key;
+`Load` reads the Secret `sshKeyRef` names through the API reader,
+refuses one of meshi's own Secrets (`ispclient.CheckAccountSecret`),
+parses `ssh-privatekey` and returns the signer and its `Info` (public
+half, generated or not); `Problem` turns its errors into the fixed
+messages of `status.ssh.message`, which hold no key material.
+`Generated` is true only when `sshKeyRef` names `<account>-ssh`, the
+Secret is one the API made for the account (`ManagedSecret`), and the
+annotation says `generated` with that key's fingerprint. The host
+controller loads the key for each inspection with `Load`; the API
+generates a key on a create or a patch that turns inspection on
+without one, and on `POST .../ssh-key`, and answers with `Describe` of
+the key it wrote. Its other answers take `status.ssh`, with the line
+and both fingerprints worked out again (`Describe`) from the one key in
+its `publicKey`, so they always belong to the line the UI copies; a
+`publicKey` that is not exactly one key gives null. They also give null
+for a generated key the account no longer names (`sshKeyRef` is not
+`<account>-ssh`, or the annotation does not say `generated` with its
+fingerprint), until the account controller has read the key again, so
+the UI never goes back to a generated key before. A request that writes
+a key into `<account>-ssh` keeps the Secret's `resourceVersion` after
+its write, and its patch of the account reads the Secret again on every
+attempt: when another write landed meanwhile, the patch changes nothing
+and the answer is `409`, so the annotation names the key the Secret
+holds.
 
 ### API server
 

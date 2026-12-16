@@ -549,7 +549,7 @@ namespace, name), `reason` (a code, or the reason a person gave) and
 | `keyring.created`, `keyring.rotated` | the keyring, with key IDs only |
 | `bootstrap.created`, `bootstrap.used`, `bootstrap.expired` | the first administrator's password |
 | `access.denied` | every `403`, and every `404` for a namespace the person cannot read |
-| `api.write` | every change to accounts and hosts, done or not; for a host action, its `action`, `force` and `params` in `details`; for an account, what it did to the inspection's key and password (`sshKey`, `password`: `set`, `replaced`, `removed`, never a value), and `account` when it is created with inspection settings |
+| `api.write` | every change to accounts and hosts, done or not; for a host action, its `action`, `force` and `params` in `details`; for an account, what it did to the inspection's key and password (`sshKey`: `set`, `generated`, `replaced`, `rotated`, `removed`; `password`: `set`, `replaced`, `removed`; never a value), and `account` when it is created with inspection settings |
 | `api.read` | every read, with `api.auth.audit.reads: true` only |
 
 ### What is never recorded
@@ -743,6 +743,7 @@ such:
 | `get`, `list` `meshihosts`, `meshiaccounts` | read the inventory and the accounts' settings (not their credentials) |
 | `patch`, `update` `meshihosts` | request any operation by annotating a host, power operations on claimed hosts included (with `force`) and `set-rdns`, past meshi's own permissions; archive a host, which takes it out of the counts and out of its account's ownership |
 | `patch` `meshihosts/status` | set or clear a host's address and recorded SSH host key: the next inspection goes to the server and key they choose, and for an account with a password it sends that server the password, without `passwordToNewHostKey` |
+| `patch` `meshiaccounts/status` | set an account's `status.ssh` to a public key of their own: the card and the API show it as the account's key until the account controller reads the key again (at the account's next reconcile; a paused account's only when it is changed or resumed). The API works the fingerprints out of that key itself, shows only a single key, and never marks one made by meshi that the account's annotation does not name, so the fingerprint shown is that of their key. Whoever puts that key into `authorized_keys` lets them in; [check a key against its Secret](accounts.md#2-authorize-it-on-the-servers) before you do. |
 | `create`, `update` `meshiaccounts` | make meshi read any Secret of the namespace by name (except meshi's own), use it as ISP credentials or as an SSH key or password, and inspect servers with it: as `passwordRef`, any Secret with a `password` key, whose value meshi sends in clear to the servers the account inspects (meshi refuses one that an account of the namespace names as its credentials); let the password go to servers whose host key meshi has not recorded (`passwordToNewHostKey`) |
 | `create`, `update` `secrets` in an account's namespace | change where meshi sends that account's requests ([the `url` setting](#the-url-setting-and-outbound-requests)) |
 | `delete` `meshiaccounts` | remove an account and all its hosts from the inventory |
@@ -796,25 +797,30 @@ records the person.
 | `meshi-auth-resets-<uid>` | `meshi-system` | a temporary password after a reset through Kubernetes, owned by the user | meshi; the person who reset |
 | client secrets of identity providers | `meshi-system` | what `clientSecretRef` names | meshi, every 5 minutes |
 | an account's credentials (`robot-main-credentials`) | the account's | `login`, `password` or `token`, optional `url` | meshi's sync worker and host controller, on every sync and operation |
-| an account's SSH key (`robot-main-ssh`, type `kubernetes.io/ssh-auth`) | the account's | `ssh-privatekey` | meshi's host controller, for each inspection |
+| an account's SSH key (`robot-main-ssh`, type `kubernetes.io/ssh-auth`), one meshi generated or one you gave | the account's | `ssh-privatekey` | meshi's host controller, for each inspection; meshi's account controller, at each reconcile, for the public half in `status.ssh` |
 | an account's SSH password (`robot-main-ssh-password`, type `kubernetes.io/basic-auth`) | the account's | `password` | meshi's host controller, for each inspection |
 
 - **Never returned.** The API answers with the name of an account's
   Secret, never its contents. Credentials, SSH keys and SSH passwords
   go into meshi (when you add or rotate them in the UI or the API),
   never out of it: for a password the API says only whether one is
-  set. Temporary passwords are shown once.
+  set. A key meshi generates has no download: only its public half and
+  fingerprints are in the account's `status.ssh`, the API's answers and
+  the UI. Temporary passwords are shown once.
 - **Never logged.** At debug level meshi logs each call to an ISP's API
   with its method, URL and answer status, never its headers, so never
   the credentials they carry; it never logs Secret data, private keys,
   passwords, codes, tokens or cookies.
-- **Managed Secrets.** Secrets the API creates for accounts are labeled
+- **Managed Secrets.** Secrets the API creates for accounts, a key
+  meshi generates included, are labeled
   `meshi.zhurko.de/managed-by: meshi` and `meshi.zhurko.de/account`, and
   owned by their account; they are deleted with it. Removing an
   account's inspection, its key or its password through the API deletes
   only the `<name>-ssh` and `<name>-ssh-password` Secrets the API made,
-  never the credentials Secret. Secrets you create
-  are never changed or deleted by meshi.
+  never the credentials Secret. A new key replaces the data of
+  `<name>-ssh` only when the API made it; the account's annotation
+  `meshi.zhurko.de/ssh-key` says whether meshi generated the key in it.
+  Secrets you create are never changed or deleted by meshi.
 - **Least privilege at the ISP.** For Hetzner Cloud accounts that only
   need the inventory, use a token with Read permission: power
   operations and reverse DNS changes (`set-rdns`) through meshi are
@@ -1003,7 +1009,19 @@ as the inspection user on all of them. Hence:
   `authorized_keys` apply, and a leaked key is root on every server of
   the account. Use root only where you cannot add a user.
 - Use a key for meshi alone, not one of your people's, so that revoking
-  it touches nothing else.
+  it touches nothing else. A key meshi generates is one: one Ed25519
+  key per account, made only when you turn SSH on for an account
+  through the API or the UI without a key of your own (adding it, or
+  setting SSH up later), or ask for a new key.
+- A generated key is a Kubernetes Secret like any other: **anyone who
+  may read Secrets in the account's namespace can read it**, and log in
+  with it. Keep that right as narrow as for the credentials Secret.
+  Keeping keys in Vault comes later
+  ([roadmap](roadmap.md#then-secrets-in-vault)).
+- A new key does not take the old one off the servers: meshi removes
+  nothing from them. Remove the old public key from `authorized_keys`
+  yourself, above all where it may have leaked
+  ([a new key](accounts.md#a-new-key)).
 
 What an inspection records (CPU, memory, disks with model and serial
 number, network interfaces with MAC addresses) is in the host's status,
@@ -1030,6 +1048,11 @@ to many hosts at once. meshi's safety rails:
   action, and before it sends `force` for a claimed host. The dialogs
   that switch off or reboot open with the focus on **Cancel**, so a
   stray Enter closes them instead of confirming.
+- **SSH keys only on request.** meshi makes a new key for an account
+  only when someone asks, and the UI asks first: servers that hold the
+  old public key no longer let meshi in by key, and meshi removes
+  nothing from them. The edit dialog says the same before a save that
+  deletes or replaces a key meshi made.
 - **No second reboot.** An operation that meshi was running when it
   stopped runs again under the next leader only if its action is on a
   list of those that do no harm the second time: `refresh`, `inspect`,

@@ -325,6 +325,16 @@ Things to know:
   inspection](accounts.md#a-password-instead-of-a-key-or-as-well)).
   meshi refuses a password Secret that an account names as its
   credentials.
+- **The key is a Secret of your own.** meshi makes no key for an
+  account from values: Helm cannot make a key that stays the same
+  across upgrades, and a new one at each upgrade would lock meshi out
+  of the servers. Create the key Secret yourself
+  ([SSH inspection](accounts.md#1-generate-a-key)). meshi shows its
+  public half and fingerprints in the account's `status.ssh` and on its
+  card. **New key…** in the UI answers `409` for a key Secret of your
+  own named `<name>-ssh` (as `robot-main-ssh` above); for any other name
+  it points `sshKeyRef` at `<name>-ssh`, and the next upgrade points it
+  back. Change the key in your Secret instead.
 
 - **They come with the second render.** Helm checks every object of a
   release against the cluster's APIs before it creates any, so it

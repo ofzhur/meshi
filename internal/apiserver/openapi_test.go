@@ -282,7 +282,7 @@ func permissionNames() []string {
 
 func TestOpenAPISchemas(t *testing.T) {
 	doc, raw := loadOpenAPI(t)
-	for _, name := range []string{"Host", "HostDetail", "Account", "AccountCreate", "AccountPatch", "HostPatch", "PriceInput", "Price", "HostArchive", "HistoryEntry", "ArchiveRequest", "Action", "SetRDNSParams", "PTRRecord", "Operation", "Summary", "HostCounts", "Info", "InfoAuth", "PrincipalInfo", "ProviderType", "Error"} {
+	for _, name := range []string{"Host", "HostDetail", "Account", "AccountSSH", "AccountCreate", "AccountPatch", "HostPatch", "PriceInput", "Price", "HostArchive", "HistoryEntry", "ArchiveRequest", "Action", "SetRDNSParams", "PTRRecord", "Operation", "Summary", "HostCounts", "Info", "InfoAuth", "PrincipalInfo", "ProviderType", "Error"} {
 		if doc.Components.Schemas[name] == nil {
 			t.Errorf("schema %s is missing", name)
 		}
@@ -365,6 +365,10 @@ func TestOpenAPISchemas(t *testing.T) {
 	// directions: the UI shows what the document says, and nothing more.
 	if props, got := schemaProperties(t, raw, "AccountInspection"), jsonFields(t, AccountInspection{}); !slices.Equal(sorted(props), sorted(got)) {
 		t.Errorf("schema AccountInspection names %v, the API sends %v", props, got)
+	}
+	// So is the account's key: its public half, never more.
+	if props, got := schemaProperties(t, raw, "AccountSSH"), jsonFields(t, AccountSSH{}); !slices.Equal(sorted(props), sorted(got)) {
+		t.Errorf("schema AccountSSH names %v, the API sends %v", props, got)
 	}
 	// The bodies the API reads, field for field in both directions: a
 	// field the document names and the API refuses is as wrong as one

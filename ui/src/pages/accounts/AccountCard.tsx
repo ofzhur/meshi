@@ -18,6 +18,7 @@ import { useMultiNamespace, withNamespace } from '../../lib/namespace';
 import { providerLabel } from '../../lib/providers';
 import { ACCOUNT_STATE, accountState } from '../../lib/status';
 import { cn } from '../../lib/util';
+import { SSHKeyBlock } from './SSHKey';
 
 /** How the account logs in: "key", "password" or "key and password". */
 function loginWays(i: AccountInspection): string {
@@ -34,7 +35,7 @@ export function AccountCard({
   account: Account;
   /** accounts.sync in the account's namespace: Sync now. */
   canSync: boolean;
-  /** accounts.write in the account's namespace: pause, edit, delete. */
+  /** accounts.write in the account's namespace: pause, edit, delete, a new SSH key. */
   canWrite: boolean;
   onEdit: () => void;
   onDelete: () => void;
@@ -149,6 +150,7 @@ export function AccountCard({
               : 'off'}
           </span>
         </p>
+        <SSHKeyBlock account={account} canWrite={canWrite} className="pt-1" />
       </div>
 
       <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border px-4 py-2.5">

@@ -30,12 +30,14 @@ import (
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/ispclient"
+	"github.com/ofzhur/meshi/internal/sshkey"
 )
 
 // AccountReconciler is the sync worker: it lists each MeshiAccount's
 // servers through ump, every syncInterval and whenever the account's spec
 // or its sync-requested annotation changes, and keeps a MeshiHost per
-// server (docs/design.md, "Sync worker").
+// server (docs/design.md, "Sync worker"). It also keeps status.ssh, the
+// public half of the account's SSH key, at every reconcile.
 type AccountReconciler struct {
 	client.Client
 	// APIReader reads from the API server, past the cache.
@@ -96,19 +98,56 @@ func (r *AccountReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, nil
 	}
 	now := r.now()
+	// The key's public half, read at every reconcile: a key changed with
+	// kubectl shows at the next one.
+	setSSH := r.sshStatus(ctx, &acct)
 	if acct.Spec.Paused {
 		observed := acct.Generation
 		return ctrl.Result{}, patchStatus(ctx, r.patcher(), &acct, func(a *v1alpha1.MeshiAccount) {
 			a.Status.ObservedGeneration = observed
 			setCondition(&a.Status.Conditions, v1alpha1.ConditionSynced, metav1.ConditionFalse, ReasonPaused,
 				"the account is paused: no syncs, and its hosts' operations wait", observed, now)
+			setSSH(a)
 		})
+	}
+	// Only status.ssh: no observed generation and no sync field, so this
+	// patch starts no sync (and sends nothing when the key is as it was).
+	if err := patchStatus(ctx, r.patcher(), &acct, setSSH); err != nil {
+		if apierrors.IsNotFound(err) {
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, err
 	}
 	interval := r.Options.syncInterval(&acct)
 	if next := r.nextSync(&acct, interval); now.Before(next) {
 		return ctrl.Result{RequeueAfter: next.Sub(now)}, nil
 	}
 	return r.sync(ctx, &acct, interval)
+}
+
+// sshStatus reads the key the account names (sshkey.Load) and returns
+// what sets its status.ssh: the key's public half and fingerprints, or
+// what is wrong with its Secret; nil without a key Secret. When the API
+// server could not be read, status.ssh stays as it is.
+func (r *AccountReconciler) sshStatus(ctx context.Context, acct *v1alpha1.MeshiAccount) func(*v1alpha1.MeshiAccount) {
+	in := acct.Spec.Inspection
+	if in == nil || in.SSHKeyRef == nil {
+		return func(a *v1alpha1.MeshiAccount) { a.Status.SSH = nil }
+	}
+	_, info, err := sshkey.Load(ctx, r.APIReader, acct)
+	var st *v1alpha1.AccountSSH
+	switch {
+	case err == nil:
+		st = &v1alpha1.AccountSSH{
+			PublicKey: info.Public.Line, FingerprintSHA256: info.Public.SHA256, FingerprintMD5: info.Public.MD5, Generated: info.Generated,
+		}
+	case sshkey.Problem(err, in.SSHKeyRef.Name) != "":
+		st = &v1alpha1.AccountSSH{Message: sshkey.Problem(err, in.SSHKeyRef.Name)}
+	default:
+		logf.FromContext(ctx).Error(err, "reading the account's SSH key; its status.ssh stays as it is")
+		return func(*v1alpha1.MeshiAccount) {}
+	}
+	return func(a *v1alpha1.MeshiAccount) { a.Status.SSH = st.DeepCopy() }
 }
 
 // nextSync is when an account's next sync is due: at once when its spec

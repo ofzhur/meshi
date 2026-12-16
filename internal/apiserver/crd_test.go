@@ -354,7 +354,8 @@ func TestChecksAgreeWithTheCRDs(t *testing.T) {
 			{"an existing key Secret", inspectionInput{ExistingSecret: "shared-key"}, true},
 			{"a password", inspectionInput{Password: Optional[string]{Set: true, Value: "pw-crd-test"}, PasswordToNewHostKey: true}, true},
 			{"both", inspectionInput{ExistingSecret: "shared-key", Password: Optional[string]{Set: true, Value: "pw-crd-test"}}, true},
-			{"neither", inspectionInput{User: "root"}, false},
+			{"a key meshi makes", inspectionInput{User: "root"}, true},
+			{"neither", inspectionInput{SSHPrivateKey: Optional[string]{Set: true, Null: true}, User: "root"}, false},
 		} {
 			var p problems
 			checkInspection(&p, &tt.in, nil)
@@ -362,7 +363,7 @@ func TestChecksAgreeWithTheCRDs(t *testing.T) {
 				t.Errorf("%s: the API takes it: %v, want %v (%v)", tt.name, got, tt.ok, p)
 			}
 			keyName, passwordName := tt.in.ExistingSecret, ""
-			if tt.in.newKey() != "" {
+			if tt.in.newKey() != "" || tt.in.generates(nil) {
 				keyName = "robot-main-ssh"
 			}
 			if tt.in.newPassword() != "" {

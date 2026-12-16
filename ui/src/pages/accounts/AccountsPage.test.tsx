@@ -7,6 +7,7 @@ import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import { qk } from '../../api/keys';
+import { FAKE_KEYS } from '../../test/fixtures';
 import { createMockState, mutations, oneNamespaceState, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { TOTP_CODE } from '../../test/mockAuth';
 import { renderApp } from '../../test/render';
@@ -22,6 +23,13 @@ async function openAccounts(opts: Parameters<typeof renderApp>[0] = {}) {
 
 function card(name: string): HTMLElement {
   return screen.getByRole('region', { name: `Account ${name}` });
+}
+
+/** The buttons that change something: all but the copy buttons. */
+function controls(el: HTMLElement): HTMLElement[] {
+  return within(el)
+    .queryAllByRole('button')
+    .filter((b) => !b.getAttribute('aria-label')?.startsWith('Copy '));
 }
 
 async function startAdd(user: UserEvent, typeLabel: RegExp) {
@@ -97,6 +105,8 @@ describe('accounts page', () => {
           type: 'hetzner-cloud',
           hostLabels: { env: 'staging' },
           credentials: { token: 'example-cloud-token' },
+          // SSH on, with a key meshi makes: no key in the request.
+          inspection: { user: 'root', port: 22, auto: false },
         },
       },
     ]);
@@ -171,9 +181,12 @@ describe('accounts page', () => {
     const { user } = await openAccounts({ state });
     const dialog = await startAdd(user, /Hetzner Robot/);
     await user.type(within(dialog).getByLabelText(/^Name\*?$/), 'robot-two');
-    await user.click(within(dialog).getByRole('radio', { name: 'Use an existing Secret' }));
+    const credentials = within(dialog).getByRole('region', { name: 'Credentials' });
+    await user.click(within(credentials).getByRole('radio', { name: 'Use an existing Secret' }));
     await user.type(within(dialog).getByLabelText(/Secret name/), 'robot-two-secret');
-    await user.click(within(dialog).getByRole('checkbox', { name: /Inspect hardware over SSH/ }));
+    // SSH is on: a key pasted in place of one meshi makes.
+    expect(within(dialog).getByRole('checkbox', { name: /Inspect hardware over SSH/ })).toBeChecked();
+    await user.click(within(dialog).getByRole('radio', { name: 'Paste a private key' }));
     await user.type(within(dialog).getByLabelText(/SSH private key/), EXAMPLE_KEY);
     await user.clear(within(dialog).getByLabelText('Port'));
     await user.type(within(dialog).getByLabelText('Port'), '2222');
@@ -195,8 +208,7 @@ describe('accounts page', () => {
     const dialog = await startAdd(user, /Hetzner Cloud/);
     await user.type(within(dialog).getByLabelText(/^Name\*?$/), 'cloud-pw');
     await user.type(within(dialog).getByLabelText(/API token/), 'example-token');
-    await user.click(within(dialog).getByRole('checkbox', { name: /Inspect hardware over SSH/ }));
-    await user.click(within(dialog).getByRole('radio', { name: 'No key' }));
+    await user.click(within(dialog).getByRole('radio', { name: 'No key (password only)' }));
     // Neither a key nor a password: the form says so before sending.
     await user.click(within(dialog).getByRole('button', { name: 'Add account' }));
     expect(await within(dialog).findByText(/give a key, a password or both/)).toBeInTheDocument();
@@ -221,8 +233,8 @@ describe('accounts page', () => {
       name: 'cloud-pw',
       type: 'hetzner-cloud',
       credentials: { token: 'example-token' },
-      // as typed, spaces included
-      inspection: { user: 'root', port: 22, auto: false, password: ' pw example 1 ', passwordToNewHostKey: true },
+      // as typed, spaces included; null: no key of meshi's either
+      inspection: { user: 'root', port: 22, auto: false, sshPrivateKey: null, password: ' pw example 1 ', passwordToNewHostKey: true },
     });
     const acct = state.accounts.find((a) => a.name === 'cloud-pw');
     expect(acct?.inspection).toEqual({ sshKeySecret: '', passwordSet: true, passwordToNewHostKey: true, user: 'root', port: 22, auto: false });
@@ -236,7 +248,7 @@ describe('accounts page', () => {
     const dialog = await startAdd(user, /Hetzner Cloud/);
     await user.type(within(dialog).getByLabelText(/^Name\*?$/), 'cloud-both');
     await user.type(within(dialog).getByLabelText(/API token/), 'example-token');
-    await user.click(within(dialog).getByRole('checkbox', { name: /Inspect hardware over SSH/ }));
+    await user.click(within(dialog).getByRole('radio', { name: 'Paste a private key' }));
     await user.type(within(dialog).getByLabelText(/SSH private key/), EXAMPLE_KEY);
     await user.type(within(dialog).getByLabelText(/^SSH password/), 'pw-example-2');
     await user.click(within(dialog).getByRole('button', { name: 'Add account' }));
@@ -306,7 +318,7 @@ describe('accounts page', () => {
 
     // Without a key, the password cannot go.
     dialog = await edit();
-    await user.click(within(dialog).getByRole('radio', { name: 'No key' }));
+    await user.click(within(dialog).getByRole('radio', { name: 'No key (password only)' }));
     await user.click(within(dialog).getByRole('radio', { name: 'Remove it' }));
     expect(within(dialog).queryByRole('checkbox', { name: /Send the password to a new host key/ })).not.toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Save' }));
@@ -329,11 +341,205 @@ describe('accounts page', () => {
     await user.click(within(card('robot-main')).getByRole('button', { name: 'Edit' }));
     const dialog = screen.getByRole('dialog', { name: 'Edit robot-main' });
     await user.click(within(dialog).getByRole('radio', { name: 'Change' }));
-    await user.click(within(dialog).getByRole('radio', { name: 'No key' }));
+    await user.click(within(dialog).getByRole('radio', { name: 'No key (password only)' }));
     await user.click(within(dialog).getByRole('button', { name: 'Save' }));
     await screen.findByText('Account saved');
     expect(mutations(state)[0]?.body).toEqual({ inspection: { user: 'root', port: 22, auto: false, sshPrivateKey: null } });
     await waitFor(() => expect(within(card('robot-main')).getByText(/root, port 22, password/)).toBeInTheDocument());
+  });
+
+  it('adds an account with SSH on and a key meshi makes, and shows its public half on the card', async () => {
+    const state = createMockState();
+    const { user } = await openAccounts({ state });
+    const dialog = await startAdd(user, /Hetzner Cloud/);
+    expect(within(dialog).getByRole('checkbox', { name: /Inspect hardware over SSH/ })).toBeChecked();
+    expect(within(dialog).getByRole('checkbox', { name: /Inspect automatically/ })).not.toBeChecked();
+    const keyChoices = within(dialog).getByRole('group', { name: 'SSH key' });
+    expect(within(keyChoices).getAllByRole('radio').map((r) => r.parentElement?.textContent)).toEqual([
+      'meshi makes a key',
+      'Paste a private key',
+      'Use an existing Secret',
+      'No key (password only)',
+    ]);
+    expect(within(keyChoices).getByRole('radio', { name: 'meshi makes a key' })).toBeChecked();
+    expect(within(dialog).getByTestId('generate-key-help')).toHaveTextContent(
+      "meshi makes a key for the account and shows its public half on the account's card: put it in the servers' authorized_keys.",
+    );
+    await user.type(within(dialog).getByLabelText(/^Name\*?$/), 'cloud-keyed');
+    await user.type(within(dialog).getByLabelText(/API token/), 'example-token');
+    await user.click(within(dialog).getByRole('button', { name: 'Add account' }));
+    await screen.findByText('Account added');
+    expect(mutations(state)[0]?.body).toMatchObject({ name: 'cloud-keyed', inspection: { user: 'root', port: 22, auto: false } });
+    expect(mutations(state)[0]?.body).not.toHaveProperty('inspection.sshPrivateKey');
+
+    await waitFor(() => expect(card('cloud-keyed')).toBeInTheDocument());
+    const key = within(card('cloud-keyed')).getByRole('group', { name: 'SSH key' });
+    expect(within(key).getByTestId('ssh-public-key')).toHaveTextContent(`${FAKE_KEYS.first.key} meshi:default/cloud-keyed`);
+    expect(within(key).getByTestId('ssh-fingerprint-sha256')).toHaveTextContent(FAKE_KEYS.first.sha256);
+    expect(within(key).getByTestId('ssh-fingerprint-md5')).toHaveTextContent(FAKE_KEYS.first.md5);
+    expect(within(key).getByText('made by meshi')).toBeInTheDocument();
+    expect(within(key).getByRole('button', { name: 'Copy the public key' })).toBeInTheDocument();
+    expect(within(card('cloud-keyed')).getByText(/root, port 22, key$/)).toBeInTheDocument();
+  });
+
+  it('copies the public key in full', async () => {
+    // The test page is no secure context: copyText takes the textarea way.
+    const copied: string[] = [];
+    Object.defineProperty(document, 'execCommand', {
+      configurable: true,
+      value: () => {
+        copied.push(document.querySelector<HTMLTextAreaElement>('textarea[readonly]')?.value ?? '');
+        return true;
+      },
+    });
+    try {
+      const { user } = await openAccounts();
+      const key = within(card('robot-main')).getByRole('group', { name: 'SSH key' });
+      expect(within(key).getByTestId('ssh-public-key')).toHaveAttribute('title', `${FAKE_KEYS.first.key} meshi:default/robot-main`);
+      await user.click(within(key).getByRole('button', { name: 'Copy the public key' }));
+      await waitFor(() => expect(copied).toEqual([`${FAKE_KEYS.first.key} meshi:default/robot-main`]));
+      expect(within(key).getByRole('button', { name: 'New key…' })).toBeInTheDocument();
+    } finally {
+      Reflect.deleteProperty(document, 'execCommand');
+    }
+  });
+
+  it('shows a viewer the public key, never a way to change it', async () => {
+    await openAccounts({ token: VIEWER_TOKEN });
+    const key = within(card('robot-main')).getByRole('group', { name: 'SSH key' });
+    expect(within(key).getByTestId('ssh-fingerprint-sha256')).toHaveTextContent(FAKE_KEYS.first.sha256);
+    expect(within(key).queryByRole('button', { name: /key…/ })).not.toBeInTheDocument();
+  });
+
+  it("shows why meshi cannot use a key, and that it is still reading one", async () => {
+    const state = createMockState();
+    const robot = state.accounts.find((a) => a.name === 'robot-main')!;
+    robot.ssh = { publicKey: '', fingerprintSHA256: '', fingerprintMD5: '', generated: false, message: 'secret robot-main-ssh is not there' };
+    const lab = state.accounts.find((a) => a.name === 'robot-lab')!;
+    lab.inspection = { sshKeySecret: 'lab-key', passwordSet: false, passwordToNewHostKey: false, user: 'root', port: 22, auto: false };
+    await openAccounts({ state });
+    const key = within(card('robot-main')).getByRole('group', { name: 'SSH key' });
+    expect(within(key).getByRole('alert')).toHaveTextContent('secret robot-main-ssh is not there');
+    expect(within(key).queryByTestId('ssh-public-key')).not.toBeInTheDocument();
+    expect(within(card('robot-lab')).getByRole('group', { name: 'SSH key' })).toHaveTextContent('reading the key…');
+    // Without SSH settings there is no key block: nothing to make a key for.
+    expect(within(card('cloud-main')).queryByRole('group', { name: 'SSH key' })).not.toBeInTheDocument();
+  });
+
+  it('makes a new key after a confirmation: the fingerprint changes', async () => {
+    const state = createMockState();
+    const { user } = await openAccounts({ state });
+    const key = within(card('robot-main')).getByRole('group', { name: 'SSH key' });
+    await user.click(within(key).getByRole('button', { name: 'New key…' }));
+    const confirm = screen.getByRole('dialog', { name: 'New SSH key for robot-main?' });
+    expect(confirm).toHaveTextContent('Servers that hold the old public key no longer let meshi in by key, and meshi removes nothing from them.');
+    // Cancel asks nothing.
+    await user.click(within(confirm).getByRole('button', { name: 'Cancel' }));
+    expect(mutations(state)).toEqual([]);
+
+    await user.click(within(key).getByRole('button', { name: 'New key…' }));
+    await user.click(within(screen.getByRole('dialog', { name: 'New SSH key for robot-main?' })).getByRole('button', { name: 'Make a new key' }));
+    expect(await screen.findByText('New SSH key made')).toBeInTheDocument();
+    expect(mutations(state)).toEqual([{ method: 'POST', path: '/api/v1/accounts/default/robot-main/ssh-key', body: undefined }]);
+    await waitFor(() => expect(within(key).getByTestId('ssh-fingerprint-sha256')).toHaveTextContent(FAKE_KEYS.second.sha256));
+    expect(within(key).getByTestId('ssh-public-key')).toHaveTextContent(`${FAKE_KEYS.second.key} meshi:default/robot-main`);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('lets meshi make a key for an account that logs in with a password only', async () => {
+    const state = createMockState();
+    const robot = state.accounts.find((a) => a.name === 'robot-main')!;
+    robot.inspection = { ...robot.inspection!, sshKeySecret: '', passwordSet: true };
+    robot.ssh = null;
+    const { user } = await openAccounts({ state });
+    const key = within(card('robot-main')).getByRole('group', { name: 'SSH key' });
+    expect(key).not.toHaveTextContent('reading the key…');
+    await user.click(within(key).getByRole('button', { name: 'Let meshi make a key…' }));
+    const confirm = screen.getByRole('dialog', { name: 'Let meshi make a key for robot-main?' });
+    expect(confirm).toHaveTextContent('meshi makes a key in the Secret robot-main-ssh. The account keeps its password.');
+    await user.click(within(confirm).getByRole('button', { name: 'Make a key' }));
+    expect(await screen.findByText('SSH key made')).toBeInTheDocument();
+    await waitFor(() => expect(within(card('robot-main')).getByText(/root, port 22, key and password/)).toBeInTheDocument());
+    expect(within(key).getByText('made by meshi')).toBeInTheDocument();
+  });
+
+  it('says in the confirmation that a Secret of the account\'s own stays as it is', async () => {
+    const state = createMockState();
+    const robot = state.accounts.find((a) => a.name === 'robot-main')!;
+    robot.inspection = { ...robot.inspection!, sshKeySecret: 'ops-key' };
+    robot.ssh = { ...robot.ssh!, generated: false };
+    const { user } = await openAccounts({ state });
+    const key = within(card('robot-main')).getByRole('group', { name: 'SSH key' });
+    expect(within(key).queryByText('made by meshi')).not.toBeInTheDocument();
+    await user.click(within(key).getByRole('button', { name: 'Let meshi make a key…' }));
+    expect(screen.getByRole('dialog', { name: 'Let meshi make a key for robot-main?' })).toHaveTextContent(
+      'meshi makes a key in the Secret robot-main-ssh and logs in with it instead of the key in ops-key, which stays as it is.',
+    );
+  });
+
+  it('shows why a new key was refused in the confirmation', async () => {
+    const { user } = await openAccounts({
+      overrides: [
+        http.post('*/api/v1/accounts/:ns/:name/ssh-key', () =>
+          HttpResponse.json(
+            { error: { code: 'conflict', message: 'secret default/robot-main-ssh is there and meshi does not manage it; name it as the existing Secret, or delete it' } },
+            { status: 409 },
+          ),
+        ),
+      ],
+    });
+    await user.click(within(card('robot-main')).getByRole('button', { name: 'New key…' }));
+    const confirm = screen.getByRole('dialog', { name: 'New SSH key for robot-main?' });
+    await user.click(within(confirm).getByRole('button', { name: 'Make a new key' }));
+    expect(await within(confirm).findByRole('alert')).toHaveTextContent('meshi does not manage it');
+  });
+
+  it('shows the key in the edit dialog, makes a new one there, and warns before a save drops the key meshi made', async () => {
+    const state = createMockState();
+    const { user } = await openAccounts({ state });
+    await user.click(within(card('robot-main')).getByRole('button', { name: 'Edit' }));
+    const dialog = screen.getByRole('dialog', { name: 'Edit robot-main' });
+    const key = within(dialog).getByRole('group', { name: 'SSH key' });
+    expect(within(key).getByTestId('ssh-fingerprint-sha256')).toHaveTextContent(FAKE_KEYS.first.sha256);
+    // Saved settings get no "meshi makes a key": that is New key….
+    await user.click(within(dialog).getByRole('radio', { name: 'Change' }));
+    expect(within(dialog).queryByRole('radio', { name: 'meshi makes a key' })).not.toBeInTheDocument();
+    expect(within(dialog).queryByTestId('generated-key-warning')).not.toBeInTheDocument();
+    for (const choice of ['Paste a private key', 'Use an existing Secret', 'No key (password only)']) {
+      await user.click(within(dialog).getByRole('radio', { name: choice }));
+      expect(within(dialog).getByTestId('generated-key-warning')).toHaveTextContent(
+        'The key meshi made is deleted or replaced when you save. Servers that hold it no longer let meshi in by key.',
+      );
+    }
+    await user.click(within(dialog).getByRole('radio', { name: 'Keep the current key' }));
+    expect(within(dialog).queryByTestId('generated-key-warning')).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole('radio', { name: 'Remove' }));
+    expect(within(dialog).getByTestId('generated-key-warning')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('radio', { name: 'Keep' }));
+
+    // A new key from the dialog: the dialog stays, its key follows, nothing else is saved.
+    await user.click(within(key).getByRole('button', { name: 'New key…' }));
+    await user.click(within(screen.getByRole('dialog', { name: 'New SSH key for robot-main?' })).getByRole('button', { name: 'Make a new key' }));
+    await waitFor(() => expect(within(key).getByTestId('ssh-fingerprint-sha256')).toHaveTextContent(FAKE_KEYS.second.sha256));
+    expect(screen.getByRole('dialog', { name: 'Edit robot-main' })).toBeInTheDocument();
+    expect(mutations(state)).toEqual([{ method: 'POST', path: '/api/v1/accounts/default/robot-main/ssh-key', body: undefined }]);
+  });
+
+  it('sets up SSH on an account without it, with a key meshi makes by default', async () => {
+    const state = createMockState();
+    const { user } = await openAccounts({ state });
+    await user.click(within(card('cloud-main')).getByRole('button', { name: 'Edit' }));
+    const dialog = screen.getByRole('dialog', { name: 'Edit cloud-main' });
+    expect(within(dialog).queryByRole('group', { name: 'SSH key' })).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole('radio', { name: 'Set up' }));
+    expect(within(dialog).getByRole('radio', { name: 'meshi makes a key' })).toBeChecked();
+    expect(within(dialog).getByRole('radio', { name: 'No key (password only)' })).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await screen.findByText('Account saved');
+    expect(mutations(state)[0]?.body).toEqual({ inspection: { user: 'root', port: 22, auto: false } });
+    await waitFor(() =>
+      expect(within(card('cloud-main')).getByTestId('ssh-public-key')).toHaveTextContent(`${FAKE_KEYS.first.key} meshi:default/cloud-main`),
+    );
   });
 
   it('syncs now and pauses an account', async () => {
@@ -504,7 +710,7 @@ describe('accounts page', () => {
   it('gives a viewer no controls', async () => {
     await openAccounts({ token: VIEWER_TOKEN });
     expect(screen.queryByRole('button', { name: 'Add account' })).not.toBeInTheDocument();
-    expect(within(card('robot-main')).queryByRole('button')).not.toBeInTheDocument();
+    expect(controls(card('robot-main'))).toEqual([]);
   });
 });
 
@@ -535,7 +741,7 @@ describe('accounts page with permissions per namespace', () => {
     expect(within(lab).getAllByRole('button').map((b) => b.textContent)).toEqual(['Sync now']);
     expect(within(lab).getByText(/^Created/)).toBeInTheDocument();
     for (const name of ['robot-main', 'cloud-main']) {
-      expect(within(card(name)).queryByRole('button')).not.toBeInTheDocument();
+      expect(controls(card(name))).toEqual([]);
     }
     await user.click(within(lab).getByRole('button', { name: 'Sync now' }));
     expect(await screen.findByText('Sync requested')).toBeInTheDocument();
@@ -559,7 +765,7 @@ describe('accounts page with permissions per namespace', () => {
     for (const label of ['Sync now', 'Pause', 'Edit', 'Delete']) {
       expect(within(card('robot-lab')).getByRole('button', { name: label })).toBeInTheDocument();
     }
-    expect(within(card('robot-main')).queryByRole('button')).not.toBeInTheDocument();
+    expect(controls(card('robot-main'))).toEqual([]);
 
     const dialog = await startAdd(user, /Hetzner Cloud/);
     const ns = within(dialog).getByLabelText(/^Namespace\*?$/);
@@ -605,7 +811,7 @@ describe('accounts page with permissions per namespace', () => {
     await openAccounts({ signedInAs: 'bob', path: '/accounts' });
     expect(screen.queryByRole('button', { name: 'Add account' })).not.toBeInTheDocument();
     for (const name of ['robot-main', 'cloud-main', 'robot-lab']) {
-      expect(within(card(name)).queryByRole('button')).not.toBeInTheDocument();
+      expect(controls(card(name))).toEqual([]);
       expect(within(card(name)).getByText(/^Created/)).toBeInTheDocument();
     }
   });

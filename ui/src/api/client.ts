@@ -393,6 +393,10 @@ export class ApiClient {
   syncAccount(namespace: string, name: string) {
     return this.request<Account>('POST', `/accounts/${seg(namespace)}/${seg(name)}/sync`);
   }
+  /** Makes a new SSH key for the account in its Secret <name>-ssh. */
+  newSSHKey(namespace: string, name: string) {
+    return this.request<Account>('POST', `/accounts/${seg(namespace)}/${seg(name)}/ssh-key`);
+  }
 }
 
 const str = (v: unknown) => (typeof v === 'string' ? v : undefined);

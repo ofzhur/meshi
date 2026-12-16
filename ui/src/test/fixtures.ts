@@ -4,7 +4,7 @@
 
 // Made-up test data: documentation address ranges, invented names and IDs.
 
-import type { Account, HistoryEntry, HostDetail, Info, ProviderType } from '../api/types';
+import type { Account, AccountSSH, HistoryEntry, HostDetail, Info, ProviderType } from '../api/types';
 
 export const NOW = '2026-12-12T10:00:00Z';
 const GiB = 1024 ** 3;
@@ -320,6 +320,36 @@ export function hosts(): HostDetail[] {
   ];
 }
 
+/**
+ * Public halves of SSH keys the fake API makes or reads, with their
+ * fingerprints: "first" for a new account's key, "second" for a new key,
+ * "given" for a pasted key or an existing Secret. Their private halves
+ * are nowhere.
+ */
+export const FAKE_KEYS = {
+  first: {
+    key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJPphGimEHK50dSB7Wo+UdlHuO2EB3In5JIRsQvbKO25',
+    sha256: 'SHA256:Go0Lc+ji1AhDLyaxkv1CW6wioG6Sn60JT7bz69XSoCE',
+    md5: '0f:d0:d5:3a:30:3c:ac:6a:46:03:3e:bd:d6:3d:ed:16',
+  },
+  second: {
+    key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOsv7M403cYc6iC6vuprgLtwJT1QTLynUY/hfPJcYr90',
+    sha256: 'SHA256:tsslfkSVcbufurL6XPOVdRmXxBJ3cs0EC/9w6hGFFjo',
+    md5: '58:f0:0d:cf:be:2c:92:b7:3d:81:a8:b1:b8:4d:88:b7',
+  },
+  given: {
+    key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKpvZkSEuvXlMHdCMPI6jGNrU6fb47HmiYAkHgkhNvx7',
+    sha256: 'SHA256:hpAIjhmytRvlMkJWLWEVXBJdnB/b0dc8du3+wunK3dw',
+    md5: '28:e3:af:b9:3a:c7:01:6f:9a:d0:63:8b:ba:47:b2:1e',
+  },
+} as const;
+
+/** An account's ssh as the API shows it: the line ends in meshi:<namespace>/<account>. */
+export function fakeSSH(which: keyof typeof FAKE_KEYS, namespace: string, name: string, generated: boolean): AccountSSH {
+  const k = FAKE_KEYS[which];
+  return { publicKey: `${k.key} meshi:${namespace}/${name}`, fingerprintSHA256: k.sha256, fingerprintMD5: k.md5, generated, message: '' };
+}
+
 export function accounts(): Account[] {
   const acct = (a: Partial<Account> & Pick<Account, 'namespace' | 'name' | 'type'>): Account => ({
     description: '',
@@ -328,6 +358,7 @@ export function accounts(): Account[] {
     credentialsSecret: `${a.name}-credentials`,
     hostLabels: {},
     inspection: null,
+    ssh: null,
     ready: true,
     synced: true,
     message: '',
@@ -355,6 +386,7 @@ export function accounts(): Account[] {
       hosts: 2,
       description: 'Dedicated servers of the main project',
       inspection: { sshKeySecret: 'robot-main-ssh', passwordSet: false, passwordToNewHostKey: false, user: 'root', port: 22, auto: false },
+      ssh: fakeSSH('first', 'default', 'robot-main', true),
     }),
     acct({
       namespace: 'lab',

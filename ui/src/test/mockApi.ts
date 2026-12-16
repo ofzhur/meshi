@@ -13,6 +13,7 @@ import type {
   AccountCreate,
   AccountInspection,
   AccountPatch,
+  AccountSSH,
   HostDetail,
   InspectionInput,
   HostPatch,
@@ -25,7 +26,7 @@ import type {
 import { POWER_ACTIONS } from '../api/types';
 import { compareHosts } from '../lib/host';
 import { checkPTRName } from '../lib/rdns';
-import { accounts, hosts, info, providerTypes } from './fixtures';
+import { accounts, FAKE_KEYS, fakeSSH, hosts, info, providerTypes } from './fixtures';
 import {
   apiError,
   authenticate,
@@ -274,29 +275,47 @@ function newOperation(action: Operation['action'], requestedBy: string): Operati
 const NAME_RE = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/;
 
 /**
- * The inspection settings a request leaves an account with, as the API
- * makes them: a key or password left out is kept, null removes it, a new
- * password only sets passwordSet (the password is never kept). A problem
- * when the settings would have neither a key nor a password.
+ * The inspection settings a request leaves an account with, and the key
+ * the answer shows, as the API makes them: a key or password left out is
+ * kept, null removes it, a new password only sets passwordSet (the
+ * password is never kept). New settings without a key or existingSecret
+ * get a key meshi makes (FAKE_KEYS.first); a pasted key or an existing
+ * Secret shows as FAKE_KEYS.given. A problem when the settings would
+ * have neither a key nor a password.
  */
-function nextInspection(old: AccountInspection | null, input: InspectionInput, account: string): AccountInspection | string {
+function nextInspection(
+  acct: { namespace: string; name: string; inspection: AccountInspection | null; ssh: AccountSSH | null },
+  input: InspectionInput,
+): { inspection: AccountInspection; ssh: AccountSSH | null } | string {
   // eslint-disable-next-line no-control-regex
   if (input.password && /[\u0000-\u001f\u007f-\u009f]/.test(input.password)) {
     return 'inspection.password: must not hold control characters (line breaks, tabs)';
   }
+  const old = acct.inspection;
   let sshKeySecret = old?.sshKeySecret ?? '';
-  if (input.sshPrivateKey) sshKeySecret = `${account}-ssh`;
-  else if (input.existingSecret) sshKeySecret = input.existingSecret;
-  else if (input.sshPrivateKey === null) sshKeySecret = '';
+  let ssh = old ? acct.ssh : null;
+  if (!old && input.sshPrivateKey !== null && !input.sshPrivateKey && !input.existingSecret) {
+    sshKeySecret = `${acct.name}-ssh`;
+    ssh = fakeSSH('first', acct.namespace, acct.name, true);
+  } else if (input.sshPrivateKey) {
+    sshKeySecret = `${acct.name}-ssh`;
+    ssh = fakeSSH('given', acct.namespace, acct.name, false);
+  } else if (input.existingSecret) {
+    sshKeySecret = input.existingSecret;
+    ssh = fakeSSH('given', acct.namespace, acct.name, false);
+  } else if (input.sshPrivateKey === null) {
+    sshKeySecret = '';
+    ssh = null;
+  }
   let passwordSet = old?.passwordSet ?? false;
   if (input.password) passwordSet = true;
   else if (input.password === null) passwordSet = false;
   if (!sshKeySecret && !passwordSet) {
     return old
       ? 'inspection: the account would have neither a key nor a password to log in with; keep one, or turn inspection off (inspection: null)'
-      : 'inspection: give a key (sshPrivateKey: a private key in OpenSSH or PEM form; existingSecret: a Secret holding it under ssh-privatekey), a password, or both';
+      : 'inspection: the account would have neither a key nor a password to log in with; give a password, or leave sshPrivateKey out for a key meshi makes';
   }
-  return {
+  const inspection = {
     sshKeySecret,
     passwordSet,
     passwordToNewHostKey: input.passwordToNewHostKey ?? false,
@@ -304,6 +323,7 @@ function nextInspection(old: AccountInspection | null, input: InspectionInput, a
     port: input.port ?? 22,
     auto: input.auto ?? false,
   };
+  return { inspection, ssh };
 }
 
 /** As the API: the problems of a price set by hand, "field: problem". */
@@ -665,10 +685,12 @@ export function handlers(state: MockState) {
         if (body.credentials.token === 'bad-token') problems.push('credentials.token: is not a token the provider accepts');
       }
       if (body.syncInterval === '10s') problems.push('syncInterval: must be at least 1m0s, not 10s');
-      const inspection = body.inspection ? nextInspection(null, body.inspection, body.name) : null;
+      const ns = body.namespace ?? 'default';
+      const inspection = body.inspection
+        ? nextInspection({ namespace: ns, name: body.name, inspection: null, ssh: null }, body.inspection)
+        : null;
       if (typeof inspection === 'string') problems.push(inspection);
       if (problems.length) return apiError(422, 'invalid', problems.join('; '));
-      const ns = body.namespace ?? 'default';
       if (findAccount(ns, body.name)) return apiError(409, 'conflict', `meshiaccount ${ns}/${body.name} already exists`);
       const acct: Account = {
         namespace: ns,
@@ -679,7 +701,8 @@ export function handlers(state: MockState) {
         syncInterval: body.syncInterval ?? '15m0s',
         credentialsSecret: body.existingSecret || `${body.name}-credentials`,
         hostLabels: body.hostLabels ?? {},
-        inspection: typeof inspection === 'string' ? null : inspection,
+        inspection: inspection && typeof inspection !== 'string' ? inspection.inspection : null,
+        ssh: inspection && typeof inspection !== 'string' ? inspection.ssh : null,
         ready: false,
         synced: false,
         message: '',
@@ -705,13 +728,16 @@ export function handlers(state: MockState) {
       const no = need(caller, 'accounts.write', a.namespace);
       if (no) return no;
       if (body.syncInterval === '10s') return apiError(422, 'invalid', 'syncInterval: must be at least 1m0s, not 10s');
-      const inspection = body.inspection ? nextInspection(a.inspection, body.inspection, a.name) : null;
+      const inspection = body.inspection ? nextInspection(a, body.inspection) : null;
       if (typeof inspection === 'string') return apiError(422, 'invalid', inspection);
       if (body.description !== undefined) a.description = body.description;
       if (body.paused !== undefined) a.paused = body.paused;
       if (body.syncInterval !== undefined) a.syncInterval = body.syncInterval || '15m0s';
       if (body.hostLabels !== undefined) a.hostLabels = body.hostLabels;
-      if (body.inspection !== undefined) a.inspection = inspection;
+      if (body.inspection !== undefined) {
+        a.inspection = inspection?.inspection ?? null;
+        a.ssh = inspection?.ssh ?? null;
+      }
       return HttpResponse.json(structuredClone(a));
     }),
 
@@ -731,6 +757,27 @@ export function handlers(state: MockState) {
       }
       state.hosts = state.hosts.filter((h) => !goes(h));
       return new HttpResponse(null, { status: 204 });
+    }),
+
+    // A new key: FAKE_KEYS.second, or .first when the account has that.
+    http.post(`${API}/accounts/:ns/:name/ssh-key`, async ({ request, params }) => {
+      const { denied, caller } = await accept(request);
+      if (denied) return denied;
+      const a = findAccount(String(params.ns), String(params.name));
+      if (!a || !reads(caller)(a.namespace)) return apiError(404, 'not_found', 'not found');
+      const no = need(caller, 'accounts.write', a.namespace);
+      if (no) return no;
+      if (!a.inspection) {
+        return apiError(
+          422,
+          'invalid',
+          `inspection: meshiaccount ${a.namespace}/${a.name} has no SSH settings (spec.inspection); turn SSH on first`,
+        );
+      }
+      const second = a.ssh?.publicKey.startsWith(FAKE_KEYS.second.key) ?? false;
+      a.inspection = { ...a.inspection, sshKeySecret: `${a.name}-ssh` };
+      a.ssh = fakeSSH(second ? 'first' : 'second', a.namespace, a.name, true);
+      return HttpResponse.json(structuredClone(a));
     }),
 
     http.post(`${API}/accounts/:ns/:name/sync`, async ({ request, params }) => {

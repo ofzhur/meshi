@@ -689,7 +689,8 @@ namespace. A card shows:
 - **Labels**: the host labels the account puts on its hosts;
 - the Secret with the credentials, and the SSH inspection settings:
   the user, the port, how meshi logs in (`key`, `password` or `key and
-  password`) and whether it inspects by itself.
+  password`) and whether it inspects by itself;
+- with SSH inspection on, the [SSH key](#the-ssh-key).
 
 | State | Means |
 |---|---|
@@ -715,6 +716,35 @@ permission in the account's namespace:
   provider are not touched. Its archived hosts stay in the archive, and
   the dialog says how many. While one of its hosts is claimed by a
   cluster, the API refuses, and the dialog says which host.
+
+### The SSH key
+
+A card with SSH inspection on shows the account's key, and so does the
+account's edit dialog:
+
+- the public half on one line, with a copy button that copies it in
+  full, to put into the servers' `authorized_keys`;
+- both fingerprints: `SHA256:...`, and the older MD5 form, as Robot's
+  key management shows it;
+- **made by meshi** for a key meshi made;
+- why meshi cannot use the key, when it cannot (the Secret is missing,
+  the key has a passphrase; [troubleshooting](troubleshooting.md#the-account-shows-no-ssh-key-or-says-why-not));
+- **reading the key…** while meshi has not read a key the account
+  names yet, and for a moment after a change replaces a key meshi
+  made: the card never goes back to a key meshi made before. After a
+  key you gave is replaced, it may still show for a moment, until
+  meshi has read the new one.
+
+**New key…** (with `accounts.write`) makes a new key in the Secret
+`<name>-ssh` after a confirmation. For an account without a key, or one
+that names a Secret of your own, the button says **Let meshi make a
+key…**; your Secret stays as it is. A Secret of your own named
+`<name>-ssh` is the exception: meshi does not write it and answers
+**New key…** with an error. The confirmation says what a new key
+does to the servers: those that hold the old public key no longer let
+meshi in by key, and meshi removes nothing from them. Add the new
+public key to them ([a new key](accounts.md#a-new-key)). There is no
+way to see or download the private half.
 
 ### Adding an account
 
@@ -745,8 +775,8 @@ Then **Next**, and fill in the account:
   the manager's default. **Start paused** keeps the account from
   syncing until you resume it.
 - **Host labels**: labels put on every host of the account.
-- **Inspect hardware over SSH**: see [inspection
-  settings](#inspection-settings).
+- **Inspect hardware over SSH**: on, with a key meshi makes; see
+  [inspection settings](#inspection-settings).
 
 **Add account** creates it. The account appears at once; its hosts
 follow with the first sync. A setting the API refuses is marked at its
@@ -768,8 +798,12 @@ and host labels (the list replaces the account's labels), and:
 - **SSH inspection**: **Keep**, **Change** or **Remove** the settings,
   or **Set up** for an account without them. The line above them says
   how the account logs in now (the key's Secret, and "a password" when
-  one is set). Removing deletes the key and password Secrets meshi
-  made.
+  one is set), and the [SSH key](#the-ssh-key) follows, with **New
+  key…**. Removing deletes the key and password Secrets meshi made.
+  Before you save a change that deletes or replaces a key meshi made
+  (**No key (password only)**, a pasted key, an existing Secret, or
+  **Remove**), the dialog says so: servers that hold it no longer let
+  meshi in by key.
 
 Only what you changed is sent.
 
@@ -777,13 +811,19 @@ Only what you changed is sent.
 
 The SSH inspection part of both dialogs:
 
-- The key: **Paste a private key** (without a passphrase; meshi keeps
-  it in the Secret `<name>-ssh`, owned by the account), **Use an
-  existing Secret** (the key under `ssh-privatekey`), **No key** (a
-  password only; when editing, it removes the key), or, when editing,
-  **Keep the current key**.
+- The key: **meshi makes a key** (the default for new settings: an
+  account you add, or **Set up**; meshi makes an Ed25519 key in the
+  Secret `<name>-ssh`, owned by the account, and shows its public half
+  on the card), **Paste a private key** (without a passphrase; meshi
+  keeps it in `<name>-ssh` too), **Use an existing Secret** (the key
+  under `ssh-privatekey`), **No key (password only)** (when editing, it
+  removes the key), or, when editing, **Keep the current key**. Saved
+  settings get a new key from meshi with **New key…**, not here.
+  The add dialog opens with the section on, **meshi makes a key**
+  chosen and **Inspect automatically** off: meshi then inspects a host
+  only when someone asks.
 - **SSH password**: optional, a second way to log in, or the only one
-  with **No key** ([a password instead of a key, or as
+  with **No key (password only)** ([a password instead of a key, or as
   well](accounts.md#a-password-instead-of-a-key-or-as-well)). The field
   is write-only: meshi keeps the password in the Secret
   `<name>-ssh-password`, owned by the account, and never shows it
@@ -806,10 +846,11 @@ The SSH inspection part of both dialogs:
 - **Inspect automatically**: meshi inspects the account's hosts by
   itself, once each ([which ones](accounts.md#running-inspections)).
 
-Authorize the matching public key on the servers first (or let them
-take the password); [ISP accounts](accounts.md#ssh-inspection) walks
-through it, and [security](security.md#ssh-inspection) explains what the
-key and the password can do.
+Authorize the public key on the servers first (the card shows it for a
+key meshi makes), or let them take the password; [ISP
+accounts](accounts.md#ssh-inspection) walks through it, and
+[security](security.md#ssh-inspection) explains what the key and the
+password can do.
 
 ## Administration
 
@@ -1034,8 +1075,9 @@ namespace of the host or account:
   change hosts in namespace team-b`); a host's page shows it next to
   the host's title.
 - On the accounts page, **Sync now** needs `accounts.sync`, and
-  **Pause**, **Resume**, **Edit**, **Delete** and **Add account** need
-  `accounts.write`.
+  **Pause**, **Resume**, **Edit**, **Delete**, **New key…** and **Add
+  account** need `accounts.write`. Everyone who may read the account
+  sees its public key.
 - The **Namespace** list holds only the namespaces you may read. The
   page of a host in another namespace says `Host not found`, as if it
   did not exist.

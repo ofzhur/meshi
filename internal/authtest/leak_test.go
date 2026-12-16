@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -367,7 +369,7 @@ func TestLeakSSHPassword(t *testing.T) {
 	t.Log("an account with a wrong password, allowed to the first host key")
 	expect(t, in.bearer(a, in.adminToken, http.MethodPost, "/api/v1/accounts", map[string]any{
 		"namespace": inv, "name": "ssh-cloud", "type": "hetzner-cloud", "credentials": map[string]string{"token": token},
-		"inspection": map[string]any{"password": wrong, "passwordToNewHostKey": true, "port": sshd.Port},
+		"inspection": map[string]any{"sshPrivateKey": nil, "password": wrong, "passwordToNewHostKey": true, "port": sshd.Port},
 	}), http.StatusCreated)
 	eventually(t, "the host refreshed, with its address", 30*time.Second, func() error {
 		var h struct{ Phase, IPv4 string }
@@ -434,5 +436,173 @@ func TestLeakSSHPassword(t *testing.T) {
 	}
 	if got := sshd.Attempts(); len(got) < 2 {
 		t.Errorf("the SSH server saw %d logins, want the wrong password and the right one", len(got))
+	}
+}
+
+// TestLeakGeneratedKey has meshi make an account's key through the API,
+// reads its private half back from the Secret, and inspects a host with
+// it; then asks for a new key, which the server refuses until it holds
+// the new public key, and turns SSH off. The installation's leak check
+// then searches the logs, the audit logs, the API's answers, the events,
+// the account and the host (its conditions, last operation and history)
+// for every private key meshi made and for its base64 body; this test
+// checks that the answers and the account show the public half and the
+// audit log what happened to the key.
+func TestLeakGeneratedKey(t *testing.T) {
+	needEnv(t)
+	t.Parallel()
+	in := newInstallation(t, "leak-key")
+	inv := in.inv[0]
+	ctx := context.Background()
+
+	token := in.sentinel("cloud token", "cloud-token")
+	sshd, err := inspecttest.Start(inspecttest.AMDRyzenNVMe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sshd.Close() })
+	in.fakeCloudWith(fakehetzner.NewCloud(token, []fakehetzner.CloudServer{{
+		ID: 52000041, Name: "ssh-key", Type: "cpx31", Location: "nbg1", IPv4: sshd.Host, IPv6Net: "2001:db8:c2:5::/64", Image: "ubuntu-24.04",
+	}}))
+	a := in.startReplica("a", nil)
+	account := "/api/v1/accounts/" + inv + "/key-cloud"
+	host := "/api/v1/hosts/" + inv + "/" + v1alpha1.HostName("key-cloud", "52000041")
+
+	// plant reads the private key back from the Secret and registers it,
+	// the whole PEM, its base64 body and each line of it, and the base64
+	// of the whole PEM (a []byte in a log line or in JSON), as values
+	// that must not leak; it returns the public half.
+	plant := func(label string) ssh.PublicKey {
+		t.Helper()
+		var sec corev1.Secret
+		if err := testClient.Get(ctx, client.ObjectKey{Namespace: inv, Name: "key-cloud-ssh"}, &sec); err != nil {
+			t.Fatal(err)
+		}
+		priv := string(sec.Data[v1alpha1.SSHPrivateKey])
+		var body []string
+		for _, l := range strings.Split(priv, "\n") {
+			if l != "" && !strings.HasPrefix(l, "-----") {
+				body = append(body, l)
+			}
+		}
+		whole := []string{priv, strings.Join(body, ""), base64.StdEncoding.EncodeToString([]byte(priv)), base64.RawStdEncoding.EncodeToString([]byte(priv))}
+		in.secret(label, append(whole, body...)...)
+		signer, err := ssh.ParsePrivateKey([]byte(priv))
+		if err != nil {
+			t.Fatalf("the generated key does not parse: %v", err)
+		}
+		return signer.PublicKey()
+	}
+	// shown is the public key an answer shows.
+	shown := func(got *answer) string {
+		t.Helper()
+		var acct struct {
+			SSH *struct {
+				PublicKey, FingerprintSHA256 string
+				Generated                    bool
+			}
+		}
+		got.decode(t, &acct)
+		if acct.SSH == nil || !acct.SSH.Generated {
+			t.Fatalf("ssh %+v, want a generated key", acct.SSH)
+		}
+		return acct.SSH.PublicKey
+	}
+	line := func(pub ssh.PublicKey) string {
+		return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))) + " meshi:" + inv + "/key-cloud"
+	}
+	inspect := func(want string) string {
+		t.Helper()
+		var op struct{ Operation struct{ ID string } }
+		// 409 while the operation before (the first refresh) is not done
+		eventually(t, "the inspection asked for", 30*time.Second, func() error {
+			got := in.bearer(a, in.adminToken, http.MethodPost, host+"/actions", map[string]string{"action": "inspect"})
+			if got.code != http.StatusAccepted {
+				return fmt.Errorf("%v", got)
+			}
+			got.decode(t, &op)
+			return nil
+		})
+		var message string
+		eventually(t, "the inspection "+op.Operation.ID, 30*time.Second, func() error {
+			var h struct {
+				LastOperation struct{ ID, State, Message string }
+			}
+			in.bearer(a, in.adminToken, http.MethodGet, host, nil).decode(t, &h)
+			if h.LastOperation.ID != op.Operation.ID || (h.LastOperation.State != "Succeeded" && h.LastOperation.State != "Failed") {
+				return fmt.Errorf("last operation %+v", h.LastOperation)
+			}
+			if h.LastOperation.State != want {
+				t.Errorf("inspection %s, want %s: %s", h.LastOperation.State, want, in.mask(h.LastOperation.Message))
+			}
+			message = h.LastOperation.Message
+			return nil
+		})
+		return message
+	}
+
+	t.Log("an account whose key meshi makes")
+	created := expect(t, in.bearer(a, in.adminToken, http.MethodPost, "/api/v1/accounts", map[string]any{
+		"namespace": inv, "name": "key-cloud", "type": "hetzner-cloud", "credentials": map[string]string{"token": token},
+		"inspection": map[string]any{"port": sshd.Port},
+	}), http.StatusCreated)
+	pub := plant("generated private key")
+	if got := shown(created); got != line(pub) {
+		t.Errorf("the answer shows %q, want %q", got, line(pub))
+	}
+	sshd.Authorize(pub)
+	eventually(t, "the host refreshed, with its address", 30*time.Second, func() error {
+		var h struct{ Phase, IPv4 string }
+		got := in.bearer(a, in.adminToken, http.MethodGet, host, nil)
+		if got.code != http.StatusOK {
+			return fmt.Errorf("%v", got)
+		}
+		got.decode(t, &h)
+		if h.Phase == "" || h.Phase == "Pending" || h.IPv4 == "" {
+			return fmt.Errorf("phase %q, IPv4 %q", h.Phase, h.IPv4)
+		}
+		return nil
+	})
+	inspect("Succeeded")
+
+	t.Log("a new key, which the server does not hold yet")
+	renewed := expect(t, in.bearer(a, in.adminToken, http.MethodPost, account+"/ssh-key", nil), http.StatusOK)
+	pub2 := plant("new generated private key")
+	if got := shown(renewed); got != line(pub2) || got == line(pub) {
+		t.Errorf("the answer shows %q, want %q", got, line(pub2))
+	}
+	if msg := inspect("Failed"); !strings.Contains(msg, "the server refused the key") {
+		t.Errorf("an old key on the server: %s", in.mask(msg))
+	}
+	sshd.Authorize(pub2)
+	inspect("Succeeded")
+	eventually(t, "the account's status.ssh shows the new key", 30*time.Second, func() error {
+		var acct v1alpha1.MeshiAccount
+		if err := testClient.Get(ctx, client.ObjectKey{Namespace: inv, Name: "key-cloud"}, &acct); err != nil {
+			return err
+		}
+		if st := acct.Status.SSH; st == nil || st.PublicKey != line(pub2) || !st.Generated {
+			return fmt.Errorf("status.ssh %+v", st)
+		}
+		return nil
+	})
+	expect(t, in.bearer(a, in.adminToken, http.MethodGet, account, nil), http.StatusOK)
+	expect(t, in.bearer(a, in.adminToken, http.MethodGet, "/api/v1/accounts", nil), http.StatusOK)
+	expect(t, in.bearer(a, in.adminToken, http.MethodGet, host, nil), http.StatusOK)
+
+	t.Log("SSH off: the key goes")
+	expect(t, in.bearer(a, in.adminToken, http.MethodPatch, account, map[string]any{"inspection": nil}), http.StatusOK)
+	eventually(t, "the key Secret deleted", 30*time.Second, func() error {
+		var sec corev1.Secret
+		if err := testClient.Get(ctx, client.ObjectKey{Namespace: inv, Name: "key-cloud-ssh"}, &sec); err == nil {
+			return errors.New("still there")
+		}
+		return nil
+	})
+	for _, change := range []string{"generated", "rotated", "removed"} {
+		in.waitEvent("api.write with sshKey "+change, func(e audit.Event) bool {
+			named := e.Target != nil && e.Target.Name == "key-cloud" || e.Details["account"] == inv+"/key-cloud"
+			return e.Event == audit.APIWrite && e.Details["sshKey"] == change && e.Actor.Name == "token:admin" && named
+		})
 	}
 }

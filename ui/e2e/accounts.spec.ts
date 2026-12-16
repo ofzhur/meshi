@@ -128,8 +128,8 @@ test('an account gets an SSH password: write-only, "set" once saved, replaced an
     await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
     await dialog.getByLabel('API token').fill(CLOUD_TOKEN);
     await dialog.getByRole('checkbox', { name: /Start paused/ }).check();
-    await dialog.getByRole('checkbox', { name: /Inspect hardware over SSH/ }).check();
-    await dialog.getByRole('radio', { name: 'No key' }).check();
+    await expect(dialog.getByRole('checkbox', { name: /Inspect hardware over SSH/ })).toBeChecked();
+    await dialog.getByRole('radio', { name: 'No key (password only)' }).check();
 
     // Neither a key nor a password: refused before anything is sent.
     await dialog.getByRole('button', { name: 'Add account' }).click();
@@ -183,6 +183,85 @@ test('an account gets an SSH password: write-only, "set" once saved, replaced an
     await expect(card).toContainText('SSH inspection: off');
     expect((await noPassword()).inspection).toBeNull();
   } finally {
+    const account = await request.delete(api, { headers });
+    expect([204, 404]).toContain(account.status());
+  }
+});
+
+// A key meshi makes: on by default in the add dialog. The account is
+// paused, so no sync lists servers and nothing is inspected; the test
+// checks the public half the card and the API show, and that a new key
+// changes it. The private half is never in an answer or on the page.
+test('an account gets a key meshi makes: its public half on the card, a new key changes it', async ({ page, request }) => {
+  await signIn(page, undefined, '/accounts');
+  const name = `e2e-key-${Date.now().toString(36)}`;
+  const api = `/api/v1/accounts/default/${name}`;
+  const answer = async () => {
+    const res = await request.get(api, { headers });
+    expect(res.ok()).toBe(true);
+    const text = await res.text();
+    expect(text).not.toContain('PRIVATE KEY');
+    return JSON.parse(text) as { ssh: { publicKey: string; fingerprintSHA256: string; generated: boolean } | null };
+  };
+
+  try {
+    await page.getByRole('button', { name: 'Add account' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('radio', { name: /Hetzner Cloud/ }).check();
+    await dialog.getByRole('button', { name: 'Next' }).click();
+    await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
+    await dialog.getByLabel('API token').fill(CLOUD_TOKEN);
+    await dialog.getByRole('checkbox', { name: /Start paused/ }).check();
+    // SSH on, not automatic, with a key meshi makes.
+    await expect(dialog.getByRole('checkbox', { name: /Inspect hardware over SSH/ })).toBeChecked();
+    await expect(dialog.getByRole('checkbox', { name: /Inspect automatically/ })).not.toBeChecked();
+    await expect(dialog.getByRole('radio', { name: 'meshi makes a key' })).toBeChecked();
+    await dialog.getByRole('button', { name: 'Add account' }).click();
+    await expect(page.getByText('Account added')).toBeVisible();
+    await expect(dialog).toBeHidden();
+
+    const card = page.getByRole('region', { name: `Account ${name}` });
+    await expect(card).toContainText('root, port 22, key');
+    const key = card.getByRole('group', { name: 'SSH key' });
+    const publicKey = key.getByTestId('ssh-public-key');
+    await expect(publicKey).toHaveText(new RegExp(`^ssh-ed25519 AAAA\\S+ meshi:default/${name}$`));
+    const sha256 = key.getByTestId('ssh-fingerprint-sha256');
+    await expect(sha256).toHaveText(/^SHA256:[A-Za-z0-9+/]{43}$/);
+    await expect(key.getByTestId('ssh-fingerprint-md5')).toHaveText(/^([0-9a-f]{2}:){15}[0-9a-f]{2}$/);
+    await expect(key.getByText('made by meshi')).toBeVisible();
+    await expect(key.getByRole('button', { name: 'Copy the public key' })).toBeVisible();
+    const first = (await sha256.textContent()) ?? '';
+    // The API shows the same key, once the account controller has read it too.
+    await expect.poll(async () => (await answer()).ssh?.fingerprintSHA256, { timeout: 30_000 }).toBe(first);
+    expect((await answer()).ssh).toMatchObject({ publicKey: await publicKey.textContent(), generated: true });
+
+    // A new key, after a confirmation that says what it does to servers.
+    await key.getByRole('button', { name: 'New key…' }).click();
+    const confirm = page.getByRole('dialog', { name: `New SSH key for ${name}?` });
+    await expect(confirm).toContainText('meshi removes nothing from them');
+    await confirm.getByRole('button', { name: 'Make a new key' }).click();
+    await expect(page.getByText('New SSH key made')).toBeVisible();
+    await expect(confirm).toBeHidden();
+    // The API never shows the old key again: null (reading the key…)
+    // until the account controller has read the new one.
+    const seen: (string | null)[] = [];
+    await expect
+      .poll(
+        async () => {
+          const fp = (await answer()).ssh?.fingerprintSHA256 ?? null;
+          seen.push(fp);
+          return fp !== null && fp !== first;
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
+    expect(seen).not.toContain(first);
+    const second = seen[seen.length - 1] ?? '';
+    await expect(sha256).toHaveText(second, { timeout: 30_000 });
+    expect(second).toMatch(/^SHA256:/);
+    expect(await page.content()).not.toContain('PRIVATE KEY');
+  } finally {
+    // The key's Secret belongs to the account and goes with it.
     const account = await request.delete(api, { headers });
     expect([204, 404]).toContain(account.status());
   }

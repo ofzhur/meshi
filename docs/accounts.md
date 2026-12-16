@@ -305,7 +305,9 @@ names](hosts.md#host-names-and-server-names)).
 
 Open **Accounts → Add account**, choose the type, and fill in the name,
 the type's credentials and, if you like, a description, the sync
-interval, host labels and an SSH key or password for inspection. New
+interval and host labels. SSH inspection is on, with a key meshi makes
+and automatic inspection off ([SSH inspection](#1-generate-a-key));
+paste a key, name a Secret, choose a password, or turn it off. New
 accounts go into the default namespace (the manager's
 `--default-namespace`, `default` unless you set it). While all accounts and hosts are in that
 one namespace, the dialog asks for none; once you work with several,
@@ -360,11 +362,12 @@ sessions and keys live ([REST API](api.md#accounts)). An account made
 with kubectl that names such a Secret is not `Ready`, with the reason
 `SecretNotAllowed`.
 
-**Managed Secrets.** A Secret the API creates is labeled
-`meshi.zhurko.de/managed-by: meshi` and `meshi.zhurko.de/account:
-<name>`, and owned by the account: the API replaces the settings you
-send when you rotate the credentials in the UI or the API, and
-Kubernetes deletes it with the account. A Secret you created
+**Managed Secrets.** A Secret the API creates (the credentials, an
+SSH key or password) is labeled `meshi.zhurko.de/managed-by: meshi`
+and `meshi.zhurko.de/account: <name>`, and owned by the account: the
+API replaces the settings you send when you rotate the credentials or
+ask for a new key in the UI or the API, and Kubernetes deletes it with
+the account. A Secret you created
 yourself (`existingSecret`, or any account made with kubectl) is yours:
 meshi only reads it, never changes or deletes it, and the API refuses
 to rotate its credentials (`409`).
@@ -571,7 +574,7 @@ their hosts first.
 
 The ISPs' APIs know a server's hardware only roughly (Robot's catalog)
 or not in detail (Cloud server types). An inspection logs in to the
-server over SSH with a key you provide, or a password
+server over SSH with a key, or a password
 ([below](#a-password-instead-of-a-key-or-as-well)), runs read-only
 commands and records what it finds: CPU model, cores and threads,
 memory, every disk with its size, type, model and serial number, and
@@ -581,45 +584,101 @@ never replaced by a refresh.
 
 ### 1. Generate a key
 
-Use a key for meshi alone, without a passphrase (meshi cannot enter
-one):
+meshi makes the key for an account you add in the UI or through the
+API with SSH on and no key of your own. That is the UI's default: the
+add dialog opens with SSH on, **meshi makes a key** chosen and
+automatic inspection off. The key is an Ed25519 key without a
+passphrase, one per account, in the Secret `<name>-ssh` (type
+`kubernetes.io/ssh-auth`, labeled and owned by the account like the
+[credentials Secret](#with-the-api)). Its comment is
+`meshi:<namespace>/<name>`. The private half stays in that Secret: no
+answer, page, log or event shows it, and there is no download.
+
+The public half and its fingerprints are on the account's card in the
+UI and in the account's status:
+
+```console
+$ kubectl -n default get macct robot-main -o jsonpath='{.status.ssh.publicKey}{"\n"}'
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJPphGimEHK50dSB7Wo+UdlHuO2EB3In5JIRsQvbKO25 meshi:default/robot-main
+$ kubectl -n default get macct robot-main -o jsonpath='{.status.ssh.fingerprintSHA256}{"\n"}'
+SHA256:Go0Lc+ji1AhDLyaxkv1CW6wioG6Sn60JT7bz69XSoCE
+```
+
+`status.ssh.fingerprintMD5` has the older form (`0f:d0:d5:3a:...`), as
+Robot's key management shows it, and `status.ssh.generated` is `true`
+for a key meshi made. For new servers, add the public key to Robot's
+key management or to the Cloud project's SSH keys, and select it when
+you order or create a server, so that the server has it from the start.
+
+An account you write yourself (with kubectl, in Git, or in the [Helm
+chart](helm.md#accounts-from-values)) names a Secret of its own: meshi
+makes no key for it. Generate one for meshi alone, without a
+passphrase (meshi cannot enter one):
 
 ```console
 $ ssh-keygen -t ed25519 -N '' -C meshi-inspect -f ./meshi-inspect
 ```
 
 OpenSSH and PEM private keys of the types ed25519, ECDSA and RSA work.
+meshi shows the public half of that key in `status.ssh` too, with
+`generated: false`.
 
 ### 2. Authorize it on the servers
 
-meshi logs in at each host's IPv4 address, on port 22 unless you set
-another, as `root` unless you set another user.
+Put the public key into `authorized_keys` on each server. meshi logs in
+at each host's IPv4 address, on port 22 unless you set another, as
+`root` unless you set another user. meshi does not put the key on
+servers itself.
+
+The card shows the account's `status.ssh`, which anyone who may change
+the account's status can set
+([security](security.md#what-rights-on-meshis-objects-mean)). meshi
+works the card's fingerprints out of the line its copy button copies,
+so they always belong to that line. With the right to read Secrets in
+the namespace, check the key against the Secret `sshKeyRef` names
+(`<name>-ssh` for a key meshi made): the fingerprint must be the
+card's.
+
+```console
+$ kubectl -n default get secret robot-main-ssh -o jsonpath='{.data.ssh-privatekey}' |
+    base64 -d | ssh-keygen -y -f /dev/stdin | ssh-keygen -lf -
+256 SHA256:Go0Lc+ji1AhDLyaxkv1CW6wioG6Sn60JT7bz69XSoCE meshi:default/robot-main (ED25519)
+```
+
+kubectl shows `status.ssh` as it was written, its fingerprints too:
+there, check the line you copy, not the fingerprint next to it. It
+must print one line, with the Secret's fingerprint.
+
+```console
+$ kubectl -n default get macct robot-main -o jsonpath='{.status.ssh.publicKey}' | ssh-keygen -lf -
+256 SHA256:Go0Lc+ji1AhDLyaxkv1CW6wioG6Sn60JT7bz69XSoCE meshi:default/robot-main (ED25519)
+```
 
 The inspection only reads files and runs commands that an ordinary
 user may read and run on common Linux systems, so it does not need
 root. A dedicated unprivileged user limits what the key can do if it
 ever leaks. (Should a fact come out empty for that user, a disk's serial
 number say, check what the user may read on that system.) To create the
-user on a server:
+user on a server, with the public key from the account's card:
 
 ```console
 # useradd -m -s /bin/sh meshi
 # install -d -m 700 -o meshi -g meshi /home/meshi/.ssh
-# echo 'restrict,from="198.51.100.7" ssh-ed25519 AAAAC3Nza... meshi-inspect' > /home/meshi/.ssh/authorized_keys
+# echo 'restrict,from="198.51.100.7" ssh-ed25519 AAAAC3Nza... meshi:default/robot-main' > /home/meshi/.ssh/authorized_keys
 # chown meshi:meshi /home/meshi/.ssh/authorized_keys && chmod 600 /home/meshi/.ssh/authorized_keys
 ```
 
-`restrict` turns off forwarding and terminals, which the inspection
-does not use; `from=` admits the key only from your cluster's egress
-address (`198.51.100.7` here). Give the user no sudo rights. meshi runs
-`sh -s` and sends the script on its standard input, so the server needs
-`sh`, and the user's login shell must run commands (not `nologin`).
+Add `restrict` and `from=` yourself: the public key meshi shows has
+neither. `restrict` turns off forwarding and terminals, which the
+inspection does not use; `from=` admits the key only from your
+cluster's egress address (`198.51.100.7` here). Give the user no sudo
+rights. meshi runs `sh -s` and sends the script on its standard input,
+so the server needs `sh`, and the user's login shell must run commands
+(not `nologin`).
 
 To use root instead, add the public key to root's `authorized_keys`
-(`ssh-copy-id -i ./meshi-inspect.pub root@203.0.113.11`). For new
-servers, select the key when you order or create them (Robot's key
-management, the Cloud project's SSH keys), so that they have it from
-the start.
+(for a key of your own: `ssh-copy-id -i ./meshi-inspect.pub
+root@203.0.113.11`).
 
 Firewalls in front of the servers (the Robot firewall, Hetzner Cloud
 Firewalls, the servers' own) must let SSH in from the cluster's egress
@@ -627,8 +686,10 @@ addresses.
 
 ### 3. Store the key in a Secret
 
-The private key goes into a Secret of type `kubernetes.io/ssh-auth`,
-under the key `ssh-privatekey`, in the account's namespace:
+Only for a key of your own: a key meshi makes is in its Secret
+already. The private key goes into a Secret of type
+`kubernetes.io/ssh-auth`, under the key `ssh-privatekey`, in the
+account's namespace:
 
 ```console
 $ kubectl -n default create secret generic robot-main-ssh \
@@ -637,9 +698,13 @@ $ kubectl -n default create secret generic robot-main-ssh \
 ```
 
 With the API you skip this step: it creates the Secret from the key you
-send (below).
+send (below). Once the key is in a Secret, delete the private key file
+(`rm ./meshi-inspect`); keep the public key to authorize it on new
+servers.
 
 ### 4. Turn inspection on
+
+An account you write yourself names the Secret:
 
 ```yaml
 apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
@@ -659,9 +724,28 @@ spec:
     auto: true       # inspect hosts by themselves; default: false
 ```
 
-With the API, send the private key itself and the API creates the
-Secret `<name>-ssh` (it checks that the key parses and has no
-passphrase):
+With the API, `inspection` in a create, or in a patch of an account
+that has no inspection yet, takes the key one of four ways:
+
+- **Left out** (or `""`), without `existingSecret`: meshi makes a key
+  in `<name>-ssh`, as [above](#1-generate-a-key). The answer's `ssh`
+  has its public half.
+- **`sshPrivateKey`**: a private key of your own. The API checks that
+  it parses and has no passphrase, and writes it into `<name>-ssh`.
+- **`existingSecret`**: a Secret you created, as in step 3.
+- **`"sshPrivateKey": null`**: no key. The account then needs a
+  password ([below](#a-password-instead-of-a-key-or-as-well));
+  otherwise the API answers `422`.
+
+```console
+$ jq -n '{inspection: {user: "meshi", port: 22, auto: false}}' |
+  curl -sS -X PATCH http://localhost:8080/api/v1/accounts/default/robot-main \
+    -H "Authorization: Bearer $TOKEN" \
+    -H 'Content-Type: application/json' \
+    --data-binary @-
+```
+
+makes a key for `robot-main`; with a key of your own:
 
 ```console
 $ jq -n --rawfile key ./meshi-inspect \
@@ -673,12 +757,45 @@ $ jq -n --rawfile key ./meshi-inspect \
 ```
 
 or name a Secret you created: `{"inspection": {"existingSecret":
-"robot-main-ssh", "user": "meshi"}}`. `{"inspection": null}` turns
-inspection off and deletes a Secret the API created for it.
+"robot-main-ssh", "user": "meshi"}}`. A patch of an account that has
+inspection already keeps the key you leave out: meshi makes a new key
+there only on request ([below](#a-new-key)). A key you paste, a Secret
+you name and `"sshPrivateKey": null` replace or remove the key meshi
+made; `{"inspection": null}` turns inspection off. Either way the API
+deletes a Secret it created that the account no longer uses. The audit
+log's `api.write` event records what happened to the key, never the
+key: `sshKey: generated` for a key meshi made, `set` or `replaced` for
+one you gave, `removed`, and `rotated` for a [new key](#a-new-key) in
+place of the old one.
 
-Once the key is in a Secret, delete the private key file
-(`rm ./meshi-inspect`); keep the public key to authorize it on new
-servers.
+### A new key
+
+**New key…** on the account's card, or in its edit dialog, makes a
+new key after a confirmation; through the API it is `POST
+/api/v1/accounts/<namespace>/<name>/ssh-key` ([REST
+API](api.md#accounts)). Both need `accounts.write`, and the account
+must have inspection on (`422` otherwise).
+
+- meshi writes the new key into `<name>-ssh`, in place of the old one,
+  and points `sshKeyRef` at it. For an account that logs in with a
+  password only, the button says **Let meshi make a key…**, and the
+  account keeps its password.
+- An account that names a Secret of your own gets `<name>-ssh` too
+  (also **Let meshi make a key…**). Your Secret stays as it is; meshi
+  only stops using it. A Secret `<name>-ssh` that meshi did not create
+  is yours: the API leaves it alone and answers `409`.
+- Servers keep the old public key in their `authorized_keys`: meshi
+  removes nothing from them. They no longer let meshi in by key until
+  you add the new public key. Remove the old line by hand once it is
+  no longer needed.
+- meshi makes a new key only when someone asks for it, never by
+  itself. A key you give (pasted, or a Secret you name) always wins
+  over one meshi would make: meshi replaces it, or stops using your
+  Secret, only when someone asks for a new key as above.
+- Two key changes of one account at the same moment (two people press
+  **New key…**): the one whose key went in last wins, and the other
+  answers `409` (`the SSH key of meshiaccount default/robot-main changed
+  meanwhile; ask again`) and changes nothing on the account.
 
 ### A password instead of a key, or as well
 
@@ -725,9 +842,8 @@ commands without forwarding or a terminal (`restrict`)
 limits: whoever has it logs in from anywhere, with all the user may do.
 And one password per account opens every server that has it. Prefer a
 key; use a password where you cannot put a key on the servers yet.
-meshi does not put its own key on a server after a password login; that
-comes with the keys meshi generates
-([roadmap](roadmap.md#ssh-with-a-password)).
+meshi does not yet put the key it made on a server after a password
+login: you add it ([roadmap](roadmap.md#ssh-with-a-password)).
 
 **The server must take passwords.** OpenSSH takes them with
 `PasswordAuthentication yes` or `KbdInteractiveAuthentication yes`, and
@@ -949,6 +1065,8 @@ spec:
 The SSH key Secret (`kubernetes.io/ssh-auth`, key `ssh-privatekey`)
 and an SSH password Secret (key `password`, named in
 `inspection.passwordRef`) come from the secret manager the same way.
+meshi makes no key for an account in git; it shows the public half of
+yours in `status.ssh`.
 
 - Rotation is a change in the secret manager. The operator updates the
   Secret, and meshi uses it from the next sync on.
@@ -956,6 +1074,10 @@ and an SSH password Secret (key `password`, named in
   or the API (pause, description, sync interval, host labels) to fields
   that git sets are undone by your GitOps tool when it next applies the
   account. Sync now only sets an annotation that git does not hold.
+  **New key…** answers `409` for a key Secret of your own named
+  `<name>-ssh` (as `robot-main-ssh` above); for any other name it
+  points `sshKeyRef` at `<name>-ssh`, and your GitOps tool points it
+  back. Change the key in the secret manager instead.
 - Do not create such accounts with `credentials` in the API: the
   Secret it creates is meshi's, not your secret manager's.
 - Hosts are not in git: meshi creates them. Select them by the

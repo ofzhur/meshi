@@ -263,6 +263,19 @@ export interface AccountInspection {
   auto: boolean;
 }
 
+export interface AccountSSH {
+  /** The public half as a line of authorized_keys: "ssh-ed25519 AAAA... meshi:default/robot-main". */
+  publicKey: string;
+  /** "SHA256:..." as ssh-keygen -l shows it. */
+  fingerprintSHA256: string;
+  /** The legacy MD5 form, "0f:d0:...", as Robot's key management shows it. */
+  fingerprintMD5: string;
+  /** Whether meshi made the key. */
+  generated: boolean;
+  /** Why meshi cannot use the key; "" when it can. */
+  message: string;
+}
+
 export interface Account {
   namespace: string;
   name: string;
@@ -274,6 +287,12 @@ export interface Account {
   credentialsSecret: string;
   hostLabels: Record<string, string>;
   inspection: AccountInspection | null;
+  /**
+   * The public half of the account's SSH key and its fingerprints, or why
+   * meshi cannot read the key; null while it has not read it yet, and
+   * without a key. Never the private half.
+   */
+  ssh: AccountSSH | null;
   ready: boolean;
   synced: boolean;
   message: string;
@@ -523,7 +542,11 @@ export interface AccountList {
 }
 
 export interface InspectionInput {
-  /** null removes the key (patch); left out, a patch keeps it. */
+  /**
+   * null: no key (removes the key on a patch). Left out, a patch of
+   * settings that are there keeps the key; new settings without a key
+   * and without existingSecret get a key meshi makes.
+   */
   sshPrivateKey?: string | null;
   existingSecret?: string;
   /** Write-only. null removes it (patch); left out, a patch keeps it. */

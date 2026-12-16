@@ -312,6 +312,41 @@ spec:
                   worked from.
                 format: int64
                 type: integer
+              ssh:
+                description: |-
+                  SSH is the account's SSH key as the sync worker last read it from
+                  the Secret spec.inspection.sshKeyRef names: its public half and
+                  fingerprints, for display; never the private half. Absent when the
+                  account names no key Secret.
+                properties:
+                  fingerprintMD5:
+                    description: |-
+                      FingerprintMD5 is the key's MD5 fingerprint (aa:bb:...), as Hetzner
+                      Robot shows keys.
+                    type: string
+                  fingerprintSHA256:
+                    description: FingerprintSHA256 is the key's SHA256 fingerprint
+                      (SHA256:...).
+                    type: string
+                  generated:
+                    description: |-
+                      Generated says that meshi made the key: the Secret is
+                      <account>-ssh, managed by meshi for the account, and the
+                      meshi.zhurko.de/ssh-key annotation says generated with this key's
+                      fingerprint.
+                    type: boolean
+                  message:
+                    description: |-
+                      Message says why the key could not be read: the Secret is not
+                      there, is one meshi writes for itself, has no ssh-privatekey, or
+                      holds no usable key. Empty when it was read.
+                    type: string
+                  publicKey:
+                    description: |-
+                      PublicKey is the public key as one authorized_keys line: type,
+                      base64 and the comment meshi:<namespace>/<account>.
+                    type: string
+                type: object
             type: object
         required:
         - spec
