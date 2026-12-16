@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	authv1alpha1 "github.com/ofzhur/meshi/api/auth/v1alpha1"
+	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/auth/audit"
 	"github.com/ofzhur/meshi/internal/auth/idp/githubtest"
 	"github.com/ofzhur/meshi/internal/auth/idp/oidctest"
@@ -27,6 +28,8 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/local/totp"
 	"github.com/ofzhur/meshi/internal/auth/session"
 	"github.com/ofzhur/meshi/internal/auth/session/ulid"
+	"github.com/ofzhur/meshi/internal/fakehetzner"
+	"github.com/ofzhur/meshi/internal/inspect/inspecttest"
 	"github.com/ofzhur/meshi/internal/secrets"
 )
 
@@ -327,5 +330,109 @@ func TestLeak(t *testing.T) {
 	expect(t, rc.post(a, "/api/v1/auth/logout", nil), http.StatusOK)
 	if err := lenaB.ended(b, ""); err != nil {
 		t.Errorf("lena's first session after her password change: %v", err)
+	}
+}
+
+// TestLeakSSHPassword plants an account's SSH password through the API
+// (a wrong one first, then the right one, one the API refuses, then
+// removed) and inspects a host with it on an SSH server that takes a
+// password. The installation's leak check then searches the logs, the
+// audit logs, the API's answers, the events, the account and the host
+// (its conditions, last operation and history); this test checks that
+// the audit log says who set, replaced and removed the password.
+func TestLeakSSHPassword(t *testing.T) {
+	needEnv(t)
+	t.Parallel()
+	in := newInstallation(t, "leak-ssh")
+	inv := in.inv[0]
+
+	right := in.sentinel("SSH password", "ssh-password")
+	wrong := in.sentinel("wrong SSH password", "ssh-wrong")
+	refused := in.sentinel("refused SSH password", "ssh-refused")
+	token := in.sentinel("cloud token", "cloud-token")
+	sshd, err := inspecttest.Start(inspecttest.AMDRyzenNVMe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sshd.Close() })
+	sshd.SetPassword(right)
+	sshd.SetMethods(inspecttest.MethodPassword, inspecttest.MethodKeyboardInteractive)
+	in.fakeCloudWith(fakehetzner.NewCloud(token, []fakehetzner.CloudServer{{
+		ID: 52000031, Name: "ssh-password", Type: "cpx31", Location: "nbg1", IPv4: sshd.Host, IPv6Net: "2001:db8:c2:4::/64", Image: "ubuntu-24.04",
+	}}))
+	a := in.startReplica("a", nil)
+	account := "/api/v1/accounts/" + inv + "/ssh-cloud"
+	host := "/api/v1/hosts/" + inv + "/" + v1alpha1.HostName("ssh-cloud", "52000031")
+
+	t.Log("an account with a wrong password, allowed to the first host key")
+	expect(t, in.bearer(a, in.adminToken, http.MethodPost, "/api/v1/accounts", map[string]any{
+		"namespace": inv, "name": "ssh-cloud", "type": "hetzner-cloud", "credentials": map[string]string{"token": token},
+		"inspection": map[string]any{"password": wrong, "passwordToNewHostKey": true, "port": sshd.Port},
+	}), http.StatusCreated)
+	eventually(t, "the host refreshed, with its address", 30*time.Second, func() error {
+		var h struct{ Phase, IPv4 string }
+		got := in.bearer(a, in.adminToken, http.MethodGet, host, nil)
+		if got.code != http.StatusOK {
+			return fmt.Errorf("%v", got)
+		}
+		got.decode(t, &h)
+		if h.Phase == "" || h.Phase == "Pending" || h.IPv4 == "" {
+			return fmt.Errorf("phase %q, IPv4 %q", h.Phase, h.IPv4)
+		}
+		return nil
+	})
+	inspect := func(want string) string {
+		t.Helper()
+		var op struct{ Operation struct{ ID string } }
+		// 409 while the operation before (the first refresh) is not done
+		eventually(t, "the inspection asked for", 30*time.Second, func() error {
+			got := in.bearer(a, in.adminToken, http.MethodPost, host+"/actions", map[string]string{"action": "inspect"})
+			if got.code != http.StatusAccepted {
+				return fmt.Errorf("%v", got)
+			}
+			got.decode(t, &op)
+			return nil
+		})
+		var message string
+		eventually(t, "the inspection "+op.Operation.ID, 30*time.Second, func() error {
+			var h struct {
+				LastOperation struct{ ID, State, Message string }
+			}
+			in.bearer(a, in.adminToken, http.MethodGet, host, nil).decode(t, &h)
+			if h.LastOperation.ID != op.Operation.ID || (h.LastOperation.State != "Succeeded" && h.LastOperation.State != "Failed") {
+				return fmt.Errorf("last operation %+v", h.LastOperation)
+			}
+			if h.LastOperation.State != want {
+				t.Errorf("inspection %s, want %s: %s", h.LastOperation.State, want, in.mask(h.LastOperation.Message))
+			}
+			message = h.LastOperation.Message
+			return nil
+		})
+		return message
+	}
+	if msg := inspect("Failed"); !strings.Contains(msg, "the server refused the password") {
+		t.Errorf("a wrong password: %s", in.mask(msg))
+	}
+
+	t.Log("the right password, then one the API refuses, then none")
+	expect(t, in.bearer(a, in.adminToken, http.MethodPatch, account, map[string]any{
+		"inspection": map[string]any{"password": right, "passwordToNewHostKey": true, "port": sshd.Port},
+	}), http.StatusOK)
+	inspect("Succeeded")
+	failed(t, in.bearer(a, in.adminToken, http.MethodPatch, account, map[string]any{
+		"inspection": map[string]any{"password": refused + "\n", "port": sshd.Port},
+	}))
+	expect(t, in.bearer(a, in.adminToken, http.MethodGet, account, nil), http.StatusOK)
+	expect(t, in.bearer(a, in.adminToken, http.MethodGet, "/api/v1/accounts", nil), http.StatusOK)
+	expect(t, in.bearer(a, in.adminToken, http.MethodPatch, account, map[string]any{"inspection": nil}), http.StatusOK)
+
+	for _, change := range []string{"set", "replaced", "removed"} {
+		in.waitEvent("api.write with password "+change, func(e audit.Event) bool {
+			named := e.Target != nil && e.Target.Name == "ssh-cloud" || e.Details["account"] == inv+"/ssh-cloud"
+			return e.Event == audit.APIWrite && e.Details["password"] == change && e.Actor.Name == "token:admin" && named
+		})
+	}
+	if got := sshd.Attempts(); len(got) < 2 {
+		t.Errorf("the SSH server saw %d logins, want the wrong password and the right one", len(got))
 	}
 }

@@ -316,7 +316,7 @@ releases add more.
   "syncInterval": "15m0s",
   "credentialsSecret": "robot-main-credentials",
   "hostLabels": {},
-  "inspection": {"sshKeySecret": "robot-main-ssh", "user": "root", "port": 22, "auto": false},
+  "inspection": {"sshKeySecret": "robot-main-ssh", "passwordSet": false, "passwordToNewHostKey": false, "user": "root", "port": 22, "auto": false},
   "ready": true,
   "synced": true,
   "message": "",
@@ -332,10 +332,12 @@ releases add more.
 
 - `syncInterval` is the effective interval (the account's or the
   manager's default), in Go's duration form.
-- `inspection` is `null` when not configured.
+- `inspection` is `null` when not configured. `sshKeySecret` is the
+  Secret with the key (`""` for an account with a password only);
+  `passwordSet` says whether the account has a password, never which.
 - `message` is the message of the first condition that is not True,
   else `""`.
-- Credentials are never returned.
+- Credentials, keys and passwords are never returned.
 
 ## Endpoints
 
@@ -449,7 +451,7 @@ AccountCreate:
   "hostLabels": {"env": "prod"},
   "credentials": {"login": "#ws+example", "password": "..."},
   "existingSecret": "",
-  "inspection": {"sshPrivateKey": "-----BEGIN OPENSSH PRIVATE KEY-----...", "existingSecret": "", "user": "root", "port": 22, "auto": false}
+  "inspection": {"sshPrivateKey": "-----BEGIN OPENSSH PRIVATE KEY-----...", "existingSecret": "", "password": "...", "passwordToNewHostKey": false, "user": "root", "port": 22, "auto": false}
 }
 ```
 
@@ -467,10 +469,17 @@ AccountCreate:
   `<name>-credentials` (labeled `meshi.zhurko.de/managed-by: meshi` and
   `meshi.zhurko.de/account: <name>`, owned by the account), then the
   account.
-- `inspection` is optional; with `sshPrivateKey` the API checks it
-  parses (`422` if not) and creates `<name>-ssh` (type
+- `inspection` is optional and needs a key, a password or both (`422`
+  with neither). The key: with `sshPrivateKey` the API checks it parses
+  (`422` if not) and creates `<name>-ssh` (type
   `kubernetes.io/ssh-auth`, labeled and owned as above); or it names an
-  `existingSecret`.
+  `existingSecret`. The password: `password` (at most 1024 bytes, no
+  control characters, else `422`; the answer never repeats it) goes
+  into `<name>-ssh-password` (type `kubernetes.io/basic-auth`, key
+  `password`, labeled and owned as above); a Secret of that name is
+  `409`. `passwordToNewHostKey: true` lets the password go to servers
+  whose host key no inspection has recorded yet
+  ([accounts](accounts.md#a-password-instead-of-a-key-or-as-well)).
 - An `existingSecret` or `inspection.existingSecret` that names one of
   meshi's own Secrets (label `meshi.zhurko.de/system-secret`: the
   keyring, the bootstrap password, users' credentials) is `422`. While
@@ -495,8 +504,25 @@ map), `credentials` (rotates: the managed Secret's data is replaced with
 what you send, which must hold every setting the account needs, checked
 as in create; a `url` set in the Secret with kubectl stays; for an
 account on an existing Secret `409`), `inspection` (as in create, or
-`null` to remove it; the SSH Secret the API made, `<name>-ssh`, is
-deleted with it, a Secret named with `existingSecret` never).
+`null` to remove it; the SSH Secrets the API made, `<name>-ssh` and
+`<name>-ssh-password`, are deleted with it, a Secret named with
+`existingSecret` or by kubectl never).
+
+In a patch's `inspection`, a key or a password left out (or `""`) is
+kept, a new one replaces it (written into `<name>-ssh` or
+`<name>-ssh-password`; a Secret of that name the API did not make is
+`409`, and so is a new password for an account that names a password
+Secret of its own, whatever its name: change that Secret with
+kubectl), and `null` removes it (`"sshPrivateKey": null`, `"password":
+null`) and deletes the Secret the API made for it. The account must keep
+a key or a password: removing the last one is `422` (`inspection: the
+account would have neither a key nor a password to log in with; keep
+one, or turn inspection off (inspection: null)`). `user`, `port`, `auto`
+and `passwordToNewHostKey` are taken as sent, their defaults when left
+out. The audit event `api.write` records `sshKey` and `password` as
+`set`, `replaced` or `removed`, with the caller; never a value. A patch
+checks every Secret it writes (the credentials, the key, the password)
+before it writes the first, so a `409` for one of them changes nothing.
 
 Deleting an account deletes its hosts but the archived ones, so it is
 `409` while one of them is claimed (`consumerRef`), as deleting the

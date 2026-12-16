@@ -486,7 +486,7 @@ func TestActions(t *testing.T) {
 		h.Annotations = map[string]string{v1alpha1.AnnotationOperation: v1alpha1.OperationRequest{ID: "0123456789abcdef", Action: "refresh", RequestedAt: t0}.String()}
 	}
 	withInspection := func(a *v1alpha1.MeshiAccount) {
-		a.Spec.Inspection = &v1alpha1.InspectionSpec{SSHKeyRef: v1alpha1.SecretReference{Name: "robot-main-ssh"}}
+		a.Spec.Inspection = &v1alpha1.InspectionSpec{SSHKeyRef: &v1alpha1.SecretReference{Name: "robot-main-ssh"}}
 	}
 	tests := []struct {
 		name    string

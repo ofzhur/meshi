@@ -100,3 +100,90 @@ test('a Hetzner Cloud account is added with a token, synced, and deleted', async
     expect([204, 404]).toContain(gone.status());
   }
 });
+
+// A password is a second way to log in over SSH. The dev server's fake
+// servers do not answer SSH, so this checks the dialogs and the API, not
+// a login: the account is paused, so no sync lists servers and nothing is
+// inspected.
+test('an account gets an SSH password: write-only, "set" once saved, replaced and removed', async ({ page, request }) => {
+  await signIn(page, undefined, '/accounts');
+  const stamp = Date.now().toString(36);
+  const name = `e2e-pw-${stamp}`;
+  const password = `e2e-ssh-password-${stamp}`;
+  const api = `/api/v1/accounts/default/${name}`;
+  const noPassword = async () => {
+    const answer = await request.get(api, { headers });
+    expect(answer.ok()).toBe(true);
+    const text = await answer.text();
+    expect(text).not.toContain(password);
+    expect(await page.content()).not.toContain(password);
+    return JSON.parse(text) as { inspection: Record<string, unknown> | null };
+  };
+
+  try {
+    await page.getByRole('button', { name: 'Add account' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('radio', { name: /Hetzner Cloud/ }).check();
+    await dialog.getByRole('button', { name: 'Next' }).click();
+    await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
+    await dialog.getByLabel('API token').fill(CLOUD_TOKEN);
+    await dialog.getByRole('checkbox', { name: /Start paused/ }).check();
+    await dialog.getByRole('checkbox', { name: /Inspect hardware over SSH/ }).check();
+    await dialog.getByRole('radio', { name: 'No key' }).check();
+
+    // Neither a key nor a password: refused before anything is sent.
+    await dialog.getByRole('button', { name: 'Add account' }).click();
+    await expect(dialog.getByText(/give a key, a password or both/)).toBeVisible();
+
+    const field = dialog.getByLabel('SSH password', { exact: true });
+    await expect(field).toHaveAttribute('type', 'password');
+    await field.fill(password);
+    // The opt-in is off, with its warning.
+    const optIn = dialog.getByRole('checkbox', { name: /Send the password to a new host key/ });
+    await expect(optIn).not.toBeChecked();
+    await expect(dialog.getByText(/at that first connection gets the password/)).toBeVisible();
+    await optIn.check();
+    await dialog.getByRole('button', { name: 'Add account' }).click();
+    await expect(page.getByText('Account added')).toBeVisible();
+    await expect(dialog).toBeHidden();
+    const card = page.getByRole('region', { name: `Account ${name}` });
+    await expect(card).toContainText('root, port 22, password');
+    expect((await noPassword()).inspection).toMatchObject({ sshKeySecret: '', passwordSet: true, passwordToNewHostKey: true });
+
+    // Editing: "set", nothing to read back, kept unless asked.
+    await card.getByRole('button', { name: 'Edit' }).click();
+    let edit = page.getByRole('dialog', { name: `Edit ${name}` });
+    await expect(edit.getByTestId('inspection-now')).toContainText('with a password, the password also to new host keys');
+    await edit.getByRole('radio', { name: 'Change' }).check();
+    await expect(edit.getByTestId('password-set')).toHaveText('set');
+    await expect(edit.getByRole('radio', { name: 'Keep the password' })).toBeChecked();
+    await expect(edit.getByLabel(/SSH password/)).toHaveCount(0);
+    await edit.getByRole('radio', { name: 'Replace it' }).check();
+    await edit.getByLabel('New SSH password').fill(`${password}-2`);
+    // The opt-in shows as saved; turned off, a new server gets no password.
+    const optInAgain = edit.getByRole('checkbox', { name: /Send the password to a new host key/ });
+    await expect(optInAgain).toBeChecked();
+    await optInAgain.uncheck();
+    await edit.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByText('Account saved')).toBeVisible();
+    await expect(edit).toBeHidden();
+    expect((await noPassword()).inspection).toMatchObject({ passwordSet: true, passwordToNewHostKey: false });
+
+    // Removing the only way to log in is refused; removing inspection is not.
+    await card.getByRole('button', { name: 'Edit' }).click();
+    edit = page.getByRole('dialog', { name: `Edit ${name}` });
+    await edit.getByRole('radio', { name: 'Change' }).check();
+    await edit.getByRole('radio', { name: 'Remove it' }).check();
+    await edit.getByRole('button', { name: 'Save' }).click();
+    await expect(edit.getByText(/give a key, a password or both/)).toBeVisible();
+    await edit.getByRole('radio', { name: 'Remove', exact: true }).check();
+    await expect(edit.getByText(/the key and password Secrets meshi made for the account are deleted/)).toBeVisible();
+    await edit.getByRole('button', { name: 'Save' }).click();
+    await expect(edit).toBeHidden();
+    await expect(card).toContainText('SSH inspection: off');
+    expect((await noPassword()).inspection).toBeNull();
+  } finally {
+    const account = await request.delete(api, { headers });
+    expect([204, 404]).toContain(account.status());
+  }
+});

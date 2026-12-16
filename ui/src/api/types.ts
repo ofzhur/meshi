@@ -252,7 +252,12 @@ export interface HostDetail extends Host {
 }
 
 export interface AccountInspection {
+  /** The Secret with the private key; "" when the account logs in with a password only. */
   sshKeySecret: string;
+  /** Whether the account has a password to log in with; the password itself is never in an answer. */
+  passwordSet: boolean;
+  /** Whether the password may go to a server whose host key no inspection has recorded yet. */
+  passwordToNewHostKey: boolean;
   user: string;
   port: number;
   auto: boolean;
@@ -518,8 +523,13 @@ export interface AccountList {
 }
 
 export interface InspectionInput {
-  sshPrivateKey?: string;
+  /** null removes the key (patch); left out, a patch keeps it. */
+  sshPrivateKey?: string | null;
   existingSecret?: string;
+  /** Write-only. null removes it (patch); left out, a patch keeps it. */
+  password?: string | null;
+  /** Send the password to a server whose host key no inspection has recorded yet. */
+  passwordToNewHostKey?: boolean;
   user?: string;
   port?: number;
   auto?: boolean;

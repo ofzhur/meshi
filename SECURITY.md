@@ -7,12 +7,12 @@ SPDX-License-Identifier: Apache-2.0
 # Security
 
 meshi holds the credentials of your ISP accounts, which can reset and
-switch off your servers, optionally an SSH key that logs in to them,
-and API tokens that let whoever has them do the same through meshi.
-With sign-in turned on it also holds the sessions of the people who use
-it, the password hashes and second factors of its local users, and the
-keyring that signs the sessions. A flaw in it can matter a lot. Please
-report one privately, never in a public issue, pull request or
+switch off your servers, optionally an SSH key or password that logs in
+to them, and API tokens that let whoever has them do the same through
+meshi. With sign-in turned on it also holds the sessions of the people
+who use it, the password hashes and second factors of its local users,
+and the keyring that signs the sessions. A flaw in it can matter a lot.
+Please report one privately, never in a public issue, pull request or
 discussion.
 
 ## Reporting a vulnerability

@@ -244,12 +244,16 @@ type Account struct {
 	CreatedAt         time.Time          `json:"createdAt"`
 }
 
-// AccountInspection is an account's inspection settings.
+// AccountInspection is an account's inspection settings: the name of
+// the Secret with the key, and whether there is a password; never the
+// key or the password.
 type AccountInspection struct {
-	SSHKeySecret string `json:"sshKeySecret"`
-	User         string `json:"user"`
-	Port         int32  `json:"port"`
-	Auto         bool   `json:"auto"`
+	SSHKeySecret         string `json:"sshKeySecret"`
+	PasswordSet          bool   `json:"passwordSet"`
+	PasswordToNewHostKey bool   `json:"passwordToNewHostKey"`
+	User                 string `json:"user"`
+	Port                 int32  `json:"port"`
+	Auto                 bool   `json:"auto"`
 }
 
 // Defaults of an account's inspection.
@@ -406,7 +410,10 @@ func NewAccount(a *v1alpha1.MeshiAccount, defaultSyncInterval time.Duration) Acc
 		CreatedAt:         a.CreationTimestamp.UTC(),
 	}
 	if in := a.Spec.Inspection; in != nil {
-		out.Inspection = &AccountInspection{SSHKeySecret: in.SSHKeyRef.Name, User: in.User, Port: in.Port, Auto: in.Auto}
+		out.Inspection = &AccountInspection{
+			SSHKeySecret: refName(in.SSHKeyRef), PasswordSet: in.PasswordRef != nil,
+			PasswordToNewHostKey: in.PasswordToNewHostKey, User: in.User, Port: in.Port, Auto: in.Auto,
+		}
 		if out.Inspection.User == "" {
 			out.Inspection.User = defaultInspectionUser
 		}

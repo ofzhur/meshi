@@ -100,6 +100,7 @@ accounts:
       example.com/team: platform
     inspection:
       existingSecret: robot-main-ssh
+      existingPasswordSecret: robot-main-root-password
       user: root
       port: 22
       auto: true
@@ -109,3 +110,6 @@ accounts:
     type: hetzner-cloud
     existingSecret: cloud-main-credentials
     paused: true
+    inspection:
+      existingPasswordSecret: cloud-main-root-password
+      passwordToNewHostKey: true

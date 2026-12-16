@@ -115,9 +115,10 @@ spec:
               inspection:
                 description: |-
                   Inspection, when set, lets meshi log in to the account's servers
-                  over SSH with a key and read what hardware they have (read-only
-                  commands: uname, nproc, lscpu, lsmem, lsblk, /proc and /sys). Hosts
-                  are inspected on request, and by themselves when Auto is set.
+                  over SSH with a key, a password or both and read what hardware
+                  they have (read-only commands: uname, nproc, lscpu, lsmem, lsblk,
+                  /proc and /sys). Hosts are inspected on request, and by themselves
+                  when Auto is set.
                 properties:
                   auto:
                     description: |-
@@ -126,6 +127,29 @@ spec:
                       powered on, with an IPv4 address and its details read, not
                       archived, not claimed, with no operation asked for, and not within
                       an hour of a failed inspection.
+                    type: boolean
+                  passwordRef:
+                    description: |-
+                      PasswordRef names a Secret in the account's namespace holding the
+                      login password under password (type kubernetes.io/basic-auth, or
+                      Opaque). With a key as well, meshi tries the key first. A password
+                      is sent only to a server whose host key an earlier inspection
+                      recorded, unless PasswordToNewHostKey is set.
+                    properties:
+                      name:
+                        description: Name of the Secret.
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  passwordToNewHostKey:
+                    description: |-
+                      PasswordToNewHostKey lets meshi send the password to a server
+                      whose host key it has not recorded yet, trusting the key it sees
+                      first. Someone between meshi and the server at that first
+                      connection gets the password. Off: such a server gets no password
+                      (the key, when there is one, is still tried).
                     type: boolean
                   port:
                     default: 22
@@ -150,9 +174,11 @@ spec:
                     default: root
                     description: User is the login name; root by default.
                     type: string
-                required:
-                - sshKeyRef
                 type: object
+                x-kubernetes-validations:
+                - message: 'give sshKeyRef, passwordRef or both: meshi logs in with
+                    a key or a password'
+                  rule: has(self.sshKeyRef) || has(self.passwordRef)
               paused:
                 description: Paused stops the account's syncs and its hosts' operations.
                 type: boolean

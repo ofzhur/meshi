@@ -260,7 +260,14 @@ func (in *installation) createSecret(name string, data map[string]string) {
 // installation's replicas started after it.
 func (in *installation) fakeCloud(token string) {
 	in.t.Helper()
-	srv := httptest.NewServer(fakehetzner.NewDefaultCloud(token))
+	in.fakeCloudWith(fakehetzner.NewDefaultCloud(token))
+}
+
+// fakeCloudWith serves a fake Hetzner Cloud for the accounts of the
+// installation's replicas started after it.
+func (in *installation) fakeCloudWith(cloud *fakehetzner.Cloud) {
+	in.t.Helper()
+	srv := httptest.NewServer(cloud)
 	in.t.Cleanup(srv.Close)
 	in.providerURLs = map[v1alpha1.ProviderType]string{v1alpha1.ProviderHetznerCloud: srv.URL}
 }
@@ -577,14 +584,19 @@ func (in *installation) leakSources() map[string]string {
 	for _, ns := range append([]string{in.ns}, in.inv...) {
 		add(&corev1.EventList{}, ns)
 		add(&eventsv1.EventList{}, ns)
+		// the accounts' settings, the hosts' status: conditions, the
+		// last operation, the history
+		add(&v1alpha1.MeshiAccountList{}, ns)
+		add(&v1alpha1.MeshiHostList{}, ns)
 	}
 	src["the Kubernetes data"] = objs.String()
 	return src
 }
 
 // checkLeaks fails the test when a secret value, or a sentinel's marker,
-// is in a log, an audit log, an answer of the API, a Kubernetes event or
-// an auth object of the installation. It names the value by its label.
+// is in a log, an audit log, an answer of the API, a Kubernetes event, an
+// auth object, an account or a host of the installation. It names the
+// value by its label.
 func (in *installation) checkLeaks() {
 	t := in.t
 	if testCfg == nil {

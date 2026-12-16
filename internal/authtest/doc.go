@@ -19,7 +19,8 @@
 //     routes, a person of one namespace, forged session records, bindings
 //     written with kubectl, and provider groups that change.
 //   - leak_test.go: no secret in the logs, the audit log, the API's
-//     answers, the Kubernetes events, the metrics or the auth objects.
+//     answers, the Kubernetes events, the metrics, the auth objects or
+//     the accounts and hosts (an account's SSH password included).
 //
 // The tests need kube-apiserver and etcd (KUBEBUILDER_ASSETS, as make
 // test sets it); without them, or with -short, they are skipped.

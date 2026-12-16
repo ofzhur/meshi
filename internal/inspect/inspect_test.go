@@ -8,9 +8,14 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
+	"fmt"
+	"io"
 	"net"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -171,5 +176,520 @@ func TestRunTimeout(t *testing.T) {
 	_, err = Run(ctx, Target{Address: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, Signer: signer})
 	if err == nil || !strings.Contains(err.Error(), "no SSH handshake") || time.Since(start) > 5*time.Second {
 		t.Errorf("silent server: %v after %s", err, time.Since(start))
+	}
+}
+
+// otherSigner is a key no test server lets in.
+func otherSigner(t *testing.T) ssh.Signer {
+	t.Helper()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signer
+}
+
+// methods are the methods of attempts, with "+" for those let in.
+func methods(attempts []inspecttest.Attempt) string {
+	var out []string
+	for _, a := range attempts {
+		m := a.Method
+		if a.Accepted {
+			m += "+"
+		}
+		out = append(out, m)
+	}
+	return strings.Join(out, " ")
+}
+
+// TestRunPassword: a password goes only to a recorded host key, unless
+// the target lets it go to a new one; a server that changed its key gets
+// no password.
+func TestRunPassword(t *testing.T) {
+	srv := startServer(t, inspecttest.AMDRyzenNVMe)
+	const password = "correct horse battery staple"
+	srv.SetPassword(password)
+	ctx := context.Background()
+	target := Target{Address: srv.Host, Port: srv.Port, Password: password}
+
+	// no recorded key: no connection at all
+	_, err := Run(ctx, target)
+	if !errors.Is(err, ErrPasswordNeedsHostKey) || !strings.Contains(err.Error(), "passwordToNewHostKey") {
+		t.Errorf("password to an unknown host key: %v", err)
+	}
+	if a := srv.Attempts(); len(a) != 0 {
+		t.Errorf("the server saw logins: %s", methods(a))
+	}
+
+	// allowed: the first key is trusted and recorded
+	target.PasswordToNewHostKey = true
+	res, err := Run(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.HostKey != srv.HostKeyFingerprint() || res.Hardware.CPU.Cores != 6 {
+		t.Errorf("result %+v", res)
+	}
+	if got := methods(srv.Attempts()); got != "password+" {
+		t.Errorf("attempts %q, want password+", got)
+	}
+
+	// a recorded key needs no permission
+	target.PasswordToNewHostKey = false
+	target.KnownHostKey = res.HostKey
+	if _, err := Run(ctx, target); err != nil {
+		t.Errorf("password to the recorded key: %v", err)
+	}
+
+	// a key that changed is refused before the password goes out, with
+	// or without the permission
+	if err := srv.RotateHostKey(); err != nil {
+		t.Fatal(err)
+	}
+	before := len(srv.Attempts())
+	for _, allow := range []bool{false, true} {
+		target.PasswordToNewHostKey = allow
+		if _, err := Run(ctx, target); !errors.Is(err, ErrHostKeyMismatch) {
+			t.Errorf("changed key (passwordToNewHostKey %v): %v", allow, err)
+		}
+	}
+	if a := srv.Attempts(); len(a) != before {
+		t.Errorf("a server with another key saw logins: %s", methods(a[before:]))
+	}
+}
+
+// TestRunKeyThenPassword: with both, the key goes first; the password
+// only when the server refuses the key, and only to a recorded host key.
+func TestRunKeyThenPassword(t *testing.T) {
+	const password = "correct horse battery staple"
+	ctx := context.Background()
+
+	t.Run("the key is taken", func(t *testing.T) {
+		srv := startServer(t, inspecttest.AMDRyzenNVMe)
+		srv.SetPassword(password)
+		res, err := Run(ctx, Target{Address: srv.Host, Port: srv.Port, Signer: srv.ClientSigner, Password: password})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.HostKey != srv.HostKeyFingerprint() {
+			t.Errorf("host key %q", res.HostKey)
+		}
+		if got := methods(srv.Attempts()); got != "publickey+" {
+			t.Errorf("attempts %q, want the key alone", got)
+		}
+	})
+
+	t.Run("the key is refused, the password taken", func(t *testing.T) {
+		srv := startServer(t, inspecttest.AMDRyzenNVMe)
+		srv.SetPassword(password)
+		target := Target{Address: srv.Host, Port: srv.Port, Signer: otherSigner(t), Password: password, KnownHostKey: srv.HostKeyFingerprint()}
+		if _, err := Run(ctx, target); err != nil {
+			t.Fatal(err)
+		}
+		if got := methods(srv.Attempts()); got != "publickey password+" {
+			t.Errorf("attempts %q, want the key, then the password", got)
+		}
+	})
+
+	t.Run("the key is refused, no host key recorded", func(t *testing.T) {
+		srv := startServer(t, inspecttest.AMDRyzenNVMe)
+		srv.SetPassword(password)
+		target := Target{Address: srv.Host, Port: srv.Port, Signer: otherSigner(t), Password: password}
+		_, err := Run(ctx, target)
+		if !errors.Is(err, ErrLoginRefused) || !strings.Contains(err.Error(), "the server refused the key") ||
+			!strings.Contains(err.Error(), "the password was not sent") || !strings.Contains(err.Error(), "passwordToNewHostKey") {
+			t.Errorf("error %v", err)
+		}
+		if got := methods(srv.Attempts()); got != "publickey" {
+			t.Errorf("attempts %q, want the key alone", got)
+		}
+		// with the permission, the password follows
+		target.PasswordToNewHostKey = true
+		if _, err := Run(ctx, target); err != nil {
+			t.Errorf("with passwordToNewHostKey: %v", err)
+		}
+	})
+}
+
+// TestRunPasswordMethods: a server that offers only one of the password
+// logins gets the password by that one.
+func TestRunPasswordMethods(t *testing.T) {
+	const password = "correct horse battery staple"
+	ctx := context.Background()
+	for _, method := range []string{inspecttest.MethodPassword, inspecttest.MethodKeyboardInteractive} {
+		t.Run(method, func(t *testing.T) {
+			srv := startServer(t, inspecttest.IntelSATAHDD)
+			srv.SetPassword(password)
+			srv.SetMethods(inspecttest.MethodPublicKey, method)
+			target := Target{Address: srv.Host, Port: srv.Port, Signer: otherSigner(t), Password: password, PasswordToNewHostKey: true}
+			res, err := Run(ctx, target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Hardware.CPU.Cores != 4 {
+				t.Errorf("hardware %+v", res.Hardware)
+			}
+			if got, want := methods(srv.Attempts()), "publickey "+method+"+"; got != want {
+				t.Errorf("attempts %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// TestRunRefusals: what a refused login says, and that it never holds
+// the password.
+func TestRunRefusals(t *testing.T) {
+	const password = "correct horse battery staple"
+	ctx := context.Background()
+	srv := startServer(t, inspecttest.AMDRyzenNVMe)
+	srv.SetPassword("another password")
+	known := srv.HostKeyFingerprint()
+	tests := []struct {
+		name     string
+		methods  []string
+		target   Target
+		want     []string
+		attempts string
+	}{
+		{"wrong password", nil, Target{Password: password, KnownHostKey: known},
+			[]string{"logging in as root: the server refused the password"}, "password keyboard-interactive"},
+		{"wrong key and password", nil, Target{Signer: otherSigner(t), Password: password, KnownHostKey: known},
+			[]string{"the server refused the key and the password"}, "publickey password keyboard-interactive"},
+		{"no password logins", []string{inspecttest.MethodPublicKey}, Target{Password: password, KnownHostKey: known},
+			[]string{"the server took none of meshi's ways to log in (it offers publickey)", "it takes no password logins"}, ""},
+		{"no key logins", []string{inspecttest.MethodPassword}, Target{Signer: otherSigner(t), Password: password, KnownHostKey: known},
+			[]string{"the server refused the password (it offers password)", "it takes no key logins"}, "password"},
+		{"a second factor", []string{inspecttest.MethodKeyboardInteractive}, Target{Password: "another password", KnownHostKey: known},
+			[]string{"logging in as root: the server asks for more than the password (a second factor), which meshi does not answer"},
+			"keyboard-interactive"},
+		{"a second factor after the key", []string{inspecttest.MethodPublicKey, inspecttest.MethodKeyboardInteractive},
+			Target{Signer: otherSigner(t), Password: "another password", KnownHostKey: known},
+			[]string{"the server asks for more than the password (a second factor), which meshi does not answer; it refused the key"},
+			"publickey keyboard-interactive"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv.SetMethods(tt.methods...)
+			srv.SetSecondFactor("")
+			if strings.HasPrefix(tt.name, "a second factor") {
+				srv.SetSecondFactor("Verification code: ")
+			}
+			before := len(srv.Attempts())
+			tt.target.Address, tt.target.Port = srv.Host, srv.Port
+			_, err := Run(ctx, tt.target)
+			if !errors.Is(err, ErrLoginRefused) {
+				t.Fatalf("error %v, want a refused login", err)
+			}
+			for _, w := range tt.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("error %q lacks %q", err, w)
+				}
+			}
+			if strings.Contains(err.Error(), password) {
+				t.Errorf("the error holds the password: %q", err)
+			}
+			if strings.HasPrefix(tt.name, "a second factor") && strings.Contains(err.Error(), "refused the password") {
+				// the password was right: the server asked for more
+				t.Errorf("error %q says the password was refused", err)
+			}
+			if got := methods(srv.Attempts()[before:]); got != tt.attempts {
+				t.Errorf("attempts %q, want %q", got, tt.attempts)
+			}
+		})
+	}
+}
+
+// TestRunPasswordSentBack: a server that got the password and sends it
+// back, on its standard error or in its answer, gets none of it into
+// what Run returns, which ends up in the host's status, events and logs.
+func TestRunPasswordSentBack(t *testing.T) {
+	const password = "pw-sent-back-5Rt8Wq2Zx"
+	ctx := context.Background()
+	srv := startServer(t, inspecttest.AMDRyzenNVMe)
+	srv.SetPassword(password)
+	target := Target{Address: srv.Host, Port: srv.Port, Password: password, KnownHostKey: srv.HostKeyFingerprint()}
+	if _, err := Run(ctx, target); err != nil {
+		t.Fatalf("the server as it is: %v", err)
+	}
+
+	// on its standard error, with a failing script
+	srv.SetOutput("==== meshi-inspect: uname ====\nx86_64\n", 1)
+	srv.SetStderr("login as root with " + password + "\n")
+	_, err := Run(ctx, target)
+	if err == nil || strings.Contains(err.Error(), password) || !strings.Contains(err.Error(), "holds the account's password, so meshi does not show it") {
+		t.Errorf("stderr: %v", err)
+	}
+	// a key's failure says the same as ever
+	_, err = Run(ctx, Target{Address: srv.Host, Port: srv.Port, Signer: srv.ClientSigner})
+	if err == nil || !strings.Contains(err.Error(), "login as root with") {
+		t.Errorf("stderr without a password: %v", err)
+	}
+
+	// in its answer: a disk's model, a CPU model
+	srv.SetStderr("")
+	for _, answer := range []string{
+		strings.ReplaceAll(inspecttest.AMDRyzenNVMe, "AMD Ryzen 5 3600 6-Core Processor", "AMD "+password),
+		strings.Replace(inspecttest.IntelSATAHDD, `"model": "SAMSUNG MZ7LM480HMHQ-00005"`, `"model": "`+password+`"`, 1),
+	} {
+		srv.SetOutput(answer, 0)
+		res, err := Run(ctx, target)
+		if !errors.Is(err, ErrPasswordInAnswer) || res != nil || strings.Contains(err.Error(), password) {
+			t.Errorf("answer: %v, %+v", err, res)
+		}
+	}
+
+	// in its answer, to a key login: the password did not go to the
+	// server in this connection, but it may know it from an earlier one
+	keyTarget := Target{Address: srv.Host, Port: srv.Port, Signer: srv.ClientSigner, Password: password, KnownHostKey: srv.HostKeyFingerprint()}
+	srv.SetOutput(strings.ReplaceAll(inspecttest.AMDRyzenNVMe, "AMD Ryzen 5 3600 6-Core Processor", "AMD "+password), 0)
+	n := len(srv.Attempts())
+	if res, err := Run(ctx, keyTarget); !errors.Is(err, ErrPasswordInAnswer) || res != nil || strings.Contains(err.Error(), password) {
+		t.Errorf("answer to a key login: %v, %+v", err, res)
+	}
+	if got := methods(srv.Attempts()[n:]); got != "publickey+" {
+		t.Errorf("attempts %q, want the key alone", got)
+	}
+}
+
+// TestRunPasswordQuoted: x/crypto quotes what the server says when it
+// ends a command or hangs up (%q); a password with a quote and a
+// backslash, sent back so, shows neither as it is nor quoted.
+func TestRunPasswordQuoted(t *testing.T) {
+	const password = `pa"ss\word-9`
+	quoted := strconv.Quote(password)
+	quoted = quoted[1 : len(quoted)-1]
+	ctx := context.Background()
+	srv := startServer(t, inspecttest.AMDRyzenNVMe)
+	srv.SetPassword(password)
+	target := Target{Address: srv.Host, Port: srv.Port, Password: password, KnownHostKey: srv.HostKeyFingerprint()}
+
+	// an exit-signal whose message holds it
+	srv.SetOutput("", 0)
+	srv.SetExitSignal("KILL", "bye "+password)
+	_, err := Run(ctx, target)
+	if err == nil || strings.Contains(err.Error(), password) || strings.Contains(err.Error(), quoted) ||
+		!strings.Contains(err.Error(), `Process exited with status 137 from signal "KILL"`) || !strings.Contains(err.Error(), noteHeld) {
+		t.Errorf("exit-signal: %v", err)
+	}
+	// one that does not is shown
+	srv.SetExitSignal("KILL", "out of memory")
+	if _, err := Run(ctx, target); err == nil || !strings.Contains(err.Error(), `Reason was: "out of memory"`) || strings.Contains(err.Error(), "leaves out") {
+		t.Errorf("exit-signal without the password: %v", err)
+	}
+	// a signal name of the server's own that holds it
+	srv.SetExitSignal("X"+password, "")
+	if _, err := Run(ctx, target); err == nil || strings.Contains(err.Error(), quoted) || !strings.Contains(err.Error(), "from a signal") {
+		t.Errorf("signal name: %v", err)
+	}
+
+	// a disconnect after the password went out: the message is found in
+	// x/crypto's error, unquoted and checked
+	l := &logins{target: &target, passwordSent: true}
+	disconnect := fmt.Errorf("ssh: handshake failed: ssh: disconnect, reason 2: %q", "bye "+password)
+	if got := l.cause(disconnect) + l.note(); got != "ssh: disconnect, reason 2; "+noteHeld {
+		t.Errorf("disconnect: %q", got)
+	}
+	l = &logins{target: &target, passwordSent: true}
+	if got := l.cause(fmt.Errorf("ssh: disconnect, reason 2: %q", `too many "tries"`)) + l.note(); got != `ssh: disconnect, reason 2: "too many \"tries\""` {
+		t.Errorf("disconnect without the password: %q", got)
+	}
+}
+
+// disconnectingServer is someone between meshi and a server, before
+// the host key is checked: it answers every connection with a version
+// line and, in clear, a disconnect message with the text Set gave it.
+type disconnectingServer struct {
+	host string
+	port int
+	mu   sync.Mutex
+	text string
+}
+
+func startDisconnecting(t *testing.T) *disconnectingServer {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	d := &disconnectingServer{host: "127.0.0.1", port: ln.Addr().(*net.TCPAddr).Port}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				d.mu.Lock()
+				text := d.text
+				d.mu.Unlock()
+				_, _ = c.Write([]byte("SSH-2.0-between\r\n"))
+				buf := make([]byte, 256)
+				_, _ = c.Read(buf) // the client's version line
+				// SSH_MSG_DISCONNECT (1), reason 11, the text, no language
+				payload := []byte{1}
+				payload = binary.BigEndian.AppendUint32(payload, 11)
+				payload = binary.BigEndian.AppendUint32(payload, uint32(len(text)))
+				payload = append(payload, text...)
+				payload = binary.BigEndian.AppendUint32(payload, 0)
+				pad := 8 - (len(payload)+5)%8
+				if pad < 4 {
+					pad += 8
+				}
+				packet := binary.BigEndian.AppendUint32(nil, uint32(1+len(payload)+pad))
+				packet = append(packet, byte(pad))
+				packet = append(packet, payload...)
+				packet = append(packet, make([]byte, pad)...)
+				_, _ = c.Write(packet)
+				_, _ = c.Read(buf)
+			}(c)
+		}
+	}()
+	return d
+}
+
+func (d *disconnectingServer) Set(text string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.text = text
+}
+
+// TestRunServerWordsNotSent: for an account with a password, what a
+// server says in a connection that the password did not go to never
+// shows, so the host's status does not tell whether it held the
+// password: someone between meshi and a server with a recorded host
+// key, who cannot get the password, could otherwise test guesses at it.
+func TestRunServerWordsNotSent(t *testing.T) {
+	const password = "summer2024"
+	ctx := context.Background()
+	d := startDisconnecting(t)
+	for _, target := range []Target{
+		{Password: password, KnownHostKey: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+		{Signer: otherSigner(t), Password: password, KnownHostKey: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+		{Signer: otherSigner(t), Password: password},
+	} {
+		target.Address, target.Port = d.host, d.port
+		var msgs []string
+		for _, text := range []string{"bye winter2023 letmein hunter2", "bye winter2023 letmein " + password + " hunter2"} {
+			d.Set(text)
+			_, err := Run(ctx, target)
+			if err == nil || strings.Contains(err.Error(), "winter2023") || !strings.Contains(err.Error(), noteNotSent) {
+				t.Errorf("disconnect %q: %v", text, err)
+				continue
+			}
+			msgs = append(msgs, err.Error())
+		}
+		if len(msgs) == 2 && msgs[0] != msgs[1] {
+			t.Errorf("the error tells the guesses apart:\n%s\n%s", msgs[0], msgs[1])
+		}
+	}
+	// a target without a password says what the server said, as ever
+	d.Set("bye winter2023")
+	if _, err := Run(ctx, Target{Address: d.host, Port: d.port, Signer: otherSigner(t)}); err == nil || !strings.Contains(err.Error(), "bye winter2023") {
+		t.Errorf("without a password: %v", err)
+	}
+
+	// the script's error output and exit message after a key login
+	srv := startServer(t, inspecttest.AMDRyzenNVMe)
+	srv.SetPassword(password)
+	target := Target{Address: srv.Host, Port: srv.Port, Signer: srv.ClientSigner, Password: password, KnownHostKey: srv.HostKeyFingerprint()}
+	srv.SetOutput("", 0)
+	var msgs []string
+	for _, text := range []string{"winter2023", password} {
+		srv.SetStderr("tried " + text)
+		srv.SetExitSignal("TERM", "tried "+text)
+		_, err := Run(ctx, target)
+		if err == nil || strings.Contains(err.Error(), "tried") || !strings.Contains(err.Error(), noteNotSent) ||
+			!strings.Contains(err.Error(), `from signal "TERM"`) {
+			t.Errorf("script with %q: %v", text, err)
+			continue
+		}
+		msgs = append(msgs, err.Error())
+	}
+	if len(msgs) == 2 && msgs[0] != msgs[1] {
+		t.Errorf("the error tells the texts apart:\n%s\n%s", msgs[0], msgs[1])
+	}
+
+	// lsblk's JSON errors quote the output; for a password, only the place
+	srv.SetStderr("")
+	srv.SetExitSignal("", "")
+	srv.SetOutput("==== meshi-inspect: uname ====\nx86_64\n==== meshi-inspect: lsblk ====\n{x"+password+"\n==== meshi-inspect: end ====\n", 0)
+	if _, err := Run(ctx, target); err == nil || !strings.HasSuffix(err.Error(), "reading lsblk's output: not valid JSON (at byte 2)") {
+		t.Errorf("lsblk: %v", err)
+	}
+	if _, err := Run(ctx, Target{Address: srv.Host, Port: srv.Port, Signer: srv.ClientSigner}); err == nil || !strings.Contains(err.Error(), "invalid character 'x'") {
+		t.Errorf("lsblk without a password: %v", err)
+	}
+
+	// of the methods a server offers, only the standard ones are named
+	l := &logins{target: &target, started: true, offered: []string{"publickey", "x-" + password}, keyTried: true}
+	if got := l.refusal(nil); strings.Contains(got, "x-") || !strings.Contains(got, "it offers publickey") {
+		t.Errorf("offered methods: %q", got)
+	}
+}
+
+// TestRunOwnWordsNotChecked: meshi's own words are never looked at for
+// the password, so a password that is one of them ("refused",
+// "password", "root") gives the same message as any other.
+func TestRunOwnWordsNotChecked(t *testing.T) {
+	ctx := context.Background()
+	srv := startServer(t, inspecttest.AMDRyzenNVMe)
+	srv.SetPassword("the-one-on-the-server")
+	want := ""
+	for _, pw := range []string{"Xk7#pQ2!vL9z", "refused", "password", "root", "the server"} {
+		_, err := Run(ctx, Target{Address: srv.Host, Port: srv.Port, Password: pw, PasswordToNewHostKey: true})
+		if !errors.Is(err, ErrLoginRefused) {
+			t.Fatalf("password %q: %v", pw, err)
+		}
+		if want == "" {
+			want = err.Error()
+			if !strings.HasSuffix(want, "logging in as root: the server refused the password") {
+				t.Errorf("refusal %q", want)
+			}
+		} else if err.Error() != want {
+			t.Errorf("password %q: %q, want %q", pw, err, want)
+		}
+	}
+}
+
+// TestRunStderrCut: the error output is kept to maxStderr bytes; for a
+// target with a password, an error output that was cut is left out, so
+// that a password across the cut does not show in part.
+func TestRunStderrCut(t *testing.T) {
+	const password = "Correct-Horse-Battery-Staple-42"
+	ctx := context.Background()
+	srv := startServer(t, inspecttest.AMDRyzenNVMe)
+	srv.SetPassword(password)
+	srv.SetOutput("==== meshi-inspect: uname ====\nx86_64\n", 1)
+	srv.SetStderr(strings.Repeat("x", maxStderr-12) + " " + password + "\n")
+	_, err := Run(ctx, Target{Address: srv.Host, Port: srv.Port, Password: password, KnownHostKey: srv.HostKeyFingerprint()})
+	if err == nil || strings.Contains(err.Error(), password[:8]) || strings.Contains(err.Error(), "xxxx") || !strings.Contains(err.Error(), noteCut) {
+		t.Errorf("cut error output: %v", err)
+	}
+	// without a password, the kept part shows, no more
+	_, err = Run(ctx, Target{Address: srv.Host, Port: srv.Port, Signer: srv.ClientSigner})
+	if err == nil || !strings.Contains(err.Error(), "xxxx") || len(err.Error()) > maxStderr+200 {
+		t.Errorf("cut error output without a password: %d bytes, %.200v", len(err.Error()), err)
+	}
+}
+
+// TestLimitedBuffer: io.Copy (as x/crypto fills a session's output)
+// keeps max bytes and reads the rest.
+func TestLimitedBuffer(t *testing.T) {
+	for _, tt := range []struct {
+		n   int
+		cut bool
+	}{{10, false}, {9, false}, {11, true}, {100000, true}} {
+		b := &limitedBuffer{max: 10}
+		src := strings.NewReader(strings.Repeat("y", tt.n))
+		n, err := io.Copy(b, src)
+		if err != nil || n != int64(tt.n) || b.Len() != min(tt.n, 10) || b.cut != tt.cut || src.Len() != 0 {
+			t.Errorf("%d bytes: copied %d (%v), kept %d, cut %v", tt.n, n, err, b.Len(), b.cut)
+		}
 	}
 }

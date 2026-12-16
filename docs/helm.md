@@ -303,8 +303,10 @@ accounts:
     paused: false
     hostLabels:
       env: prod
-    inspection:                 # optional SSH hardware inspection
+    inspection:                 # optional SSH hardware inspection: a key, a password or both
       existingSecret: robot-main-ssh   # key ssh-privatekey
+      existingPasswordSecret: robot-main-root-password   # key password
+      passwordToNewHostKey: false      # the password only to a recorded host key
       user: root
       port: 22
       auto: false
@@ -312,6 +314,17 @@ accounts:
 ```
 
 Things to know:
+
+- **Inspection takes a key, a password or both.** `existingSecret`
+  names the key Secret, `existingPasswordSecret` the password Secret;
+  the chart refuses an `inspection` with neither. With both, meshi tries
+  the key first. A password goes only to a server whose host key an
+  inspection has recorded, unless `passwordToNewHostKey: true`, which
+  hands it to whoever answers first; a key recorded by a first login
+  with the key is only as good as that login ([SSH
+  inspection](accounts.md#a-password-instead-of-a-key-or-as-well)).
+  meshi refuses a password Secret that an account names as its
+  credentials.
 
 - **They come with the second render.** Helm checks every object of a
   release against the cluster's APIs before it creates any, so it

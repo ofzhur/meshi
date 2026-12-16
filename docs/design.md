@@ -67,7 +67,8 @@ that only the Secret sets: the API refuses ump's hidden settings),
 `syncInterval` (default 15m; a Go duration of at least 1m, which the
 CRD enforces), `paused`, `description`, `hostLabels` (at most 64; the
 CRD refuses keys under `meshi.zhurko.de`), and optional `inspection`
-(an SSH key Secret, user, port, `auto`). Both CRDs require `spec`.
+(an SSH key Secret, a password Secret or both, `passwordToNewHostKey`,
+user, port, `auto`). Both CRDs require `spec`.
 
 Status: conditions `Ready` (credentials read, provider built, and the
 provider took the credentials: a listing refused with HTTP 401 makes it
@@ -250,7 +251,17 @@ answers a problem with the parameters (`422`) only after those; its
   that read leaves the entries as they were and is noted in the
   message, not an error.
 - `inspect`: SSH inspection with the account's inspection settings ->
-  `hardware` (source ssh), `inspection`, Inspected condition.
+  `hardware` (source ssh), `inspection`, Inspected condition. The key
+  first, then the password (password and keyboard-interactive) in one
+  connection; the password only to the recorded host key unless
+  `passwordToNewHostKey` (else, with a password only, `HostKeyUnknown`
+  and no connection; with a key as well, the key alone); a refused
+  login is `LoginRefused`. A `passwordRef` that an account of
+  the namespace names as `credentialsRef` is `SecretNotAllowed`. For an
+  account with a password, an error holds the server's words only from
+  a connection in which the password went to the server, and not when
+  they hold it; facts that hold the password are refused
+  (`inspect.Run`).
 - `power-on`, `power-off` (ACPI), `power-off-hard`, `reboot` (ACPI),
   `reset` (hard): ump `Power`. Refused on a claimed host unless
   `force`. The host's power is read again after the action.

@@ -478,6 +478,15 @@ of its own version:
   older CRDs drop `status.reverseDNS` at a host's next status write.
   Nothing changes at the ISP: the entries stay there as they are, and
   the first refresh after the next upgrade reads them again.
+- **SSH passwords and `helm rollback`**: the release with [SSH
+  passwords](accounts.md#a-password-instead-of-a-key-or-as-well) made
+  `spec.inspection.sshKeyRef` optional and added `passwordRef` and
+  `passwordToNewHostKey` to MeshiAccount. A release before it logs in
+  with a key only, its older CRDs drop the two fields at the account's
+  next write, and an account without a key no longer fits them. Give
+  such accounts a key, or turn their inspection off, before you roll
+  back. The Secrets `<account>-ssh-password` stay until their account
+  goes.
 - **clusterctl**: `clusterctl upgrade apply` brings the CRDs of the new
   version with it ([clusterctl](#clusterctl)).
 

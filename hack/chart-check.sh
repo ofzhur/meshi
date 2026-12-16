@@ -94,6 +94,16 @@ has() {
 	grep -qxF -- "$line" "$@"
 }
 
+# account NAME FILE: the MeshiAccount NAME in a rendered file.
+account() {
+	awk -v name="  name: $1" '
+		/^---/ { if (k && n) printf "%s", doc; doc = ""; k = 0; n = 0; next }
+		{ doc = doc $0 "\n" }
+		$0 == "kind: MeshiAccount" { k = 1 }
+		$0 == name { n = 1 }
+		END { if (k && n) printf "%s", doc }' "$2"
+}
+
 step "what each value set must render"
 [[ $(count ClusterRole "$work/default.yaml") == 1 ]] || fail "default: want one ClusterRole"
 [[ $(count Secret "$work/default.yaml") == 1 ]] || fail "default: want the tokens Secret"
@@ -137,6 +147,19 @@ for kind in Ingress ServiceMonitor PodDisruptionBudget NetworkPolicy; do
 	[[ $(count "$kind" "$work/full.yaml") == 1 ]] || fail "full: want one $kind"
 done
 [[ $(count MeshiAccount "$work/full.yaml") == 2 ]] || fail "full: want two MeshiAccounts"
+# robot-main logs in with a key and a password, cloud-main with a password
+# that may go to a new host key.
+account robot-main "$work/full.yaml" >"$work/robot-main.yaml"
+account cloud-main "$work/full.yaml" >"$work/cloud-main.yaml"
+grep -A1 -x '    sshKeyRef:' "$work/robot-main.yaml" | has '      name: robot-main-ssh' - ||
+	fail "full: want robot-main's sshKeyRef"
+grep -A1 -x '    passwordRef:' "$work/robot-main.yaml" | has '      name: robot-main-root-password' - ||
+	fail "full: want robot-main's passwordRef"
+if grep -q 'passwordToNewHostKey' "$work/robot-main.yaml"; then fail "full: want no passwordToNewHostKey on robot-main"; fi
+grep -A1 -x '    passwordRef:' "$work/cloud-main.yaml" | has '      name: cloud-main-root-password' - ||
+	fail "full: want cloud-main's passwordRef"
+has '    passwordToNewHostKey: true' "$work/cloud-main.yaml" || fail "full: want cloud-main's passwordToNewHostKey"
+if grep -q 'sshKeyRef' "$work/cloud-main.yaml"; then fail "full: want no sshKeyRef on cloud-main, which has a password only"; fi
 args "$work/full.yaml" >"$work/args"
 has "$want_hosts,meshi.example.com" "$work/args" || fail "full: want the Ingress host in --allowed-hosts"
 has '--multi-namespace' "$work/args" || fail "full: want --multi-namespace (multiNamespace)"
@@ -251,6 +274,7 @@ refuse 'in namespace "other", which is not one of watchNamespaces' --set 'watchN
 refuse "/api/auth/mode" --set api.auth.mode=basic
 refuse "/accounts/0/type" --set 'accounts[0].name=a,accounts[0].type=ovh,accounts[0].existingSecret=s'
 refuse "existingSecret" --set 'accounts[0].name=a,accounts[0].type=hetzner-robot'
+refuse "/accounts/0/inspection" --set 'accounts[0].name=a,accounts[0].type=hetzner-robot,accounts[0].existingSecret=s,accounts[0].inspection.user=root'
 refuse "/accounts/0/name" --set 'accounts[0].name=a-very-long-account-name-that-is-too-long-for-hosts,accounts[0].type=hetzner-robot,accounts[0].existingSecret=s'
 refuse "replicas" --set replicas=2
 refuse "/defaultSyncInterval" --set defaultSyncInterval=often

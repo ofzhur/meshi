@@ -27,7 +27,7 @@ wait for them:
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
-| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress (reverse DNS done) |
+| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress (reverse DNS and SSH with a password done) |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
 | [Clusters in the UI](#clusters-in-the-ui) | creating and managing clusters in meshi's UI, once step 2 provisions | planned |
@@ -260,15 +260,15 @@ claims across namespaces.
 
 Planned after the [inventory fixes](#first-inventory-fixes), before
 [secrets in Vault](#then-secrets-in-vault) and [step
-2](#step-2-provisioning). Reverse DNS is done; the rest is not built
-yet. Four changes to the inventory:
+2](#step-2-provisioning). Reverse DNS and SSH with a password are done;
+the rest is not built yet. Four changes to the inventory:
 
 - a host becomes `Available` only after meshi has examined the server
   itself, its **acquisition**, through the ISP's rescue system and SSH,
   unless meshi is set to treat every host nobody holds as `Available`,
   as today;
 - SSH with a **user and a password**, besides a key, for that
-  examination;
+  examination (done: [SSH with a password](#ssh-with-a-password));
 - **installing an operating system** on a host from the UI or the API,
   for servers that are to run outside any cluster;
 - the **reverse DNS** of a host's addresses, from the UI or the API
@@ -290,8 +290,9 @@ itself when it creates a host, so a new account's servers are
 `Available` within minutes, and nobody has logged in to any of them
 ([requests meshi makes by itself](concepts.md#requests-meshi-makes-by-itself)).
 The `inspect` operation logs in to the running system over SSH with the
-account's key, runs read-only commands and records the hardware and the
-server's host key. It does not touch the phase, and the account's
+account's key or password ([SSH with a password](#ssh-with-a-password)),
+runs read-only commands and records the hardware and the server's host
+key. It does not touch the phase, and the account's
 `auto` asks for it only on hosts that are on and not claimed ([SSH
 inspection](accounts.md#ssh-inspection)).
 
@@ -359,55 +360,50 @@ Design points and risks:
 
 ### SSH with a password
 
-Today meshi logs in with a key only: one key, one user and one port per
-account, in a Secret, without a passphrase. meshi makes no key; you
-generate it and authorize it on the servers ([SSH
-inspection](accounts.md#ssh-inspection)). ump's unattended logins, too,
-take keys only
-([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/internal/cli/image.go#L107-L110)),
-and ump prints the root password Hetzner returns for a rescue system
-without using it
-([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/internal/cli/image.go#L497-L499)).
+Done. meshi logs in over SSH with a key, a password or both, per
+account ([a password instead of a key, or as
+well](accounts.md#a-password-instead-of-a-key-or-as-well)); today for
+inspections, later for acquisition through the running system:
 
-What changes:
+- **The account's settings.** `spec.inspection.sshKeyRef` is optional,
+  `passwordRef` names a Secret with the key `password`, and Kubernetes
+  refuses settings with neither. The user and the port are the
+  account's, as for the key.
+- **The key first.** With both, meshi offers the key, then the password
+  by password login and by keyboard-interactive login, in one
+  connection. A wrong password fails with `the server refused the
+  password`, naming the ways meshi tried, and the automatic inspection
+  tries the host again only after an hour.
+- **Only to a host key meshi knows.** A password goes only to a server
+  whose host key an inspection has recorded, unless the account sets
+  `passwordToNewHostKey`, which is documented as a risk: someone between
+  meshi and the server at the first connection gets the password. A
+  key recorded by a first login with the account's key is only as
+  trustworthy as that login, and the docs say to check it
+  ([security](security.md#ssh-inspection)). A password Secret that an
+  account names as its ISP credentials is refused.
+- **Where it lives.** The API and the UI write it into the Secret
+  `<account>-ssh-password`, labeled as managed and owned by the account,
+  and set, replace or remove it. The API never returns it (only
+  `passwordSet`), meshi never logs it or puts it in events, conditions,
+  the history or the audit log, and the audit log records who set,
+  replaced or removed it. Vault comes with [secrets in
+  Vault](#then-secrets-in-vault).
+- **Weaker than a key**, as the docs say: a key can be held to meshi's
+  addresses with `from=` and `restrict` in `authorized_keys`, a password
+  cannot, and one password for a whole account opens every server that
+  has it.
 
-- **A password as a second way to log in**, besides the key, for
-  acquisition. Go's SSH package, which meshi uses already, has password
-  ([x/crypto](https://github.com/golang/crypto/blob/v0.58.0/ssh/client_auth.go#L228-L236))
-  and keyboard-interactive
-  ([x/crypto](https://github.com/golang/crypto/blob/v0.58.0/ssh/client_auth.go#L564))
-  logins.
-- **Two kinds of password.** The root password of a rescue system,
-  which Hetzner gives out for a rescue boot (Hetzner Cloud always,
-  Robot when no key is given) and ump passes on: meshi uses it for that
-  boot and stores it nowhere. And the password of a user on the running
-  system, per account or per host: a lasting secret, kept like the keys.
-- **Where it lives.** In a Secret in the account's namespace, as the key
-  is today, and in Vault once [secrets in Vault](#then-secrets-in-vault)
-  come. The API never returns it, meshi never logs it, the UI never
-  shows it again once saved, and who set or changed it is in the [audit
-  log](security.md#the-audit-log).
-
-Design points and risks:
-
-- **Weaker than a key.** A key can be limited to meshi's addresses,
-  without forwarding or a terminal, with `from=` and `restrict` in
-  `authorized_keys`
-  ([security](security.md#ssh-inspection)); a password cannot, and one
-  password for a whole account opens every server that has it.
-- **The first connection.** meshi trusts a server's host key on first
-  use. With a key, someone between meshi and the server at that moment
-  learns nothing they can use elsewhere; with a password, they get the
-  password. So a password goes only to a host key meshi already knows
-  (Robot's rescue fingerprints, a recorded key), unless the account
-  accepts that risk explicitly.
-- **Servers that refuse passwords.** Many servers take no password
-  logins, and the systems ump installs set no password at all
-  ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/concepts.md#L115-L124)).
-  A password is for getting in the first time. Whether meshi then puts
-  its key on the server, as ump does with its own key
-  ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/internal/cli/image.go#L166-L189)),
-  is open: that changes the server.
+Left for later: meshi putting its own key on a server after a password
+login (an opt-in per account, with `from=` and `restrict`) comes with
+the keys meshi generates ([OS installs](#os-installs-without-a-cluster));
+rescue boots, which arm the rescue system with the account's key (given
+or generated) so that meshi needs no rescue password, come with
+acquisition through the rescue system.
+Many servers take no password logins, and the systems ump installs set
+no password at all
+([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/concepts.md#L115-L124)):
+a password is for getting in the first time.
 
 ### OS installs without a cluster
 
@@ -516,10 +512,13 @@ with its next ump version.
 - **What acquisition records** beyond today's inspection (DMI data,
   disk WWNs, firmware, IPMI, disk health), and what rules a host out
   (a failing disk, less memory than the catalog says).
-- **Credentials per host**: one user and password per account, as with
-  the key, or per host as well?
-- **meshi's key after a password login**: keep using the password, or
-  put meshi's key on the server once, which changes the server?
+- **Credentials per host**: answered: one user and password per
+  account, next to the key ([SSH with a password](#ssh-with-a-password));
+  a per-host override only if it is asked for.
+- **meshi's key after a password login**: answered: meshi keeps using
+  the password; an opt-in per account will put meshi's key on the
+  server once, recorded in the host's history, with the keys meshi
+  generates.
 - **After a standalone install**: held until someone releases it, or
   `Available` for clusters at once; who may release it; and does a
   release erase the disks, as step 2 asks too?
@@ -535,8 +534,8 @@ with its next ump version.
 
 Planned, after [host acquisition and OS
 installs](#next-host-acquisition-and-os-installs). meshi keeps ISP
-credentials, SSH keys and its sign-in secrets in Kubernetes Secrets
-today, and SSH passwords and the keys meshi generates will join them.
+credentials, SSH keys and passwords and its sign-in secrets in
+Kubernetes Secrets today, and the keys meshi generates will join them.
 Vault (HashiCorp Vault or OpenBao) becomes a second place for them.
 Where Vault is set up, it holds all of them: ISP credentials, SSH keys
 (yours and those meshi generates), SSH passwords, the sign-in secrets

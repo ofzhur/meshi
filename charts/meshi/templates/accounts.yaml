@@ -4,10 +4,11 @@ Author: Oleg Zhurko <oleg@zhurko.de>
 SPDX-License-Identifier: Apache-2.0
 
 Accounts from values (GitOps). Each names a credentials Secret that
-exists. Rendered only when the cluster serves the MeshiAccount API: Helm
-cannot create objects of a CRD it installs in the same release, so on a
-first install that brings the CRDs the accounts come with the next
-upgrade (NOTES.txt says so).
+exists, and for SSH inspection a key Secret, a password Secret or both.
+Rendered only when the cluster serves the MeshiAccount API: Helm cannot
+create objects of a CRD it installs in the same release, so on a first
+install that brings the CRDs the accounts come with the next upgrade
+(NOTES.txt says so).
 */}}
 {{- if and .Values.accounts (.Capabilities.APIVersions.Has "infrastructure.cluster.x-k8s.io/v1alpha1/MeshiAccount") }}
 {{- $defaultNs := include "meshi.defaultNamespace" . }}
@@ -45,8 +46,17 @@ spec:
   {{- end }}
   {{- with .inspection }}
   inspection:
+    {{- with .existingSecret }}
     sshKeyRef:
-      name: {{ .existingSecret }}
+      name: {{ . }}
+    {{- end }}
+    {{- with .existingPasswordSecret }}
+    passwordRef:
+      name: {{ . }}
+    {{- end }}
+    {{- if .passwordToNewHostKey }}
+    passwordToNewHostKey: true
+    {{- end }}
     user: {{ .user | default "root" }}
     port: {{ .port | default 22 }}
     auto: {{ .auto | default false }}

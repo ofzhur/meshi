@@ -340,6 +340,43 @@ func TestChecksAgreeWithTheCRDs(t *testing.T) {
 			t.Errorf("stored spec %+v after removing the price and the date", stored.Spec)
 		}
 	})
+
+	// Inspection needs a key, a password or both, in the CRD as in the
+	// API; what the API writes for each, Kubernetes takes.
+	t.Run("inspection", func(t *testing.T) {
+		key := testKey(t, "")
+		for _, tt := range []struct {
+			name string
+			in   inspectionInput
+			ok   bool
+		}{
+			{"a key", inspectionInput{SSHPrivateKey: Optional[string]{Set: true, Value: key}}, true},
+			{"an existing key Secret", inspectionInput{ExistingSecret: "shared-key"}, true},
+			{"a password", inspectionInput{Password: Optional[string]{Set: true, Value: "pw-crd-test"}, PasswordToNewHostKey: true}, true},
+			{"both", inspectionInput{ExistingSecret: "shared-key", Password: Optional[string]{Set: true, Value: "pw-crd-test"}}, true},
+			{"neither", inspectionInput{User: "root"}, false},
+		} {
+			var p problems
+			checkInspection(&p, &tt.in, nil)
+			if got := len(p) == 0; got != tt.ok {
+				t.Errorf("%s: the API takes it: %v, want %v (%v)", tt.name, got, tt.ok, p)
+			}
+			keyName, passwordName := tt.in.ExistingSecret, ""
+			if tt.in.newKey() != "" {
+				keyName = "robot-main-ssh"
+			}
+			if tt.in.newPassword() != "" {
+				passwordName = "robot-main-ssh-password"
+			}
+			err := dryRunAccount(func(s *v1alpha1.MeshiAccountSpec) { s.Inspection = inspectionSpec(&tt.in, keyName, passwordName) })
+			if (err == nil) != tt.ok {
+				t.Errorf("%s: Kubernetes takes it: %v, want %v (%v)", tt.name, err == nil, tt.ok, err)
+			}
+			if err != nil && !strings.Contains(err.Error(), "give sshKeyRef, passwordRef or both") {
+				t.Errorf("%s: Kubernetes refuses it with %v", tt.name, err)
+			}
+		}
+	})
 }
 
 // TestOlderCRDRefusesPriceAndSince: on a cluster whose MeshiHost CRD

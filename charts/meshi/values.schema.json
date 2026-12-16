@@ -555,11 +555,16 @@
             "additionalProperties": false,
             "properties": {
               "existingSecret": { "$ref": "#/definitions/secretName" },
+              "existingPasswordSecret": { "$ref": "#/definitions/secretName" },
+              "passwordToNewHostKey": { "type": "boolean" },
               "user": { "type": "string", "minLength": 1 },
               "port": { "$ref": "#/definitions/port" },
               "auto": { "type": "boolean" }
             },
-            "required": ["existingSecret"]
+            "anyOf": [
+              { "required": ["existingSecret"] },
+              { "required": ["existingPasswordSecret"] }
+            ]
           },
           "keep": { "type": "boolean" }
         },

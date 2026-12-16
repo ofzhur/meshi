@@ -659,7 +659,7 @@ func TestInspection(t *testing.T) {
 	}}
 	s.cloudAccount(t, ns, "cloud-main", servers, func(a *v1alpha1.MeshiAccount) {
 		a.Spec.Inspection = &v1alpha1.InspectionSpec{
-			SSHKeyRef: v1alpha1.SecretReference{Name: "inspection-key"}, User: "root", Port: int32(sshd.Port), Auto: true,
+			SSHKeyRef: &v1alpha1.SecretReference{Name: "inspection-key"}, User: "root", Port: int32(sshd.Port), Auto: true,
 		}
 	})
 	s.waitSettled(t, ns, "cloud-main", 1)

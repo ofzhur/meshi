@@ -42,6 +42,9 @@ const (
 	maxHostLabels     = 64
 	minSyncInterval   = time.Minute
 	maxInspectionUser = 64
+	// maxPassword is the longest login password the API takes, in
+	// bytes.
+	maxPassword = 1024
 	// writeTimeout bounds the writes of one request, which go on when the
 	// caller goes away (no half-made account).
 	writeTimeout = 30 * time.Second
@@ -61,13 +64,34 @@ type accountCreate struct {
 	Inspection     *inspectionInput  `json:"inspection"`
 }
 
-// inspectionInput is an account's inspection settings in a request.
+// inspectionInput is an account's inspection settings in a request: a
+// key, a password or both. In a patch of an account that has inspection
+// settings, a key or password left out (or "") is kept, and null removes
+// it.
 type inspectionInput struct {
-	SSHPrivateKey  string `json:"sshPrivateKey"`
-	ExistingSecret string `json:"existingSecret"`
-	User           string `json:"user"`
-	Port           int32  `json:"port"`
-	Auto           bool   `json:"auto"`
+	SSHPrivateKey        Optional[string] `json:"sshPrivateKey"`
+	ExistingSecret       string           `json:"existingSecret"`
+	Password             Optional[string] `json:"password"`
+	PasswordToNewHostKey bool             `json:"passwordToNewHostKey"`
+	User                 string           `json:"user"`
+	Port                 int32            `json:"port"`
+	Auto                 bool             `json:"auto"`
+}
+
+// newKey is the private key the input gives; "": none.
+func (in *inspectionInput) newKey() string {
+	if in.SSHPrivateKey.HasValue() {
+		return in.SSHPrivateKey.Value
+	}
+	return ""
+}
+
+// newPassword is the password the input gives; "": none.
+func (in *inspectionInput) newPassword() string {
+	if in.Password.HasValue() {
+		return in.Password.Value
+	}
+	return ""
 }
 
 // accountPatch is the body of PATCH /api/v1/accounts/{namespace}/{name}.
@@ -87,6 +111,10 @@ func credentialsSecretName(account string) string { return account + "-credentia
 // sshSecretName is the name of the Secret the API makes for an account's
 // SSH key.
 func sshSecretName(account string) string { return account + "-ssh" }
+
+// sshPasswordSecretName is the name of the Secret the API makes for an
+// account's SSH login password.
+func sshPasswordSecretName(account string) string { return account + "-ssh-password" }
 
 // accountRef names an account in messages.
 func accountRef(ns, name string) string { return "meshiaccount " + ns + "/" + name }
@@ -263,14 +291,19 @@ func checkSecretName(p *problems, field, name string) {
 	}
 }
 
-// checkInspection checks inspection settings. A patch may leave out the
-// key when the account has one (keep is true).
-func checkInspection(p *problems, in *inspectionInput, keep bool) {
+// checkInspection checks inspection settings. old are the settings a
+// patch changes (nil: a new account, or one without inspection): a key or
+// password the input leaves out is kept from them. The settings must end
+// with a key, a password or both. No message holds the password.
+func checkInspection(p *problems, in *inspectionInput, old *v1alpha1.InspectionSpec) {
+	key := in.newKey()
 	switch {
-	case in.SSHPrivateKey != "" && in.ExistingSecret != "":
+	case key != "" && in.ExistingSecret != "":
 		p.add("inspection", "give sshPrivateKey or existingSecret, not both")
-	case in.SSHPrivateKey != "":
-		if _, err := ssh.ParsePrivateKey([]byte(in.SSHPrivateKey)); err != nil {
+	case in.SSHPrivateKey.Null && in.ExistingSecret != "":
+		p.add("inspection", "sshPrivateKey null removes the key and existingSecret names one; give one of them")
+	case key != "":
+		if _, err := ssh.ParsePrivateKey([]byte(key)); err != nil {
 			var pme *ssh.PassphraseMissingError
 			if errors.As(err, &pme) {
 				p.add("inspection.sshPrivateKey", "is protected by a passphrase; meshi needs a key without one")
@@ -280,8 +313,22 @@ func checkInspection(p *problems, in *inspectionInput, keep bool) {
 		}
 	case in.ExistingSecret != "":
 		checkSecretName(p, "inspection.existingSecret", in.ExistingSecret)
-	case !keep:
-		p.add("inspection", "give sshPrivateKey (a private key in OpenSSH or PEM form) or existingSecret (a Secret holding it under %s)", v1alpha1.SSHPrivateKey)
+	}
+	if password := in.newPassword(); password != "" {
+		checkPassword(p, "inspection.password", password)
+	}
+	var oldKey, oldPassword *v1alpha1.SecretReference
+	if old != nil {
+		oldKey, oldPassword = old.SSHKeyRef, old.PasswordRef
+	}
+	hasKey := key != "" || in.ExistingSecret != "" || (!in.SSHPrivateKey.Null && oldKey != nil)
+	hasPassword := in.newPassword() != "" || (!in.Password.Null && oldPassword != nil)
+	if !hasKey && !hasPassword {
+		if in.SSHPrivateKey.Null || in.Password.Null {
+			p.add("inspection", "the account would have neither a key nor a password to log in with; keep one, or turn inspection off (inspection: null)")
+		} else {
+			p.add("inspection", "give a key (sshPrivateKey: a private key in OpenSSH or PEM form; existingSecret: a Secret holding it under %s), a password, or both", v1alpha1.SSHPrivateKey)
+		}
 	}
 	if len(in.User) > maxInspectionUser || strings.IndexFunc(in.User, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
 		p.add("inspection.user", "%q is not a login name", in.User)
@@ -291,10 +338,31 @@ func checkInspection(p *problems, in *inspectionInput, keep bool) {
 	}
 }
 
+// checkPassword checks a login password without ever naming it: text of
+// at most maxPassword bytes without control characters (a line break
+// copied with it would never log in).
+func checkPassword(p *problems, field, password string) {
+	switch {
+	case len(password) > maxPassword:
+		p.add(field, "must be at most %d bytes, not %d", maxPassword, len(password))
+	case !utf8.ValidString(password):
+		p.add(field, "must be UTF-8 text")
+	case strings.IndexFunc(password, unicode.IsControl) >= 0:
+		p.add(field, "must not hold control characters (line breaks, tabs)")
+	}
+}
+
 // inspectionSpec is the spec of checked inspection settings using the
-// key in Secret keyName.
-func inspectionSpec(in *inspectionInput, keyName string) *v1alpha1.InspectionSpec {
-	spec := &v1alpha1.InspectionSpec{SSHKeyRef: v1alpha1.SecretReference{Name: keyName}, User: in.User, Port: in.Port, Auto: in.Auto}
+// key in Secret keyName and the password in Secret passwordName ("":
+// none).
+func inspectionSpec(in *inspectionInput, keyName, passwordName string) *v1alpha1.InspectionSpec {
+	spec := &v1alpha1.InspectionSpec{User: in.User, Port: in.Port, Auto: in.Auto, PasswordToNewHostKey: in.PasswordToNewHostKey}
+	if keyName != "" {
+		spec.SSHKeyRef = &v1alpha1.SecretReference{Name: keyName}
+	}
+	if passwordName != "" {
+		spec.PasswordRef = &v1alpha1.SecretReference{Name: passwordName}
+	}
 	if spec.User == "" {
 		spec.User = defaultInspectionUser
 	}
@@ -302,6 +370,29 @@ func inspectionSpec(in *inspectionInput, keyName string) *v1alpha1.InspectionSpe
 		spec.Port = defaultInspectionPort
 	}
 	return spec
+}
+
+// refName is the name a Secret reference holds; "" for none.
+func refName(ref *v1alpha1.SecretReference) string {
+	if ref == nil {
+		return ""
+	}
+	return ref.Name
+}
+
+// secretChange says, for the audit log, what a request did to a Secret
+// reference: "set", "replaced", "removed", or "" for nothing. written
+// says the request wrote new data into the Secret it names now.
+func secretChange(before, after string, written bool) string {
+	switch {
+	case before == "" && after != "":
+		return "set"
+	case before != "" && after == "":
+		return "removed"
+	case after != "" && (before != after || written):
+		return "replaced"
+	}
+	return ""
 }
 
 // managedLabels are the labels of a Secret the API makes for an account.
@@ -475,7 +566,7 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 		p.add("credentials", "give the account's credentials, or existingSecret naming a Secret that holds them")
 	}
 	if in.Inspection != nil {
-		checkInspection(&p, in.Inspection, false)
+		checkInspection(&p, in.Inspection, nil)
 	}
 	if err := p.err(); err != nil {
 		return err
@@ -515,6 +606,9 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 	createSecret := func(sec *corev1.Secret) error {
 		if err := s.opts.Client.Create(ctx, sec); err != nil {
 			if apierrors.IsAlreadyExists(err) {
+				if sec.Name == sshPasswordSecretName(in.Name) {
+					return errConflict("%s already exists; delete it, or name it in the account's spec.inspection.passwordRef with kubectl", secretRef(sec.Namespace, sec.Name))
+				}
 				return errConflict("%s already exists; delete it, or name it as the existing Secret", secretRef(sec.Namespace, sec.Name))
 			}
 			return fmt.Errorf("creating %s: %w", secretRef(sec.Namespace, sec.Name), err)
@@ -538,15 +632,25 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 	var inspection *v1alpha1.InspectionSpec
 	if in.Inspection != nil {
 		keyName := in.Inspection.ExistingSecret
-		if in.Inspection.SSHPrivateKey != "" {
+		if key := in.Inspection.newKey(); key != "" {
 			keyName = sshSecretName(in.Name)
-			sec := sshSecret(in.Namespace, keyName, in.Name, in.Inspection.SSHPrivateKey)
-			if err := createSecret(sec); err != nil {
+			if err := createSecret(sshSecret(in.Namespace, keyName, in.Name, key)); err != nil {
 				cleanup()
 				return err
 			}
 		}
-		inspection = inspectionSpec(in.Inspection, keyName)
+		var passwordName string
+		if password := in.Inspection.newPassword(); password != "" {
+			passwordName = sshPasswordSecretName(in.Name)
+			if err := createSecret(sshPasswordSecret(in.Namespace, passwordName, in.Name, password)); err != nil {
+				cleanup()
+				return err
+			}
+		}
+		inspection = inspectionSpec(in.Inspection, keyName, passwordName)
+		// the event's target has no name yet: the details name the account
+		setAuditDetails(w, map[string]string{"account": in.Namespace + "/" + in.Name})
+		auditSecretChanges(w, nil, inspection, in.Inspection)
 	}
 
 	acct := &v1alpha1.MeshiAccount{
@@ -578,6 +682,9 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 		}
 	}
 	s.opts.Log.Info("account created", "account", acct.Namespace+"/"+acct.Name, "type", acct.Spec.Type, "by", principalOf(r))
+	if inspection != nil && inspection.PasswordRef != nil {
+		s.opts.Log.Info("account SSH password set", "account", acct.Namespace+"/"+acct.Name, "by", principalOf(r))
+	}
 	writeJSON(w, http.StatusCreated, NewAccount(acct, s.opts.DefaultSyncInterval))
 	return nil
 }
@@ -588,6 +695,42 @@ func sshSecret(ns, name, account, key string) *corev1.Secret {
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: managedLabels(account)},
 		Type:       corev1.SecretTypeSSHAuth,
 		Data:       map[string][]byte{v1alpha1.SSHPrivateKey: []byte(key)},
+	}
+}
+
+// sshPasswordSecret is the Secret the API makes for an account's SSH
+// login password.
+func sshPasswordSecret(ns, name, account, password string) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: managedLabels(account)},
+		Type:       corev1.SecretTypeBasicAuth,
+		Data:       map[string][]byte{v1alpha1.SSHPassword: []byte(password)},
+	}
+}
+
+// auditSecretChanges records in the request's api.write event what it
+// did to the inspection's key and password (sshKey, password: set,
+// replaced or removed), never a value.
+func auditSecretChanges(w http.ResponseWriter, before, after *v1alpha1.InspectionSpec, in *inspectionInput) {
+	ref := func(s *v1alpha1.InspectionSpec, key bool) string {
+		if s == nil {
+			return ""
+		}
+		if key {
+			return refName(s.SSHKeyRef)
+		}
+		return refName(s.PasswordRef)
+	}
+	details := map[string]string{}
+	wroteKey, wrotePassword := in != nil && in.newKey() != "", in != nil && in.newPassword() != ""
+	if c := secretChange(ref(before, true), ref(after, true), wroteKey); c != "" {
+		details["sshKey"] = c
+	}
+	if c := secretChange(ref(before, false), ref(after, false), wrotePassword); c != "" {
+		details["password"] = c
+	}
+	if len(details) > 0 {
+		setAuditDetails(w, details)
 	}
 }
 
@@ -640,7 +783,7 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 	}
 	oldInspection := acct.Spec.Inspection
 	if in.Inspection.HasValue() {
-		checkInspection(&p, &in.Inspection.Value, oldInspection != nil)
+		checkInspection(&p, &in.Inspection.Value, oldInspection)
 	}
 	if err := p.err(); err != nil {
 		return err
@@ -656,32 +799,79 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 
 	ctx, cancel := writeContext(r)
 	defer cancel()
+	var newInspection *v1alpha1.InspectionSpec
+	// the key and password Secrets the account used before
+	var oldKey, oldPassword string
+	if oldInspection != nil {
+		oldKey, oldPassword = refName(oldInspection.SSHKeyRef), refName(oldInspection.PasswordRef)
+	}
+	var ii *inspectionInput
+	if in.Inspection.HasValue() {
+		ii = &in.Inspection.Value
+		var keyName string
+		switch {
+		case ii.newKey() != "":
+			keyName = sshSecretName(acct.Name)
+		case ii.ExistingSecret != "":
+			keyName = ii.ExistingSecret
+		case !ii.SSHPrivateKey.Null:
+			keyName = oldKey
+		}
+		passwordName := oldPassword
+		switch {
+		case ii.newPassword() != "":
+			passwordName = sshPasswordSecretName(acct.Name)
+		case ii.Password.Null:
+			passwordName = ""
+		}
+		newInspection = inspectionSpec(ii, keyName, passwordName)
+	}
+
+	// Every Secret the request writes is checked before the first write:
+	// one meshi may not write refuses the request with nothing changed.
+	keyAdvice, passwordAdvice := sshKeyAdvice(acct, oldKey), sshPasswordAdvice(acct, oldPassword)
+	if in.Credentials.HasValue() {
+		if _, err := s.managedCredentials(ctx, acct); err != nil {
+			return err
+		}
+	}
+	if ii != nil && ii.newKey() != "" {
+		if err := s.checkManagedSecret(ctx, acct, sshSecretName(acct.Name), keyAdvice); err != nil {
+			return err
+		}
+	}
+	// A new password goes only into the Secret the API makes: for a
+	// password Secret of its own that the account names, the person
+	// changes that Secret (a GitOps account's next sync would name it
+	// again, and the new password would be lost).
+	if ii != nil && ii.newPassword() != "" && oldPassword != "" && oldPassword != sshPasswordSecretName(acct.Name) {
+		return errConflict("%s names %s for its password; %s",
+			accountRef(acct.Namespace, acct.Name), secretRef(acct.Namespace, oldPassword), ownPasswordAdvice)
+	}
+	if ii != nil && ii.newPassword() != "" {
+		if err := s.checkManagedSecret(ctx, acct, sshPasswordSecretName(acct.Name), passwordAdvice); err != nil {
+			return err
+		}
+	}
+	// Recorded before the writes: a request that fails part of the way
+	// still says what it set out to change.
+	if in.Inspection.Set {
+		auditSecretChanges(w, oldInspection, newInspection, ii)
+	}
+
 	if in.Credentials.HasValue() {
 		if err := s.rotateCredentials(ctx, acct, in.Credentials.Value); err != nil {
 			return err
 		}
 	}
-	var newInspection *v1alpha1.InspectionSpec
-	var dropKey string // a key Secret the account no longer uses
-	if in.Inspection.Set {
-		if in.Inspection.HasValue() {
-			ii := &in.Inspection.Value
-			var keyName string
-			switch {
-			case ii.SSHPrivateKey != "":
-				keyName = sshSecretName(acct.Name)
-				if err := s.putSSHKey(ctx, acct, keyName, ii.SSHPrivateKey); err != nil {
-					return err
-				}
-			case ii.ExistingSecret != "":
-				keyName = ii.ExistingSecret
-			default:
-				keyName = oldInspection.SSHKeyRef.Name
-			}
-			newInspection = inspectionSpec(ii, keyName)
+	if ii != nil && ii.newKey() != "" {
+		if err := s.putManagedSecret(ctx, acct, sshSecret(acct.Namespace, sshSecretName(acct.Name), acct.Name, ii.newKey()), keyAdvice); err != nil {
+			return err
 		}
-		if oldInspection != nil && (newInspection == nil || newInspection.SSHKeyRef.Name != oldInspection.SSHKeyRef.Name) {
-			dropKey = oldInspection.SSHKeyRef.Name
+	}
+	if ii != nil && ii.newPassword() != "" {
+		if err := s.putManagedSecret(ctx, acct, sshPasswordSecret(acct.Namespace, sshPasswordSecretName(acct.Name), acct.Name, ii.newPassword()), passwordAdvice); err != nil {
+			return err
 		}
 	}
 
@@ -705,13 +895,45 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
-	// Only the SSH key Secret the API makes goes: a managed Secret named
-	// as the key Secret may be the account's credentials.
-	if dropKey != "" && dropKey == sshSecretName(patched.Name) && dropKey != patched.Spec.CredentialsRef.Name {
-		s.deleteManagedSecret(ctx, patched, dropKey)
+	if in.Inspection.Set {
+		// Only the key and password Secrets the API makes go, and only
+		// when the account names them no more: a managed Secret named as
+		// one of them may be the account's credentials.
+		for _, drop := range []struct{ old, managed string }{
+			{oldKey, sshSecretName(patched.Name)},
+			{oldPassword, sshPasswordSecretName(patched.Name)},
+		} {
+			if drop.old != "" && drop.old == drop.managed && !usesSecret(patched, drop.old) {
+				s.deleteManagedSecret(ctx, patched, drop.old)
+			}
+		}
+		if c := secretChange(oldPassword, refName(inspectionPasswordRef(patched)), in.Inspection.HasValue() && in.Inspection.Value.newPassword() != ""); c != "" {
+			s.opts.Log.Info("account SSH password "+c, "account", patched.Namespace+"/"+patched.Name, "by", principalOf(r))
+		}
 	}
 	writeJSON(w, http.StatusOK, NewAccount(patched, s.opts.DefaultSyncInterval))
 	return nil
+}
+
+// inspectionPasswordRef is the account's password Secret reference; nil
+// for none.
+func inspectionPasswordRef(a *v1alpha1.MeshiAccount) *v1alpha1.SecretReference {
+	if a.Spec.Inspection == nil {
+		return nil
+	}
+	return a.Spec.Inspection.PasswordRef
+}
+
+// usesSecret says whether the account names a Secret: as its
+// credentials, its inspection key or its inspection password.
+func usesSecret(a *v1alpha1.MeshiAccount, name string) bool {
+	if a.Spec.CredentialsRef.Name == name {
+		return true
+	}
+	if in := a.Spec.Inspection; in != nil {
+		return refName(in.SSHKeyRef) == name || refName(in.PasswordRef) == name
+	}
+	return false
 }
 
 // patchAccount changes an account with a merge patch that holds only if
@@ -749,6 +971,23 @@ func (s *Server) patchAccount(ctx context.Context, acct *v1alpha1.MeshiAccount, 
 	return cur, nil
 }
 
+// managedCredentials reads the account's credentials Secret, and
+// refuses (409) one that is not there or that meshi does not manage.
+func (s *Server) managedCredentials(ctx context.Context, acct *v1alpha1.MeshiAccount) (*corev1.Secret, error) {
+	key := types.NamespacedName{Namespace: acct.Namespace, Name: acct.Spec.CredentialsRef.Name}
+	var sec corev1.Secret
+	if err := s.reader.Get(ctx, key, &sec); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, errConflict("%s of %s is not there; meshi only replaces credentials it manages", secretRef(key.Namespace, key.Name), accountRef(acct.Namespace, acct.Name))
+		}
+		return nil, fmt.Errorf("reading %s: %w", secretRef(key.Namespace, key.Name), err)
+	}
+	if !isManagedSecret(&sec, acct) {
+		return nil, errConflict("%s uses the existing %s, which meshi does not manage; change that Secret instead", accountRef(acct.Namespace, acct.Name), secretRef(key.Namespace, key.Name))
+	}
+	return &sec, nil
+}
+
 // rotateCredentials replaces the data of the account's managed
 // credentials Secret. Hidden settings (url), which the API does not
 // take, stay as whoever wrote the Secret set them.
@@ -756,15 +995,9 @@ func (s *Server) rotateCredentials(ctx context.Context, acct *v1alpha1.MeshiAcco
 	key := types.NamespacedName{Namespace: acct.Namespace, Name: acct.Spec.CredentialsRef.Name}
 	t, _ := supportedType(string(acct.Spec.Type))
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-		var sec corev1.Secret
-		if err := s.reader.Get(ctx, key, &sec); err != nil {
-			if apierrors.IsNotFound(err) {
-				return errConflict("%s of %s is not there; meshi only replaces credentials it manages", secretRef(key.Namespace, key.Name), accountRef(acct.Namespace, acct.Name))
-			}
-			return fmt.Errorf("reading %s: %w", secretRef(key.Namespace, key.Name), err)
-		}
-		if !isManagedSecret(&sec, acct) {
-			return errConflict("%s uses the existing %s, which meshi does not manage; change that Secret instead", accountRef(acct.Namespace, acct.Name), secretRef(key.Namespace, key.Name))
+		sec, err := s.managedCredentials(ctx, acct)
+		if err != nil {
+			return err
 		}
 		data := bytesMap(creds)
 		for _, f := range t.Fields {
@@ -774,7 +1007,7 @@ func (s *Server) rotateCredentials(ctx context.Context, acct *v1alpha1.MeshiAcco
 		}
 		sec.Data = data
 		sec.StringData = nil
-		if err := s.opts.Client.Update(ctx, &sec); err != nil {
+		if err := s.opts.Client.Update(ctx, sec); err != nil {
 			if apierrors.IsConflict(err) {
 				return err
 			}
@@ -785,21 +1018,68 @@ func (s *Server) rotateCredentials(ctx context.Context, acct *v1alpha1.MeshiAcco
 	})
 }
 
-// putSSHKey writes the account's managed SSH key Secret, making it when
-// it is not there.
-func (s *Server) putSSHKey(ctx context.Context, acct *v1alpha1.MeshiAccount, name, key string) error {
+// sshKeyAdvice is what a 409 for a key Secret meshi does not manage
+// advises: oldKey is the key Secret the account names.
+func sshKeyAdvice(acct *v1alpha1.MeshiAccount, oldKey string) string {
+	if oldKey == sshSecretName(acct.Name) {
+		return "it is the account's own key Secret, which meshi does not write; change its " + v1alpha1.SSHPrivateKey + " with kubectl"
+	}
+	return "name it as the existing Secret, or delete it"
+}
+
+// ownPasswordAdvice is what a 409 for a new password advises when the
+// account names a password Secret of its own.
+const ownPasswordAdvice = "it is the account's own password Secret, which meshi does not write; change its " + v1alpha1.SSHPassword + " with kubectl"
+
+// sshPasswordAdvice is what a 409 for a password Secret meshi does not
+// manage advises: oldPassword is the password Secret the account names.
+func sshPasswordAdvice(acct *v1alpha1.MeshiAccount, oldPassword string) string {
+	if oldPassword == sshPasswordSecretName(acct.Name) {
+		return ownPasswordAdvice
+	}
+	return "delete it, or name it in the account's spec.inspection.passwordRef with kubectl"
+}
+
+// unmanagedSecret is the answer (409) for a Secret meshi may not write.
+func unmanagedSecret(nn types.NamespacedName, advice string) error {
+	return errConflict("%s is there and meshi does not manage it; %s", secretRef(nn.Namespace, nn.Name), advice)
+}
+
+// checkManagedSecret refuses (409, with advice) a Secret of the name
+// that is there and that meshi does not manage for the account; one
+// that is not there passes.
+func (s *Server) checkManagedSecret(ctx context.Context, acct *v1alpha1.MeshiAccount, name, advice string) error {
 	nn := types.NamespacedName{Namespace: acct.Namespace, Name: name}
+	var sec corev1.Secret
+	if err := s.reader.Get(ctx, nn, &sec); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("reading %s: %w", secretRef(nn.Namespace, nn.Name), err)
+	}
+	if !isManagedSecret(&sec, acct) {
+		return unmanagedSecret(nn, advice)
+	}
+	return nil
+}
+
+// putManagedSecret writes want's data into the Secret of its name that
+// the API manages for the account, or makes it, owned by the account.
+// A Secret of that name meshi does not manage is left alone, and the
+// answer (409) gives advice. Errors never hold the data.
+func (s *Server) putManagedSecret(ctx context.Context, acct *v1alpha1.MeshiAccount, want *corev1.Secret, advice string) error {
+	nn := types.NamespacedName{Namespace: want.Namespace, Name: want.Name}
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		var sec corev1.Secret
 		err := s.reader.Get(ctx, nn, &sec)
 		if apierrors.IsNotFound(err) {
-			sec := sshSecret(acct.Namespace, name, acct.Name, key)
+			sec := want.DeepCopy()
 			if err := controllerutil.SetOwnerReference(acct, sec, s.opts.Client.Scheme()); err != nil {
 				return fmt.Errorf("owning %s: %w", secretRef(nn.Namespace, nn.Name), err)
 			}
 			if err := s.opts.Client.Create(ctx, sec); err != nil {
 				if apierrors.IsAlreadyExists(err) {
-					return apierrors.NewConflict(corev1.Resource("secrets"), name, err)
+					return apierrors.NewConflict(corev1.Resource("secrets"), nn.Name, err)
 				}
 				return fmt.Errorf("creating %s: %w", secretRef(nn.Namespace, nn.Name), err)
 			}
@@ -809,11 +1089,17 @@ func (s *Server) putSSHKey(ctx context.Context, acct *v1alpha1.MeshiAccount, nam
 			return fmt.Errorf("reading %s: %w", secretRef(nn.Namespace, nn.Name), err)
 		}
 		if !isManagedSecret(&sec, acct) {
-			return errConflict("%s is there and meshi does not manage it; name it as the existing Secret, or delete it", secretRef(nn.Namespace, nn.Name))
+			return unmanagedSecret(nn, advice)
 		}
-		sec.Data = map[string][]byte{v1alpha1.SSHPrivateKey: []byte(key)}
+		sec.Data = want.Data
 		sec.StringData = nil
-		return s.opts.Client.Update(ctx, &sec)
+		if err := s.opts.Client.Update(ctx, &sec); err != nil {
+			if apierrors.IsConflict(err) {
+				return err
+			}
+			return fmt.Errorf("updating %s: %w", secretRef(nn.Namespace, nn.Name), err)
+		}
+		return nil
 	})
 }
 

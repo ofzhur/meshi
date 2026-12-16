@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -496,6 +497,10 @@ func (r *HostReconciler) inspect(ctx context.Context, h *v1alpha1.MeshiHost, acc
 	switch {
 	case errors.Is(err, inspect.ErrHostKeyMismatch):
 		reason = ReasonHostKeyMismatch
+	case errors.Is(err, inspect.ErrPasswordNeedsHostKey):
+		reason = ReasonHostKeyUnknown
+	case errors.Is(err, inspect.ErrLoginRefused):
+		reason = ReasonLoginRefused
 	case errors.As(err, &refused):
 		reason = refused.Reason
 	}
@@ -518,29 +523,40 @@ func (r *HostReconciler) runInspection(ctx context.Context, h *v1alpha1.MeshiHos
 	if address == "" {
 		return failed(errors.New("the host has no IPv4 address to inspect"))
 	}
-	var secret corev1.Secret
-	key := types.NamespacedName{Namespace: acct.Namespace, Name: spec.SSHKeyRef.Name}
-	if err := r.APIReader.Get(ctx, key, &secret); err != nil {
-		return failed(fmt.Errorf("reading the inspection secret %s: %w", key, err))
+	if spec.SSHKeyRef == nil && spec.PasswordRef == nil {
+		return failed(fmt.Errorf("account %s has neither a key nor a password for inspections (spec.inspection.sshKeyRef, spec.inspection.passwordRef)", acct.Name))
 	}
-	if err := ispclient.CheckAccountSecret(&secret); err != nil {
-		return failed(&ispclient.Error{Reason: ispclient.ReasonSecretNotAllowed, Err: fmt.Errorf("the inspection secret %s: %w", key, err)})
+	target := inspect.Target{Address: address, Port: int(spec.Port), User: spec.User, PasswordToNewHostKey: spec.PasswordToNewHostKey}
+	if ref := spec.SSHKeyRef; ref != nil {
+		pem, key, err := r.inspectionSecret(ctx, acct.Namespace, ref.Name, v1alpha1.SSHPrivateKey)
+		if err != nil {
+			return failed(err)
+		}
+		signer, err := ssh.ParsePrivateKey(pem)
+		if err != nil {
+			return failed(fmt.Errorf("the %s of secret %s is no usable private key (a key with a passphrase is not): %w", v1alpha1.SSHPrivateKey, key, err))
+		}
+		target.Signer = signer
 	}
-	pem := secret.Data[v1alpha1.SSHPrivateKey]
-	if len(pem) == 0 {
-		return failed(fmt.Errorf("the inspection secret %s has no %s", key, v1alpha1.SSHPrivateKey))
+	if ref := spec.PasswordRef; ref != nil {
+		if err := r.notCredentials(ctx, acct.Namespace, ref.Name); err != nil {
+			return failed(err)
+		}
+		password, key, err := r.inspectionSecret(ctx, acct.Namespace, ref.Name, v1alpha1.SSHPassword)
+		if err != nil {
+			return failed(err)
+		}
+		// a file written by echo ends in a line break; the password does not
+		target.Password = strings.TrimSuffix(strings.TrimSuffix(string(password), "\n"), "\r")
+		if target.Password == "" {
+			return failed(fmt.Errorf("the %s of secret %s is empty", v1alpha1.SSHPassword, key))
+		}
 	}
-	signer, err := ssh.ParsePrivateKey(pem)
-	if err != nil {
-		return failed(fmt.Errorf("the %s of secret %s is no usable private key (a key with a passphrase is not): %w", v1alpha1.SSHPrivateKey, key, err))
-	}
-	known := ""
 	if h.Status.Inspection != nil {
-		known = h.Status.Inspection.HostKey
+		target.KnownHostKey = h.Status.Inspection.HostKey
 	}
-	res, err := r.Options.Inspect(ctx, inspect.Target{
-		Address: address, Port: int(spec.Port), User: spec.User, Signer: signer, KnownHostKey: known,
-	})
+	known := target.KnownHostKey
+	res, err := r.Options.Inspect(ctx, target)
 	if err != nil {
 		return failed(err)
 	}
@@ -563,6 +579,46 @@ func (r *HostReconciler) runInspection(ctx context.Context, h *v1alpha1.MeshiHos
 				summary, h.Generation, now)
 		},
 	}
+}
+
+// notCredentials refuses an inspection password Secret that an account
+// of the namespace names as its ISP credentials: a Robot web service
+// user's Secret holds a password too, and meshi would send it in clear
+// to every server it inspects. Its error names the Secret and the
+// account, never a value.
+func (r *HostReconciler) notCredentials(ctx context.Context, namespace, name string) error {
+	var list v1alpha1.MeshiAccountList
+	if err := r.List(ctx, &list, client.InNamespace(namespace)); err != nil {
+		return fmt.Errorf("listing the accounts of namespace %s: %w", namespace, err)
+	}
+	for i := range list.Items {
+		if a := &list.Items[i]; a.Spec.CredentialsRef.Name == name {
+			return &ispclient.Error{Reason: ispclient.ReasonSecretNotAllowed, Err: fmt.Errorf(
+				"the inspection password secret %s/%s holds the ISP credentials of account %s; meshi does not send ISP credentials over SSH",
+				namespace, name, a.Name)}
+		}
+	}
+	return nil
+}
+
+// inspectionSecret reads the value under dataKey of a Secret an account
+// names for its inspection, through the API server (Secrets are not
+// cached), and refuses a Secret meshi writes for itself. Its errors name
+// the Secret and the key, never a value.
+func (r *HostReconciler) inspectionSecret(ctx context.Context, namespace, name, dataKey string) ([]byte, types.NamespacedName, error) {
+	var secret corev1.Secret
+	key := types.NamespacedName{Namespace: namespace, Name: name}
+	if err := r.APIReader.Get(ctx, key, &secret); err != nil {
+		return nil, key, fmt.Errorf("reading the inspection secret %s: %w", key, err)
+	}
+	if err := ispclient.CheckAccountSecret(&secret); err != nil {
+		return nil, key, &ispclient.Error{Reason: ispclient.ReasonSecretNotAllowed, Err: fmt.Errorf("the inspection secret %s: %w", key, err)}
+	}
+	value := secret.Data[dataKey]
+	if len(value) == 0 {
+		return nil, key, fmt.Errorf("the inspection secret %s has no %s", key, dataKey)
+	}
+	return value, key, nil
 }
 
 // power runs a power action and reads the power again.

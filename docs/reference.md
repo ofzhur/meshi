@@ -125,15 +125,23 @@ status:
 | `paused` | boolean | `false` | | Stops the account's syncs and its hosts' operations: the API refuses operations on its hosts, and requests written with kubectl wait until it is `false` again. |
 | `description` | string | `""` | at most 1024 characters, in Kubernetes and the API; characters, not bytes (`é` is one) | Free text for the operators. |
 | `hostLabels` | map | | at most 64 entries. Kubernetes refuses keys under `meshi.zhurko.de` ([reserved keys](#reserved-keys)): `keys under meshi.zhurko.de are meshi's own`; keys that are no label keys (an optional lower-case DNS subdomain and `/`, then a name of at most 63 characters); and values longer than 63 characters. The API refuses all of these, more than 64 entries included, with a `422` naming the problem. A value with characters a label value may not hold (`has space`) passes kubectl, but the API refuses it and the sync worker does not apply it. | Labels the sync worker puts on every host of the account, for host selectors. A key removed from the map, or whose value is no longer a valid label value, is removed from the hosts at the next sync; a host's own label with the same key is overwritten. |
-| `inspection` | [InspectionSpec](#inspectionspec) | none: no SSH inspection | | Lets meshi log in to the account's servers over SSH with a key and read their hardware with read-only commands. Hosts are inspected on request, and by themselves when `auto` is set. |
+| `inspection` | [InspectionSpec](#inspectionspec) | none: no SSH inspection | | Lets meshi log in to the account's servers over SSH with a key, a password or both and read their hardware with read-only commands. Hosts are inspected on request, and by themselves when `auto` is set. |
 
 ### InspectionSpec
 
-`spec.inspection` of a `MeshiAccount`.
+`spec.inspection` of a `MeshiAccount`. It needs `sshKeyRef`,
+`passwordRef` or both; Kubernetes refuses one with neither: `give
+sshKeyRef, passwordRef or both: meshi logs in with a key or a
+password`. With both, meshi offers the key first, then the password
+(by password login, then keyboard-interactive) in the same connection
+([a password instead of a key, or as
+well](accounts.md#a-password-instead-of-a-key-or-as-well)).
 
 | Field | Type | Default | Validation | Description |
 |---|---|---|---|---|
-| `sshKeyRef` | [SecretReference](#secretreference) | | required | A Secret in the account's namespace holding the private key under `ssh-privatekey` ([SSH key Secret](#ssh-key-secret)). |
+| `sshKeyRef` | [SecretReference](#secretreference) | none: no key | `sshKeyRef` or `passwordRef` required | A Secret in the account's namespace holding the private key under `ssh-privatekey` ([SSH key Secret](#ssh-key-secret)). |
+| `passwordRef` | [SecretReference](#secretreference) | none: no password | `sshKeyRef` or `passwordRef` required | A Secret in the account's namespace holding the login password under `password` ([SSH password Secret](#ssh-password-secret)). meshi sends it only to a server whose host key an inspection has recorded (`status.inspection.hostKey` of its host), unless `passwordToNewHostKey` is set. |
+| `passwordToNewHostKey` | boolean | `false` | | Send the password also to a server whose host key no inspection has recorded yet, trusting the first key it presents (and recording it). A risk: someone between meshi and the server at that first connection gets the password. Off, such a server gets no password: meshi tries the key alone, or, with a password only, does not connect (`HostKeyUnknown`). |
 | `user` | string | `root` | the API takes at most 64 characters without spaces | The login name. |
 | `port` | integer | `22` | 1 to 65535 | The SSH port. |
 | `auto` | boolean | `false` | | Inspect, without being asked, every host of the account that is listed, on, has an IPv4 address, has had its details read, has no hardware from an inspection yet, is not archived, is not claimed and has no operation request. The account's syncs ask for these inspections. A host whose last inspection failed is tried again after an hour. |
@@ -570,8 +578,10 @@ A DetailField:
 | `Described` | `False` | `DescribeFailed` | the refresh of a host that was never described failed; the message has the error. A later failed refresh leaves the condition `True` and shows only in `status.lastOperation`. |
 | `Inspected` | `True` | `Inspected` | an SSH inspection went through; the message sums up the hardware |
 | `Inspected` | `False` | `InspectionFailed` | an inspection failed; the message and `status.inspection.lastError` have the error |
-| `Inspected` | `False` | `HostKeyMismatch` | the server answered with another SSH host key than the recorded one |
-| `Inspected` | `False` | `SecretNotAllowed` | the account's `inspection.sshKeyRef` names a Secret meshi writes for itself; it is not read |
+| `Inspected` | `False` | `HostKeyMismatch` | the server answered with another SSH host key than the recorded one; meshi offered it neither the key nor the password |
+| `Inspected` | `False` | `HostKeyUnknown` | the account has a password only, the host has no recorded host key, and the account's `inspection.passwordToNewHostKey` is off: meshi did not connect |
+| `Inspected` | `False` | `LoginRefused` | the server let meshi in by none of its ways: it refused the key, the password or both, or takes none of them; the message names the ways tried, never the password |
+| `Inspected` | `False` | `SecretNotAllowed` | the account's `inspection.sshKeyRef` or `inspection.passwordRef` names a Secret meshi writes for itself, or `inspection.passwordRef` names a Secret that an account of the namespace uses as its credentials (`credentialsRef`), whose password meshi does not send over SSH; it is not read |
 
 A condition appears once it applies: a host that was never inspected
 has no `Inspected` condition.
@@ -1136,8 +1146,8 @@ its product is not in Robot's catalog.
 | `meshi.zhurko.de/managed-by` | `meshi` |
 | `meshi.zhurko.de/account` | the account's name |
 
-They mark the credentials and SSH key Secrets the API (and so the UI)
-created for an account; see [Secrets](#secrets).
+They mark the credentials, SSH key and SSH password Secrets the API
+(and so the UI) created for an account; see [Secrets](#secrets).
 
 ### Labels and annotations of meshi's own Secrets
 
@@ -1383,23 +1393,47 @@ stringData:
     -----END OPENSSH PRIVATE KEY-----
 ```
 
+### SSH password Secret
+
+`spec.inspection.passwordRef` names a Secret holding the login password
+under the key `password`, as in Secrets of type
+`kubernetes.io/basic-auth` (an `Opaque` Secret works too). meshi drops
+one line break at the end of the value; an empty value fails the
+inspection:
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: robot-main-root-password
+  namespace: default
+type: kubernetes.io/basic-auth
+stringData:
+  password: "<the login password>"
+```
+
 ### Secrets the API creates
 
-When an account is created through the API or the UI with the
-credentials or the key themselves, the API creates the Secrets:
+When an account is created or changed through the API or the UI with
+the credentials, the key or the password themselves, the API creates
+the Secrets:
 
 | Secret | Type | Holds |
 |---|---|---|
 | `<account>-credentials` | `Opaque` | the credentials |
 | `<account>-ssh` | `kubernetes.io/ssh-auth` | the SSH private key |
+| `<account>-ssh-password` | `kubernetes.io/basic-auth` | the SSH password, under `password` |
 
-Both are labeled as [above](#labels-of-secrets-the-api-creates) and
+All are labeled as [above](#labels-of-secrets-the-api-creates) and
 owned by the account. Changing the credentials through the API
 replaces the settings it sends in `<account>-credentials` and keeps a
-`url` set there with kubectl; removing or moving the inspection
-settings deletes `<account>-ssh`, the Secret the API made, and never
-the credentials Secret, even when the inspection named it. An account
-that names an existing Secret instead keeps it as it is.
+`url` set there with kubectl; a new key or password replaces the data
+of `<account>-ssh` or `<account>-ssh-password`. Removing or moving the
+inspection settings, the key or the password deletes `<account>-ssh`
+or `<account>-ssh-password`, the Secrets the API made, and never the
+credentials Secret, even when the inspection named it. An account that
+names an existing Secret instead keeps it as it is, and the API refuses
+to write over a Secret of those names that it did not make (`409`).
 
 ### Sign-in Secrets
 
@@ -1549,7 +1583,7 @@ shows a line and says what is never recorded.
 | `requestID` | the request's ID, 16 hexadecimal digits; error pages show it as the reference |
 | `target` | `kind` (`MeshiUser`, `MeshiRoleBinding`, `MeshiSession`, `MeshiAccount`, `MeshiHost`, `Secret`, `Provider`), `namespace`, `name` |
 | `reason` | a code, or the reason a person gave |
-| `details` | more facts, never a secret: `method`, `provider`, `count`, a binding before and after |
+| `details` | more facts, never a secret: `method`, `provider`, `count`, a binding before and after; for `api.write`, a host action's `action`, `force` and `params`, and an account's `sshKey` and `password` (`set`, `replaced`, `removed`) and `account` |
 
 | Event | When |
 |---|---|
@@ -1594,7 +1628,7 @@ shows a line and says what is never recorded.
 | `bootstrap.used` | it was used |
 | `bootstrap.expired` | it expired unused |
 | `access.denied` | a `403`, and a `404` for a namespace the caller cannot read, with permission, namespace and path; CSRF refusals at most 10 per address and minute, then a count |
-| `api.write` | a write to accounts and hosts, done or not: method, path, target, status. An archive's `reason` is the reason the person gave; a refused one has the error code. |
+| `api.write` | a write to accounts and hosts, done or not: method, path, target, status. An archive's `reason` is the reason the person gave; a refused one has the error code. For a host action, its `action`, `force` and `params` in `details`. For an account's inspection, `sshKey` and `password` (`set`, `replaced`, `removed`, never a value) in `details`, and `account` (its namespace and name) when it is created with inspection settings. |
 | `api.read` | a read, with `audit.reads: true` only |
 
 ## Metrics

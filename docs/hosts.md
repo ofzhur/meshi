@@ -772,10 +772,14 @@ inspection reads the server itself.
 ### Getting facts over SSH
 
 1. Give the account inspection settings: a Secret with an SSH private
-   key without a passphrase (key `ssh-privatekey`), and the account's
-   `spec.inspection` naming it, with the login user (`root` by default)
-   and port (22). Authorize the matching public key for that user on
-   the servers. [ISP accounts](accounts.md#ssh-inspection) walks through it.
+   key without a passphrase (key `ssh-privatekey`), a Secret with a
+   password (key `password`), or both, and the account's
+   `spec.inspection` naming them, with the login user (`root` by
+   default) and port (22). Authorize the matching public key for that
+   user on the servers, or let them take the password. [ISP
+   accounts](accounts.md#ssh-inspection) walks through it, and says
+   when meshi sends a password
+   ([a password instead of a key](accounts.md#a-password-instead-of-a-key-or-as-well)).
 2. Ask for an inspection: `inspect` from the UI, the API or kubectl
    ([operations](#operations)). Or set `auto: true` in the account's
    inspection settings, and meshi inspects by itself every host that

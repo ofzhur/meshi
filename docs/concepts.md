@@ -468,7 +468,7 @@ both: at every sync the account's value replaces the host's.
   delete an account while one of its hosts is claimed (`409`);
   kubectl does not check.
 - The Secrets the API or the UI created for an account
-  (`<account>-credentials`, `<account>-ssh`, labeled
+  (`<account>-credentials`, `<account>-ssh`, `<account>-ssh-password`, labeled
   `meshi.zhurko.de/managed-by: meshi` and `meshi.zhurko.de/account`)
   are owned by the account and go with it. Secrets you created
   yourself stay.
@@ -494,7 +494,12 @@ both: at every sync the account's value replaces the host's.
 - **Change a server.** An inspection logs in and runs read-only
   commands, and only on request or when the account's `auto` is set.
   It never accepts an SSH host key that differs from the one it
-  recorded first.
+  recorded first, and sends a password only to a host key it recorded,
+  unless the account's `passwordToNewHostKey` allows the first one. A
+  recorded key is only as trustworthy as the first inspection that
+  recorded it, a login with the account's key included, and meshi
+  sends the password to the address and key in the host's status
+  ([security](security.md#ssh-inspection)).
 - **Change anything at the ISP unless asked.** A sync and a refresh
   only read. meshi changes a setting at the ISP only on an operation
   request someone made: the power actions, and `set-rdns`, which sets
