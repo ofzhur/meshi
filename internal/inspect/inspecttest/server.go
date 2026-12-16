@@ -4,13 +4,15 @@
 
 // Package inspecttest serves recorded outputs of the inspection script
 // over SSH, for tests and the dev server: Server is an in-process SSH
-// server that lets one key in and answers every command with the
-// recording it was given.
+// server that lets one key in, and a password when it is given one (by
+// password login and by keyboard-interactive), and answers every command
+// with the recording it was given.
 package inspecttest
 
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/subtle"
 	_ "embed" // the recordings
 	"encoding/binary"
 	"encoding/pem"
@@ -18,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -45,8 +48,23 @@ var (
 	AmpereArm64 string
 )
 
-// Server is an SSH server on 127.0.0.1 that lets ClientSigner's key in
-// and answers every exec request with its output.
+// The login methods a Server offers (RFC 4252, RFC 4256).
+const (
+	MethodPublicKey           = "publickey"
+	MethodPassword            = "password"
+	MethodKeyboardInteractive = "keyboard-interactive"
+)
+
+// Attempt is a login attempt a Server saw: its method, and whether it
+// let the client in.
+type Attempt struct {
+	Method   string
+	Accepted bool
+}
+
+// Server is an SSH server on 127.0.0.1 that lets ClientSigner's key in,
+// and its password when it has one (SetPassword), and answers every exec
+// request with its output.
 type Server struct {
 	// Host and Port are where it listens; Addr is both.
 	Host string
@@ -62,12 +80,26 @@ type Server struct {
 	mu         sync.Mutex
 	cfg        *ssh.ServerConfig
 	hostSigner ssh.Signer
+	certSigner ssh.Signer
 	hostKey    string
+	password   string
+	// secondFactor is a second keyboard-interactive prompt after the
+	// password, which no answer satisfies; "": none.
+	secondFactor string
+	// methods are the login methods offered; nil: every one the server
+	// has a credential for.
+	methods    []string
+	attempts   []Attempt
 	output     string
+	stderr     string
 	exitStatus uint32
 	commands   []string
 	stdins     []string
 	wg         sync.WaitGroup
+
+	// exitSignal, exitMessage: the exit-signal that ends every command
+	// instead of its exit status; "": none.
+	exitSignal, exitMessage string
 }
 
 // Start starts a server that answers with output.
@@ -114,10 +146,10 @@ func (s *Server) RotateHostKey() error {
 	if err != nil {
 		return fmt.Errorf("making the host key signer: %w", err)
 	}
-	cfg := s.config(signer)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.cfg, s.hostSigner, s.hostKey = cfg, signer, ssh.FingerprintSHA256(signer.PublicKey())
+	s.hostSigner, s.certSigner, s.hostKey = signer, nil, ssh.FingerprintSHA256(signer.PublicKey())
+	s.cfg = s.config()
 	return nil
 }
 
@@ -155,27 +187,119 @@ func (s *Server) PresentCertificate() error {
 	if err != nil {
 		return fmt.Errorf("making the host certificate signer: %w", err)
 	}
-	cfg := s.config(hostSigner)
-	cfg.AddHostKey(certSigner)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.cfg = cfg
+	s.certSigner = certSigner
+	s.cfg = s.config()
 	return nil
 }
 
-// config is the server's configuration with a host key: it lets
-// ClientSigner's key in.
-func (s *Server) config(hostKey ssh.Signer) *ssh.ServerConfig {
-	allowed := s.ClientSigner.PublicKey().Marshal()
-	cfg := &ssh.ServerConfig{
-		PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			if string(key.Marshal()) == string(allowed) {
-				return &ssh.Permissions{}, nil
-			}
-			return nil, errors.New("unknown key")
-		},
+// SetPassword makes the server let password in as well, by password
+// login and by keyboard-interactive (one prompt, "Password: "); "" lets
+// no password in. New connections see it.
+func (s *Server) SetPassword(password string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.password = password
+	s.cfg = s.config()
+}
+
+// SetMethods makes the server offer only these login methods
+// (MethodPublicKey, MethodPassword, MethodKeyboardInteractive), of those
+// it has a credential for; none: every one. New connections see it.
+func (s *Server) SetMethods(methods ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.methods = append([]string(nil), methods...)
+	if len(methods) == 0 {
+		s.methods = nil
 	}
-	cfg.AddHostKey(hostKey)
+	s.cfg = s.config()
+}
+
+// SetSecondFactor makes the server's keyboard-interactive login ask a
+// second question after a right password, which no answer satisfies (a
+// second factor meshi cannot give); "" asks none. New connections see
+// it.
+func (s *Server) SetSecondFactor(prompt string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.secondFactor = prompt
+	s.cfg = s.config()
+}
+
+// Attempts returns the login attempts the server saw, in order.
+func (s *Server) Attempts() []Attempt {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Attempt(nil), s.attempts...)
+}
+
+// offers says whether the server offers a login method; s.mu is held.
+func (s *Server) offers(method string) bool {
+	return s.methods == nil || slices.Contains(s.methods, method)
+}
+
+// attempt records a login attempt.
+func (s *Server) attempt(method string, accepted bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.attempts = append(s.attempts, Attempt{Method: method, Accepted: accepted})
+}
+
+// config is the server's configuration with its host keys and login
+// methods: ClientSigner's key, and the password when there is one;
+// s.mu is held.
+func (s *Server) config() *ssh.ServerConfig {
+	allowed := s.ClientSigner.PublicKey().Marshal()
+	password, second := s.password, s.secondFactor
+	refused := errors.New("refused")
+	cfg := &ssh.ServerConfig{}
+	if s.offers(MethodPublicKey) {
+		cfg.PublicKeyCallback = func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			ok := string(key.Marshal()) == string(allowed)
+			s.attempt(MethodPublicKey, ok)
+			if !ok {
+				return nil, refused
+			}
+			return &ssh.Permissions{}, nil
+		}
+	}
+	if password != "" && s.offers(MethodPassword) {
+		cfg.PasswordCallback = func(_ ssh.ConnMetadata, given []byte) (*ssh.Permissions, error) {
+			ok := subtle.ConstantTimeCompare(given, []byte(password)) == 1
+			s.attempt(MethodPassword, ok)
+			if !ok {
+				return nil, refused
+			}
+			return &ssh.Permissions{}, nil
+		}
+	}
+	if password != "" && s.offers(MethodKeyboardInteractive) {
+		cfg.KeyboardInteractiveCallback = func(_ ssh.ConnMetadata, challenge ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+			answers, err := challenge("", "", []string{"Password: "}, []bool{false})
+			ok := err == nil && len(answers) == 1 && subtle.ConstantTimeCompare([]byte(answers[0]), []byte(password)) == 1
+			if ok && second != "" {
+				// recorded first: the client may hang up at the question
+				s.attempt(MethodKeyboardInteractive, false)
+				_, _ = challenge("", "", []string{second}, []bool{true})
+				return nil, refused
+			}
+			s.attempt(MethodKeyboardInteractive, ok)
+			if !ok {
+				return nil, refused
+			}
+			return &ssh.Permissions{}, nil
+		}
+	}
+	if cfg.PublicKeyCallback == nil && cfg.PasswordCallback == nil && cfg.KeyboardInteractiveCallback == nil {
+		// a server that lets nobody in
+		cfg.PublicKeyCallback = func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) { return nil, refused }
+	}
+	cfg.AddHostKey(s.hostSigner)
+	if s.certSigner != nil {
+		cfg.AddHostKey(s.certSigner)
+	}
 	return cfg
 }
 
@@ -192,6 +316,23 @@ func (s *Server) SetOutput(output string, exitStatus uint32) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.output, s.exitStatus = output, exitStatus
+}
+
+// SetStderr makes the server write text on the standard error of every
+// command, before its output; "": nothing.
+func (s *Server) SetStderr(text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stderr = text
+}
+
+// SetExitSignal makes the server end every command with an exit-signal
+// (RFC 4254, section 6.10) of that name and error message, instead of
+// its exit status; "" reports the exit status again.
+func (s *Server) SetExitSignal(signal, message string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.exitSignal, s.exitMessage = signal, message
 }
 
 // Commands returns the commands of the exec requests served.
@@ -270,9 +411,22 @@ func (s *Server) session(ch ssh.Channel, reqs <-chan *ssh.Request) {
 		s.mu.Lock()
 		s.commands = append(s.commands, exec.Command)
 		s.stdins = append(s.stdins, string(stdin))
-		output, status := s.output, s.exitStatus
+		output, stderr, status := s.output, s.stderr, s.exitStatus
+		signal, message := s.exitSignal, s.exitMessage
 		s.mu.Unlock()
+		if stderr != "" {
+			_, _ = io.WriteString(ch.Stderr(), stderr)
+		}
 		_, _ = io.WriteString(ch, output)
+		if signal != "" {
+			_, _ = ch.SendRequest("exit-signal", false, ssh.Marshal(struct {
+				Signal     string
+				CoreDumped bool
+				Error      string
+				Lang       string
+			}{signal, false, message, ""}))
+			return
+		}
 		_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status}))
 		return
 	}

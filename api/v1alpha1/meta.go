@@ -85,6 +85,9 @@ const (
 	// SSHPrivateKey is the key of the private key in an inspection
 	// Secret, as in kubernetes.io/ssh-auth Secrets.
 	SSHPrivateKey = "ssh-privatekey"
+	// SSHPassword is the key of the login password in an inspection
+	// password Secret, as in Secrets of type kubernetes.io/basic-auth.
+	SSHPassword = "password"
 )
 
 // IsSystemLabel says whether a label key is meshi's own.

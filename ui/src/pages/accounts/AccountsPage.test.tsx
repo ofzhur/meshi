@@ -189,6 +189,153 @@ describe('accounts page', () => {
     });
   });
 
+  it('adds an account that logs in with a password only, sent to new host keys after a warning', async () => {
+    const state = createMockState();
+    const { user } = await openAccounts({ state });
+    const dialog = await startAdd(user, /Hetzner Cloud/);
+    await user.type(within(dialog).getByLabelText(/^Name\*?$/), 'cloud-pw');
+    await user.type(within(dialog).getByLabelText(/API token/), 'example-token');
+    await user.click(within(dialog).getByRole('checkbox', { name: /Inspect hardware over SSH/ }));
+    await user.click(within(dialog).getByRole('radio', { name: 'No key' }));
+    // Neither a key nor a password: the form says so before sending.
+    await user.click(within(dialog).getByRole('button', { name: 'Add account' }));
+    expect(await within(dialog).findByText(/give a key, a password or both/)).toBeInTheDocument();
+    expect(mutations(state)).toEqual([]);
+
+    const password = within(dialog).getByLabelText(/^SSH password/);
+    expect(password).toHaveAttribute('type', 'password');
+    expect(password).toHaveAttribute('autocomplete', 'new-password');
+    // The opt-in shows once there is a password, off, with its warning.
+    expect(within(dialog).queryByRole('checkbox', { name: /Send the password to a new host key/ })).not.toBeInTheDocument();
+    await user.type(password, ' pw example 1 ');
+    const optIn = within(dialog).getByRole('checkbox', { name: /Send the password to a new host key/ });
+    expect(optIn).not.toBeChecked();
+    // The warning is its description, not part of its name.
+    expect(optIn).toHaveAccessibleName('Send the password to a new host key');
+    expect(optIn).toHaveAccessibleDescription(/someone between meshi and the server at that first connection gets the password/);
+    await user.click(optIn);
+    await user.click(within(dialog).getByRole('button', { name: 'Add account' }));
+    await screen.findByText('Account added');
+    expect(mutations(state)[0]?.body).toEqual({
+      namespace: 'default',
+      name: 'cloud-pw',
+      type: 'hetzner-cloud',
+      credentials: { token: 'example-token' },
+      // as typed, spaces included
+      inspection: { user: 'root', port: 22, auto: false, password: ' pw example 1 ', passwordToNewHostKey: true },
+    });
+    const acct = state.accounts.find((a) => a.name === 'cloud-pw');
+    expect(acct?.inspection).toEqual({ sshKeySecret: '', passwordSet: true, passwordToNewHostKey: true, user: 'root', port: 22, auto: false });
+    expect(JSON.stringify(state.accounts)).not.toContain('pw example 1');
+    await waitFor(() => expect(within(card('cloud-pw')).getByText(/root, port 22, password/)).toBeInTheDocument());
+  });
+
+  it('adds an account with a key and a password, the opt-in left off', async () => {
+    const state = createMockState();
+    const { user } = await openAccounts({ state });
+    const dialog = await startAdd(user, /Hetzner Cloud/);
+    await user.type(within(dialog).getByLabelText(/^Name\*?$/), 'cloud-both');
+    await user.type(within(dialog).getByLabelText(/API token/), 'example-token');
+    await user.click(within(dialog).getByRole('checkbox', { name: /Inspect hardware over SSH/ }));
+    await user.type(within(dialog).getByLabelText(/SSH private key/), EXAMPLE_KEY);
+    await user.type(within(dialog).getByLabelText(/^SSH password/), 'pw-example-2');
+    await user.click(within(dialog).getByRole('button', { name: 'Add account' }));
+    await screen.findByText('Account added');
+    expect(mutations(state)[0]?.body).toMatchObject({
+      inspection: { user: 'root', port: 22, auto: false, sshPrivateKey: `${EXAMPLE_KEY}\n`, password: 'pw-example-2' },
+    });
+    expect(mutations(state)[0]?.body).not.toHaveProperty('inspection.passwordToNewHostKey');
+    await waitFor(() => expect(within(card('cloud-both')).getByText(/root, port 22, key and password/)).toBeInTheDocument());
+  });
+
+  it('sets a password next to the key, write-only: "set" once saved, never shown', async () => {
+    const state = createMockState();
+    const { user } = await openAccounts({ state });
+    await user.click(within(card('robot-main')).getByRole('button', { name: 'Edit' }));
+    let dialog = screen.getByRole('dialog', { name: 'Edit robot-main' });
+    expect(within(dialog).getByTestId('inspection-now')).toHaveTextContent('Now: root@:22 with the key in robot-main-ssh.');
+    await user.click(within(dialog).getByRole('radio', { name: 'Change' }));
+    expect(within(dialog).queryByTestId('password-set')).not.toBeInTheDocument();
+    await user.type(within(dialog).getByLabelText(/^SSH password/), 'pw-example-3');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await screen.findByText('Account saved');
+    // The key is kept: left out of the request.
+    expect(mutations(state)[0]?.body).toEqual({ inspection: { user: 'root', port: 22, auto: false, password: 'pw-example-3' } });
+    expect(JSON.stringify(state.accounts)).not.toContain('pw-example-3');
+
+    // Opened again: "set", the field empty, the password kept unless asked.
+    await user.click(within(card('robot-main')).getByRole('button', { name: 'Edit' }));
+    dialog = screen.getByRole('dialog', { name: 'Edit robot-main' });
+    expect(within(dialog).getByTestId('inspection-now')).toHaveTextContent('with the key in robot-main-ssh and a password');
+    await user.click(within(dialog).getByRole('radio', { name: 'Change' }));
+    expect(within(dialog).getByTestId('password-set')).toHaveTextContent('set');
+    expect(within(dialog).getByRole('radio', { name: 'Keep the password' })).toBeChecked();
+    expect(within(dialog).queryByLabelText(/SSH password/)).not.toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent('pw-example-3');
+    await user.click(within(dialog).getByRole('checkbox', { name: /Inspect automatically/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await screen.findAllByText('Account saved');
+    expect(mutations(state)[1]?.body).toEqual({ inspection: { user: 'root', port: 22, auto: true } });
+    expect(state.accounts.find((a) => a.name === 'robot-main')?.inspection?.passwordSet).toBe(true);
+  });
+
+  it('replaces and removes a saved password, and keeps a key or a password', async () => {
+    const state = createMockState();
+    const robot = state.accounts.find((a) => a.name === 'robot-main')!;
+    robot.inspection = { ...robot.inspection!, passwordSet: true, passwordToNewHostKey: true };
+    const { user } = await openAccounts({ state });
+    const edit = async () => {
+      await user.click(within(card('robot-main')).getByRole('button', { name: 'Edit' }));
+      const dialog = screen.getByRole('dialog', { name: 'Edit robot-main' });
+      await user.click(within(dialog).getByRole('radio', { name: 'Change' }));
+      return dialog;
+    };
+
+    // Replace: a new password is required, and the opt-in stays as saved.
+    let dialog = await edit();
+    expect(within(dialog).getByRole('checkbox', { name: /Send the password to a new host key/ })).toBeChecked();
+    await user.click(within(dialog).getByRole('radio', { name: 'Replace it' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(within(dialog).getByLabelText(/New SSH password/)).toHaveAccessibleDescription('enter the new password'));
+    await user.type(within(dialog).getByLabelText(/New SSH password/), 'pw-example-4');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await screen.findByText('Account saved');
+    expect(mutations(state)[0]?.body).toEqual({
+      inspection: { user: 'root', port: 22, auto: false, password: 'pw-example-4', passwordToNewHostKey: true },
+    });
+
+    // Without a key, the password cannot go.
+    dialog = await edit();
+    await user.click(within(dialog).getByRole('radio', { name: 'No key' }));
+    await user.click(within(dialog).getByRole('radio', { name: 'Remove it' }));
+    expect(within(dialog).queryByRole('checkbox', { name: /Send the password to a new host key/ })).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(await within(dialog).findByText(/give a key, a password or both/)).toBeInTheDocument();
+    expect(mutations(state)).toHaveLength(1);
+
+    // With the key kept, it can: null removes it.
+    await user.click(within(dialog).getByRole('radio', { name: 'Keep the current key' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mutations(state)).toHaveLength(2));
+    expect(mutations(state)[1]?.body).toEqual({ inspection: { user: 'root', port: 22, auto: false, password: null } });
+    await waitFor(() => expect(state.accounts.find((a) => a.name === 'robot-main')?.inspection?.passwordSet).toBe(false));
+  });
+
+  it('removes the key of an account that keeps its password', async () => {
+    const state = createMockState();
+    const robot = state.accounts.find((a) => a.name === 'robot-main')!;
+    robot.inspection = { ...robot.inspection!, passwordSet: true };
+    const { user } = await openAccounts({ state });
+    await user.click(within(card('robot-main')).getByRole('button', { name: 'Edit' }));
+    const dialog = screen.getByRole('dialog', { name: 'Edit robot-main' });
+    await user.click(within(dialog).getByRole('radio', { name: 'Change' }));
+    await user.click(within(dialog).getByRole('radio', { name: 'No key' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await screen.findByText('Account saved');
+    expect(mutations(state)[0]?.body).toEqual({ inspection: { user: 'root', port: 22, auto: false, sshPrivateKey: null } });
+    await waitFor(() => expect(within(card('robot-main')).getByText(/root, port 22, password/)).toBeInTheDocument());
+  });
+
   it('syncs now and pauses an account', async () => {
     const state = createMockState();
     const { user } = await openAccounts({ state });

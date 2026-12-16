@@ -91,18 +91,40 @@ type MeshiAccountSpec struct {
 	HostLabels map[string]string `json:"hostLabels,omitempty"`
 
 	// Inspection, when set, lets meshi log in to the account's servers
-	// over SSH with a key and read what hardware they have (read-only
-	// commands: uname, nproc, lscpu, lsmem, lsblk, /proc and /sys). Hosts
-	// are inspected on request, and by themselves when Auto is set.
+	// over SSH with a key, a password or both and read what hardware
+	// they have (read-only commands: uname, nproc, lscpu, lsmem, lsblk,
+	// /proc and /sys). Hosts are inspected on request, and by themselves
+	// when Auto is set.
 	// +optional
 	Inspection *InspectionSpec `json:"inspection,omitempty"`
 }
 
-// InspectionSpec configures the hardware inspection over SSH.
+// InspectionSpec configures the hardware inspection over SSH: meshi logs
+// in with the key, the password, or the key first and then the
+// password.
+//
+// +kubebuilder:validation:XValidation:rule="has(self.sshKeyRef) || has(self.passwordRef)",message="give sshKeyRef, passwordRef or both: meshi logs in with a key or a password"
 type InspectionSpec struct {
 	// SSHKeyRef names a Secret in the account's namespace holding the
 	// private key under ssh-privatekey (type kubernetes.io/ssh-auth).
-	SSHKeyRef SecretReference `json:"sshKeyRef"`
+	// +optional
+	SSHKeyRef *SecretReference `json:"sshKeyRef,omitempty"`
+
+	// PasswordRef names a Secret in the account's namespace holding the
+	// login password under password (type kubernetes.io/basic-auth, or
+	// Opaque). With a key as well, meshi tries the key first. A password
+	// is sent only to a server whose host key an earlier inspection
+	// recorded, unless PasswordToNewHostKey is set.
+	// +optional
+	PasswordRef *SecretReference `json:"passwordRef,omitempty"`
+
+	// PasswordToNewHostKey lets meshi send the password to a server
+	// whose host key it has not recorded yet, trusting the key it sees
+	// first. Someone between meshi and the server at that first
+	// connection gets the password. Off: such a server gets no password
+	// (the key, when there is one, is still tried).
+	// +optional
+	PasswordToNewHostKey bool `json:"passwordToNewHostKey,omitempty"`
 
 	// User is the login name; root by default.
 	// +kubebuilder:default=root

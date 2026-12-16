@@ -54,7 +54,7 @@ func TestListAccounts(t *testing.T) {
 		robotAccount(func(a *v1alpha1.MeshiAccount) {
 			a.Spec.SyncInterval = &metav1.Duration{Duration: time.Hour}
 			a.Spec.HostLabels = map[string]string{"env": "prod"}
-			a.Spec.Inspection = &v1alpha1.InspectionSpec{SSHKeyRef: v1alpha1.SecretReference{Name: "robot-main-ssh"}}
+			a.Spec.Inspection = &v1alpha1.InspectionSpec{SSHKeyRef: &v1alpha1.SecretReference{Name: "robot-main-ssh"}}
 		}),
 		cloudAccount("default", "cloud-a", func(a *v1alpha1.MeshiAccount) {
 			a.Spec.Paused = true
@@ -214,7 +214,7 @@ func TestCreateAccountExistingSecretAndInspection(t *testing.T) {
 	})
 	expectStatus(t, rec, http.StatusCreated)
 	acct = e.getAccount("default", "cloud-two")
-	if in := acct.Spec.Inspection; in == nil || in.SSHKeyRef.Name != "shared-ssh-key" || in.User != "root" || in.Port != 22 || in.Auto {
+	if in := acct.Spec.Inspection; in == nil || refName(in.SSHKeyRef) != "shared-ssh-key" || in.User != "root" || in.Port != 22 || in.Auto {
 		t.Errorf("inspection %+v", acct.Spec.Inspection)
 	}
 }
@@ -265,7 +265,7 @@ func TestCreateAccountValidation(t *testing.T) {
 		{"long description", with(func(b map[string]any) { b["description"] = strings.Repeat("x", 1025) }), http.StatusUnprocessableEntity, CodeInvalid, []string{"description: must be at most 1024 characters, not 1025"}},
 		{"long description, not ASCII", with(func(b map[string]any) { b["description"] = strings.Repeat("é", 1025) }), http.StatusUnprocessableEntity, CodeInvalid, []string{"description: must be at most 1024 characters, not 1025"}},
 		{"too many host labels", with(func(b map[string]any) { b["hostLabels"] = manyLabels(65) }), http.StatusUnprocessableEntity, CodeInvalid, []string{"hostLabels: must have at most 64 entries, not 65"}},
-		{"inspection without key", with(func(b map[string]any) { b["inspection"] = map[string]any{"user": "root"} }), http.StatusUnprocessableEntity, CodeInvalid, []string{"inspection: give sshPrivateKey"}},
+		{"inspection without key or password", with(func(b map[string]any) { b["inspection"] = map[string]any{"user": "root"} }), http.StatusUnprocessableEntity, CodeInvalid, []string{"inspection: give a key (sshPrivateKey", "a password, or both"}},
 		{"inspection with both", with(func(b map[string]any) {
 			b["inspection"] = map[string]any{"sshPrivateKey": "x", "existingSecret": "y"}
 		}), http.StatusUnprocessableEntity, CodeInvalid, []string{"inspection: give sshPrivateKey or existingSecret, not both"}},
@@ -277,8 +277,8 @@ func TestCreateAccountValidation(t *testing.T) {
 			b["inspection"] = map[string]any{"existingSecret": "k", "user": "two words"}
 		}), http.StatusUnprocessableEntity, CodeInvalid, []string{"inspection.user"}},
 		{"inspection unknown field", with(func(b map[string]any) {
-			b["inspection"] = map[string]any{"existingSecret": "k", "password": "x"}
-		}), http.StatusBadRequest, CodeBadRequest, []string{"password"}},
+			b["inspection"] = map[string]any{"existingSecret": "k", "privateKey": "x"}
+		}), http.StatusBadRequest, CodeBadRequest, []string{"privateKey"}},
 		{"several problems", with(func(b map[string]any) { b["name"] = "Robot"; b["syncInterval"] = "1s" }), http.StatusUnprocessableEntity, CodeInvalid, []string{"name:", "syncInterval:"}},
 	}
 	for _, tt := range tests {
@@ -494,7 +494,7 @@ func TestPatchAccountInspection(t *testing.T) {
 
 	// Leaving the key out needs an inspection to keep the key of.
 	rec := e.admin(http.MethodPatch, "/api/v1/accounts/default/robot-main", `{"inspection":{"auto":true}}`)
-	expectError(t, rec, http.StatusUnprocessableEntity, CodeInvalid, "inspection: give sshPrivateKey")
+	expectError(t, rec, http.StatusUnprocessableEntity, CodeInvalid, "inspection: give a key (sshPrivateKey")
 
 	key := testKey(t, "")
 	rec = e.admin(http.MethodPatch, "/api/v1/accounts/default/robot-main", map[string]any{"inspection": map[string]any{"sshPrivateKey": key}})
@@ -510,7 +510,7 @@ func TestPatchAccountInspection(t *testing.T) {
 	// Toggling auto keeps the key.
 	rec = e.admin(http.MethodPatch, "/api/v1/accounts/default/robot-main", `{"inspection":{"auto":true,"port":2222}}`)
 	expectStatus(t, rec, http.StatusOK)
-	if in := e.getAccount("default", "robot-main").Spec.Inspection; in == nil || in.SSHKeyRef.Name != "robot-main-ssh" || !in.Auto || in.Port != 2222 {
+	if in := e.getAccount("default", "robot-main").Spec.Inspection; in == nil || refName(in.SSHKeyRef) != "robot-main-ssh" || !in.Auto || in.Port != 2222 {
 		t.Errorf("inspection %+v", in)
 	}
 

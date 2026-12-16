@@ -361,6 +361,11 @@ func TestOpenAPISchemas(t *testing.T) {
 			}
 		}
 	}
+	// The inspection settings of an account, field for field in both
+	// directions: the UI shows what the document says, and nothing more.
+	if props, got := schemaProperties(t, raw, "AccountInspection"), jsonFields(t, AccountInspection{}); !slices.Equal(sorted(props), sorted(got)) {
+		t.Errorf("schema AccountInspection names %v, the API sends %v", props, got)
+	}
 	// The bodies the API reads, field for field in both directions: a
 	// field the document names and the API refuses is as wrong as one
 	// the API takes and the document leaves out.

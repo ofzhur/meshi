@@ -6,7 +6,7 @@ import { CircleAlert } from 'lucide-react';
 import { useId, useState } from 'react';
 import { ApiError, errorMessage } from '../../api/client';
 import { usePatchAccount, useProviderTypes } from '../../api/queries';
-import type { Account, AccountPatch } from '../../api/types';
+import type { Account, AccountInspection, AccountPatch } from '../../api/types';
 import { KeyValueEditor, type KeyValueRow } from '../../components/KeyValueEditor';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
@@ -19,7 +19,7 @@ import { providerLabel } from '../../lib/providers';
 import {
   checkInspection,
   checkInterval,
-  emptyInspection,
+  inspectionFormOf,
   inspectionInput,
   labelsFromRows,
   rowsFromMap,
@@ -28,6 +28,13 @@ import {
 import { CredentialFields, InspectionFields, RadioRow } from './fields';
 
 type InspectionMode = 'keep' | 'change' | 'remove';
+
+/** How the account logs in now, never the password: "root@:22 with the key in robot-main-ssh and a password". */
+function inspectionSummary(i: AccountInspection): string {
+  const ways = [i.sshKeySecret ? `the key in ${i.sshKeySecret}` : '', i.passwordSet ? 'a password' : ''].filter(Boolean);
+  const newKey = i.passwordSet && i.passwordToNewHostKey ? ', the password also to new host keys' : '';
+  return `${i.user}@:${i.port} with ${ways.join(' and ') || 'no key or password'}${newKey}${i.auto ? ', automatic' : ''}`;
+}
 
 function sameMap(a: Record<string, string>, b: Record<string, string>): boolean {
   const ka = Object.keys(a);
@@ -57,18 +64,7 @@ function EditAccount({ account, onClose }: { account: Account; onClose: () => vo
   const [rotate, setRotate] = useState(false);
   const [credentials, setCredentials] = useState<Record<string, string>>({});
   const [inspMode, setInspMode] = useState<InspectionMode>('keep');
-  const [insp, setInsp] = useState<InspectionForm>(() =>
-    account.inspection
-      ? {
-          ...emptyInspection(),
-          enabled: true,
-          keyMode: 'keep',
-          user: account.inspection.user,
-          port: String(account.inspection.port),
-          auto: account.inspection.auto,
-        }
-      : { ...emptyInspection(), enabled: true },
-  );
+  const [insp, setInsp] = useState<InspectionForm>(() => inspectionFormOf(account.inspection));
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [general, setGeneral] = useState<string | null>(null);
 
@@ -208,10 +204,8 @@ function EditAccount({ account, onClose }: { account: Account; onClose: () => vo
 
         <section aria-label="SSH inspection" className="grid gap-3 rounded-lg border border-border p-3">
           <p className="text-sm font-medium">SSH inspection</p>
-          <p className="-mt-2 text-xs text-muted">
-            {account.inspection
-              ? `Now: ${account.inspection.user}@:${account.inspection.port} with the key in ${account.inspection.sshKeySecret}${account.inspection.auto ? ', automatic' : ''}.`
-              : 'Not set up.'}
+          <p className="-mt-2 text-xs text-muted" data-testid="inspection-now">
+            {account.inspection ? `Now: ${inspectionSummary(account.inspection)}.` : 'Not set up.'}
           </p>
           <RadioRow
             name={`${id}-insp`}
@@ -225,10 +219,12 @@ function EditAccount({ account, onClose }: { account: Account; onClose: () => vo
             ]}
           />
           {inspMode === 'change' && (
-            <InspectionFields value={insp} onChange={setInsp} errors={errors} canKeep={Boolean(account.inspection)} showToggle={false} />
+            <InspectionFields value={insp} onChange={setInsp} errors={errors} showToggle={false} />
           )}
           {inspMode === 'remove' && (
-            <p className="text-xs text-muted">The inspection settings go; a key Secret meshi made for the account is deleted.</p>
+            <p className="text-xs text-muted">
+              The inspection settings go; the key and password Secrets meshi made for the account are deleted.
+            </p>
           )}
         </section>
       </div>

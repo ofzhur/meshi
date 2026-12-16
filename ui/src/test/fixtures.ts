@@ -354,7 +354,7 @@ export function accounts(): Account[] {
       type: 'hetzner-robot',
       hosts: 2,
       description: 'Dedicated servers of the main project',
-      inspection: { sshKeySecret: 'robot-main-ssh', user: 'root', port: 22, auto: false },
+      inspection: { sshKeySecret: 'robot-main-ssh', passwordSet: false, passwordToNewHostKey: false, user: 'root', port: 22, auto: false },
     }),
     acct({
       namespace: 'lab',

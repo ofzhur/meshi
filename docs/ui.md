@@ -687,7 +687,9 @@ namespace. A card shows:
   **Interval** and **Last attempt**;
 - **Can**: the provider's capabilities, such as `describe` and `power`;
 - **Labels**: the host labels the account puts on its hosts;
-- the Secret with the credentials, and the SSH inspection settings.
+- the Secret with the credentials, and the SSH inspection settings:
+  the user, the port, how meshi logs in (`key`, `password` or `key and
+  password`) and whether it inspects by itself.
 
 | State | Means |
 |---|---|
@@ -764,8 +766,10 @@ and host labels (the list replaces the account's labels), and:
   For a Secret of your own the box is off: change that Secret instead
   ([rotating credentials](accounts.md#rotating-credentials)).
 - **SSH inspection**: **Keep**, **Change** or **Remove** the settings,
-  or **Set up** for an account without them. Removing deletes a key
-  Secret meshi made.
+  or **Set up** for an account without them. The line above them says
+  how the account logs in now (the key's Secret, and "a password" when
+  one is set). Removing deletes the key and password Secrets meshi
+  made.
 
 Only what you changed is sent.
 
@@ -775,15 +779,37 @@ The SSH inspection part of both dialogs:
 
 - The key: **Paste a private key** (without a passphrase; meshi keeps
   it in the Secret `<name>-ssh`, owned by the account), **Use an
-  existing Secret** (the key under `ssh-privatekey`), or, when editing,
+  existing Secret** (the key under `ssh-privatekey`), **No key** (a
+  password only; when editing, it removes the key), or, when editing,
   **Keep the current key**.
+- **SSH password**: optional, a second way to log in, or the only one
+  with **No key** ([a password instead of a key, or as
+  well](accounts.md#a-password-instead-of-a-key-or-as-well)). The field
+  is write-only: meshi keeps the password in the Secret
+  `<name>-ssh-password`, owned by the account, and never shows it
+  again. Once saved, the dialog says **set** and offers **Keep the
+  password**, **Replace it** (a field for the new one) and **Remove
+  it**. **Replace it** writes only a password Secret meshi made: for a
+  Secret of your own that the account names (made with kubectl), saving
+  fails with `409`; change the password in that Secret instead. With a
+  key as well, meshi tries the key first. The dialog refuses settings
+  with neither a key nor a password.
+- **Send the password to a new host key**, shown with a password, off
+  by default: meshi then also sends the password to a server whose
+  host key no inspection has recorded, trusting the first key it
+  presents. The warning beside it says the risk: someone between meshi
+  and the server at that first connection gets the password. A host
+  key that a first login with the key recorded counts as known, so
+  check it before you add a password to an account that has a key
+  ([security](security.md#ssh-inspection)).
 - **User** (default `root`) and **Port** (default `22`).
 - **Inspect automatically**: meshi inspects the account's hosts by
   itself, once each ([which ones](accounts.md#running-inspections)).
 
-Authorize the matching public key on the servers first; [ISP
-accounts](accounts.md#ssh-inspection) walks through it, and
-[security](security.md#ssh-inspection) explains what the key can do.
+Authorize the matching public key on the servers first (or let them
+take the password); [ISP accounts](accounts.md#ssh-inspection) walks
+through it, and [security](security.md#ssh-inspection) explains what the
+key and the password can do.
 
 ## Administration
 

@@ -50,6 +50,12 @@ const (
 	ReasonInspected        = "Inspected"
 	ReasonInspectionFailed = "InspectionFailed"
 	ReasonHostKeyMismatch  = "HostKeyMismatch"
+	// ReasonHostKeyUnknown: the account has only a password, and no
+	// host key is recorded for the server to send it to.
+	ReasonHostKeyUnknown = "HostKeyUnknown"
+	// ReasonLoginRefused: the server refused the key, the password or
+	// both, or takes none of the ways the account has.
+	ReasonLoginRefused = "LoginRefused"
 )
 
 // systemLabelKeys are the labels the sync worker owns on a host.

@@ -305,9 +305,9 @@ names](hosts.md#host-names-and-server-names)).
 
 Open **Accounts → Add account**, choose the type, and fill in the name,
 the type's credentials and, if you like, a description, the sync
-interval, host labels and an SSH key for inspection. New accounts go
-into the default namespace (the manager's `--default-namespace`,
-`default` unless you set it). While all accounts and hosts are in that
+interval, host labels and an SSH key or password for inspection. New
+accounts go into the default namespace (the manager's
+`--default-namespace`, `default` unless you set it). While all accounts and hosts are in that
 one namespace, the dialog asks for none; once you work with several,
 it has a namespace field ([one namespace or
 several](install.md#one-namespace-or-several)). The UI stores the
@@ -571,10 +571,11 @@ their hosts first.
 
 The ISPs' APIs know a server's hardware only roughly (Robot's catalog)
 or not in detail (Cloud server types). An inspection logs in to the
-server over SSH with a key you provide, runs read-only commands and
-records what it finds: CPU model, cores and threads, memory, every disk
-with its size, type, model and serial number, and the network
-interfaces with their MAC addresses and speeds. Facts from an
+server over SSH with a key you provide, or a password
+([below](#a-password-instead-of-a-key-or-as-well)), runs read-only
+commands and records what it finds: CPU model, cores and threads,
+memory, every disk with its size, type, model and serial number, and
+the network interfaces with their MAC addresses and speeds. Facts from an
 inspection (source `ssh`) take precedence over the provider's and are
 never replaced by a refresh.
 
@@ -679,6 +680,128 @@ Once the key is in a Secret, delete the private key file
 (`rm ./meshi-inspect`); keep the public key to authorize it on new
 servers.
 
+### A password instead of a key, or as well
+
+meshi can log in with a password too: instead of a key, or as a second
+way when a server refuses the key. The user and the port are the
+account's, as for the key (`root` and `22` unless you set others).
+
+- **The key first.** With both, meshi offers the key first, then the
+  password, in one connection: by password login, then by
+  keyboard-interactive login, where it answers the password to the
+  server's prompts. It answers one round of prompts; when a server asks
+  again (a second factor), meshi gives no answer and the login fails.
+- **Only to a host key meshi knows.** meshi sends the password only to
+  a server whose host key an inspection has recorded ([host
+  keys](#host-keys)), after a login with the key, say. A server without
+  a recorded key gets no password: with a key, meshi tries the key
+  alone; with a password only, it does not connect at all, and the
+  inspection fails with the reason `HostKeyUnknown` and a message that
+  names the setting below. A server whose key changed gets nothing, as
+  always. A recorded host key is only as trustworthy as the first
+  inspection that recorded it, a login with the key included: a fake
+  server can let any key in. Someone between meshi and the server at
+  that first login has their host key recorded, and gets the password
+  at a later inspection by refusing the key. Before you give an account
+  that has a key a password too, check the recorded fingerprints
+  against the servers ([host keys](#host-keys)).
+- **`passwordToNewHostKey: true`** lets the password go to a new server
+  as well: meshi trusts the first host key the server presents, and
+  records it. That is a risk: someone between meshi and the server at
+  that first connection gets the password, and with it every server of
+  the account that has it. Turn it on only where you trust the network
+  between meshi and the servers, and off again once their keys are
+  recorded.
+- **A wrong password** fails the inspection with `the server refused the
+  password` (reason `LoginRefused`); the message names the ways meshi
+  tried, never the password. The automatic inspection tries a host
+  again only after an hour, so a wrong password does not hammer the
+  server. Correct it and inspect on request.
+
+**What a password cannot do that a key can.** A key in
+`authorized_keys` can be held to meshi's addresses (`from=`) and to
+commands without forwarding or a terminal (`restrict`)
+([above](#2-authorize-it-on-the-servers)). A password has no such
+limits: whoever has it logs in from anywhere, with all the user may do.
+And one password per account opens every server that has it. Prefer a
+key; use a password where you cannot put a key on the servers yet.
+meshi does not put its own key on a server after a password login; that
+comes with the keys meshi generates
+([roadmap](roadmap.md#ssh-with-a-password)).
+
+**The server must take passwords.** OpenSSH takes them with
+`PasswordAuthentication yes` or `KbdInteractiveAuthentication yes`, and
+for `root` only with `PermitRootLogin yes`: the usual default,
+`prohibit-password`, refuses every password for root. The systems ump
+installs set no password at all.
+
+The password goes into a Secret in the account's namespace, under the
+key `password`. Write it to a file first, so that it does not end up in
+your shell history; meshi drops a line break at the end of the value,
+as a file written with `echo` has one:
+
+```console
+$ kubectl -n default create secret generic robot-main-root-password \
+    --type=kubernetes.io/basic-auth \
+    --from-file=password=./ssh-password
+$ rm ./ssh-password
+```
+
+and the account names it, with a key or without one:
+
+```yaml
+  inspection:
+    sshKeyRef:                  # optional when there is a password
+      name: robot-main-ssh
+    passwordRef:                # optional when there is a key
+      name: robot-main-root-password
+    passwordToNewHostKey: false # default: the password only to a recorded host key
+```
+
+Kubernetes refuses an `inspection` with neither (`give sshKeyRef,
+passwordRef or both: meshi logs in with a key or a password`). meshi
+refuses, before any login, a `passwordRef` that names a Secret an
+account of the namespace uses as its credentials (reason
+`SecretNotAllowed`): a Robot web service user's Secret holds a
+`password` too, and meshi would send it to every server it inspects.
+Give your password Secret a name the API never writes (not
+`<name>-ssh-password`): a new password through the API or the UI goes
+only into a Secret the API made, and for yours you change the Secret.
+
+With the API, send the password itself; the API writes it into the
+Secret `<name>-ssh-password` (type `kubernetes.io/basic-auth`, labeled
+and owned like `<name>-ssh`):
+
+```console
+$ jq -n --rawfile pw ./ssh-password \
+    '{inspection: {password: ($pw | rtrimstr("\n")), user: "meshi", auto: true}}' |
+  curl -sS -X PATCH http://localhost:8080/api/v1/accounts/default/robot-main \
+    -H "Authorization: Bearer $TOKEN" \
+    -H 'Content-Type: application/json' \
+    --data-binary @-
+```
+
+In a patch, a key or a password you leave out is kept (the key above),
+a new one replaces it, and `null` removes it (`"sshPrivateKey": null`,
+`"password": null`) and deletes the Secret the API made for it. The
+account must keep a key or a password, or turn inspection off
+(`"inspection": null`); otherwise the API answers `422`. The other
+settings (`user`, `port`, `auto`, `passwordToNewHostKey`) are taken as
+sent, and their defaults when left out. The API takes passwords of up
+to 1024 bytes without control characters (a line break copied with it
+would never log in). Its answers say only `"passwordSet": true`, and the
+audit log's `api.write` event records who set, replaced or removed it
+(`password: set`), never the value. The UI's account dialogs have the
+same: a password field that is never filled in again, **set** once
+saved, and **Replace it** and **Remove it** ([web
+UI](ui.md#inspection-settings)). A new password goes only into a Secret
+the API made: for a Secret of your own that the account names, the API
+answers `409` (`it is the account's own password Secret, which meshi
+does not write; change its password with kubectl`); change the password
+in that Secret instead. A patch that writes several Secrets (new
+credentials, a new key, a new password) checks them all first, so such
+a refusal changes nothing.
+
 ### Running inspections
 
 - **On request:** the `inspect` operation, from the host's page in the
@@ -731,8 +854,9 @@ certificate, the fingerprint of the certificate's key: a renewed
 certificate is the same server). Hosts whose certificate fingerprint
 was recorded by an earlier meshi get one `HostKeyMismatch` after the
 upgrade; clear the recorded fingerprint once, as below. Every later inspection compares: a server
-that answers with another key is refused, never accepted, and the
-inspection fails with a message such as
+that answers with another key is refused, before meshi offers it a key
+or a password, never accepted, and the inspection fails with a message
+such as
 
 ```
 inspecting 203.0.113.11:22: the SSH host key differs from the recorded one:
@@ -751,7 +875,8 @@ fingerprint against the server, compare it with
 
 on the server (through the ISP's console, or a connection you trust).
 When you trust the new key, clear the recorded one; the next inspection
-records the new key:
+records the new key (an account with a password only needs
+`passwordToNewHostKey` for that one inspection, or a key):
 
 ```console
 $ kubectl -n default patch mhost robot-main-2345678 --subresource=status --type=json \
@@ -822,7 +947,8 @@ spec:
 ```
 
 The SSH key Secret (`kubernetes.io/ssh-auth`, key `ssh-privatekey`)
-comes from the secret manager the same way.
+and an SSH password Secret (key `password`, named in
+`inspection.passwordRef`) come from the secret manager the same way.
 
 - Rotation is a change in the secret manager. The operator updates the
   Secret, and meshi uses it from the next sync on.

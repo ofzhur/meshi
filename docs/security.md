@@ -7,10 +7,10 @@ SPDX-License-Identifier: Apache-2.0
 # Security
 
 meshi holds the keys to your servers: ISP credentials that can reset
-them, and optionally an SSH key that logs in to them. This page says
-where those secrets are, who can read them, who can make meshi act, how
-people sign in, what meshi records about it, and how to narrow each of
-these down. [Authentication](authentication.md) has the set-up of
+them, and optionally an SSH key or password that logs in to them. This
+page says where those secrets are, who can read them, who can make
+meshi act, how people sign in, what meshi records about it, and how to
+narrow each of these down. [Authentication](authentication.md) has the set-up of
 sign-in; this page has what protects it. To report a vulnerability, see
 [the end of this page](#reporting-a-vulnerability).
 
@@ -18,10 +18,10 @@ sign-in; this page has what protects it. To report a vulnerability, see
 
 | meshi holds or can do | Who gets it |
 |---|---|
-| ISP credentials (Robot web service users, Cloud API tokens) in Secrets | meshi's ServiceAccount reads them; anyone who can read Secrets in the account's namespace |
+| ISP credentials (Robot web service users, Cloud API tokens) in Secrets | meshi's ServiceAccount reads them; anyone who can read Secrets in the account's namespace; anyone who may create or update `meshiaccounts` there could name a Secret with a `password` key as an account's SSH password, which meshi sends in clear to the servers it inspects: meshi refuses a Secret that an account of the namespace names as its credentials ([rights on meshi's objects](#what-rights-on-meshis-objects-mean)) |
 | Power operations on every server of every account | whoever holds `hosts.operate` in the host's namespace (`hosts.force` for claimed hosts); the shared `admin` token; anyone who may patch `MeshiHost` objects |
 | The reverse DNS entries of every server's addresses at the ISP | whoever holds `hosts.operate` and `hosts.update` in the host's namespace; the shared `admin` token; anyone who may patch `MeshiHost` objects |
-| SSH keys for inspection, which log in to the servers | meshi's ServiceAccount; anyone who can read Secrets in the account's namespace |
+| SSH keys and passwords for inspection, which log in to the servers | meshi's ServiceAccount; anyone who can read Secrets in the account's namespace; for a password, also whoever runs the server an inspection reaches: anyone who may patch `meshihosts/status` and request an inspection can set a host's IPv4 address and recorded host key to a server of their own and receive the password ([SSH inspection](#ssh-inspection)) |
 | The inventory: addresses, prices, hardware with serial numbers, contract details | whoever holds `inventory.read` in the namespace; both shared tokens; anyone who may read `MeshiHost` objects |
 | Outbound HTTPS to each account's API URL, outbound SSH to the hosts | whoever can create accounts or write their Secrets decides where to |
 | Who may do what in meshi: users, role bindings, `auth.yaml` | user-admins (`access.manage`) through the API; anyone who may write `MeshiRoleBinding` or `MeshiUser` objects, or the ConfigMap `meshi-auth`, in `meshi-system` |
@@ -549,7 +549,7 @@ namespace, name), `reason` (a code, or the reason a person gave) and
 | `keyring.created`, `keyring.rotated` | the keyring, with key IDs only |
 | `bootstrap.created`, `bootstrap.used`, `bootstrap.expired` | the first administrator's password |
 | `access.denied` | every `403`, and every `404` for a namespace the person cannot read |
-| `api.write` | every change to accounts and hosts, done or not; for a host action, its `action`, `force` and `params` in `details` |
+| `api.write` | every change to accounts and hosts, done or not; for a host action, its `action`, `force` and `params` in `details`; for an account, what it did to the inspection's key and password (`sshKey`, `password`: `set`, `replaced`, `removed`, never a value), and `account` when it is created with inspection settings |
 | `api.read` | every read, with `api.auth.audit.reads: true` only |
 
 ### What is never recorded
@@ -742,8 +742,8 @@ such:
 |---|---|
 | `get`, `list` `meshihosts`, `meshiaccounts` | read the inventory and the accounts' settings (not their credentials) |
 | `patch`, `update` `meshihosts` | request any operation by annotating a host, power operations on claimed hosts included (with `force`) and `set-rdns`, past meshi's own permissions; archive a host, which takes it out of the counts and out of its account's ownership |
-| `patch` `meshihosts/status` | clear a host's recorded SSH host key, so that the next inspection trusts whatever key the server presents |
-| `create`, `update` `meshiaccounts` | make meshi read any Secret of the namespace by name (except meshi's own), use it as ISP credentials or as an SSH key, and inspect servers with it |
+| `patch` `meshihosts/status` | set or clear a host's address and recorded SSH host key: the next inspection goes to the server and key they choose, and for an account with a password it sends that server the password, without `passwordToNewHostKey` |
+| `create`, `update` `meshiaccounts` | make meshi read any Secret of the namespace by name (except meshi's own), use it as ISP credentials or as an SSH key or password, and inspect servers with it: as `passwordRef`, any Secret with a `password` key, whose value meshi sends in clear to the servers the account inspects (meshi refuses one that an account of the namespace names as its credentials); let the password go to servers whose host key meshi has not recorded (`passwordToNewHostKey`) |
 | `create`, `update` `secrets` in an account's namespace | change where meshi sends that account's requests ([the `url` setting](#the-url-setting-and-outbound-requests)) |
 | `delete` `meshiaccounts` | remove an account and all its hosts from the inventory |
 | `get` `secrets` in `meshi-system` | read the API tokens, the keyring, password hashes, TOTP seeds and temporary passwords |
@@ -797,11 +797,13 @@ records the person.
 | client secrets of identity providers | `meshi-system` | what `clientSecretRef` names | meshi, every 5 minutes |
 | an account's credentials (`robot-main-credentials`) | the account's | `login`, `password` or `token`, optional `url` | meshi's sync worker and host controller, on every sync and operation |
 | an account's SSH key (`robot-main-ssh`, type `kubernetes.io/ssh-auth`) | the account's | `ssh-privatekey` | meshi's host controller, for each inspection |
+| an account's SSH password (`robot-main-ssh-password`, type `kubernetes.io/basic-auth`) | the account's | `password` | meshi's host controller, for each inspection |
 
 - **Never returned.** The API answers with the name of an account's
-  Secret, never its contents. Credentials and SSH keys go into meshi
-  (when you add or rotate them in the UI or the API), never out of it.
-  Temporary passwords are shown once.
+  Secret, never its contents. Credentials, SSH keys and SSH passwords
+  go into meshi (when you add or rotate them in the UI or the API),
+  never out of it: for a password the API says only whether one is
+  set. Temporary passwords are shown once.
 - **Never logged.** At debug level meshi logs each call to an ISP's API
   with its method, URL and answer status, never its headers, so never
   the credentials they carry; it never logs Secret data, private keys,
@@ -809,8 +811,9 @@ records the person.
 - **Managed Secrets.** Secrets the API creates for accounts are labeled
   `meshi.zhurko.de/managed-by: meshi` and `meshi.zhurko.de/account`, and
   owned by their account; they are deleted with it. Removing an
-  account's inspection through the API deletes only the `<name>-ssh`
-  Secret the API made, never the credentials Secret. Secrets you create
+  account's inspection, its key or its password through the API deletes
+  only the `<name>-ssh` and `<name>-ssh-password` Secrets the API made,
+  never the credentials Secret. Secrets you create
   are never changed or deleted by meshi.
 - **Least privilege at the ISP.** For Hetzner Cloud accounts that only
   need the inventory, use a token with Read permission: power
@@ -833,7 +836,8 @@ them, or plant one of them:
 
 - An account whose `existingSecret` names a Secret with that label is
   refused by the API (`422`), and the controllers refuse it too (reason
-  `SecretNotAllowed`), for credentials and the inspection key alike.
+  `SecretNotAllowed`), for credentials, the inspection key and the
+  inspection password alike.
 - A Secret with one of their names but without both marks, made in
   advance by someone with rights in `meshi-system`, is neither read nor
   written; meshi logs an ERROR that names it.
@@ -877,8 +881,9 @@ meshi takes only an absolute `http` or `https` URL with a host. So:
 
 ## SSH inspection
 
-An inspection logs in to a host with the account's SSH key and runs
-read-only commands ([what it runs](accounts.md#what-an-inspection-runs)).
+An inspection logs in to a host with the account's SSH key or password
+and runs read-only commands ([what it
+runs](accounts.md#what-an-inspection-runs)).
 
 **Host keys: trust on first use.** meshi has no list of the servers'
 host keys. The first inspection of a host accepts the key the server
@@ -896,16 +901,97 @@ fingerprint with the server's keys (`ssh-keygen -lf
 a channel you trust). When a server is reinstalled, its key changes;
 clear the recorded one only after you checked the new key
 ([how](accounts.md#host-keys)). Who may patch `meshihosts/status` may
-clear it, so keep that right with meshi's administrators.
+clear or set it, and with the host's address, point the next
+inspection at a server of their own, which receives the account's
+password; keep that right with meshi's administrators.
+
+**Passwords: the first connection.** For an account with a key only,
+someone between meshi and the server at the first connection learns
+nothing they can use elsewhere: the key never leaves meshi. With a
+password, they can get the password. So meshi sends a password only to
+a host key an inspection has recorded, and checks that key before it
+offers anything; a server without a recorded key gets no password. The
+account's `passwordToNewHostKey: true` lifts that rule and trusts the
+first key a new server presents: someone between meshi and the server
+at that moment then gets the password, and with it every server of the
+account that has it. It is off by default; turn it on only where you
+trust the network between meshi and the servers, and off again once
+their keys are recorded
+([setup](accounts.md#a-password-instead-of-a-key-or-as-well)).
+
+A recorded host key is only as trustworthy as the first inspection
+that recorded it, a login with a key included: a key login proves
+nothing about the server, since a fake one can let any key in. For an
+account with a key and a password, the key's first login is also the
+password's trust point. Someone in the middle at that first connection
+has their host key recorded, and gets the password at a later
+inspection by refusing the key, with `passwordToNewHostKey` off. Before
+you give an account that has a key a password too, compare the
+recorded fingerprints with the servers' keys, as under trust on first
+use above.
+
+Who may change accounts (`accounts.write`, or `update` on
+`meshiaccounts`) may turn `passwordToNewHostKey` on, as they may point
+the account at another Secret. Who may patch `meshihosts/status` needs
+no network position at all: they set a host's address and recorded
+host key to a server of their own, request an inspection, and that
+server receives the password.
+
+**Passwords are weaker than keys.** A key in `authorized_keys` can be
+held to meshi's addresses (`from=`) and to commands without forwarding
+or a terminal (`restrict`); a password cannot. Whoever has it logs in
+from anywhere with all the user may do, and can try it on every server
+that answers. One password per account opens every server that has it.
+A wrong one is tried again by the automatic inspection only after an
+hour, so meshi does not hammer a server with it.
+Prefer a key; use a password where you cannot put a key on the servers
+yet, and a dedicated user rather than root.
+
+**Where the password lives.** In a Secret in the account's namespace,
+under the key `password`: `<name>-ssh-password` when you set it through
+the UI or the API (labeled as managed and owned by the account), or the
+Secret `passwordRef` names. meshi's ServiceAccount reads it for each
+inspection, through the Kubernetes API, without a cache; so can anyone
+who may read Secrets in that namespace. meshi never returns it, never
+logs it, and never puts it in events, conditions, the history, the
+last operation or the audit log: an error says which ways meshi tried
+(`the server refused the password`), not what it sent, and the audit
+log records that a password was set, replaced or removed, and by whom.
+Once [secrets in Vault](roadmap.md#then-secrets-in-vault) come, it can
+live in Vault instead.
+
+**A password sent back.** A server may send the password back, on its
+error output, in its messages or in its answer. For an account with a
+password, an error holds what the server said (its error output, why it
+hung up or ended the command, login methods beyond the standard ones)
+only from a connection in which meshi sent it the password, and none of
+it when it holds the password (`what the server said holds the
+account's password, so meshi does not show it`). From any other
+connection, meshi leaves out all the server said, whatever it was.
+Hiding only the words that hold the password would let someone between
+meshi and a server, who cannot get the password past a recorded host
+key, test guesses at it: they would send their guesses and read in the
+host's status whether meshi hid them. An inspection whose facts hold
+the password fails with a message that says so, and records none of
+them, whatever the connection. That check is still such a test, for
+someone who controls what a server meshi logs in to prints (with the
+key or the password) and who may read its host: they learn whether a
+text they chose holds the password.
 
 **What a server can do to meshi.** Little: meshi asks for no
-forwarding, no agent and no terminal, reads a bounded amount of output
-and only parses it. A hostile server can feed meshi wrong hardware
-facts, nothing more. It learns meshi's public key, not the private one.
+forwarding, no agent and no terminal, keeps at most 4 MiB of output
+(and 4096 bytes of error output, reading and dropping the rest) and
+only parses it. A hostile server can feed meshi wrong hardware
+facts, nothing more. It learns meshi's public key, not the private one;
+but a password meshi sends it, it learns, and that password opens the
+account's other servers that have it. If a server that was sent the
+password is no longer trusted, change the password on the account's
+other servers and in the account's password Secret, and do not inspect
+that server with the account's password again.
 
 **What the key can do.** One key logs in to every server of the
-account. If it leaks, whoever has it logs in as the inspection user on
-all of them. Hence:
+account, and so does one password. If it leaks, whoever has it logs in
+as the inspection user on all of them. Hence:
 
 - Prefer a **dedicated unprivileged user** to root. The inspection
   reads what an ordinary user may read on common Linux systems; give
@@ -1078,6 +1164,13 @@ These are known and documented, not bugs:
   them.
 - **Shared tokens** cannot be tied to a person; there are no personal
   API tokens yet ([roadmap](roadmap.md)).
+- **An SSH password is one secret for many servers.** It cannot be
+  held to meshi's addresses as a key can, and with `passwordToNewHostKey`
+  it goes to the first host key a new server presents. Without it, it
+  goes to the host keys inspections recorded, a first login with the
+  key included: someone in the middle at that login gets the password
+  later. Who may patch `meshihosts/status` can send it to a server of
+  their own ([SSH inspection](#ssh-inspection)).
 
 ## What meshi provides and what stays with you
 

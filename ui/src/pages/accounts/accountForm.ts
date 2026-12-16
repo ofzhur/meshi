@@ -5,7 +5,7 @@
 // The add and edit account forms' state, checks and request bodies.
 
 import type { KeyValueRow } from '../../components/KeyValueEditor';
-import type { AccountCreate, Info, InspectionInput, ProviderType } from '../../api/types';
+import type { AccountCreate, AccountInspection, Info, InspectionInput, ProviderType } from '../../api/types';
 import type { NamespaceGrant } from '../../auth/auth-context';
 import { validateLabelKey, validateLabelValue } from '../../lib/labels';
 
@@ -66,12 +66,26 @@ export function labelsFromRows(rows: KeyValueRow[]): { labels: Record<string, st
   return { labels, errors };
 }
 
+/** The longest password the API takes, in bytes (UTF-8). */
+export const MAX_PASSWORD_BYTES = 1024;
+
 export interface InspectionForm {
   enabled: boolean;
-  /** paste a key, name an existing Secret, or keep the account's key (edit). */
-  keyMode: 'paste' | 'existing' | 'keep';
+  /** paste a key, name an existing Secret, keep the account's key (edit), or none. */
+  keyMode: 'paste' | 'existing' | 'keep' | 'none';
   sshPrivateKey: string;
   existingSecret: string;
+  /**
+   * set a password (none while the field is empty, when the account has
+   * none), keep the account's (edit), or remove it (edit).
+   */
+  passwordMode: 'set' | 'keep' | 'remove';
+  /** Write-only: never filled from the account. */
+  password: string;
+  passwordToNewHostKey: boolean;
+  /** The account has a key, a password (edit): what "none" and "remove" take away. */
+  keySaved: boolean;
+  passwordSaved: boolean;
   user: string;
   port: string;
   auto: boolean;
@@ -82,10 +96,51 @@ export const emptyInspection = (): InspectionForm => ({
   keyMode: 'paste',
   sshPrivateKey: '',
   existingSecret: '',
+  passwordMode: 'set',
+  password: '',
+  passwordToNewHostKey: false,
+  keySaved: false,
+  passwordSaved: false,
   user: 'root',
   port: '22',
   auto: false,
 });
+
+/** The form of an account's saved inspection settings (edit): the key and password kept, never shown. */
+export function inspectionFormOf(saved: AccountInspection | null): InspectionForm {
+  if (!saved) return { ...emptyInspection(), enabled: true };
+  return {
+    ...emptyInspection(),
+    enabled: true,
+    keyMode: saved.sshKeySecret ? 'keep' : 'none',
+    keySaved: Boolean(saved.sshKeySecret),
+    passwordMode: saved.passwordSet ? 'keep' : 'set',
+    passwordSaved: saved.passwordSet,
+    passwordToNewHostKey: saved.passwordToNewHostKey,
+    user: saved.user,
+    port: String(saved.port),
+    auto: saved.auto,
+  };
+}
+
+/** Whether the settings end with a key. */
+export function hasKey(f: InspectionForm): boolean {
+  return f.keyMode !== 'none';
+}
+
+/** Whether the settings end with a password: a new one, or the account's kept. */
+export function hasPassword(f: InspectionForm): boolean {
+  return f.passwordMode === 'keep' || (f.passwordMode === 'set' && f.password !== '');
+}
+
+/** Problems of a password, as the API words them; never the password. */
+export function checkPassword(password: string): string | null {
+  const bytes = new TextEncoder().encode(password).length;
+  if (bytes > MAX_PASSWORD_BYTES) return `must be at most ${MAX_PASSWORD_BYTES} bytes, not ${bytes}`;
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(password)) return 'must not hold control characters (line breaks, tabs)';
+  return null;
+}
 
 /** Problems of the inspection settings by API field name. */
 export function checkInspection(f: InspectionForm): Record<string, string> {
@@ -99,16 +154,32 @@ export function checkInspection(f: InspectionForm): Record<string, string> {
     const p = checkSecretName(f.existingSecret.trim());
     if (p) e['inspection.existingSecret'] = p;
   }
+  if (f.passwordMode === 'set') {
+    const p = f.password === '' ? (f.passwordSaved ? 'enter the new password' : null) : checkPassword(f.password);
+    if (p) e['inspection.password'] = p;
+  }
+  if (!hasKey(f) && !hasPassword(f) && !e['inspection.password']) {
+    e.inspection = 'give a key, a password or both: meshi logs in with one of them';
+  }
   if (/\s/.test(f.user)) e['inspection.user'] = 'is not a login name';
   const port = Number(f.port || '22');
   if (!Number.isInteger(port) || port < 1 || port > 65535) e['inspection.port'] = 'must be between 1 and 65535';
   return e;
 }
 
+/**
+ * The request of checked settings. A key or password kept is left out,
+ * one taken away is null (the API keeps what a patch leaves out).
+ */
 export function inspectionInput(f: InspectionForm): InspectionInput {
   const out: InspectionInput = { user: f.user.trim() || 'root', port: Number(f.port || '22'), auto: f.auto };
   if (f.keyMode === 'paste') out.sshPrivateKey = f.sshPrivateKey.trim() + '\n';
   if (f.keyMode === 'existing') out.existingSecret = f.existingSecret.trim();
+  if (f.keyMode === 'none' && f.keySaved) out.sshPrivateKey = null;
+  // The password as typed: spaces at its ends are part of it.
+  if (f.passwordMode === 'set' && f.password !== '') out.password = f.password;
+  if (f.passwordMode === 'remove') out.password = null;
+  if (hasPassword(f) && f.passwordToNewHostKey) out.passwordToNewHostKey = true;
   return out;
 }
 

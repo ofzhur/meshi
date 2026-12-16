@@ -317,12 +317,19 @@ crds:
 # -- Accounts to create with the release, for GitOps. Each names a Secret
 # that exists in its namespace: `{name, namespace, type, existingSecret,
 # description, syncInterval, paused, hostLabels, inspection:
-# {existingSecret, user, port, auto}, keep}`. `type` is `hetzner-robot` or
-# `hetzner-cloud`; `namespace` defaults to the default namespace; `keep:
-# true` leaves the account (and its hosts) in place when it is removed from
-# this list or the release is uninstalled. Accounts are rendered once the
-# cluster serves the CRDs: on a first install that also installs them, run
-# `helm upgrade` once more (NOTES says so).
+# {existingSecret, existingPasswordSecret, passwordToNewHostKey, user,
+# port, auto}, keep}`. `type` is `hetzner-robot` or `hetzner-cloud`;
+# `namespace` defaults to the default namespace; `keep: true` leaves the
+# account (and its hosts) in place when it is removed from this list or
+# the release is uninstalled. `inspection` needs a key Secret
+# (`existingSecret`, key `ssh-privatekey`), a password Secret
+# (`existingPasswordSecret`, key `password`) or both; with both meshi
+# tries the key first. `passwordToNewHostKey: true` lets the password go
+# to a server whose host key no inspection has recorded yet: someone
+# between meshi and the server at that first connection gets the password
+# (docs/security.md). Accounts are rendered once the cluster serves the
+# CRDs: on a first install that also installs them, run `helm upgrade`
+# once more (NOTES says so).
 accounts: []
 # - name: robot-main
 #   namespace: default
@@ -339,6 +346,9 @@ accounts: []
 # - name: cloud-main
 #   type: hetzner-cloud
 #   existingSecret: cloud-main-credentials
+#   inspection:
+#     existingPasswordSecret: cloud-main-root-password
+#     passwordToNewHostKey: false
 
 # -- Make the release's namespace as an object of the chart. Off for
 # `helm install --create-namespace`; on for static manifests

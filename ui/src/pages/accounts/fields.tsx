@@ -2,13 +2,14 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { Eye, EyeOff } from 'lucide-react';
+import { Eye, EyeOff, TriangleAlert } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
 import type { ProviderField } from '../../api/types';
+import { Badge } from '../../components/ui/Badge';
 import { fieldAria } from '../../components/ui/field';
 import { Checkbox, Field, Input, Select, Textarea } from '../../components/ui/form';
 import { cn } from '../../lib/util';
-import type { InspectionForm } from './accountForm';
+import { hasPassword, type InspectionForm } from './accountForm';
 
 /** A password input with a show/hide toggle. */
 /** ump writes help texts in lower case for its CLI; the form shows them as sentences. */
@@ -146,28 +147,31 @@ export function RadioRow<T extends string>({
   );
 }
 
-/** SSH inspection settings: a key (pasted, an existing Secret, or kept), user, port, auto. */
+/**
+ * SSH inspection settings: a key (pasted, an existing Secret, kept, or
+ * none), a password (write-only: set, kept, replaced or removed), the
+ * opt-in to send it to a new host key, user, port, auto.
+ */
 export function InspectionFields({
   value,
   onChange,
   errors,
-  canKeep = false,
   showToggle = true,
 }: {
   value: InspectionForm;
   onChange: (v: InspectionForm) => void;
   errors: Record<string, string>;
-  /** The account has a key already (edit). */
-  canKeep?: boolean;
   showToggle?: boolean;
 }) {
   const id = useId();
   const set = (patch: Partial<InspectionForm>) => onChange({ ...value, ...patch });
   const keyOptions: { value: InspectionForm['keyMode']; label: string }[] = [
-    ...(canKeep ? [{ value: 'keep' as const, label: 'Keep the current key' }] : []),
+    ...(value.keySaved ? [{ value: 'keep' as const, label: 'Keep the current key' }] : []),
     { value: 'paste', label: 'Paste a private key' },
     { value: 'existing', label: 'Use an existing Secret' },
+    { value: 'none', label: 'No key' },
   ];
+  const passwordError = errors['inspection.password'];
   return (
     <div className="space-y-3">
       {showToggle && (
@@ -176,7 +180,8 @@ export function InspectionFields({
           <span>
             <span className="font-medium">Inspect hardware over SSH</span>
             <span className="block text-xs text-muted">
-              meshi logs in with this key and runs read-only commands to learn the exact CPU, memory, disks and NICs.
+              meshi logs in with a key, a password or both and runs read-only commands to learn the exact CPU, memory, disks and
+              NICs.
             </span>
           </span>
         </label>
@@ -228,6 +233,83 @@ export function InspectionFields({
               />
             </Field>
           )}
+
+          <div className="grid gap-2" data-testid="ssh-password">
+            {value.passwordSaved && (
+              <p className="flex items-center gap-2 text-xs font-medium">
+                SSH password
+                <Badge tone="success" data-testid="password-set">
+                  set
+                </Badge>
+              </p>
+            )}
+            {value.passwordSaved && (
+              <RadioRow
+                name={`${id}-passwordmode`}
+                label="SSH password"
+                value={value.passwordMode}
+                onChange={(passwordMode) => set({ passwordMode, password: '' })}
+                options={[
+                  { value: 'keep', label: 'Keep the password' },
+                  { value: 'set', label: 'Replace it' },
+                  { value: 'remove', label: 'Remove it' },
+                ]}
+              />
+            )}
+            {value.passwordMode === 'set' && (
+              <Field
+                id={`${id}-password`}
+                label={value.passwordSaved ? 'New SSH password' : 'SSH password'}
+                error={passwordError}
+                help={
+                  value.passwordSaved
+                    ? 'Replaces the password in the Secret meshi keeps for the account.'
+                    : 'Optional. Write-only: kept in a Secret owned by the account, never shown again. With a key as well, meshi tries the key first.'
+                }
+              >
+                <SecretInput
+                  id={`${id}-password`}
+                  value={value.password}
+                  onChange={(password) => set({ password })}
+                  error={passwordError}
+                  help
+                />
+              </Field>
+            )}
+            {value.passwordMode === 'remove' && (
+              <p className="text-xs text-muted">
+                meshi logs in without a password from then on; a password Secret meshi made for the account is deleted.
+              </p>
+            )}
+            {hasPassword(value) && (
+              <div className="flex items-start gap-2 text-sm">
+                <Checkbox
+                  id={`${id}-newhostkey`}
+                  checked={value.passwordToNewHostKey}
+                  onChange={(e) => set({ passwordToNewHostKey: e.target.checked })}
+                  className="mt-0.5"
+                  aria-describedby={`${id}-newhostkey-warning`}
+                />
+                <div>
+                  <label htmlFor={`${id}-newhostkey`} className="cursor-pointer">
+                    Send the password to a new host key
+                  </label>
+                  <p
+                    id={`${id}-newhostkey-warning`}
+                    className="mt-1 flex items-start gap-1.5 rounded-md bg-amber-50 px-2 py-1.5 text-xs text-amber-900 dark:bg-amber-500/10 dark:text-amber-200"
+                  >
+                    <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                    <span>
+                      Off, meshi sends the password only to a server whose SSH host key an inspection has recorded. On, it also
+                      trusts the first host key a new server presents: someone between meshi and the server at that first
+                      connection gets the password.
+                    </span>
+                  </p>
+                </div>
+              </div>
+            )}
+          </div>
+
           <div className="grid grid-cols-[1fr_6rem] gap-3">
             <Field id={`${id}-user`} label="User" error={errors['inspection.user']}>
               <Input

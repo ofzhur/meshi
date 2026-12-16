@@ -625,7 +625,7 @@ func (s *Server) checkAction(ctx context.Context, h *v1alpha1.MeshiHost, in *act
 		return fmt.Errorf("reading %s: %w", accountRef(h.Namespace, acctName), err)
 	}
 	if in.Action == v1alpha1.ActionInspect && acct.Spec.Inspection == nil {
-		return errInvalid("action: inspect needs inspection settings (an SSH key) on %s", accountRef(acct.Namespace, acct.Name))
+		return errInvalid("action: inspect needs inspection settings (a key or a password for SSH) on %s", accountRef(acct.Namespace, acct.Name))
 	}
 	if in.Action == v1alpha1.ActionSetRDNS {
 		// CheckParams made it an address.

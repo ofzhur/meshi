@@ -6,7 +6,7 @@ import { CircleAlert, KeyRound, Pause, Pencil, Play, RefreshCw, Trash2 } from 'l
 import { Link } from 'react-router';
 import { errorMessage } from '../../api/client';
 import { usePatchAccount, useSyncAccount } from '../../api/queries';
-import type { Account } from '../../api/types';
+import type { Account, AccountInspection } from '../../api/types';
 import { RelativeTime } from '../../components/RelativeTime';
 import { ProviderMark } from '../../components/status';
 import { Badge } from '../../components/ui/Badge';
@@ -18,6 +18,11 @@ import { useMultiNamespace, withNamespace } from '../../lib/namespace';
 import { providerLabel } from '../../lib/providers';
 import { ACCOUNT_STATE, accountState } from '../../lib/status';
 import { cn } from '../../lib/util';
+
+/** How the account logs in: "key", "password" or "key and password". */
+function loginWays(i: AccountInspection): string {
+  return [i.sshKeySecret ? 'key' : '', i.passwordSet ? 'password' : ''].filter(Boolean).join(' and ') || 'no key or password';
+}
 
 export function AccountCard({
   account,
@@ -140,7 +145,7 @@ export function AccountCard({
           <span>
             SSH inspection:{' '}
             {account.inspection
-              ? `${account.inspection.user}, port ${account.inspection.port}${account.inspection.auto ? ', automatic' : ''}`
+              ? `${account.inspection.user}, port ${account.inspection.port}, ${loginWays(account.inspection)}${account.inspection.auto ? ', automatic' : ''}`
               : 'off'}
           </span>
         </p>

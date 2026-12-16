@@ -200,7 +200,10 @@ paths:
         (labeled `meshi.zhurko.de/managed-by: meshi` and
         `meshi.zhurko.de/account: <name>`, owned by the account), then the
         account. With `inspection.sshPrivateKey` it creates `<name>-ssh`
-        (type `kubernetes.io/ssh-auth`) likewise. Refused with 422: an
+        (type `kubernetes.io/ssh-auth`) likewise, and with
+        `inspection.password` `<name>-ssh-password` (type
+        `kubernetes.io/basic-auth`, key `password`). The answer never holds
+        the key or the password. Refused with 422: an
         `existingSecret` or `inspection.existingSecret` that names a Secret
         meshi writes for itself (label `meshi.zhurko.de/system-secret`),
         and, while sign-in sessions are on, an account in meshi's own
@@ -262,8 +265,20 @@ paths:
       tags: [accounts]
       summary: Change an account.
       description: |
-        An `inspection.existingSecret` that names a Secret meshi writes for
-        itself is refused with 422.
+        `inspection` sets, replaces or removes the key and the password:
+        a new `sshPrivateKey` or `password` is written into the account's
+        `<name>-ssh` or `<name>-ssh-password` Secret, `null` removes it
+        (and deletes that Secret when the API made it), and leaving it out
+        keeps it. The account must keep a key or a password, or turn
+        inspection off (`inspection: null`). The audit event `api.write`
+        records `sshKey` and `password` as `set`, `replaced` or `removed`,
+        never a value. An `inspection.existingSecret` that names a Secret
+        meshi writes for itself is refused with 422. A Secret of those
+        names (or the credentials Secret) that the API did not make is
+        409, checked before the request writes any Secret, so a 409
+        changes nothing. A new `password` for an account whose
+        `passwordRef` names a Secret of its own (any name) is 409 as
+        well: change the password in that Secret with kubectl.
       x-meshi-permission: accounts.write
       security:
         - bearer: []
@@ -3381,10 +3396,18 @@ components:
         since: "2024-03-01"
     AccountInspection:
       type: object
-      required: [sshKeySecret, user, port, auto]
+      description: The inspection settings; the key and the password themselves are never in an answer.
+      required: [sshKeySecret, passwordSet, passwordToNewHostKey, user, port, auto]
       properties:
         sshKeySecret:
           type: string
+          description: The Secret with the private key; "" when the account logs in with a password only.
+        passwordSet:
+          type: boolean
+          description: Whether the account has a password to log in with; the password itself is never in an answer.
+        passwordToNewHostKey:
+          type: boolean
+          description: Whether the password may go to a server whose host key no inspection has recorded yet (the first key it presents is trusted).
         user:
           type: string
         port:
@@ -3457,16 +3480,32 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Give sshPrivateKey (the API checks it parses and stores it in the
-        Secret <name>-ssh) or existingSecret (a Secret holding the key under
-        ssh-privatekey). In a patch of an account that has inspection
-        settings, leaving both out keeps its key.
+        A key, a password or both (neither is refused with 422). The key:
+        sshPrivateKey (the API checks it parses and stores it in the Secret
+        <name>-ssh) or existingSecret (a Secret holding the key under
+        ssh-privatekey). The password: password (stored in the Secret
+        <name>-ssh-password). With both, meshi tries the key first. In a
+        patch of an account that has inspection settings, leaving a key or
+        the password out (or "") keeps it, and null removes it; the account
+        must keep one of them.
       properties:
         sshPrivateKey:
-          type: string
-          description: A private key without a passphrase, OpenSSH or PEM.
+          type: [string, "null"]
+          description: A private key without a passphrase, OpenSSH or PEM; null removes the key (patch).
         existingSecret:
           type: string
+        password:
+          type: [string, "null"]
+          maxLength: 1024
+          description: The login password, at most 1024 bytes, without control characters; null removes it (patch). Never returned.
+        passwordToNewHostKey:
+          type: boolean
+          default: false
+          description: |
+            Send the password also to a server whose host key no inspection
+            has recorded yet, trusting the first key it presents. Off, such a
+            server gets no password (the key is still tried). Someone between
+            meshi and the server at that first connection gets the password.
         user:
           type: string
           default: root
@@ -3557,7 +3596,7 @@ components:
           additionalProperties:
             type: string
         inspection:
-          description: As in create, or null to remove it (a managed SSH Secret is deleted with it).
+          description: As in create (a key or the password left out is kept), or null to remove it (the key and password Secrets the API made are deleted with it).
           oneOf:
             - $ref: "#/components/schemas/InspectionInput"
             - type: "null"

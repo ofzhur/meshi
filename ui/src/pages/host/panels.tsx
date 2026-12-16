@@ -566,7 +566,7 @@ export function InspectionPanel({ host }: { host: HostDetail }) {
         <p className="text-sm text-muted">
           {host.inspectionConfigured
             ? 'Not inspected yet. Inspect logs in over SSH and reads the hardware.'
-            : "The account has no inspection settings (an SSH key); add them in the account's settings."}
+            : "The account has no inspection settings (an SSH key or password); add them in the account's settings."}
         </p>
       ) : (
         <DefinitionList
