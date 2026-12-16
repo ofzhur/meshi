@@ -7,6 +7,9 @@
 import type { Account, AccountSSH, HistoryEntry, HostDetail, Info, ProviderType } from '../api/types';
 
 export const NOW = '2026-12-12T10:00:00Z';
+
+/** The step fields of an operation of one step, as the API sends them: every action today. */
+export const ONE_STEP = { step: '', stepIndex: 0, stepCount: 0, progress: '', cleanup: false } as const;
 const GiB = 1024 ** 3;
 
 /** The facts of a disk that only an inspection reads, for a disk the provider describes. */

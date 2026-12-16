@@ -216,7 +216,8 @@ type Consumer struct {
 	Name       string `json:"name"`
 }
 
-// Operation is an operation asked of a host.
+// Operation is an operation asked of a host. Never its checkpoint, its
+// parameters or the steps that started.
 type Operation struct {
 	ID          string     `json:"id"`
 	Action      string     `json:"action"`
@@ -226,6 +227,20 @@ type Operation struct {
 	RequestedAt *time.Time `json:"requestedAt"`
 	StartedAt   *time.Time `json:"startedAt"`
 	FinishedAt  *time.Time `json:"finishedAt"`
+	// Step is the step of an operation of several steps: the one under
+	// way (forward or cleanup), or the one it ended at; "" for an
+	// operation of one step.
+	Step string `json:"step"`
+	// StepIndex and StepCount are, while it runs, the step's place (from
+	// 1) among the action's steps, or among its cleanup's steps while it
+	// cleans up, and how many there are; 0 otherwise.
+	StepIndex int `json:"stepIndex"`
+	StepCount int `json:"stepCount"`
+	// Progress is the last progress line of an operation of several
+	// steps while it runs; the controller empties it at the end.
+	Progress string `json:"progress"`
+	// Cleanup says that it runs its cleanup.
+	Cleanup bool `json:"cleanup"`
 }
 
 // Condition is a Kubernetes condition.
@@ -613,10 +628,12 @@ func newConsumer(h *v1alpha1.MeshiHost) *Consumer {
 // hostOperation is a host's last operation: the request in its operation
 // annotation while the host controller has not taken it up, else its
 // status.lastOperation. The status shows a request only once the host
-// controller records it; until then it holds the operation before.
+// controller records it; until then it holds the operation before. While
+// an operation of several steps is under way (v1alpha1.StepsActive), it
+// is that one: a request written meanwhile waits until it ended.
 func hostOperation(h *v1alpha1.MeshiHost) *Operation {
 	last := h.Status.LastOperation
-	if req := operationRequest(h); req != nil && (last == nil || last.ID != req.ID) {
+	if req := operationRequest(h); req != nil && (last == nil || last.ID != req.ID) && !v1alpha1.StepsActive(h) {
 		return pendingOperation(req)
 	}
 	return newOperation(last)
@@ -656,7 +673,7 @@ func newOperation(op *v1alpha1.OperationStatus) *Operation {
 	if op == nil {
 		return nil
 	}
-	return &Operation{
+	out := &Operation{
 		ID:          op.ID,
 		Action:      op.Action,
 		State:       string(op.State),
@@ -665,7 +682,26 @@ func newOperation(op *v1alpha1.OperationStatus) *Operation {
 		RequestedAt: timePtr(op.RequestedAt),
 		StartedAt:   timePtr(op.StartedAt),
 		FinishedAt:  timePtr(op.FinishedAt),
+		Step:        op.Step,
+		Progress:    op.Progress,
 	}
+	if op.State == v1alpha1.OperationRunning && op.Step != "" {
+		out.StepIndex, out.StepCount, out.Cleanup = stepPlace(op)
+	}
+	return out
+}
+
+// stepPlace is where an operation of several steps under way is: its
+// step's place (from 1; 0 when it is not there) among the action's steps
+// in the table, or among its cleanup's steps while it cleans up, how
+// many there are, and whether it cleans up.
+func stepPlace(op *v1alpha1.OperationStatus) (int, int, bool) {
+	if c := op.Cleanup; c != nil {
+		return slices.Index(c.Steps, op.Step) + 1, len(c.Steps), true
+	}
+	info, _ := lookupAction(op.Action)
+	names := info.StepNames()
+	return slices.Index(names, op.Step) + 1, len(names), false
 }
 
 func newConditions(cs []metav1.Condition) []Condition {

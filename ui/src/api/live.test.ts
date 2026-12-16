@@ -4,7 +4,7 @@
 
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { accounts, hosts } from '../test/fixtures';
+import { accounts, hosts, ONE_STEP } from '../test/fixtures';
 import { ApiClient } from './client';
 import { qk } from './keys';
 import { applyAccountEvent, applyHostEvent, backoffMs, LiveConnection } from './live';
@@ -24,6 +24,7 @@ function setup() {
 
 function op(state: Operation['state']): Operation {
   return {
+    ...ONE_STEP,
     id: 'op-9',
     action: 'inspect',
     state,

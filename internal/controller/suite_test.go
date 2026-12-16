@@ -22,16 +22,19 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/auth/audit"
 	"github.com/ofzhur/meshi/internal/fakehetzner"
 )
 
@@ -50,7 +53,14 @@ type testSuite struct {
 	c      client.Client // reads and writes the API server directly
 	cancel context.CancelFunc
 	done   chan error
+	// audit holds the audit events of the suite's manager.
+	audit *audit.MemoryRecorder
 }
+
+// labelDirect marks the hosts the suite's manager does not see (its
+// cache leaves them out): a test drives a host controller of its own on
+// them, called directly (directHost).
+const labelDirect = "meshi-test/direct"
 
 func TestMain(m *testing.M) {
 	flag.Parse()
@@ -58,6 +68,9 @@ func TestMain(m *testing.M) {
 }
 
 func runTests(m *testing.M) int {
+	// test-steps, the action of several steps of the tests, before the
+	// manager reads the table
+	registerTestSteps()
 	switch {
 	case testing.Short():
 		skipReason = "the envtest suite does not run with -short"
@@ -98,7 +111,7 @@ func startSuite() (*testSuite, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &testSuite{env: env, done: make(chan error, 1)}
+	s := &testSuite{env: env, done: make(chan error, 1), audit: &audit.MemoryRecorder{}}
 	fail := func(err error) (*testSuite, error) {
 		_ = env.Stop()
 		return nil, err
@@ -107,12 +120,17 @@ func startSuite() (*testSuite, error) {
 		return fail(err)
 	}
 	skip := true
+	notDirect, err := labels.Parse("!" + labelDirect)
+	if err != nil {
+		return fail(err)
+	}
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:                 scheme,
 		Logger:                 log,
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: "0",
 		Controller:             config.Controller{SkipNameValidation: &skip},
+		Cache:                  cache.Options{ByObject: map[client.Object]cache.ByObject{&v1alpha1.MeshiHost{}: {Label: notDirect}}},
 	})
 	if err != nil {
 		return fail(err)
@@ -120,7 +138,7 @@ func startSuite() (*testSuite, error) {
 	// set-rdns waits for Hetzner Cloud's change a short while only; set
 	// before the controllers run
 	ptrSettle, ptrPoll = 3*time.Second, 200*time.Millisecond
-	if err := Setup(mgr, Options{DefaultSyncInterval: time.Hour, MaxConcurrentOperations: 6}); err != nil {
+	if err := Setup(mgr, Options{DefaultSyncInterval: time.Hour, MaxConcurrentOperations: 6, Audit: s.audit}); err != nil {
 		return fail(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

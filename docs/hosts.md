@@ -423,6 +423,7 @@ The API refuses a request at once:
 | `403` | the caller lacks `hosts.operate` in the host's namespace, `hosts.update` for `set-rdns`, or `hosts.force` for a request with `force`; the answer names the permission and the namespace |
 | `404` | the caller may not read the host's namespace: the host is not found, as if it did not exist |
 | `409` | the host has a request that is not done yet (its annotation is there) |
+| `409` | the host cleans up after an operation of several steps that was cancelled (its request is gone) (`... is cleaning up after <action>; wait for it`) |
 | `409` | a power action on a `Claimed` host without `force` |
 | `409` | the host's account is paused, or does not exist |
 | `422` | an action that is not one of the eight |
@@ -562,6 +563,15 @@ To annotate hosts you need `patch` on `meshihosts` in their namespace;
 | `message` | what happened; the error when it failed |
 | `requestedBy`, `requestedAt` | the request's |
 | `startedAt`, `finishedAt` | when it ran |
+| `step` | for an operation of several steps: the step under way, forward or of its cleanup; the one it ended at afterwards |
+| `progress` | for an operation of several steps, while it runs: its last progress line, such as how far a copy got, or why a step waits |
+| `cleanup` | while an operation of several steps cleans up: why (`Failed`, `TimedOut`, `Cancelled`, `Archived`, `Interrupted`), how its forward steps ended, and the cleanup's steps |
+
+No action has several steps yet; the fields are there for those to
+come. An operation of several steps stays `Running` from its first step
+to its end, through its cleanup. The API adds `stepIndex` and
+`stepCount`, and the UI shows where it is (`step 2 of 5: copy`,
+`cleaning up, 1 of 2: disarm`) and its progress.
 
 Watch it change:
 
@@ -603,8 +613,10 @@ lists the usual failures.
 meshi records Kubernetes events on a host as its operations go:
 `OperationStarted`, `OperationWaiting` (the request waits for its
 paused account, or after a rate limit), `OperationSucceeded`, and
-`OperationFailed` as a warning (also for a withdrawn or interrupted
-request), each with the action and the message. A host that drops
+`OperationFailed` as a warning (also for a cancelled or interrupted
+request), each with the action and the message. An operation of
+several steps gets `OperationWaiting` too when a step hits the ISP's
+rate limit. A host that drops
 out of its account's listing gets a `NotListed` warning, unless it is
 [archived](#archiving-a-host). `Archived` and `Restored` say when a
 person archived or restored the host (the note says who and why, or
@@ -622,27 +634,53 @@ about an hour by default; `status.lastOperation` keeps the last
 operation until the next one replaces it, and the host's
 [history](#history) keeps the last 100 changes.
 
-### Withdrawing a request
+### Cancelling an operation
 
-A request that has not started yet can be withdrawn by removing the
-annotation, for example one that waits for its paused account to be
-resumed, or one that waits after a rate limit:
+An operation is cancelled by removing its request from the host. In the
+UI, **Cancel…** on the host's last operation asks what is meant and
+does it. With the API, give the operation's ID (`lastOperation.id`):
+
+```console
+$ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" "$API/hosts/default/robot-main-2345678/actions/6f1c0f3e9b2a4d1e"
+```
+
+With kubectl, remove the annotation:
 
 ```console
 $ kubectl annotate mhost robot-main-2345678 meshi.zhurko.de/operation-
 ```
 
-`status.lastOperation` then ends as `Failed` with the message
-`cancelled: the request was removed before the operation ran`, and the
-host gets an `OperationFailed` warning event. A request the host
-controller had not taken up yet leaves `lastOperation` as it was.
+What happens depends on where the operation is:
 
-Removing the annotation does not stop an operation that is already
-`Running`; that one runs to its end and records how it went. (If
-`lastOperation` shows `Running` because meshi stopped during the
-operation, removing the annotation ends it as `Failed` with
-`interrupted: the request was removed while the operation ran and
-meshi was stopped; how it went is unknown`.)
+- **A request that has not started**, for example one that waits for
+  its paused account to be resumed, or after a rate limit, is
+  withdrawn. `status.lastOperation` then ends as `Failed` with the
+  message `cancelled: the request was removed before the operation
+  ran`, and the host gets an `OperationFailed` warning event. A request
+  the host controller had not taken up yet leaves `lastOperation` as it
+  was.
+- **An operation of several steps** stops after the step under way and
+  runs its cleanup for the steps that started. It stays `Running` until
+  the cleanup ended, then ends as `Failed` with a message beginning
+  `cancelled:` and saying what the cleanup did. The cleanup itself
+  cannot be cancelled; the API answers `409`.
+- **An operation of one step that runs** runs to its end and records
+  how it went; the API answers `409`. (If `lastOperation` shows
+  `Running` because meshi stopped during the operation, removing the
+  annotation ends it as `Failed` with `interrupted: the request was
+  removed while the operation ran and meshi was stopped; how it went is
+  unknown`.)
+
+Writing another request over the annotation (`kubectl annotate
+--overwrite`) cancels the same way; the new request runs once the
+cleanup ended.
+
+Cancelling through the UI or the API needs `hosts.operate`, and
+`hosts.update` too for `set-rdns`: the action's own permission. It does
+not need `hosts.force`, also for a request that had `force`. The
+`api.write` audit event has the operation's `id` and `action`. Removing
+the annotation with kubectl bypasses meshi's authorization: whoever may
+patch the host may cancel any operation on it.
 
 ## Reverse DNS
 
@@ -928,7 +966,9 @@ curl -s -H "Authorization: Bearer $TOKEN" "$API/hosts?phase=Archived" | jq -r '.
 
 Archiving needs `hosts.update` (`operator` has it). It is refused
 (`409`) for a claimed host, a host with an operation request that is
-not done yet, and a host that is archived already.
+not done yet, a host that cleans up after an operation of several
+steps that was cancelled (`... is cleaning up after <action>; wait for
+it`), and a host that is archived already.
 
 Archiving does not cancel anything at the ISP. A Robot server you
 cancelled stays in Robot's listing, with the provider status
@@ -948,7 +988,8 @@ What meshi keeps doing for an archived host:
   the account's `HostsMissing` event. Listed again, it stays archived.
 - meshi does not read its details, inspect it or run operations on it.
   An operation asked with kubectl ends `Failed` with `the host is
-  archived`.
+  archived`. An operation of several steps under way when the host was
+  archived with kubectl only runs its cleanup.
 - It has no owner reference to its account, so it stays when the
   account is deleted. An account added again with the same name finds
   it and leaves it archived.
@@ -1006,10 +1047,14 @@ $ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" "$API/hosts/default/robot-
 ```
 
 The API refuses to delete a `Claimed` host (`409`); kubectl does not
-check, so do not delete claimed hosts with it. Deleting needs
-`hosts.delete` (`admin`), also for an archived host. To keep a record
-of a server you gave up, [archive](#archiving-a-host) its host
-instead.
+check, so do not delete claimed hosts with it. The API also refuses to
+delete a host while an operation of several steps is under way on it,
+or requested of it: cancel the operation and wait for its cleanup, or
+wait for it to end; a cleanup under way cannot be cancelled, only
+waited for. The cleanup needs the host; a kubectl delete of the
+host stops it where it is. Deleting needs `hosts.delete` (`admin`),
+also for an archived host. To keep a record of a server you gave up,
+[archive](#archiving-a-host) its host instead.
 
 If the account still lists the server, the next sync creates the host
 again, as a new object: `Pending` until its details are read, and

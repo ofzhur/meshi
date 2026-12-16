@@ -496,6 +496,101 @@ type OperationStatus struct {
 	StartedAt *metav1.Time `json:"startedAt,omitempty"`
 	// +optional
 	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
+
+	// Params are the request's parameters, copied when the operation
+	// started, so that its cleanup, history and audit have them after
+	// the request is gone. No secrets: anyone who reads the host reads
+	// them.
+	// +kubebuilder:validation:MaxProperties=16
+	// +optional
+	Params map[string]string `json:"params,omitempty"`
+	// Force is the request's force, copied when the operation started.
+	// +optional
+	Force bool `json:"force,omitempty"`
+
+	// The fields below are written for an operation of several steps
+	// only (an action whose table entry has more than one step); an
+	// operation of one step has none of them. Such an operation stays
+	// Running between its steps and through its cleanup.
+
+	// Step is the operation's current step, forward or cleanup; when it
+	// ended, the step it ended at.
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9-]*$`
+	// +optional
+	Step string `json:"step,omitempty"`
+	// StepStartedAt is when the current step recorded its start (before
+	// its side effect). Cleared when the step ends (next or done) or the
+	// provider refused it for its rate limit; a meshi that finds it set
+	// after a restart did not see the step end, and the step's resume
+	// rule says what happens.
+	// +optional
+	StepStartedAt *metav1.Time `json:"stepStartedAt,omitempty"`
+	// Started are the forward steps whose start was recorded, each once,
+	// in order: the action's cleanup reads them.
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MaxLength=64
+	// +listType=atomic
+	// +optional
+	Started []string `json:"started,omitempty"`
+	// Checkpoint is what the action keeps of its progress, JSON only it
+	// reads, at most 64 KiB; never a secret. Emptied when the operation
+	// ends.
+	// +kubebuilder:validation:MaxLength=65536
+	// +optional
+	Checkpoint string `json:"checkpoint,omitempty"`
+	// Progress is the last progress line a step wrote; never a secret.
+	// Emptied when the operation ends.
+	// +kubebuilder:validation:MaxLength=1024
+	// +optional
+	Progress string `json:"progress,omitempty"`
+	// Cleanup is the cleanup of an operation of several steps whose
+	// forward steps ended without success.
+	// +optional
+	Cleanup *OperationCleanup `json:"cleanup,omitempty"`
+}
+
+// CleanupReason is why the forward steps of an operation of several
+// steps ended without success.
+//
+// +kubebuilder:validation:Enum=Failed;TimedOut;Cancelled;Archived;Interrupted
+type CleanupReason string
+
+const (
+	// CleanupFailed: a step failed.
+	CleanupFailed CleanupReason = "Failed"
+	// CleanupTimedOut: the operation's deadline passed, or a step ran
+	// over its limit.
+	CleanupTimedOut CleanupReason = "TimedOut"
+	// CleanupCancelled: the request was removed, or replaced by another.
+	CleanupCancelled CleanupReason = "Cancelled"
+	// CleanupArchived: the host was archived meanwhile.
+	CleanupArchived CleanupReason = "Archived"
+	// CleanupInterrupted: meshi stopped during a step that cannot tell
+	// whether it went through.
+	CleanupInterrupted CleanupReason = "Interrupted"
+)
+
+// OperationCleanup is the cleanup of an operation of several steps: the
+// steps that undo what its forward steps started, run in order.
+type OperationCleanup struct {
+	// Reason is why the forward steps ended: Failed, TimedOut,
+	// Cancelled, Archived or Interrupted.
+	Reason CleanupReason `json:"reason"`
+	// Message says why the forward steps ended.
+	// +kubebuilder:validation:MaxLength=4096
+	// +optional
+	Message string `json:"message,omitempty"`
+	// Steps are the cleanup steps to run, in order.
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:MaxLength=64
+	// +listType=atomic
+	// +optional
+	Steps []string `json:"steps,omitempty"`
+	// StartedAt is when the cleanup started; it has 30 minutes from
+	// then.
+	// +optional
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
 }
 
 // History entry types. Later stages add their own (Claimed and Released

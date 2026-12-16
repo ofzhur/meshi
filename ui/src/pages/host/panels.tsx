@@ -2,10 +2,13 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { Cpu, FileText, HardDrive, Network, Pencil, Server } from 'lucide-react';
+import { CircleStop, Cpu, FileText, HardDrive, Network, Pencil, Server } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
+import { errorMessage } from '../../api/client';
+import { useCancelOperation, type HostRef } from '../../api/queries';
 import type { Disk, Hardware, HostDetail, Operation } from '../../api/types';
 import { AccountLink } from '../../components/AccountLink';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { CopyValue } from '../../components/CopyButton';
 import { Mascot } from '../../components/Mascot';
 import { RelativeTime } from '../../components/RelativeTime';
@@ -20,6 +23,7 @@ import {
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { DefinitionList, EmptyState, Panel } from '../../components/ui/misc';
+import { useToast } from '../../components/ui/toast-context';
 import {
   diskTypeLabel,
   formatCores,
@@ -34,7 +38,7 @@ import {
 import { useMultiNamespace } from '../../lib/namespace';
 import { ispPriceText } from '../../lib/price';
 import { groupPTRs } from '../../lib/rdns';
-import { ACTION_LABEL, isOperationActive } from '../../lib/status';
+import { ACTION_LABEL, isCancellable, isOperationActive, stepText } from '../../lib/status';
 import { cn } from '../../lib/util';
 import { PriceDialog } from './PriceDialog';
 import { ReverseDNSDialog } from './ReverseDNSDialog';
@@ -677,10 +681,20 @@ export function InspectionPanel({ host }: { host: HostDetail }) {
  * The host's last operation, live while it runs. Screen readers hear its
  * state and message when they change, not the relative times that tick.
  */
-export function OperationStrip({ op }: { op: Operation }) {
+/**
+ * The host's last operation: its state, who asked and when, where an
+ * operation of several steps is and its progress, and Cancel… for one
+ * that may be cancelled (canCancel: hosts.operate and the action's own
+ * permission in the host's namespace).
+ */
+export function OperationStrip({ host, op, canCancel }: { host: HostRef; op: Operation; canCancel: boolean }) {
   const active = isOperationActive(op.state);
   const took = formatDuration(op.startedAt, op.finishedAt);
-  const announced = `Last operation ${ACTION_LABEL[op.action] ?? op.action}: ${op.state}${op.message ? `. ${op.message}` : ''}`;
+  const step = stepText(op);
+  const announced = `Last operation ${ACTION_LABEL[op.action] ?? op.action}: ${op.state}${step ? `, ${step}` : ''}${op.message ? `. ${op.message}` : ''}`;
+  // The operation the user chose to cancel, as it was then: the strip
+  // follows the host, the dialog stays with that operation.
+  const [cancelling, setCancelling] = useState<Operation | null>(null);
   return (
     <div
       data-testid="last-operation"
@@ -703,13 +717,106 @@ export function OperationStrip({ op }: { op: Operation }) {
         requested by {op.requestedBy || 'unknown'} <RelativeTime time={op.requestedAt} />
       </span>
       {took && <span className="text-muted">took {took}</span>}
+      {step && (
+        <span data-testid="operation-step" className="font-medium text-fg">
+          {step}
+        </span>
+      )}
+      {canCancel && isCancellable(op) && (
+        <Button size="sm" variant="ghost" className="ml-auto" icon={<CircleStop className="size-3.5" />} onClick={() => setCancelling(op)}>
+          Cancel…
+        </Button>
+      )}
+      {op.progress && (
+        <span data-testid="operation-progress" className="basis-full break-words text-muted">
+          {op.progress}
+        </span>
+      )}
       {op.message && (
         <span className={cn('basis-full break-words', op.state === 'Failed' ? 'text-rose-700 dark:text-rose-300' : 'text-muted')}>
           {op.message}
         </span>
       )}
+      {cancelling && <CancelOperationDialog host={host} op={cancelling} live={op} onClose={() => setCancelling(null)} />}
     </div>
   );
+}
+
+/**
+ * Asks before cancelling an operation, and says what happens: a waiting
+ * request is withdrawn; an operation of several steps stops after its
+ * current step and runs its cleanup. op is the operation as the user
+ * chose it, which the request names; live is the host's operation now,
+ * and the dialog says when it changed meanwhile. A refusal shows in the
+ * dialog.
+ */
+function CancelOperationDialog({ host, op, live, onClose }: { host: HostRef; op: Operation; live: Operation; onClose: () => void }) {
+  const cancel = useCancelOperation();
+  const toast = useToast();
+  const [error, setError] = useState<string | null>(null);
+  const label = ACTION_LABEL[op.action] ?? op.action;
+  const waiting = op.state === 'Pending';
+  const changed = changedSince(op, live, label);
+  return (
+    <ConfirmDialog
+      open
+      danger={!waiting}
+      busy={cancel.isPending}
+      error={error}
+      onClose={onClose}
+      title={waiting ? `Withdraw the ${label} request?` : `Cancel ${label}?`}
+      confirmLabel={waiting ? 'Withdraw request' : 'Cancel operation'}
+      cancelLabel={waiting ? 'Keep the request' : 'Keep it running'}
+      onConfirm={() => {
+        setError(null);
+        cancel.mutate(
+          { host, id: op.id },
+          {
+            onSuccess: (answer) => {
+              // The API's answer, not the operation as the dialog opened:
+              // a request that started meanwhile was cancelled, not withdrawn.
+              const withdrawn = answer.operation.state === 'Pending';
+              toast.success(
+                withdrawn ? `${label} request withdrawn` : `${label} cancelled`,
+                withdrawn ? 'meshi does not run it.' : 'It stops after its current step and cleans up.',
+              );
+              onClose();
+            },
+            onError: (err) => setError(`Could not cancel ${label}: ${errorMessage(err)}`),
+          },
+        );
+      }}
+    >
+      {waiting ? (
+        <p>The request is withdrawn before meshi runs it. Nothing happens at the provider.</p>
+      ) : (
+        <>
+          <p>
+            {label} stops after its current step{op.step ? ` (${op.step})` : ''} and runs its cleanup: meshi undoes what the steps
+            that started left behind. The operation then ends as failed, with what the cleanup did in its message.
+          </p>
+          <p>The step under way is not interrupted, and the cleanup cannot be cancelled.</p>
+        </>
+      )}
+      {changed && (
+        <p data-testid="cancel-changed" className="text-amber-700 dark:text-amber-300">
+          {changed}
+        </p>
+      )}
+    </ConfirmDialog>
+  );
+}
+
+/** What changed about the operation the user chose to cancel since the dialog opened; '' for nothing. */
+function changedSince(chosen: Operation, live: Operation, label: string): string {
+  if (live.id !== chosen.id) {
+    return `This ${label} is no longer the host's operation: cancelling names it alone, and meshi refuses if it has ended.`;
+  }
+  if (live.state === chosen.state && live.cleanup === chosen.cleanup) return '';
+  if (isCancellable(live)) {
+    return `${label} has started meanwhile: cancelling it now stops it after its current step and runs its cleanup.`;
+  }
+  return `${label} can no longer be cancelled: it ${live.cleanup ? 'is cleaning up' : live.state === 'Running' ? 'runs to its end' : 'has ended'}.`;
 }
 
 export function StatusBadges({ host }: { host: HostDetail }) {

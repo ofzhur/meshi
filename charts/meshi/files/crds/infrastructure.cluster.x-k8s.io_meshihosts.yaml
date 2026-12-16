@@ -701,14 +701,78 @@ spec:
                       Action is one of refresh, inspect, power-on, power-off,
                       power-off-hard, reboot, reset, set-rdns.
                     type: string
+                  checkpoint:
+                    description: |-
+                      Checkpoint is what the action keeps of its progress, JSON only it
+                      reads, at most 64 KiB; never a secret. Emptied when the operation
+                      ends.
+                    maxLength: 65536
+                    type: string
+                  cleanup:
+                    description: |-
+                      Cleanup is the cleanup of an operation of several steps whose
+                      forward steps ended without success.
+                    properties:
+                      message:
+                        description: Message says why the forward steps ended.
+                        maxLength: 4096
+                        type: string
+                      reason:
+                        description: |-
+                          Reason is why the forward steps ended: Failed, TimedOut,
+                          Cancelled, Archived or Interrupted.
+                        enum:
+                        - Failed
+                        - TimedOut
+                        - Cancelled
+                        - Archived
+                        - Interrupted
+                        type: string
+                      startedAt:
+                        description: |-
+                          StartedAt is when the cleanup started; it has 30 minutes from
+                          then.
+                        format: date-time
+                        type: string
+                      steps:
+                        description: Steps are the cleanup steps to run, in order.
+                        items:
+                          maxLength: 64
+                          type: string
+                        maxItems: 16
+                        type: array
+                        x-kubernetes-list-type: atomic
+                    required:
+                    - reason
+                    type: object
                   finishedAt:
                     format: date-time
                     type: string
+                  force:
+                    description: Force is the request's force, copied when the operation
+                      started.
+                    type: boolean
                   id:
                     description: ID is the operation request's ID.
                     type: string
                   message:
                     description: Message says what happened, the error when it failed.
+                    type: string
+                  params:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      Params are the request's parameters, copied when the operation
+                      started, so that its cleanup, history and audit have them after
+                      the request is gone. No secrets: anyone who reads the host reads
+                      them.
+                    maxProperties: 16
+                    type: object
+                  progress:
+                    description: |-
+                      Progress is the last progress line a step wrote; never a secret.
+                      Emptied when the operation ends.
+                    maxLength: 1024
                     type: string
                   requestedAt:
                     format: date-time
@@ -718,6 +782,16 @@ spec:
                       RequestedBy is who asked: the principal's name for requests of the
                       API ("user:alice", "token:admin"), a kubectl user's note otherwise.
                     type: string
+                  started:
+                    description: |-
+                      Started are the forward steps whose start was recorded, each once,
+                      in order: the action's cleanup reads them.
+                    items:
+                      maxLength: 64
+                      type: string
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-type: atomic
                   startedAt:
                     format: date-time
                     type: string
@@ -728,6 +802,22 @@ spec:
                     - Running
                     - Succeeded
                     - Failed
+                    type: string
+                  step:
+                    description: |-
+                      Step is the operation's current step, forward or cleanup; when it
+                      ended, the step it ended at.
+                    maxLength: 64
+                    pattern: ^[a-z][a-z0-9-]*$
+                    type: string
+                  stepStartedAt:
+                    description: |-
+                      StepStartedAt is when the current step recorded its start (before
+                      its side effect). Cleared when the step ends (next or done) or the
+                      provider refused it for its rate limit; a meshi that finds it set
+                      after a restart did not see the step end, and the step's resume
+                      rule says what happens.
+                    format: date-time
                     type: string
                 required:
                 - action

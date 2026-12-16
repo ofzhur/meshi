@@ -522,8 +522,10 @@ Every event has `time` (UTC), `event`, `outcome`, `actor` (name, kind,
 method, provider, session), `source` (the client address), the
 `requestID` that error pages show, and where it applies `target` (kind,
 namespace, name), `reason` (a code, or the reason a person gave) and
-`details`. Collect the lines with your log pipeline (`logger` is
-`audit`) and keep them where meshi's administrators cannot change them.
+`details`. Events that meshi's controllers record (`operation.*`) have
+no `source` and no `requestID`: no request of a client made them.
+Collect the lines with your log pipeline (`logger` is `audit`) and keep
+them where meshi's administrators cannot change them.
 
 ### Events
 
@@ -549,8 +551,9 @@ namespace, name), `reason` (a code, or the reason a person gave) and
 | `keyring.created`, `keyring.rotated` | the keyring, with key IDs only |
 | `bootstrap.created`, `bootstrap.used`, `bootstrap.expired` | the first administrator's password |
 | `access.denied` | every `403`, and every `404` for a namespace the person cannot read |
-| `api.write` | every change to accounts and hosts, done or not; for a host action, its `action`, `force` and `params` in `details`; for an account, what it did to the inspection's key and password (`sshKey`: `set`, `generated`, `replaced`, `rotated`, `removed`; `password`: `set`, `replaced`, `removed`; never a value), and `account` when it is created with inspection settings |
+| `api.write` | every change to accounts and hosts, done or not; for a host action, its `action`, `force` and `params` in `details`; for a cancel, the operation's `id` and `action`; for an account, what it did to the inspection's key and password (`sshKey`: `set`, `generated`, `replaced`, `rotated`, `removed`; `password`: `set`, `replaced`, `removed`; never a value), and `account` when it is created with inspection settings |
 | `api.read` | every read, with `api.auth.audit.reads: true` only |
+| `operation.succeeded`, `operation.failed`, `operation.cancelled` | an operation on a host ended (`cancelled`: it was cancelled, or a waiting request was withdrawn), recorded by the host controller with the actor `meshi:host-controller` (kind `System`), never the requester, as a kubectl request's `requestedBy` is not checked. `details` has `action`, `operationID`, `requestedBy`, `force`, `params` as JSON, the `message` cut to 256 characters and, for an operation of several steps, the `step` it ended at and the `cleanup`'s result. Recorded exactly when the host's history gets the entry: not for meshi's own `refresh` and `inspect` that went through, and once for automatic failures that repeat. |
 
 ### What is never recorded
 
@@ -1069,24 +1072,32 @@ to many hosts at once. meshi's safety rails:
   `power-on`, `power-off`, `power-off-hard` and `set-rdns`. A `reboot`
   or `reset`, and any action added later that is not put on the list,
   is not sent again; it ends `Failed` (`interrupted: ...`) for you to
-  check the server.
+  check the server. An operation of several steps records each step
+  before it starts it and resumes at that step. It repeats a step that
+  may have reached the ISP only if the step is safe to repeat, or
+  checks first whether it went through; a step that can do neither
+  ends the operation as interrupted, and its cleanup runs.
 - **Roles.** `viewer` cannot request anything; `operator` can switch
   servers but not delete hosts, force claimed ones or change accounts.
   Bind `operator` and `admin` per namespace, only to people who may
   switch those servers.
 - **Each action's own permission.** Every action needs `hosts.operate`;
   an action that changes a setting at the ISP needs what changing the
-  host needs too: `set-rdns` needs `hosts.update`. A table in the API
-  types names each action's permission, capability and parameters, and
-  both the API and the host controller check requests against it.
+  host needs too: `set-rdns` needs `hosts.update`. Cancelling an
+  operation needs `hosts.operate` and the action's own permission, not
+  `hosts.force`, also for a request that had `force`. A table in the
+  API types names each action's permission, capability, parameters and
+  steps, and both the API and the host controller check requests
+  against it.
 - **Parameters, not secrets.** An operation's `params` are plain,
   bounded strings (at most 16, names of letters and digits, values of
   at most 256 bytes without control characters); an action refuses
   any it does not take. They show in the audit log, the host's
   annotation and meshi's log, so no action takes a secret as a
   parameter.
-- **Paused accounts** run no operations, and **archived hosts** none
-  at all.
+- **Paused accounts** start no operations; one already under way ends
+  or cleans up. **Archived hosts** start none; one of several steps
+  under way when its host was archived only cleans up.
 - **A record.** Every operation is recorded on its host
   (`status.lastOperation`: action, who, when, outcome), with the person
   in `requestedBy` (`user:alice`, `token:admin`, `proxy:<name>`), and
@@ -1096,10 +1107,11 @@ to many hosts at once. meshi's safety rails:
   (`{"ip":"192.0.2.17","name":"mail.example.com"}`), also when a
   permission refuses the request (params that fail their checks are
   left out; a caller without `hosts.operate` is refused before the
-  request is read, so its event has none of them). The change that
-  requested it is in the Kubernetes audit log too, where your cluster
-  keeps one (as made by meshi's ServiceAccount when it came through the
-  API).
+  request is read, so its event has none of them). How it ended is an
+  `operation.succeeded`, `operation.failed` or `operation.cancelled`
+  event of the host controller. The change that requested it is in the
+  Kubernetes audit log too, where your cluster keeps one (as made by
+  meshi's ServiceAccount when it came through the API).
 - **The ISP's rights.** A Hetzner Cloud token with Read permission makes
   power operations and `set-rdns` impossible for that account: give an
   account the least it needs. A Read token is enough for an inventory

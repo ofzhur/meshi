@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/auth/audit"
 	"github.com/ofzhur/meshi/internal/inspect"
 	"github.com/ofzhur/meshi/internal/ispclient"
 )
@@ -54,8 +55,29 @@ const (
 	// RateLimitDelay is how long the sync worker waits after a provider
 	// refused a listing for its rate limit, and a refresh waits likewise.
 	RateLimitDelay = 5 * time.Minute
-	// OperationTimeout is how long an operation may run.
+	// OperationTimeout is how long a power operation may run (the limit
+	// of its one step in the action table): a power operation recorded
+	// as Running for longer is a record a meshi that stopped left.
 	OperationTimeout = 10 * time.Minute
+	// CleanupTimeout is how long the cleanup of an operation of several
+	// steps may take, from its start: a cleanup step that fails runs
+	// again after CleanupRetry until then.
+	CleanupTimeout = 30 * time.Minute
+	// CleanupRetry is how long after a cleanup step failed it runs again.
+	CleanupRetry = time.Minute
+	// MaxCheckpoint is the largest checkpoint, in bytes, an operation of
+	// several steps keeps (status.lastOperation.checkpoint).
+	MaxCheckpoint = 64 << 10
+	// stepRequeue is how soon a reconcile comes back to an operation of
+	// several steps after a step ended: status writes start none.
+	stepRequeue = time.Second
+	// maxProgress is the longest progress line, in bytes.
+	maxProgress = 1024
+	// inspectSecretsAllowance is how much longer than its step's limit an
+	// inspection's context lasts, for reading the account's Secrets: the
+	// inspection's own limit (inspect.Timeout) ends it first, with its
+	// own message.
+	inspectSecretsAllowance = 15 * time.Second
 	// PausedRequeue is how often an operation of a paused account's host
 	// checks whether the account was resumed.
 	PausedRequeue = time.Minute
@@ -70,6 +92,18 @@ const (
 // RequestedBy is who the operations the controllers ask for are
 // requested by.
 const RequestedBy = "meshi"
+
+// auditActor is the host controller's name in the audit log
+// (meshi:host-controller).
+const auditActor = "host-controller"
+
+// maxAuditMessage is how many characters of an operation's message its
+// audit event keeps.
+const maxAuditMessage = 256
+
+// msgWithdrawn is the message of an operation whose request was removed
+// before it ran.
+const msgWithdrawn = "cancelled: the request was removed before the operation ran"
 
 // IndexHostAccount is the field index of MeshiHosts by their account's
 // name (spec.accountRef.name) that the sync worker registers in the
@@ -91,8 +125,11 @@ type Options struct {
 	// DefaultSyncInterval is the sync interval of accounts that set none;
 	// DefaultSyncInterval when 0.
 	DefaultSyncInterval time.Duration
-	// MaxConcurrentOperations is how many hosts run an operation at once;
-	// DefaultMaxConcurrentOperations when 0.
+	// MaxConcurrentOperations is how many host operation steps run at
+	// once (the host controller's workers): an operation of one step is
+	// one step, and any number of operations of several steps may be
+	// under way between their steps. DefaultMaxConcurrentOperations when
+	// 0.
 	MaxConcurrentOperations int
 	// MaxConcurrentSyncs is how many accounts sync at once;
 	// DefaultMaxConcurrentSyncs when 0.
@@ -105,6 +142,10 @@ type Options struct {
 	Clock Clock
 	// Inspect runs an SSH inspection; nil: inspect.Run.
 	Inspect func(ctx context.Context, t inspect.Target) (*inspect.Result, error)
+	// Audit records the operations that end in the audit log (the
+	// events operation.succeeded, operation.failed and
+	// operation.cancelled); nil records nothing.
+	Audit audit.Recorder
 }
 
 // withDefaults fills in what is unset; the Cache from mgr when nil.
@@ -123,6 +164,9 @@ func (o Options) withDefaults(mgr ctrl.Manager) Options {
 	}
 	if o.Inspect == nil {
 		o.Inspect = inspect.Run
+	}
+	if o.Audit == nil {
+		o.Audit = audit.NopRecorder{}
 	}
 	if o.Cache == nil && mgr != nil {
 		o.Cache = ispclient.New(mgr.GetAPIReader(), ispclient.Options{Logger: mgr.GetLogger().WithName("ispclient")})

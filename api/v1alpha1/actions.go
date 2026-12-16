@@ -5,12 +5,14 @@
 package v1alpha1
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -70,6 +72,46 @@ type ActionParam struct {
 	Check func(value string) (string, error)
 }
 
+// The limits of an action's steps.
+const (
+	// DefaultStepLimit is how long a run of a step may take when its
+	// Limit is 0.
+	DefaultStepLimit = 2 * time.Minute
+	// MaxSteps is the most forward steps an action has
+	// (status.lastOperation.started keeps as many).
+	MaxSteps = 32
+	// MaxCleanupSteps is the most cleanup steps an operation runs
+	// (status.lastOperation.cleanup.steps keeps as many).
+	MaxCleanupSteps = 16
+	// MaxStepName is the longest name of a step.
+	MaxStepName = 64
+)
+
+// stepName is the form of a step's name: a lower-case letter, then
+// lower-case letters, digits and hyphens.
+var stepName = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+
+// ActionStep is one step of an action.
+//
+// +kubebuilder:object:generate=false
+type ActionStep struct {
+	// Name names the step in status.lastOperation.step; of the form
+	// ^[a-z][a-z0-9-]*$, at most MaxStepName characters.
+	Name string
+	// Limit is how long one run of the step may take; DefaultStepLimit
+	// when 0.
+	Limit time.Duration
+}
+
+// Timeout is how long one run of the step may take: Limit, or
+// DefaultStepLimit when Limit is 0.
+func (s ActionStep) Timeout() time.Duration {
+	if s.Limit <= 0 {
+		return DefaultStepLimit
+	}
+	return s.Limit
+}
+
 // ActionInfo is what an action needs and takes: the table the API and
 // the host controller both check requests against.
 //
@@ -84,17 +126,34 @@ type ActionInfo struct {
 	Capability string
 	// Params are the parameters it takes; none when empty.
 	Params []ActionParam
+	// Steps are the action's forward steps, in order; at least one. An
+	// action of one step runs it in one go and has no cleanup; an action
+	// of several records each step in status.lastOperation and resumes
+	// at the recorded step after a restart.
+	Steps []ActionStep
+	// CleanupSteps are the steps the cleanup of an operation of several
+	// steps may run (which of them, in which order, the action's cleanup
+	// says from its record); none for an action of one step.
+	CleanupSteps []ActionStep
+	// Deadline is how long an operation of several steps may take from
+	// its startedAt until its forward steps end; 0 for an action of one
+	// step, whose step's limit bounds it.
+	Deadline time.Duration
 }
 
 // actionTable is LookupAction's table, one entry per action of Actions.
+// The actions of one step name their step after themselves: refresh, the
+// power actions and set-rdns may take 10 minutes (on Hetzner Cloud a
+// power call waits for the provider's action to finish), inspect the 60
+// seconds an inspection may take (internal/inspect's Timeout).
 var actionTable = map[string]ActionInfo{
-	ActionRefresh:      {Permission: PermissionHostsOperate, Capability: CapabilityDescribe},
-	ActionInspect:      {Permission: PermissionHostsOperate},
-	ActionPowerOn:      {Permission: PermissionHostsOperate, Capability: CapabilityPower},
-	ActionPowerOff:     {Permission: PermissionHostsOperate, Capability: CapabilityPower},
-	ActionPowerOffHard: {Permission: PermissionHostsOperate, Capability: CapabilityPower},
-	ActionReboot:       {Permission: PermissionHostsOperate, Capability: CapabilityPower},
-	ActionReset:        {Permission: PermissionHostsOperate, Capability: CapabilityPower},
+	ActionRefresh:      {Permission: PermissionHostsOperate, Capability: CapabilityDescribe, Steps: oneStep(ActionRefresh, 10*time.Minute)},
+	ActionInspect:      {Permission: PermissionHostsOperate, Steps: oneStep(ActionInspect, 60*time.Second)},
+	ActionPowerOn:      {Permission: PermissionHostsOperate, Capability: CapabilityPower, Steps: oneStep(ActionPowerOn, 10*time.Minute)},
+	ActionPowerOff:     {Permission: PermissionHostsOperate, Capability: CapabilityPower, Steps: oneStep(ActionPowerOff, 10*time.Minute)},
+	ActionPowerOffHard: {Permission: PermissionHostsOperate, Capability: CapabilityPower, Steps: oneStep(ActionPowerOffHard, 10*time.Minute)},
+	ActionReboot:       {Permission: PermissionHostsOperate, Capability: CapabilityPower, Steps: oneStep(ActionReboot, 10*time.Minute)},
+	ActionReset:        {Permission: PermissionHostsOperate, Capability: CapabilityPower, Steps: oneStep(ActionReset, 10*time.Minute)},
 	ActionSetRDNS: {
 		Permission: PermissionHostsUpdate,
 		Capability: CapabilityReverseDNS,
@@ -102,7 +161,13 @@ var actionTable = map[string]ActionInfo{
 			{Name: ParamIP, Required: true, Check: CheckAddress},
 			{Name: ParamName, Required: true, Check: CheckPTRName},
 		},
+		Steps: oneStep(ActionSetRDNS, 10*time.Minute),
 	},
+}
+
+// oneStep is the step of an action of one step: named after the action.
+func oneStep(action string, limit time.Duration) []ActionStep {
+	return []ActionStep{{Name: action, Limit: limit}}
 }
 
 // LookupAction says what an action needs and takes; false for an action
@@ -113,7 +178,88 @@ func LookupAction(action string) (ActionInfo, bool) {
 		return ActionInfo{}, false
 	}
 	info.Params = slices.Clone(info.Params)
+	info.Steps = slices.Clone(info.Steps)
+	info.CleanupSteps = slices.Clone(info.CleanupSteps)
 	return info, true
+}
+
+// MultiStep says whether the action has several steps: its operations
+// record each step, resume after a restart at the recorded step and
+// clean up when they end without success.
+func (a ActionInfo) MultiStep() bool { return len(a.Steps) > 1 }
+
+// StepNames are the names of the action's forward steps, in order.
+func (a ActionInfo) StepNames() []string { return stepNames(a.Steps) }
+
+// Step is the forward step of that name; false for none.
+func (a ActionInfo) Step(name string) (ActionStep, bool) { return findStep(a.Steps, name) }
+
+// CleanupStep is the cleanup step of that name; false for none.
+func (a ActionInfo) CleanupStep(name string) (ActionStep, bool) {
+	return findStep(a.CleanupSteps, name)
+}
+
+func stepNames(steps []ActionStep) []string {
+	out := make([]string, 0, len(steps))
+	for _, s := range steps {
+		out = append(out, s.Name)
+	}
+	return out
+}
+
+func findStep(steps []ActionStep, name string) (ActionStep, bool) {
+	for _, s := range steps {
+		if s.Name == name {
+			return s, true
+		}
+	}
+	return ActionStep{}, false
+}
+
+// Check says what is wrong with an action's steps: at least one forward
+// step and at most MaxSteps, at most MaxCleanupSteps cleanup steps,
+// names of the form ^[a-z][a-z0-9-]*$ of at most MaxStepName characters
+// and each once, no negative limit; an action of several steps has a
+// deadline, one of one step neither a deadline nor cleanup steps.
+func (a ActionInfo) Check() error {
+	var problems []string
+	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	switch n := len(a.Steps); {
+	case n == 0:
+		add("no steps")
+	case n > MaxSteps:
+		add("%d steps, at most %d", n, MaxSteps)
+	}
+	if n := len(a.CleanupSteps); n > MaxCleanupSteps {
+		add("%d cleanup steps, at most %d", n, MaxCleanupSteps)
+	}
+	for _, list := range [][]ActionStep{a.Steps, a.CleanupSteps} {
+		seen := map[string]bool{}
+		for _, s := range list {
+			switch {
+			case len(s.Name) > MaxStepName || !stepName.MatchString(s.Name):
+				add("%q is no step name: a lower-case letter, then lower-case letters, digits and hyphens, at most %d characters", truncateText(s.Name, 64), MaxStepName)
+			case seen[s.Name]:
+				add("step %s is there twice", s.Name)
+			}
+			seen[s.Name] = true
+			if s.Limit < 0 {
+				add("step %s has a negative limit", s.Name)
+			}
+		}
+	}
+	switch {
+	case a.MultiStep() && a.Deadline <= 0:
+		add("an action of several steps needs a deadline")
+	case !a.MultiStep() && a.Deadline != 0:
+		add("an action of one step has no deadline (its step's limit bounds it)")
+	case !a.MultiStep() && len(a.CleanupSteps) > 0:
+		add("an action of one step has no cleanup steps")
+	}
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "; "))
+	}
+	return nil
 }
 
 // ParamNames are the names of the parameters an action takes.

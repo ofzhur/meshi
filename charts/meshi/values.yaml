@@ -62,7 +62,7 @@ multiNamespace: false
 # (`--default-sync-interval`), a Go duration of at least 1m.
 defaultSyncInterval: 15m
 
-# -- How many host operations run at once (`--max-concurrent-operations`).
+# -- How many host operation steps run at once (`--max-concurrent-operations`): an operation of one step is one step; one of several takes a worker only while a step runs.
 maxConcurrentOperations: 4
 
 # -- Further arguments for meshi, such as `--zap-log-level=debug`.

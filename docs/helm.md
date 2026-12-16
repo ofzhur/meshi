@@ -59,7 +59,7 @@ flags of [the design](design.md#flags-meshi):
 --watch-namespaces=a,b               watchNamespaces, when set
 --multi-namespace                    multiNamespace, when true
 --default-sync-interval=15m          defaultSyncInterval
---max-concurrent-operations=4        maxConcurrentOperations
+--max-concurrent-operations=4        maxConcurrentOperations: host operation steps that run at once
 --auth-mode=token                    api.auth.mode
 --tokens-dir=/etc/meshi/tokens       the tokens Secret, mounted read-only (token mode)
 --tokens-dir=                        no shared tokens (api.auth.tokens.enabled false)

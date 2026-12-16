@@ -472,7 +472,7 @@ func (r *AccountReconciler) updateHost(ctx context.Context, acct *v1alpha1.Meshi
 		if metav1.GetControllerOf(h) == nil {
 			_ = controllerutil.SetControllerReference(acct, h, r.Scheme)
 		}
-		needsRefresh = h.Status.DetailsUpdated == nil && h.Annotations[v1alpha1.AnnotationOperation] == ""
+		needsRefresh = h.Status.DetailsUpdated == nil && !v1alpha1.OperationActive(h)
 	})
 	if err != nil {
 		return err

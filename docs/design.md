@@ -243,13 +243,19 @@ reconciler, so a new key from the API shows at once. Then:
 
 Runs operation requests (`meshi.zhurko.de/operation` annotation, an
 `OperationRequest`), one per host at a time, several hosts at once
-(`--max-concurrent-operations`, default 4).
+(`--max-concurrent-operations`, default 4: the reconcile workers, so
+the number of operation steps that run at once).
 
 The actions are a table in `api/v1alpha1` (`LookupAction`): each
 action's permission of the API (`hosts.operate`, or `hosts.update` for
 one that changes a setting at the ISP), its provider capability and
 the parameters it takes, each with a check that may normalize the
-value. An `OperationRequest` has `params`, a map of non-secret strings
+value, and its steps (`Steps`, each with a name and a time limit),
+cleanup steps (`CleanupSteps`) and, for several steps, a `Deadline`.
+Every action today has one step named after it, with the limit of 10
+minutes (`inspect`: 60 seconds). `ActionInfo.Check` holds the rules:
+step names of `^[a-z][a-z0-9-]*$`, at most 32 steps and 16 cleanup
+steps, a deadline exactly when there are several steps. An `OperationRequest` has `params`, a map of non-secret strings
 (`CheckParams`: at most `MaxParams` = 16, names `^[a-z][a-zA-Z0-9]{0,31}$`,
 values of at most 256 bytes of text, only those the action takes, the
 required ones present); `ParseOperationRequest` refuses a request whose
@@ -341,7 +347,87 @@ withdraws a request waiting on a paused account or a rate limit; a
 Running one left by a stopped manager becomes Failed (`interrupted:
 the request was removed while the operation ran and meshi was stopped;
 how it went is unknown`). Both record an OperationFailed warning
-event. An operation that is running in this process runs to its end.
+event. The controller writes `Running` only while the request it read
+is still in the annotation (the write is locked to the host it read):
+a request removed or replaced at that moment does not run. An
+operation of one step that is running in this process runs to its
+end.
+
+Operations of several steps (an action whose table entry has more than
+one step; none yet, a test action `test-steps` registered only in the
+controller package's `TestMain` exercises them). The code of each step
+is in `internal/controller/steps.go` (`stepsTable`; a unit test checks
+it against the action table): its run, its resume rule, and for a
+cleanup step what it leaves when it cannot finish. `lookupAction` is a
+variable there, as in the API, so that tests can add actions.
+
+- **The record.** `startSteps` writes `Running`, `startedAt`, the first
+  `step`, `params` and `force` in one patch. Before a step does anything
+  that reaches the ISP, it calls `record`: a fresh read and a patch
+  locked to its resourceVersion that sets `stepStartedAt` once, appends
+  the step to `started`, and writes the `checkpoint` (at most 64 KiB)
+  and `progress` (at most 1024 characters). The record gives up when
+  the operation is no longer at that step, or (forward steps only) its
+  request was removed or replaced or the host archived meanwhile; the
+  step then does nothing.
+- **The outcome.** A step answers next (the next step, with its
+  checkpoint and progress), done (`Succeeded`), look again after a
+  while (the step and its `stepStartedAt` stay, so its next run resumes
+  it by its rule; a reconcile that comes earlier, after an annotation
+  change, does not shorten the wait), or an error (`Failed` and
+  cleanup). Every decision reads the host past the cache first.
+- **Resume rules.** A step that finds `stepStartedAt` set after a
+  restart did not see itself end. `Repeat`: it runs again. `Check`: a
+  check says done (next step), not done (it runs again), or cannot tell
+  (`Interrupted`, cleanup). `Own`: the step's run reads its own
+  checkpoint and decides. `None`: `interrupted: meshi stopped during
+  <step> of <action>, after it may have reached the ISP`, cleanup.
+  Cleanup steps are never `None`.
+- **Limits.** Each step runs with its own time limit (default 2
+  minutes); over it, the operation times out (`TimedOut`). The
+  operation's `Deadline` counts from `startedAt`, also while a step
+  waits. A rate limit (`isRateLimited` without `ErrActionAccepted`)
+  keeps the operation `Running`, clears `stepStartedAt`, writes the
+  progress, records an `OperationWaiting` event and runs the step again
+  after 5 minutes.
+- **Cleanup.** A failure, a time-out, a cancel (the request removed, or
+  replaced by another ID), an archived host or an interruption ends the
+  forward steps: the action's `cleanup` chooses the cleanup steps from
+  `started`, and `lastOperation.cleanup` records the reason, the
+  message, the steps and `startedAt`. Each cleanup step runs as a
+  forward step does; one that fails runs again each minute
+  (`CleanupRetry`), until `CleanupTimeout` (30 minutes). The operation
+  then ends `Failed` with the forward message and `; cleanup: done`, or
+  `; cleanup did not finish at <step> (<why>): <what it leaves>; see
+  troubleshooting` (also when the account is gone: `meshiaccount ...
+  does not exist`). A cleanup is not cancelled: the annotation is not
+  read during it, and a new request waits until it ended (the
+  controller requeues itself when the annotation holds another
+  request).
+- **The worker rule.** A reconcile runs one step and returns; the
+  operation is requeued (after a second, or the wait of a look again,
+  a rate limit or a cleanup retry), so a worker of
+  `--max-concurrent-operations` is held only while a step runs.
+- **Pause and archive.** A paused account holds back operations that
+  have not started; one of several steps that has started goes on to
+  its end or its cleanup. An archived host starts none; one of several
+  steps under way when its host was archived runs only its cleanup.
+- **Cancel.** The API's `DELETE
+  /api/v1/hosts/{namespace}/{name}/actions/{id}` removes the request
+  with a JSON patch locked to the host it read, after the action's
+  permission; `409` for a cleanup and for a running operation of one
+  step. The removal triggers a reconcile (`AnnotationChangedPredicate`).
+- **`StepsActive` and `OperationActive`.** `StepsActive(h)`:
+  `lastOperation` is `Running` with a `step`, an operation of several
+  steps under way, forward or cleanup, whose request may be gone.
+  `OperationActive(h)`: a request in the annotation, or `StepsActive`.
+  The API's action and archive checks, the sync's `requestOperation`,
+  `inspectionDue` and the refresh of new hosts, the host controller and
+  the delete checks use them: while a host cleans up after a cancel,
+  the API refuses new requests and archiving (`409 ... is cleaning up
+  after <action>; wait for it`), and refuses to delete the host or its
+  account while an operation of several steps is under way or
+  requested.
 
 Auto inspection: when the account's inspection has `auto` set, the
 sync worker, at each sync, asks for an `inspect` of every host that
@@ -609,6 +695,15 @@ fails is counted (`meshi_audit_write_errors_total`), never returned:
 meshi goes on serving. Names that match no user are recorded as an
 HMAC under the keyring's `audit-name` subkey.
 
+The host controller records how operations ended (`operation.succeeded`,
+`operation.failed`, `operation.cancelled`) through the recorder the
+manager passes it (`controller.Options.Audit`; a no-op when nil), as
+`audit.SystemActor("host-controller")`, with no source or request ID.
+It records one exactly when the host's history gets the operation's
+entry (`recordOperation`): none for meshi's own successful refreshes
+and inspections, none for an automatic failure that repeats the one
+before (`automaticFailure`: any action meshi asked for itself).
+
 ## Flags (`meshi`)
 
 | Flag | Default | |
@@ -622,7 +717,7 @@ HMAC under the keyring's `audit-name` subkey.
 | `--default-namespace` | `default`, or the first of `--watch-namespaces` | the namespace of meshi's accounts and hosts: new accounts that name none go there |
 | `--multi-namespace` | false | the UI shows namespaces even while accounts and hosts are in one; without it, only once they are in several or `--watch-namespaces` names several |
 | `--default-sync-interval` | `15m` | an account's syncInterval when it sets none |
-| `--max-concurrent-operations` | `4` | host operations at once |
+| `--max-concurrent-operations` | `4` | host operation steps that run at once |
 | `--auth-mode` | `token` | `token` or `none` |
 | `--tokens-dir` | `/etc/meshi/tokens` | files `admin` and `viewer`; may be empty with `--auth-config`: no shared tokens |
 | `--auth-config` | | path of `auth.yaml` (publicURL, providers, local users, bindings); none: shared tokens only |

@@ -166,6 +166,20 @@ func (r OperationRequest) String() string {
 // IsPowerAction says whether an action changes a host's power.
 func IsPowerAction(action string) bool { return slices.Contains(PowerActions, action) }
 
+// StepsActive says whether an operation of several steps is under way on
+// a host, forward or cleanup: its lastOperation is Running with a step.
+// Its request may be gone (cancelled: it cleans up).
+func StepsActive(h *MeshiHost) bool {
+	op := h.Status.LastOperation
+	return op != nil && op.State == OperationRunning && op.Step != ""
+}
+
+// OperationActive says whether a host has an operation requested or
+// under way: a request in its operation annotation, or StepsActive.
+func OperationActive(h *MeshiHost) bool {
+	return h.Annotations[AnnotationOperation] != "" || StepsActive(h)
+}
+
 // HostName is the name of the MeshiHost of a server: the account's name
 // and the server's ID, "robot-main-2345678". An ID that is not a valid
 // name part as it is gets a hash of itself appended to its sanitized form.

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -48,7 +49,10 @@ const (
 // MeshiHosts through their operation annotation (refresh, inspect, the
 // power actions and set-rdns), one per host at a time, records how they
 // went in status.lastOperation and keeps the hosts' phase current
-// (docs/design.md, "Host controller").
+// (docs/design.md, "Host controller"). An operation of one step runs in
+// one go; one of several steps runs a step per reconcile, resumes after
+// a restart at its recorded step and cleans up when it does not succeed
+// (stepper.go).
 type HostReconciler struct {
 	client.Client
 	// APIReader reads from the API server, past the cache: the inspection
@@ -62,8 +66,11 @@ type HostReconciler struct {
 
 // SetupWithManager registers the reconciler with the manager. Hosts are
 // reconciled when created and when their spec or annotations change; the
-// hosts of an account whose spec changed (paused, resumed) that have an
-// operation waiting are reconciled too.
+// hosts of an account whose spec changed (paused, resumed) or that was
+// deleted, that have an operation requested or under way, are reconciled
+// too. Status writes start no reconcile: an operation of several steps
+// requeues itself between its steps. The workers
+// (MaxConcurrentOperations) bound the steps that run at once.
 func (r *HostReconciler) SetupWithManager(mgr ctrl.Manager, opts Options) error {
 	r.Options = opts.withDefaults(mgr)
 	if r.Client == nil {
@@ -90,7 +97,9 @@ func (r *HostReconciler) SetupWithManager(mgr ctrl.Manager, opts Options) error 
 		Complete(r)
 }
 
-// waitingHosts are the hosts of an account that have an operation request.
+// waitingHosts are the hosts of an account that have an operation
+// requested or under way: a paused account resumed, or an account gone,
+// whose hosts' cleanups end at once.
 func (r *HostReconciler) waitingHosts(ctx context.Context, o client.Object) []reconcile.Request {
 	var list v1alpha1.MeshiHostList
 	if err := r.List(ctx, &list, client.InNamespace(o.GetNamespace()), client.MatchingFields{IndexHostAccount: o.GetName()}); err != nil {
@@ -99,7 +108,7 @@ func (r *HostReconciler) waitingHosts(ctx context.Context, o client.Object) []re
 	}
 	var out []reconcile.Request
 	for i := range list.Items {
-		if list.Items[i].Annotations[v1alpha1.AnnotationOperation] != "" {
+		if v1alpha1.OperationActive(&list.Items[i]) {
 			out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
 		}
 	}
@@ -129,32 +138,44 @@ type outcome struct {
 
 func failed(err error) outcome { return outcome{err: err} }
 
-// Reconcile runs the host's operation request, if it has one, and
-// recomputes its phase.
+// Reconcile runs the host's operation request, if it has one, or the
+// next step of its operation of several steps under way, and recomputes
+// its phase.
 func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var h v1alpha1.MeshiHost
-	if err := r.Get(ctx, req.NamespacedName, &h); err != nil {
+	var cached v1alpha1.MeshiHost
+	if err := r.Get(ctx, req.NamespacedName, &cached); err != nil {
 		if apierrors.IsNotFound(err) {
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, fmt.Errorf("reading meshihost %s: %w", req.NamespacedName, err)
 	}
+	if !cached.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, nil
+	}
+	if last := cached.Status.LastOperation; cached.Annotations[v1alpha1.AnnotationOperation] == "" && (last == nil || isFinal(last.State)) {
+		return ctrl.Result{}, r.syncPhase(ctx, &cached)
+	}
+	// The cache may not have this controller's last writes yet (the
+	// final status, a step's record, the annotation's removal): decide on
+	// a fresh copy, so that a finished operation or step is never run
+	// twice.
+	fresh, err := r.freshHost(ctx, req.NamespacedName)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, fmt.Errorf("reading meshihost %s: %w", req.NamespacedName, err)
+	}
+	h := *fresh
 	if !h.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
 	}
-	if h.Annotations[v1alpha1.AnnotationOperation] == "" {
-		return ctrl.Result{}, r.syncPhase(ctx, &h)
-	}
-	// The cache may not have this controller's last writes yet (the
-	// final status, the annotation's removal): decide on a fresh copy, so
-	// that a finished operation is never run twice.
-	if err := r.APIReader.Get(ctx, req.NamespacedName, &h); err != nil {
-		if apierrors.IsNotFound(err) {
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, fmt.Errorf("reading meshihost %s: %w", req.NamespacedName, err)
-	}
 	value := h.Annotations[v1alpha1.AnnotationOperation]
+	if v1alpha1.StepsActive(&h) {
+		// its own request, none (cancelled) or another's, which waits
+		// until it ended
+		return r.runSteps(ctx, &h, value)
+	}
 	if value == "" {
 		return ctrl.Result{}, r.syncPhase(ctx, &h)
 	}
@@ -211,9 +232,10 @@ func repeatable(action string) bool {
 // syncPhase recomputes the host's phase, and closes a last operation that
 // is not done although its request is gone (removed while it waited, or
 // while a meshi that stopped mid-operation was away): no reconcile would
-// ever finish it. An archived host loses its account's owner reference,
-// so that deleting the account leaves it: archived with kubectl, or
-// while meshi was away, it may still have one.
+// ever finish it. An operation of several steps under way is no such
+// operation: it cleans up (runSteps). An archived host loses its
+// account's owner reference, so that deleting the account leaves it:
+// archived with kubectl, or while meshi was away, it may still have one.
 func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) error {
 	if isArchived(h) && accountOwned(h) {
 		if err := r.disown(ctx, h); err != nil {
@@ -222,18 +244,19 @@ func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) e
 	}
 	now := metav1.NewTime(r.now())
 	var closed *v1alpha1.OperationStatus
+	recorded := false
 	var change phaseChange
 	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
-		closed = nil
-		if op := h.Status.LastOperation; op != nil && !isFinal(op.State) && h.Annotations[v1alpha1.AnnotationOperation] == "" {
-			msg := "cancelled: the request was removed before the operation ran"
+		closed, recorded = nil, false
+		if op := h.Status.LastOperation; op != nil && !isFinal(op.State) && !v1alpha1.StepsActive(h) && h.Annotations[v1alpha1.AnnotationOperation] == "" {
+			msg := msgWithdrawn
 			if op.State == v1alpha1.OperationRunning {
 				msg = "interrupted: the request was removed while the operation ran and meshi was stopped; how it went is unknown"
 			}
 			op.State, op.Message, op.FinishedAt = v1alpha1.OperationFailed, msg, now.DeepCopy()
 			closed = op.DeepCopy()
 			seedHistory(h)
-			recordOperation(h, &v1alpha1.OperationRequest{ID: op.ID, Action: op.Action, RequestedBy: op.RequestedBy}, op.State, msg, now.Time)
+			recorded = recordOperation(h, requestOf(op), op.State, msg, now.Time)
 		}
 		change = setPhase(h, now.Time)
 		h.Status.ObservedGeneration = h.Generation
@@ -247,6 +270,9 @@ func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) e
 	recordPhaseEvent(r.Recorder, h, change)
 	if closed != nil {
 		r.event(h, nil, corev1.EventTypeWarning, EventOperationFailed, closed.Action, "%s failed: %s", closed.Action, closed.Message)
+		if recorded {
+			r.auditOperation(ctx, h, closed, "")
+		}
 	}
 	return nil
 }
@@ -286,7 +312,9 @@ func (r *HostReconciler) reject(ctx context.Context, h *v1alpha1.MeshiHost, valu
 }
 
 // run runs an operation request: Pending while the account is paused,
-// else Running, then Succeeded or Failed.
+// else Running, then Succeeded or Failed. An action of one step runs in
+// one go, within its step's limit; one of several steps runs its first
+// step and goes on step by step (startSteps).
 func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value string, opReq *v1alpha1.OperationRequest) (ctrl.Result, error) {
 	log := logf.FromContext(ctx).WithValues("operation", opReq.ID, "action", opReq.Action)
 	if isArchived(h) {
@@ -310,12 +338,26 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 			"the host is claimed by %s %s/%s: a power action on it needs force", c.Kind, c.Namespace, c.Name)))
 	}
 
+	info, _ := lookupAction(opReq.Action)
+	if info.MultiStep() {
+		return r.startSteps(ctx, h, value, opReq, info)
+	}
+
 	started := metav1.NewTime(r.now())
 	var change phaseChange
+	began := false
 	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+		// A request withdrawn or replaced meanwhile (the write is locked
+		// to the host as read, and a conflict reads it again), or a host
+		// archived, does not run: nothing reaches the provider.
+		began = false
+		if h.Annotations[v1alpha1.AnnotationOperation] != value || isArchived(h) {
+			return
+		}
 		h.Status.LastOperation = operationStatus(opReq, v1alpha1.OperationRunning, "", &started, nil)
 		change = setPhase(h, started.Time)
 		h.Status.ObservedGeneration = h.Generation
+		began = true
 	})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
@@ -323,11 +365,18 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 		}
 		return ctrl.Result{}, err
 	}
+	if !began {
+		// the change of the annotation or the archive brings its own
+		// reconcile, which closes a recorded Pending as withdrawn
+		log.Info("the request was withdrawn or replaced, or the host archived, before the operation ran")
+		return ctrl.Result{}, nil
+	}
 	recordPhaseEvent(r.Recorder, h, change)
 	log.Info("running the operation")
 	r.event(h, nil, corev1.EventTypeNormal, EventOperationStarted, opReq.Action, "%s requested by %s", opReq.Action, requester(opReq))
 
-	opCtx, cancel := context.WithTimeout(ctx, OperationTimeout)
+	limit := oneStepLimit(info, opReq.Action)
+	opCtx, cancel := context.WithTimeout(ctx, limit)
 	out := r.do(opCtx, h, &acct, opReq)
 	timedOut := errors.Is(opCtx.Err(), context.DeadlineExceeded)
 	cancel()
@@ -337,7 +386,7 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 		return ctrl.Result{}, ctx.Err()
 	}
 	if out.err != nil && timedOut {
-		out.err = fmt.Errorf("the operation did not finish within %s: %w", OperationTimeout, out.err)
+		out.err = fmt.Errorf("the operation did not finish within %s: %w", limit, out.err)
 	}
 	if out.wait > 0 {
 		return r.wait(ctx, h, opReq, out.message, out.wait)
@@ -350,24 +399,27 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 	return r.finish(ctx, h, value, opReq, &started, out)
 }
 
-// do runs the operation.
+// oneStepLimit is how long an operation of one step may run: its step's
+// limit (OperationTimeout for an action the table lacks), and for an
+// inspection inspectSecretsAllowance more for reading the Secrets.
+func oneStepLimit(info v1alpha1.ActionInfo, action string) time.Duration {
+	limit := OperationTimeout
+	if len(info.Steps) > 0 {
+		limit = info.Steps[0].Timeout()
+	}
+	if action == v1alpha1.ActionInspect {
+		limit += inspectSecretsAllowance
+	}
+	return limit
+}
+
+// do runs an operation of one step: its step's code (steps.go).
 func (r *HostReconciler) do(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) outcome {
-	if opReq.Action == v1alpha1.ActionInspect {
-		return r.inspect(ctx, h, acct)
+	code, ok := stepCodeOf(opReq.Action, opReq.Action)
+	if !ok || code.once == nil {
+		return failed(fmt.Errorf("unknown action %q", opReq.Action))
 	}
-	a, err := r.Options.Cache.Get(ctx, acct)
-	if err != nil {
-		return failed(fmt.Errorf("the provider of account %s cannot be built: %w", acct.Name, err))
-	}
-	switch {
-	case opReq.Action == v1alpha1.ActionRefresh:
-		return r.refresh(ctx, h, a)
-	case v1alpha1.IsPowerAction(opReq.Action):
-		return r.power(ctx, h, a, opReq.Action)
-	case opReq.Action == v1alpha1.ActionSetRDNS:
-		return r.setRDNS(ctx, h, a, opReq.Params)
-	}
-	return failed(fmt.Errorf("unknown action %q", opReq.Action))
+	return code.once(r, ctx, h, acct, opReq)
 }
 
 // rateLimited puts an operation back for RateLimitDelay: the provider
@@ -711,15 +763,18 @@ func (r *HostReconciler) finish(ctx context.Context, h *v1alpha1.MeshiHost, valu
 	}
 	msg = truncate(msg, 4096)
 	var change phaseChange
+	var ended *v1alpha1.OperationStatus
+	recorded := false
 	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
 		if out.mutate != nil {
 			out.mutate(h)
 		}
 		h.Status.LastOperation = operationStatus(opReq, state, msg, started, &now)
 		seedHistory(h)
-		recordOperation(h, opReq, state, msg, now.Time)
+		recorded = recordOperation(h, opReq, state, msg, now.Time)
 		change = setPhase(h, now.Time)
 		h.Status.ObservedGeneration = h.Generation
+		ended = h.Status.LastOperation.DeepCopy()
 	})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
@@ -728,32 +783,29 @@ func (r *HostReconciler) finish(ctx context.Context, h *v1alpha1.MeshiHost, valu
 		return ctrl.Result{}, err
 	}
 	recordPhaseEvent(r.Recorder, h, change)
-	if arch := v1alpha1.LabelValue(out.arch); arch != "" && h.Labels[v1alpha1.LabelArch] == "" {
-		err := patchMeta(ctx, r.patcher(), h, false, func(h *v1alpha1.MeshiHost) {
-			if h.Labels == nil {
-				h.Labels = map[string]string{}
-			}
-			if h.Labels[v1alpha1.LabelArch] == "" {
-				h.Labels[v1alpha1.LabelArch] = arch
-			}
-		})
-		if err != nil {
-			return ctrl.Result{}, err
-		}
+	if err := r.labelArch(ctx, h, out.arch); err != nil {
+		return ctrl.Result{}, err
 	}
 	if state == v1alpha1.OperationSucceeded {
 		r.event(h, nil, corev1.EventTypeNormal, EventOperationSucceeded, opReq.Action, "%s: %s", opReq.Action, msg)
 	} else {
 		r.event(h, nil, corev1.EventTypeWarning, EventOperationFailed, opReq.Action, "%s failed: %s", opReq.Action, msg)
 	}
+	if recorded {
+		r.auditOperation(ctx, h, ended, "")
+	}
 	return ctrl.Result{}, removeOperation(ctx, r.Client, h, value)
 }
 
-// operationStatus is the status of an operation request.
+// operationStatus is the status of an operation request, with the
+// request's params and force.
 func operationStatus(opReq *v1alpha1.OperationRequest, state v1alpha1.OperationState, msg string, started, finished *metav1.Time) *v1alpha1.OperationStatus {
 	st := &v1alpha1.OperationStatus{
 		ID: opReq.ID, Action: opReq.Action, State: state, Message: msg, RequestedBy: opReq.RequestedBy,
-		StartedAt: started, FinishedAt: finished,
+		StartedAt: started, FinishedAt: finished, Force: opReq.Force, Params: maps.Clone(opReq.Params),
+	}
+	if len(st.Params) == 0 {
+		st.Params = nil
 	}
 	if !opReq.RequestedAt.IsZero() {
 		st.RequestedAt = ptrTime(opReq.RequestedAt)

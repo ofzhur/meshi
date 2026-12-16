@@ -27,7 +27,7 @@ wait for them:
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
-| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress (reverse DNS, SSH with a password, keys meshi generates and what an inspection records done) |
+| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress (reverse DNS, SSH with a password, keys meshi generates, what an inspection records and operations of several steps done) |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
 | [Clusters in the UI](#clusters-in-the-ui) | creating and managing clusters in meshi's UI, once step 2 provisions | planned |
@@ -261,10 +261,11 @@ claims across namespaces.
 Planned after the [inventory fixes](#first-inventory-fixes), before
 [secrets in Vault](#then-secrets-in-vault) and [step
 2](#step-2-provisioning). Reverse DNS, SSH with a password, the keys
-meshi generates ([a key meshi makes](#os-installs-without-a-cluster))
-and what an inspection records
-([acquisition](#acquisition-before-available)) are done; the rest is
-not built yet. Four changes to the inventory:
+meshi generates ([a key meshi makes](#os-installs-without-a-cluster)),
+what an inspection records
+([acquisition](#acquisition-before-available)) and operations of
+several steps that survive restarts (below) are done; the rest is not
+built yet. Four changes to the inventory:
 
 - a host becomes `Available` only after meshi has examined the server
   itself, its **acquisition**, through the ISP's rescue system and SSH,
@@ -349,12 +350,17 @@ Design points and risks:
   and the ISP keeps it there
   ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/internal/provider/hetznerrobot/hetznerrobot.go#L281-L309),
   [keys](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/keys.md#L70-L74)).
-- **Many steps, minutes long.** An operation today runs once, for at
-  most 10 minutes, and a `reset` is never sent again after meshi
-  restarts ([operation states](concepts.md#operation-states)).
-  Acquisition through a rescue system needs a state on the host that
-  survives a restart and says which step comes next, as step 2 plans
-  for its installation.
+- **Many steps, minutes long.** Done: the framework. An action may have
+  several steps, each with its own time limit, and a deadline for the
+  whole. The host's `status.lastOperation` records each step before it
+  starts, so after a restart meshi resumes at that step: a step that is
+  safe to repeat runs again, one that can check first checks, and one
+  that can do neither ends the operation and its cleanup runs. An
+  operation that fails, runs out of time, is cancelled or whose host is
+  archived cleans up after the steps that started. Cancel is in the UI
+  and the API ([operation states](concepts.md#operation-states)). No
+  action has several steps yet: the first is acquisition through the
+  rescue system.
 - **Rate limits.** Robot allows 200 requests an hour per account
   ([accounts](accounts.md#rate-limit-and-sync-interval)). One
   acquisition costs several (keys, arming, the reset, power reads), so
@@ -465,8 +471,10 @@ What changes:
   library asks for no confirmation; the program that calls it has to
   ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/library.md#L125-L129)).
 - **Progress and restarts.** An installation can outlast the 10 minutes
-  an operation has today. meshi reports its steps on the host and goes
-  on where it stopped after a restart, as step 2 plans.
+  an operation of one step has. Steps, progress and resuming after a
+  restart exist now (`step`, `progress` and the checkpoint of
+  `status.lastOperation`, [many steps](#acquisition-before-available));
+  the installation will use them.
 - **OS profiles in meshi.** A UI that offers profiles needs them as
   objects meshi lists, as `ump config os` lists ump's, so step 2's
   question where your own profiles live ([open

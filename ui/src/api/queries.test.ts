@@ -4,7 +4,7 @@
 
 import { QueryClient } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { hosts } from '../test/fixtures';
+import { hosts, ONE_STEP } from '../test/fixtures';
 import { ApiError } from './client';
 import { listShowsPhase, recordOperation, shouldRetry, toHost, withRequestedOperation } from './queries';
 import type { Host, Operation } from './types';
@@ -16,7 +16,7 @@ function host(): Host {
 }
 
 function op(id: string, state: Operation['state'], requestedAt: string): Operation {
-  return { id, action: 'reboot', state, message: '', requestedBy: 'admin', requestedAt, startedAt: null, finishedAt: null };
+  return { ...ONE_STEP, id, action: 'reboot', state, message: '', requestedBy: 'admin', requestedAt, startedAt: null, finishedAt: null };
 }
 
 const earlier = op('op-1', 'Succeeded', '2026-12-12T09:00:00Z');

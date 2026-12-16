@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/auth/audit"
 )
 
 func historyTypes(h *v1alpha1.MeshiHost) string {
@@ -172,6 +173,26 @@ func TestOperationEntry(t *testing.T) {
 	}
 }
 
+// TestAutomaticFailure: any operation meshi asked for itself that failed
+// is an automatic failure, whatever its action; a person's is not.
+func TestAutomaticFailure(t *testing.T) {
+	for _, tt := range []struct {
+		action, by, state string
+		want              bool
+	}{
+		{v1alpha1.ActionRefresh, RequestedBy, string(v1alpha1.OperationFailed), true},
+		{v1alpha1.ActionInspect, RequestedBy, string(v1alpha1.OperationFailed), true},
+		{"acquire", RequestedBy, string(v1alpha1.OperationFailed), true},
+		{"acquire", RequestedBy, string(v1alpha1.OperationSucceeded), false},
+		{v1alpha1.ActionInspect, "user:alice", string(v1alpha1.OperationFailed), false},
+	} {
+		e := v1alpha1.HistoryEntry{Type: v1alpha1.HistoryOperation, Action: tt.action, By: tt.by, State: tt.state}
+		if got := automaticFailure(e); got != tt.want {
+			t.Errorf("%s by %s %s: %v, want %v", tt.action, tt.by, tt.state, got, tt.want)
+		}
+	}
+}
+
 // TestRecordOperation: a failure of meshi's own refresh or inspection
 // right after the same failure adds nothing; any other entry in between,
 // a person's operation, or another action ends the run.
@@ -249,7 +270,8 @@ func TestFinishRepeatedAutomaticFailure(t *testing.T) {
 		Conditions: []metav1.Condition{{Type: v1alpha1.ConditionListed, Status: metav1.ConditionTrue, Reason: ReasonListed, LastTransitionTime: first}},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(h).WithStatusSubresource(&v1alpha1.MeshiHost{}).Build()
-	r := &HostReconciler{Client: c, APIReader: c, Scheme: scheme, Recorder: events.NewFakeRecorder(10), Options: Options{}.withDefaults(nil)}
+	rec := &audit.MemoryRecorder{}
+	r := &HostReconciler{Client: c, APIReader: c, Scheme: scheme, Recorder: events.NewFakeRecorder(10), Options: Options{Audit: rec}.withDefaults(nil)}
 	ctx := context.Background()
 	for i, id := range []string{"0000000000000001", "0000000000000002"} {
 		var got v1alpha1.MeshiHost
@@ -279,6 +301,33 @@ func TestFinishRepeatedAutomaticFailure(t *testing.T) {
 	}
 	if op := stored.Status.LastOperation; op == nil || op.ID != "0000000000000002" || op.State != v1alpha1.OperationFailed {
 		t.Errorf("last operation %+v", op)
+	}
+	// the audit log records what the history does: the first failure
+	evs := rec.Events()
+	if len(evs) != 1 || evs[0].Event != audit.OperationFailed || evs[0].Details["operationID"] != "0000000000000001" ||
+		evs[0].Actor != audit.SystemActor("host-controller") || evs[0].Details["requestedBy"] != RequestedBy {
+		t.Errorf("audit events %+v, want the first failure", evs)
+	}
+	if _, ok := evs[0].Details["step"]; ok {
+		t.Errorf("an operation of one step has a step in its audit event: %v", evs[0].Details)
+	}
+
+	// meshi's own successful inspection: neither history nor audit
+	rec.Reset()
+	if err := c.Get(ctx, client.ObjectKeyFromObject(h), &stored); err != nil {
+		t.Fatal(err)
+	}
+	req := &v1alpha1.OperationRequest{ID: "0000000000000003", Action: v1alpha1.ActionInspect, RequestedBy: RequestedBy, RequestedAt: time.Now().Truncate(time.Second)}
+	stored.Annotations = map[string]string{v1alpha1.AnnotationOperation: req.String()}
+	if err := c.Update(ctx, &stored); err != nil {
+		t.Fatal(err)
+	}
+	started := metav1.Now()
+	if _, err := r.finish(ctx, &stored, req.String(), req, &started, outcome{message: "inspected"}); err != nil {
+		t.Fatal(err)
+	}
+	if evs := rec.Events(); len(evs) != 0 {
+		t.Errorf("audit events of meshi's own inspection: %+v", evs)
 	}
 }
 

@@ -304,6 +304,7 @@ var apiRoutes = []route{
 	apiRoute(http.MethodPatch, "/api/v1/hosts/{namespace}/{name}", authz.HostsUpdate, func(s *Server) apiHandler { return s.handlePatchHost }),
 	apiRoute(http.MethodDelete, "/api/v1/hosts/{namespace}/{name}", authz.HostsDelete, func(s *Server) apiHandler { return s.handleDeleteHost }),
 	apiRoute(http.MethodPost, "/api/v1/hosts/{namespace}/{name}/actions", authz.HostsOperate, func(s *Server) apiHandler { return s.handleAction }),
+	apiRoute(http.MethodDelete, "/api/v1/hosts/{namespace}/{name}/actions/{id}", authz.HostsOperate, func(s *Server) apiHandler { return s.handleCancelOperation }),
 	apiRoute(http.MethodPost, "/api/v1/hosts/{namespace}/{name}/archive", authz.HostsUpdate, func(s *Server) apiHandler { return s.handleArchiveHost }),
 	apiRoute(http.MethodDelete, "/api/v1/hosts/{namespace}/{name}/archive", authz.HostsUpdate, func(s *Server) apiHandler { return s.handleRestoreHost }),
 	apiRoute(http.MethodGet, "/api/v1/events", authz.InventoryRead, func(s *Server) apiHandler { return s.handleEvents }),

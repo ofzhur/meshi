@@ -620,12 +620,32 @@ A DetailField:
 |---|---|---|---|
 | `id` | string | required | The operation request's ID. |
 | `action` | string | required | `refresh`, `inspect`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset` or `set-rdns`. |
-| `state` | string | required; `Pending`, `Running`, `Succeeded` or `Failed` | Where the operation is. `Pending`: not started, or put back: it waits while the account is paused, and a `refresh`, power or `set-rdns` operation that hit the provider's rate limit runs again 5 minutes later; the message says which. `Running`: running. `Succeeded`, `Failed`: done; `Failed` also for a request that was withdrawn (`cancelled: ...`) or interrupted (`interrupted: ...`, see [the operation annotation](#meshizhurkodeoperation)). |
+| `state` | string | required; `Pending`, `Running`, `Succeeded` or `Failed` | Where the operation is. `Pending`: not started, or put back: it waits while the account is paused, and a `refresh`, power or `set-rdns` operation that hit the provider's rate limit runs again 5 minutes later; the message says which. `Running`: running; an operation of several steps stays `Running` from its first step to its end, between its steps, while a step waits (also for the rate limit) and through its cleanup. `Succeeded`, `Failed`: done; `Failed` also for a request that was cancelled (`cancelled: ...`) or interrupted (`interrupted: ...`, see [the operation annotation](#meshizhurkodeoperation)), and for an operation of several steps that cleaned up. |
 | `message` | string | | What happened; the error when it failed. |
 | `requestedBy` | string | | Who asked: the name of the person or token that asked through the API (`user:alice`, `user:github-octocat`, `token:admin`, `proxy:alice@example.com` in auth mode `none` behind a proxy that names people, `anonymous` without one), `meshi` for the requests meshi makes by itself, or the note of a request written with kubectl. Hosts operated before this version show the role alone (`admin`). |
 | `requestedAt` | time | | When it was asked for. |
 | `startedAt` | time | | When it started. |
 | `finishedAt` | time | | When it finished. |
+| `params` | map of strings | at most 16 | The request's parameters, copied when the operation started, so that its cleanup, history and audit have them after the request is gone. Never a secret. |
+| `force` | boolean | | The request's `force`, copied when the operation started. |
+| `step` | string | at most 64 characters; a lower-case letter, then lower-case letters, digits and `-` | An operation of several steps only: its step, forward or of its cleanup; when it ended, the step it ended at. |
+| `stepStartedAt` | time | | An operation of several steps only: when the current step recorded its start, before it did anything. Cleared when the step ends, or when the provider refused it for its rate limit; it stays while the step looks again, so the step's next run resumes it by its rule. A meshi that finds it set after a restart did not see the step end; the step's resume rule says what happens ([the operation annotation](#meshizhurkodeoperation)). |
+| `started` | list of strings | at most 32, each at most 64 characters | An operation of several steps only: the forward steps that recorded their start, each once, in order. The action's cleanup reads them. |
+| `checkpoint` | string | at most 65536 characters | An operation of several steps only: what the action keeps of its progress, as JSON only it reads; never a secret. Emptied when the operation ends. |
+| `progress` | string | at most 1024 characters | An operation of several steps only: the last progress line a step wrote, or why a step waits; never a secret. Emptied when the operation ends: `message` says how it ended. |
+| `cleanup` | [OperationCleanup](#operationcleanup) | | An operation of several steps only: its cleanup, once its forward steps ended without success. |
+
+No action has several steps yet; the step fields are there for those to
+come.
+
+#### OperationCleanup
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `reason` | string | required; `Failed`, `TimedOut`, `Cancelled`, `Archived` or `Interrupted` | Why the forward steps ended: a step failed; a step or the operation ran over its limit; the request was removed or replaced by another; the host was archived; meshi stopped during a step that can neither run again nor check whether it went through. |
+| `message` | string | at most 4096 characters | How the forward steps ended. The operation's final message begins with it. |
+| `steps` | list of strings | at most 16 | The cleanup's steps, chosen from the steps that started. |
+| `startedAt` | time | | When the cleanup started. It may take 30 minutes; a step that fails runs again each minute until then. |
 
 ### InspectionStatus
 
@@ -1324,14 +1344,43 @@ lost its connection to the API server while the reboot ran, after it
 may have reached the provider; check the server and ask again if it is
 still needed` (`startedAt` kept), and the annotation is removed.
 
-Removing the annotation withdraws a request that has not run:
-`status.lastOperation` becomes `Failed` with `cancelled: the request
-was removed before the operation ran`, and the host gets an
-`OperationFailed` warning event. This cancels a request that waits for
-its paused account or after a rate limit. An operation that is running
-runs to its end; one left `Running` by a meshi that stopped ends
-`Failed` with `interrupted: the request was removed while the
-operation ran and meshi was stopped; how it went is unknown`.
+An operation of several steps keeps its annotation until it ends, and
+records each step in `status.lastOperation` before the step does
+anything. After a restart it resumes at that step, by the step's rule:
+a step that is safe to repeat runs again; a step that can check whether
+it went through checks first, and goes on, or runs again, or (when the
+check cannot tell) ends the operation as interrupted; a step that can
+do neither ends it with `interrupted: meshi stopped during <step> of
+<action>, after it may have reached the ISP`. An operation that ends
+without success runs its cleanup for the steps that started, then ends
+`Failed` with a message that ends in `; cleanup: done`, or in `;
+cleanup did not finish at <step> (<why>): <what it leaves>; see
+troubleshooting`.
+
+Removing the annotation cancels:
+
+- A request that has not run ends: `status.lastOperation` becomes
+  `Failed` with `cancelled: the request was removed before the
+  operation ran`, and the host gets an `OperationFailed` warning event.
+  This cancels a request that waits for its paused account or after a
+  rate limit.
+- An operation of several steps stops after the step under way and
+  runs its cleanup (`cancelled: the request was removed while <action>
+  ran`). Writing another request over the annotation does the same
+  (`cancelled: the request was replaced by request <id> while <action>
+  ran`); the new request runs
+  once the cleanup ended. A cleanup is not stopped: a request written
+  during it waits in the annotation until it ended.
+- An operation of one step that is running runs to its end; one left
+  `Running` by a meshi that stopped ends `Failed` with `interrupted:
+  the request was removed while the operation ran and meshi was
+  stopped; how it went is unknown`.
+
+The API's cancel (`DELETE /api/v1/hosts/{namespace}/{name}/actions/{id}`)
+removes the annotation the same way, with the action's permissions
+([API](api.md#hosts)). Archiving a host with kubectl while an operation
+of several steps runs on it ends its forward steps (`archived: the host
+was archived while <action> ran`), and only its cleanup runs.
 
 ### meshi.zhurko.de/ssh-key
 
@@ -1624,7 +1673,7 @@ values ([the chart](helm.md#the-deployment)); `extraArgs` adds more.
 | `--default-namespace` | `default`, or the first of `--watch-namespaces` | the namespace of meshi's accounts and hosts: new accounts that name none go there |
 | `--multi-namespace` | `false` | show namespaces in the UI even while accounts and hosts are in one. Without it, the UI shows them once `--watch-namespaces` names several, or once the accounts and hosts a person may read are in several namespaces. `GET /api/v1/info` reports the result per person as `multiNamespace`. Changes no permission |
 | `--default-sync-interval` | `15m` | the sync interval of accounts that set none; at least `1m` |
-| `--max-concurrent-operations` | `4` | host operations that run at once |
+| `--max-concurrent-operations` | `4` | host operation steps that run at once |
 | `--auth-mode` | `token` | `token`, or `none` (every request is an admin's; only behind an authenticating proxy) |
 | `--tokens-dir` | `/etc/meshi/tokens` | the directory of the shared token files `admin` and `viewer` (auth mode `token`); empty with `--auth-config`: no shared tokens |
 | `--auth-config` | none | the path of [`auth.yaml`](#authyaml); none: shared tokens only. A directory is refused; a missing file means shared tokens only until it appears |
@@ -1666,7 +1715,10 @@ shows a line and says what is never recorded.
 | `requestID` | the request's ID, 16 hexadecimal digits; error pages show it as the reference |
 | `target` | `kind` (`MeshiUser`, `MeshiRoleBinding`, `MeshiSession`, `MeshiAccount`, `MeshiHost`, `Secret`, `Provider`), `namespace`, `name` |
 | `reason` | a code, or the reason a person gave |
-| `details` | more facts, never a secret: `method`, `provider`, `count`, a binding before and after; for `api.write`, a host action's `action`, `force` and `params`, and an account's `sshKey` (`set`, `generated`, `replaced`, `rotated`, `removed`) and `password` (`set`, `replaced`, `removed`) and `account` |
+| `details` | more facts, never a secret: `method`, `provider`, `count`, a binding before and after; for `api.write`, a host action's `action`, `force` and `params`, a cancel's `id` and `action`, and an account's `sshKey` (`set`, `generated`, `replaced`, `rotated`, `removed`) and `password` (`set`, `replaced`, `removed`) and `account`; for `operation.*`, the operation's `action`, `operationID`, `requestedBy`, `force`, `params`, `message`, and `step` and `cleanup` for several steps |
+
+Events that meshi's controllers record (`operation.*`) have no `source`
+and no `requestID`.
 
 | Event | When |
 |---|---|
@@ -1713,6 +1765,18 @@ shows a line and says what is never recorded.
 | `access.denied` | a `403`, and a `404` for a namespace the caller cannot read, with permission, namespace and path; CSRF refusals at most 10 per address and minute, then a count |
 | `api.write` | a write to accounts and hosts, done or not: method, path, target, status. An archive's `reason` is the reason the person gave; a refused one has the error code. For a host action, its `action`, `force` and `params` in `details`. For an account's inspection, `sshKey` (`set`, `generated`, `replaced`, `removed`) and `password` (`set`, `replaced`, `removed`) in `details`, never a value, and `account` (its namespace and name) when it is created with inspection settings. A new key (`POST .../ssh-key`) records `sshKey: rotated` when it replaced the key in `<name>-ssh`, else `sshKey: generated`. |
 | `api.read` | a read, with `audit.reads: true` only |
+| `operation.succeeded` | an operation on a host went through; recorded by the host controller (actor `meshi:host-controller`, kind `System`) when the host's history gets the entry, so not for meshi's own `refresh` and `inspect` |
+| `operation.failed` | an operation failed, was refused or was interrupted; for meshi's own requests, only the first of failures that repeat |
+| `operation.cancelled` | an operation was cancelled, or a waiting request withdrawn |
+
+`operation.*` events name the host as `target` and never the requester
+as the actor: a kubectl request's `requestedBy` is not checked.
+`details.message` has the operation's message, cut to 256 characters.
+For an operation of several steps, `details.step` is the step it ended
+at and `details.cleanup` how its cleanup went: `none` (it succeeded),
+`done`, `did not finish at <step>`, `did not start` (the action's
+cleanup named steps it does not have, or too many) or `unknown action`
+(the action no longer runs in steps, as after a downgrade).
 
 ## Metrics
 

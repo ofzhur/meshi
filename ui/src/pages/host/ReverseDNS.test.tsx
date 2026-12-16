@@ -5,6 +5,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { checkPTRName, firstAddress, groupPTRs, isCloudDefaultPTR } from '../../lib/rdns';
+import { ONE_STEP } from '../../test/fixtures';
 import { createMockState, mutations, takeUpOperation, VIEWER_TOKEN } from '../../test/mockApi';
 import { renderApp } from '../../test/render';
 
@@ -277,6 +278,7 @@ describe('the reverse DNS dialog', () => {
     // Meanwhile another request was made (by someone else, or with
     // kubectl): the API refuses with a conflict.
     state.operationRequests['default/robot-main-2345678'] = {
+      ...ONE_STEP,
       id: 'op-elsewhere',
       action: 'refresh',
       state: 'Pending',

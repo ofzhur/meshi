@@ -207,7 +207,12 @@ session routes); unknown JSON fields are `400`.
     "requestedBy": "token:admin",
     "requestedAt": "2026-12-12T10:01:00Z",
     "startedAt": "2026-12-12T10:01:01Z",
-    "finishedAt": "2026-12-12T10:01:04Z"
+    "finishedAt": "2026-12-12T10:01:04Z",
+    "step": "",
+    "stepIndex": 0,
+    "stepCount": 0,
+    "progress": "",
+    "cleanup": false
   },
   "archive": null,
   "historyAt": "2026-12-12T10:01:04Z",
@@ -262,7 +267,9 @@ session routes); unknown JSON fields are `400`.
 - `lastOperation` is the last operation asked of the host. A request
   the host controller has not taken up yet shows here at once, as
   `Pending` ([actions](#hosts)), although the host's
-  `status.lastOperation` still holds the operation before it.
+  `status.lastOperation` still holds the operation before it. While an
+  operation of several steps is under way, forward or cleaning up, it
+  shows that operation, not a request written meanwhile.
 - `phase`: `Archived`, `Missing`, `Claimed`, `Maintenance`, `Pending`,
   `Available` ([phase](reference.md#phase)).
 - `power`: `on`, `off`, `unknown`.
@@ -480,7 +487,7 @@ one; one the caller cannot read counts nothing).
 | `POST /api/v1/accounts` | `accounts.write` | AccountCreate | `201` Account |
 | `GET /api/v1/accounts/{namespace}/{name}` | `inventory.read` | | Account |
 | `PATCH /api/v1/accounts/{namespace}/{name}` | `accounts.write` | AccountPatch | Account |
-| `DELETE /api/v1/accounts/{namespace}/{name}` | `accounts.write` | | `204`; its hosts go with it, archived ones stay; `409` when one is claimed |
+| `DELETE /api/v1/accounts/{namespace}/{name}` | `accounts.write` | | `204`; its hosts go with it, archived ones stay; `409` when one is claimed, or while one of them, archived ones included, has an operation of several steps under way or requested |
 | `POST /api/v1/accounts/{namespace}/{name}/sync` | `accounts.sync` | | `202` Account; sets the sync-requested annotation |
 | `POST /api/v1/accounts/{namespace}/{name}/ssh-key` | `accounts.write` | | Account; a new SSH key meshi makes ([below](#a-new-ssh-key)) |
 
@@ -637,8 +644,9 @@ in by key: meshi removes nothing from them
 | `GET /api/v1/hosts?namespace=&account=&phase=&provider=&location=&power=&q=&selector=` | `inventory.read` | | `{"items": [Host], "total": n}` |
 | `GET /api/v1/hosts/{namespace}/{name}` | `inventory.read` | | HostDetail |
 | `PATCH /api/v1/hosts/{namespace}/{name}` | `hosts.update` | HostPatch | HostDetail |
-| `DELETE /api/v1/hosts/{namespace}/{name}` | `hosts.delete` | | `204`; `409` when claimed |
+| `DELETE /api/v1/hosts/{namespace}/{name}` | `hosts.delete` | | `204`; `409` when claimed, or while an operation of several steps is under way or requested |
 | `POST /api/v1/hosts/{namespace}/{name}/actions` | `hosts.operate`; `hosts.update` too for `set-rdns`; `hosts.force` too with `force` | Action | `202` `{"operation": Operation}` |
+| `DELETE /api/v1/hosts/{namespace}/{name}/actions/{id}` | `hosts.operate`; and what the action needs besides (`hosts.update` for `set-rdns`) | | `202` `{"operation": Operation}`, as it stood; `404` when the host has no request of that ID; `409` for a cleanup, or a running operation of one step |
 | `POST /api/v1/hosts/{namespace}/{name}/archive` | `hosts.update` | `{"reason": "..."}`, optional | HostDetail |
 | `DELETE /api/v1/hosts/{namespace}/{name}/archive` | `hosts.update` | | HostDetail |
 
@@ -710,7 +718,8 @@ is read again and checked again. The `api.write` audit event has the
 reason as its `reason`. It answers:
 
 - `409` when the host is claimed, has an operation request that is not
-  done yet, or is archived already,
+  done yet, cleans up after an operation of several steps (`... is
+  cleaning up after <action>; wait for it`), or is archived already,
 - `422` when the reason is too long,
 - `500` when the cluster's MeshiHost CRD is older than meshi and does
   not know `spec.archive` (upgrade the CRDs).
@@ -769,6 +778,8 @@ read: that event has only the method, path and status. It answers:
 
 - `409` when the host has an operation request that is not done yet
   (the annotation is there),
+- `409` while the host cleans up after an operation of several steps
+  (`... is cleaning up after <action>; wait for it`),
 - `409` when the host is archived,
 - `409` for a power action on a claimed host without `force`,
 - `409` when the host's account does not exist (`... is not there;
@@ -783,8 +794,19 @@ Operation:
 
 ```json
 {"id": "6f1c0f3e9b2a4d1e", "action": "reboot", "state": "Pending", "message": "",
- "requestedBy": "token:admin", "requestedAt": "2026-12-12T10:01:00Z", "startedAt": null, "finishedAt": null}
+ "requestedBy": "token:admin", "requestedAt": "2026-12-12T10:01:00Z", "startedAt": null, "finishedAt": null,
+ "step": "", "stepIndex": 0, "stepCount": 0, "progress": "", "cleanup": false}
 ```
+
+`step`, `stepIndex`, `stepCount`, `progress` and `cleanup` are for an
+operation of several steps; no action has several steps yet. `step` is
+the step under way, forward or of its cleanup, or the one it ended at.
+While it runs, `stepIndex` is the step's place (from 1) among the
+action's steps, or among the cleanup's steps while `cleanup` is `true`,
+and `stepCount` how many there are; both are `0` otherwise. `progress`
+is its last progress line while it runs, empty once it ended. The
+checkpoint, the parameters and the started steps of
+`status.lastOperation` are not shown.
 
 From then on the host's `lastOperation` in the API shows the request:
 as in the answer (`Pending`, the same `id`) until the host controller
@@ -794,10 +816,32 @@ too; one that is no valid request shows once the controller records
 it as `Failed`. The host's `status.lastOperation` in Kubernetes has a
 request only once the controller takes it up. A `refresh`, power or
 `set-rdns` operation that hits the provider's rate limit goes back to `Pending`
-and runs again 5 minutes later. Removing the annotation withdraws a
-request: one the controller holds `Pending` ends `Failed` (`cancelled:
-...`); one it never took up is gone, and `lastOperation` shows the
-operation before it again.
+and runs again 5 minutes later. An operation of several steps stays
+`Running` from its first step to its end, through its cleanup.
+
+`DELETE .../actions/{id}` cancels the operation of that ID: it removes
+the request from the annotation, with a patch locked to the host it
+read, after the action's own permission checks: `hosts.operate`, and
+`hosts.update` too for `set-rdns` (`403` otherwise). It does not need
+`hosts.force`, also for a request that had `force`. A request the controller holds `Pending` ends `Failed`
+(`cancelled: ...`); one it never took up is gone, and `lastOperation`
+shows the operation before it again. An operation of several steps
+stops after the step under way and runs its cleanup, then ends
+`Failed`. It answers `202` with the operation as it stood; `404` when
+the host has no request of that ID; `409` when that operation is
+cleaning up (`... its cleanup cannot be cancelled`), or is an operation
+of one step that runs (`<action> is running and runs to its end`). Its
+`api.write` audit event has the `id` and the `action`. Removing the
+annotation with kubectl does the same without meshi's permission
+checks.
+
+Deleting a host, or its account, is `409` while an operation of
+several steps is under way on the host, or requested of it, its
+cleanup included: `<host> has <action> under way; cancel it (Cancel on
+the host page, or remove the meshi.zhurko.de/operation annotation) and
+wait for its cleanup, or wait for it to end`. For an account, every
+host whose `spec.accountRef` names it counts, archived ones too, as
+the cache had them a moment before.
 
 ### `GET /api/v1/events`
 

@@ -101,21 +101,23 @@ func seedHistory(h *v1alpha1.MeshiHost) {
 
 // recordOperation adds the history entry of an operation that ended,
 // unless the history leaves it out (operationEntry) or it repeats the
-// newest entry: a failure of meshi's own refresh or inspection right
+// newest entry: a failure of an operation meshi asked for itself right
 // after the same failure (a server that never lets meshi in would
 // otherwise fill the history within days). Any other entry in between
-// ends such a run.
-func recordOperation(h *v1alpha1.MeshiHost, opReq *v1alpha1.OperationRequest, state v1alpha1.OperationState, msg string, now time.Time) {
+// ends such a run. It says whether it added the entry: the operation's
+// audit event is recorded exactly then.
+func recordOperation(h *v1alpha1.MeshiHost, opReq *v1alpha1.OperationRequest, state v1alpha1.OperationState, msg string, now time.Time) bool {
 	e, ok := operationEntry(opReq, state, msg, now)
 	if !ok || repeatsAutomaticFailure(h.Status.History, e) {
-		return
+		return false
 	}
 	v1alpha1.AppendHistory(h, e)
+	return true
 }
 
 // repeatsAutomaticFailure says whether e, an operation entry, is a
-// failure of meshi's own refresh or inspection whose history ends with a
-// failure of the same action, asked by meshi too.
+// failure of an operation meshi asked for itself whose history ends with
+// a failure of the same action, asked by meshi too.
 func repeatsAutomaticFailure(hist []v1alpha1.HistoryEntry, e v1alpha1.HistoryEntry) bool {
 	if len(hist) == 0 || !automaticFailure(e) {
 		return false
@@ -124,9 +126,10 @@ func repeatsAutomaticFailure(hist []v1alpha1.HistoryEntry, e v1alpha1.HistoryEnt
 	return last.Type == v1alpha1.HistoryOperation && automaticFailure(last) && last.Action == e.Action
 }
 
+// automaticFailure says whether e is the failure of an operation meshi
+// asked for itself, whatever its action (refresh and inspect today).
 func automaticFailure(e v1alpha1.HistoryEntry) bool {
-	return e.By == RequestedBy && e.State == string(v1alpha1.OperationFailed) &&
-		(e.Action == v1alpha1.ActionRefresh || e.Action == v1alpha1.ActionInspect)
+	return e.By == RequestedBy && e.State == string(v1alpha1.OperationFailed)
 }
 
 // operationEntry is the history entry of an operation that ended; false

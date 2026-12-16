@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { applyHostEvent } from '../../api/live';
 import { toHost } from '../../api/queries';
 import type { PermissionMap, Session } from '../../api/types';
+import { ONE_STEP } from '../../test/fixtures';
 import { createMockState, mutations, oneNamespaceState, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { TOTP_CODE } from '../../test/mockAuth';
 import { renderApp } from '../../test/render';
@@ -394,6 +395,7 @@ describe('hosts page', () => {
     // Asked for elsewhere (another tab, another user, kubectl): the API shows it.
     const state = createMockState();
     state.operationRequests['default/robot-main-2345678'] = {
+      ...ONE_STEP,
       id: '0123456789abcdef',
       action: 'reboot',
       state: 'Pending',

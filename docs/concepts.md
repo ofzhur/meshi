@@ -324,6 +324,7 @@ stateDiagram-v2
   [*] --> Pending: requested
   Pending --> Running: started
   Running --> Pending: rate limit, again in 5 minutes
+  Running --> Running: next step, or cleanup
   Running --> Succeeded
   Running --> Failed
   Pending --> Failed: refused, malformed or withdrawn
@@ -332,9 +333,9 @@ stateDiagram-v2
 | State | Means |
 |---|---|
 | `Pending` | asked for, not started. The API answers a request with it, and shows it as the host's `lastOperation` at once; the host's `status.lastOperation` shows the request once the host controller takes it up (until then the operation before it). A request on a paused account waits in it, with a message saying so, until the account is resumed; a `refresh`, power or `set-rdns` operation that hit the ISP's rate limit waits in it for 5 minutes and runs again. |
-| `Running` | the host controller is running it; `startedAt` is set |
+| `Running` | the host controller is running it; `startedAt` is set. An operation of several steps stays `Running` from its first step to its end: between its steps, while a step waits (to look again, or for the ISP's rate limit, which does not send it back to `Pending`), and through its cleanup. `step` says which step it is at, `progress` how far it got. |
 | `Succeeded` | it went through; `finishedAt` is set |
-| `Failed` | it did not go through, it was refused, or it was withdrawn or interrupted; `message` says why |
+| `Failed` | it did not go through, it was refused, or it was cancelled or interrupted; `message` says why. An operation of several steps that fails, runs out of time, is cancelled or whose host is archived runs its cleanup first, and its message ends with what the cleanup did. |
 
 The rules:
 
@@ -342,10 +343,15 @@ The rules:
   the API refuses another request (`409`), and `kubectl annotate`
   without `--overwrite` refuses too.
 - **Several hosts at once.** Up to `--max-concurrent-operations` (4 by
-  default) operations run at the same time, each on its own host, and
-  at most two ISP calls of one account at a time.
-- **A time limit.** An operation may take 10 minutes, an SSH
-  inspection 60 seconds of it.
+  default) operation steps run at the same time, each on its own host,
+  and at most two ISP calls of one account at a time. An operation of
+  one step is one step. An operation of several steps holds a worker
+  only while one of its steps runs, not while it waits between them.
+- **A time limit.** An operation of one step may take 10 minutes, an
+  SSH inspection 60 seconds of it. An operation of several steps has a
+  limit for each step (2 minutes unless the action says otherwise) and
+  a deadline for the whole operation. A step or the operation over its
+  limit ends it, and its cleanup runs.
 - **A request is its ID.** When `status.lastOperation` already holds a
   finished operation with the request's ID, the host controller only
   removes the annotation. A new request needs a new ID.
@@ -357,10 +363,24 @@ The rules:
   `reboot` or `reset` may already have reached the ISP, and a second
   one would reboot the server again. It ends `Failed` with a message
   beginning `interrupted:`. Check the server and ask again if it is
-  still needed.
-- **Withdrawing.** Removing the annotation of a request that has not
-  run ends it as `Failed` (`cancelled: the request was removed before
-  the operation ran`). An operation that is running runs to its end.
+  still needed. An operation of several steps records each step before
+  it starts it, and resumes at that step: a step that is safe to repeat
+  runs again, a step that can check whether it went through checks
+  first, and a step that can do neither ends the operation as
+  interrupted and runs its cleanup.
+- **Cancelling.** Cancel on the host page, the API's `DELETE
+  /api/v1/hosts/{namespace}/{name}/actions/{id}`, or removing the
+  annotation with kubectl cancels an operation. A request that has not
+  run ends as `Failed` (`cancelled: the request was removed before the
+  operation ran`). An operation of several steps stops after the step
+  under way, runs its cleanup and ends as `Failed` with a message
+  beginning `cancelled:`. A running operation of one step runs to its
+  end, and a cleanup cannot be cancelled. Writing another request over
+  the annotation with `--overwrite` cancels the same way; the new
+  request runs after the cleanup.
+- **Paused accounts.** A paused account starts no operations: a
+  request waits in `Pending`. An operation of several steps that has
+  started goes on to its end, or to its cleanup; Cancel stops it.
 - **Checks.** The host's account must exist; a power action on a
   `Claimed` host needs `force`; `inspect` needs inspection settings on
   the account and an IPv4 address on the host; `refresh` needs the
@@ -372,8 +392,12 @@ The rules:
   checked by the host controller and ends as `Failed` with a message.
 - **Permissions.** The API checks each action's permission:
   `hosts.operate` for every action, and `hosts.update` too for
-  `set-rdns`. A request written with kubectl bypasses meshi's
-  authorization: whoever may patch the host may ask for any action.
+  `set-rdns`. Cancelling an operation needs `hosts.operate` and the
+  action's own permission (`hosts.update` too for `set-rdns`), not
+  `hosts.force`, also for a request that had `force`. A request
+  written or removed with kubectl bypasses
+  meshi's authorization: whoever may patch the host may ask for any
+  action, and cancel any.
 
 ### Requests meshi makes by itself
 
@@ -466,8 +490,9 @@ both: at every sync the account's value replaces the host's.
   Kubernetes garbage collector delete its hosts. Archived hosts have
   no owner and stay, with their record and history; the UI and the
   API show their account as deleted. The API and the UI refuse to
-  delete an account while one of its hosts is claimed (`409`);
-  kubectl does not check.
+  delete an account while one of its hosts is claimed, or while one of
+  its hosts, archived ones included, has an operation of several steps
+  under way or requested (`409`); kubectl does not check.
 - The Secrets the API or the UI created for an account
   (`<account>-credentials`, `<account>-ssh`, `<account>-ssh-password`, labeled
   `meshi.zhurko.de/managed-by: meshi` and `meshi.zhurko.de/account`)
@@ -480,7 +505,10 @@ both: at every sync the account's value replaces the host's.
   If its account still lists the server, the next sync creates the
   host again, as a new object: `Pending`, without your labels,
   description and maintenance flag, its last operation and its
-  recorded SSH host key. See [hosts](hosts.md#removing-a-host).
+  recorded SSH host key. The API and the UI refuse to delete a host
+  while it is claimed, or while an operation of several steps is under
+  way on it or requested (`409`); kubectl does not check. See
+  [hosts](hosts.md#removing-a-host).
 - meshi puts no finalizers on its objects in step 1; deleting an
   account or a host is not held up by meshi.
 
@@ -517,8 +545,25 @@ both: at every sync the account's value replaces the host's.
   exception is a label whose key the account's `hostLabels` also sets:
   the account's value wins.
 
-The two requests it makes by itself, `refresh` for new hosts and
-`inspect` with `auto`, only read.
+### What meshi does by itself, and when
+
+- **Refresh new hosts.** The sync worker asks for a `refresh` of a host
+  whose details were never read: when it creates the host, and at every
+  sync until a refresh goes through
+  ([requests meshi makes by itself](#requests-meshi-makes-by-itself)).
+  It only reads.
+- **Inspect, with `auto`.** When an account's `spec.inspection.auto` is
+  set, the sync worker asks for an `inspect` of each host that is due.
+  It logs in and only reads.
+- **Clean up after an operation of several steps.** When an operation
+  of several steps that someone asked for fails, runs out of time, is
+  cancelled, or its host is archived, meshi runs that action's cleanup
+  without a new request, and only for the steps that started: it undoes
+  what they left behind. No action has several steps yet.
+
+The two requests it makes by itself only read. The cleanup changes a
+server only after an operation that someone asked for, and only to undo
+what that operation started.
 
 Step 2 changes servers: it boots a host into a rescue system, writes a
 new operating system over its disks and restarts it. It is planned to
