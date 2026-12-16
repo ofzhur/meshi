@@ -7,12 +7,13 @@ SPDX-License-Identifier: Apache-2.0
 # Brand
 
 meshi has a mascot: **Benihime**, a Shiba Inu. At home she is called
-meshi, and the project is named after her. In the UI she runs the
-datacenter's mission control: she watches the servers, presses the
-power buttons, carries the cables to the racks, types at the racks'
-consoles, works from a cloud for the cloud servers, and sleeps on the
-rack when there is nothing to do. She operates everything; the
-operator only has to ask.
+meshi, and the project is named after her, for want of a better idea.
+The name has no other meaning, and no connection to other projects. In
+the UI she runs the datacenter's mission control: she watches the
+servers, presses the power buttons, carries the cables to the racks,
+types at the racks' consoles, works from a cloud for the cloud servers,
+and sleeps on the rack when there is nothing to do. She operates
+everything; the operator only has to ask.
 
 ![Brand board](images/brand-board.png)
 
