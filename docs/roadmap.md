@@ -27,7 +27,7 @@ wait for them:
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
-| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress (reverse DNS, SSH with a password, keys meshi generates, what an inspection records and operations of several steps done) |
+| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 5 of 12 [parts](#the-parts-in-order) done, the acquisition gate next |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
 | [Clusters in the UI](#clusters-in-the-ui) | creating and managing clusters in meshi's UI, once step 2 provisions | planned |
@@ -268,9 +268,10 @@ several steps that survive restarts (below) are done; the rest is not
 built yet. Four changes to the inventory:
 
 - a host becomes `Available` only after meshi has examined the server
-  itself, its **acquisition**, through the ISP's rescue system and SSH,
-  unless meshi is set to treat every host nobody holds as `Available`,
-  as today;
+  itself, its **acquisition**: over SSH on its running system, or
+  through the ISP's rescue system where a person asks for it or the
+  account allows it. An account can keep today's way, where every host
+  nobody holds is `Available`;
 - SSH with a **user and a password**, besides a key, for that
   examination (done: [SSH with a password](#ssh-with-a-password));
 - **installing an operating system** on a host from the UI or the API,
@@ -284,6 +285,27 @@ system and installs also change what step 1 promises ([what meshi never
 does by itself](concepts.md#what-meshi-never-does-by-itself)): a rescue
 system means a restart of the server, and an installation erases its
 disks. Those promises are rewritten together with the code, not before.
+
+### The parts, in order
+
+| Part | Status |
+|---|---|
+| Reverse DNS, and operations that take parameters | done |
+| SSH with a password | done |
+| Keys meshi generates | done |
+| What an inspection records: the maker, model and serial numbers, the firmware, the disks' identities | done |
+| Operations of several steps that survive restarts | done |
+| The acquisition gate, through the running system | next |
+| meshi's key on a server after a password login, where the account allows it | planned |
+| Acquisition through the rescue system, when a person asks for it | planned |
+| Rescue boots by meshi itself for hosts that are off, where the account allows it | planned |
+| OS profiles: ump's published ones and your own | planned |
+| OS installs without a cluster: the install, the hold and its release, the record | planned |
+| Erasing the disks on release | planned |
+
+Everything ump adds for these parts is merged on its main branch, and no
+release of ump has it yet. The installs also need ump's rescue image
+from there, which is published as version 2026.12.16.
 
 ### Acquisition before `Available`
 
@@ -304,14 +326,19 @@ What changes:
 
 - **A gate.** A host is `Available` only once it is acquired: meshi has
   logged in to the server, recorded its hardware and its host key, and
-  found nothing that rules it out. Until then it stays `Pending`, or in
-  a phase of its own. Step 2 claims only `Available` hosts, so this gate
+  found nothing that rules it out. Until then it stays `Pending`, with a
+  condition that says why. Step 2 claims only `Available` hosts, so this gate
   decides what clusters get.
 - **A setting.** Acquisition first, or today's way, where every
   described host that nobody has claimed and that is not in maintenance
   is `Available`. Maintenance stays the way to keep a single host out.
-  Whether the setting is per account or for all of meshi is open.
-- **Through the rescue system.** meshi arms the ISP's rescue system
+  The setting is per account, and an account without it keeps today's
+  way; accounts added through the UI or the API start with it on.
+- **Through the running system.** meshi logs in as root with the
+  account's key or password, as `inspect` does, without a restart. This
+  is the usual way.
+- **Through the rescue system**, for servers meshi cannot log in to.
+  meshi arms the ISP's rescue system
   with ump's `Rescue`, which Hetzner Robot and Cloud offer, restarts
   the server, logs in over SSH, collects, disarms the rescue system and
   boots the server back into its own system. ump's `EnableRescue` only
@@ -330,8 +357,6 @@ What changes:
   acquisition mode adds the BMC (IPMI: its presence, MAC and IP
   address, not the whole `ipmitool lan print`) and a health summary
   per disk.
-  Whether a login to the running system, as `inspect` does today
-  without a restart, may acquire a host too is open.
 
 Design points and risks:
 
@@ -343,8 +368,10 @@ Design points and risks:
   request and touches no rescue system ([what meshi never does by
   itself](concepts.md#what-meshi-never-does-by-itself), [safety
   rails](security.md#operations-blast-radius-and-safety-rails)).
-  Whether acquisition boots a rescue system by itself, or only on
-  request with the confirmation the UI asks for `reset`, is open.
+  So acquisition boots a rescue system only when a person asks for it
+  and types the host's object name, as for `reset`. An account can let
+  meshi do it by itself, and then only for hosts that are off and not in
+  maintenance.
 - **Changes at the ISP.** When it arms a rescue system with a key, ump
   first registers the key in the Robot account or the Cloud project,
   and the ISP keeps it there
@@ -369,10 +396,11 @@ Design points and risks:
   Robot reports its fingerprints when it arms one, so meshi can check
   them; Hetzner Cloud reports none, so that login trusts whatever key
   answers first. The key recorded for the installed system stays apart.
-- **Hosts that exist.** If the phase rule changes, every `Available`
-  host becomes `Pending` again. Hosts that are `Available` at the
-  upgrade count as acquired, or an existing account keeps today's way
-  until someone changes it.
+- **Hosts that exist.** An upgrade changes nothing: existing accounts
+  keep today's way until someone turns acquisition on. Hosts that are
+  `Available` at that moment count as acquired. Claimed, missing and
+  archived hosts and those in maintenance do not: they wait for
+  acquisition once they come back.
 
 ### SSH with a password
 
@@ -446,9 +474,9 @@ What changes:
   and step 2 calls the same code with bootstrap data, so it is built and
   tested once.
 - **The host is held while it installs.** No `MeshiMachine` may claim
-  it then: the install holds it as a consumer, or a phase of its own
-  does. Whether it stays held afterwards, while it runs the new system
-  for you, is open.
+  it then, and it stays held afterwards, while it runs the new system
+  for you, until someone with the right to install releases it. A
+  release keeps the disks unless that person chooses to erase them.
 - **A key meshi makes, where you give none.** Done, through the API
   and the UI ([SSH inspection](accounts.md#1-generate-a-key)): an
   account added with SSH on and no key of your own gets an Ed25519 key
@@ -462,8 +490,8 @@ What changes:
   give.
 - **Guarded more than a reset.** An installation erases every disk
   ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/concepts.md#L150)).
-  It needs more than what `operator` holds for power actions (which
-  right exactly is open); the UI asks for the host's object name typed
+  It needs a permission of its own, `hosts.install`, which `operator`
+  and `admin` hold per namespace; the UI asks for the host's object name typed
   out, as for `reset`; it is refused on a `Claimed` host; and it is recorded
   like every operation, with who asked, when and how it went, on the
   host and in the audit log ([safety
@@ -484,9 +512,9 @@ What changes:
   operation. The image fields the ISP reports matter less then.
 
 What ump adds for it: the installation library meshi can call, already
-on step 2's list. Today the installation lives in ump's command-line
-tool, and the library does not contain it
-([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/library.md#L40-L43)).
+on step 2's list. It is merged on ump's main branch, as `pkg/install`
+([ump](https://github.com/ofzhur/ump/blob/26d538b33e14ce1841291d57cf65607cb600aa86/docs/library.md#the-installation));
+the ump version meshi uses today does not have it yet.
 The server must reach ump's storage for the installer and the image.
 
 ### Reverse DNS
@@ -520,15 +548,20 @@ with its next ump version.
 
 ### Open questions on acquisition and installs
 
-- **The phase**: `Pending` until acquired, with a condition that says
-  why, or a phase of its own?
-- **The setting**: per account, for all of meshi, or both; and its
-  default: acquisition first for new accounts, and today's way for the
-  accounts that exist when meshi is upgraded?
-- **The running system as a way in**: may a login to it, as `inspect`
-  does without a restart, acquire a host, or only a rescue boot?
-- **Rescue by itself**: never, or, where allowed, only for hosts that
-  are off, or that appeared after the setting was turned on?
+Most are answered; what is built from the answers is in [the
+parts](#the-parts-in-order).
+
+- **The phase**: answered: `Pending` until acquired, with a condition
+  `Acquired` that says why.
+- **The setting**: answered: per account. Accounts added through the UI
+  or the API start with acquisition on, which a flag and a chart value
+  can change; accounts that exist at the upgrade, and those from GitOps
+  that do not name it, keep today's way.
+- **The running system as a way in**: answered: a login to it acquires a
+  host, without a restart, and is the usual way.
+- **Rescue by itself**: answered: never, unless the account allows it,
+  and then only for hosts that are off and not in maintenance, claimed
+  or archived.
 - **What acquisition records**: answered for what is recorded.
   Inspections now read the DMI data from `/sys/class/dmi/id` (the
   system's maker, model, serial number and UUID, the board's and the
@@ -537,9 +570,11 @@ with its next ump version.
   runs](accounts.md#what-an-inspection-runs)). The acquisition adds the
   BMC's presence, its MAC and IP address, and a health summary per
   disk (`smartctl`, or `nvme smart-log`), as root only; the script has
-  that mode, which no operation runs yet. The acquisition itself and
-  what rules a host out (a failing disk, fewer disks or less memory
-  than the catalog says) come with the gate.
+  that mode, which no operation runs yet. The acquisition itself comes
+  with the gate. What rules a host out: a disk that reports it is
+  failing, fewer disks than the catalog lists, or less than 95% of the
+  catalog's memory. A person may accept such a host all the same, which
+  is recorded.
 - **Credentials per host**: answered: one user and password per
   account, next to the key ([SSH with a password](#ssh-with-a-password));
   a per-host override only if it is asked for.
@@ -547,15 +582,18 @@ with its next ump version.
   the password; an opt-in per account will put the key meshi generated
   for the account on the server once, recorded in the host's history.
   It is still to come, and only for a key meshi generated.
-- **After a standalone install**: held until someone releases it, or
-  `Available` for clusters at once; who may release it; and does a
-  release erase the disks, as step 2 asks too?
+- **After a standalone install**: answered: held until someone with the
+  right to install releases it; the disks stay as they are unless that
+  person chooses to erase them.
 - **Keys meshi generates**: answered: one Ed25519 key per account, a
   new key only when someone asks for one (**New key…**, `POST
   .../ssh-key`), and no download of the private half: only meshi uses
   it ([SSH inspection](accounts.md#1-generate-a-key)).
-- **Who may install**: `admin` only, or a permission of its own that is
-  given to chosen people per namespace?
+- **Who may install**: answered: a permission of its own,
+  `hosts.install`, held by `operator` and `admin` per namespace.
+- **Attached volumes**: open. An installation erases every whole disk
+  the rescue system sees, so Hetzner Cloud Volumes attached to the
+  server too. Is it enough to say so, or should volumes be left alone?
 
 <a id="next-secrets-in-vault"></a>
 
@@ -746,8 +784,9 @@ clusterctl next to meshi ([Cluster API](cluster-api.md#step-2-a-cluster-from-the
   one cluster can take its control plane hosts from Hetzner Cloud and
   its workers from Robot. Its nodes then talk over the servers' public
   addresses unless a private network joins them, such as a Robot
-  vSwitch joined to a Cloud Network or the WireGuard mesh ump plans
-  ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/roadmap.md#L95-L109)).
+  vSwitch joined to a Cloud Network or the WireGuard mesh over ump's
+  private networks
+  ([ump](https://github.com/ofzhur/ump/blob/main/docs/networks.md#mesh-roles)).
 - **`MeshiMachine`**: one machine. Once the cluster's infrastructure is
   ready and the machine's bootstrap data is written, as the contract's
   reference workflow describes
