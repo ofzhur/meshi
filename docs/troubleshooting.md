@@ -154,8 +154,9 @@ condition's reason says which case it is:
 
 #### The account is paused
 
-Reason `Paused`. Paused accounts do not sync. Set `spec.paused` to
-`false`, or choose **Resume** on the account in the UI
+Reason `Paused`. Paused accounts do not sync and start no operations;
+an operation of several steps that started goes on. Set `spec.paused`
+to `false`, or choose **Resume** on the account in the UI
 ([pausing](accounts.md#pausing-an-account)).
 
 #### Bad credentials (HTTP 401)
@@ -291,8 +292,8 @@ its first `refresh` has not gone through. Look at the host's
 |---|---|---|
 | `lastOperation` is a `refresh` in state `Pending` whose message says it hit the provider's rate limit and runs again in 5m0s | A Robot account's first sync: it refreshes every new host, about three requests each, and a large account runs over the 200 an hour. | Wait: the refresh runs again every 5 minutes until it gets through, and a large account settles within an hour or two. A long `syncInterval` at first leaves the budget to the refreshes ([accounts](accounts.md#rate-limit-and-sync-interval)). |
 | `lastOperation` is a `refresh` in state `Failed`, with another message | The provider refused the refresh: see [an operation failed](#an-operation-failed). | Fix the cause, then request a refresh (UI, API or annotation) or wait for the next sync. |
-| `lastOperation` is a `refresh` in state `Pending`, saying the account is paused | Operations of a paused account wait. | Resume the account. |
-| The host's `meshi.zhurko.de/operation` annotation holds a `refresh`, and `lastOperation` does not show it yet or shows it `Running` for long | The host controller is busy with other operations (`--max-concurrent-operations`, 4 by default, and at most 2 ISP calls per account at once), or it is not running. | Wait for the queue; check that meshi's leader runs ([an operation stays Pending](#an-operation-stays-pending)). |
+| `lastOperation` is a `refresh` in state `Pending`, saying the account is paused | A paused account starts no operations. | Resume the account. |
+| The host's `meshi.zhurko.de/operation` annotation holds a `refresh`, and `lastOperation` does not show it yet or shows it `Running` for long | The host controller is busy with other operation steps (`--max-concurrent-operations`, 4 by default, steps at once, and at most 2 ISP calls per account at once), or it is not running. | Wait for the queue; check that meshi's leader runs ([an operation stays Pending](#an-operation-stays-pending)). |
 | No `lastOperation` and no operation annotation | No sync has requested a refresh yet. | Check that the account is `Synced`; check meshi's log. |
 
 ### Hosts are Missing
@@ -323,7 +324,7 @@ A claimed host cannot be archived, nor deleted through the API
 | A host is gone from the hosts page | It was archived. | The summary's `N archived` leads to the archive; its page says who archived it and why. **Restore** brings it back. |
 | `409` `conflict`, `... is archived: meshi runs no operations on archived hosts; restore it first` | An action on an archived host. | Restore it first, if you mean it. |
 | An operation by annotation ends `Failed` with `the host is archived` | The same, asked with kubectl. | Restore it first. |
-| `409` `conflict` when archiving | The host is claimed, has an operation request that is not done yet, or is archived already. | Wait for the operation; a claimed host must be released first. |
+| `409` `conflict` when archiving | The host is claimed, has an operation request that is not done yet, cleans up after an operation of several steps that was cancelled (`is cleaning up after <action>; wait for it`), or is archived already. | Wait for the operation or its cleanup; a claimed host must be released first. |
 | `500`, `... does not know spec.archive; upgrade meshi's CRDs` | The cluster's MeshiHost CRD is older than meshi. | Apply the CRDs of meshi's version ([upgrade](install.md#crds-and-new-fields)). |
 | `Not counted: N archived hosts the ISP still lists` | Archived servers the ISP still lists: a cancelled Robot server until its term ends, or one nobody cancelled. | Check them at the ISP; the ISP may still bill them. |
 | The account of an archived host shows `deleted` | Its account was deleted; the archived host stayed. | Nothing; delete the host when you no longer need its record. |
@@ -440,8 +441,13 @@ no interval makes a whole listing fit, and some hosts keep showing
 |---|---|---|
 | `409` `conflict`, an operation is not done yet | The host has an operation request that is not done (its `meshi.zhurko.de/operation` annotation is there), running or waiting. | Wait until the annotation is gone; `status.lastOperation` then shows the outcome. |
 | `409` `conflict`, the host is claimed | A power operation on a host a cluster machine holds. | Make sure you mean it, then send `"force": true`. |
-| `409` `conflict`, the account is paused | Paused accounts run no operations. | Resume the account. |
-| `409` `conflict`, the host is archived | Archived hosts run no operations. | Restore the host first. |
+| `409` `conflict`, the account is paused | Paused accounts start no operations. | Resume the account. |
+| `409` `conflict`, the host is archived | Archived hosts start no operations. | Restore the host first. |
+| `409` `conflict`, `is cleaning up after <action>; wait for it` | The host runs the cleanup of an operation of several steps that was cancelled (its request is gone). It takes no other request, and is not archived, until the cleanup ended. While one that failed or ran out of time cleans up, its request is still there, and the refusal is the one for a request that is not done yet. | Wait; `lastOperation` shows the cleanup's step and progress. |
+| `409` `conflict` on a delete, `has <action> under way; cancel it ...` | An operation of several steps is under way on the host, or on a host of the account (archived ones too), or requested; its cleanup needs the host and the account's credentials. | Cancel it (Cancel on the host page) and wait for its cleanup, or wait for it to end; then delete. |
+| `409` `conflict` on a cancel, `its cleanup cannot be cancelled` | The operation is cleaning up already. | Wait for the cleanup to end. |
+| `409` `conflict` on a cancel, `is running and runs to its end` | An operation of one step that runs cannot be stopped. | Wait for it; `lastOperation` shows how it went. |
+| `404` `not_found` on a cancel, `has no operation request <id>` | The operation ended meanwhile, or the ID is not the one in the host's annotation. | Read the host again; cancel the request it shows. |
 | `409` `conflict`, the account `is not there; nothing can run its operations` | The host's account does not exist (a host created by hand, or one whose account is being deleted). | Delete the host. |
 | `422` `invalid` for `inspect` | The account has no inspection settings. | [Set up SSH inspection](accounts.md#ssh-inspection). |
 | `422` `invalid` for another action | The account's provider lacks the capability (`power` for the power actions, `describe` for `refresh`, `rdns` for `set-rdns`); `status.capabilities` of the account lists what it has. | None within meshi; the provider cannot do it. |
@@ -468,14 +474,19 @@ $ kubectl -n default get mhost robot-main-2345678 \
   `refresh hit the provider's rate limit (...): the operation runs
   again in 5m0s`; it runs again by itself ([rate limits](#rate-limits)).
 - **Others are ahead of it:** at most `--max-concurrent-operations`
-  (4) operations run at once, and at most two ISP calls per account. A
-  bulk action on many hosts takes its time.
+  (4) operation steps run at once, and at most two ISP calls per
+  account. A bulk action on many hosts takes its time. An operation of
+  several steps holds a worker only while one of its steps runs.
+- **A cleanup runs:** after an operation of several steps that was
+  cancelled or failed, a request written with kubectl waits in the
+  annotation until the cleanup ended; `lastOperation` shows the cleanup
+  meanwhile.
 - **No host controller runs:** meshi is down or has no leader. Check
   `kubectl -n meshi-system get pods,lease` and the log. Requests wait in
   their annotations and run when meshi is back.
 
 To withdraw a request that has not run yet, see
-[hosts](hosts.md#withdrawing-a-request).
+[hosts](hosts.md#cancelling-an-operation).
 
 ### An operation failed
 
@@ -488,7 +499,14 @@ To withdraw a request that has not run yet, see
 | `192.0.2.99 is not one of the host's public addresses (...)` | A `set-rdns` by annotation for an address of another server. | Use one of the addresses the message lists, or one of the host's IPv6 prefix. |
 | `setting the reverse DNS of ... failed: hetzner-cloud: insufficient permissions ...` | The Hetzner Cloud project token has Read permission only. | Use a Read & Write token ([accounts](accounts.md#create-an-api-token)), or set the entry in the Cloud Console. |
 | `the host is claimed by MeshiMachine default/...: a power action on it needs force` | A power action requested by annotation on a claimed host, without `"force": true`. | Make sure you mean it, then request it again with `force`. |
-| `cancelled: the request was removed before the operation ran` | Someone removed the request's annotation while it waited (a paused account, a rate limit). | Ask again if it is still needed. |
+| `cancelled: the request was removed before the operation ran` | Someone cancelled the request, or removed its annotation, while it waited (a paused account, a rate limit). | Ask again if it is still needed. |
+| `cancelled: the request was removed while <action> ran`, `cancelled: the request was replaced by request <id> while <action> ran` | An operation of several steps was cancelled, or another request was written over it. It stopped after its step and cleaned up. | Ask again if it is still needed; a request written over it runs after the cleanup. |
+| `archived: the host was archived while <action> ran` | The host was archived with kubectl while an operation of several steps ran; it only cleaned up. | Restore the host and ask again if it is still needed. |
+| `interrupted: meshi stopped during <step> of <action>, after it may have reached the ISP` | meshi stopped during a step of an operation of several steps that is neither safe to repeat nor can check whether it went through, or whose check could not tell (`..., and its check cannot tell whether it went through`). It cleaned up. | Look at the server; ask again if needed. |
+| `<step> of <action> did not finish within <limit>`, `<action> did not finish within <deadline>` | A step of an operation of several steps, or the whole operation, ran over its limit. It cleaned up. | Check the server at the ISP, then retry. |
+| `<step> of <action> failed: ...` | A step of an operation of several steps failed; the rest of the message is the error. It cleaned up. | Fix the cause, then retry. |
+| ends in `; cleanup: done` | An operation of several steps ended without success, and its cleanup undid what its steps had started. | Act on the first part of the message. |
+| ends in `; cleanup did not finish at <step> (<why>): <what it leaves>; see troubleshooting` | The cleanup could not finish: a step failed until the cleanup's 30 minutes ran out, the account was deleted (`meshiaccount ... does not exist`), or its check could not tell. The message says what it leaves behind on the server or at the ISP. | Undo what it names by hand, at the ISP or on the server, then ask again if needed. |
 | `the host is archived: meshi runs no operations on archived hosts; restore it first` | A request by annotation on an archived host. | Restore the host first ([archiving a host](hosts.md#archiving-a-host)). |
 | `interrupted: meshi stopped or lost its connection to the API server while the reboot ran, after it may have reached the provider; ...` | meshi stopped (an upgrade, a new leader, a crash) or could not record the outcome while a `reboot` or `reset` ran. meshi does not send these twice. | Look at the server; ask again if it did not reboot. |
 | `interrupted: the request was removed while the operation ran and meshi was stopped; how it went is unknown` | The annotation was removed while meshi was down during an operation. | Look at the server; ask again if needed. |
@@ -500,7 +518,7 @@ To withdraw a request that has not run yet, see
 | `the hetzner-robot provider cannot switch the power of servers`, `the ... provider does not manage reverse DNS (capability rdns)` | The account's provider lacks the capability (requested by annotation; the API refuses such a request). | None within meshi. |
 | `the provider of account robot-main cannot be built: ...` | The account is not `Ready`. | See [Ready is False](#ready-is-false). |
 | `meshiaccount default/robot-main does not exist` | The host names an account that is not there: a host created by hand, or one whose account is being deleted. | Delete the host. |
-| `the operation did not finish within 10m0s` | The operation took longer than 10 minutes (an ISP that did not answer, an action that never completed). | Check the server at the ISP, then retry. |
+| `the operation did not finish within 10m0s` | An operation of one step took longer than 10 minutes (an ISP that did not answer, an action that never completed). | Check the server at the ISP, then retry. |
 | An inspection error | See [inspections](#inspections). | |
 
 A refused request changes nothing at the server. A request meshi ran

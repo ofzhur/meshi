@@ -338,6 +338,7 @@ func TestOpenAPISchemas(t *testing.T) {
 		"HostArchive":   HostArchive{},
 		"HistoryEntry":  HistoryEntry{},
 		"PTRRecord":     PTRRecord{},
+		"Operation":     Operation{},
 		"Summary":       Summary{},
 		"HostCounts":    HostCounts{},
 		"Account":       Account{},

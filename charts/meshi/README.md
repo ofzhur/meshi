@@ -238,7 +238,7 @@ bindings in the UI.
 | defaultNamespace | string | `""` | The namespace of meshi's accounts and hosts (`--default-namespace`): the UI and the API put new accounts there, and so do the `accounts` below that name none. Empty: the first of `watchNamespaces`, else `default`. |
 | multiNamespace | bool | `false` | Show namespaces in the UI even while every account and host is in one (`--multi-namespace`): the namespace switcher, the add-account dialog's namespace field and the namespace of each account and host. Without it, the UI shows them once accounts or hosts are in several namespaces, or `watchNamespaces` names several. It changes no permission and nothing meshi watches. |
 | defaultSyncInterval | string | `"15m"` | The sync interval of an account that sets none (`--default-sync-interval`), a Go duration of at least 1m. |
-| maxConcurrentOperations | int | `4` | How many host operations run at once (`--max-concurrent-operations`). |
+| maxConcurrentOperations | int | `4` | How many host operation steps run at once (`--max-concurrent-operations`): an operation of one step is one step; one of several takes a worker only while a step runs. |
 | extraArgs | list | `[]` | Further arguments for meshi, such as `--zap-log-level=debug`. |
 | extraEnv | list | `[]` | Further environment variables of meshi's container. |
 | api.allowedHosts | list | `[]` | Host names the API answers (`--allowed-hosts`), besides the ones the chart adds: the Service's names, `localhost`, `127.0.0.1`, `::1`, the Ingress hosts and the host of `api.auth.publicURL`. A request for another host gets `421`. Host names and IP addresses, without scheme, port or path. |

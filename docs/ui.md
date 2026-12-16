@@ -510,7 +510,10 @@ right ask meshi for an [operation](hosts.md#operations):
   [Hosts](hosts.md#when-an-operation-is-refused) lists the reasons.
 
 The last operation shows the action and its state, who asked and when,
-how long it took and its message:
+how long it took and its message. An operation of several steps also
+shows where it is (`step 2 of 5: copy`, or `cleaning up, 1 of 2:
+disarm` while it cleans up) and its last progress line; no action has
+several steps yet.
 
 | State | Means |
 |---|---|
@@ -518,6 +521,17 @@ how long it took and its message:
 | `Running` | under way, with a spinner. The hosts table shows a spinner next to the host too. |
 | `Succeeded` | done; the message says what was found or done. |
 | `Failed` | did not go through; the message, in red, says why. |
+
+**Cancel…** on the last operation cancels it, for those who may ask
+for its action (`hosts.operate`, and `hosts.update` too for
+`set-rdns`). It is there for a request that waits (`Pending`), and for
+an operation of several steps that runs and does not clean up. The
+dialog says what happens: a waiting request is withdrawn and nothing
+happens at the provider; an operation of several steps stops after its
+current step and runs its cleanup, which cannot be cancelled. A
+running operation of one step has no **Cancel…**: it runs to its end.
+A refusal of the API shows in the dialog
+([cancelling an operation](hosts.md#cancelling-an-operation)).
 
 The page follows the operation as it runs, without a reload ([live
 updates](#live-updates)). A refresh or an inspection that finishes
@@ -607,8 +621,11 @@ brings new provider details and hardware facts with it.
 - **Remove from inventory**: **Delete from inventory**, after you type
   the host's object name. The server is not touched; if the account still
   lists it, the next sync brings the host back as `Pending`, without
-  your labels and description. A claimed host cannot be deleted.
-  To keep the record, archive the host instead.
+  your labels and description. A claimed host cannot be deleted, and
+  neither can a host while an operation of several steps runs on it:
+  the button is off and says why (cancel the operation and wait for
+  its cleanup, or wait for it to end; while it cleans up, wait for the
+  cleanup). To keep the record, archive the host instead.
   [Hosts](hosts.md#removing-a-host) has more.
 
 ![The page of the archived host staging-nbg-1: who archived it, when and why, that the ISP still lists the server, its price and date when it was archived, and Restore](images/ui-archived-host.png)
@@ -704,7 +721,7 @@ namespace. A card shows:
 | `Synced` | the last sync went through |
 | `Sync failing` | the account is ready, but its last sync failed: the error is on the card |
 | `Not ready` | meshi cannot use the account, for example because its Secret is missing or incomplete, or the ISP refused its credentials (HTTP 401): the card says why |
-| `Paused` | no syncs and no operations until it is resumed |
+| `Paused` | no syncs, and no operation starts until it is resumed; one of several steps that has started goes on |
 | `Waiting for first sync` | new; the first sync has not run yet |
 
 [Troubleshooting](troubleshooting.md#accounts) explains each failure.
@@ -722,7 +739,9 @@ permission in the account's namespace:
   with it, and so do the Secrets meshi made for it; the servers at the
   provider are not touched. Its archived hosts stay in the archive, and
   the dialog says how many. While one of its hosts is claimed by a
-  cluster, the API refuses, and the dialog says which host.
+  cluster, or one of its hosts (archived ones too) has an operation of
+  several steps under way, the API refuses, and the dialog shows the
+  refusal with the host.
 
 ### The SSH key
 

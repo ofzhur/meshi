@@ -6,7 +6,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import type { HostDetail } from '../../api/types';
-import { historyEntry } from '../../test/fixtures';
+import { historyEntry, ONE_STEP } from '../../test/fixtures';
 import { createMockState, mutations, oneNamespaceState, takeUpOperation, VIEWER_TOKEN } from '../../test/mockApi';
 import { renderApp } from '../../test/render';
 import { server } from '../../test/server';
@@ -172,6 +172,7 @@ describe('host page', () => {
     // In another tab, by another user or with kubectl: the API shows it.
     const state = createMockState();
     state.operationRequests['default/robot-main-2345678'] = {
+      ...ONE_STEP,
       id: '0123456789abcdef',
       action: 'power-off',
       state: 'Pending',
@@ -384,6 +385,7 @@ describe('host page', () => {
     const h = state.hosts.find((x) => x.name === 'robot-main-2345678');
     if (h) {
       h.lastOperation = {
+        ...ONE_STEP,
         id: 'abc',
         action: 'reboot',
         state: 'Running',
@@ -417,6 +419,7 @@ describe('host page', () => {
     const h = state.hosts.find((x) => x.name === 'robot-main-2345678');
     if (h) {
       h.lastOperation = {
+        ...ONE_STEP,
         id: 'abc',
         action: 'reboot',
         state: 'Running',
@@ -439,6 +442,7 @@ describe('host page', () => {
     const h = state.hosts.find((x) => x.name === 'robot-main-2345679');
     if (h) {
       h.lastOperation = {
+        ...ONE_STEP,
         id: 'def',
         action: 'inspect',
         state: 'Running',
@@ -459,6 +463,7 @@ describe('host page', () => {
     const h = state.hosts.find((x) => x.name === 'robot-main-2345678');
     if (h) {
       h.lastOperation = {
+        ...ONE_STEP,
         id: 'abc',
         action: 'power-off',
         state: 'Failed',
@@ -692,7 +697,7 @@ describe('archiving a host', () => {
 
     robot.consumer = null;
     robot.phase = 'Available';
-    robot.lastOperation = { id: 'op-1', action: 'reboot', state: 'Running', requestedBy: 'token:admin', requestedAt: '2026-12-15T08:00:00Z', startedAt: '2026-12-15T08:00:01Z', finishedAt: null, message: '' };
+    robot.lastOperation = { ...ONE_STEP, id: 'op-1', action: 'reboot', state: 'Running', requestedBy: 'token:admin', requestedAt: '2026-12-15T08:00:00Z', startedAt: '2026-12-15T08:00:01Z', finishedAt: null, message: '' };
     await openHost(ROBOT, { state });
     expect(screen.getByRole('button', { name: 'Archive…' })).toBeDisabled();
   });

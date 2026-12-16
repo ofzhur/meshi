@@ -469,15 +469,17 @@ While an account is paused:
 
 - no sync runs; `Synced` is `False` with the reason `Paused`;
 - its hosts stay as they are: nothing becomes `Missing`;
-- operations wait: the API refuses them (`409`), and a request made by
-  annotation stays `Pending` with a message saying the account is
-  paused, until you resume it or [withdraw
-  it](hosts.md#withdrawing-a-request).
+- no operation starts: the API refuses new requests (`409`), and a
+  request made by annotation stays `Pending` with a message saying the
+  account is paused, until you resume it or [cancel
+  it](hosts.md#cancelling-an-operation);
+- an operation of several steps that has started goes on to its end,
+  or to its cleanup; Cancel on the host page stops it.
 
 Pause an account while you change its credentials at the ISP, during
-ISP maintenance, or to stop all operations on its servers. Set
-`paused` back to `false` (or choose **Resume** on the account in the
-UI) and a sync runs at once.
+ISP maintenance, or to keep meshi from starting operations on its
+servers. Set `paused` back to `false` (or choose **Resume** on the
+account in the UI) and a sync runs at once.
 
 ## Rotating credentials
 
@@ -560,6 +562,14 @@ or **Delete** in the UI, or `DELETE /api/v1/accounts/default/robot-main`.
   claimed by a cluster (`consumerRef`); the message names the host and
   its consumer. kubectl does not check: do not delete such an account
   with it.
+- They refuse too (`409`) while one of its hosts, archived ones
+  included, has an operation of several steps under way or requested:
+  its cleanup needs the account's credentials. Cancel the operation and
+  wait for its cleanup, or wait for it to end; the UI's dialog shows
+  the refusal. The API reads the hosts as they were a moment before, so
+  a request written at that moment can slip through. A kubectl delete
+  of the account ends the cleanup of its hosts at once: it fails with
+  `meshiaccount ... does not exist`.
 - A Secret meshi manages goes with the account. A Secret you created
   stays; delete it yourself.
 - Nothing changes at the ISP: the servers keep running, and the

@@ -1,0 +1,341 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/ispclient"
+)
+
+// This file holds the code of the actions' steps, one entry per action
+// of v1alpha1.Actions and per step of its table entry (lookupAction): a
+// run function and a resume rule for each step, what each cleanup step
+// leaves when it does not finish, and each action's cleanup. The steps of
+// an action of several steps run as stepper.go says (docs/design.md,
+// "Host controller"); the one step of an action of one step runs in one
+// go (run, do, finish).
+
+// lookupAction is the table of actions the controller reads: what each
+// needs and takes, and its steps. A variable, as the API's is, so that
+// the tests can add an action of their own.
+var lookupAction = v1alpha1.LookupAction
+
+// resumeRule says what happens to a step whose start was recorded
+// (status.lastOperation.stepStartedAt) when a reconcile did not see it
+// end: after a restart, a look again, an error.
+type resumeRule int
+
+const (
+	// resumeNone: the step may have reached the ISP and cannot tell;
+	// the forward steps end as Interrupted. The default.
+	resumeNone resumeRule = iota
+	// resumeRepeat: the step is safe to run again (it has no side
+	// effect, or one that does nothing when done twice).
+	resumeRepeat
+	// resumeCheck: the step's check says whether it went through: done
+	// (the step's result), not done (the step runs again) or cannot tell
+	// (as resumeNone).
+	resumeCheck
+	// resumeOwn: the step resumes from its own record in the checkpoint
+	// (as pkg/install's Checkpoint.Started and Phase do).
+	resumeOwn
+)
+
+func (r resumeRule) String() string {
+	switch r {
+	case resumeRepeat:
+		return "Repeat"
+	case resumeCheck:
+		return "Check"
+	case resumeOwn:
+		return "Own"
+	}
+	return "None"
+}
+
+// checkVerdict is what a step's check says of a step that may have gone
+// through.
+type checkVerdict int
+
+const (
+	// checkUnknown: the check cannot tell.
+	checkUnknown checkVerdict = iota
+	// checkDone: the step went through; the check's outcome is the
+	// step's.
+	checkDone
+	// checkNotDone: the step did not go through; it runs again.
+	checkNotDone
+)
+
+// stepCode is the code of a step.
+type stepCode struct {
+	// resume is the step's resume rule. Cleanup steps are never
+	// resumeNone, and only resumeRepeat, resumeCheck and resumeOwn steps
+	// may look again.
+	resume resumeRule
+	// once runs the step of an action of one step: the whole operation,
+	// as run, do and finish call it.
+	once func(r *HostReconciler, ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) outcome
+	// run runs a step of an action of several steps, or a cleanup step,
+	// within the step's limit.
+	run func(ctx context.Context, s *stepRun) stepOutcome
+	// check is a resumeCheck step's check: whether the step went
+	// through, and when it did, the step's outcome.
+	check func(ctx context.Context, s *stepRun) (stepOutcome, checkVerdict)
+	// leaves says, for a cleanup step, what is left when it does not
+	// finish ("the rescue system may still be armed").
+	leaves string
+}
+
+// actionCode is the code of an action.
+type actionCode struct {
+	// steps are the code of its forward steps, by name.
+	steps map[string]stepCode
+	// cleanupSteps are the code of its cleanup steps, by name.
+	cleanupSteps map[string]stepCode
+	// cleanup says which cleanup steps an operation whose forward steps
+	// ended without success runs, in order, from its record: the steps
+	// that started (op.Started) and the checkpoint. Steps never started
+	// need no cleanup, and a step may end the cleanup of the steps
+	// before it. Called once; an empty list ends the operation at once.
+	cleanup func(op *v1alpha1.OperationStatus) []string
+}
+
+// stepsTable is the code of every action. No action of meshi has several
+// steps yet: each has its one step, named after it, which runs in one go.
+var stepsTable = map[string]actionCode{
+	v1alpha1.ActionRefresh:      oneStepCode(v1alpha1.ActionRefresh, resumeRepeat, (*HostReconciler).runRefresh),
+	v1alpha1.ActionInspect:      oneStepCode(v1alpha1.ActionInspect, resumeRepeat, (*HostReconciler).runInspect),
+	v1alpha1.ActionPowerOn:      oneStepCode(v1alpha1.ActionPowerOn, resumeRepeat, (*HostReconciler).runPower),
+	v1alpha1.ActionPowerOff:     oneStepCode(v1alpha1.ActionPowerOff, resumeRepeat, (*HostReconciler).runPower),
+	v1alpha1.ActionPowerOffHard: oneStepCode(v1alpha1.ActionPowerOffHard, resumeRepeat, (*HostReconciler).runPower),
+	// a second reboot or reset would restart the server again
+	v1alpha1.ActionReboot:  oneStepCode(v1alpha1.ActionReboot, resumeNone, (*HostReconciler).runPower),
+	v1alpha1.ActionReset:   oneStepCode(v1alpha1.ActionReset, resumeNone, (*HostReconciler).runPower),
+	v1alpha1.ActionSetRDNS: oneStepCode(v1alpha1.ActionSetRDNS, resumeRepeat, (*HostReconciler).runSetRDNS),
+}
+
+// oneStepCode is the code of an action of one step, named after it.
+func oneStepCode(action string, resume resumeRule, once func(*HostReconciler, context.Context, *v1alpha1.MeshiHost, *v1alpha1.MeshiAccount, *v1alpha1.OperationRequest) outcome) actionCode {
+	return actionCode{steps: map[string]stepCode{action: {resume: resume, once: once}}}
+}
+
+// stepCodeOf is the code of an action's forward step.
+func stepCodeOf(action, step string) (stepCode, bool) {
+	code, ok := stepsTable[action]
+	if !ok {
+		return stepCode{}, false
+	}
+	sc, ok := code.steps[step]
+	return sc, ok
+}
+
+// withProvider runs fn with the account's ump provider.
+func (r *HostReconciler) withProvider(ctx context.Context, acct *v1alpha1.MeshiAccount, fn func(a *ispclient.Account) outcome) outcome {
+	a, err := r.Options.Cache.Get(ctx, acct)
+	if err != nil {
+		return failed(fmt.Errorf("the provider of account %s cannot be built: %w", acct.Name, err))
+	}
+	return fn(a)
+}
+
+func (r *HostReconciler) runRefresh(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, _ *v1alpha1.OperationRequest) outcome {
+	return r.withProvider(ctx, acct, func(a *ispclient.Account) outcome { return r.refresh(ctx, h, a) })
+}
+
+func (r *HostReconciler) runInspect(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, _ *v1alpha1.OperationRequest) outcome {
+	return r.inspect(ctx, h, acct)
+}
+
+func (r *HostReconciler) runPower(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) outcome {
+	return r.withProvider(ctx, acct, func(a *ispclient.Account) outcome { return r.power(ctx, h, a, opReq.Action) })
+}
+
+func (r *HostReconciler) runSetRDNS(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) outcome {
+	return r.withProvider(ctx, acct, func(a *ispclient.Account) outcome { return r.setRDNS(ctx, h, a, opReq.Params) })
+}
+
+// stepRun is what a run of a step of several has: the host, the
+// account, the operation's record and the record callback.
+type stepRun struct {
+	r *HostReconciler
+	// host is the host as the step found it, and after a record as the
+	// API server answered it; read it, never write it.
+	host *v1alpha1.MeshiHost
+	// account is the host's account.
+	account *v1alpha1.MeshiAccount
+	// id, action and step say which operation and step this is; cleaning
+	// that it is a cleanup step.
+	id, action, step string
+	cleaning         bool
+	// resumed says that the step's start was recorded before this run
+	// and no reconcile saw it end (a restart, a look again, an error).
+	resumed bool
+}
+
+// op is the operation's record as the step last read or wrote it.
+func (s *stepRun) op() *v1alpha1.OperationStatus { return s.host.Status.LastOperation }
+
+// checkpoint is the operation's checkpoint as last recorded: the JSON the
+// action keeps of its progress.
+func (s *stepRun) checkpoint() string {
+	if op := s.op(); op != nil {
+		return op.Checkpoint
+	}
+	return ""
+}
+
+// startedAt is when the step recorded its start; zero before its first
+// record.
+func (s *stepRun) startedAt() time.Time {
+	if op := s.op(); op != nil && op.StepStartedAt != nil {
+		return op.StepStartedAt.Time
+	}
+	return time.Time{}
+}
+
+// params are the operation's parameters, as its request had them.
+func (s *stepRun) params() map[string]string {
+	if op := s.op(); op != nil {
+		return op.Params
+	}
+	return nil
+}
+
+// provider is the account's ump provider; its calls go through Do, Read
+// or Change.
+func (s *stepRun) provider(ctx context.Context) (*ispclient.Account, error) {
+	a, err := s.r.Options.Cache.Get(ctx, s.account)
+	if err != nil {
+		return nil, fmt.Errorf("the provider of account %s cannot be built: %w", s.account.Name, err)
+	}
+	return a, nil
+}
+
+// record records, before a side effect, that the step starts it: it sets
+// stepStartedAt (once), adds a forward step to started (once) and writes
+// checkpoint (the whole of it) and the last progress line ("" keeps the
+// one there), locked to a fresh copy of the host. It gives up, and the
+// step must stop before its side effect, when that copy no longer has
+// this operation at this step or, for a forward step, when its request
+// is gone or replaced or the host is archived (errGaveUp); a checkpoint
+// larger than MaxCheckpoint is refused (checkpointError).
+func (s *stepRun) record(ctx context.Context, checkpoint, progress string) error {
+	if len(checkpoint) > MaxCheckpoint {
+		return &checkpointError{step: s.step}
+	}
+	r := s.r
+	fresh, err := r.freshHost(ctx, client.ObjectKeyFromObject(s.host))
+	switch {
+	case apierrors.IsNotFound(err):
+		return fmt.Errorf("%w: the host is gone", errGaveUp)
+	case err != nil:
+		return fmt.Errorf("recording the start of %s: %w", s.step, err)
+	}
+	s.host = fresh
+	now := metav1.NewTime(r.now())
+	gaveUp := false
+	err = patchStatus(ctx, r.patcher(), s.host, func(h *v1alpha1.MeshiHost) {
+		op := h.Status.LastOperation
+		gaveUp = !s.same(h)
+		if gaveUp {
+			return
+		}
+		if op.StepStartedAt == nil {
+			op.StepStartedAt = now.DeepCopy()
+		}
+		if !s.cleaning && !slices.Contains(op.Started, s.step) {
+			op.Started = append(op.Started, s.step)
+		}
+		op.Checkpoint = checkpoint
+		if progress != "" {
+			op.Progress = cutProgress(progress)
+		}
+	})
+	switch {
+	case apierrors.IsNotFound(err):
+		return fmt.Errorf("%w: the host is gone", errGaveUp)
+	case err != nil:
+		return fmt.Errorf("recording the start of %s: %w", s.step, err)
+	case gaveUp:
+		return errGaveUp
+	}
+	return nil
+}
+
+// same says whether h still has this operation at this step, Running,
+// and for a forward step its request and no archive.
+func (s *stepRun) same(h *v1alpha1.MeshiHost) bool {
+	if !sameStep(h.Status.LastOperation, s.id, s.step, s.cleaning) {
+		return false
+	}
+	return s.cleaning || (requestID(h.Annotations[v1alpha1.AnnotationOperation]) == s.id && !isArchived(h))
+}
+
+// sameStep says whether op is the operation id, Running at step, in its
+// cleanup or not.
+func sameStep(op *v1alpha1.OperationStatus, id, step string, cleaning bool) bool {
+	return op != nil && op.ID == id && op.Step == step && op.State == v1alpha1.OperationRunning && (op.Cleanup != nil) == cleaning
+}
+
+// errGaveUp is the error of a record that gave up: the operation was
+// cancelled, its host archived, or it is not at this step any more. The
+// step stops before its side effect.
+var errGaveUp = errors.New("the operation changed while the step ran (its request was removed or replaced, the host was archived, or it ended)")
+
+// checkpointError is a checkpoint larger than MaxCheckpoint.
+type checkpointError struct{ step string }
+
+func (e *checkpointError) Error() string {
+	return fmt.Sprintf("the checkpoint of %s is larger than 64 KiB", e.step)
+}
+
+// cutProgress cuts a progress line to what status.lastOperation.progress
+// takes, on a character boundary.
+func cutProgress(s string) string {
+	return cutBytes(s, maxProgress)
+}
+
+// stepOutcome is how a run of a step ended: one of next, done, after and
+// err. A step's end may write its checkpoint and a progress line.
+type stepOutcome struct {
+	// next is the step to run next: any step of the action, an earlier
+	// one too.
+	next string
+	// done ends the operation: Succeeded, with done's message and status
+	// change (outcome.mutate); for a cleanup step, the step is done.
+	done *outcome
+	// after looks again after this long: the step waits for something
+	// outside meshi and runs again then (resumed).
+	after time.Duration
+	// err is why the step failed.
+	err error
+	// checkpoint, when set, is written with the step's end.
+	checkpoint *string
+	// progress, when not empty, is written with the step's end.
+	progress string
+}
+
+func stepNext(step string) stepOutcome          { return stepOutcome{next: step} }
+func stepDone(out outcome) stepOutcome          { return stepOutcome{done: &out} }
+func stepAgain(after time.Duration) stepOutcome { return stepOutcome{after: after} }
+func stepFailed(err error) stepOutcome          { return stepOutcome{err: err} }
+
+// with sets the checkpoint and the progress line the step's end writes.
+func (o stepOutcome) with(checkpoint, progress string) stepOutcome {
+	o.checkpoint = &checkpoint
+	o.progress = progress
+	return o
+}

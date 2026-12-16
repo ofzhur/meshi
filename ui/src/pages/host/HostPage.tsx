@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { ApiError, errorMessage } from '../../api/client';
 import { useDeleteHost, useHost, usePatchHost } from '../../api/queries';
-import type { HostDetail } from '../../api/types';
+import type { HostDetail, Operation } from '../../api/types';
 import { useAuth } from '../../auth/auth-context';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { Mascot } from '../../components/Mascot';
@@ -18,6 +18,7 @@ import { useToast } from '../../components/ui/toast-context';
 import { AccountLink } from '../../components/AccountLink';
 import { hostTitle, showsObjectName } from '../../lib/host';
 import { hostsListPath, useMultiNamespace, useNamespace, withNamespace } from '../../lib/namespace';
+import { ACTION_LABEL, ACTION_PERMISSION, stepsActive } from '../../lib/status';
 import { ArchivedBanner, ArchivePanel } from './ArchivePanels';
 import { HistoryPanel } from './HistoryPanel';
 import { HostActions } from './HostActions';
@@ -89,6 +90,12 @@ function HostView({ host }: { host: HostDetail }) {
   const canUpdate = can('hosts.update', host.namespace);
   const canDelete = can('hosts.delete', host.namespace);
   const readOnly = !canOperate && !canUpdate && !canDelete;
+  // Cancelling needs hosts.operate and the action's own permission (not
+  // hosts.force, also for a forced request), as the API checks.
+  const canCancel = (op: Operation) => {
+    const own = ACTION_PERMISSION[op.action];
+    return canOperate && (own === null || own === undefined || can(own, host.namespace));
+  };
   const title = hostTitle(host);
   const archived = host.phase === 'Archived';
   // With one namespace in use, the breadcrumb and links leave it out; the
@@ -177,7 +184,7 @@ function HostView({ host }: { host: HostDetail }) {
         </div>
         {host.lastOperation && (
           <div className="mt-3">
-            <OperationStrip op={host.lastOperation} />
+            <OperationStrip host={host} op={host.lastOperation} canCancel={canCancel(host.lastOperation)} />
           </div>
         )}
       </Card>
@@ -225,6 +232,17 @@ function DeleteHostPanel({ host }: { host: HostDetail }) {
   const [ns] = useNamespace();
   // Back where the host was listed: an archived host in the archive.
   const back = host.phase === 'Archived' ? withNamespace('/archive', ns) : hostsListPath();
+  // As the API: a claimed host stays, and so does one whose operation of
+  // several steps is under way (its cleanup needs the host).
+  const op = host.lastOperation;
+  const label = op ? (ACTION_LABEL[op.action] ?? op.action) : '';
+  // A cleanup cannot be cancelled: then only waiting helps.
+  const busy = stepsActive(op) && op
+    ? op.cleanup
+      ? `${label} is cleaning up; wait for its cleanup to end`
+      : `${label} is under way in steps: cancel it and wait for its cleanup, or wait for it to end`
+    : undefined;
+  const disabledReason = host.phase === 'Claimed' ? 'A claimed host cannot be deleted' : busy;
   return (
     <Panel title="Remove from inventory" className="border-rose-200 dark:border-rose-900/60">
       <p className="text-sm text-muted">
@@ -238,11 +256,12 @@ function DeleteHostPanel({ host }: { host: HostDetail }) {
         variant="danger"
         icon={<Trash2 className="size-3.5" />}
         onClick={() => setOpen(true)}
-        disabled={host.phase === 'Claimed'}
-        title={host.phase === 'Claimed' ? 'A claimed host cannot be deleted' : undefined}
+        disabled={disabledReason !== undefined}
+        title={disabledReason}
       >
         Delete from inventory
       </Button>
+      {busy && <p className="mt-2 text-xs text-muted">{busy}.</p>}
       <ConfirmDialog
         open={open}
         onClose={() => setOpen(false)}
@@ -262,7 +281,9 @@ function DeleteHostPanel({ host }: { host: HostDetail }) {
               setOpen(false);
               toast.error(
                 'Could not delete the host',
-                err instanceof ApiError && err.status === 409 ? `${errorMessage(err)} (a claimed host stays)` : errorMessage(err),
+                err instanceof ApiError && err.status === 409 && / is claimed by /.test(errorMessage(err))
+                  ? `${errorMessage(err)} (a claimed host stays)`
+                  : errorMessage(err),
               );
             },
           })

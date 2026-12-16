@@ -148,6 +148,38 @@ func TestRequestOperationArchivedMeanwhile(t *testing.T) {
 	}
 }
 
+// TestRequestOperationDuringCleanup: the sync asks for nothing while an
+// operation of several steps cleans up after a cancel (no request of its
+// own).
+func TestRequestOperationDuringCleanup(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	h := fakeHost()
+	h.Status.LastOperation = &v1alpha1.OperationStatus{ID: "a", Action: "acquire", State: v1alpha1.OperationRunning, Step: "disarm",
+		Cleanup: &v1alpha1.OperationCleanup{Reason: v1alpha1.CleanupCancelled, Steps: []string{"disarm"}}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(h).WithStatusSubresource(&v1alpha1.MeshiHost{}).Build()
+	ctx := context.Background()
+	if err := c.Status().Update(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	var read v1alpha1.MeshiHost
+	if err := c.Get(ctx, client.ObjectKeyFromObject(h), &read); err != nil {
+		t.Fatal(err)
+	}
+	added, err := requestOperation(ctx, patcher{c: c, reader: c}, &read, operationRequest(v1alpha1.ActionRefresh, time.Now()))
+	if err != nil || added {
+		t.Fatalf("requestOperation: added %v, %v", added, err)
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(h), &read); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := read.Annotations[v1alpha1.AnnotationOperation]; ok {
+		t.Errorf("a host that cleans up got a request: %s", v)
+	}
+}
+
 // TestRemoveOperation runs against the API server: a JSON patch's test
 // operation is what keeps a newer request. The host's account is paused,
 // so that the host controller leaves the requests be.

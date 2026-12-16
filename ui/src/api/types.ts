@@ -171,6 +171,20 @@ export interface Operation {
   requestedAt: string | null;
   startedAt: string | null;
   finishedAt: string | null;
+  /**
+   * The step of an operation of several steps, forward or of its cleanup:
+   * the one under way while it runs, the one it ended at afterwards; ''
+   * for an operation of one step.
+   */
+  step: string;
+  /** While it runs in steps: the step's place (from 1), 0 otherwise. */
+  stepIndex: number;
+  /** While it runs in steps: how many steps the action (or its cleanup) has. */
+  stepCount: number;
+  /** The last progress line of an operation of several steps while it runs; '' for none and once it ended. */
+  progress: string;
+  /** True while an operation of several steps runs its cleanup. */
+  cleanup: boolean;
 }
 
 /** A host's archive: who archived it, when and why, and what it cost and since when then. */

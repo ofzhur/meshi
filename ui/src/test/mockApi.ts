@@ -26,7 +26,8 @@ import type {
 import { POWER_ACTIONS } from '../api/types';
 import { compareHosts } from '../lib/host';
 import { checkPTRName } from '../lib/rdns';
-import { accounts, FAKE_KEYS, fakeSSH, hosts, info, providerTypes } from './fixtures';
+import { ACTION_PERMISSION, stepsActive } from '../lib/status';
+import { accounts, FAKE_KEYS, fakeSSH, hosts, info, ONE_STEP, providerTypes } from './fixtures';
 import {
   apiError,
   authenticate,
@@ -146,11 +147,33 @@ function ownsAddress(h: HostDetail, ip: string): boolean {
   return ip.toLowerCase().startsWith(base.replace(/::$/, ':').toLowerCase());
 }
 
-/** A host as the API shows it: with a request the host controller has not taken up as its lastOperation. */
+/**
+ * A host as the API shows it: with a request the host controller has not
+ * taken up as its lastOperation, unless an operation of several steps is
+ * under way (the request waits for it).
+ */
 function shown(state: MockState, h: HostDetail): HostDetail {
   const req = state.operationRequests[`${h.namespace}/${h.name}`];
-  if (!req || h.lastOperation?.id === req.id) return h;
+  if (!req || h.lastOperation?.id === req.id || stepsActive(h.lastOperation)) return h;
   return { ...h, lastOperation: req };
+}
+
+/** As the API: a host whose operation of several steps is under way is not deleted, nor its account. */
+function stepsRefusal(h: HostDetail): Response | null {
+  const op = h.lastOperation;
+  if (!op || !stepsActive(op)) return null;
+  return apiError(
+    409,
+    'conflict',
+    `meshihost ${h.namespace}/${h.name} has ${op.action} under way; cancel it (Cancel on the host page, or remove the meshi.zhurko.de/operation annotation) and wait for its cleanup, or wait for it to end`,
+  );
+}
+
+/** As the API: a host cleaning up after an operation of several steps takes no new request and is not archived. */
+function cleaningUp(h: HostDetail): Response | null {
+  const op = h.lastOperation;
+  if (!op || !stepsActive(op)) return null;
+  return apiError(409, 'conflict', `meshihost ${h.namespace}/${h.name} is cleaning up after ${op.action}; wait for it`);
 }
 
 /** The requests that changed something, for assertions. */
@@ -261,6 +284,7 @@ let opCounter = 0;
 function newOperation(action: Operation['action'], requestedBy: string): Operation {
   opCounter++;
   return {
+    ...ONE_STEP,
     id: `op${String(opCounter).padStart(14, '0')}`,
     action,
     state: 'Pending',
@@ -551,6 +575,8 @@ export function handlers(state: MockState) {
       }
       const waiting = state.operationRequests[key];
       if (waiting) return apiError(409, 'conflict', `meshihost ${key} has a ${waiting.action} request (id ${waiting.id}) that is not done yet; wait for it`);
+      const busy = cleaningUp(h);
+      if (busy) return busy;
       const at = new Date(Math.floor(Date.now() / 1000) * 1000).toISOString().replace('.000Z', 'Z');
       // As the API: the host's effective price and date now; and as the
       // host controller then, an Archived history entry.
@@ -595,6 +621,8 @@ export function handlers(state: MockState) {
       if (h.consumer || h.name.includes('claimed')) {
         return apiError(409, 'conflict', `meshihost ${h.namespace}/${h.name} is claimed by a machine`);
       }
+      const busy = stepsRefusal(h);
+      if (busy) return busy;
       state.hosts = state.hosts.filter((x) => x !== h);
       delete state.operationRequests[`${h.namespace}/${h.name}`];
       return new HttpResponse(null, { status: 204 });
@@ -625,6 +653,8 @@ export function handlers(state: MockState) {
           `meshihost ${key} has a ${waiting.action} request (id ${waiting.id}) that is not done yet; wait for it`,
         );
       }
+      const busy = cleaningUp(h);
+      if (busy) return busy;
       if (h.consumer && !body.force && POWER_ACTIONS.includes(body.action)) {
         return apiError(409, 'conflict', `meshihost ${key} is claimed by ${h.consumer.kind} ${h.consumer.namespace}/${h.consumer.name}; ${body.action} needs force`);
       }
@@ -653,6 +683,38 @@ export function handlers(state: MockState) {
       }
       state.operationRequests[key] = op;
       return HttpResponse.json({ operation: op }, { status: 202 });
+    }),
+
+    http.delete(`${API}/hosts/:ns/:name/actions/:id`, async ({ request, params }) => {
+      const { denied, caller } = await accept(request);
+      if (denied) return denied;
+      const h = findHost(String(params.ns), String(params.name));
+      if (!h || !reads(caller)(h.namespace)) return apiError(404, 'not_found', `meshihost ${String(params.ns)}/${String(params.name)} not found`);
+      const id = String(params.id);
+      const key = `${h.namespace}/${h.name}`;
+      const waiting = state.operationRequests[key];
+      const req = waiting?.id === id ? waiting : undefined;
+      const last = h.lastOperation?.id === id ? h.lastOperation : null;
+      // As the API: hosts.operate, and what the action needs besides.
+      const action = req?.action ?? last?.action;
+      const own = action ? ACTION_PERMISSION[action] : null;
+      const no = need(caller, 'hosts.operate', h.namespace) ?? (own ? need(caller, own, h.namespace) : null);
+      if (no) return no;
+      if (last && stepsActive(last) && last.cleanup) {
+        return apiError(409, 'conflict', `meshihost ${key}: ${last.action} (id ${id}) is cleaning up; its cleanup cannot be cancelled`);
+      }
+      if (!req) return apiError(404, 'not_found', `meshihost ${key} has no operation request ${id}`);
+      if (last && last.state === 'Running' && !last.step) {
+        return apiError(409, 'conflict', `meshihost ${key}: ${req.action} is running and runs to its end`);
+      }
+      const answer = structuredClone(last ?? req);
+      delete state.operationRequests[key];
+      // As the host controller then: an operation of several steps stops
+      // after its step and cleans up (here in one step).
+      if (last && stepsActive(last)) {
+        h.lastOperation = { ...last, step: 'cleanup', stepIndex: 1, stepCount: 1, progress: '', cleanup: true };
+      }
+      return HttpResponse.json({ operation: answer }, { status: 202 });
     }),
 
     http.get(`${API}/accounts`, async ({ request }) => {
@@ -748,6 +810,12 @@ export function handlers(state: MockState) {
       if (!a || !reads(caller)(a.namespace)) return apiError(404, 'not_found', 'not found');
       const no = need(caller, 'accounts.write', a.namespace);
       if (no) return no;
+      // As the API: no account whose host, archived ones included, has an
+      // operation of several steps under way.
+      for (const h of state.hosts) {
+        const busy = h.namespace === a.namespace && h.account === a.name ? stepsRefusal(h) : null;
+        if (busy) return busy;
+      }
       state.accounts = state.accounts.filter((x) => x !== a);
       // As the API: the account's hosts go with it, its archived hosts
       // stay (they have no owner).

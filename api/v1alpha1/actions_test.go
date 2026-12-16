@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestActionTable(t *testing.T) {
@@ -46,6 +47,118 @@ func TestActionTable(t *testing.T) {
 		if info, _ := LookupAction(a); len(info.Params) != 0 || info.Permission != PermissionHostsOperate {
 			t.Errorf("%s: %+v", a, info)
 		}
+	}
+}
+
+// TestActionSteps checks the steps of the table: today's actions have one
+// step named after themselves with the limit an operation had before
+// steps (10 minutes; inspect the 60 seconds of an inspection), no
+// deadline and no cleanup steps, and pass Check.
+func TestActionSteps(t *testing.T) {
+	for _, a := range Actions {
+		info, _ := LookupAction(a)
+		if err := info.Check(); err != nil {
+			t.Errorf("%s: %v", a, err)
+		}
+		if info.MultiStep() {
+			t.Errorf("%s has %d steps; no action has several yet", a, len(info.Steps))
+			continue
+		}
+		want := 10 * time.Minute
+		if a == ActionInspect {
+			want = 60 * time.Second
+		}
+		if len(info.Steps) != 1 || info.Steps[0].Name != a || info.Steps[0].Timeout() != want || info.Deadline != 0 || len(info.CleanupSteps) != 0 {
+			t.Errorf("%s: steps %+v, deadline %s, cleanup steps %+v", a, info.Steps, info.Deadline, info.CleanupSteps)
+		}
+		if s, ok := info.Step(a); !ok || s.Name != a {
+			t.Errorf("%s: Step(%s) = %+v, %v", a, a, s, ok)
+		}
+	}
+	// A copy: the caller cannot change the table.
+	info, _ := LookupAction(ActionReboot)
+	info.Steps[0].Name = "changed"
+	if again, _ := LookupAction(ActionReboot); again.Steps[0].Name != ActionReboot {
+		t.Error("LookupAction hands out the table's steps")
+	}
+	if got := (ActionStep{Name: "x"}).Timeout(); got != DefaultStepLimit || DefaultStepLimit != 2*time.Minute {
+		t.Errorf("the default limit is %s", got)
+	}
+}
+
+func TestActionInfoCheck(t *testing.T) {
+	steps := func(names ...string) []ActionStep {
+		var out []ActionStep
+		for _, n := range names {
+			out = append(out, ActionStep{Name: n})
+		}
+		return out
+	}
+	many := make([]string, MaxSteps+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("s%d", i)
+	}
+	for _, tt := range []struct {
+		name string
+		info ActionInfo
+		want string
+	}{
+		{"one step", ActionInfo{Steps: steps("refresh")}, ""},
+		{"several steps", ActionInfo{Steps: steps("arm", "boot", "read"), CleanupSteps: steps("disarm", "boot-back"), Deadline: time.Hour}, ""},
+		{"no steps", ActionInfo{}, "no steps"},
+		{"no deadline", ActionInfo{Steps: steps("a", "b")}, "needs a deadline"},
+		{"deadline of one step", ActionInfo{Steps: steps("a"), Deadline: time.Minute}, "has no deadline"},
+		{"cleanup of one step", ActionInfo{Steps: steps("a"), CleanupSteps: steps("undo")}, "has no cleanup steps"},
+		{"bad name", ActionInfo{Steps: steps("Arm", "b"), Deadline: time.Hour}, `"Arm" is no step name`},
+		{"long name", ActionInfo{Steps: steps(strings.Repeat("a", MaxStepName+1), "b"), Deadline: time.Hour}, "is no step name"},
+		{"twice", ActionInfo{Steps: steps("a", "a"), Deadline: time.Hour}, "step a is there twice"},
+		{"bad cleanup name", ActionInfo{Steps: steps("a", "b"), CleanupSteps: steps("undo_it"), Deadline: time.Hour}, `"undo_it" is no step name`},
+		{"negative limit", ActionInfo{Steps: []ActionStep{{Name: "a", Limit: -time.Second}, {Name: "b"}}, Deadline: time.Hour}, "negative limit"},
+		{"too many", ActionInfo{Steps: steps(many...), Deadline: time.Hour}, "33 steps, at most 32"},
+		{"too many cleanup", ActionInfo{Steps: steps("a", "b"), CleanupSteps: steps(many[:MaxCleanupSteps+1]...), Deadline: time.Hour}, "17 cleanup steps, at most 16"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.info.Check()
+			switch {
+			case tt.want == "" && err != nil:
+				t.Errorf("Check: %v", err)
+			case tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)):
+				t.Errorf("Check: %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestStepsActive(t *testing.T) {
+	request := OperationRequest{ID: "r1", Action: ActionReboot, RequestedAt: time.Now()}.String()
+	for _, tt := range []struct {
+		name          string
+		op            *OperationStatus
+		annotation    string
+		steps, active bool
+	}{
+		{"nothing", nil, "", false, false},
+		{"a request", nil, request, false, true},
+		{"one step running", &OperationStatus{ID: "a", State: OperationRunning}, "", false, false},
+		{"one step running with its request", &OperationStatus{ID: "r1", State: OperationRunning}, request, false, true},
+		{"steps running", &OperationStatus{ID: "a", State: OperationRunning, Step: "arm"}, "", true, true},
+		{"cleaning up", &OperationStatus{ID: "a", State: OperationRunning, Step: "disarm", Cleanup: &OperationCleanup{Reason: CleanupCancelled}}, "", true, true},
+		{"steps ended", &OperationStatus{ID: "a", State: OperationFailed, Step: "disarm"}, "", false, false},
+		{"steps pending", &OperationStatus{ID: "a", State: OperationPending}, "", false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := &MeshiHost{}
+			h.Status.LastOperation = tt.op
+			if tt.annotation != "" {
+				h.Annotations = map[string]string{AnnotationOperation: tt.annotation}
+			}
+			if got := StepsActive(h); got != tt.steps {
+				t.Errorf("StepsActive = %v, want %v", got, tt.steps)
+			}
+			if got := OperationActive(h); got != tt.active {
+				t.Errorf("OperationActive = %v, want %v", got, tt.active)
+			}
+		})
 	}
 }
 

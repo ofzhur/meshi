@@ -559,6 +559,9 @@ func (s *Server) handleDeleteHost(w http.ResponseWriter, r *http.Request) error 
 		if h.Spec.ConsumerRef != nil {
 			return errConflict("%s is claimed by %s; it cannot be deleted while claimed", hostRef(ns, name), claimedBy(h))
 		}
+		if action := stepsUnderWay(h); action != "" {
+			return stepsRefusal(h, action)
+		}
 		pre := client.Preconditions{ResourceVersion: &h.ResourceVersion}
 		if h.UID != "" {
 			pre.UID = &h.UID
@@ -577,6 +580,29 @@ func (s *Server) handleDeleteHost(w http.ResponseWriter, r *http.Request) error 
 	s.opts.Log.Info("host deleted from the inventory", "host", ns+"/"+name, "by", principalOf(r))
 	w.WriteHeader(http.StatusNoContent)
 	return nil
+}
+
+// stepsUnderWay is the action of an operation of several steps that is
+// under way on a host (v1alpha1.StepsActive, forward or cleanup) or
+// requested of it; "" for none. Such a host and its account are not
+// deleted: the operation's cleanup needs both.
+func stepsUnderWay(h *v1alpha1.MeshiHost) string {
+	if v1alpha1.StepsActive(h) {
+		return h.Status.LastOperation.Action
+	}
+	if req := operationRequest(h); req != nil {
+		if info, _ := lookupAction(req.Action); info.MultiStep() {
+			return req.Action
+		}
+	}
+	return ""
+}
+
+// stepsRefusal refuses to delete a host, or its account, while an
+// operation of several steps is under way on it or requested.
+func stepsRefusal(h *v1alpha1.MeshiHost, action string) error {
+	return errConflict("%s has %s under way; cancel it (Cancel on the host page, or remove the %s annotation) and wait for its cleanup, or wait for it to end",
+		hostRef(h.Namespace, h.Name), action, v1alpha1.AnnotationOperation)
 }
 
 // newOperationID is a new random operation ID: 16 hex digits.
@@ -612,6 +638,9 @@ func (s *Server) checkAction(ctx context.Context, h *v1alpha1.MeshiHost, in *act
 	}
 	if v, ok := h.Annotations[v1alpha1.AnnotationOperation]; ok {
 		return errConflict("%s has %s that is not done yet; wait for it", hostRef(h.Namespace, h.Name), requestName(v))
+	}
+	if v1alpha1.StepsActive(h) {
+		return cleaningUp(h)
 	}
 	if v1alpha1.IsPowerAction(in.Action) && h.Spec.ConsumerRef != nil && !in.Force {
 		return errConflict("%s is claimed by %s; %s needs force", hostRef(h.Namespace, h.Name), claimedBy(h), in.Action)
@@ -737,4 +766,93 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
 	// controller takes it up.
 	writeJSON(w, http.StatusAccepted, OperationAnswer{Operation: *pendingOperation(&req)})
 	return nil
+}
+
+// cleaningUp refuses what must wait while an operation of several steps
+// cleans up after a cancel: its request is gone, and the host takes no
+// other until the cleanup ended.
+func cleaningUp(h *v1alpha1.MeshiHost) error {
+	return errConflict("%s is cleaning up after %s; wait for it", hostRef(h.Namespace, h.Name), h.Status.LastOperation.Action)
+}
+
+// handleCancelOperation cancels an operation: it removes the host's
+// request of that ID from its operation annotation, with a patch locked
+// to the host it read. A request that waits is withdrawn; an operation of
+// several steps stops after the step under way and runs its cleanup. It
+// needs the action's own permission, as asking for it did. An operation
+// of one step that runs runs to its end, and a cleanup cannot be
+// cancelled.
+func (s *Server) handleCancelOperation(w http.ResponseWriter, r *http.Request) error {
+	ns, name, id := r.PathValue("namespace"), r.PathValue("name"), r.PathValue("id")
+	setAuditDetails(w, map[string]string{"id": id})
+	h, err := s.getHost(r.Context(), ns, name)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := writeContext(r)
+	defer cancel()
+	var answer *Operation
+	err = s.patchHostLocked(ctx, ns, name, h, func(h *v1alpha1.MeshiHost) ([]map[string]any, error) {
+		op, err := s.cancellable(r, w, h, id)
+		if err != nil {
+			return nil, err
+		}
+		answer = op
+		// The value is tested too, as the host controller's removal
+		// does: only this request goes.
+		path := "/metadata/annotations/" + strings.NewReplacer("~", "~0", "/", "~1").Replace(v1alpha1.AnnotationOperation)
+		return []map[string]any{
+			{"op": "test", "path": path, "value": h.Annotations[v1alpha1.AnnotationOperation]},
+			{"op": "remove", "path": path},
+		}, nil
+	})
+	if err != nil {
+		return err
+	}
+	s.opts.Log.Info("operation cancelled", "host", ns+"/"+name, "action", answer.Action, "id", id, "by", principalOf(r))
+	writeJSON(w, http.StatusAccepted, OperationAnswer{Operation: *answer})
+	return nil
+}
+
+// cancellable says whether the operation id of a host may be cancelled
+// now, by the request's principal: it returns the operation as it stands,
+// or why not. The action's own permission from the table comes first;
+// hosts.force is not needed, also for a request that had force: a cancel
+// asks for nothing new.
+func (s *Server) cancellable(r *http.Request, w http.ResponseWriter, h *v1alpha1.MeshiHost, id string) (*Operation, error) {
+	ref := hostRef(h.Namespace, h.Name)
+	req := operationRequest(h)
+	if req != nil && req.ID != id {
+		req = nil
+	}
+	last := h.Status.LastOperation
+	if last != nil && last.ID != id {
+		last = nil
+	}
+	action := ""
+	switch {
+	case req != nil:
+		action = req.Action
+	case last != nil:
+		action = last.Action
+	}
+	if action != "" {
+		setAuditDetails(w, map[string]string{"action": action})
+		if perm := actionPermission(action); perm != authz.HostsOperate {
+			if err := s.require(r, perm, h.Namespace); err != nil {
+				return nil, err
+			}
+		}
+	}
+	switch {
+	case last != nil && v1alpha1.StepsActive(h) && last.Cleanup != nil:
+		return nil, errConflict("%s: %s (id %s) is cleaning up; its cleanup cannot be cancelled", ref, last.Action, id)
+	case req == nil:
+		return nil, errNotFound("%s has no operation request %s", ref, id)
+	case last != nil && last.State == v1alpha1.OperationRunning && last.Step == "":
+		return nil, errConflict("%s: %s is running and runs to its end", ref, req.Action)
+	case last != nil:
+		return newOperation(last), nil
+	}
+	return pendingOperation(req), nil
 }

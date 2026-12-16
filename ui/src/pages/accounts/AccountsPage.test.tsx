@@ -668,6 +668,37 @@ describe('accounts page', () => {
     expect(await within(dialog).findByRole('alert')).toHaveTextContent(/cannot be deleted while one of its hosts is claimed/);
   });
 
+  it('shows the refusal to delete an account whose host has an operation of several steps under way', async () => {
+    const state = createMockState();
+    // Archived: its cleanup needs the account's credentials all the same.
+    const h = state.hosts.find((x) => x.name === 'robot-main-2345601');
+    if (!h) throw new Error('no archived host in the fixtures');
+    h.lastOperation = {
+      id: '5555555555555555',
+      action: 'refresh',
+      state: 'Running',
+      message: '',
+      requestedBy: 'user:alice',
+      requestedAt: '2026-12-12T09:59:00Z',
+      startedAt: '2026-12-12T10:00:00Z',
+      finishedAt: null,
+      step: 'disarm',
+      stepIndex: 1,
+      stepCount: 1,
+      progress: '',
+      cleanup: true,
+    };
+    const { user } = await openAccounts({ state });
+    await user.click(within(card('robot-main')).getByRole('button', { name: 'Delete' }));
+    const dialog = screen.getByRole('dialog', { name: 'Delete account robot-main?' });
+    await user.type(within(dialog).getByRole('textbox', { name: /to confirm/ }), 'robot-main');
+    await user.click(within(dialog).getByRole('button', { name: 'Delete account' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'Could not delete the account: meshihost default/robot-main-2345601 has refresh under way; cancel it (Cancel on the host page, or remove the meshi.zhurko.de/operation annotation) and wait for its cleanup, or wait for it to end',
+    );
+    expect(state.accounts.some((a) => a.name === 'robot-main')).toBe(true);
+  });
+
   it('leaves a description alone that the user did not change, also one ending in a line break', async () => {
     const state = createMockState();
     const robot = state.accounts.find((a) => a.name === 'robot-main');

@@ -381,6 +381,24 @@ export function useHostAction() {
   });
 }
 
+/**
+ * Cancels a host's operation: a waiting request is withdrawn; an
+ * operation of several steps stops after its current step and runs its
+ * cleanup. The host is read again, as the host controller records it.
+ */
+export function useCancelOperation() {
+  const api = useApi();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ host, id }: { host: HostRef; id: string }) => api.cancelOperation(host.namespace, host.name, id),
+    onSettled: (_answer, _err, { host }) => {
+      forgetRequestedOperation(qc, host);
+      void qc.invalidateQueries({ queryKey: qk.host(host.namespace, host.name) });
+      void invalidateHosts(qc);
+    },
+  });
+}
+
 /** Archives a host, with an optional reason. */
 export function useArchiveHost() {
   const api = useApi();

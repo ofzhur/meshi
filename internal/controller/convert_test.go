@@ -372,12 +372,16 @@ func TestInspectionDue(t *testing.T) {
 		t.Fatal("a running, described host with catalog hardware is not due")
 	}
 	cases := map[string]func(h *v1alpha1.MeshiHost){
-		"off":          func(h *v1alpha1.MeshiHost) { h.Status.Power = v1alpha1.PowerOff },
-		"no ipv4":      func(h *v1alpha1.MeshiHost) { h.Status.Addresses.IPv4 = "" },
-		"not read":     func(h *v1alpha1.MeshiHost) { h.Status.DetailsUpdated = nil },
-		"claimed":      func(h *v1alpha1.MeshiHost) { h.Spec.ConsumerRef = &corev1.ObjectReference{Name: "m"} },
-		"archived":     func(h *v1alpha1.MeshiHost) { h.Spec.Archive = &v1alpha1.HostArchive{ArchivedAt: metav1.NewTime(now)} },
-		"pending":      func(h *v1alpha1.MeshiHost) { h.Annotations = map[string]string{v1alpha1.AnnotationOperation: "{}"} },
+		"off":      func(h *v1alpha1.MeshiHost) { h.Status.Power = v1alpha1.PowerOff },
+		"no ipv4":  func(h *v1alpha1.MeshiHost) { h.Status.Addresses.IPv4 = "" },
+		"not read": func(h *v1alpha1.MeshiHost) { h.Status.DetailsUpdated = nil },
+		"claimed":  func(h *v1alpha1.MeshiHost) { h.Spec.ConsumerRef = &corev1.ObjectReference{Name: "m"} },
+		"archived": func(h *v1alpha1.MeshiHost) { h.Spec.Archive = &v1alpha1.HostArchive{ArchivedAt: metav1.NewTime(now)} },
+		"pending":  func(h *v1alpha1.MeshiHost) { h.Annotations = map[string]string{v1alpha1.AnnotationOperation: "{}"} },
+		"cleaning up": func(h *v1alpha1.MeshiHost) {
+			h.Status.LastOperation = &v1alpha1.OperationStatus{ID: "a", Action: "acquire", State: v1alpha1.OperationRunning, Step: "disarm",
+				Cleanup: &v1alpha1.OperationCleanup{Reason: v1alpha1.CleanupCancelled}}
+		},
 		"ssh hardware": func(h *v1alpha1.MeshiHost) { h.Status.Hardware.Source = v1alpha1.HardwareSourceSSH },
 		"missing": func(h *v1alpha1.MeshiHost) {
 			h.Status.Conditions[0].Status = metav1.ConditionFalse

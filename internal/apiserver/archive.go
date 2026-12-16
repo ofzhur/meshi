@@ -71,6 +71,9 @@ func (s *Server) handleArchiveHost(w http.ResponseWriter, r *http.Request) error
 		if v, ok := h.Annotations[v1alpha1.AnnotationOperation]; ok {
 			return nil, errConflict("%s has %s that is not done yet; wait for it", hostRef(ns, name), requestName(v))
 		}
+		if v1alpha1.StepsActive(h) {
+			return nil, cleaningUp(h)
+		}
 		ops := []map[string]any{{"op": "add", "path": "/spec/archive", "value": v1alpha1.NewArchive(h, in.Reason, by, s.now().UTC().Truncate(time.Second))}}
 		if kept := slices.DeleteFunc(slices.Clone(h.OwnerReferences), v1alpha1.IsAccountOwner); len(kept) != len(h.OwnerReferences) {
 			if len(kept) == 0 {

@@ -114,6 +114,18 @@ const (
 	APIWrite = "api.write"
 	// APIRead is every read, with audit.reads only.
 	APIRead = "api.read"
+
+	// Operations on hosts that ended, recorded by the host controller
+	// (actor meshi:host-controller) when the host's history records
+	// them: action, operationID, requestedBy, force, params, the message
+	// and, for an operation of several steps, the step it ended at and
+	// how its cleanup went.
+	OperationSucceeded = "operation.succeeded"
+	OperationFailed    = "operation.failed"
+	// OperationCancelled is an operation that ended cancelled: its
+	// request was removed or replaced while it ran, or withdrawn before
+	// it ran.
+	OperationCancelled = "operation.cancelled"
 )
 
 // Events are every event name.
@@ -130,6 +142,7 @@ var Events = []string{
 	KeyringCreated, KeyringRotated,
 	BootstrapCreated, BootstrapUsed, BootstrapExpired,
 	AccessDenied, APIWrite, APIRead,
+	OperationSucceeded, OperationFailed, OperationCancelled,
 }
 
 // Event is one line of the audit log.
@@ -178,7 +191,7 @@ const (
 	// another client of the Kubernetes API.
 	KindKubernetes = "Kubernetes"
 	// KindSystem is meshi itself: the keyring rotation, the bootstrap,
-	// the clean-up of sessions.
+	// the clean-up of sessions, the host controller.
 	KindSystem = "System"
 )
 

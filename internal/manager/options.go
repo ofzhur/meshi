@@ -70,7 +70,9 @@ type Options struct {
 	MultiNamespace bool
 	// DefaultSyncInterval is an account's sync interval when it sets none.
 	DefaultSyncInterval time.Duration
-	// MaxConcurrentOperations is how many host operations run at once.
+	// MaxConcurrentOperations is how many host operation steps run at
+	// once: an operation of one step is one step; operations of several
+	// steps may be under way between their steps in any number.
 	MaxConcurrentOperations int
 	// AuthMode is the API's authentication: "token" or "none".
 	AuthMode string
@@ -157,7 +159,7 @@ func (o *Options) BindFlags(fs *flag.FlagSet) {
 	fs.StringVar(&o.DefaultNamespace, "default-namespace", o.DefaultNamespace, `namespace of new accounts that name none (default: "default", or the first of --watch-namespaces)`)
 	fs.BoolVar(&o.MultiNamespace, "multi-namespace", o.MultiNamespace, "show namespaces in the UI even while accounts and hosts are in one (default: only once they are in several)")
 	fs.DurationVar(&o.DefaultSyncInterval, "default-sync-interval", o.DefaultSyncInterval, "sync interval of accounts that set none (at least 1m)")
-	fs.IntVar(&o.MaxConcurrentOperations, "max-concurrent-operations", o.MaxConcurrentOperations, "host operations that run at once")
+	fs.IntVar(&o.MaxConcurrentOperations, "max-concurrent-operations", o.MaxConcurrentOperations, "host operation steps that run at once")
 	fs.StringVar(&o.AuthMode, "auth-mode", o.AuthMode, "API authentication: token, or none (only behind an authenticating proxy)")
 	fs.StringVar(&o.TokensDir, "tokens-dir", o.TokensDir, "directory of the API token files admin and viewer (auth mode token); may be empty with --auth-config: no shared tokens")
 	fs.StringVar(&o.UIDir, "ui-dir", o.UIDir, "serve the UI from this directory instead of the embedded build (development)")

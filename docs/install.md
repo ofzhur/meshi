@@ -112,7 +112,7 @@ identity provider or as local users with two-factor authentication, see
 | `multiNamespace` | `false` | Show namespaces in the UI even while accounts and hosts are in one ([below](#one-namespace-or-several)). |
 | `watchNamespaces` | all | Namespaces meshi watches for accounts and hosts. With some, meshi's rights become Roles in them ([below](#restricting-meshi-to-namespaces)). |
 | `defaultSyncInterval` | `15m` | The sync interval of accounts that set none. Hetzner Robot allows 200 requests an hour per account; a listing costs one plus one per server. |
-| `maxConcurrentOperations` | `4` | Host operations (refresh, inspect, power) at once. |
+| `maxConcurrentOperations` | `4` | Host operation steps that run at once: an operation of one step (refresh, inspect, power) is one step. |
 | `api.auth.mode` | `token` | `none` only behind an authenticating proxy ([below](#behind-an-authenticating-proxy)); the chart then wants `networkPolicy.apiFrom` or `api.auth.allowUnrestrictedNone`. |
 | `api.auth.existingSecret` | | Your own Secret with the keys `admin` and `viewer`, instead of the chart's. Needed where the chart is rendered without the cluster (`helm template`, Argo CD). |
 | `api.auth.publicURL` | | meshi's address in people's browsers; turns on sign-in sessions, identity providers and local users ([below](#production-sign-in-for-people)). |

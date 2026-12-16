@@ -15,6 +15,8 @@ export interface ConfirmDialogProps {
   title: ReactNode;
   children?: ReactNode;
   confirmLabel: string;
+  /** The label of the button that closes the dialog without acting; "Cancel" by default. */
+  cancelLabel?: string;
   /** Red button and a warning icon. */
   danger?: boolean;
   /** The text the user must type to confirm (a host or account name). */
@@ -44,6 +46,7 @@ export function ConfirmDialog({
   title,
   children,
   confirmLabel,
+  cancelLabel,
   danger = false,
   typeToConfirm,
   typeToConfirmWhat,
@@ -63,6 +66,7 @@ export function ConfirmDialog({
         onClose={onClose}
         onConfirm={onConfirm}
         confirmLabel={confirmLabel}
+        cancelLabel={cancelLabel}
         danger={danger}
         typeToConfirm={typeToConfirm}
         typeToConfirmWhat={typeToConfirmWhat}
@@ -79,6 +83,7 @@ function ConfirmBody({
   onClose,
   onConfirm,
   confirmLabel,
+  cancelLabel = 'Cancel',
   danger,
   typeToConfirm,
   typeToConfirmWhat,
@@ -133,7 +138,7 @@ function ConfirmBody({
       )}
       <div className="-mx-5 mt-5 -mb-4 flex justify-end gap-2 rounded-b-xl border-t border-border bg-surface-2/60 px-5 py-3">
         <Button onClick={onClose} disabled={busy} data-autofocus={danger && !typeToConfirm ? true : undefined}>
-          Cancel
+          {cancelLabel}
         </Button>
         <Button
           type="submit"

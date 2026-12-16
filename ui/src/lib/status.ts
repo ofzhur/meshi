@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { Tone } from '../components/ui/tones';
-import type { Account, HostAction, HostPhase, OperationState, PowerState } from '../api/types';
+import type { Account, HostAction, HostPhase, Operation, OperationState, Permission, PowerState } from '../api/types';
 
 export const PHASE_TONE: Record<HostPhase, Tone> = {
   Pending: 'info',
@@ -57,6 +57,41 @@ export const ACTION_HELP: Record<HostAction, string> = {
 
 export function isOperationActive(state: OperationState | undefined): boolean {
   return state === 'Pending' || state === 'Running';
+}
+
+/** The permission an action needs besides hosts.operate, as the API's action table says; null for none. */
+export const ACTION_PERMISSION: Record<HostAction, Permission | null> = {
+  refresh: null,
+  inspect: null,
+  'power-on': null,
+  'power-off': null,
+  'power-off-hard': null,
+  reboot: null,
+  reset: null,
+  'set-rdns': 'hosts.update',
+};
+
+/** Whether an operation of several steps is under way (forward or its cleanup), as v1alpha1.StepsActive. */
+export function stepsActive(op: Operation | null | undefined): boolean {
+  return op?.state === 'Running' && op.step !== '';
+}
+
+/**
+ * Whether an operation may be cancelled: a request that waits, or an
+ * operation of several steps that runs and does not clean up. A running
+ * operation of one step runs to its end; a cleanup cannot be cancelled.
+ */
+export function isCancellable(op: Operation | null | undefined): boolean {
+  if (!op) return false;
+  return op.state === 'Pending' || (stepsActive(op) && !op.cleanup);
+}
+
+/** Where an operation of several steps is: "step 2 of 5: copy", "cleaning up, 1 of 2: disarm"; '' otherwise. */
+export function stepText(op: Operation): string {
+  if (!stepsActive(op)) return '';
+  const place = op.stepIndex > 0 && op.stepCount > 0 ? `${op.stepIndex} of ${op.stepCount}` : '';
+  if (op.cleanup) return place ? `cleaning up, ${place}: ${op.step}` : `cleaning up: ${op.step}`;
+  return place ? `step ${place}: ${op.step}` : `step ${op.step}`;
 }
 
 export type AccountState = 'paused' | 'error' | 'failing' | 'synced' | 'pending';

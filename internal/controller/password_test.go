@@ -16,9 +16,11 @@ import (
 	eventsv1 "k8s.io/api/events/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/auth/audit"
 	"github.com/ofzhur/meshi/internal/fakehetzner"
 	"github.com/ofzhur/meshi/internal/inspect/inspecttest"
 	"github.com/ofzhur/meshi/internal/ispclient"
@@ -40,7 +42,8 @@ func attempts(srv *inspecttest.Server, from int) string {
 }
 
 // noSecretIn fails when a value is in the host (status, conditions,
-// history, last operation) or in the namespace's events.
+// history, last operation), in the namespace's events or in the audit
+// events of its hosts' operations.
 func (s *testSuite) noSecretIn(t *testing.T, ns, host string, values ...string) {
 	t.Helper()
 	h, err := s.getHost(ns, host)
@@ -51,7 +54,13 @@ func (s *testSuite) noSecretIn(t *testing.T, ns, host string, values ...string) 
 	if err := s.c.List(context.Background(), &events, client.InNamespace(ns)); err != nil {
 		t.Fatal(err)
 	}
-	for where, v := range map[string]any{"the host": h, "the events": events} {
+	var audited []audit.Event
+	for _, e := range s.audit.Events() {
+		if e.Target != nil && e.Target.Namespace == ns {
+			audited = append(audited, e)
+		}
+	}
+	for where, v := range map[string]any{"the host": h, "the events": events, "the audit log": audited} {
 		b, err := json.Marshal(v)
 		if err != nil {
 			t.Fatal(err)
@@ -269,9 +278,18 @@ func TestInspectionKeyAndPassword(t *testing.T) {
 	}
 
 	// No host key recorded (cleared, as after a reinstall), no
-	// permission: the key is refused and the password not sent.
-	h.Status.Inspection.HostKey = ""
-	if err := s.c.Status().Update(context.Background(), h); err != nil {
+	// permission: the key is refused and the password not sent. The
+	// account change above starts a sync that can write the host's status
+	// meanwhile, so the write is made on a fresh copy and made again on a
+	// conflict.
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		fresh, err := s.getHost(ns, name)
+		if err != nil {
+			return err
+		}
+		fresh.Status.Inspection.HostKey = ""
+		return s.c.Status().Update(context.Background(), fresh)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	n = len(sshd.Attempts())

@@ -184,6 +184,7 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 		DefaultSyncInterval:     opts.DefaultSyncInterval,
 		MaxConcurrentOperations: opts.MaxConcurrentOperations,
 		Cache:                   isp,
+		Audit:                   rec,
 	}); err != nil {
 		return nil, fmt.Errorf("setting up the controllers: %w", err)
 	}

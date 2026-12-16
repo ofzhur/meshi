@@ -1,0 +1,678 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"unicode/utf8"
+
+	"github.com/ofzhur/ump/pkg/provider"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/auth/audit"
+)
+
+// An operation of several steps (an action whose table entry has more
+// than one step) runs one step per reconcile. run records it Running
+// with its first step; each step records its start before its side
+// effect (stepRun.record) and ends with the next step, done, a look
+// again or an error. Between steps the controller requeues itself
+// (status writes start no reconcile), so a worker runs a step, never a
+// wait. When the forward steps end without success (an error, the
+// deadline or a step's limit, a cancel, an archive, an interrupted
+// step), the action's cleanup runs its steps the same way, within
+// CleanupTimeout; the operation then ends Failed. Every decision reads
+// the host past the cache.
+
+// requestID is the ID of the request an operation annotation holds; ""
+// for none, "?" for one whose ID cannot be read.
+func requestID(value string) string {
+	if value == "" {
+		return ""
+	}
+	var raw struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(value), &raw); err != nil || raw.ID == "" {
+		return "?"
+	}
+	return raw.ID
+}
+
+// freshHost reads a host past the cache, into a new object.
+func (r *HostReconciler) freshHost(ctx context.Context, key types.NamespacedName) (*v1alpha1.MeshiHost, error) {
+	var h v1alpha1.MeshiHost
+	if err := r.APIReader.Get(ctx, key, &h); err != nil {
+		return nil, err
+	}
+	return &h, nil
+}
+
+// startSteps starts an operation of several steps: Running, startedAt,
+// its first step and the request's params and force, in one write, unless
+// the request was withdrawn or replaced meanwhile or the host archived;
+// then its first step runs.
+func (r *HostReconciler) startSteps(ctx context.Context, h *v1alpha1.MeshiHost, value string, opReq *v1alpha1.OperationRequest, info v1alpha1.ActionInfo) (ctrl.Result, error) {
+	started := metav1.NewTime(r.now())
+	var change phaseChange
+	began := false
+	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+		began = false
+		if h.Annotations[v1alpha1.AnnotationOperation] != value || isArchived(h) || v1alpha1.StepsActive(h) {
+			return
+		}
+		op := operationStatus(opReq, v1alpha1.OperationRunning, "", &started, nil)
+		op.Step = info.Steps[0].Name
+		h.Status.LastOperation = op
+		change = setPhase(h, started.Time)
+		h.Status.ObservedGeneration = h.Generation
+		began = true
+	})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, err
+	}
+	if !began {
+		// the change of the annotation or the archive brings its own
+		// reconcile
+		return ctrl.Result{}, nil
+	}
+	recordPhaseEvent(r.Recorder, h, change)
+	logf.FromContext(ctx).Info("running the operation", "operation", opReq.ID, "action", opReq.Action, "steps", len(info.Steps))
+	r.event(h, nil, corev1.EventTypeNormal, EventOperationStarted, opReq.Action, "%s requested by %s", opReq.Action, requester(opReq))
+	return r.runSteps(ctx, h, value)
+}
+
+// runSteps runs the next step of an operation of several steps under way
+// (v1alpha1.StepsActive(h)), forward or cleanup. h is fresh; value is its
+// operation annotation: the operation's own request, another, or none.
+func (r *HostReconciler) runSteps(ctx context.Context, h *v1alpha1.MeshiHost, value string) (ctrl.Result, error) {
+	if err := r.keepPhase(ctx, h); err != nil {
+		if apierrors.IsNotFound(err) {
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, err
+	}
+	// h may be newer now (the API server's answer)
+	value = h.Annotations[v1alpha1.AnnotationOperation]
+	op := h.Status.LastOperation
+	if !v1alpha1.StepsActive(h) {
+		return ctrl.Result{RequeueAfter: stepRequeue}, nil
+	}
+	ctx = logf.IntoContext(ctx, logf.FromContext(ctx).WithValues("operation", op.ID, "action", op.Action, "step", op.Step))
+	info, known := lookupAction(op.Action)
+	code, coded := stepsTable[op.Action]
+	if !known || !info.MultiStep() || !coded {
+		msg := fmt.Sprintf("interrupted: meshi stopped during %s of %s, and %s is no action of several steps now; check the server", op.Step, op.Action, op.Action)
+		if op.Cleanup != nil {
+			msg = fmt.Sprintf("%s; cleanup did not finish at %s (%s is no action of several steps now); see troubleshooting", op.Cleanup.Message, op.Step, op.Action)
+		}
+		return r.finishSteps(ctx, h, value, v1alpha1.OperationFailed, msg, nil, "unknown action")
+	}
+	acctKey := types.NamespacedName{Namespace: h.Namespace, Name: h.Spec.AccountRef.Name}
+	acct := &v1alpha1.MeshiAccount{}
+	if err := r.Get(ctx, acctKey, acct); err != nil {
+		if !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, fmt.Errorf("reading meshiaccount %s: %w", acctKey, err)
+		}
+		acct = nil
+	}
+	if op.Cleanup != nil {
+		return r.runCleanupStep(ctx, h, value, info, code, acct, acctKey)
+	}
+	return r.runForwardStep(ctx, h, value, info, code, acct, acctKey)
+}
+
+// keepPhase keeps the phase of a host whose operation of several steps
+// is under way current, as syncPhase does for the others: its spec may
+// change meanwhile (maintenance, an archive with kubectl). An archived
+// host loses its account's owner reference; its cleanup still reads the
+// account.
+func (r *HostReconciler) keepPhase(ctx context.Context, h *v1alpha1.MeshiHost) error {
+	if isArchived(h) && accountOwned(h) {
+		if err := r.disown(ctx, h); err != nil {
+			return err
+		}
+	}
+	if v1alpha1.ComputePhase(h) == h.Status.Phase && h.Status.ObservedGeneration == h.Generation {
+		return nil
+	}
+	var change phaseChange
+	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+		change = setPhase(h, r.now())
+		h.Status.ObservedGeneration = h.Generation
+	})
+	if err != nil {
+		return err
+	}
+	recordPhaseEvent(r.Recorder, h, change)
+	return nil
+}
+
+// forwardEnded says why the forward steps of the operation under way
+// end before their next step: its request was removed or replaced
+// (Cancelled), or the host was archived (Archived); "" when they go on.
+func forwardEnded(h *v1alpha1.MeshiHost, value string) (v1alpha1.CleanupReason, string) {
+	op := h.Status.LastOperation
+	switch id := requestID(value); {
+	case id == "":
+		return v1alpha1.CleanupCancelled, fmt.Sprintf("cancelled: the request was removed while %s ran", op.Action)
+	case id == "?":
+		return v1alpha1.CleanupCancelled, fmt.Sprintf("cancelled: the request was replaced by another request while %s ran", op.Action)
+	case id != op.ID:
+		return v1alpha1.CleanupCancelled, fmt.Sprintf("cancelled: the request was replaced by request %s while %s ran", id, op.Action)
+	case isArchived(h):
+		return v1alpha1.CleanupArchived, fmt.Sprintf("archived: the host was archived while %s ran", op.Action)
+	}
+	return "", ""
+}
+
+// runForwardStep runs the current forward step, or ends the forward
+// steps when they cannot go on.
+func (r *HostReconciler) runForwardStep(ctx context.Context, h *v1alpha1.MeshiHost, value string, info v1alpha1.ActionInfo, code actionCode, acct *v1alpha1.MeshiAccount, acctKey types.NamespacedName) (ctrl.Result, error) {
+	op := h.Status.LastOperation
+	step, action := op.Step, op.Action
+	end := func(reason v1alpha1.CleanupReason, format string, args ...any) (ctrl.Result, error) {
+		return r.endForward(ctx, h, value, info, code, reason, fmt.Sprintf(format, args...))
+	}
+	sc, coded := code.steps[step]
+	limits, inTable := info.Step(step)
+	if !coded || !inTable || sc.run == nil {
+		return end(v1alpha1.CleanupInterrupted, "interrupted: %s has no step %s now (meshi changed while it ran)", action, step)
+	}
+	if reason, msg := forwardEnded(h, value); reason != "" {
+		return end(reason, "%s", msg)
+	}
+	if acct == nil {
+		return end(v1alpha1.CleanupFailed, "meshiaccount %s does not exist", acctKey)
+	}
+	resumed := op.StepStartedAt != nil
+	if resumed && sc.resume == resumeNone {
+		return end(v1alpha1.CleanupInterrupted, "interrupted: meshi stopped during %s of %s, after it may have reached the ISP", step, action)
+	}
+	if op.StartedAt != nil && !r.now().Before(op.StartedAt.Add(info.Deadline)) {
+		return end(v1alpha1.CleanupTimedOut, "%s did not finish within %s", action, info.Deadline)
+	}
+
+	s := &stepRun{r: r, host: h, account: acct, id: op.ID, action: action, step: step, resumed: resumed}
+	limit := limits.Timeout()
+	stepCtx, cancel := context.WithTimeout(ctx, limit)
+	out, verdict := stepOutcome{}, checkNotDone
+	if resumed && sc.resume == resumeCheck && sc.check != nil {
+		out, verdict = sc.check(stepCtx, s)
+	}
+	if verdict == checkNotDone {
+		out = sc.run(stepCtx, s)
+	}
+	timedOut := errors.Is(stepCtx.Err(), context.DeadlineExceeded)
+	cancel()
+	if ctx.Err() != nil {
+		// the manager stops: the record stays, and the next leader
+		// resumes the step by its rule
+		return ctrl.Result{}, ctx.Err()
+	}
+	h = s.host
+	if verdict == checkUnknown {
+		return end(v1alpha1.CleanupInterrupted, "interrupted: meshi stopped during %s of %s, after it may have reached the ISP, and its check cannot tell whether it went through", step, action)
+	}
+	switch {
+	case out.err != nil && errors.Is(out.err, errGaveUp):
+		// cancelled, archived or changed meanwhile: the next reconcile
+		// reads what happened
+		return ctrl.Result{RequeueAfter: stepRequeue}, nil
+	case out.err != nil && isCheckpointError(out.err):
+		return end(v1alpha1.CleanupFailed, "%v", out.err)
+	case out.err != nil && timedOut:
+		return end(v1alpha1.CleanupTimedOut, "%s of %s did not finish within %s: %v", step, action, limit, out.err)
+	case out.err != nil && refusedForRateLimit(out.err):
+		return r.stepRateLimited(ctx, s)
+	case out.err != nil:
+		return end(v1alpha1.CleanupFailed, "%s of %s failed: %v", step, action, out.err)
+	case out.after > 0:
+		if sc.resume == resumeNone {
+			return end(v1alpha1.CleanupFailed, "%s of %s looked again, which a step that cannot be resumed may not", step, action)
+		}
+		return r.stepAgain(ctx, s, out)
+	case out.next != "":
+		if _, ok := info.Step(out.next); !ok {
+			return end(v1alpha1.CleanupFailed, "%s of %s named %q as the next step, which %s does not have", step, action, truncate(out.next, 64), action)
+		}
+		return r.stepTo(ctx, s, out, out.next)
+	case out.done != nil:
+		return r.finishStepsDone(ctx, s, value, out)
+	}
+	return end(v1alpha1.CleanupFailed, "%s of %s ended without saying how it went", step, action)
+}
+
+// refusedForRateLimit says whether a provider refused a step's request
+// for its rate limit: nothing happened, so the step may run again. An
+// action the provider accepted before the limit hit is no refusal.
+func refusedForRateLimit(err error) bool {
+	return isRateLimited(err) && !errors.Is(err, provider.ErrActionAccepted)
+}
+
+func isCheckpointError(err error) bool {
+	var ce *checkpointError
+	return errors.As(err, &ce)
+}
+
+// endForward ends the forward steps of an operation that did not
+// succeed: the action's cleanup says from the record which cleanup steps
+// run, and the operation goes on with the first; without any, it ends
+// at once.
+func (r *HostReconciler) endForward(ctx context.Context, h *v1alpha1.MeshiHost, value string, info v1alpha1.ActionInfo, code actionCode, reason v1alpha1.CleanupReason, msg string) (ctrl.Result, error) {
+	op := h.Status.LastOperation
+	id, step := op.ID, op.Step
+	var steps []string
+	if code.cleanup != nil {
+		steps = code.cleanup(op.DeepCopy())
+	}
+	if len(steps) > v1alpha1.MaxCleanupSteps {
+		return r.finishSteps(ctx, h, value, v1alpha1.OperationFailed, fmt.Sprintf(
+			"%s; cleanup did not start: %s asked for %d cleanup steps, more than %d; see troubleshooting", msg, op.Action, len(steps), v1alpha1.MaxCleanupSteps), nil, "did not start")
+	}
+	for _, s := range steps {
+		if _, ok := info.CleanupStep(s); !ok || code.cleanupSteps[s].run == nil {
+			return r.finishSteps(ctx, h, value, v1alpha1.OperationFailed, fmt.Sprintf(
+				"%s; cleanup did not start: %s has no cleanup step %q; see troubleshooting", msg, op.Action, truncate(s, 64)), nil, "did not start")
+		}
+	}
+	now := metav1.NewTime(r.now())
+	if len(steps) == 0 {
+		// nothing to undo: the record says why the forward steps ended
+		cl := &v1alpha1.OperationCleanup{Reason: reason, Message: truncate(msg, 4096), StartedAt: now.DeepCopy()}
+		return r.finishSteps(ctx, h, value, v1alpha1.OperationFailed, msg+"; cleanup: done", &outcome{mutate: func(h *v1alpha1.MeshiHost) {
+			h.Status.LastOperation.Cleanup = cl.DeepCopy()
+		}}, "done")
+	}
+	begun := false
+	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+		begun = false
+		op := h.Status.LastOperation
+		if !sameStep(op, id, step, false) {
+			return
+		}
+		op.Cleanup = &v1alpha1.OperationCleanup{Reason: reason, Message: truncate(msg, 4096), Steps: slices.Clone(steps), StartedAt: now.DeepCopy()}
+		op.Step, op.StepStartedAt, op.Progress = steps[0], nil, ""
+		begun = true
+	})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, err
+	}
+	if begun {
+		logf.FromContext(ctx).Info("the operation's forward steps ended; it cleans up", "reason", reason, "message", msg, "cleanup", steps)
+	}
+	return ctrl.Result{RequeueAfter: stepRequeue}, nil
+}
+
+// runCleanupStep runs the current cleanup step, or ends the operation
+// when its cleanup cannot go on: the account is gone, CleanupTimeout
+// passed, or the step cannot be resumed.
+func (r *HostReconciler) runCleanupStep(ctx context.Context, h *v1alpha1.MeshiHost, value string, info v1alpha1.ActionInfo, code actionCode, acct *v1alpha1.MeshiAccount, acctKey types.NamespacedName) (ctrl.Result, error) {
+	op := h.Status.LastOperation
+	cl, step, action := op.Cleanup, op.Step, op.Action
+	sc, coded := code.cleanupSteps[step]
+	limits, inTable := info.CleanupStep(step)
+	idx := slices.Index(cl.Steps, step)
+	unfinished := func(format string, args ...any) (ctrl.Result, error) {
+		leaves := sc.leaves
+		if leaves == "" {
+			leaves = "what it was to undo may be left as it is"
+		}
+		return r.finishSteps(ctx, h, value, v1alpha1.OperationFailed, fmt.Sprintf("%s; cleanup did not finish at %s (%s): %s; see troubleshooting",
+			cl.Message, step, fmt.Sprintf(format, args...), leaves), nil, "did not finish at "+step)
+	}
+	switch {
+	case idx < 0 || !coded || !inTable || sc.run == nil:
+		return unfinished("%s has no cleanup step %s now", action, step)
+	case acct == nil:
+		return unfinished("meshiaccount %s does not exist", acctKey)
+	case cl.StartedAt != nil && !r.now().Before(cl.StartedAt.Add(CleanupTimeout)):
+		return unfinished("the cleanup did not finish within %s", CleanupTimeout)
+	}
+	resumed := op.StepStartedAt != nil
+	s := &stepRun{r: r, host: h, account: acct, id: op.ID, action: action, step: step, cleaning: true, resumed: resumed}
+	limit := limits.Timeout()
+	stepCtx, cancel := context.WithTimeout(ctx, limit)
+	out, verdict := stepOutcome{}, checkNotDone
+	if resumed && sc.resume == resumeCheck && sc.check != nil {
+		out, verdict = sc.check(stepCtx, s)
+	}
+	if verdict == checkNotDone {
+		out = sc.run(stepCtx, s)
+	}
+	timedOut := errors.Is(stepCtx.Err(), context.DeadlineExceeded)
+	cancel()
+	if ctx.Err() != nil {
+		return ctrl.Result{}, ctx.Err()
+	}
+	h = s.host
+	if verdict == checkUnknown {
+		return unfinished("meshi cannot tell whether it went through")
+	}
+	switch {
+	case out.err != nil && errors.Is(out.err, errGaveUp):
+		return ctrl.Result{RequeueAfter: stepRequeue}, nil
+	case out.err != nil && isCheckpointError(out.err):
+		return unfinished("%v", out.err)
+	case out.err != nil && !timedOut && refusedForRateLimit(out.err):
+		return r.stepRateLimited(ctx, s)
+	case out.err != nil:
+		// tried again after a while, until CleanupTimeout
+		why := fmt.Sprintf("%s failed: %v", step, out.err)
+		if timedOut {
+			why = fmt.Sprintf("%s did not finish within %s: %v", step, limit, out.err)
+		}
+		logf.FromContext(ctx).Info("a cleanup step failed; it runs again", "error", out.err.Error(), "retryIn", CleanupRetry)
+		return r.stepAgain(ctx, s, stepAgain(CleanupRetry).withProgress(fmt.Sprintf("%s; it runs again in %s", why, CleanupRetry), out.checkpoint))
+	case out.after > 0:
+		return r.stepAgain(ctx, s, out)
+	case out.next != "":
+		return unfinished("%s named a next step; cleanup steps run in the order the cleanup gave", step)
+	case out.done != nil:
+		if idx+1 < len(cl.Steps) {
+			return r.stepTo(ctx, s, out, cl.Steps[idx+1])
+		}
+		return r.finishSteps(ctx, h, value, v1alpha1.OperationFailed, cl.Message+"; cleanup: done", out.done, "done")
+	}
+	return unfinished("%s ended without saying how it went", step)
+}
+
+// withProgress sets the progress line, and the checkpoint when given.
+func (o stepOutcome) withProgress(progress string, checkpoint *string) stepOutcome {
+	o.progress, o.checkpoint = progress, checkpoint
+	return o
+}
+
+// stepEnd writes the end of a run of a step: mutate on the operation's
+// record, the checkpoint and progress line out has, when the host still
+// has the operation at that step. It says whether it wrote.
+func (r *HostReconciler) stepEnd(ctx context.Context, s *stepRun, out stepOutcome, mutate func(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus)) (bool, error) {
+	if out.checkpoint != nil && len(*out.checkpoint) > MaxCheckpoint {
+		return false, &checkpointError{step: s.step}
+	}
+	wrote := false
+	err := patchStatus(ctx, r.patcher(), s.host, func(h *v1alpha1.MeshiHost) {
+		wrote = false
+		op := h.Status.LastOperation
+		if !sameStep(op, s.id, s.step, s.cleaning) {
+			return
+		}
+		if out.checkpoint != nil {
+			op.Checkpoint = *out.checkpoint
+		}
+		if out.progress != "" {
+			op.Progress = cutProgress(out.progress)
+		}
+		if mutate != nil {
+			mutate(h, op)
+		}
+		wrote = true
+	})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	return wrote, err
+}
+
+// stepTo moves the operation on to step (a forward step's next, or the
+// next cleanup step): stepStartedAt goes, and a reconcile comes back in
+// stepRequeue.
+func (r *HostReconciler) stepTo(ctx context.Context, s *stepRun, out stepOutcome, step string) (ctrl.Result, error) {
+	var mutate func(*v1alpha1.MeshiHost)
+	if out.done != nil {
+		mutate = out.done.mutate
+	}
+	_, err := r.stepEnd(ctx, s, out, func(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus) {
+		if mutate != nil {
+			mutate(h)
+		}
+		op.Step, op.StepStartedAt = step, nil
+	})
+	if err != nil {
+		return r.stepEndFailed(ctx, s, err)
+	}
+	return ctrl.Result{RequeueAfter: stepRequeue}, nil
+}
+
+// stepAgain records a step that looks again after out.after:
+// stepStartedAt stays, so that the next run resumes it by its rule.
+func (r *HostReconciler) stepAgain(ctx context.Context, s *stepRun, out stepOutcome) (ctrl.Result, error) {
+	if out.checkpoint != nil || out.progress != "" {
+		if _, err := r.stepEnd(ctx, s, out, nil); err != nil {
+			return r.stepEndFailed(ctx, s, err)
+		}
+	}
+	return ctrl.Result{RequeueAfter: out.after}, nil
+}
+
+// stepRateLimited records a step the provider refused for its rate
+// limit: nothing happened, so stepStartedAt goes and the step runs again
+// after RateLimitDelay. The operation stays Running, its startedAt and
+// deadline as they were.
+func (r *HostReconciler) stepRateLimited(ctx context.Context, s *stepRun) (ctrl.Result, error) {
+	msg := fmt.Sprintf("%s hit the provider's rate limit; it runs again in %s", s.step, RateLimitDelay)
+	wrote, err := r.stepEnd(ctx, s, stepOutcome{progress: msg}, func(_ *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus) {
+		op.StepStartedAt = nil
+	})
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if wrote {
+		r.event(s.host, nil, corev1.EventTypeNormal, EventOperationWaiting, s.action, "%s waits: %s", s.action, msg)
+	}
+	return ctrl.Result{RequeueAfter: RateLimitDelay}, nil
+}
+
+// stepEndFailed handles a step's end that could not be written: a
+// checkpoint too large ends the forward steps or the cleanup; any other
+// error is the API server's, and the reconcile tries again.
+func (r *HostReconciler) stepEndFailed(ctx context.Context, s *stepRun, err error) (ctrl.Result, error) {
+	if !isCheckpointError(err) {
+		return ctrl.Result{}, err
+	}
+	h := s.host
+	info, _ := lookupAction(s.action)
+	code := stepsTable[s.action]
+	if s.cleaning {
+		op := h.Status.LastOperation
+		return r.finishSteps(ctx, h, h.Annotations[v1alpha1.AnnotationOperation], v1alpha1.OperationFailed, fmt.Sprintf(
+			"%s; cleanup did not finish at %s (%v): %s; see troubleshooting", op.Cleanup.Message, s.step, err, code.cleanupSteps[s.step].leaves), nil, "did not finish at "+s.step)
+	}
+	return r.endForward(ctx, h, h.Annotations[v1alpha1.AnnotationOperation], info, code, v1alpha1.CleanupFailed, err.Error())
+}
+
+// finishStepsDone ends an operation whose last forward step said done:
+// Succeeded.
+func (r *HostReconciler) finishStepsDone(ctx context.Context, s *stepRun, value string, out stepOutcome) (ctrl.Result, error) {
+	if out.checkpoint != nil || out.progress != "" {
+		if _, err := r.stepEnd(ctx, s, stepOutcome{progress: out.progress}, nil); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	return r.finishSteps(ctx, s.host, value, v1alpha1.OperationSucceeded, out.done.message, out.done, "")
+}
+
+// finishSteps ends an operation of several steps: its state and message,
+// done's status change, the history entry, events and the audit event,
+// as for any operation that ends; stepStartedAt, the checkpoint and the
+// progress line go, the step it ended at, the steps that started and its
+// cleanup stay. Its request is removed if it is still there; another
+// request, which waited for it, runs next. cleanup says how the cleanup
+// went, for the audit log ("" for none).
+func (r *HostReconciler) finishSteps(ctx context.Context, h *v1alpha1.MeshiHost, value string, state v1alpha1.OperationState, msg string, done *outcome, cleanup string) (ctrl.Result, error) {
+	op0 := h.Status.LastOperation
+	id, step, cleaning := op0.ID, op0.Step, op0.Cleanup != nil
+	now := metav1.NewTime(r.now())
+	msg = truncate(msg, 4096)
+	var change phaseChange
+	var ended *v1alpha1.OperationStatus
+	recorded := false
+	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+		ended, recorded = nil, false
+		if !sameStep(h.Status.LastOperation, id, step, cleaning) {
+			return
+		}
+		if done != nil && done.mutate != nil {
+			done.mutate(h)
+		}
+		op := h.Status.LastOperation
+		op.State, op.Message, op.FinishedAt = state, msg, now.DeepCopy()
+		// the progress line told where it was going; the message says how
+		// it ended
+		op.StepStartedAt, op.Checkpoint, op.Progress = nil, "", ""
+		seedHistory(h)
+		recorded = recordOperation(h, requestOf(op), state, msg, now.Time)
+		change = setPhase(h, now.Time)
+		h.Status.ObservedGeneration = h.Generation
+		ended = op.DeepCopy()
+	})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, err
+	}
+	if ended == nil {
+		// it moved on meanwhile: the next reconcile reads where it is
+		return ctrl.Result{RequeueAfter: stepRequeue}, nil
+	}
+	recordPhaseEvent(r.Recorder, h, change)
+	log := logf.FromContext(ctx)
+	if state == v1alpha1.OperationSucceeded {
+		log.Info("the operation succeeded", "result", msg)
+		r.event(h, nil, corev1.EventTypeNormal, EventOperationSucceeded, ended.Action, "%s: %s", ended.Action, msg)
+	} else {
+		log.Info("the operation failed", "error", msg)
+		r.event(h, nil, corev1.EventTypeWarning, EventOperationFailed, ended.Action, "%s failed: %s", ended.Action, msg)
+	}
+	if recorded {
+		r.auditOperation(ctx, h, ended, cleanup)
+	}
+	if done != nil {
+		if err := r.labelArch(ctx, h, done.arch); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	switch rid := requestID(value); {
+	case rid == id:
+		return ctrl.Result{}, removeOperation(ctx, r.Client, h, value)
+	case rid != "":
+		// the request that waited for this operation runs now
+		return ctrl.Result{RequeueAfter: stepRequeue}, nil
+	}
+	return ctrl.Result{}, nil
+}
+
+// requestOf is the request an operation's record keeps.
+func requestOf(op *v1alpha1.OperationStatus) *v1alpha1.OperationRequest {
+	req := &v1alpha1.OperationRequest{ID: op.ID, Action: op.Action, RequestedBy: op.RequestedBy, Force: op.Force, Params: op.Params}
+	if op.RequestedAt != nil {
+		req.RequestedAt = op.RequestedAt.Time
+	}
+	return req
+}
+
+// auditOperation records an operation that ended in the audit log, as
+// its history entry: operation.succeeded, operation.failed or
+// operation.cancelled, by meshi's host controller (a kubectl request's
+// requestedBy is whatever was written). cleanup says how the cleanup of
+// an operation of several steps went.
+func (r *HostReconciler) auditOperation(ctx context.Context, h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus, cleanup string) {
+	event, outcome := audit.OperationFailed, audit.Failure
+	switch {
+	case op.State == v1alpha1.OperationSucceeded:
+		event, outcome = audit.OperationSucceeded, audit.Success
+	case cancelled(op):
+		event = audit.OperationCancelled
+	}
+	details := map[string]string{
+		"action":      op.Action,
+		"operationID": op.ID,
+		"requestedBy": op.RequestedBy,
+		"force":       fmt.Sprint(op.Force),
+		"message":     cutRunes(op.Message, maxAuditMessage),
+	}
+	if len(op.Params) > 0 {
+		b, _ := json.Marshal(op.Params)
+		details["params"] = string(b)
+	}
+	if op.Step != "" {
+		details["step"] = op.Step
+		details["cleanup"] = cleanup
+		if cleanup == "" {
+			details["cleanup"] = "none"
+		}
+	}
+	r.Options.Audit.Record(ctx, audit.Event{
+		Event:   event,
+		Outcome: outcome,
+		Actor:   audit.SystemActor(auditActor),
+		Target:  &audit.Target{Kind: "MeshiHost", Namespace: h.Namespace, Name: h.Name},
+		Details: details,
+	})
+}
+
+// cancelled says whether an operation ended cancelled: its request was
+// removed or replaced while it ran (its cleanup's reason), or withdrawn
+// before it ran.
+func cancelled(op *v1alpha1.OperationStatus) bool {
+	if op.Cleanup != nil {
+		return op.Cleanup.Reason == v1alpha1.CleanupCancelled
+	}
+	return op.State == v1alpha1.OperationFailed && op.Message == msgWithdrawn
+}
+
+// cutRunes cuts s to at most n characters.
+func cutRunes(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	return string([]rune(s)[:n])
+}
+
+// cutBytes cuts s to at most n bytes without splitting a character.
+func cutBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	s = s[:n]
+	for len(s) > 0 && !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
+// labelArch sets the host's arch label from what an operation found,
+// where it has none.
+func (r *HostReconciler) labelArch(ctx context.Context, h *v1alpha1.MeshiHost, found string) error {
+	arch := v1alpha1.LabelValue(found)
+	if arch == "" || h.Labels[v1alpha1.LabelArch] != "" {
+		return nil
+	}
+	return patchMeta(ctx, r.patcher(), h, false, func(h *v1alpha1.MeshiHost) {
+		if h.Labels == nil {
+			h.Labels = map[string]string{}
+		}
+		if h.Labels[v1alpha1.LabelArch] == "" {
+			h.Labels[v1alpha1.LabelArch] = arch
+		}
+	})
+}

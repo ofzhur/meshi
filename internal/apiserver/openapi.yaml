@@ -339,7 +339,13 @@ paths:
         Archived hosts stay: they have no owner. The API first removes the
         account's owner reference from an archived host that still has one
         (archived with kubectl a moment before). Refused (409) while one of
-        the account's hosts is claimed, as deleting a claimed host is.
+        the account's hosts is claimed, as deleting a claimed host is, and
+        while one of its hosts, archived ones included, has an operation of
+        several steps under way or requested, its cleanup included ('<host>
+        has <action> under way; cancel it ... and wait for its cleanup, or
+        wait for it to end'): the cleanup needs the account's credentials.
+        The hosts are read from the cache, so a request written at that
+        moment can slip through.
       x-meshi-permission: accounts.write
       security:
         - bearer: []
@@ -588,7 +594,10 @@ paths:
         Deletes the host, archived or not, with all meshi knew of it. If its
         account still lists the server, the next sync brings it back as a
         new host (Pending, not archived). Refused with 409 while it is
-        claimed.
+        claimed, and while an operation of several steps is under way on
+        it or requested, its cleanup included ('<host> has <action> under
+        way; cancel it ... and wait for its cleanup, or wait for it to
+        end'). An operation of one step does not hold a delete back.
       x-meshi-permission: hosts.delete
       security:
         - bearer: []
@@ -624,9 +633,10 @@ paths:
         (`user:alice`, `token:admin`). Needs `hosts.operate` for every
         action, `set-rdns` also `hosts.update`, and with `force` also
         `hosts.force` (403 otherwise). Refused with 409 when the host has a
-        request that is not done yet, for a power action on a claimed host
-        without `force`, on an archived host, and when the account is
-        paused; with 422 for `inspect` when the account has no inspection,
+        request that is not done yet, while it cleans up after an operation
+        of several steps ('<host> is cleaning up after <action>; wait for
+        it'), for a power action on a claimed host without `force`, on an
+        archived host, and when the account is paused; with 422 for `inspect` when the account has no inspection,
         for an action whose capability the account's provider lacks
         (`power` for the power actions, `describe` for `refresh`, `rdns`
         for `set-rdns`), for parameters the action does not take or lacks
@@ -666,6 +676,62 @@ paths:
           $ref: "#/components/responses/Invalid"
         "500":
           $ref: "#/components/responses/Internal"
+  /api/v1/hosts/{namespace}/{name}/actions/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Name"
+      - name: id
+        in: path
+        required: true
+        description: The operation's ID, as `lastOperation.id` has it.
+        schema:
+          type: string
+    delete:
+      operationId: cancelOperation
+      tags: [hosts]
+      summary: Cancel an operation on a host.
+      description: |
+        Removes the host's request of that ID from its
+        `meshi.zhurko.de/operation` annotation, with a patch locked to the
+        host it read. A request that waits (`Pending`) is withdrawn and
+        ends as `cancelled: the request was removed before the operation
+        ran`. An operation of several steps stops after the step under way
+        and runs its cleanup for the steps that started; it stays `Running`
+        (`cleanup` true) until the cleanup ended, then ends `Failed`.
+
+        Needs `hosts.operate` and the action's own permission
+        (`set-rdns`: also `hosts.update`; 403 otherwise), not
+        `hosts.force`, also for a request that had `force`. 404
+        when the host has no request of that ID; 409 when that operation
+        is cleaning up ('its cleanup cannot be cancelled') and when it is
+        an operation of one step that is running ('<action> is running and
+        runs to its end'). The `api.write` audit event records the ID and
+        the action.
+
+        Removing the annotation with kubectl, or writing another request
+        over it, does the same without meshi's permission checks.
+      x-meshi-permission: hosts.operate
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      responses:
+        "202":
+          description: The operation was cancelled; it is as it stood then.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperationAnswer"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/Internal"
   /api/v1/hosts/{namespace}/{name}/archive:
     parameters:
       - $ref: "#/components/parameters/Namespace"
@@ -687,8 +753,9 @@ paths:
         event. The body may be left out, or be empty whatever the
         Content-Type says.
 
-        Refused with 409 when the host is archived already, is claimed, or
-        has an operation request that is not done yet; with 422 for a
+        Refused with 409 when the host is archived already, is claimed,
+        has an operation request that is not done yet, or cleans up after
+        an operation of several steps; with 422 for a
         reason longer than 1024 characters. Written with field validation
         Strict: a MeshiHost CRD older than meshi is a 500 that names it.
       x-meshi-permission: hosts.update
@@ -3126,7 +3193,7 @@ components:
           type: string
     Operation:
       type: object
-      required: [id, action, state, message, requestedBy, requestedAt, startedAt, finishedAt]
+      required: [id, action, state, message, requestedBy, requestedAt, startedAt, finishedAt, step, stepIndex, stepCount, progress, cleanup]
       properties:
         id:
           type: string
@@ -3147,6 +3214,24 @@ components:
           $ref: "#/components/schemas/NullableTime"
         finishedAt:
           $ref: "#/components/schemas/NullableTime"
+        step:
+          type: string
+          description: The step of an operation of several steps, forward or of its cleanup; the one under way while it runs, the one it ended at afterwards. Empty for an operation of one step.
+          example: wait
+        stepIndex:
+          type: integer
+          description: While an operation of several steps runs, its step's place (from 1) among the action's steps, or among its cleanup's steps while it cleans up; 0 otherwise.
+          example: 2
+        stepCount:
+          type: integer
+          description: How many steps the action has, or its cleanup while it cleans up; 0 when it does not run in steps.
+          example: 5
+        progress:
+          type: string
+          description: The last progress line of an operation of several steps while it runs, such as how far a copy got or why a step waits; empty for none and once it ended.
+        cleanup:
+          type: boolean
+          description: True while an operation of several steps runs its cleanup (after it failed, ran out of time, was cancelled, or its host was archived). A cleanup cannot be cancelled.
     OperationAnswer:
       type: object
       required: [operation]

@@ -361,6 +361,10 @@ export class ApiClient {
   hostAction(namespace: string, name: string, action: ActionRequest) {
     return this.request<OperationAnswer>('POST', `/hosts/${seg(namespace)}/${seg(name)}/actions`, action);
   }
+  /** Cancels an operation: withdraws a waiting request, or stops one of several steps after its current step. */
+  cancelOperation(namespace: string, name: string, id: string) {
+    return this.request<OperationAnswer>('DELETE', `/hosts/${seg(namespace)}/${seg(name)}/actions/${seg(id)}`);
+  }
   /** Archives a host, with an optional reason. */
   archiveHost(namespace: string, name: string, reason: string) {
     return this.request<HostDetail>('POST', `/hosts/${seg(namespace)}/${seg(name)}/archive`, { reason });
