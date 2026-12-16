@@ -28,6 +28,7 @@ wait for them:
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
 | [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 5 of 12 [parts](#the-parts-in-order) done, the acquisition gate next |
+| [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on PostgreSQL or SQLite: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | soon; being designed |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
 | [Clusters in the UI](#clusters-in-the-ui) | creating and managing clusters in meshi's UI, once step 2 provisions | planned |
@@ -594,6 +595,41 @@ parts](#the-parts-in-order).
 - **Attached volumes**: open. An installation erases every whole disk
   the rescue system sees, so Hetzner Cloud Volumes attached to the
   server too. Is it enough to say so, or should volumes be left alone?
+
+## Soon: a database instead of Kubernetes
+
+meshi is a UI and an API for a fleet of servers, and that is useful
+without Cluster API. It runs without Cluster API today, but not without
+Kubernetes: accounts, hosts, people and credentials are objects of the
+Kubernetes API ([design](design.md#principles)). Two kinds of users need
+something else:
+
+- **Standalone.** Whoever has servers but no Kubernetes, and does not
+  want to run it for an inventory, starts meshi on a machine of their
+  own: one program and a database.
+- **In a cluster, without its API.** Where meshi runs as an ordinary
+  Deployment, but may not have custom resources, cluster-wide rights or
+  a service account token, its data goes into a database as well.
+
+What holds in any design:
+
+- **Kubernetes stays a store of equal rank.** Nothing changes for
+  installations that use it, and [step 2](#step-2-provisioning) needs
+  it: Cluster API's controllers work with objects in their cluster.
+- **The same UI and the same API.** The UI never talks to Kubernetes,
+  only to [the REST API](api.md), so both look and work the same. What
+  only `kubectl` can do today needs a way through the API or the UI.
+- **Credentials are never kept in the clear.** ISP tokens, SSH keys and
+  passwords are in Kubernetes Secrets today. In a database they are
+  encrypted, with a key that is kept outside it, or they are in
+  [Vault](#then-secrets-in-vault) once that works.
+
+Being designed: PostgreSQL where several replicas run and SQLite on a
+single machine, how meshi's controllers watch for changes without the
+Kubernetes API, how the first administrator comes in, how data moves
+from one store to the other, and which parts of the stage above have to
+come first. The same storage is what [one inventory for several
+management clusters](multi-cluster-inventory.md) would build on.
 
 <a id="next-secrets-in-vault"></a>
 

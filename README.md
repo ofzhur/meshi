@@ -21,6 +21,10 @@ to the ISPs is [ump](https://github.com/ofzhur/ump)'s job: meshi uses
 ump's provider layer as a library, so every provider ump supports can
 become a meshi provider.
 
+You do not need Cluster API to use meshi. The inventory, the web UI and
+the operations work in any Kubernetes cluster, also for servers that
+will never join one: see the [quick start](#quick-start).
+
 > **Status: step 1, the inventory.** meshi keeps the inventory and
 > operates hosts (refresh, hardware inspection, power, reverse DNS). Provisioning
 > hosts into clusters (`MeshiCluster`, `MeshiMachine`,
@@ -115,8 +119,38 @@ the contract the UI and your scripts use.
 
 ## Quick start
 
-Install meshi into your management cluster with clusterctl or with
-Helm.
+First the choice: what is meshi for?
+
+| | A fleet to see and operate | Servers for Cluster API |
+|---|---|---|
+| For | anyone with rented servers who wants one place to see them, search them and switch them on and off | a management cluster whose clusters are to run on these servers |
+| Where it runs | any Kubernetes cluster, 1.31 or later; one machine with [k3s](https://k3s.io/) is enough | your Cluster API management cluster |
+| Needs Cluster API | no | yes, clusterctl 1.11 or later |
+| Install | [with Helm](#with-helm) | [with clusterctl](#with-clusterctl), or with Helm |
+| Works today | the inventory and the operations | the same; creating clusters on the hosts is [step 2](docs/roadmap.md#step-2-provisioning) |
+
+It is the same meshi both ways, with the same inventory, UI and API, so
+the choice is not final: Cluster API can come into the cluster later
+([how](docs/cluster-api.md#helm-instead-of-clusterctl)).
+
+No Kubernetes at all, or no access to its API for meshi? That is
+planned: meshi [on a database of its
+own](docs/roadmap.md#soon-a-database-instead-of-kubernetes).
+
+### With Helm
+
+Install the chart:
+
+```console
+$ helm install meshi oci://ghcr.io/ofzhur/charts/meshi \
+    --namespace meshi-system --create-namespace
+```
+
+or from a checkout of this repository:
+
+```console
+$ helm install meshi charts/meshi --namespace meshi-system --create-namespace
+```
 
 ### With clusterctl
 
@@ -143,21 +177,6 @@ $ kubectl -n meshi-system create secret generic meshi-api-tokens \
 [Cluster API](docs/cluster-api.md) walks through it: clusterctl 1.11
 or later, what `init` installs, upgrades, and how clusters on meshi's
 hosts will work in step 2.
-
-### With Helm
-
-Install the chart:
-
-```console
-$ helm install meshi oci://ghcr.io/ofzhur/charts/meshi \
-    --namespace meshi-system --create-namespace
-```
-
-or from a checkout of this repository:
-
-```console
-$ helm install meshi charts/meshi --namespace meshi-system --create-namespace
-```
 
 ### Sign in and add accounts
 

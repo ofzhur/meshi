@@ -6,9 +6,10 @@ SPDX-License-Identifier: Apache-2.0
 
 # meshi documentation
 
-meshi (CAPSHI) is the Cluster API infrastructure provider `meshi`. This
-is the map of its documentation: what each document is for and where
-it lives. Start with [getting started](getting-started.md) if you are
+meshi (CAPSHI) is the Cluster API infrastructure provider `meshi`, and a
+web UI and an API for a fleet of servers without Cluster API. This is
+the map of its documentation: what each document is for and where it
+lives. Start with [getting started](getting-started.md) if you are
 new, with [Cluster API](cluster-api.md) if you manage providers with
 clusterctl, with [concepts](concepts.md) if you want to know how meshi
 thinks.
