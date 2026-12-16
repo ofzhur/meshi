@@ -4,9 +4,13 @@
 #
 # The inspection script's output on a dedicated server with an AMD Ryzen 5
 # 3600, 64 GB RAM and two NVMe SSDs (Debian 12, util-linux 2.38: lscpu -J
-# nests its fields, lsblk writes typed values), plus a zram swap device.
-# Serial numbers and MAC addresses are made up. Lines before the first
-# marker, like these, are ignored.
+# nests its fields, lsblk writes typed values), plus a zram swap device,
+# logged in as root. The board's maker left the system's DMI fields as
+# placeholders. Serial numbers, UUIDs, WWNs and MAC addresses are made
+# up. Lines before the first marker, like these, are ignored.
+
+==== meshi-inspect: id ====
+0
 
 ==== meshi-inspect: uname ====
 x86_64
@@ -546,7 +550,9 @@ Total offline memory:             0
          "type": "disk",
          "tran": "nvme",
          "model": "SAMSUNG MZVL2512HCJQ-00B00",
-         "serial": "S675NX0T100001"
+         "serial": "S675NX0T100001",
+         "wwn": "eui.002538b111b00001",
+         "rev": "GXA7801Q"
       },{
          "name": "nvme1n1",
          "size": 512110190592,
@@ -554,7 +560,9 @@ Total offline memory:             0
          "type": "disk",
          "tran": "nvme",
          "model": "SAMSUNG MZVL2512HCJQ-00B00",
-         "serial": "S675NX0T100002"
+         "serial": "S675NX0T100002",
+         "wwn": "eui.002538b111b00002",
+         "rev": "GXA7801Q"
       },{
          "name": "zram0",
          "size": 4294967296,
@@ -562,10 +570,27 @@ Total offline memory:             0
          "type": "disk",
          "tran": null,
          "model": null,
-         "serial": null
+         "serial": null,
+         "wwn": null,
+         "rev": null
       }
    ]
 }
+
+==== meshi-inspect: dmi ====
+sys_vendor=To Be Filled By O.E.M.
+product_name=To Be Filled By O.E.M.
+product_serial=To Be Filled By O.E.M.
+product_uuid=A1B2C3D4-0000-1000-8000-D05099000001
+board_vendor=ASRockRack
+board_name=X470D4U
+board_serial=M80-C1000100001
+bios_vendor=American Megatrends Inc.
+bios_version=P4.30
+bios_date=09/27/2021
+
+==== meshi-inspect: firmware ====
+bios
 
 ==== meshi-inspect: net ====
 enp35s0 00:00:5e:00:53:11 1000

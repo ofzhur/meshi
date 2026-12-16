@@ -9,6 +9,9 @@ import type { Account, AccountSSH, HistoryEntry, HostDetail, Info, ProviderType 
 export const NOW = '2026-12-12T10:00:00Z';
 const GiB = 1024 ** 3;
 
+/** The facts of a disk that only an inspection reads, for a disk the provider describes. */
+const notInspected = { wwn: '', firmwareRevision: '', health: '', healthMessage: '' } as const;
+
 export const providerTypes: ProviderType[] = [
   {
     name: 'hetzner-robot',
@@ -113,11 +116,14 @@ export function hosts(): HostDetail[] {
         cpu: { model: 'AMD Ryzen 5 3600', cores: 6, threads: 0, type: '' },
         memoryBytes: 64 * GiB,
         disks: [
-          { name: '', sizeBytes: 512e9, type: 'nvme', model: '', serial: '' },
-          { name: '', sizeBytes: 512e9, type: 'nvme', model: '', serial: '' },
+          { name: '', sizeBytes: 512e9, type: 'nvme', model: '', serial: '', ...notInspected },
+          { name: '', sizeBytes: 512e9, type: 'nvme', model: '', serial: '', ...notInspected },
         ],
         nics: [],
         description: ['AMD Ryzen 5 3600 Hexa-Core', '64 GB DDR4 RAM', '2 x 512 GB NVMe SSD'],
+        dmi: null,
+        firmware: '',
+        bmc: null,
         collectedAt: '2026-12-12T09:00:00Z',
       },
       price: { amount: 39, currency: 'EUR', period: 'month', source: 'manual' },
@@ -161,11 +167,45 @@ export function hosts(): HostDetail[] {
         cpu: { model: 'Intel Core i9-13900', cores: 24, threads: 32, type: '' },
         memoryBytes: 128 * GiB,
         disks: [
-          { name: 'nvme0n1', sizeBytes: 1.92e12, type: 'nvme', model: 'Example NVMe 1920', serial: 'EXAMPLE0001' },
-          { name: 'nvme1n1', sizeBytes: 1.92e12, type: 'nvme', model: 'Example NVMe 1920', serial: 'EXAMPLE0002' },
+          {
+            name: 'nvme0n1',
+            sizeBytes: 1.92e12,
+            type: 'nvme',
+            model: 'Example NVMe 1920',
+            serial: 'EXAMPLE0001',
+            wwn: 'eui.0000000000000001',
+            firmwareRevision: 'EX1A',
+            health: 'ok',
+            healthMessage: 'smartctl: PASSED',
+          },
+          {
+            name: 'nvme1n1',
+            sizeBytes: 1.92e12,
+            type: 'nvme',
+            model: 'Example NVMe 1920',
+            serial: 'EXAMPLE0002',
+            wwn: 'eui.0000000000000002',
+            firmwareRevision: 'EX1A',
+            health: 'failed',
+            healthMessage: 'NVMe critical warning 0x04: reliability',
+          },
         ],
         nics: [{ name: 'eth0', mac: '02:00:00:00:00:01', speedMbps: 1000 }],
         description: [],
+        dmi: {
+          systemVendor: 'Example Systems',
+          systemProduct: 'EX-1U-W680',
+          systemSerial: 'EXAMPLE-SYS-01',
+          systemUUID: 'f1e2d3c4-0000-1000-8000-000000000001',
+          boardVendor: 'Example Boards',
+          boardProduct: 'W680M',
+          boardSerial: 'EXAMPLE-BRD-01',
+          biosVendor: 'American Megatrends Inc.',
+          biosVersion: '3601',
+          biosDate: '05/21/2024',
+        },
+        firmware: 'uefi',
+        bmc: { present: 'yes', mac: '02:00:00:00:00:a1', ipv4: '192.0.2.118' },
         collectedAt: '2026-12-12T08:00:00Z',
       },
       price: { amount: 104.3, currency: 'EUR', period: 'month', source: 'manual' },
@@ -199,9 +239,12 @@ export function hosts(): HostDetail[] {
         arch: 'amd64',
         cpu: { model: 'AMD EPYC', cores: 4, threads: 0, type: 'shared' },
         memoryBytes: 8 * GiB,
-        disks: [{ name: '', sizeBytes: 160e9, type: 'ssd', model: '', serial: '' }],
+        disks: [{ name: '', sizeBytes: 160e9, type: 'ssd', model: '', serial: '', ...notInspected }],
         nics: [],
         description: ['CPX 31'],
+        dmi: null,
+        firmware: '',
+        bmc: null,
         collectedAt: '2026-12-12T09:00:00Z',
       },
       price: { amount: 0.0238, currency: 'EUR', period: 'hour', source: 'provider' },

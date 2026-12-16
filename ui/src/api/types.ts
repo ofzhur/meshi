@@ -71,6 +71,9 @@ export interface CPU {
   type: string;
 }
 
+/** What a disk's own health check said at an acquisition; "" when not checked (an inspection checks none). */
+export type DiskHealth = 'ok' | 'failed' | 'unknown' | '';
+
 export interface Disk {
   name: string;
   /** Capacity in bytes, 1000-based as drives are sold. */
@@ -79,6 +82,39 @@ export interface Disk {
   type: string;
   model: string;
   serial: string;
+  /** World Wide Name, from an inspection; "" when unknown. */
+  wwn: string;
+  /** Firmware revision, from an inspection; "" when unknown. */
+  firmwareRevision: string;
+  health: DiskHealth;
+  /** What the check answered, or why there is no answer. */
+  healthMessage: string;
+}
+
+/** What the firmware's SMBIOS tables say of the machine; "" for what was not read or a maker's placeholder. */
+export interface HostDMI {
+  systemVendor: string;
+  systemProduct: string;
+  /** Readable by root only. */
+  systemSerial: string;
+  /** Lower case; readable by root only. */
+  systemUUID: string;
+  boardVendor: string;
+  boardProduct: string;
+  /** Readable by root only. */
+  boardSerial: string;
+  biosVendor: string;
+  biosVersion: string;
+  biosDate: string;
+}
+
+/** The machine's baseboard management controller (IPMI), as an acquisition found it. */
+export interface HostBMC {
+  present: 'yes' | 'no' | 'unknown';
+  /** Its own MAC address, lower case; "" when unknown. */
+  mac: string;
+  /** Its own IPv4 address; "" when unknown or not set. */
+  ipv4: string;
 }
 
 export interface NIC {
@@ -96,6 +132,12 @@ export interface Hardware {
   disks: Disk[];
   nics: NIC[];
   description: string[];
+  /** From an inspection; null when none was read. */
+  dmi: HostDMI | null;
+  /** How the machine booted, from an inspection; "" when unknown. */
+  firmware: 'uefi' | 'bios' | '';
+  /** From an acquisition; null after an inspection, which runs no ipmitool. */
+  bmc: HostBMC | null;
   collectedAt: string | null;
 }
 

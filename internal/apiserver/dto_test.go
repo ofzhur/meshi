@@ -88,8 +88,53 @@ func TestNewHostFallbacks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(b) != `{"source":"ssh","arch":"arm64","cpu":{"model":"","cores":0,"threads":0,"type":""},"memoryBytes":0,"disks":[],"nics":[],"description":[],"collectedAt":null}` {
+	if string(b) != `{"source":"ssh","arch":"arm64","cpu":{"model":"","cores":0,"threads":0,"type":""},"memoryBytes":0,"disks":[],"nics":[],"description":[],"dmi":null,"firmware":"","bmc":null,"collectedAt":null}` {
 		t.Errorf("hardware JSON %s", b)
+	}
+}
+
+// TestNewHardwareInspected: the facts an inspection and an acquisition
+// record, as the API shows them.
+func TestNewHardwareInspected(t *testing.T) {
+	hw := &v1alpha1.HostHardware{
+		Source: "ssh", Arch: "amd64", Firmware: "uefi",
+		DMI: &v1alpha1.HostDMI{
+			SystemVendor: "Supermicro", SystemProduct: "SYS-5019C-M", SystemSerial: "S1", SystemUUID: "4c4c4544-0042-3010-8051-b2c04f4e3132",
+			BoardVendor: "Supermicro", BoardProduct: "X11SCM-F", BoardSerial: "B1", BIOSVendor: "American Megatrends Inc.", BIOSVersion: "2.1", BIOSDate: "03/14/2024",
+		},
+		BMC: &v1alpha1.HostBMC{Present: "yes", MAC: "00:00:5e:00:53:a2", IPv4: "192.0.2.10"},
+		Disks: []v1alpha1.HostDisk{{
+			Name: "sda", Size: resource.MustParse("480103981056"), Type: "ssd", Model: "M", Serial: "S",
+			WWN: "0x5002538c40000001", FirmwareRevision: "GXT5404Q", Health: "failed", HealthMessage: "SMART overall-health: FAILED",
+		}},
+	}
+	got := newHardware(hw)
+	want := &Hardware{
+		Source: "ssh", Arch: "amd64", Firmware: "uefi", NICs: []NIC{}, Description: []string{},
+		DMI: &HostDMI{
+			SystemVendor: "Supermicro", SystemProduct: "SYS-5019C-M", SystemSerial: "S1", SystemUUID: "4c4c4544-0042-3010-8051-b2c04f4e3132",
+			BoardVendor: "Supermicro", BoardProduct: "X11SCM-F", BoardSerial: "B1", BIOSVendor: "American Megatrends Inc.", BIOSVersion: "2.1", BIOSDate: "03/14/2024",
+		},
+		BMC: &HostBMC{Present: "yes", MAC: "00:00:5e:00:53:a2", IPv4: "192.0.2.10"},
+		Disks: []Disk{{
+			Name: "sda", SizeBytes: 480103981056, Type: "ssd", Model: "M", Serial: "S",
+			WWN: "0x5002538c40000001", FirmwareRevision: "GXT5404Q", Health: "failed", HealthMessage: "SMART overall-health: FAILED",
+		}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+	b, err := json.Marshal(got.Disks[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"name":"sda","sizeBytes":480103981056,"type":"ssd","model":"M","serial":"S","wwn":"0x5002538c40000001","firmwareRevision":"GXT5404Q","health":"failed","healthMessage":"SMART overall-health: FAILED"}`; string(b) != want {
+		t.Errorf("disk JSON %s", b)
+	}
+	// the API's copy is its own
+	hw.DMI.SystemSerial, hw.BMC.MAC = "changed", "changed"
+	if got.DMI.SystemSerial != "S1" || got.BMC.MAC != "00:00:5e:00:53:a2" {
+		t.Error("the DTO shares the status's DMI or BMC")
 	}
 }
 

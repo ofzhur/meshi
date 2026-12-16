@@ -6,8 +6,10 @@
 // key, a password or the key first and then the password, checks the
 // server's host key (trust on first use, then only that key; a password
 // goes only to a recorded key unless the caller allows otherwise), runs
-// one POSIX shell script of read-only commands and parses its output. The
-// parsers are pure functions of the script's sections.
+// one POSIX shell script of read-only commands and parses its output.
+// The script has two modes: the inspection's, and the acquisition's,
+// which adds the BMC and the disks' health. The parsers are pure
+// functions of the script's sections.
 package inspect
 
 import (
@@ -34,18 +36,105 @@ import (
 // the script.
 const Timeout = 60 * time.Second
 
+// AcquireTimeout is how long the acquisition mode may take, from dialing
+// to the end of the script: an inspection's sections, then the BMC and
+// the disks' health within their limits (CallLimit, HealthBudget).
+const AcquireTimeout = 3 * time.Minute
+
+// The acquisition mode's limits, which the script is built with.
+const (
+	// CallLimit is how long each ipmitool, smartctl or nvme call may
+	// run; it is killed then.
+	CallLimit = 10 * time.Second
+	// HealthBudget is how long the disks' health checks may go on: no
+	// check starts after it.
+	HealthBudget = 60 * time.Second
+	// MaxHealthDisks is the most disks whose health is checked.
+	MaxHealthDisks = 64
+)
+
 // maxOutput is the most of the script's output that is kept.
 const maxOutput = 4 << 20
 
 // maxStderr is the most of the script's error output that is kept.
 const maxStderr = 4096
 
+// Mode is what a login runs on the server.
+type Mode int
+
+const (
+	// ModeInspect runs the inspection: read-only commands for the
+	// hardware (Command), within Timeout.
+	ModeInspect Mode = iota
+	// ModeAcquire runs the inspection's commands, and as root the BMC's
+	// and the disks' health checks (AcquireCommand), within
+	// AcquireTimeout.
+	ModeAcquire
+)
+
+// command is the command a mode's SSH session runs.
+func (m Mode) command() string {
+	if m == ModeAcquire {
+		return AcquireCommand
+	}
+	return Command
+}
+
+// timeout is how long a mode may take, from dialing to the end of the
+// script.
+func (m Mode) timeout() time.Duration {
+	if m == ModeAcquire {
+		return AcquireTimeout
+	}
+	return Timeout
+}
+
+// name is what a mode's errors call it.
+func (m Mode) name() string {
+	if m == ModeAcquire {
+		return "acquisition"
+	}
+	return "inspection"
+}
+
 // Script is what an inspection runs, with sh, on the server: read-only
 // commands, each section after a marker line, the output in the C
-// locale. Commands that are missing leave their section empty.
-const Script = `export LC_ALL=C
+// locale. Commands that are missing leave their section empty. Its
+// first argument "acquire" (AcquireCommand) adds the acquisition mode's
+// sections: the BMC and the disks' health, as root only.
+var Script = script(limits{call: CallLimit, budget: HealthBudget, disks: MaxHealthDisks})
+
+// limits are the acquisition mode's limits a script is built with.
+type limits struct {
+	// call is how long each ipmitool, smartctl or nvme call may run.
+	call time.Duration
+	// budget is how long the health checks may go on before no more
+	// start.
+	budget time.Duration
+	// disks is the most disks whose health is checked.
+	disks int
+}
+
+// scriptHead starts the script: the locale, the PATH, the mode (the
+// first argument), the places the acquisition mode looks for a BMC, and
+// the marker of a section.
+const scriptHead = `export LC_ALL=C
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+mode=${1:-inspect}
+ipmi_devices='/dev/ipmi0 /dev/ipmi/0 /dev/ipmidev/0'
+dmi_entries=/sys/firmware/dmi/entries
 section() { echo; echo "==== meshi-inspect: $1 ===="; }
+`
+
+// script is the script with these limits.
+func script(l limits) string {
+	var dmi []string
+	for _, f := range dmiFiles {
+		dmi = append(dmi, f.file)
+	}
+	return scriptHead + `section id
+uid=$(id -u 2>/dev/null)
+echo "$uid"
 section uname
 uname -m
 section nproc
@@ -59,18 +148,149 @@ cat /proc/meminfo 2>/dev/null
 section lsmem
 lsmem -b --summary=only 2>/dev/null
 section lsblk
-lsblk -J -b -d -o NAME,SIZE,ROTA,TYPE,TRAN,MODEL,SERIAL 2>/dev/null
+lsblk -J -b -d -o ` + lsblkColumns + `,WWN,REV 2>/dev/null ||
+  lsblk -J -b -d -o ` + lsblkColumns + ` 2>/dev/null
+section dmi
+for f in ` + strings.Join(dmi, " ") + `; do
+  v=
+  IFS= read -r v 2>/dev/null <"/sys/class/dmi/id/$f"
+  printf '%s=%s\n' "$f" "$v"
+done
+section firmware
+if [ -d /sys/firmware/efi ]; then echo uefi; else echo bios; fi
 section net
 for d in /sys/class/net/*; do
   [ -e "$d/device" ] || continue
   printf '%s %s %s\n' "${d##*/}" "$(cat "$d/address" 2>/dev/null)" "$(cat "$d/speed" 2>/dev/null)"
 done
+if [ "$mode" = acquire ]; then
+` + acquireSections(l) + `fi
 section end
 `
+}
 
-// Command is the command the SSH session runs; the script comes on its
-// standard input, so that the login shell need not be a POSIX one.
+// lsblkColumns are the columns an inspection has always read; the
+// script adds WWN and REV where lsblk has them.
+const lsblkColumns = "NAME,SIZE,ROTA,TYPE,TRAN,MODEL,SERIAL"
+
+// acquireSections are the acquisition mode's sections, bmc and health,
+// for a shell where uid (id -u), ipmi_devices, dmi_entries and section
+// are set. They run only as root. Every ipmitool, smartctl and nvme call
+// runs under timeout -s KILL, and none where timeout or date +%s is
+// missing. No module is loaded, nothing installed, no self-test
+// started, no disk woken from standby (smartctl -n standby).
+//
+// bmc: "present yes|no|unknown", then, where an IPMI device exists, the
+// MAC Address and IP Address lines of ipmitool lan print (each after
+// "> ") and "exit <status>". health: a record per whole disk lsblk
+// lists: "disk <name> smartctl|nvme", the overall-health, SMART Health
+// Status, Critical Warning and Device is in lines of the check (each
+// after "> ") and "exit <status>"; or "disk <name> none tools|budget|cap
+// <most disks>" for a disk not checked. Either section is "skipped
+// notroot" for another login user, health "skipped nolimit" without
+// timeout or date +%s.
+func acquireSections(l limits) string {
+	limit := strconv.Itoa(max(int(l.call/time.Second), 1))
+	budget := strconv.Itoa(int(l.budget / time.Second))
+	most := strconv.Itoa(l.disks)
+	var pseudo []string
+	for _, p := range pseudoDisks {
+		pseudo = append(pseudo, p+"*")
+	}
+	return `bmc_lines() {
+  while IFS= read -r l; do
+    case $l in
+    "IP Address Source"*) ;;
+    "MAC Address"*|"IP Address"*) printf '> %s\n' "$l" ;;
+    esac
+  done
+}
+health_lines() {
+  while IFS= read -r l; do
+    case $l in
+    *overall-health*|*"SMART Health Status"*|*"Critical Warning"*|*critical_warning*|*"Device is in"*) printf '> %s\n' "$l" ;;
+    esac
+  done
+}
+limited=
+if command -v timeout >/dev/null 2>&1; then
+  case $(date +%s 2>/dev/null) in
+  ''|*[!0-9]*) ;;
+  *) limited=yes ;;
+  esac
+fi
+section bmc
+if [ "$uid" != 0 ]; then
+  echo "skipped notroot"
+else
+  dev=
+  for d in $ipmi_devices; do
+    if [ -e "$d" ]; then dev=$d; break; fi
+  done
+  smbios=
+  for e in "$dmi_entries"/38-*; do
+    if [ -e "$e" ]; then smbios=yes; fi
+  done
+  if [ -n "$dev" ] || [ -n "$smbios" ]; then
+    echo "present yes"
+  elif [ -d "$dmi_entries" ] && [ -r "$dmi_entries" ]; then
+    echo "present no"
+  else
+    echo "present unknown"
+  fi
+  if [ -n "$dev" ] && [ -n "$limited" ] && command -v ipmitool >/dev/null 2>&1; then
+    out=$(timeout -s KILL ` + limit + ` ipmitool lan print 2>/dev/null </dev/null)
+    rc=$?
+    printf '%s\n' "$out" | bmc_lines
+    echo "exit $rc"
+  fi
+fi
+section health
+if [ "$uid" != 0 ]; then
+  echo "skipped notroot"
+elif [ -z "$limited" ]; then
+  echo "skipped nolimit"
+else
+  start=$(date +%s)
+  n=0
+  set -f
+  for d in $(lsblk -d -n -r -b -o NAME,TYPE,SIZE 2>/dev/null </dev/null | while read -r name type size; do
+    case $name in ` + strings.Join(pseudo, "|") + `) continue ;; esac
+    if [ "$type" = disk ] && [ "${size:-0}" != 0 ]; then echo "$name"; fi
+  done); do
+    n=$((n + 1))
+    if [ "$n" -gt ` + most + ` ]; then echo "disk $d none cap ` + most + `"; continue; fi
+    if [ $(($(date +%s) - start)) -ge ` + budget + ` ]; then echo "disk $d none budget"; continue; fi
+    tool=
+    if command -v smartctl >/dev/null 2>&1; then
+      tool=smartctl
+    else
+      case $d in nvme*) if command -v nvme >/dev/null 2>&1; then tool=nvme; fi ;; esac
+    fi
+    if [ -z "$tool" ]; then echo "disk $d none tools"; continue; fi
+    echo "disk $d $tool"
+    if [ "$tool" = smartctl ]; then
+      out=$(timeout -s KILL ` + limit + ` smartctl -n standby -H -A "/dev/$d" 2>/dev/null </dev/null)
+    else
+      out=$(timeout -s KILL ` + limit + ` nvme smart-log "/dev/$d" 2>/dev/null </dev/null)
+    fi
+    rc=$?
+    printf '%s\n' "$out" | health_lines
+    echo "exit $rc"
+  done
+  set +f
+fi
+`
+}
+
+// Command is the command an inspection's SSH session runs; the script
+// comes on its standard input, so that the login shell need not be a
+// POSIX one.
 const Command = "sh -s"
+
+// AcquireCommand is the command of the acquisition mode's SSH session:
+// the same script, with the argument acquire.
+const AcquireCommand = "sh -s -- acquire"
 
 // ErrHostKeyMismatch is the error (errors.Is) of an inspection refused
 // because the server's host key is not the one recorded.
@@ -141,6 +361,9 @@ type Target struct {
 	// is offered. Empty: the key is trusted on first use and returned in
 	// Result.HostKey.
 	KnownHostKey string
+	// Mode is what the login runs: ModeInspect (the zero value) or
+	// ModeAcquire.
+	Mode Mode
 }
 
 // sendsPassword says whether the target's password may go to the server.
@@ -154,22 +377,26 @@ type Result struct {
 	Hardware v1alpha1.HostHardware
 	// HostKey is the SHA256 fingerprint of the server's host key.
 	HostKey string
+	// Readings say what Hardware was read from.
+	Readings Readings
 }
 
 // ErrPasswordInAnswer is the error (errors.Is) of an inspection whose
-// facts hold the target's password: a server that got the password can
-// send it back in its answer, and meshi records none of it.
+// answer or facts hold the target's password, in any letter case: a
+// server that got the password can send it back in its answer, and
+// meshi records none of it.
 var ErrPasswordInAnswer = errors.New("the server's answer holds the account's password; meshi records none of it")
 
 // Run inspects a server: it dials the target, checks its host key, runs
-// Script and parses its output, within Timeout (or ctx's deadline when
-// sooner). Nothing it returns holds the target's password, as Run's
-// errors and facts end up in the host's status, its events and the
-// logs. For a target with a password, an error holds what the server
+// Script in the target's mode and parses its output, within the mode's
+// time (Timeout, AcquireTimeout; or ctx's deadline when sooner).
+// Nothing it returns holds the target's password, as Run's errors and
+// facts end up in the host's status, its events and the logs. For a target with a password, an error holds what the server
 // said (its messages, its error output, login methods other than the
 // standard ones) only from a connection in which the password went to
-// the server, and then not when it holds the password; facts that hold
-// the password are refused, whatever the connection.
+// the server, and then not when it holds the password; an answer whose
+// sections or facts hold the password, in any letter case, is refused,
+// whatever the connection.
 func Run(ctx context.Context, t Target) (*Result, error) {
 	res, err := run(ctx, t)
 	if err != nil {
@@ -199,9 +426,32 @@ func holdsPassword(text, password string) bool {
 	return strings.Contains(text, quoted[1:len(quoted)-1])
 }
 
+// holdsFolded is holdsPassword for the password as it is and in any
+// letter case: the parsers lower-case some values (a UUID, a MAC
+// address). The exact bytes are tried first, as lower-casing turns
+// each byte of invalid UTF-8 into U+FFFD, so the lower-cased copies of
+// a password that is not valid UTF-8 may not match.
+func holdsFolded(text, password string) bool {
+	return holdsPassword(text, password) || holdsPassword(strings.ToLower(text), strings.ToLower(password))
+}
+
+// answerHolds says whether a section of the script's output holds the
+// password as it is or in any letter case, as the parsers read it,
+// before they clean its values: they trim them, cut them to a length,
+// drop invalid UTF-8 and lower-case some, so a value recorded may hold
+// most of the password but not the whole.
+func answerHolds(out, password string) bool {
+	for _, text := range Sections(out) {
+		if holdsFolded(text, password) || holdsFolded(strings.ToValidUTF8(text, ""), password) {
+			return true
+		}
+	}
+	return false
+}
+
 // holdsText says whether a value of v, as it is published (its JSON
 // form: names, models, serials, quantities), holds the password text
-// (holdsPassword).
+// as it is or in any letter case (holdsFolded).
 func holdsText(v any, text string) bool {
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -215,7 +465,7 @@ func holdsText(v any, text string) bool {
 	walk = func(x any) bool {
 		switch x := x.(type) {
 		case string:
-			return holdsPassword(x, text)
+			return holdsFolded(x, text)
 		case []any:
 			return slices.ContainsFunc(x, walk)
 		case map[string]any:
@@ -231,12 +481,14 @@ func holdsText(v any, text string) bool {
 	return walk(doc)
 }
 
-// run is Run before the password is taken out of what it returns.
+// run is Run before it checks the facts for the password (run checks
+// the answer they come from).
 func run(ctx context.Context, t Target) (*Result, error) {
 	if t.Signer == nil && t.Password == "" {
 		return nil, errors.New("inspect: no private key and no password to log in with")
 	}
-	ctx, cancel := context.WithTimeout(ctx, Timeout)
+	limit := t.Mode.timeout()
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	port, user := portOf(t), t.User
 	if user == "" {
@@ -290,7 +542,7 @@ func run(ctx context.Context, t Target) (*Result, error) {
 			return nil, mismatch
 		}
 		if timedOut(ctx, err) {
-			return nil, fmt.Errorf("inspecting %s: no SSH handshake in time (an inspection may take %s)", addr, Timeout)
+			return nil, fmt.Errorf("inspecting %s: no SSH handshake in time (an %s may take %s)", addr, t.Mode.name(), limit)
 		}
 		if logins.started {
 			return nil, &refusedError{msg: fmt.Sprintf("inspecting %s: logging in as %s: %s", addr, user, logins.refusal(err))}
@@ -309,15 +561,15 @@ func run(ctx context.Context, t Target) (*Result, error) {
 	stderr := &limitedBuffer{max: maxStderr}
 	session.Stdin = strings.NewReader(Script)
 	session.Stdout, session.Stderr = stdout, stderr
-	runErr := session.Run(Command)
+	runErr := session.Run(t.Mode.command())
 	if timedOut(ctx, runErr) {
-		return nil, fmt.Errorf("inspecting %s: the inspection script did not finish in time (an inspection may take %s)", addr, Timeout)
+		return nil, fmt.Errorf("inspecting %s: the %s script did not finish in time (an %s may take %s)", addr, t.Mode.name(), t.Mode.name(), limit)
 	}
 
-	hw, err := Parse(stdout.String())
+	hw, readings, err := parse(stdout.String())
 	if err != nil {
 		if runErr != nil {
-			msg := fmt.Sprintf("inspecting %s: running the inspection script: %s%s", addr, logins.cause(runErr), logins.stderr(stderr))
+			msg := fmt.Sprintf("inspecting %s: running the %s script: %s%s", addr, t.Mode.name(), logins.cause(runErr), logins.stderr(stderr))
 			return nil, errors.New(msg + logins.note())
 		}
 		if t.Password != "" {
@@ -333,7 +585,12 @@ func run(ctx context.Context, t Target) (*Result, error) {
 		}
 		return nil, fmt.Errorf("inspecting %s: %w", addr, err)
 	}
-	return &Result{Hardware: *hw, HostKey: seen}, nil
+	// the answer as the parsers read it; Run checks the facts as they
+	// are recorded
+	if t.Password != "" && answerHolds(stdout.String(), t.Password) {
+		return nil, fmt.Errorf("inspecting %s: %w", addr, ErrPasswordInAnswer)
+	}
+	return &Result{Hardware: *hw, HostKey: seen, Readings: readings}, nil
 }
 
 // logins are the ways a target logs in, in order: the key, then the

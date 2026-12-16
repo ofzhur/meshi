@@ -577,10 +577,13 @@ or not in detail (Cloud server types). An inspection logs in to the
 server over SSH with a key, or a password
 ([below](#a-password-instead-of-a-key-or-as-well)), runs read-only
 commands and records what it finds: CPU model, cores and threads,
-memory, every disk with its size, type, model and serial number, and
-the network interfaces with their MAC addresses and speeds. Facts from an
-inspection (source `ssh`) take precedence over the provider's and are
-never replaced by a refresh.
+memory, every disk with its size, type, model, serial number, World
+Wide Name and firmware revision, what the firmware says of the machine
+(its maker, model, serial number and UUID, the board's and the BIOS's;
+the serials and the UUID as root only), whether it booted by UEFI or
+BIOS, and the network interfaces with their MAC addresses and speeds.
+Facts from an inspection (source `ssh`) take precedence over the
+provider's and are never replaced by a refresh.
 
 ### 1. Generate a key
 
@@ -654,12 +657,15 @@ $ kubectl -n default get macct robot-main -o jsonpath='{.status.ssh.publicKey}' 
 256 SHA256:Go0Lc+ji1AhDLyaxkv1CW6wioG6Sn60JT7bz69XSoCE meshi:default/robot-main (ED25519)
 ```
 
-The inspection only reads files and runs commands that an ordinary
-user may read and run on common Linux systems, so it does not need
-root. A dedicated unprivileged user limits what the key can do if it
-ever leaks. (Should a fact come out empty for that user, a disk's serial
-number say, check what the user may read on that system.) To create the
-user on a server, with the public key from the account's card:
+The inspection does not need root: it reads files and runs commands
+that an ordinary user may read and run on common Linux systems, except
+the DMI serial numbers and the system UUID, which only root may read.
+For another user these stay empty, and the rest is read as usual
+([what an inspection runs](#what-an-inspection-runs)). A dedicated
+unprivileged user limits what the key can do if it ever leaks. (Should
+another fact come out empty for that user, a disk's serial number say,
+check what the user may read on that system.) To create the user on a
+server, with the public key from the account's card:
 
 ```console
 # useradd -m -s /bin/sh meshi
@@ -945,20 +951,32 @@ An inspection takes at most 60 seconds. Its outcome is in the host's
 One POSIX shell script of read-only commands, run in the C locale. It
 reads:
 
+- `id -u` (whether the login user is root),
 - `uname -m` (the architecture),
 - `nproc` (or `getconf _NPROCESSORS_ONLN` where `nproc` is missing),
   `lscpu -J` where it is installed, and `/proc/cpuinfo` (the CPU),
 - `lsmem -b --summary=only` (the memory installed) and `/proc/meminfo`
   (its `MemTotal`, used where `lsmem` is missing),
-- `lsblk -J -b -d -o NAME,SIZE,ROTA,TYPE,TRAN,MODEL,SERIAL` (the
-  disks; loop, RAM, zram, network block, optical, floppy, software RAID
-  and device-mapper devices are left out),
+- `lsblk -J -b -d -o NAME,SIZE,ROTA,TYPE,TRAN,MODEL,SERIAL,WWN,REV`
+  (the disks, with their World Wide Name and firmware revision; the
+  same without `WWN,REV` where `lsblk` does not have them; loop, RAM,
+  zram, network block, optical, floppy, software RAID and device-mapper
+  devices are left out),
+- the files `sys_vendor`, `product_name`, `product_serial`,
+  `product_uuid`, `board_vendor`, `board_name`, `board_serial`,
+  `bios_vendor`, `bios_version` and `bios_date` of `/sys/class/dmi/id`
+  (what the firmware says of the machine: its maker, model, serial
+  number and UUID, the board's and the BIOS's),
+- whether `/sys/firmware/efi` exists (the server booted by UEFI, else
+  by BIOS),
 - `/sys/class/net/*/address` and `/sys/class/net/*/speed` of the
   interfaces that have a `device` (the physical network interfaces).
 
 A command that is missing leaves its part empty. It writes nothing,
 installs nothing and changes no setting; it runs no `ip` and no
-`dmidecode`. The script is `inspect.Script` in
+`dmidecode`. The DMI serial numbers and the UUID are readable by root
+only: logged in as another user, they stay empty, and the rest is read
+as usual. The script is `inspect.Script` in
 `internal/inspect/inspect.go`.
 
 ### Host keys

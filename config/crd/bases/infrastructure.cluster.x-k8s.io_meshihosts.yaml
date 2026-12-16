@@ -397,6 +397,37 @@ spec:
                   arch:
                     description: 'Arch is the CPU architecture: amd64, arm64.'
                     type: string
+                  bmc:
+                    description: |-
+                      BMC is the machine's baseboard management controller (IPMI), as
+                      an acquisition found it; empty after an inspection, which runs no
+                      ipmitool.
+                    properties:
+                      ipv4:
+                        description: |-
+                          IPv4 is the controller's own IPv4 address, as ipmitool lan print
+                          says it.
+                        maxLength: 15
+                        type: string
+                      mac:
+                        description: |-
+                          MAC is the controller's own network address, in lower case, as
+                          ipmitool lan print says it.
+                        maxLength: 17
+                        type: string
+                      present:
+                        description: |-
+                          Present is yes when the firmware lists an IPMI controller or the
+                          kernel has an IPMI device, no when it lists none and there is no
+                          device, unknown when that could not be told.
+                        enum:
+                        - "yes"
+                        - "no"
+                        - unknown
+                        type: string
+                    required:
+                    - present
+                    type: object
                   collectedAt:
                     description: CollectedAt is when the facts were read.
                     format: date-time
@@ -431,6 +462,27 @@ spec:
                     items:
                       description: HostDisk is one local disk.
                       properties:
+                        firmwareRevision:
+                          description: |-
+                            FirmwareRevision is the disk's firmware revision when inspected
+                            (lsblk's REV).
+                          type: string
+                        health:
+                          description: |-
+                            Health is what the disk's own health check said at an
+                            acquisition (smartctl, or nvme smart-log): ok, failed or unknown;
+                            empty when not checked (an inspection checks none).
+                          enum:
+                          - ok
+                          - failed
+                          - unknown
+                          type: string
+                        healthMessage:
+                          description: |-
+                            HealthMessage says why: what the check answered, or why there is
+                            no answer.
+                          maxLength: 256
+                          type: string
                         model:
                           description: Model is the disk's model when inspected.
                           type: string
@@ -451,10 +503,78 @@ spec:
                         type:
                           description: Type is nvme, ssd or hdd where known.
                           type: string
+                        wwn:
+                          description: WWN is the disk's World Wide Name when inspected
+                            (lsblk's WWN).
+                          type: string
                       required:
                       - size
                       type: object
                     type: array
+                  dmi:
+                    description: |-
+                      DMI is what the firmware says of the machine (SMBIOS, from
+                      /sys/class/dmi/id): its maker, model, serial number and UUID, the
+                      board's and the BIOS's. From an inspection; the serials and the
+                      UUID need a login as root.
+                    properties:
+                      biosDate:
+                        description: |-
+                          BIOSDate is the firmware's release date as the firmware writes
+                          it, e.g. 03/14/2024 (bios_date).
+                        maxLength: 256
+                        type: string
+                      biosVendor:
+                        description: BIOSVendor is the firmware's maker (bios_vendor).
+                        maxLength: 256
+                        type: string
+                      biosVersion:
+                        description: BIOSVersion is the firmware's version (bios_version).
+                        maxLength: 256
+                        type: string
+                      boardProduct:
+                        description: BoardProduct is the mainboard's model (board_name).
+                        maxLength: 256
+                        type: string
+                      boardSerial:
+                        description: |-
+                          BoardSerial is the mainboard's serial number (board_serial;
+                          readable by root only).
+                        maxLength: 256
+                        type: string
+                      boardVendor:
+                        description: BoardVendor is the mainboard's maker (board_vendor).
+                        maxLength: 256
+                        type: string
+                      systemProduct:
+                        description: SystemProduct is the machine's model (product_name).
+                        maxLength: 256
+                        type: string
+                      systemSerial:
+                        description: |-
+                          SystemSerial is the machine's serial number (product_serial;
+                          readable by root only).
+                        maxLength: 256
+                        type: string
+                      systemUUID:
+                        description: |-
+                          SystemUUID is the machine's UUID, in lower case (product_uuid;
+                          readable by root only).
+                        maxLength: 256
+                        type: string
+                      systemVendor:
+                        description: SystemVendor is the machine's maker (sys_vendor).
+                        maxLength: 256
+                        type: string
+                    type: object
+                  firmware:
+                    description: |-
+                      Firmware is how the machine booted: uefi or bios; empty when
+                      unknown (from an inspection).
+                    enum:
+                    - uefi
+                    - bios
+                    type: string
                   memory:
                     anyOf:
                     - type: integer

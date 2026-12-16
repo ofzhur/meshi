@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest';
+import type { Disk } from '../api/types';
 import {
   formatBytes,
   formatCores,
@@ -51,24 +52,31 @@ describe('formatBytes', () => {
 });
 
 describe('summarizeDisks', () => {
+  /** A disk of this size and type, with no other facts. */
+  const disk = (sizeBytes: number, type = '', name = ''): Disk => ({
+    name,
+    sizeBytes,
+    type,
+    model: '',
+    serial: '',
+    wwn: '',
+    firmwareRevision: '',
+    health: '',
+    healthMessage: '',
+  });
+
   it('groups disks by size and type, largest first', () => {
-    expect(
-      summarizeDisks([
-        { name: '', sizeBytes: 512e9, type: 'nvme', model: '', serial: '' },
-        { name: '', sizeBytes: 4e12, type: 'hdd', model: '', serial: '' },
-        { name: '', sizeBytes: 512e9, type: 'nvme', model: '', serial: '' },
-      ]),
-    ).toBe('1 × 4 TB HDD, 2 × 512 GB NVMe');
+    expect(summarizeDisks([disk(512e9, 'nvme'), disk(4e12, 'hdd'), disk(512e9, 'nvme')])).toBe('1 × 4 TB HDD, 2 × 512 GB NVMe');
   });
 
   it('copes with no disks and no type', () => {
     expect(summarizeDisks([])).toBe('—');
     expect(summarizeDisks(null)).toBe('—');
-    expect(summarizeDisks([{ name: 'sda', sizeBytes: 240e9, type: '', model: '', serial: '' }])).toBe('1 × 240 GB');
+    expect(summarizeDisks([disk(240e9, '', 'sda')])).toBe('1 × 240 GB');
   });
 
   it('totals the capacity', () => {
-    expect(totalDiskBytes([{ name: '', sizeBytes: 1e9, type: '', model: '', serial: '' }, { name: '', sizeBytes: 2e9, type: '', model: '', serial: '' }])).toBe(3e9);
+    expect(totalDiskBytes([disk(1e9), disk(2e9)])).toBe(3e9);
     expect(totalDiskBytes(undefined)).toBe(0);
   });
 });

@@ -21,6 +21,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/inspect/inspecttest"
 )
 
@@ -72,6 +73,55 @@ func TestRunTrustOnFirstUse(t *testing.T) {
 	}
 	if n := len(srv.Commands()); n != 2 {
 		t.Errorf("%d commands ran, want 2 (none after the key changed)", n)
+	}
+}
+
+// TestRunModes: an inspection runs the script with sh -s, the
+// acquisition mode with sh -s -- acquire; the same script comes on the
+// standard input, and the result says what its facts were read from.
+func TestRunModes(t *testing.T) {
+	srv := startServer(t, inspecttest.AcquireAMDRyzenNVMe)
+	ctx := context.Background()
+	target := Target{Address: srv.Host, Port: srv.Port, Signer: srv.ClientSigner, Mode: ModeAcquire}
+	res, err := Run(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hw := res.Hardware
+	if hw.BMC == nil || hw.BMC.Present != "yes" || hw.BMC.MAC != "00:00:5e:00:53:1a" || hw.BMC.IPv4 != "192.0.2.41" ||
+		hw.DMI == nil || hw.DMI.BoardSerial != "M80-C1000100001" || hw.Firmware != "bios" ||
+		len(hw.Disks) != 2 || hw.Disks[0].Health != "ok" || hw.Disks[0].WWN != "eui.002538b111b00001" {
+		t.Errorf("hardware %+v", hw)
+	}
+	if res.Readings != (Readings{Root: true, MemoryFrom: MemoryFromLsmem, DisksRead: true}) {
+		t.Errorf("readings %+v", res.Readings)
+	}
+
+	srv.SetOutput(inspecttest.AMDRyzenNVMe, 0)
+	target.Mode = ModeInspect
+	res, err = Run(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Hardware.BMC != nil || res.Hardware.Disks[0].Health != "" || res.Hardware.DMI == nil {
+		t.Errorf("inspection's hardware %+v", res.Hardware)
+	}
+	if cmds := srv.Commands(); len(cmds) != 2 || cmds[0] != "sh -s -- acquire" || cmds[1] != "sh -s" {
+		t.Errorf("commands %q", cmds)
+	}
+	if stdins := srv.Stdins(); len(stdins) != 2 || stdins[0] != Script || stdins[1] != Script {
+		t.Error("the script did not arrive on standard input")
+	}
+
+	// a login as another user than root reads less, and says so
+	srv.SetOutput(inspecttest.AcquireNonRoot, 0)
+	target.Mode, target.User = ModeAcquire, "meshi"
+	res, err = Run(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Readings.Root || res.Hardware.DMI.SystemSerial != "" || res.Hardware.Disks[0].HealthMessage != "the login user is not root" {
+		t.Errorf("as another user: %+v %+v", res.Readings, res.Hardware)
 	}
 }
 
@@ -429,18 +479,26 @@ func TestRunPasswordSentBack(t *testing.T) {
 		t.Errorf("stderr without a password: %v", err)
 	}
 
-	// in its answer: a disk's model, a CPU model
+	// in its answer: a disk's model, a CPU model, a DMI value, a disk's
+	// WWN, in either mode
 	srv.SetStderr("")
 	for _, answer := range []string{
 		strings.ReplaceAll(inspecttest.AMDRyzenNVMe, "AMD Ryzen 5 3600 6-Core Processor", "AMD "+password),
 		strings.Replace(inspecttest.IntelSATAHDD, `"model": "SAMSUNG MZ7LM480HMHQ-00005"`, `"model": "`+password+`"`, 1),
+		strings.Replace(inspecttest.AMDRyzenNVMe, "board_serial=M80-C1000100001", "board_serial="+password, 1),
+		strings.Replace(inspecttest.AcquireAMDRyzenNVMe, "bios_version=P4.30", "bios_version=P4.30 "+password, 1),
+		strings.Replace(inspecttest.AcquireFailingDisks, `"wwn": "0x5002538e40000001"`, `"wwn": "`+password+`"`, 1),
 	} {
 		srv.SetOutput(answer, 0)
-		res, err := Run(ctx, target)
-		if !errors.Is(err, ErrPasswordInAnswer) || res != nil || strings.Contains(err.Error(), password) {
-			t.Errorf("answer: %v, %+v", err, res)
+		for _, mode := range []Mode{ModeInspect, ModeAcquire} {
+			target.Mode = mode
+			res, err := Run(ctx, target)
+			if !errors.Is(err, ErrPasswordInAnswer) || res != nil || strings.Contains(err.Error(), password) {
+				t.Errorf("answer: %v, %+v", err, res)
+			}
 		}
 	}
+	target.Mode = ModeInspect
 
 	// in its answer, to a key login: the password did not go to the
 	// server in this connection, but it may know it from an earlier one
@@ -452,6 +510,81 @@ func TestRunPasswordSentBack(t *testing.T) {
 	}
 	if got := methods(srv.Attempts()[n:]); got != "publickey+" {
 		t.Errorf("attempts %q, want the key alone", got)
+	}
+}
+
+// TestRunPasswordCleaned: the parsers clean what they record (trim,
+// cut to 256 bytes, drop invalid UTF-8, lower-case a UUID or a MAC
+// address, close up the spaces of a CPU model), so a value recorded may
+// hold the password changed, or most of it; an answer that holds the
+// password, as it is or in any letter case, is refused in either mode
+// all the same, a password that is not valid UTF-8 too.
+func TestRunPasswordCleaned(t *testing.T) {
+	ctx := context.Background()
+	long := "Long-Pw-" + strings.Repeat("k7Q", 100) // 308 bytes
+	for _, tc := range []struct {
+		name, password, answer string
+	}{
+		{"a UUID's letter case", "Pw-Sent-Back-5Rt8Wq2Zx",
+			strings.Replace(inspecttest.AMDRyzenNVMe, "product_uuid=A1B2C3D4-0000-1000-8000-D05099000001", "product_uuid=Pw-Sent-Back-5Rt8Wq2Zx", 1)},
+		{"a password in a UUID's form", "4C4C4544-0042-3010-8051-B2C04F4E3199",
+			strings.Replace(inspecttest.AMDRyzenNVMe, "product_uuid=A1B2C3D4-0000-1000-8000-D05099000001", "product_uuid=4C4C4544-0042-3010-8051-B2C04F4E3199", 1)},
+		{"a MAC address's letter case", "00:00:5E:00:53:Ab",
+			strings.Replace(inspecttest.AMDRyzenNVMe, "enp35s0 00:00:5e:00:53:11 1000", "enp35s0 00:00:5E:00:53:Ab 1000", 1)},
+		{"cut at 256 bytes", long,
+			strings.Replace(inspecttest.AcquireAMDRyzenNVMe, "bios_version=P4.30", "bios_version="+long, 1)},
+		{"a space at the end, trimmed", "Ends-With-Space-7Qx ",
+			strings.Replace(inspecttest.AMDRyzenNVMe, "board_serial=M80-C1000100001", "board_serial=Ends-With-Space-7Qx ", 1)},
+		{"a disk's WWN, trimmed", " Wwn-Pass-4Z",
+			strings.Replace(inspecttest.AMDRyzenNVMe, `"wwn": "eui.002538b111b00001"`, `"wwn": " Wwn-Pass-4Z"`, 1)},
+		{"invalid UTF-8 within, dropped", "Utf8-Pass-6W",
+			strings.Replace(inspecttest.AMDRyzenNVMe, "board_serial=M80-C1000100001", "board_serial=Utf8-Pa\xffss-6W", 1)},
+		{"a CPU model's spaces closed up", "Two  Spaces-8R",
+			strings.ReplaceAll(inspecttest.AMDRyzenNVMe, "AMD Ryzen 5 3600 6-Core Processor", "AMD Two  Spaces-8R")},
+		// a password that is not valid UTF-8, whose bytes the answer
+		// holds within valid UTF-8: lower-cased, the copies differ
+		{"a Latin-1 password within valid UTF-8", "Pw-Latin1-caf\xe9",
+			strings.Replace(inspecttest.AMDRyzenNVMe, "board_serial=M80-C1000100001", "board_serial=Pw-Latin1-caf\xe9\x80\x80", 1)},
+		{"a password that starts with a continuation byte", "\xa9-Cont-Pw-3K",
+			strings.Replace(inspecttest.AMDRyzenNVMe, "board_serial=M80-C1000100001", "board_serial=Caf\xc3\xa9-Cont-Pw-3K", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !strings.Contains(tc.answer, "meshi-inspect: end") || tc.answer == inspecttest.AMDRyzenNVMe || tc.answer == inspecttest.AcquireAMDRyzenNVMe {
+				t.Fatal("the answer was not changed")
+			}
+			srv := startServer(t, tc.answer)
+			srv.SetPassword(tc.password)
+			for _, mode := range []Mode{ModeInspect, ModeAcquire} {
+				target := Target{Address: srv.Host, Port: srv.Port, Password: tc.password, KnownHostKey: srv.HostKeyFingerprint(), Mode: mode}
+				res, err := Run(ctx, target)
+				if !errors.Is(err, ErrPasswordInAnswer) || res != nil || strings.Contains(err.Error(), tc.password) {
+					t.Errorf("mode %d: %v, %+v", mode, err, res)
+				}
+			}
+		})
+	}
+
+	// what the server answers without the password is recorded, in
+	// either mode
+	for _, out := range []string{inspecttest.AMDRyzenNVMe, inspecttest.AcquireAMDRyzenNVMe, inspecttest.AcquireFailingDisks,
+		inspecttest.AcquireCloudVM, inspecttest.AcquireUtilLinux223, inspecttest.AcquireNonRoot} {
+		srv := startServer(t, out)
+		srv.SetPassword("Pw-Sent-Back-5Rt8Wq2Zx")
+		for _, mode := range []Mode{ModeInspect, ModeAcquire} {
+			target := Target{Address: srv.Host, Port: srv.Port, Password: "Pw-Sent-Back-5Rt8Wq2Zx", KnownHostKey: srv.HostKeyFingerprint(), Mode: mode}
+			if _, err := Run(ctx, target); err != nil {
+				t.Errorf("mode %d: %v", mode, err)
+			}
+		}
+	}
+
+	// the facts are checked in any letter case too
+	hw := v1alpha1.HostHardware{DMI: &v1alpha1.HostDMI{SystemUUID: "pw-sent-back-5rt8wq2zx"}}
+	if !holdsText(hw, "Pw-Sent-Back-5Rt8Wq2Zx") {
+		t.Error("a fact in lower case does not hold the password")
+	}
+	if holdsText(hw, "Pw-Sent-Back-5Rt8Wq2Zy") {
+		t.Error("a fact holds another password")
 	}
 }
 

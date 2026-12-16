@@ -28,24 +28,61 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// Recorded outputs of the inspection script (internal/inspect.Script).
+// Recorded outputs of the inspection script (internal/inspect.Script),
+// run by an inspection (sh -s), logged in as root.
 var (
 	// AMDRyzenNVMe: AMD Ryzen 5 3600 (6 cores, 12 threads), 64 GiB, two
-	// 512 GB NVMe SSDs, one NIC; Debian 12.
+	// 512 GB NVMe SSDs, one NIC; Debian 12, BIOS boot, the system's DMI
+	// fields left as placeholders.
 	//
 	//go:embed recordings/amd-ryzen-nvme.txt
 	AMDRyzenNVMe string
 	// IntelSATAHDD: Intel Xeon E3-1275 v6 (4 cores, 8 threads), 64 GiB
 	// (MemTotal: no lsmem), a 480 GB SATA SSD and a 4 TB HDD, two NICs;
-	// an old Ubuntu without lscpu -J.
+	// an old Ubuntu without lscpu -J, BIOS boot.
 	//
 	//go:embed recordings/intel-sata-hdd.txt
 	IntelSATAHDD string
 	// AmpereArm64: Ampere Altra Q80-30 (80 cores), 128 GiB, two 960 GB
-	// NVMe SSDs, two NICs; Ubuntu 24.04 on arm64.
+	// NVMe SSDs, two NICs; Ubuntu 24.04 on arm64, UEFI boot.
 	//
 	//go:embed recordings/ampere-arm64.txt
 	AmpereArm64 string
+)
+
+// Recorded outputs of the script's acquisition mode (sh -s -- acquire):
+// an inspection's sections, then the BMC and the disks' health.
+var (
+	// AcquireAMDRyzenNVMe: AMDRyzenNVMe's server as root: an IPMI
+	// controller with its own MAC and IPv4 address, both NVMe SSDs ok.
+	//
+	//go:embed recordings/amd-ryzen-nvme-acquire.txt
+	AcquireAMDRyzenNVMe string
+	// AcquireFailingDisks: Intel Core i7-6700 (4 cores, 8 threads), 64
+	// GiB, as root: an NVMe SSD with a critical warning (reliability), a
+	// SATA SSD that smartctl finds FAILED, a SATA HDD in standby; no
+	// IPMI controller; UEFI boot.
+	//
+	//go:embed recordings/failing-disks-acquire.txt
+	AcquireFailingDisks string
+	// AcquireCloudVM: a Hetzner Cloud server with 2 vCPUs and 4 GiB, as
+	// root: no answer from lsmem (MemTotal, about 93% of 4 GiB), no
+	// IPMI controller, no smartctl.
+	//
+	//go:embed recordings/cloud-vm-acquire.txt
+	AcquireCloudVM string
+	// AcquireUtilLinux223: Intel Xeon E3-1270 v3 (4 cores, 8 threads),
+	// 32 GiB, two SATA HDDs, as root on CentOS 7 (util-linux 2.23: no
+	// lscpu -J, no lsmem, no lsblk -J, so no disks are read); an IPMI
+	// controller without an IPv4 address.
+	//
+	//go:embed recordings/util-linux-2.23-acquire.txt
+	AcquireUtilLinux223 string
+	// AcquireNonRoot: IntelSATAHDD's server logged in as an unprivileged
+	// user: no DMI serials or UUID, the BMC and health sections skipped.
+	//
+	//go:embed recordings/non-root-acquire.txt
+	AcquireNonRoot string
 )
 
 // The login methods a Server offers (RFC 4252, RFC 4256).

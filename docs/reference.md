@@ -522,6 +522,9 @@ the change.
 | `disks` | list of [HostDisk](#hostdisk) | | The local disks. |
 | `nics` | list of [HostNIC](#hostnic) | | The physical network interfaces; from an inspection only. |
 | `description` | list of strings | | The provider's text the facts were read from: the product's description lines (`64 GB DDR4 RAM`), the server type's description. |
+| `dmi` | [HostDMI](#hostdmi) | | What the firmware says of the machine; from an inspection only. |
+| `firmware` | string | `uefi` or `bios` | How the server booted: `uefi` when `/sys/firmware/efi` exists, else `bios`; from an inspection only. |
+| `bmc` | [HostBMC](#hostbmc) | | The server's baseboard management controller (IPMI), as an acquisition found it. An inspection leaves it empty: it runs no `ipmitool`. |
 | `collectedAt` | time | | When the facts were read. |
 
 #### HostCPU
@@ -542,6 +545,46 @@ the change.
 | `type` | string | | `nvme`, `ssd` or `hdd`, where known. |
 | `model` | string | | The disk's model; from an inspection. |
 | `serial` | string | | The disk's serial number; from an inspection. |
+| `wwn` | string | | The disk's World Wide Name (`lsblk`'s `WWN`: `0x5002538e40a1b2c3`, `eui.002538b111b00001`); from an inspection. |
+| `firmwareRevision` | string | | The disk's firmware revision (`lsblk`'s `REV`); from an inspection. |
+| `health` | string | `ok`, `failed` or `unknown` | What the disk's own health check said at an acquisition (`smartctl -n standby -H -A`, or `nvme smart-log` where `smartctl` is missing): `ok` for PASSED or OK and no NVMe critical warning, `failed` for FAILED, `smartctl`'s exit status bit 3 (in a status `smartctl` gives itself, not one of a `smartctl` that could not start or died) or an NVMe critical warning, `unknown` when the check gave no answer. Empty when not checked: an inspection runs no `smartctl` or `nvme`. |
+| `healthMessage` | string | at most 256 characters | Why: what the check answered (`smartctl: PASSED`, `NVMe critical warning 0x04: reliability`), or why there is no answer (`in standby`, `timed out`, `smartctl missing`, `the login user is not root`, `more than 64 disks`, `the health budget ran out`, `no answer`). |
+
+#### HostDMI
+
+What the firmware's SMBIOS tables say of the machine, as Linux shows
+them in `/sys/class/dmi/id`. Each value is trimmed and at most 256
+characters; a value the maker left as a placeholder (`To Be Filled By
+O.E.M.`, `Default string`, `Not Specified`, `None`, `System Serial
+Number`, `0123456789`, a UUID of all zeros or all Fs) is left out, and
+so is the whole of `dmi` when nothing is left.
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `systemVendor` | string | at most 256 characters | The machine's maker (`sys_vendor`). |
+| `systemProduct` | string | at most 256 characters | The machine's model (`product_name`). |
+| `systemSerial` | string | at most 256 characters | The machine's serial number (`product_serial`); root only. |
+| `systemUUID` | string | at most 256 characters | The machine's UUID, lower-case (`product_uuid`), only in the form Linux writes it (8-4-4-4-12 hex digits); root only. |
+| `boardVendor` | string | at most 256 characters | The mainboard's maker (`board_vendor`). |
+| `boardProduct` | string | at most 256 characters | The mainboard's model (`board_name`). |
+| `boardSerial` | string | at most 256 characters | The mainboard's serial number (`board_serial`); root only. |
+| `biosVendor` | string | at most 256 characters | The firmware's maker (`bios_vendor`). |
+| `biosVersion` | string | at most 256 characters | The firmware's version (`bios_version`). |
+| `biosDate` | string | at most 256 characters | The firmware's release date as the firmware writes it, `09/27/2021` (`bios_date`). |
+
+"Root only": the kernel lets only root read the file, so an inspection
+as another user leaves the field out.
+
+#### HostBMC
+
+The server's baseboard management controller (IPMI), as an acquisition
+found it. An inspection leaves `bmc` empty.
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `present` | string | required; `yes`, `no` or `unknown` | `yes` when the firmware lists an IPMI controller (an SMBIOS type 38 entry) or the kernel has an IPMI device (`/dev/ipmi0`, `/dev/ipmi/0`, `/dev/ipmidev/0`); `no` when it lists none and there is no device; `unknown` when that could not be told (no SMBIOS entries to read, or a login user other than root). |
+| `mac` | string | at most 17 characters | The controller's own MAC address, lower-case, from `ipmitool lan print`, where the server has an IPMI device and `ipmitool`. |
+| `ipv4` | string | at most 15 characters | The controller's own IPv4 address, from `ipmitool lan print`; left out when it is `0.0.0.0`. |
 
 #### HostNIC
 

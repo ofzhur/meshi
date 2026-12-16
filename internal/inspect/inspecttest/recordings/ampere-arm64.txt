@@ -6,7 +6,11 @@
 # Ampere Altra Q80-30 (80 cores), 128 GB RAM and two NVMe SSDs (Ubuntu
 # 24.04, util-linux 2.39: lscpu names the core design, Neoverse-N1, and
 # the firmware the processor), plus snap loop devices. /proc/cpuinfo has
-# no model name on arm64. Serial numbers and MAC addresses are made up.
+# no model name on arm64. It boots by UEFI; logged in as root. Serial
+# numbers, UUIDs, WWNs and MAC addresses are made up.
+
+==== meshi-inspect: id ====
+0
 
 ==== meshi-inspect: uname ====
 aarch64
@@ -883,7 +887,9 @@ Total offline memory:             0
          "type": "loop",
          "tran": null,
          "model": null,
-         "serial": null
+         "serial": null,
+         "wwn": null,
+         "rev": null
       },{
          "name": "loop1",
          "size": 72339456,
@@ -891,7 +897,9 @@ Total offline memory:             0
          "type": "loop",
          "tran": null,
          "model": null,
-         "serial": null
+         "serial": null,
+         "wwn": null,
+         "rev": null
       },{
          "name": "nvme1n1",
          "size": 960197124096,
@@ -899,7 +907,9 @@ Total offline memory:             0
          "type": "disk",
          "tran": "nvme",
          "model": "SAMSUNG MZQL2960HCJR-00A07",
-         "serial": "S64FNE0R300002"
+         "serial": "S64FNE0R300002",
+         "wwn": "eui.36434630529000020025384500000001",
+         "rev": "GDC5602Q"
       },{
          "name": "nvme0n1",
          "size": 960197124096,
@@ -907,10 +917,27 @@ Total offline memory:             0
          "type": "disk",
          "tran": "nvme",
          "model": "SAMSUNG MZQL2960HCJR-00A07",
-         "serial": "S64FNE0R300001"
+         "serial": "S64FNE0R300001",
+         "wwn": "eui.36434630529000010025384500000001",
+         "rev": "GDC5602Q"
       }
    ]
 }
+
+==== meshi-inspect: dmi ====
+sys_vendor=GIGABYTE
+product_name=R272-P30-JG
+product_serial=GMG1N1000001
+product_uuid=5E6F7A8B-0000-1000-8000-B42E99000001
+board_vendor=GIGABYTE
+board_name=MP32-AR0-JG
+board_serial=JGA1N1000001
+bios_vendor=GIGABYTE
+bios_version=F31L
+bios_date=03/22/2023
+
+==== meshi-inspect: firmware ====
+uefi
 
 ==== meshi-inspect: net ====
 enP4p1s0f0 00:00:5e:00:53:31 1000

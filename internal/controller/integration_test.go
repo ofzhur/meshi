@@ -6,7 +6,9 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -682,6 +684,29 @@ func TestInspection(t *testing.T) {
 		hw.CPU.Threads != 12 || len(hw.Disks) != 2 || hw.Disks[0].Name != "nvme0n1" || len(hw.NICs) == 0 || hw.CollectedAt == nil {
 		t.Errorf("hardware %+v", hw)
 	}
+	// the DMI facts, the firmware and the disks' WWN and firmware
+	// revision; an inspection checks no BMC and no disk's health
+	wantDMI := &v1alpha1.HostDMI{
+		SystemUUID:  "a1b2c3d4-0000-1000-8000-d05099000001",
+		BoardVendor: "ASRockRack", BoardProduct: "X470D4U", BoardSerial: "M80-C1000100001",
+		BIOSVendor: "American Megatrends Inc.", BIOSVersion: "P4.30", BIOSDate: "09/27/2021",
+	}
+	newFacts := func(hw *v1alpha1.HostHardware) error {
+		switch {
+		case hw == nil:
+			return errors.New("no hardware")
+		case !reflect.DeepEqual(hw.DMI, wantDMI):
+			return fmt.Errorf("dmi %+v", hw.DMI)
+		case hw.Firmware != v1alpha1.FirmwareBIOS, hw.BMC != nil:
+			return fmt.Errorf("firmware %q, bmc %+v", hw.Firmware, hw.BMC)
+		case len(hw.Disks) != 2 || hw.Disks[0].WWN != "eui.002538b111b00001" || hw.Disks[0].FirmwareRevision != "GXA7801Q" || hw.Disks[0].Health != "":
+			return fmt.Errorf("disks %+v", hw.Disks)
+		}
+		return nil
+	}
+	if err := newFacts(hw); err != nil {
+		t.Error(err)
+	}
 	if in := h.Status.Inspection; in == nil || in.HostKey != sshd.HostKeyFingerprint() || in.LastInspected == nil || in.LastError != "" {
 		t.Errorf("inspection %+v", in)
 	}
@@ -689,10 +714,13 @@ func TestInspection(t *testing.T) {
 		t.Error(err)
 	}
 
-	// a refresh keeps the inspection's hardware
+	// a refresh keeps the inspection's hardware, the new facts with it
 	req := s.requestOperation(t, ns, name, v1alpha1.ActionRefresh, false)
 	if h = s.waitOperation(t, ns, name, req); h.Status.Hardware.Source != v1alpha1.HardwareSourceSSH {
 		t.Errorf("hardware after a refresh: %+v", h.Status.Hardware)
+	}
+	if err := newFacts(h.Status.Hardware); err != nil {
+		t.Errorf("after a refresh: %v", err)
 	}
 	// no further automatic inspection once one went through
 	s.syncAndWait(t, ns, "cloud-main")

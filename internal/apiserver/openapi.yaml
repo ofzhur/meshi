@@ -2944,7 +2944,7 @@ components:
           description: shared or dedicated for cloud vCPUs; "" otherwise.
     Disk:
       type: object
-      required: [name, sizeBytes, type, model, serial]
+      required: [name, sizeBytes, type, model, serial, wwn, firmwareRevision, health, healthMessage]
       properties:
         name:
           type: string
@@ -2958,6 +2958,25 @@ components:
           type: string
         serial:
           type: string
+        wwn:
+          type: string
+          description: The disk's World Wide Name, from an inspection (lsblk's WWN); "" when unknown.
+        firmwareRevision:
+          type: string
+          description: The disk's firmware revision, from an inspection (lsblk's REV); "" when unknown.
+        health:
+          type: string
+          enum: [ok, failed, unknown, ""]
+          description: >-
+            What the disk's own health check said at an acquisition (smartctl,
+            or nvme smart-log); "" when not checked, as after an inspection,
+            which runs neither.
+        healthMessage:
+          type: string
+          description: >-
+            Why: what the check answered (smartctl: PASSED, NVMe critical
+            warning 0x04: reliability), or why there is no answer (in standby,
+            timed out, smartctl missing, the login user is not root).
     NIC:
       type: object
       required: [name, mac, speedMbps]
@@ -2970,7 +2989,7 @@ components:
           type: integer
     Hardware:
       type: object
-      required: [source, arch, cpu, memoryBytes, disks, nics, description, collectedAt]
+      required: [source, arch, cpu, memoryBytes, disks, nics, description, dmi, firmware, bmc, collectedAt]
       properties:
         source:
           type: string
@@ -2995,8 +3014,72 @@ components:
           type: array
           items:
             type: string
+        dmi:
+          description: What the firmware says of the machine (SMBIOS, from an inspection); null when none was read.
+          oneOf:
+            - $ref: "#/components/schemas/HostDMI"
+            - type: "null"
+        firmware:
+          type: string
+          enum: [uefi, bios, ""]
+          description: How the machine booted, from an inspection; "" when unknown.
+        bmc:
+          description: >-
+            The machine's IPMI controller, as an acquisition found it; null
+            after an inspection, which runs no ipmitool.
+          oneOf:
+            - $ref: "#/components/schemas/HostBMC"
+            - type: "null"
         collectedAt:
           $ref: "#/components/schemas/NullableTime"
+    HostDMI:
+      type: object
+      description: >-
+        What the firmware's SMBIOS tables say of the machine, from
+        /sys/class/dmi/id. A value the maker left as a placeholder ("To Be
+        Filled By O.E.M.") is "". The serials and the UUID are "" unless the
+        inspection logged in as root.
+      required: [systemVendor, systemProduct, systemSerial, systemUUID, boardVendor, boardProduct, boardSerial, biosVendor, biosVersion, biosDate]
+      properties:
+        systemVendor:
+          type: string
+        systemProduct:
+          type: string
+        systemSerial:
+          type: string
+        systemUUID:
+          type: string
+          description: In lower case.
+        boardVendor:
+          type: string
+        boardProduct:
+          type: string
+        boardSerial:
+          type: string
+        biosVendor:
+          type: string
+        biosVersion:
+          type: string
+        biosDate:
+          type: string
+          description: As the firmware writes it, e.g. 03/14/2024.
+    HostBMC:
+      type: object
+      description: The machine's baseboard management controller (IPMI).
+      required: [present, mac, ipv4]
+      properties:
+        present:
+          type: string
+          enum: ["yes", "no", unknown]
+          description: >-
+            yes when the firmware lists an IPMI controller or the kernel has an
+            IPMI device; no when it lists none and there is no device.
+        mac:
+          type: string
+          description: The controller's own MAC address, in lower case; "" when unknown.
+        ipv4:
+          type: string
+          description: The controller's own IPv4 address; "" when unknown or not set.
     Price:
       type: object
       required: [amount, currency, period, source]
