@@ -627,10 +627,14 @@ const (
 	healthNoAnswer = "no answer"
 )
 
-// killed is the exit status of a call that timeout -s KILL ended
-// (128+9); smartctl never gives it (bit 0, a command line that did not
-// parse, comes alone).
-const killed = 137
+// callTimedOut says whether an exit status is that of a call timeout -s KILL
+// ended: 124, GNU timeout's status for a command it timed out, or 137
+// (128+9), where the KILL that timeout sends its process group ended
+// timeout too, as GNU timeout does on many systems and busybox's does.
+// A FAILED line or an NVMe critical warning still counts over it.
+func callTimedOut(status int) bool {
+	return status == 124 || status == 137
+}
 
 // smartctlFailing is smartctl's exit status bit 3: the disk is failing
 // (SMART status).
@@ -763,9 +767,6 @@ func (r *healthRecord) health() (string, string) {
 	if !r.ended {
 		return unknown, healthNoAnswer
 	}
-	if r.status == killed {
-		return unknown, healthTimedOut
-	}
 	var passed, standby string
 	failed := false
 	warning := -1
@@ -800,9 +801,6 @@ func (r *healthRecord) health() (string, string) {
 			}
 		}
 	}
-	if standby != "" && !failed && warning <= 0 {
-		return unknown, standby
-	}
 	if warning > 0 {
 		var bits []string
 		for i := range 8 {
@@ -819,6 +817,12 @@ func (r *healthRecord) health() (string, string) {
 	}
 	if failed {
 		return v1alpha1.DiskHealthFailed, "SMART overall-health: FAILED"
+	}
+	if callTimedOut(r.status) {
+		return unknown, healthTimedOut
+	}
+	if standby != "" {
+		return unknown, standby
 	}
 	if r.tool == "smartctl" && smartctlAnswered(r.status) && r.status&smartctlFailing != 0 {
 		return v1alpha1.DiskHealthFailed, fmt.Sprintf("smartctl exit status %d: the disk is failing", r.status)

@@ -364,9 +364,16 @@ func TestParseHealth(t *testing.T) {
 		"disk nvme4n1 nvme", "> critical_warning                        : 0x20", "exit 0",
 		"disk sdg smartctl", "> Device is in STANDBY mode, exit(2)", "exit 2",
 		"disk sdh smartctl", "> Device is in SLEEP mode, exit(2)", "exit 2",
-		// killed by timeout -s KILL
+		// ended by timeout -s KILL: 137 where the KILL ended timeout too,
+		// 124 where timeout gave its own status; a FAILED line or an NVMe
+		// critical warning still counts
 		"disk sdi smartctl", "exit 137",
 		"disk sdj smartctl", "> SMART overall-health self-assessment test result: PASSED", "exit 137",
+		"disk sdr smartctl", "exit 124",
+		"disk sdac smartctl", "> SMART overall-health self-assessment test result: FAILED!", "exit 124",
+		"disk sdad smartctl", "> SMART overall-health self-assessment test result: FAILED!", "exit 137",
+		"disk nvme6n1 nvme", "> critical_warning                        : 0x04", "exit 137",
+		"disk sdae smartctl", "> Device is in STANDBY mode, exit(2)", "exit 137",
 		"disk nvme5n1 none tools",
 		"disk sdk none tools",
 		"disk sdl none budget",
@@ -379,7 +386,6 @@ func TestParseHealth(t *testing.T) {
 		// statuses smartctl does not give itself, though bit 3 is set:
 		// timeout's own failures, a smartctl that cannot start or is not
 		// found, a death by a signal (SEGV, FPE)
-		"disk sdr smartctl", "exit 124",
 		"disk sds smartctl", "exit 125",
 		"disk sdt smartctl", "exit 126",
 		"disk sdu smartctl", "exit 127",
@@ -420,7 +426,11 @@ func TestParseHealth(t *testing.T) {
 		"sdo":     "unknown: no answer",
 		"sdp":     "unknown: no answer",
 		"sdq":     "unknown: no answer",
-		"sdr":     "unknown: no answer (exit status 124)",
+		"sdr":     "unknown: timed out",
+		"sdac":    "failed: SMART overall-health: FAILED",
+		"sdad":    "failed: SMART overall-health: FAILED",
+		"nvme6n1": "failed: NVMe critical warning 0x04: reliability",
+		"sdae":    "unknown: timed out",
 		"sds":     "unknown: no answer (exit status 125)",
 		"sdt":     "unknown: no answer (exit status 126)",
 		"sdu":     "unknown: no answer (exit status 127)",

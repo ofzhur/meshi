@@ -151,7 +151,7 @@ func TestAcquireSectionsInShell(t *testing.T) {
   echo "  5 Reallocated_Sector_Ct   0x0033   100   100   010    Pre-fail  Always       -       0"
   exit 0 ;;
 esac
-sleep 30`)
+exec sleep 30`)
 	b.stub("nvme", "exit 0")
 	b.stub("ipmitool", `printf '%s\n' "Set in Progress         : Set Complete" "IP Address Source       : Static Address" \
   "IP Address              : 192.0.2.9" "Subnet Mask             : 255.255.255.0" "MAC Address             : 00:00:5E:00:53:A9" \

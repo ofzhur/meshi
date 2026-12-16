@@ -407,9 +407,13 @@ self-test started, no disk woken from standby. A disk's health is
 `ok` (PASSED or OK, and an NVMe critical warning of 0), `failed`
 (FAILED, `smartctl`'s exit status bit 3, or a non-zero NVMe critical
 warning, whose bits the message names) or `unknown` with the reason.
-Bit 3 counts only in a status `smartctl` gives itself: below 124 and
-without bits 0 and 1; 124 and up are `timeout`'s own failures, a
-command that cannot start, or a signal, and read `no answer`. The
+A FAILED line or an NVMe critical warning counts whatever the exit
+status. Otherwise 124 (GNU `timeout`'s status for a call it ended) and
+137 (128+9, where its KILL ended `timeout` too) read `timed out`. Bit 3
+counts only in a status `smartctl` gives itself: below 124 and without
+bits 0 and 1; the other statuses of 125 and up are `timeout`'s own
+failures, a command that cannot start, or a signal, and read
+`no answer`. The
 BMC's MAC and IPv4 address are kept only as parsed values, never as
 the lines. `Result.Readings` says what the facts were read from:
 `Root`, `MemoryFrom` (`lsmem`, `meminfo` or `""`) and `DisksRead` (an
