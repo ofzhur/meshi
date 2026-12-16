@@ -6,15 +6,27 @@ SPDX-License-Identifier: Apache-2.0
 
 # Installation
 
-meshi installs into the Cluster API management cluster (or any cluster
-you keep the inventory in) as one Deployment with its CRDs, RBAC, a
-Service and the Secret with the API tokens. There are two ways:
+meshi installs into a Kubernetes cluster as one Deployment with its
+CRDs, RBAC, a Service and the Secret with the API tokens. Which cluster,
+and with which tool, depends on what meshi is for:
+
+- **A fleet to see and operate, without Cluster API**: any cluster you
+  want to keep the inventory in, with **Helm**. meshi needs nothing of
+  Cluster API, neither its controllers nor its CRDs nor cert-manager.
+- **Servers for Cluster API**: the management cluster, with
+  **clusterctl** or with Helm.
+
+The two tools install the same objects:
 
 - **Helm**, the chart `oci://ghcr.io/ofzhur/charts/meshi` (or
   `charts/meshi` in a checkout): every option, upgrades, GitOps.
-- **clusterctl**, `clusterctl init --infrastructure meshi`: the same
-  objects, rendered from the chart for each release, for those who
-  manage their providers with clusterctl.
+- **clusterctl**, `clusterctl init --infrastructure meshi`: rendered
+  from the chart for each release, for those who manage their providers
+  with clusterctl.
+
+A meshi that keeps its inventory in a database, without Kubernetes or
+without access to its API, is
+[planned](roadmap.md#soon-a-database-instead-of-kubernetes).
 
 > **Step 1 installs the inventory only.** meshi keeps the inventory of
 > your ISP accounts' servers and operates them (refresh, inspection,

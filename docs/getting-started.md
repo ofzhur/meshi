@@ -17,13 +17,23 @@ their details and records what it finds; maintenance and labels are
 kept in meshi's own objects, and the one operation you run, a refresh,
 only reads.
 
-> **With Cluster API.** This tutorial installs meshi with Helm. To add
-> it to a Cluster API management cluster with `clusterctl init
-> --infrastructure meshi` instead, follow [Cluster API](cluster-api.md)
-> for the install, then continue here at
-> [2. Sign in to the UI](#2-sign-in-to-the-ui). meshi v0.1 keeps the
-> inventory; workload clusters on its hosts come with the roadmap's
-> [step 2](roadmap.md#step-2-provisioning).
+## Choose your way
+
+- **You want to see and operate your servers**, and Cluster API does not
+  matter to you. Stay here: the tutorial needs a Kubernetes cluster of
+  any kind and nothing of Cluster API.
+- **You want the servers for Cluster API.** Follow [Cluster
+  API](cluster-api.md) to add meshi to a management cluster with
+  `clusterctl init --infrastructure meshi`, then continue here at [2.
+  Sign in to the UI](#2-sign-in-to-the-ui). meshi v0.1 keeps the
+  inventory; workload clusters on its hosts come with the roadmap's
+  [step 2](roadmap.md#step-2-provisioning).
+
+Both ways lead to the same meshi. If you start here, you can install
+Cluster API into the same cluster later ([Helm instead of
+clusterctl](cluster-api.md#helm-instead-of-clusterctl)). A meshi that
+needs no Kubernetes is
+[planned](roadmap.md#soon-a-database-instead-of-kubernetes).
 
 > **Try it without an ISP account.** In a checkout of the repository,
 > `make dev` runs meshi on your machine against a local Kubernetes API
@@ -45,7 +55,8 @@ only reads.
   $ kind create cluster --name meshi
   ```
 
-  The cluster needs outbound HTTPS to Hetzner's APIs
+  To keep it, without a cluster at hand, one small machine with
+  [k3s](https://docs.k3s.io/quick-start) does. The cluster needs outbound HTTPS to Hetzner's APIs
   (`robot-ws.your-server.de` for Robot, `api.hetzner.cloud` for Cloud).
 - **Helm 3.8 or later**, which installs charts from OCI registries.
 - **At least one Hetzner account with servers**: a Hetzner Cloud
