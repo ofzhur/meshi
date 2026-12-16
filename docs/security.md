@@ -977,9 +977,13 @@ connection, meshi leaves out all the server said, whatever it was.
 Hiding only the words that hold the password would let someone between
 meshi and a server, who cannot get the password past a recorded host
 key, test guesses at it: they would send their guesses and read in the
-host's status whether meshi hid them. An inspection whose facts hold
+host's status whether meshi hid them. An inspection whose answer holds
 the password fails with a message that says so, and records none of
-them, whatever the connection. That check is still such a test, for
+it, whatever the connection. meshi looks for the password in any
+letter case, in the answer as the server sent it and in the facts as
+they would be recorded, so that trimming a value, cutting it to its
+length or writing it in lower case (a UUID, a MAC address) does not
+let most of the password through. That check is still such a test, for
 someone who controls what a server meshi logs in to prints (with the
 key or the password) and who may read its host: they learn whether a
 text they chose holds the password.
@@ -1004,7 +1008,9 @@ as the inspection user on all of them. Hence:
   the user no sudo rights, and
   restrict the key in `authorized_keys` with `restrict` and
   `from="<your cluster's egress addresses>"`
-  ([setup](accounts.md#2-authorize-it-on-the-servers)).
+  ([setup](accounts.md#2-authorize-it-on-the-servers)). Such a user
+  cannot read the DMI serial numbers and the system UUID, which are
+  root's only: they stay empty, and the rest is read as usual.
 - With **root** (the default `user`), the same restrictions in
   `authorized_keys` apply, and a leaked key is root on every server of
   the account. Use root only where you cannot add a user.
@@ -1023,9 +1029,13 @@ as the inspection user on all of them. Hence:
   yourself, above all where it may have leaked
   ([a new key](accounts.md#a-new-key)).
 
-What an inspection records (CPU, memory, disks with model and serial
-number, network interfaces with MAC addresses) is in the host's status,
-readable by everyone who can read the inventory.
+What an inspection records (CPU, memory, disks with model, serial
+number and World Wide Name, network interfaces with MAC addresses, the
+machine's and the board's serial numbers and the system UUID from DMI)
+is in the host's status, readable by everyone who can read the
+inventory. These are inventory data, not secrets, but a serial number
+or a UUID can identify the machine at its maker or its ISP; keep the
+right to read the inventory to those who may know them.
 
 ## Operations: blast radius and safety rails
 

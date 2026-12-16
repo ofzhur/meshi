@@ -1,0 +1,244 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+#
+# The acquisition mode's output (sh -s -- acquire) on a Hetzner Cloud
+# server with 2 vCPUs and 4 GiB RAM (Ubuntu 24.04), logged in as root.
+# lsmem answers nothing on this virtual machine, so the memory is MemTotal
+# of /proc/meminfo, about 93% of the 4 GiB; the firmware lists no IPMI
+# controller, and smartmontools is not installed. Serial numbers, UUIDs
+# and MAC addresses are made up.
+
+==== meshi-inspect: id ====
+0
+
+==== meshi-inspect: uname ====
+x86_64
+
+==== meshi-inspect: nproc ====
+2
+
+==== meshi-inspect: lscpu ====
+{
+   "lscpu": [
+      {
+         "field": "Architecture:",
+         "data": "x86_64",
+         "children": [
+            {
+               "field": "CPU op-mode(s):",
+               "data": "32-bit, 64-bit"
+            },
+            {
+               "field": "Address sizes:",
+               "data": "40 bits physical, 48 bits virtual"
+            },
+            {
+               "field": "Byte Order:",
+               "data": "Little Endian"
+            }
+         ]
+      },
+      {
+         "field": "CPU(s):",
+         "data": "2",
+         "children": [
+            {
+               "field": "On-line CPU(s) list:",
+               "data": "0,1"
+            }
+         ]
+      },
+      {
+         "field": "Vendor ID:",
+         "data": "GenuineIntel",
+         "children": [
+            {
+               "field": "BIOS Vendor ID:",
+               "data": "QEMU"
+            },
+            {
+               "field": "Model name:",
+               "data": "Intel Xeon Processor (Skylake, IBRS, no TSX)",
+               "children": [
+                  {
+                     "field": "BIOS Model name:",
+                     "data": "NotSpecified"
+                  },
+                  {
+                     "field": "CPU family:",
+                     "data": "6"
+                  },
+                  {
+                     "field": "Model:",
+                     "data": "85"
+                  },
+                  {
+                     "field": "Thread(s) per core:",
+                     "data": "1"
+                  },
+                  {
+                     "field": "Core(s) per socket:",
+                     "data": "2"
+                  },
+                  {
+                     "field": "Socket(s):",
+                     "data": "1"
+                  },
+                  {
+                     "field": "Stepping:",
+                     "data": "4"
+                  },
+                  {
+                     "field": "BogoMIPS:",
+                     "data": "4199.99"
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "field": "Virtualization features:",
+         "data": null,
+         "children": [
+            {
+               "field": "Hypervisor vendor:",
+               "data": "KVM"
+            },
+            {
+               "field": "Virtualization type:",
+               "data": "full"
+            }
+         ]
+      }
+   ]
+}
+
+==== meshi-inspect: cpuinfo ====
+processor	: 0
+vendor_id	: GenuineIntel
+cpu family	: 6
+model		: 85
+model name	: Intel Xeon Processor (Skylake, IBRS, no TSX)
+stepping	: 4
+microcode	: 0xf0
+cpu MHz		: 2099.998
+cache size	: 16384 KB
+physical id	: 0
+siblings	: 2
+core id		: 0
+cpu cores	: 2
+apicid		: 0
+initial apicid	: 0
+fpu		: yes
+fpu_exception	: yes
+cpuid level	: 22
+wp		: yes
+flags		: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault invpcid_single pti ssbd ibrs ibpb fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid avx512f avx512dq rdseed adx smap clflushopt clwb avx512cd avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves arat pku ospke md_clear
+bogomips	: 4199.99
+clflush size	: 64
+cache_alignment	: 64
+address sizes	: 40 bits physical, 48 bits virtual
+power management:
+
+processor	: 1
+vendor_id	: GenuineIntel
+cpu family	: 6
+model		: 85
+model name	: Intel Xeon Processor (Skylake, IBRS, no TSX)
+stepping	: 4
+microcode	: 0xf0
+cpu MHz		: 2099.998
+cache size	: 16384 KB
+physical id	: 0
+siblings	: 2
+core id		: 1
+cpu cores	: 2
+apicid		: 2
+initial apicid	: 2
+fpu		: yes
+fpu_exception	: yes
+cpuid level	: 22
+wp		: yes
+flags		: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault invpcid_single pti ssbd ibrs ibpb fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid avx512f avx512dq rdseed adx smap clflushopt clwb avx512cd avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves arat pku ospke md_clear
+bogomips	: 4199.99
+clflush size	: 64
+cache_alignment	: 64
+address sizes	: 40 bits physical, 48 bits virtual
+power management:
+
+==== meshi-inspect: meminfo ====
+MemTotal:       3900700 kB
+MemFree:        3705665 kB
+MemAvailable:   4105665 kB
+Buffers:           52436 kB
+Cached:           688848 kB
+SwapCached:            0 kB
+Active:           474656 kB
+Inactive:         328312 kB
+SwapTotal:             0 kB
+SwapFree:              0 kB
+Dirty:                 8 kB
+Writeback:             0 kB
+AnonPages:        111780 kB
+Mapped:            60408 kB
+Shmem:              4496 kB
+HugePages_Total:       0
+HugePages_Free:        0
+Hugepagesize:       2048 kB
+
+==== meshi-inspect: lsmem ====
+
+==== meshi-inspect: lsblk ====
+{
+   "blockdevices": [
+      {
+         "name": "sda",
+         "size": 40961572864,
+         "rota": true,
+         "type": "disk",
+         "tran": null,
+         "model": "QEMU HARDDISK",
+         "serial": "drive-scsi0-0-0-0",
+         "wwn": null,
+         "rev": "2.5+"
+      },
+      {
+         "name": "sr0",
+         "size": 1073741312,
+         "rota": true,
+         "type": "rom",
+         "tran": "ata",
+         "model": "QEMU DVD-ROM",
+         "serial": "QM00003",
+         "wwn": null,
+         "rev": "2.5+"
+      }
+   ]
+}
+
+==== meshi-inspect: dmi ====
+sys_vendor=Hetzner
+product_name=vServer
+product_serial=52000001
+product_uuid=0D1E2F3A-0000-4000-8000-000052000001
+board_vendor=KVM
+board_name=Standard PC (i440FX + PIIX, 1996)
+board_serial=Not Specified
+bios_vendor=Hetzner
+bios_version=20171111
+bios_date=11/11/2017
+
+==== meshi-inspect: firmware ====
+bios
+
+==== meshi-inspect: net ====
+eth0 00:00:5E:00:53:51
+
+==== meshi-inspect: bmc ====
+present no
+
+==== meshi-inspect: health ====
+disk sda none tools
+
+==== meshi-inspect: end ====

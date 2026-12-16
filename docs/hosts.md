@@ -804,16 +804,29 @@ inspection reads the server itself.
       model: AMD Ryzen 5 3600 6-Core Processor
       threads: 12
     disks:
-    - model: SAMSUNG MZVL2512HCJQ-00B00
+    - firmwareRevision: GXA7801Q
+      model: SAMSUNG MZVL2512HCJQ-00B00
       name: nvme0n1
       serial: S675NX0T100001
       size: "512110190592"
       type: nvme
-    - model: SAMSUNG MZVL2512HCJQ-00B00
+      wwn: eui.002538b111b00001
+    - firmwareRevision: GXA7801Q
+      model: SAMSUNG MZVL2512HCJQ-00B00
       name: nvme1n1
       serial: S675NX0T100002
       size: "512110190592"
       type: nvme
+      wwn: eui.002538b111b00002
+    dmi:
+      biosDate: 09/27/2021
+      biosVendor: American Megatrends Inc.
+      biosVersion: P4.30
+      boardProduct: X470D4U
+      boardSerial: M80-C1000100001
+      boardVendor: ASRockRack
+      systemUUID: a1b2c3d4-0000-1000-8000-d05099000001
+    firmware: bios
     memory: 64Gi
     nics:
     - mac: 00:00:5e:00:53:11
@@ -822,12 +835,28 @@ inspection reads the server itself.
     source: ssh
 ```
 
-Disks are `nvme`, `ssd` or `hdd`, one entry per whole disk; loop, RAM,
-zram, network block, optical, floppy, software RAID (`md`) and
-device-mapper devices are left out. Memory is what `lsmem` counts
+Disks are `nvme`, `ssd` or `hdd`, one entry per whole disk, with their
+World Wide Name (`wwn`) and firmware revision where `lsblk` has them;
+loop, RAM, zram, network block, optical, floppy, software RAID (`md`)
+and device-mapper devices are left out. Memory is what `lsmem` counts
 installed (`MemTotal` of `/proc/meminfo`, a little less, where `lsmem`
 is missing). NICs are the physical interfaces (those with a device in
 `/sys/class/net`), with the link speed when the link is up.
+
+`dmi` is what the firmware says of the machine, from
+`/sys/class/dmi/id`: the system's maker, model, serial number and UUID,
+the board's maker, model and serial number, the BIOS's maker, version
+and date. Values a maker leaves as placeholders ("To Be Filled By
+O.E.M.", "Default string", "Not Specified") are left out: in the
+example, the maker filled in the board's fields and left the system's
+maker, model and serial number as placeholders. The serial
+numbers and the UUID need a login as root; logged in as another user,
+they are left out. `firmware` is `uefi` when the server booted by UEFI,
+`bios` otherwise. An inspection leaves a disk's `health` and the
+`bmc` empty: it runs no `smartctl`, `nvme` or `ipmitool`. A host
+inspected by an earlier meshi, which read no `dmi`, `firmware`, `wwn`
+or firmware revision, gets them at its next inspection; `auto` does
+not inspect it again, so request `inspect` where you want them.
 
 The first inspection of a host records the SHA256 fingerprint of the
 server's SSH host key in `status.inspection.hostKey` (for a server that

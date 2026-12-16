@@ -587,7 +587,7 @@ key and clear the recorded one once.
 | `what the server said holds the account's password, so meshi does not show it` | What the server said after meshi sent it the password (its error output, why it hung up or ended the command) holds the password: the server sent it back, or the password is so short that it turns up in ordinary text. meshi shows none of it. The reason stays (`LoginRefused`, ...). | Find out why the server sends the password back; if you do not trust it, change the password on the account's other servers and in its Secret, and inspect that server no more with it. A password of a few characters: make it longer. |
 | `meshi leaves out what the server said: for an account with a password, it shows that only from a connection in which the password went to the server` | The account has a password, and meshi did not send it in this connection: the key logged in, or the connection failed before the login. meshi then shows nothing the server said, whatever it was ([security](security.md#ssh-inspection)). | Read the server's `sshd` log, or log in yourself with `ssh -v` to see what it says. |
 | `the server's error output is longer than meshi keeps, so meshi does not show it` | The script failed, and the server's error output after a password login passed the 4096 bytes meshi keeps. For an account with a password, meshi shows none of it then, as a password could be cut in two at the limit. | Look at the server: run the script ([what an inspection runs](accounts.md#what-an-inspection-runs)) yourself. |
-| `the server's answer holds the account's password; meshi records none of it` | The facts the server sent (a CPU or disk model, a serial, an interface name) hold the password. meshi records none of them. | As above. |
+| `the server's answer holds the account's password; meshi records none of it` | What the server answered (a CPU or disk model, a serial, an interface name), in any letter case, holds the password, or the password is so short that it turns up in ordinary output. meshi records none of it. | As above. |
 | `no SSH handshake in time` | Something accepted the connection but did not speak SSH within 60 seconds. | Check what listens on the port. |
 | `the inspection script did not finish in time` | The commands took more than 60 seconds (a hung disk can stall `lsblk`). | Look at the server. |
 | `the host has no IPv4 address to inspect` | meshi logs in at the host's IPv4 address only; an IPv6-only server cannot be inspected. | None within meshi. |
@@ -659,6 +659,19 @@ meets the conditions is inspected after the next sync. A host without an IPv4 ad
 server) cannot be inspected at all. For a host whose last inspection
 failed, request an inspection by hand to see the error at once rather
 than in an hour.
+
+### The serial numbers or the UUID are empty
+
+An inspection reads the machine's and the board's serial numbers and
+the system UUID from `/sys/class/dmi/id`, whose files
+`product_serial`, `product_uuid` and `board_serial` only root may read.
+
+| What you see | Cause | Fix |
+|---|---|---|
+| No `dmi`, no `firmware` and no disk `wwn` on a host inspected before an upgrade of meshi | The facts are from an inspection made before meshi read these. With `auto`, meshi inspects a host only until it has facts from an inspection, so it does not inspect this one again by itself. | Request `inspect` on the host ([operations](hosts.md#operations)). |
+| `status.hardware.dmi` has the maker and model but no `systemSerial`, `systemUUID` or `boardSerial` | The login user (`inspection.user`) is not root. The rest is read as usual. | Nothing, if you keep the dedicated user ([security](security.md#ssh-inspection)); log in as root only where you want these. |
+| One field is missing, as root | The maker left a placeholder there (`To Be Filled By O.E.M.`, `Default string`, `Not Specified`, `System Serial Number`, `0123456789`, a UUID of zeros or Fs), which meshi leaves out. | Nothing: the firmware has no value for it. |
+| No `dmi` at all after a recent inspection (`firmware` is there) | The server's firmware has no SMBIOS tables (some virtual and ARM machines), or every value was a placeholder. | Nothing. |
 
 ## API and UI
 

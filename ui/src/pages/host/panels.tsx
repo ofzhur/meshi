@@ -2,9 +2,9 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { Cpu, FileText, HardDrive, Network, Pencil } from 'lucide-react';
+import { Cpu, FileText, HardDrive, Network, Pencil, Server } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import type { Hardware, HostDetail, Operation } from '../../api/types';
+import type { Disk, Hardware, HostDetail, Operation } from '../../api/types';
 import { AccountLink } from '../../components/AccountLink';
 import { CopyValue } from '../../components/CopyButton';
 import { Mascot } from '../../components/Mascot';
@@ -102,10 +102,72 @@ export function HardwarePanel({ host }: { host: HostDetail }) {
   );
 }
 
+/** Words joined by a space, the empty ones left out. */
+function joined(...words: string[]): string {
+  return words.filter(Boolean).join(' ');
+}
+
+/**
+ * What the firmware says of the machine (DMI), how it booted and its
+ * BMC, as rows: only the facts that are known.
+ */
+function machineFacts(hw: Hardware): { label: string; value: ReactNode }[] {
+  const items: { label: string; value: ReactNode }[] = [];
+  const d = hw.dmi;
+  if (d) {
+    const system = joined(d.systemVendor, d.systemProduct);
+    if (system) items.push({ label: 'System', value: system });
+    if (d.systemSerial) items.push({ label: 'Serial', value: <CopyValue value={d.systemSerial} what="serial number of the system" /> });
+    if (d.systemUUID) items.push({ label: 'UUID', value: <CopyValue value={d.systemUUID} what="UUID of the system" /> });
+    const board = joined(d.boardVendor, d.boardProduct);
+    if (board) items.push({ label: 'Board', value: board });
+    if (d.boardSerial) items.push({ label: 'Board serial', value: <CopyValue value={d.boardSerial} what="serial number of the board" /> });
+    const bios = joined(d.biosVendor, d.biosVersion, d.biosDate && `(${d.biosDate})`);
+    if (bios) items.push({ label: 'BIOS', value: bios });
+  }
+  if (hw.firmware) items.push({ label: 'Boot', value: hw.firmware === 'uefi' ? 'UEFI' : 'BIOS' });
+  if (hw.bmc) {
+    const b = hw.bmc;
+    items.push({
+      label: 'BMC',
+      value:
+        b.present === 'yes' ? (
+          <span className="flex flex-wrap items-center gap-x-3 gap-y-1" data-testid="hardware-bmc">
+            <span>IPMI</span>
+            {b.ipv4 && <CopyValue value={b.ipv4} what="IPv4 address of the BMC" />}
+            {b.mac && <CopyValue value={b.mac} what="MAC address of the BMC" />}
+          </span>
+        ) : (
+          <span data-testid="hardware-bmc">{b.present === 'no' ? 'none' : 'unknown'}</span>
+        ),
+    });
+  }
+  return items;
+}
+
+const HEALTH_TONE = { ok: 'success', failed: 'danger', unknown: 'neutral' } as const;
+
+/** A disk's health at an acquisition: a badge and what the check said. */
+function DiskHealthBadge({ disk }: { disk: Disk }) {
+  if (!disk.health) return <>—</>;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5" data-testid="disk-health">
+      <Badge tone={HEALTH_TONE[disk.health]} dot title={disk.healthMessage || undefined}>
+        {disk.health}
+      </Badge>
+      {disk.healthMessage && <span className="text-xs text-muted">{disk.healthMessage}</span>}
+    </span>
+  );
+}
+
 function HardwareBody({ hw, kind }: { hw: Hardware; kind: string }) {
   const showDiskName = hw.disks.some((d) => d.name);
   const showDiskModel = hw.disks.some((d) => d.model);
   const showDiskSerial = hw.disks.some((d) => d.serial);
+  const showDiskWWN = hw.disks.some((d) => d.wwn);
+  const showDiskFirmware = hw.disks.some((d) => d.firmwareRevision);
+  const showDiskHealth = hw.disks.some((d) => d.health);
+  const machine = machineFacts(hw);
   return (
     <div className="space-y-5">
       <div className="grid gap-5 md:grid-cols-2">
@@ -130,6 +192,12 @@ function HardwareBody({ hw, kind }: { hw: Hardware; kind: string }) {
             ]}
           />
         </div>
+        {machine.length > 0 && (
+          <div data-testid="hardware-machine">
+            <Sub icon={<Server className="size-3.5" />}>Machine</Sub>
+            <DefinitionList items={machine} />
+          </div>
+        )}
       </div>
 
       {hw.disks.length > 0 && (
@@ -161,6 +229,21 @@ function HardwareBody({ hw, kind }: { hw: Hardware; kind: string }) {
                     Serial
                   </th>
                 )}
+                {showDiskWWN && (
+                  <th scope="col" className="px-3 py-1.5 font-medium">
+                    WWN
+                  </th>
+                )}
+                {showDiskFirmware && (
+                  <th scope="col" className="px-3 py-1.5 font-medium">
+                    Firmware
+                  </th>
+                )}
+                {showDiskHealth && (
+                  <th scope="col" className="px-3 py-1.5 font-medium">
+                    Health
+                  </th>
+                )}
               </tr>
             </thead>
             <tbody>
@@ -172,6 +255,13 @@ function HardwareBody({ hw, kind }: { hw: Hardware; kind: string }) {
                   <td className="px-3 py-1.5 text-right tabular">{formatDiskSize(d.sizeBytes)}</td>
                   {showDiskModel && <td className="px-3 py-1.5">{d.model || '—'}</td>}
                   {showDiskSerial && <td className="px-3 py-1.5 font-mono text-xs">{d.serial || '—'}</td>}
+                  {showDiskWWN && <td className="px-3 py-1.5 font-mono text-xs">{d.wwn || '—'}</td>}
+                  {showDiskFirmware && <td className="px-3 py-1.5 font-mono text-xs">{d.firmwareRevision || '—'}</td>}
+                  {showDiskHealth && (
+                    <td className="px-3 py-1.5">
+                      <DiskHealthBadge disk={d} />
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>

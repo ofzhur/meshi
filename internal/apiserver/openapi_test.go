@@ -282,7 +282,7 @@ func permissionNames() []string {
 
 func TestOpenAPISchemas(t *testing.T) {
 	doc, raw := loadOpenAPI(t)
-	for _, name := range []string{"Host", "HostDetail", "Account", "AccountSSH", "AccountCreate", "AccountPatch", "HostPatch", "PriceInput", "Price", "HostArchive", "HistoryEntry", "ArchiveRequest", "Action", "SetRDNSParams", "PTRRecord", "Operation", "Summary", "HostCounts", "Info", "InfoAuth", "PrincipalInfo", "ProviderType", "Error"} {
+	for _, name := range []string{"Host", "HostDetail", "Hardware", "Disk", "HostDMI", "HostBMC", "Account", "AccountSSH", "AccountCreate", "AccountPatch", "HostPatch", "PriceInput", "Price", "HostArchive", "HistoryEntry", "ArchiveRequest", "Action", "SetRDNSParams", "PTRRecord", "Operation", "Summary", "HostCounts", "Info", "InfoAuth", "PrincipalInfo", "ProviderType", "Error"} {
 		if doc.Components.Schemas[name] == nil {
 			t.Errorf("schema %s is missing", name)
 		}
@@ -330,6 +330,10 @@ func TestOpenAPISchemas(t *testing.T) {
 	for name, v := range map[string]any{
 		"Host":          Host{},
 		"HostDetail":    HostDetail{},
+		"Hardware":      Hardware{DMI: &HostDMI{}, BMC: &HostBMC{}},
+		"Disk":          Disk{},
+		"HostDMI":       HostDMI{},
+		"HostBMC":       HostBMC{},
 		"Price":         Price{},
 		"HostArchive":   HostArchive{},
 		"HistoryEntry":  HistoryEntry{},

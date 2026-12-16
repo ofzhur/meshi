@@ -130,14 +130,44 @@ type HistoryEntry struct {
 
 // Hardware is what is known of a host's hardware.
 type Hardware struct {
-	Source      string     `json:"source"`
-	Arch        string     `json:"arch"`
-	CPU         CPU        `json:"cpu"`
-	MemoryBytes int64      `json:"memoryBytes"`
-	Disks       []Disk     `json:"disks"`
-	NICs        []NIC      `json:"nics"`
-	Description []string   `json:"description"`
+	Source      string   `json:"source"`
+	Arch        string   `json:"arch"`
+	CPU         CPU      `json:"cpu"`
+	MemoryBytes int64    `json:"memoryBytes"`
+	Disks       []Disk   `json:"disks"`
+	NICs        []NIC    `json:"nics"`
+	Description []string `json:"description"`
+	// DMI is what the firmware says of the machine; nil when an
+	// inspection read none.
+	DMI *HostDMI `json:"dmi"`
+	// Firmware is uefi or bios; "" when unknown.
+	Firmware string `json:"firmware"`
+	// BMC is the machine's IPMI controller as an acquisition found it;
+	// nil when none looked.
+	BMC         *HostBMC   `json:"bmc"`
 	CollectedAt *time.Time `json:"collectedAt"`
+}
+
+// HostDMI is what the firmware's SMBIOS tables say of the machine.
+type HostDMI struct {
+	SystemVendor  string `json:"systemVendor"`
+	SystemProduct string `json:"systemProduct"`
+	SystemSerial  string `json:"systemSerial"`
+	SystemUUID    string `json:"systemUUID"`
+	BoardVendor   string `json:"boardVendor"`
+	BoardProduct  string `json:"boardProduct"`
+	BoardSerial   string `json:"boardSerial"`
+	BIOSVendor    string `json:"biosVendor"`
+	BIOSVersion   string `json:"biosVersion"`
+	BIOSDate      string `json:"biosDate"`
+}
+
+// HostBMC is the machine's baseboard management controller (IPMI).
+type HostBMC struct {
+	// Present is yes, no or unknown.
+	Present string `json:"present"`
+	MAC     string `json:"mac"`
+	IPv4    string `json:"ipv4"`
 }
 
 // CPU is a host's processor.
@@ -150,11 +180,16 @@ type CPU struct {
 
 // Disk is one local disk.
 type Disk struct {
-	Name      string `json:"name"`
-	SizeBytes int64  `json:"sizeBytes"`
-	Type      string `json:"type"`
-	Model     string `json:"model"`
-	Serial    string `json:"serial"`
+	Name             string `json:"name"`
+	SizeBytes        int64  `json:"sizeBytes"`
+	Type             string `json:"type"`
+	Model            string `json:"model"`
+	Serial           string `json:"serial"`
+	WWN              string `json:"wwn"`
+	FirmwareRevision string `json:"firmwareRevision"`
+	// Health is ok, failed or unknown; "" when not checked.
+	Health        string `json:"health"`
+	HealthMessage string `json:"healthMessage"`
 }
 
 // NIC is one network interface.
@@ -506,11 +541,25 @@ func newHardware(hw *v1alpha1.HostHardware) *Hardware {
 		Disks:       []Disk{},
 		NICs:        []NIC{},
 		Description: append([]string{}, hw.Description...),
+		Firmware:    hw.Firmware,
 		CollectedAt: timePtr(hw.CollectedAt),
+	}
+	if d := hw.DMI; d != nil {
+		out.DMI = &HostDMI{
+			SystemVendor: d.SystemVendor, SystemProduct: d.SystemProduct, SystemSerial: d.SystemSerial, SystemUUID: d.SystemUUID,
+			BoardVendor: d.BoardVendor, BoardProduct: d.BoardProduct, BoardSerial: d.BoardSerial,
+			BIOSVendor: d.BIOSVendor, BIOSVersion: d.BIOSVersion, BIOSDate: d.BIOSDate,
+		}
+	}
+	if b := hw.BMC; b != nil {
+		out.BMC = &HostBMC{Present: b.Present, MAC: b.MAC, IPv4: b.IPv4}
 	}
 	for i := range hw.Disks {
 		d := &hw.Disks[i]
-		out.Disks = append(out.Disks, Disk{Name: d.Name, SizeBytes: quantityBytes(&d.Size), Type: d.Type, Model: d.Model, Serial: d.Serial})
+		out.Disks = append(out.Disks, Disk{
+			Name: d.Name, SizeBytes: quantityBytes(&d.Size), Type: d.Type, Model: d.Model, Serial: d.Serial,
+			WWN: d.WWN, FirmwareRevision: d.FirmwareRevision, Health: d.Health, HealthMessage: d.HealthMessage,
+		})
 	}
 	for _, n := range hw.NICs {
 		out.NICs = append(out.NICs, NIC{Name: n.Name, MAC: n.MAC, SpeedMbps: n.SpeedMbps})

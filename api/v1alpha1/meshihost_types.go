@@ -250,9 +250,108 @@ type HostHardware struct {
 	// Description is the provider's text the facts were read from.
 	// +optional
 	Description []string `json:"description,omitempty"`
+	// DMI is what the firmware says of the machine (SMBIOS, from
+	// /sys/class/dmi/id): its maker, model, serial number and UUID, the
+	// board's and the BIOS's. From an inspection; the serials and the
+	// UUID need a login as root.
+	// +optional
+	DMI *HostDMI `json:"dmi,omitempty"`
+	// Firmware is how the machine booted: uefi or bios; empty when
+	// unknown (from an inspection).
+	// +kubebuilder:validation:Enum=uefi;bios
+	// +optional
+	Firmware string `json:"firmware,omitempty"`
+	// BMC is the machine's baseboard management controller (IPMI), as
+	// an acquisition found it; empty after an inspection, which runs no
+	// ipmitool.
+	// +optional
+	BMC *HostBMC `json:"bmc,omitempty"`
 	// CollectedAt is when the facts were read.
 	// +optional
 	CollectedAt *metav1.Time `json:"collectedAt,omitempty"`
+}
+
+// Firmware types (HostHardware.Firmware).
+const (
+	FirmwareUEFI = "uefi"
+	FirmwareBIOS = "bios"
+)
+
+// HostDMI is what the firmware's SMBIOS tables say of the machine, as
+// Linux shows them in /sys/class/dmi/id. Values the makers leave as
+// placeholders ("To Be Filled By O.E.M.", "Default string") are left
+// out.
+type HostDMI struct {
+	// SystemVendor is the machine's maker (sys_vendor).
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	SystemVendor string `json:"systemVendor,omitempty"`
+	// SystemProduct is the machine's model (product_name).
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	SystemProduct string `json:"systemProduct,omitempty"`
+	// SystemSerial is the machine's serial number (product_serial;
+	// readable by root only).
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	SystemSerial string `json:"systemSerial,omitempty"`
+	// SystemUUID is the machine's UUID, in lower case (product_uuid;
+	// readable by root only).
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	SystemUUID string `json:"systemUUID,omitempty"`
+	// BoardVendor is the mainboard's maker (board_vendor).
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	BoardVendor string `json:"boardVendor,omitempty"`
+	// BoardProduct is the mainboard's model (board_name).
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	BoardProduct string `json:"boardProduct,omitempty"`
+	// BoardSerial is the mainboard's serial number (board_serial;
+	// readable by root only).
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	BoardSerial string `json:"boardSerial,omitempty"`
+	// BIOSVendor is the firmware's maker (bios_vendor).
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	BIOSVendor string `json:"biosVendor,omitempty"`
+	// BIOSVersion is the firmware's version (bios_version).
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	BIOSVersion string `json:"biosVersion,omitempty"`
+	// BIOSDate is the firmware's release date as the firmware writes
+	// it, e.g. 03/14/2024 (bios_date).
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	BIOSDate string `json:"biosDate,omitempty"`
+}
+
+// BMC presence (HostBMC.Present).
+const (
+	BMCPresent         = "yes"
+	BMCAbsent          = "no"
+	BMCPresenceUnknown = "unknown"
+)
+
+// HostBMC is the machine's baseboard management controller (IPMI).
+type HostBMC struct {
+	// Present is yes when the firmware lists an IPMI controller or the
+	// kernel has an IPMI device, no when it lists none and there is no
+	// device, unknown when that could not be told.
+	// +kubebuilder:validation:Enum=yes;no;unknown
+	Present string `json:"present"`
+	// MAC is the controller's own network address, in lower case, as
+	// ipmitool lan print says it.
+	// +kubebuilder:validation:MaxLength=17
+	// +optional
+	MAC string `json:"mac,omitempty"`
+	// IPv4 is the controller's own IPv4 address, as ipmitool lan print
+	// says it.
+	// +kubebuilder:validation:MaxLength=15
+	// +optional
+	IPv4 string `json:"ipv4,omitempty"`
 }
 
 // HostCPU describes the processor.
@@ -287,7 +386,32 @@ type HostDisk struct {
 	// Serial is the disk's serial number when inspected.
 	// +optional
 	Serial string `json:"serial,omitempty"`
+	// WWN is the disk's World Wide Name when inspected (lsblk's WWN).
+	// +optional
+	WWN string `json:"wwn,omitempty"`
+	// FirmwareRevision is the disk's firmware revision when inspected
+	// (lsblk's REV).
+	// +optional
+	FirmwareRevision string `json:"firmwareRevision,omitempty"`
+	// Health is what the disk's own health check said at an
+	// acquisition (smartctl, or nvme smart-log): ok, failed or unknown;
+	// empty when not checked (an inspection checks none).
+	// +kubebuilder:validation:Enum=ok;failed;unknown
+	// +optional
+	Health string `json:"health,omitempty"`
+	// HealthMessage says why: what the check answered, or why there is
+	// no answer.
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	HealthMessage string `json:"healthMessage,omitempty"`
 }
+
+// Disk health (HostDisk.Health).
+const (
+	DiskHealthOK      = "ok"
+	DiskHealthFailed  = "failed"
+	DiskHealthUnknown = "unknown"
+)
 
 // HostNIC is one network interface.
 type HostNIC struct {

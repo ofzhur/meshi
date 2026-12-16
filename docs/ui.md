@@ -528,11 +528,18 @@ brings new provider details and hardware facts with it.
 - **Hardware**: where the facts come from (`source: catalog`,
   `source: provider API` or `source: SSH inspection`) and when they
   were collected; the CPU, cores, architecture and memory; the disks,
-  with device, model and serial number after an inspection; the
-  network interfaces with MAC address and speed; and the provider's own
-  description of the hardware, where it gives one. A host without facts
-  says `No hardware facts yet` and what reads them.
-  [Hosts](hosts.md#hardware-facts) explains the sources.
+  with device, model, serial number, WWN and firmware revision after an
+  inspection, and where a disk's health was checked, a badge (`ok`,
+  `failed`, `unknown`) with what the check said; under **Machine**, what
+  the firmware says of the machine after an inspection (the system's
+  maker and model, its serial number and UUID, the board, the BIOS's
+  maker, version and date), whether it booted by `UEFI` or `BIOS`, and
+  a **BMC** row once the BMC was looked for (`IPMI` with its address
+  and MAC, `none` or `unknown`); the network interfaces with MAC
+  address and speed; and the provider's own description of the
+  hardware, where it gives one. Facts that are not known are left out.
+  A host without facts says `No hardware facts yet` and what reads
+  them. [Hosts](hosts.md#hardware-facts) explains the sources.
 - **Provider details**: what the provider reports beyond the listing,
   in its sections (for a Robot server its contract, features and reset
   types), with when it was read.

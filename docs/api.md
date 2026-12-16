@@ -179,10 +179,15 @@ session routes); unknown JSON fields are `400`.
     "arch": "amd64",
     "cpu": {"model": "AMD Ryzen 5 3600", "cores": 6, "threads": 0, "type": ""},
     "memoryBytes": 68719476736,
-    "disks": [{"name": "", "sizeBytes": 512000000000, "type": "nvme", "model": "", "serial": ""},
-              {"name": "", "sizeBytes": 512000000000, "type": "nvme", "model": "", "serial": ""}],
+    "disks": [{"name": "", "sizeBytes": 512000000000, "type": "nvme", "model": "", "serial": "",
+               "wwn": "", "firmwareRevision": "", "health": "", "healthMessage": ""},
+              {"name": "", "sizeBytes": 512000000000, "type": "nvme", "model": "", "serial": "",
+               "wwn": "", "firmwareRevision": "", "health": "", "healthMessage": ""}],
     "nics": [],
     "description": ["AMD Ryzen 5 3600 Hexa-Core", "64 GB DDR4 RAM", "2 x 512 GB NVMe SSD"],
+    "dmi": null,
+    "firmware": "",
+    "bmc": null,
     "collectedAt": "2026-12-12T10:00:00Z"
   },
   "price": {"amount": 39, "currency": "EUR", "period": "month", "source": "manual"},
@@ -267,6 +272,25 @@ session routes); unknown JSON fields are `400`.
   (512 GB = 512 × 10^9), one entry per drive; an inspection reports
   the sizes the kernel sees. `cpu.threads` is `0` when the source does
   not state it (a catalog rarely does).
+- An inspection (`hardware.source` `ssh`) also reads each disk's `wwn`
+  and `firmwareRevision`, `firmware` (`uefi` or `bios`; `""` when
+  unknown) and `dmi`, what the firmware says of the machine:
+
+  ```json
+  {"systemVendor": "Supermicro", "systemProduct": "SYS-5019C-M", "systemSerial": "S123456X1234567",
+   "systemUUID": "00000000-0000-0000-0000-3cecef000001", "boardVendor": "Supermicro",
+   "boardProduct": "X11SCM-F", "boardSerial": "ZM12345678", "biosVendor": "American Megatrends Inc.",
+   "biosVersion": "2.1", "biosDate": "03/14/2024"}
+  ```
+
+  `dmi` is `null` when nothing was read; a value the maker left as a
+  placeholder is `""`, and so are the serials and the UUID when the
+  inspection did not log in as root. A disk's `health` (`ok`,
+  `failed`, `unknown`; `healthMessage` says why) and `bmc`
+  (`{"present": "yes", "mac": "00:00:5e:00:53:a1", "ipv4": "192.0.2.50"}`,
+  `present` `yes`, `no` or `unknown`) are an acquisition's: after an
+  inspection, which runs no `smartctl`, `nvme` or `ipmitool`, they are
+  `""` and `null` ([HostHardware](reference.md#hosthardware)).
 
 **HostDetail** (`GET` of one host) is a Host plus
 

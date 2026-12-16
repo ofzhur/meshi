@@ -276,7 +276,8 @@ answers a problem with the parameters (`422`) only after those; its
   the namespace names as `credentialsRef` is `SecretNotAllowed`. For an
   account with a password, an error holds the server's words only from
   a connection in which the password went to the server, and not when
-  they hold it; facts that hold the password are refused
+  they hold it; an answer that holds the password, in any letter case,
+  is refused: the script's sections as sent and the facts as recorded
   (`inspect.Run`).
 - `power-on`, `power-off` (ACPI), `power-off-hard`, `reboot` (ACPI),
   `reset` (hard): ump `Power`. Refused on a claimed host unless
@@ -357,7 +358,7 @@ running.
 
 ### Inspection
 
-`inspect.Run(ctx, Target{Address, Port, User, Signer, KnownHostKey})`
+`inspect.Run(ctx, Target{Address, Port, User, Signer, KnownHostKey, Mode})`
 dials with `golang.org/x/crypto/ssh`, checks the host key (the first
 inspection records its SHA256 fingerprint in
 `status.inspection.hostKey`, for a host certificate the fingerprint of
@@ -365,16 +366,61 @@ the certificate's key, so a renewed certificate is the same server; a
 different key later is refused with an error saying so, never
 accepted), runs one POSIX shell script of read-only commands
 (`inspect.Script`, sent to `sh -s` on its standard input, in the C
-locale) and parses its sections: `uname -m`, `nproc` (or `getconf
-_NPROCESSORS_ONLN` where nproc is missing), `lscpu -J` where present,
-`/proc/cpuinfo`, `/proc/meminfo`, `lsmem -b --summary=only` (the
-memory installed; MemTotal of /proc/meminfo where lsmem is missing),
-`lsblk -J -b -d -o NAME,SIZE,ROTA,TYPE,TRAN,MODEL,SERIAL`, and
+locale) and parses its sections: `id -u` (root or not), `uname -m`,
+`nproc` (or `getconf _NPROCESSORS_ONLN` where nproc is missing),
+`lscpu -J` where present, `/proc/cpuinfo`, `/proc/meminfo`, `lsmem -b
+--summary=only` (the memory installed; MemTotal of /proc/meminfo where
+lsmem is missing), `lsblk -J -b -d -o
+NAME,SIZE,ROTA,TYPE,TRAN,MODEL,SERIAL,WWN,REV` (the same without
+`WWN,REV` where lsblk refuses them), `dmi` (a `name=value` line per
+file of `/sys/class/dmi/id`: sys_vendor, product_name, product_serial,
+product_uuid, board_vendor, board_name, board_serial, bios_vendor,
+bios_version, bios_date; an unreadable file, such as the serials and
+the UUID for a user other than root, gives an empty value),
+`firmware` (`uefi` when `/sys/firmware/efi` exists, else `bios`), and
 `/sys/class/net/*/{address,speed}` of the interfaces that have a
 `device` (physical ones). Disks: lsblk's type disk; nvme (TRAN nvme or
 name nvme*), ssd (ROTA 0), hdd (ROTA 1); loop, ram, zram, nbd, sr, fd,
-md and dm- devices and empty ones are left out. Timeout 60s. Parsers
-are pure functions, tested on recorded outputs.
+md and dm- devices and empty ones are left out. DMI values are trimmed,
+cut to 256 bytes, the makers' placeholders and all-zero or all-F UUIDs
+left out; the UUID is lower-cased and kept only in its usual form
+(8-4-4-4-12 hex digits). Timeout 60s. Parsers are pure functions,
+tested on recorded outputs (`internal/inspect/inspecttest/recordings`).
+
+The script has two modes. `ModeInspect`, the zero value and what
+`inspect` runs, sends `sh -s`. `ModeAcquire` sends `sh -s -- acquire`
+(the same script, within `inspect.AcquireTimeout`, 3 minutes from dial
+to end) and adds two sections, run only when `id -u` is 0: `bmc`
+(present `yes` for an SMBIOS type 38 entry or an IPMI device, `no`
+when `/sys/firmware/dmi/entries` lists neither and there is no device,
+else `unknown`; `ipmitool lan print` only where a device exists, cut
+to its `MAC Address` and `IP Address` lines) and `health` (for each
+whole disk `lsblk -d` lists, at most `MaxHealthDisks` (64), none
+started after `HealthBudget` (60s) of health checks: `smartctl -n
+standby -H -A`, else `nvme smart-log` for an NVMe disk; its output cut
+to the overall-health, `SMART Health Status`, `Critical Warning` and
+`Device is in` lines, then the exit status). Every `ipmitool`,
+`smartctl` and `nvme` call runs under `timeout -s KILL` with
+`CallLimit` (10s) and `</dev/null`, and none runs where `timeout` or
+`date +%s` is missing. No module is loaded, nothing installed, no
+self-test started, no disk woken from standby. A disk's health is
+`ok` (PASSED or OK, and an NVMe critical warning of 0), `failed`
+(FAILED, `smartctl`'s exit status bit 3, or a non-zero NVMe critical
+warning, whose bits the message names) or `unknown` with the reason.
+A FAILED line or an NVMe critical warning counts whatever the exit
+status. Otherwise 124 (GNU `timeout`'s status for a call it ended) and
+137 (128+9, where its KILL ended `timeout` too) read `timed out`. Bit 3
+counts only in a status `smartctl` gives itself: below 124 and without
+bits 0 and 1; the other statuses of 125 and up are `timeout`'s own
+failures, a command that cannot start, or a signal, and read
+`no answer`. The
+BMC's MAC and IPv4 address are kept only as parsed values, never as
+the lines. `Result.Readings` says what the facts were read from:
+`Root`, `MemoryFrom` (`lsmem`, `meminfo` or `""`) and `DisksRead` (an
+`lsblk -J` section was parsed). Only inspections (source `ssh`) fill
+the new facts, so `mergeHardware`, `sourceRank` and `inspectionDue`
+are unchanged. The host controller's `inspect` runs `ModeInspect`; no
+action runs `ModeAcquire` yet.
 
 ### SSH keys
 

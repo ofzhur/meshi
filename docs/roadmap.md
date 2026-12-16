@@ -27,7 +27,7 @@ wait for them:
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
-| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress (reverse DNS, SSH with a password and keys meshi generates done) |
+| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress (reverse DNS, SSH with a password, keys meshi generates and what an inspection records done) |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
 | [Clusters in the UI](#clusters-in-the-ui) | creating and managing clusters in meshi's UI, once step 2 provisions | planned |
@@ -260,9 +260,11 @@ claims across namespaces.
 
 Planned after the [inventory fixes](#first-inventory-fixes), before
 [secrets in Vault](#then-secrets-in-vault) and [step
-2](#step-2-provisioning). Reverse DNS, SSH with a password and the keys
+2](#step-2-provisioning). Reverse DNS, SSH with a password, the keys
 meshi generates ([a key meshi makes](#os-installs-without-a-cluster))
-are done; the rest is not built yet. Four changes to the inventory:
+and what an inspection records
+([acquisition](#acquisition-before-available)) are done; the rest is
+not built yet. Four changes to the inventory:
 
 - a host becomes `Available` only after meshi has examined the server
   itself, its **acquisition**, through the ISP's rescue system and SSH,
@@ -314,12 +316,19 @@ What changes:
   boots the server back into its own system. ump's `EnableRescue` only
   arms the rescue system; the restart is the caller's
   ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/internal/provider/rescue.go#L70-L78)).
-  In a rescue system meshi is root and can read more than today's
-  inspection, which runs no `dmidecode` ([what an inspection
-  runs](accounts.md#what-an-inspection-runs)): the report of ump's own
-  rescue image has DMI data (vendor, model, serial numbers), disk WWNs,
-  the firmware and IPMI
-  ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/images/rescue/overlay/usr/local/sbin/ump-pxe#L125-L156)).
+  In a rescue system meshi is root. An inspection already reads most
+  of what the report of ump's own rescue image has
+  ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/images/rescue/overlay/usr/local/sbin/ump-pxe#L125-L156)),
+  without `dmidecode`: the DMI data (vendor, model, serial numbers and
+  UUID) from `/sys/class/dmi/id`, the disks' WWNs (and their firmware
+  revisions, which the report lacks), and whether the server booted
+  by UEFI or BIOS ([what an inspection
+  runs](accounts.md#what-an-inspection-runs)); the serial numbers and
+  the UUID need root. The report's product version, chassis serial
+  number and `efibootmgr` output are not read. The script's
+  acquisition mode adds the BMC (IPMI: its presence, MAC and IP
+  address, not the whole `ipmitool lan print`) and a health summary
+  per disk.
   Whether a login to the running system, as `inspect` does today
   without a restart, may acquire a host too is open.
 
@@ -512,9 +521,17 @@ with its next ump version.
   does without a restart, acquire a host, or only a rescue boot?
 - **Rescue by itself**: never, or, where allowed, only for hosts that
   are off, or that appeared after the setting was turned on?
-- **What acquisition records** beyond today's inspection (DMI data,
-  disk WWNs, firmware, IPMI, disk health), and what rules a host out
-  (a failing disk, less memory than the catalog says).
+- **What acquisition records**: answered for what is recorded.
+  Inspections now read the DMI data from `/sys/class/dmi/id` (the
+  system's maker, model, serial number and UUID, the board's and the
+  BIOS's), each disk's WWN, serial, model and firmware revision, and
+  whether the server booted by UEFI or BIOS ([what an inspection
+  runs](accounts.md#what-an-inspection-runs)). The acquisition adds the
+  BMC's presence, its MAC and IP address, and a health summary per
+  disk (`smartctl`, or `nvme smart-log`), as root only; the script has
+  that mode, which no operation runs yet. The acquisition itself and
+  what rules a host out (a failing disk, fewer disks or less memory
+  than the catalog says) come with the gate.
 - **Credentials per host**: answered: one user and password per
   account, next to the key ([SSH with a password](#ssh-with-a-password));
   a per-host override only if it is asked for.

@@ -395,14 +395,15 @@ no request waiting:
 
 `status.hardware` holds what meshi knows of a host's hardware: the
 architecture, the CPU (model, cores, threads, type), the memory, the
-disks, the network interfaces, the provider's text the facts were read
-from, when they were collected, and their source:
+disks, the network interfaces, what the firmware says of the machine
+(DMI) and how it booted, the provider's text the facts were read from,
+when they were collected, and their source:
 
 | Source | Read from | For | Knows |
 |---|---|---|---|
 | `catalog` | the provider's product catalog | `hetzner-robot` | the CPU model and cores, the memory, a disk per drive with size and type, the architecture (`arm64` for the RX line, else `amd64`), the product's description lines |
 | `api` | the provider's API | `hetzner-cloud` | the server type's vCPUs and their type (`shared`, `dedicated`), the memory, the architecture, the local disk (NVMe, at the size of the server's primary disk); Hetzner names no CPU model |
-| `ssh` | an SSH inspection of the server | any account with inspection settings | the architecture, the CPU model, cores and threads, the memory installed, every disk with its kernel name, size, type, model and serial, the physical network interfaces with MAC address and link speed |
+| `ssh` | an SSH inspection of the server | any account with inspection settings | the architecture, the CPU model, cores and threads, the memory installed, every disk with its kernel name, size, type, model, serial, World Wide Name and firmware revision, the physical network interfaces with MAC address and link speed, the DMI facts (the system's maker, model, serial number and UUID, the board's and the BIOS's; the serials and the UUID only when logged in as root), and whether the server booted by UEFI or BIOS |
 
 The sources rank `ssh` over `api` over `catalog`. A `refresh` never
 replaces facts of a higher source; an inspection replaces any. Once a

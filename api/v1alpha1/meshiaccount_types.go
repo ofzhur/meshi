@@ -92,8 +92,8 @@ type MeshiAccountSpec struct {
 
 	// Inspection, when set, lets meshi log in to the account's servers
 	// over SSH with a key, a password or both and read what hardware
-	// they have (read-only commands: uname, nproc, lscpu, lsmem, lsblk,
-	// /proc and /sys). Hosts are inspected on request, and by themselves
+	// they have (read-only commands: id, uname, nproc, lscpu, lsmem,
+	// lsblk, /proc and /sys). Hosts are inspected on request, and by themselves
 	// when Auto is set.
 	// +optional
 	Inspection *InspectionSpec `json:"inspection,omitempty"`
