@@ -28,7 +28,7 @@ wait for them:
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
 | [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 10 of 14 [parts](#the-parts-in-order) done, the latest of them leaving a server alone, acquisition through the rescue system, when a person asks for it, and what is on the disks |
-| [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: meshi runs on SQLite on one machine, as a package with a service, with Docker Compose or as one binary, with commands for what needs `kubectl` elsewhere; in releases from the next one on. PostgreSQL comes next |
+| [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: meshi runs on SQLite on one machine, as a package with a service, with Docker Compose or as one binary, with commands for what needs `kubectl` elsewhere; in releases from v0.1.0-rc.2 on. PostgreSQL comes next |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
 | [Clusters in the UI](#clusters-in-the-ui) | creating and managing clusters in meshi's UI, once step 2 provisions | planned |
@@ -642,7 +642,7 @@ parts](#the-parts-in-order).
 ## Soon: a database instead of Kubernetes
 
 meshi is a UI and an API for a fleet of servers, and that is useful
-without Cluster API. Its only release so far, v0.1.0-rc.1, needs
+without Cluster API. Its first release, v0.1.0-rc.1, needs
 Kubernetes: accounts, hosts, people and credentials are objects of the
 Kubernetes API ([design](design.md#principles)). Two kinds of users need
 something else:
@@ -690,7 +690,7 @@ meshi runs, restore, a check and a new key for the credentials
 service, files for Docker Compose, with HTTPS too, and archives with the
 binary for Linux and macOS. The [quick start](../README.md#quick-start)
 and [installation](install.md) begin with the choice between these and
-Kubernetes. The releases have them from the next one on.
+Kubernetes. The releases have them from v0.1.0-rc.2 on.
 
 What follows, in this order:
 

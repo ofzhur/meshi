@@ -33,10 +33,12 @@ it does the same to your servers.
   changes adds the accounts again; the labels, notes, prices and the
   history of the hosts, and the users, stay behind.
 
-> **What is in a release.** The only release so far, v0.1.0-rc.1, runs on
-> Kubernetes only. The packages, the files for Docker Compose and the
-> binaries are in the [releases](https://github.com/ofzhur/meshi/releases)
-> from the next one on; until then you [build them](#build-them-yourself).
+> **What is in a release.** The packages, the files for Docker Compose and
+> the binaries are in the
+> [releases](https://github.com/ofzhur/meshi/releases) from v0.1.0-rc.2
+> on; v0.1.0-rc.1 runs on Kubernetes only. Both are pre-releases, which
+> Helm takes only by their version: add `--version 0.1.0-rc.2` to the
+> `helm` commands that name the chart `oci://ghcr.io/ofzhur/charts/meshi`.
 
 On Kubernetes, the two tools install the same objects, one Deployment
 with its CRDs, RBAC, a Service and the Secret with the API tokens:
@@ -1180,8 +1182,8 @@ package, and the user `meshi` after them.
 
 ### Build them yourself
 
-Until the next release, or for a change of your own. You need Go, Node.js
-and `make` on Linux or macOS, or Docker alone for the image
+For a change of your own, or a version between two releases. You need Go,
+Node.js and `make` on Linux or macOS, or Docker alone for the image
 ([versions](development.md#toolchain)):
 
 ```console

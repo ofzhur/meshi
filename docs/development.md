@@ -601,14 +601,11 @@ Before tagging:
 
 - **Generated files are current**: `make generate chart-docs` changes
   nothing.
-- **The documents speak of this release.** Before the first one with the
-  packages, take out that v0.1.0-rc.1 is the only release and that people
-  build the files until the next one: in [README.md](../README.md#quick-start)
-  ("Which release?", and in the package, Docker Compose and binary
-  sections), in [install.md](install.md) ("What is in a release", and the
-  first sentence of "Build them yourself"), and in
-  [roadmap.md](roadmap.md) (the table, and "Soon: a database instead of
-  Kubernetes").
+- **The documents speak of this release.** While there are only
+  pre-releases, README.md ("Which release?") and
+  [install.md](install.md) ("What is in a release") name the newest one,
+  as Helm takes a pre-release only by its version. With the first final
+  release, take that out.
 
 Then:
 
