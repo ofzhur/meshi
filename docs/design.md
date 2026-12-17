@@ -107,9 +107,10 @@ which meshi never writes and which win over `status.price` and the date
 of `status.firstSeen` (`EffectivePrice`, `Since` in `api/v1alpha1`),
 `consumerRef` (set by step 2's controller), `archive` (`HostArchive`:
 reason, archivedBy, archivedAt, and the effective price and date then,
-`NewArchive`; CEL refuses it together with `consumerRef`). Labels: the
-operators', plus
-the **system labels** the sync worker sets and keeps
+`NewArchive`; CEL refuses it together with `consumerRef`), `hold`
+(`HostHold`: reason, operationID, by, at, note; CEL refuses it together
+with `consumerRef` and with `archive`; [below](#holds)). Labels: the
+operators', plus the **system labels** the sync worker sets and keeps
 (`meshi.zhurko.de/account`, `/provider`, `/server-id`, `/kind`,
 `/location`, `/product`, `/arch`; the host controller also sets a
 missing `/arch` when an operation finds the architecture) and the
@@ -135,11 +136,11 @@ the host has just read the power (it is newer); one recorded as
 `Running` for longer than the operation timeout does not hold them.
 
 Phase (`ComputePhase`), the first that applies: `Archived`
-(spec.archive), `Missing` (the last successful listing did not have
-it, condition Listed=False), `Claimed` (consumerRef), `Maintenance`,
-`Pending` (details never read, or condition Acquired=False),
-`Available`. A host without the condition `Acquired` counts as one whose
-account's acquisition is off.
+(spec.archive), `Missing` (the last successful listing did not have it,
+condition Listed=False), `Claimed` (consumerRef), `Held` (spec.hold),
+`Maintenance`, `Pending` (details never read, or condition
+Acquired=False), `Available`. A host without the condition `Acquired`
+counts as one whose account's acquisition is off.
 
 History: `setPhase` (in `internal/controller`) recomputes the phase
 inside a status patch's mutate and appends an `Archived`, `Restored` or
@@ -274,16 +275,19 @@ the number of operation steps that run at once).
 
 The actions are a table in `api/v1alpha1` (`LookupAction`): each
 action's permission of the API (`hosts.operate`, or `hosts.update` for
-one that changes a setting at the ISP, or takes a host as it is), its
+one that changes a setting at the ISP, takes a host as it is or leaves a
+server alone, or `hosts.install` for one that frees a held host), its
 provider capability and the parameters it takes, each with a check that
 may normalize the value, and its steps (`Steps`, each with a name and a
 time limit), cleanup steps (`CleanupSteps`) and, for several steps, a
 `Deadline`; `Queued` marks an action whose requests by meshi itself are
-counted ([the queue](#the-queue)). Every action today has one step named
+counted ([the queue](#the-queue)), and `HostOnly` one that changes only
+the MeshiHost ([holds](#holds)). Every action today has one step named
 after it, with the limit of 10 minutes (`inspect`: 60 seconds,
-`acquire`: 3 minutes, `accept`: 1 minute). `ActionInfo.Check` holds the
-rules: step names of `^[a-z][a-z0-9-]*$`, at most 32 steps and 16
-cleanup steps, a deadline exactly when there are several steps. An
+`acquire`: 3 minutes, `accept`, `hold` and `release`: 1 minute).
+`ActionInfo.Check` holds the rules: step names of `^[a-z][a-z0-9-]*$`,
+at most 32 steps and 16 cleanup steps, a deadline exactly when there are
+several steps, one step and no capability with `HostOnly`. An
 `OperationRequest` has `params`, a map of non-secret strings
 (`CheckParams`: at most `MaxParams` = 16, names
 `^[a-z][a-zA-Z0-9]{0,31}$`, values of at most 256 bytes of text, only
@@ -355,7 +359,8 @@ with the message, then remove the annotation. Waits keep the request
 and set state Pending with a message saying why:
 
 - Paused accounts: the request waits (requeue in 1 minute) until the
-  account is resumed. An `acquire` of meshi's own ends instead, with
+  account is resumed, unless it is a `hold` or a `release`
+  ([holds](#holds)). An `acquire` of meshi's own ends instead, with
   `skipped: the account is paused`: waiting, it would hold a place in
   [the queue](#the-queue) that all accounts share.
 - Rate limits: a `refresh`, power or `set-rdns` operation the provider
@@ -372,12 +377,13 @@ lease, a crash), or cannot record the outcome, leaves the request and a
 `Running` lastOperation. When the request is taken up again (by the next
 leader, or after the failed write), the actions of an explicit allowlist
 (`repeatableActions`: `refresh`, `inspect`, `acquire`, `accept`,
-`power-on`, `power-off`, `power-off-hard`, `set-rdns`) run again (a
-second run does no harm). Every other action, a `reboot`, a `reset` and
-any action added later unless it is put on the list, may have reached
-the provider already and is not sent again: it is recorded as Failed
-(`interrupted: meshi stopped or lost its connection to the API server
-while the reboot ran, ...`; startedAt kept) and removes the annotation.
+`power-on`, `power-off`, `power-off-hard`, `set-rdns`, `hold`,
+`release`) run again (a second run does no harm). Every other action, a
+`reboot`, a `reset` and any action added later unless it is put on the
+list, may have reached the provider already and is not sent again: it is
+recorded as Failed (`interrupted: meshi stopped or lost its connection
+to the API server while the reboot ran, ...`; startedAt kept) and
+removes the annotation.
 
 A request whose annotation is removed before it finished is closed:
 a Pending lastOperation becomes Failed (`cancelled: the request was
@@ -448,9 +454,10 @@ variable there, as in the API, so that tests can add actions.
   a rate limit or a cleanup retry), so a worker of
   `--max-concurrent-operations` is held only while a step runs.
 - **Pause and archive.** A paused account holds back operations that
-  have not started; one of several steps that has started goes on to
-  its end or its cleanup. An archived host starts none; one of several
-  steps under way when its host was archived runs only its cleanup.
+  have not started, but `hold` and `release`; one of several steps that
+  has started goes on to its end or its cleanup. An archived host
+  starts none; one of several steps under way when its host was archived
+  runs only its cleanup.
 - **Cancel.** The API's `DELETE
   /api/v1/hosts/{namespace}/{name}/actions/{id}` removes the request
   with a JSON patch locked to the host it read, after the action's
@@ -468,20 +475,63 @@ variable there, as in the API, so that tests can add actions.
   account while an operation of several steps is under way or
   requested.
 
-Auto inspection: when the account's inspection has `auto` set, the
-sync worker, at each sync, asks for an `inspect` of every host that
-is listed, on, has an IPv4 address, has had its details read, has no
-`ssh` hardware, is not archived, is not claimed, has no operation
-request, whose Acquired condition is not False (its acquisition reads
-the hardware too), and whose last inspection did not fail within the
-hour.
+Auto inspection: when the account's inspection has `auto` set, the sync
+worker, at each sync, asks for an `inspect` of every host that is
+listed, on, has an IPv4 address, has had its details read, has no `ssh`
+hardware, is not archived, claimed or held, has no operation request,
+whose Acquired condition is not False (its acquisition reads the
+hardware too), and whose last inspection did not fail within the hour.
+It checks that on the copy the request is written to. A host that is
+held after that (with kubectl, while the request waits for a worker or
+for a paused account) is not inspected: before meshi's own `inspect`
+runs, the host controller looks for a hold on the host's fresh copy, and
+the operation ends Succeeded with `skipped: <why>`, without a login and
+without a history entry.
 
 Every reconcile also recomputes `status.phase` (the operators change
-`maintenance` and `archive`, step 2 sets `consumerRef`), records the
-Archived or Restored event, and removes the account's owner reference
-from an archived host (one archived with kubectl). An operation request
-on an archived host ends Failed (`the host is archived: ...`) without
-running.
+`maintenance`, `archive` and, with kubectl, `hold`, step 2 sets
+`consumerRef`), records the Archived or Restored event, and removes the
+account's owner reference from an archived host (one archived with
+kubectl). An operation request on an archived host ends Failed (`the
+host is archived: ...`) without running.
+
+### Holds
+
+`spec.hold` keeps a host as it is. Whatever installs on a host or claims
+one has to ask `IsHeld` first; today that is the queue of acquisitions
+(`notDue`), `inspectionDue` and the start of an inspection meshi asked
+for before the hold, and the CRD's rules stop a claim. The host
+controller writes it for the actions `hold` and `release`, only for
+a person's request (`internal/controller/hold.go`); meshi asks for
+neither by itself.
+
+- **`hold`** (param `note`, optional) sets the reason `InUse`, the
+  request's ID, who asked and when, with a merge patch locked to the
+  `resourceVersion` it checked (`HoldProblem`: not claimed, not held) and
+  with strict field validation: a CRD without `spec.hold` fails the
+  operation instead of dropping the field. A claim made meanwhile is a
+  conflict, and the check runs again on a fresh copy. A second run after
+  a restart finds its own operation ID in the hold and changes nothing.
+- **`release`** removes `spec.hold`, whatever its reason. A host that is
+  not held any more when it runs is released: the operation ends
+  `Succeeded`, so a second run does too.
+- **`HostOnly`.** Both ask neither the server, the provider nor the
+  account anything, so the controller does not read the account: they run
+  while it is paused or gone, and on a `Missing` host. They run as any
+  operation otherwise, one per host at a time, with a history entry, an
+  event and a `lastOperation`. The API refuses them while any operation
+  of the host is requested or under way, and names who asked for it.
+- **Reasons.** A reason is a word the CRD checks by its form, not a
+  list, so a later release can add one without a CRD change and an older
+  meshi still treats such a host as held. `Install` is defined and
+  written by nothing yet.
+- **The sentences** that say who holds a host, since when and why
+  (`HeldText`, `HeldRefusal`, `HoldProblem` in `api/v1alpha1/hold.go`)
+  are shared by the API's refusals and the controller's; the UI has the
+  same words for the hosts it shows (`ui/src/lib/hold.ts`).
+- **Deleting.** The API refuses to delete a held host and its account, in
+  the same checks that refuse a claimed host. A delete with kubectl is
+  not held back: there is no finalizer.
 
 ### Inspection
 
@@ -628,10 +678,11 @@ meshi asks for acquisitions itself (`acquisitionQueue.admit` in
 `internal/controller/acquisition_queue.go`), on hosts that are due
 (`notDue`): Waiting, or Failed with `failedAt` an hour ago
 (`AcquisitionRetry`), listed, on, with an IPv4 address and details read,
-neither archived, claimed nor in maintenance, no operation under way,
-the account not paused and with settings that can log in to that host.
-A host that is not admitted carries no request: its place in the queue
-is nowhere but in the order below, worked out from the hosts each time.
+neither archived, claimed, held nor in maintenance, no operation under
+way, the account not paused and with settings that can log in to that
+host. A host that is not admitted carries no request: its place in the
+queue is nowhere but in the order below, worked out from the hosts each
+time.
 
 - **The bounds.** At most `--max-automatic-operations-per-account` hosts
   of an account have a request of meshi's for a `Queued` action, and at
@@ -661,7 +712,7 @@ is nowhere but in the order below, worked out from the hosts each time.
   say what is under way; only the accounts' turns start over.
 
 Before it runs, meshi's own `acquire` checks on the host's fresh copy
-that it is still due; when it is not (claimed, in maintenance,
+that it is still due; when it is not (claimed, held, in maintenance,
 acquisition off, its account paused), it ends Succeeded with `skipped:
 <why>`, without a login and without a history entry.
 

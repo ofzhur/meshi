@@ -43,6 +43,7 @@ func TestComputePhaseWithAcquisition(t *testing.T) {
 		{"not described", MeshiHostSpec{}, metav1.ConditionTrue, false, HostPending, HostPending},
 		{"claimed", MeshiHostSpec{ConsumerRef: &corev1.ObjectReference{Kind: "MeshiMachine", Name: "m"}}, metav1.ConditionTrue, true, HostClaimed, HostClaimed},
 		{"maintenance", MeshiHostSpec{Maintenance: true}, metav1.ConditionTrue, true, HostMaintenance, HostMaintenance},
+		{"held", MeshiHostSpec{Hold: &HostHold{Reason: HoldInUse}}, metav1.ConditionTrue, true, HostHeld, HostHeld},
 		{"missing", MeshiHostSpec{}, metav1.ConditionFalse, true, HostMissing, HostMissing},
 		{"archived", MeshiHostSpec{Archive: archive}, metav1.ConditionTrue, true, HostArchived, HostArchived},
 	} {

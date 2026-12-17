@@ -18,8 +18,8 @@ import (
 func TestRoleTable(t *testing.T) {
 	want := map[Role][]Permission{
 		RoleViewer:    {InventoryRead},
-		RoleOperator:  {InventoryRead, HostsOperate, HostsUpdate, AccountsSync},
-		RoleAdmin:     {InventoryRead, HostsOperate, HostsUpdate, AccountsSync, HostsForce, HostsDelete, AccountsWrite},
+		RoleOperator:  {InventoryRead, HostsOperate, HostsUpdate, AccountsSync, HostsInstall},
+		RoleAdmin:     {InventoryRead, HostsOperate, HostsUpdate, AccountsSync, HostsInstall, HostsForce, HostsDelete, AccountsWrite},
 		RoleUserAdmin: {AccessRead, AccessManage},
 	}
 	roles := Roles()
@@ -99,7 +99,7 @@ func TestGrantsCan(t *testing.T) {
 		t.Errorf("Namespaces(hosts.delete) = %v, %v", all, names)
 	}
 	perms := g.Permissions()
-	if !slices.Equal(perms["team-a"], []Permission{InventoryRead, HostsOperate, HostsUpdate, AccountsSync}) ||
+	if !slices.Equal(perms["team-a"], []Permission{InventoryRead, HostsOperate, HostsUpdate, AccountsSync, HostsInstall}) ||
 		!slices.Equal(perms["team-b"], []Permission{InventoryRead}) || len(perms) != 2 {
 		t.Errorf("Permissions() = %v", perms)
 	}

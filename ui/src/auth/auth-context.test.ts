@@ -22,7 +22,7 @@ import {
 // An operator of team-a, a viewer of team-b, and a user-admin.
 const mixed: PermissionMap = {
   '*': ['access.read', 'access.manage'],
-  'team-a': ['inventory.read', 'hosts.operate', 'hosts.update', 'accounts.sync'],
+  'team-a': ['inventory.read', 'hosts.operate', 'hosts.update', 'accounts.sync', 'hosts.install'],
   'team-b': ['inventory.read'],
 };
 
@@ -87,7 +87,7 @@ describe('permissionsFromInfo', () => {
 });
 
 describe('isPermission', () => {
-  it('knows the nine permissions', () => {
+  it('knows every permission', () => {
     expect(PERMISSIONS.every(isPermission)).toBe(true);
     expect(isPermission('authenticated')).toBe(false);
   });

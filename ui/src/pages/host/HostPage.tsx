@@ -16,12 +16,14 @@ import { Button } from '../../components/ui/Button';
 import { Card, EmptyState, Panel, Skeleton } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
 import { AccountLink } from '../../components/AccountLink';
+import { heldRefusal } from '../../lib/hold';
 import { hostTitle, showsObjectName } from '../../lib/host';
 import { hostsListPath, useMultiNamespace, useNamespace, withNamespace } from '../../lib/namespace';
 import { ACTION_LABEL, ACTION_PERMISSION, stepsActive } from '../../lib/status';
 import { AcquisitionPanel } from './AcquisitionPanel';
 import { ArchivedBanner, ArchivePanel } from './ArchivePanels';
 import { HistoryPanel } from './HistoryPanel';
+import { HeldBanner } from './HoldPanels';
 import { HostActions } from './HostActions';
 import { LabelEditor } from './LabelEditor';
 import {
@@ -146,7 +148,7 @@ function HostView({ host }: { host: HostDetail }) {
               <h1 ref={titleRef} tabIndex={-1} className="truncate text-xl font-semibold tracking-tight focus:outline-none">
                 {title}
               </h1>
-              <PhaseBadge phase={host.phase} acquisition={host.acquisition} />
+              <PhaseBadge phase={host.phase} acquisition={host.acquisition} hold={host.hold} />
               <PowerBadge power={host.power} />
               <StatusBadges host={host} />
               {readOnly && <ReadOnlyBadge what="hosts" namespace={host.namespace} />}
@@ -181,7 +183,9 @@ function HostView({ host }: { host: HostDetail }) {
               )}
             </p>
           </div>
-          {canOperate && !archived && <HostActions host={host} canForce={can('hosts.force', host.namespace)} />}
+          {canOperate && !archived && (
+            <HostActions host={host} canForce={can('hosts.force', host.namespace)} canHold={canUpdate} />
+          )}
         </div>
         {host.lastOperation && (
           <div className="mt-3">
@@ -189,6 +193,8 @@ function HostView({ host }: { host: HostDetail }) {
           </div>
         )}
       </Card>
+
+      {!archived && <HeldBanner host={host} canRelease={canOperate && can('hosts.install', host.namespace)} />}
 
       {archived && (
         <ArchivedBanner ref={bannerRef} host={host} canUpdate={canUpdate} namespace={ns} onRestored={() => setFocusAfter('title')} />
@@ -234,8 +240,8 @@ function DeleteHostPanel({ host }: { host: HostDetail }) {
   const [ns] = useNamespace();
   // Back where the host was listed: an archived host in the archive.
   const back = host.phase === 'Archived' ? withNamespace('/archive', ns) : hostsListPath();
-  // As the API: a claimed host stays, and so does one whose operation of
-  // several steps is under way (its cleanup needs the host).
+  // As the API: a claimed or held host stays, and so does one whose
+  // operation of several steps is under way (its cleanup needs the host).
   const op = host.lastOperation;
   const label = op ? (ACTION_LABEL[op.action] ?? op.action) : '';
   // A cleanup cannot be cancelled: then only waiting helps.
@@ -244,7 +250,8 @@ function DeleteHostPanel({ host }: { host: HostDetail }) {
       ? `${label} is cleaning up; wait for its cleanup to end`
       : `${label} is under way in steps: cancel it and wait for its cleanup, or wait for it to end`
     : undefined;
-  const disabledReason = host.phase === 'Claimed' ? 'A claimed host cannot be deleted' : busy;
+  const held = heldRefusal(host);
+  const disabledReason = host.phase === 'Claimed' ? 'A claimed host cannot be deleted' : (held ?? busy);
   return (
     <Panel title="Remove from inventory" className="border-rose-200 dark:border-rose-900/60">
       <p className="text-sm text-muted">
@@ -263,7 +270,7 @@ function DeleteHostPanel({ host }: { host: HostDetail }) {
       >
         Delete from inventory
       </Button>
-      {busy && <p className="mt-2 text-xs text-muted">{busy}.</p>}
+      {(held ?? busy) && <p className="mt-2 text-xs break-words text-muted">{held ?? busy}.</p>}
       <ConfirmDialog
         open={open}
         onClose={() => setOpen(false)}

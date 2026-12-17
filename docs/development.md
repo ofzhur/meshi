@@ -100,7 +100,9 @@ runs `hack/devserver`: a Kubernetes API server and etcd from envtest
 storage of OS profiles (`internal/osprofile/osprofiletest`), and meshi's
 controllers, API and UI against them, on <http://localhost:8080>. It seeds two
 accounts in the namespace `default`, `robot-demo` and `cloud-demo`,
-syncing every minute, and prints the admin and viewer tokens
+syncing every minute, leaves one server of `robot-demo` alone once it is
+listed (`nbg-backup-01`, so that there is a `Held` host to look at), and
+prints the admin and viewer tokens
 (`dev-admin-token-for-local-development-only`,
 `dev-viewer-token-for-local-development-only`), a kubeconfig for
 `kubectl get macct,mhost,mosp`, and the fakes' URLs and credentials. Accounts

@@ -27,7 +27,7 @@ wait for them:
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
-| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 7 of 12 [parts](#the-parts-in-order) done, the latest of them acquisition through the running system and the OS profiles |
+| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 8 of 13 [parts](#the-parts-in-order) done, the latest of them acquisition through the running system, the OS profiles, and leaving a server alone |
 | [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on PostgreSQL or SQLite: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | soon; being designed |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
@@ -267,9 +267,10 @@ Planned after the [inventory fixes](#first-inventory-fixes), before
 meshi generates ([a key meshi makes](#os-installs-without-a-cluster)),
 what an inspection records, acquisition through the running system
 ([acquisition](#acquisition-before-available)), operations of several
-steps that survive restarts (below) and OS profiles
-([OS profiles](profiles.md)) are done; the rest is not built yet. Four
-changes to the inventory:
+steps that survive restarts (below), OS profiles ([OS
+profiles](profiles.md)) and leaving a server alone ([the
+hold](#os-installs-without-a-cluster)) are done; the rest is not built
+yet. Four changes to the inventory:
 
 - a host becomes `Available` only after meshi has examined the server
   itself, its **acquisition**: over SSH on its running system (done:
@@ -305,7 +306,8 @@ disks. Those promises are rewritten together with the code, not before.
 | Acquisition through the rescue system, when a person asks for it | planned |
 | Rescue boots by meshi itself for hosts that are off, where the account allows it | planned |
 | OS profiles: ump's published ones and your own | done |
-| OS installs without a cluster: the install, the hold and its release, the record | planned |
+| Leaving a server alone: the hold, and its release | done |
+| OS installs without a cluster: the install, the record | planned |
 | Erasing the disks on release | planned |
 
 Everything ump adds for these parts is in its release v0.11.0, which
@@ -316,17 +318,17 @@ published as version 2026.12.16.
 
 Done through the running system; the rescue system is still to come.
 Without acquisition, a host is `Available` once it is listed, not in
-maintenance, not claimed, and one `refresh` has read its details from
-the ISP ([phases](concepts.md#phases)). The sync worker asks for that
-`refresh` itself when it creates a host, so a new account's servers are
-`Available` within minutes, and nobody has logged in to any of them
-([requests meshi makes by itself](concepts.md#requests-meshi-makes-by-itself)).
+maintenance, not held, not claimed, and one `refresh` has read its
+details from the ISP ([phases](concepts.md#phases)). The sync worker
+asks for that `refresh` itself when it creates a host, so a new account's
+servers are `Available` within minutes, and nobody has logged in to any
+of them ([requests meshi makes by itself](concepts.md#requests-meshi-makes-by-itself)).
 The `inspect` operation logs in to the running system over SSH with the
 account's key or password ([SSH with a password](#ssh-with-a-password)),
 runs read-only commands and records the hardware and the server's host
 key. It does not touch the phase, and the account's
-`auto` asks for it only on hosts that are on and not claimed ([SSH
-inspection](accounts.md#ssh-inspection)).
+`auto` asks for it only on hosts that are on, not held and not claimed
+([SSH inspection](accounts.md#ssh-inspection)).
 
 What changes:
 
@@ -337,11 +339,13 @@ What changes:
   says why ([acquisition of a host](hosts.md#acquisition)). Step 2
   claims only `Available` hosts, so this gate decides what clusters get.
 - **A setting.** Done. Acquisition first, or the way before it, where
-  every described host that nobody has claimed and that is not in
-  maintenance is `Available`. Maintenance stays the way to keep a single
-  host out. The setting is per account (`spec.acquisition`), and an
-  account without it keeps the way before; accounts added through the UI
-  or the API start with it on ([accounts](accounts.md#acquisition)).
+  every described host that nobody has claimed and that is neither held
+  nor in maintenance is `Available`. Maintenance stays the way to keep a
+  single host out for a while; a server that is in use is [left
+  alone](#os-installs-without-a-cluster). The setting is per account
+  (`spec.acquisition`), and an account without it keeps the way before;
+  accounts added through the UI or the API start with it on
+  ([accounts](accounts.md#acquisition)).
 - **Through the running system.** Done. The `acquire` operation logs in
   with the account's key or password, as `inspect` does, without a
   restart, and reads the disks' health where the login is root. meshi
@@ -377,11 +381,11 @@ Design points and risks:
   are often in production. Today meshi switches power only on someone's
   request and touches no rescue system ([what meshi never does by
   itself](concepts.md#what-meshi-never-does-by-itself), [safety
-  rails](security.md#operations-blast-radius-and-safety-rails)).
-  So acquisition boots a rescue system only when a person asks for it
-  and types the host's object name, as for `reset`. An account can let
-  meshi do it by itself, and then only for hosts that are off and not in
-  maintenance.
+  rails](security.md#operations-blast-radius-and-safety-rails)). So
+  acquisition boots a rescue system only when a person asks for it and
+  types the host's object name, as for `reset`. An account can let meshi
+  do it by itself, and then only for hosts that are off, not held and
+  not in maintenance.
 - **Changes at the ISP.** When it arms a rescue system with a key, ump
   first registers the key in the Robot account or the Cloud project,
   and the ISP keeps it there
@@ -410,7 +414,7 @@ Design points and risks:
   answers first. The key recorded for the installed system stays apart.
 - **Hosts that exist.** Done. An upgrade changes nothing: existing
   accounts keep the way before until someone turns acquisition on. Hosts
-  that are `Available` at that moment stay so. Claimed, missing and
+  that are `Available` at that moment stay so. Claimed, held, missing and
   archived hosts and those in maintenance do not: they wait for
   acquisition once they come back.
 
@@ -463,7 +467,7 @@ a password is for getting in the first time.
 
 ### OS installs without a cluster
 
-Today meshi's ten operations install nothing
+Today meshi's twelve operations install nothing
 ([operations](hosts.md#operations)). ump installs with `ump server
 reinstall`: it brings the server into ump's rescue system, runs its
 installer with a profile (operating system, disk layout, users and
@@ -485,10 +489,19 @@ What changes:
 - **One installation for both.** The standalone install comes first,
   and step 2 calls the same code with bootstrap data, so it is built and
   tested once.
+- **A held host.** Done: the hold and its release ([held
+  hosts](hosts.md#held-hosts-and-release)). Whoever knows that a server
+  is in use leaves it alone (`hold`, with a note that says why): its
+  phase is `Held`, no cluster can claim it, it cannot be archived or
+  deleted through the UI or the API, and meshi starts nothing on it by
+  itself. Someone with `hosts.install` releases it (`release`), and the
+  disks stay as they are.
 - **The host is held while it installs.** No `MeshiMachine` may claim
   it then, and it stays held afterwards, while it runs the new system
-  for you, until someone with the right to install releases it. A
-  release keeps the disks unless that person chooses to erase them.
+  for you, until someone with the right to install releases it. No
+  install may touch a server that was left alone, until it is released.
+  A release keeps the disks; the choice to erase them comes after the
+  install.
 - **A key meshi makes, where you give none.** Done, through the API
   and the UI ([SSH inspection](accounts.md#1-generate-a-key)): an
   account added with SSH on and no key of your own gets an Ed25519 key
@@ -503,8 +516,10 @@ What changes:
 - **Guarded more than a reset.** An installation erases every disk
   ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/concepts.md#L150)).
   It needs a permission of its own, `hosts.install`, which `operator`
-  and `admin` hold per namespace; the UI asks for the host's object name typed
-  out, as for `reset`; it is refused on a `Claimed` host; and it is recorded
+  and `admin` hold per namespace (it exists, and releases held hosts);
+  the UI asks for the host's object name typed out, as for `reset`; it
+  is refused on a `Claimed` host and on one that was left alone; and it
+  is recorded
   like every operation, with who asked, when and how it went, on the
   host and in the audit log ([safety
   rails](security.md#operations-blast-radius-and-safety-rails)). ump's
@@ -571,8 +586,8 @@ parts](#the-parts-in-order).
 - **The running system as a way in**: answered and built: a login to it
   acquires a host, without a restart, and is the usual way.
 - **Rescue by itself**: answered: never, unless the account allows it,
-  and then only for hosts that are off and not in maintenance, claimed
-  or archived.
+  and then only for hosts that are off and not in maintenance, held,
+  claimed or archived.
 - **What acquisition records**: answered and built. Inspections read the
   DMI data from `/sys/class/dmi/id` (the system's maker, model, serial
   number and UUID, the board's and the BIOS's), each disk's WWN, serial,
@@ -593,13 +608,15 @@ parts](#the-parts-in-order).
   It is still to come, and only for a key meshi generated.
 - **After a standalone install**: answered: held until someone with the
   right to install releases it; the disks stay as they are unless that
-  person chooses to erase them.
+  person chooses to erase them. The hold and the release are built, for
+  servers that are in use; the install and the choice to erase are not.
 - **Keys meshi generates**: answered: one Ed25519 key per account, a
   new key only when someone asks for one (**New key…**, `POST
   .../ssh-key`), and no download of the private half: only meshi uses
   it ([SSH inspection](accounts.md#1-generate-a-key)).
 - **Who may install**: answered: a permission of its own,
-  `hosts.install`, held by `operator` and `admin` per namespace.
+  `hosts.install`, held by `operator` and `admin` per namespace. The
+  permission is there, and allows the release of held hosts so far.
 - **Attached volumes**: open. An installation erases every whole disk
   the rescue system sees, so Hetzner Cloud Volumes attached to the
   server too. Is it enough to say so, or should volumes be left alone?
@@ -838,7 +855,7 @@ clusterctl next to meshi ([Cluster API](cluster-api.md#step-2-a-cluster-from-the
   it **claims** an `Available` host that matches the selector by
   setting the host's `spec.consumerRef`, with the API server's
   optimistic concurrency, so that two machines never get the same
-  host. Hosts in `Maintenance`, `Pending`, `Missing` or already
+  host. Hosts in `Maintenance`, `Pending`, `Missing`, `Held` or already
   `Claimed` are not claimed; when no host matches, the machine waits
   and says why.
 - **Servers you already rent.** meshi creates and orders no servers,

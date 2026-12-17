@@ -177,8 +177,9 @@ namespace ([Role bindings](authentication.md#role-bindings)).
 |---|---|
 | `inventory.read` | read hosts, accounts (without credentials), OS profiles (whole, their userdata included), the summary and the event stream |
 | `hosts.operate` | host actions without `force`: refresh, inspect, acquire, power operations; every action needs it |
-| `hosts.update` | change a host: labels, settings, its price and date; archive and restore it; with `hosts.operate`, set the reverse DNS of its addresses (`set-rdns`) and accept a host that is not acquired (`accept`) |
+| `hosts.update` | change a host: labels, settings, its price and date; archive and restore it; with `hosts.operate`, set the reverse DNS of its addresses (`set-rdns`), accept a host that is not acquired (`accept`) and leave a server alone (`hold`) |
 | `accounts.sync` | start an account's sync |
+| `hosts.install` | with `hosts.operate`, release a held host (`release`): it is free again for what may erase its disks. It is the permission for whoever installs systems and decides about disks; meshi installs none yet, so the release is all it allows |
 | `hosts.force` | operations on hosts a cluster machine has claimed (with `hosts.operate`) |
 | `hosts.delete` | delete hosts, archived ones too |
 | `accounts.write` | create, change and delete accounts, set and rotate their credentials; create, change and delete OS profiles |
@@ -188,7 +189,7 @@ namespace ([Role bindings](authentication.md#role-bindings)).
 | Role | Permissions |
 |---|---|
 | `viewer` | `inventory.read` |
-| `operator` | `viewer`'s, `hosts.operate`, `hosts.update`, `accounts.sync` |
+| `operator` | `viewer`'s, `hosts.operate`, `hosts.update`, `accounts.sync`, `hosts.install` |
 | `admin` | `operator`'s, `hosts.force`, `hosts.delete`, `accounts.write` |
 | `user-admin` | `access.read`, `access.manage`; in all namespaces only |
 
@@ -747,7 +748,7 @@ such:
 |---|---|
 | `get`, `list` `meshihosts`, `meshiaccounts` | read the inventory and the accounts' settings (not their credentials) |
 | `get`, `list` `meshiosprofiles` | read the OS profiles of your own whole, their scripts included |
-| `patch`, `update` `meshihosts` | request any operation by annotating a host, power operations on claimed hosts included (with `force`) and `set-rdns`, past meshi's own permissions; archive a host, which takes it out of the counts and out of its account's ownership |
+| `patch`, `update` `meshihosts` | request any operation by annotating a host, power operations on claimed hosts included (with `force`) and `set-rdns`, past meshi's own permissions; hold and release a host, whoever held it, by annotation or, without a trace in meshi's audit log, in its `spec.hold`; archive a host, which takes it out of the counts and out of its account's ownership |
 | `patch` `meshihosts/status` | set or clear a host's address and recorded SSH host key: the next inspection or acquisition goes to the server and key they choose, and for an account with a password it sends that server the password, without `passwordToNewHostKey`; set the condition `Acquired`, and so make a host `Available` that meshi ruled out |
 | `patch` `meshiaccounts/status` | set an account's `status.ssh` to a public key of their own: the card and the API show it as the account's key until the account controller reads the key again (at the account's next reconcile; a paused account's only when it is changed or resumed). The API works the fingerprints out of that key itself, shows only a single key, and never marks one made by meshi that the account's annotation does not name, so the fingerprint shown is that of their key. Whoever puts that key into `authorized_keys` lets them in; [check a key against its Secret](accounts.md#2-authorize-it-on-the-servers) before you do. |
 | `create`, `update` `meshiaccounts` | make meshi read any Secret of the namespace by name (except meshi's own), use it as ISP credentials or as an SSH key or password, and inspect servers with it: as `passwordRef`, any Secret with a `password` key, whose value meshi sends in clear to the servers the account inspects (meshi refuses one that an account of the namespace names as its credentials); let the password go to servers whose host key meshi has not recorded (`passwordToNewHostKey`); turn acquisition on, which has meshi log in to every new host by itself, or off, which makes every host that waits or is ruled out `Available` |
@@ -1133,6 +1134,19 @@ to many hosts at once. meshi's safety rails:
   API answers `409`, and a request by annotation fails without
   touching the server. `force` needs the permission `hosts.force`,
   which only `admin` holds.
+- **A server left alone stays alone.** Somebody who knows that a server
+  is in use says so, and its host is `Held`: nothing is installed on it,
+  and no cluster claims it, until somebody releases it. meshi never holds
+  or releases a host by itself. Holding needs `hosts.update`, releasing
+  `hosts.install`, both with `hosts.operate`: the careful direction needs
+  less. The API server refuses a claim and an archive of a held host
+  whoever asks, and the API refuses to delete it, or its account.
+  `spec.hold` says who, since when and why, and so do the host's history
+  and the audit log. Two things bypass it: whoever may patch
+  `meshihosts` in Kubernetes can remove `spec.hold`, and a held host that
+  kubectl deletes comes back without its hold
+  ([held hosts](hosts.md#held-hosts-and-release)). Power actions stay
+  allowed, and the UI's dialogs say first who left the server alone.
 - **Confirmation in the UI.** The UI asks before it switches a server
   off or reboots it, and for `power-off-hard` and `reset` you type the
   host's object name, which is unique, not the server's name it shows
@@ -1148,27 +1162,28 @@ to many hosts at once. meshi's safety rails:
 - **No second reboot.** An operation that meshi was running when it
   stopped runs again under the next leader only if its action is on a
   list of those that do no harm the second time: `refresh`, `inspect`,
-  `acquire`, `accept`, `power-on`, `power-off`, `power-off-hard` and
-  `set-rdns`. A `reboot` or `reset`, and any action added later that is
-  not put on the list, is not sent again; it ends `Failed`
-  (`interrupted: ...`) for you to check the server. An operation of
-  several steps records each step before it starts it and resumes at
-  that step. It repeats a step that may have reached the ISP only if the
-  step is safe to repeat, or checks first whether it went through; a
-  step that can do neither ends the operation as interrupted, and its
-  cleanup runs.
+  `acquire`, `accept`, `power-on`, `power-off`, `power-off-hard`,
+  `set-rdns`, `hold` and `release`. A `reboot` or `reset`, and any
+  action added later that is not put on the list, is not sent again; it
+  ends `Failed` (`interrupted: ...`) for you to check the server. An
+  operation of several steps records each step before it starts it and
+  resumes at that step. It repeats a step that may have reached the ISP
+  only if the step is safe to repeat, or checks first whether it went
+  through; a step that can do neither ends the operation as interrupted,
+  and its cleanup runs.
 - **Roles.** `viewer` cannot request anything; `operator` can switch
   servers but not delete hosts, force claimed ones or change accounts.
   Bind `operator` and `admin` per namespace, only to people who may
   switch those servers.
 - **Each action's own permission.** Every action needs `hosts.operate`;
   an action that changes a setting at the ISP, or what meshi says of the
-  host, needs what changing the host needs too: `set-rdns` and `accept`
-  need `hosts.update`. Cancelling an operation needs `hosts.operate` and
-  the action's own permission, not `hosts.force`, also for a request
-  that had `force`. A table in the API types names each action's
-  permission, capability, parameters and steps, and both the API and the
-  host controller check requests against it.
+  host, needs what changing the host needs too: `set-rdns`, `accept` and
+  `hold` need `hosts.update`, and `release` needs `hosts.install`.
+  Cancelling an operation needs `hosts.operate` and the action's own
+  permission, not `hosts.force`, also for a request that had `force`. A
+  table in the API types names each action's permission, capability,
+  parameters and steps, and both the API and the host controller check
+  requests against it.
 - **Parameters, not secrets.** An operation's `params` are plain,
   bounded strings (at most 16, names of letters and digits, values of
   at most 256 bytes without control characters); an action refuses
@@ -1180,9 +1195,10 @@ to many hosts at once. meshi's safety rails:
   order, somebody accepts it with a note that says why, or the account's
   acquisition is turned off. Who accepted it and the note are in the
   host's record and history and in the audit log.
-- **Paused accounts** start no operations; one already under way ends
-  or cleans up. **Archived hosts** start none; one of several steps
-  under way when its host was archived only cleans up.
+- **Paused accounts** start no operations but `hold` and `release`,
+  which change only the host; one already under way ends or cleans up.
+  **Archived hosts** start none; one of several steps under way when its
+  host was archived only cleans up.
 - **A record.** Every operation is recorded on its host
   (`status.lastOperation`: action, who, when, outcome), with the person
   in `requestedBy` (`user:alice`, `token:admin`, `proxy:<name>`), and

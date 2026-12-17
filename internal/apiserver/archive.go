@@ -67,6 +67,8 @@ func (s *Server) handleArchiveHost(w http.ResponseWriter, r *http.Request) error
 			return nil, errConflict("%s is archived already", hostRef(ns, name))
 		case h.Spec.ConsumerRef != nil:
 			return nil, errConflict("%s is claimed by %s; a claimed host cannot be archived", hostRef(ns, name), claimedBy(h))
+		case v1alpha1.IsHeld(h):
+			return nil, errConflict("%s", v1alpha1.HeldRefusal(h, s.now()))
 		}
 		if v, ok := h.Annotations[v1alpha1.AnnotationOperation]; ok {
 			return nil, errConflict("%s has %s that is not done yet; wait for it", hostRef(ns, name), requestName(v))

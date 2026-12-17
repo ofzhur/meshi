@@ -572,7 +572,7 @@ func TestSummaryArchived(t *testing.T) {
 	if s.Hosts.Total != 2 || s.Hosts.Archived != 4 || s.Hosts.ArchivedListed != 2 || s.Hosts.Unpriced != 0 {
 		t.Errorf("hosts %+v", s.Hosts)
 	}
-	if len(s.Hosts.ByPhase) != 5 || s.Hosts.ByPhase["Available"] != 1 || s.Hosts.ByPhase["Missing"] != 1 {
+	if len(s.Hosts.ByPhase) != 6 || s.Hosts.ByPhase["Available"] != 1 || s.Hosts.ByPhase["Missing"] != 1 {
 		t.Errorf("byPhase %v", s.Hosts.ByPhase)
 	}
 	if _, ok := s.Hosts.ByPhase["Archived"]; ok {
@@ -589,7 +589,7 @@ func TestSummaryArchived(t *testing.T) {
 	rec := e.admin(http.MethodGet, "/api/v1/summary", nil)
 	expectStatus(t, rec, http.StatusOK)
 	if !strings.Contains(rec.Body.String(), `"archived":1,"archivedListed":1`) ||
-		!strings.Contains(rec.Body.String(), `"byPhase":{"Available":1,"Claimed":0,"Maintenance":0,"Missing":0,"Pending":0}`) {
+		!strings.Contains(rec.Body.String(), `"byPhase":{"Available":1,"Claimed":0,"Held":0,"Maintenance":0,"Missing":0,"Pending":0}`) {
 		t.Errorf("summary %s", rec.Body.String())
 	}
 }

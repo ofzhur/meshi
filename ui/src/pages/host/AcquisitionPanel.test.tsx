@@ -84,7 +84,7 @@ describe('the Acquisition panel', () => {
     expect(panel()).not.toHaveTextContent('Pending');
     await user.click(acceptButton()!);
     expect(screen.getByRole('dialog', { name: 'Accept worker-07?' })).toHaveTextContent(
-      'it becomes Available unless it is in maintenance, claimed or Missing',
+      'it becomes Available unless it is in maintenance, held, claimed or Missing',
     );
   });
 

@@ -47,12 +47,12 @@ const (
 
 // HostReconciler is the host controller: it runs the operations asked of
 // MeshiHosts through their operation annotation (refresh, inspect,
-// acquire, accept, the power actions and set-rdns), one per host at a
-// time, records how they went in status.lastOperation and keeps the
-// hosts' phase current (docs/design.md, "Host controller"). An operation
-// of one step runs in one go; one of several steps runs a step per
-// reconcile, resumes after a restart at its recorded step and cleans up
-// when it does not succeed (stepper.go).
+// acquire, accept, the power actions, set-rdns, hold and release), one per
+// host at a time, records how they went in status.lastOperation and keeps
+// the hosts' phase current (docs/design.md, "Host controller"). An
+// operation of one step runs in one go; one of several steps runs a step
+// per reconcile, resumes after a restart at its recorded step and cleans
+// up when it does not succeed (stepper.go).
 type HostReconciler struct {
 	client.Client
 	// APIReader reads from the API server, past the cache: the inspection
@@ -218,10 +218,12 @@ func isFinal(s v1alpha1.OperationState) bool {
 // repeatableActions are the actions an operation that was interrupted
 // while it ran may simply run again from the start: the reads (an
 // acquisition only reads), accepting a host, switching the power on or
-// off (the providers do nothing to a server already in that state), and
-// setting a reverse DNS entry (setting it again sets the same). Not a
-// reboot or reset, whose second run reboots the server again, nor any
-// action added later unless it is put here.
+// off (the providers do nothing to a server already in that state),
+// setting a reverse DNS entry (setting it again sets the same), and
+// taking and ending a hold (a hold names its operation, and a host
+// without one is released). Not a reboot or reset, whose second run
+// reboots the server again, nor any action added later unless it is put
+// here.
 var repeatableActions = []string{
 	v1alpha1.ActionRefresh,
 	v1alpha1.ActionInspect,
@@ -231,6 +233,8 @@ var repeatableActions = []string{
 	v1alpha1.ActionPowerOff,
 	v1alpha1.ActionPowerOffHard,
 	v1alpha1.ActionSetRDNS,
+	v1alpha1.ActionHold,
+	v1alpha1.ActionRelease,
 }
 
 // repeatable says whether an operation that was interrupted while it ran
@@ -340,20 +344,26 @@ func (r *HostReconciler) reject(ctx context.Context, h *v1alpha1.MeshiHost, valu
 // one go, within its step's limit; one of several steps runs its first
 // step and goes on step by step (startSteps). An acquire meshi asked for
 // itself runs only while it is still due on the copy its Running is
-// written to.
+// written to, and an inspection it asked for itself only while nobody
+// holds the host on that copy. An action that changes only the host
+// (HostOnly) does not ask for the account: it runs when that is paused, or
+// gone.
 func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value string, opReq *v1alpha1.OperationRequest) (ctrl.Result, error) {
 	log := logf.FromContext(ctx).WithValues("operation", opReq.ID, "action", opReq.Action)
 	if isArchived(h) {
 		return r.finish(ctx, h, value, opReq, nil, failed(errors.New(
 			"the host is archived: meshi runs no operations on archived hosts; restore it first")))
 	}
+	info, _ := lookupAction(opReq.Action)
 	var acct v1alpha1.MeshiAccount
-	acctKey := types.NamespacedName{Namespace: h.Namespace, Name: h.Spec.AccountRef.Name}
-	if err := r.Get(ctx, acctKey, &acct); err != nil {
-		if apierrors.IsNotFound(err) {
-			return r.finish(ctx, h, value, opReq, nil, failed(fmt.Errorf("meshiaccount %s does not exist", acctKey)))
+	if !info.HostOnly {
+		acctKey := types.NamespacedName{Namespace: h.Namespace, Name: h.Spec.AccountRef.Name}
+		if err := r.Get(ctx, acctKey, &acct); err != nil {
+			if apierrors.IsNotFound(err) {
+				return r.finish(ctx, h, value, opReq, nil, failed(fmt.Errorf("meshiaccount %s does not exist", acctKey)))
+			}
+			return ctrl.Result{}, fmt.Errorf("reading meshiaccount %s: %w", acctKey, err)
 		}
-		return ctrl.Result{}, fmt.Errorf("reading meshiaccount %s: %w", acctKey, err)
 	}
 	if acct.Spec.Paused {
 		if queued(opReq.Action, opReq.RequestedBy) {
@@ -370,7 +380,6 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 			"the host is claimed by %s %s/%s: a power action on it needs force", c.Kind, c.Namespace, c.Name)))
 	}
 
-	info, _ := lookupAction(opReq.Action)
 	if info.MultiStep() {
 		return r.startSteps(ctx, h, value, opReq, info)
 	}
@@ -386,12 +395,18 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 		if h.Annotations[v1alpha1.AnnotationOperation] != value || isArchived(h) {
 			return
 		}
-		if opReq.Action == v1alpha1.ActionAcquire {
-			if opReq.RequestedBy == RequestedBy {
-				if notAnyMore = notDue(h, &acct, started.Time); notAnyMore != "" {
-					return
-				}
+		if opReq.RequestedBy == RequestedBy {
+			switch {
+			case opReq.Action == v1alpha1.ActionAcquire:
+				notAnyMore = notDue(h, &acct, started.Time)
+			case opReq.Action == v1alpha1.ActionInspect && v1alpha1.IsHeld(h):
+				notAnyMore = heldWaits(h)
 			}
+			if notAnyMore != "" {
+				return
+			}
+		}
+		if opReq.Action == v1alpha1.ActionAcquire {
 			startAcquisition(h, started.Time)
 		}
 		h.Status.LastOperation = operationStatus(opReq, v1alpha1.OperationRunning, "", &started, nil)
@@ -406,8 +421,12 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 		return ctrl.Result{}, err
 	}
 	if notAnyMore != "" {
-		log.Info("the acquisition is not due any more", "reason", notAnyMore)
-		return r.finish(ctx, h, value, opReq, nil, r.skipAcquire(&acct, notAnyMore))
+		log.Info("the operation is not due any more", "reason", notAnyMore)
+		out := outcome{message: skipped + notAnyMore}
+		if opReq.Action == v1alpha1.ActionAcquire {
+			out = r.skipAcquire(&acct, notAnyMore)
+		}
+		return r.finish(ctx, h, value, opReq, nil, out)
 	}
 	if !began {
 		// the change of the annotation or the archive brings its own

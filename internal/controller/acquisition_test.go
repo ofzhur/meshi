@@ -577,6 +577,13 @@ func TestWaitingMessages(t *testing.T) {
 		{name: "off", host: func(h *v1alpha1.MeshiHost) { h.Status.Power = v1alpha1.PowerOff }, want: "the server is off: meshi acquires it once it is on"},
 		{name: "power unknown", host: func(h *v1alpha1.MeshiHost) { h.Status.Power = v1alpha1.PowerUnknown }, want: "the power is unknown: ask for acquire"},
 		{name: "claimed", host: func(h *v1alpha1.MeshiHost) { h.Spec.ConsumerRef = &corev1.ObjectReference{Name: "m"} }, want: "once it is released", phase: v1alpha1.HostClaimed},
+		{name: "left alone", host: func(h *v1alpha1.MeshiHost) {
+			h.Spec.Hold, h.Spec.Maintenance = &v1alpha1.HostHold{Reason: v1alpha1.HoldInUse}, true
+		}, want: "the server is left alone, as it is in use: it waits until it is released", phase: v1alpha1.HostHeld},
+		{name: "held after an install", host: func(h *v1alpha1.MeshiHost) { h.Spec.Hold = &v1alpha1.HostHold{Reason: v1alpha1.HoldInstall} },
+			want: "held after an install: it waits until it is released", phase: v1alpha1.HostHeld},
+		{name: "held for a reason of a later release", host: func(h *v1alpha1.MeshiHost) { h.Spec.Hold = &v1alpha1.HostHold{Reason: "Audit"} },
+			want: "the host is held: it waits until it is released", phase: v1alpha1.HostHeld},
 		{name: "maintenance", host: func(h *v1alpha1.MeshiHost) { h.Spec.Maintenance = true }, want: "once it is out of it", phase: v1alpha1.HostMaintenance},
 		{name: "archived", host: func(h *v1alpha1.MeshiHost) { h.Spec.Archive = &v1alpha1.HostArchive{Reason: "spare"} }, want: "once it is restored", phase: v1alpha1.HostArchived},
 		{name: "missing", host: func(h *v1alpha1.MeshiHost) { h.Status.Conditions[0].Status = metav1.ConditionFalse }, want: "once it is listed again", phase: v1alpha1.HostMissing},
