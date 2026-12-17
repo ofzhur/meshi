@@ -26,7 +26,7 @@ func TestActionTable(t *testing.T) {
 	caps := []provider.Capability{provider.CapDescribe, provider.CapPower, provider.CapRescue, provider.CapReverseDNS}
 	for _, action := range v1alpha1.Actions {
 		perm := actionPermission(action)
-		if !perm.Valid() || (perm != authz.HostsOperate && perm != authz.HostsUpdate) {
+		if !perm.Valid() || (perm != authz.HostsOperate && perm != authz.HostsUpdate && perm != authz.HostsInstall) {
 			t.Errorf("%s needs permission %q", action, perm)
 		}
 		info, _ := lookupAction(action)
@@ -48,11 +48,11 @@ func TestActionTable(t *testing.T) {
 	if got := actionPermission(v1alpha1.ActionReset); got != authz.HostsOperate {
 		t.Errorf("reset needs %q, want hosts.operate", got)
 	}
-	// The built-in roles that hold hosts.operate hold hosts.update too, so
-	// no role can run an action it cannot see the effect of.
+	// The built-in roles that hold hosts.operate hold hosts.update and
+	// hosts.install too: whoever may ask for one action may ask for all.
 	for _, d := range authz.Roles() {
-		if d.Name.Has(authz.HostsOperate) && !d.Name.Has(authz.HostsUpdate) {
-			t.Errorf("role %s holds hosts.operate without hosts.update", d.Name)
+		if d.Name.Has(authz.HostsOperate) && (!d.Name.Has(authz.HostsUpdate) || !d.Name.Has(authz.HostsInstall)) {
+			t.Errorf("role %s holds hosts.operate without hosts.update or hosts.install", d.Name)
 		}
 	}
 }

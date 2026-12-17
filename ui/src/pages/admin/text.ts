@@ -14,7 +14,7 @@ import type { Tone } from '../../components/ui/tones';
 export const ROLE_HELP: Record<Role, string> = {
   viewer: 'Reads the inventory: accounts, hosts, OS profiles and the summary.',
   operator:
-    'Everything a viewer does, plus host actions without force, accepting hosts, acquiring hosts through the rescue system (which restarts them), reverse DNS, host labels, settings, prices and dates, archiving and restoring hosts, and account syncs.',
+    'Everything a viewer does, plus host actions without force, accepting hosts, acquiring hosts through the rescue system (which restarts them), reverse DNS, host labels, settings, prices and dates, archiving and restoring hosts, leaving servers alone and releasing held hosts, and account syncs.',
   admin: 'Everything an operator does, plus forced actions, deleting hosts, and adding, changing and deleting accounts and OS profiles.',
   'user-admin': 'Manages users, role bindings and sessions, in all namespaces. Holds no inventory permission.',
 };
@@ -22,9 +22,10 @@ export const ROLE_HELP: Record<Role, string> = {
 /** What each permission allows (design section 4.1). */
 export const PERMISSION_HELP: Record<Permission, string> = {
   'inventory.read': 'Read accounts, hosts, OS profiles (whole, their userdata included), the summary and the live updates',
-  'hosts.operate': 'Run host actions without force: refresh, inspect, acquire, power on and off, reboot, reset; accept, acquire through the rescue system and set reverse DNS with hosts.update',
-  'hosts.update': 'Change host labels, maintenance, description, price and date; archive and restore hosts; with hosts.operate, accept hosts that are not acquired, acquire them through the rescue system and set reverse DNS',
+  'hosts.operate': 'Run host actions without force: refresh, inspect, acquire, power on and off, reboot, reset; accept, acquire through the rescue system, set reverse DNS and leave a server alone with hosts.update; release with hosts.install',
+  'hosts.update': 'Change host labels, maintenance, description, price and date; archive and restore hosts; with hosts.operate, accept hosts that are not acquired, acquire them through the rescue system, set reverse DNS and leave servers alone',
   'accounts.sync': 'Ask for an account sync',
+  'hosts.install': 'Install an operating system on a server, decide what happens to its disks, and release held hosts',
   'hosts.force': 'Run host actions with force, on hosts a cluster claimed',
   'hosts.delete': 'Delete hosts from the inventory and the archive',
   'accounts.write': 'Add, change and delete accounts, and store their credentials; add, change and delete OS profiles',
@@ -35,8 +36,17 @@ export const PERMISSION_HELP: Record<Permission, string> = {
 /** The permissions of each role, as the API's role table (GET /api/v1/roles says the same). */
 export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
   viewer: ['inventory.read'],
-  operator: ['inventory.read', 'hosts.operate', 'hosts.update', 'accounts.sync'],
-  admin: ['inventory.read', 'hosts.operate', 'hosts.update', 'accounts.sync', 'hosts.force', 'hosts.delete', 'accounts.write'],
+  operator: ['inventory.read', 'hosts.operate', 'hosts.update', 'accounts.sync', 'hosts.install'],
+  admin: [
+    'inventory.read',
+    'hosts.operate',
+    'hosts.update',
+    'accounts.sync',
+    'hosts.install',
+    'hosts.force',
+    'hosts.delete',
+    'accounts.write',
+  ],
   'user-admin': ['access.read', 'access.manage'],
 };
 

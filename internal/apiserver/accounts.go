@@ -1275,8 +1275,12 @@ func (s *Server) putManagedSecret(ctx context.Context, acct *v1alpha1.MeshiAccou
 				return fmt.Errorf("owning %s: %w", secretRef(nn.Namespace, nn.Name), err)
 			}
 			if err := s.opts.Client.Create(ctx, sec); err != nil {
-				if apierrors.IsAlreadyExists(err) {
+				switch {
+				case apierrors.IsAlreadyExists(err):
 					return apierrors.NewConflict(corev1.Resource("secrets"), nn.Name, err)
+				case apierrors.IsNotFound(err):
+					// deleted meanwhile: nothing is made for an owner that is gone
+					return errNotFound("%s not found", accountRef(acct.Namespace, acct.Name))
 				}
 				return fmt.Errorf("creating %s: %w", secretRef(nn.Namespace, nn.Name), err)
 			}
@@ -1356,10 +1360,10 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) err
 		return err
 	}
 	// The account's hosts go with it (the garbage collector deletes what
-	// it owns), its archived hosts stay (they have no owner); a claimed
-	// host cannot be deleted, so neither can its account, nor an account
-	// one of whose hosts, archived ones included, has an operation of
-	// several steps under way or requested: its cleanup needs the
+	// it owns), its archived hosts stay (they have no owner); a claimed or
+	// held host cannot be deleted, so neither can its account, nor an
+	// account one of whose hosts, archived ones included, has an operation
+	// of several steps under way or requested: its cleanup needs the
 	// account's credentials. The hosts are read from the cache, so a
 	// request written at this moment can slip through.
 	var hosts v1alpha1.MeshiHostList
@@ -1374,6 +1378,9 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) err
 		}
 		if h.Spec.ConsumerRef != nil {
 			return errConflict("%s is claimed by %s; %s cannot be deleted while one of its hosts is claimed", hostRef(ns, h.Name), claimedBy(h), accountRef(ns, name))
+		}
+		if v1alpha1.IsHeld(h) {
+			return errConflict("%s cannot be deleted while one of its hosts is held: %s", accountRef(ns, name), v1alpha1.HeldRefusal(h, s.now()))
 		}
 		if action := stepsUnderWay(h); action != "" {
 			return stepsRefusal(h, action)

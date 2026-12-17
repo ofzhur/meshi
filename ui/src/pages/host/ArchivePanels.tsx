@@ -14,6 +14,7 @@ import { Card, Panel } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
 import { cancelledAtISP, dateOf, restoreBlocked, stillListed } from '../../lib/archive';
 import { formatDate, formatPrice } from '../../lib/format';
+import { heldRefusal } from '../../lib/hold';
 import { hostLabel, hostTitle } from '../../lib/host';
 import { withNamespace } from '../../lib/namespace';
 import { isOperationActive } from '../../lib/status';
@@ -131,12 +132,11 @@ export function ArchivedBanner({
 export function ArchivePanel({ host, onArchived }: { host: HostDetail; onArchived?: () => void }) {
   const [open, setOpen] = useState(false);
   const busy = isOperationActive(host.lastOperation?.state);
+  const held = heldRefusal(host);
   const why =
     host.phase === 'Claimed'
       ? 'A claimed host cannot be archived'
-      : busy
-        ? 'Wait for the operation to finish'
-        : undefined;
+      : (held ?? (busy ? 'Wait for the operation to finish' : undefined));
   return (
     <Panel title="Archive" data-testid="archive-panel">
       <p className="text-sm text-muted">
@@ -153,6 +153,7 @@ export function ArchivePanel({ host, onArchived }: { host: HostDetail; onArchive
       >
         Archive…
       </Button>
+      {held && <p className="mt-2 text-xs break-words text-muted">{held}.</p>}
       {open && <ArchiveDialog host={host} onClose={() => setOpen(false)} onArchived={onArchived} />}
     </Panel>
   );

@@ -213,7 +213,7 @@ func (d *rescueHost) addHost(setup rescueSetup) {
 	if setup.host != nil {
 		setup.host(want)
 	}
-	h.Spec.ConsumerRef = want.Spec.ConsumerRef
+	h.Spec.ConsumerRef, h.Spec.Hold = want.Spec.ConsumerRef, want.Spec.Hold
 	if err := d.s.c.Create(ctx, h); err != nil {
 		t.Fatalf("creating the host: %v", err)
 	}
@@ -1190,6 +1190,8 @@ func TestAcquireRescueRefused(t *testing.T) {
 	s := needSuite(t)
 	claim := &corev1.ObjectReference{Kind: "MeshiMachine", Namespace: "clusters", Name: "node-1"}
 	const claimed = "the host is claimed by MeshiMachine clusters/node-1: acquire-rescue never runs on a claimed host"
+	leftAlone := &v1alpha1.HostHold{Reason: v1alpha1.HoldInUse, By: "user:bob", Note: "runs the old shop"}
+	const alone = " alone: it is in use. Release it first"
 	for _, tc := range []struct {
 		name  string
 		typ   v1alpha1.ProviderType
@@ -1202,6 +1204,20 @@ func TestAcquireRescueRefused(t *testing.T) {
 	}{
 		{name: "claimed", typ: robotType, setup: rescueSetup{host: func(h *v1alpha1.MeshiHost) { h.Spec.ConsumerRef = claim }}, message: claimed},
 		{name: "claimed, with force", typ: cloudType, force: true, setup: rescueSetup{host: func(h *v1alpha1.MeshiHost) { h.Spec.ConsumerRef = claim }}, message: claimed},
+		{name: "left alone", typ: robotType, setup: rescueSetup{host: func(h *v1alpha1.MeshiHost) { h.Spec.Hold = leftAlone }}, message: alone},
+		{name: "left alone, with force", typ: cloudType, force: true, setup: rescueSetup{host: func(h *v1alpha1.MeshiHost) { h.Spec.Hold = leftAlone }}, message: "bob left "},
+		{
+			name: "left alone as it starts", typ: robotType, force: true, message: alone,
+			change: func(d *rescueHost) {
+				d.beforeWrite = func() {
+					h := d.host()
+					h.Spec.Hold = leftAlone
+					if err := d.s.c.Update(context.Background(), h); err != nil {
+						d.t.Error(err)
+					}
+				}
+			},
+		},
 		{
 			name: "claimed as it starts", typ: robotType, force: true, message: claimed,
 			change: func(d *rescueHost) {

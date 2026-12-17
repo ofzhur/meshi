@@ -2,7 +2,7 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { EllipsisVertical, LifeBuoy, Power, PowerOff, RefreshCw, RotateCcw, ScanSearch, Zap, ZapOff } from 'lucide-react';
+import { EllipsisVertical, Hand, LifeBuoy, Power, PowerOff, RefreshCw, RotateCcw, ScanSearch, Zap, ZapOff } from 'lucide-react';
 import { useId, useState } from 'react';
 import { errorMessage } from '../../api/client';
 import { useAccounts, useHostAction } from '../../api/queries';
@@ -10,12 +10,14 @@ import type { HostAction, HostDetail } from '../../api/types';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { Button } from '../../components/ui/Button';
 import { Checkbox } from '../../components/ui/form';
-import { Menu, MenuItem } from '../../components/ui/Menu';
+import { Menu, MenuItem, MenuSeparator } from '../../components/ui/Menu';
 import { useToast } from '../../components/ui/toast-context';
 import { mayBeRuledOut } from '../../lib/acquisition';
+import { heldText } from '../../lib/hold';
 import { hostTitle, showsObjectName } from '../../lib/host';
 import { rescueProblem } from '../../lib/rescue';
 import { ACTION_HELP, ACTION_LABEL, isOperationActive } from '../../lib/status';
+import { HoldDialog } from './HoldPanels';
 
 /** How an action is confirmed: not at all, with a dialog, or by typing the host's object name. */
 const CONFIRM: Record<HostAction, 'none' | 'dialog' | 'type'> = {
@@ -32,6 +34,9 @@ const CONFIRM: Record<HostAction, 'none' | 'dialog' | 'type'> = {
   accept: 'none',
   // Asked for in the Server panel's reverse DNS dialog, not here.
   'set-rdns': 'none',
+  // In dialogs of their own (HoldPanels.tsx); nobody types a name there.
+  hold: 'none',
+  release: 'none',
 };
 
 const POWER: HostAction[] = ['power-on', 'power-off', 'power-off-hard', 'reboot', 'reset'];
@@ -44,14 +49,16 @@ function claimedBy(host: HostDetail): string {
 /**
  * The operations of a host, for a principal with hosts.operate in its
  * namespace. canUpdate says whether they hold hosts.update there too,
- * which an acquisition through the rescue system needs, and canForce
- * hosts.force: power actions on a claimed host need it.
+ * which leaving the server alone and an acquisition through the rescue
+ * system need, and canForce hosts.force: power actions on a claimed host
+ * need it.
  */
 export function HostActions({ host, canUpdate, canForce }: { host: HostDetail; canUpdate: boolean; canForce: boolean }) {
   const toast = useToast();
   const mutation = useHostAction();
   const [confirm, setConfirm] = useState<HostAction | null>(null);
   const [confirmError, setConfirmError] = useState<string | null>(null);
+  const [holding, setHolding] = useState(false);
 
   const caps = host.accountCapabilities;
   const active = isOperationActive(host.lastOperation?.state);
@@ -66,6 +73,11 @@ export function HostActions({ host, canUpdate, canForce }: { host: HostDetail; c
   const powerReason = busyReason ?? (canPower ? forceReason : "The account's provider cannot switch power");
   const accounts = useAccounts(host.namespace);
   const account = accounts.data?.items.find((a) => a.namespace === host.namespace && a.name === host.account);
+  // Leaving a server alone asks nothing of it or its provider; a claimed
+  // host is the cluster's, and a held one is left alone already.
+  const offersHold = canUpdate && host.hold === null;
+  const holdReason = busyReason ?? (claimed ? `Claimed by ${claimedBy(host)}: what is on it is the cluster's` : undefined);
+  const menuReason = powerReason && (!offersHold || holdReason) ? powerReason : undefined;
 
   /** Runs an action; one confirmed in a dialog reports a refusal there. */
   const run = (action: HostAction, force = false, inDialog = false) => {
@@ -92,8 +104,9 @@ export function HostActions({ host, canUpdate, canForce }: { host: HostDetail; c
   };
 
   const request = (action: HostAction) => {
-    // A claimed host needs force for power actions: always ask then.
-    if (CONFIRM[action] === 'none' && !(claimed && POWER.includes(action))) run(action);
+    // A claimed host needs force for power actions, and whoever switches
+    // a held one reads first who left it alone: always ask then.
+    if (CONFIRM[action] === 'none' && !((claimed || host.hold) && POWER.includes(action))) run(action);
     else ask(action);
   };
 
@@ -164,14 +177,34 @@ export function HostActions({ host, canUpdate, canForce }: { host: HostDetail; c
         trigger={<EllipsisVertical className="size-4" />}
         size="icon"
         align="end"
-        disabled={Boolean(powerReason) || mutation.isPending}
+        disabled={Boolean(menuReason) || mutation.isPending}
         title={powerReason}
         data-testid="danger-menu"
       >
-        <MenuItem danger icon={<ZapOff className="size-3.5" />} onSelect={() => ask('power-off-hard')}>
+        {offersHold && (
+          <>
+            <MenuItem
+              icon={<Hand className="size-3.5" />}
+              disabled={Boolean(holdReason)}
+              title={holdReason}
+              hint={busyReason ? 'busy' : claimed ? 'claimed' : undefined}
+              onSelect={() => setHolding(true)}
+            >
+              Leave this server alone…
+            </MenuItem>
+            <MenuSeparator />
+          </>
+        )}
+        <MenuItem
+          danger
+          icon={<ZapOff className="size-3.5" />}
+          disabled={Boolean(powerReason)}
+          title={powerReason}
+          onSelect={() => ask('power-off-hard')}
+        >
           Power off (hard)…
         </MenuItem>
-        <MenuItem danger icon={<Zap className="size-3.5" />} onSelect={() => ask('reset')}>
+        <MenuItem danger icon={<Zap className="size-3.5" />} disabled={Boolean(powerReason)} title={powerReason} onSelect={() => ask('reset')}>
           Reset…
         </MenuItem>
         {canUpdate && (
@@ -185,6 +218,8 @@ export function HostActions({ host, canUpdate, canForce }: { host: HostDetail; c
           </MenuItem>
         )}
       </Menu>
+
+      {holding && <HoldDialog host={host} onClose={() => setHolding(false)} />}
 
       {confirm && (
         <ActionConfirm
@@ -235,6 +270,11 @@ function ActionConfirm({
       typeToConfirm={hard ? host.name : undefined}
       typeToConfirmWhat="the host's object name"
     >
+      {host.hold && (
+        <p className="font-medium break-words" data-testid="held-sentence">
+          {heldText(host)}.{host.hold.note && <span className="font-normal"> “{host.hold.note}”</span>}
+        </p>
+      )}
       <p>{ACTION_HELP[action]}</p>
       {action === 'acquire-rescue' && <RescueSteps host={host} />}
       <p className="text-xs text-muted">

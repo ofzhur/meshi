@@ -454,6 +454,13 @@ after the upgrade have it on; scripts that add accounts and want their
 hosts `Available` at once send `"acquisition": {"enabled": false}`, or
 set `acquisition.enabledForNewAccounts: false`.
 
+Upgrading to the release with [held
+hosts](hosts.md#held-hosts-and-release): no host is held until somebody
+leaves its server alone. Do that for the servers that are in use. The
+roles `operator` and `admin` have one more permission, `hosts.install`,
+which releases held hosts
+([roles](authentication.md#roles-and-permissions)).
+
 Read the release notes for changes to values. `helm rollback` returns to
 an earlier release, CRDs included; meshi's objects stay, except fields
 the older CRDs lack, which go at a host's next write ([CRDs and new
@@ -465,14 +472,17 @@ A release may add fields to the CRDs, as the one with
 [your price and your date](hosts.md#your-price-and-your-date) added
 `spec.price` and `spec.since` to MeshiHost, and the one with
 [archived hosts](hosts.md#archiving-a-host) added `spec.archive`,
-`status.history` and the phase `Archived`. meshi's API needs the CRDs
-of its own version:
+`status.history` and the phase `Archived`. The one with [held
+hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
+`Held`. meshi needs the CRDs of its own version:
 
 - **`crds.install: false`**: apply the new `files/crds/*.yaml` before
   you upgrade the release ([the chart](helm.md#crds)). With older CRDs,
   meshi runs, but a change of a host's price or date, and archiving a
-  host, answer `500` with a message that names the CRD; nothing is
-  lost. A whole CRD that is missing is different: the release with [OS
+  host, answer `500` with a message that names the CRD; nothing is lost.
+  Leaving a server alone ends `Failed` with such a message
+  (`status.lastOperation`), so a host never looks held that is not. A
+  whole CRD that is missing is different: the release with [OS
   profiles](profiles.md) added the kind `MeshiOSProfile`, and without
   its CRD meshi stops two minutes after each start, with `failed to wait
   for meshiosprofile caches to sync` in its log. Apply it before you
@@ -507,6 +517,22 @@ of its own version:
   ```console
   $ kubectl get mhost -A -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,ARCHIVED:.spec.archive.archivedAt,BY:.spec.archive.archivedBy,REASON:.spec.archive.reason'
   ```
+- **Held hosts and `helm rollback`**: a release before [held
+  hosts](hosts.md#held-hosts-and-release) does not know them, and
+  Kubernetes drops `spec.hold` the next time anything writes the host (a
+  sync, a label, maintenance), without a word. A server somebody left
+  alone is then no longer marked: its host has the phase it would have
+  without the hold, may be archived and deleted, and is acquired and
+  inspected by itself again, where its account has that on. The next
+  upgrade does not bring the holds back. Note them before you roll back,
+  put the hosts in maintenance while the older release runs, and leave
+  the servers alone again after the next upgrade:
+
+  ```console
+  $ kubectl get mhost -A -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,HELD:.spec.hold.at,BY:.spec.hold.by,NOTE:.spec.hold.note'
+  ```
+
+  The history keeps who left a server alone and why, as `hold` entries.
 - **Reverse DNS and `helm rollback`**: the release with [reverse
   DNS](hosts.md#reverse-dns) added `status.reverseDNS` to MeshiHost, the
   action `set-rdns` and the `params` of an operation request. A

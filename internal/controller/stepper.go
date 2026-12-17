@@ -75,7 +75,7 @@ func (r *HostReconciler) startSteps(ctx context.Context, h *v1alpha1.MeshiHost, 
 		if h.Annotations[v1alpha1.AnnotationOperation] != value || isArchived(h) || v1alpha1.StepsActive(h) {
 			return
 		}
-		if refused = claimRefused(h, opReq, info); refused != nil {
+		if refused = hostRefuses(h, opReq, info, started.Time); refused != nil {
 			return
 		}
 		if opReq.Action == v1alpha1.ActionAcquireRescue {

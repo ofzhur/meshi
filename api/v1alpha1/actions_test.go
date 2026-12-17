@@ -23,7 +23,7 @@ func TestActionTable(t *testing.T) {
 			t.Errorf("%s is not in the table", a)
 			continue
 		}
-		if info.Permission != PermissionHostsOperate && info.Permission != PermissionHostsUpdate {
+		if info.Permission != PermissionHostsOperate && info.Permission != PermissionHostsUpdate && info.Permission != PermissionHostsInstall {
 			t.Errorf("%s needs %q", a, info.Permission)
 		}
 		if IsPowerAction(a) && !reflect.DeepEqual(info.Capabilities, []string{CapabilityPower}) {
@@ -49,6 +49,20 @@ func TestActionTable(t *testing.T) {
 	if info, _ := LookupAction(ActionAccept); info.Permission != PermissionHostsUpdate || len(info.Capabilities) != 0 ||
 		!reflect.DeepEqual(info.ParamNames(), []string{ParamNote}) {
 		t.Errorf("accept: %+v", info)
+	}
+	// Leaving a server alone needs less than releasing it, and both
+	// change only the host.
+	if info, _ := LookupAction(ActionHold); info.Permission != PermissionHostsUpdate || !info.HostOnly ||
+		!reflect.DeepEqual(info.ParamNames(), []string{ParamNote}) || info.Params[0].Required {
+		t.Errorf("hold: %+v", info)
+	}
+	if info, _ := LookupAction(ActionRelease); info.Permission != PermissionHostsInstall || !info.HostOnly || len(info.Params) != 0 {
+		t.Errorf("release: %+v", info)
+	}
+	for _, a := range Actions {
+		if info, _ := LookupAction(a); info.HostOnly != (a == ActionHold || a == ActionRelease) {
+			t.Errorf("%s: HostOnly %v", a, info.HostOnly)
+		}
 	}
 	for _, a := range []string{ActionRefresh, ActionInspect, ActionAcquire, ActionReboot} {
 		if info, _ := LookupAction(a); len(info.Params) != 0 || info.Permission != PermissionHostsOperate {
@@ -118,8 +132,9 @@ func TestRescueProblem(t *testing.T) {
 // TestActionSteps checks the steps of the table: the actions but
 // acquire-rescue have one step named after themselves with the limit an operation had before
 // steps (10 minutes; inspect the 60 seconds of an inspection, acquire the
-// 3 minutes of an acquisition, accept a minute), no deadline and no
-// cleanup steps, and pass Check. Only acquire is in meshi's queue.
+// 3 minutes of an acquisition, accept, hold and release a minute), no
+// deadline and no cleanup steps, and pass Check. Only acquire is in
+// meshi's queue.
 func TestActionSteps(t *testing.T) {
 	for _, a := range Actions {
 		info, _ := LookupAction(a)
@@ -135,7 +150,7 @@ func TestActionSteps(t *testing.T) {
 			want = 60 * time.Second
 		case ActionAcquire:
 			want = 3 * time.Minute
-		case ActionAccept:
+		case ActionAccept, ActionHold, ActionRelease:
 			want = time.Minute
 		}
 		if info.Queued != (a == ActionAcquire) {
@@ -189,6 +204,9 @@ func TestActionInfoCheck(t *testing.T) {
 		{"negative limit", ActionInfo{Steps: []ActionStep{{Name: "a", Limit: -time.Second}, {Name: "b"}}, Deadline: time.Hour}, "negative limit"},
 		{"too many", ActionInfo{Steps: steps(many...), Deadline: time.Hour}, "33 steps, at most 32"},
 		{"too many cleanup", ActionInfo{Steps: steps("a", "b"), CleanupSteps: steps(many[:MaxCleanupSteps+1]...), Deadline: time.Hour}, "17 cleanup steps, at most 16"},
+		{"host only", ActionInfo{Steps: steps("a"), HostOnly: true}, ""},
+		{"host only with a capability", ActionInfo{Steps: steps("a"), HostOnly: true, Capabilities: []string{CapabilityPower}}, "needs no capability (power)"},
+		{"host only in steps", ActionInfo{Steps: steps("a", "b"), Deadline: time.Hour, HostOnly: true}, "has one step"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			err := tt.info.Check()
@@ -293,6 +311,19 @@ func TestCheckParams(t *testing.T) {
 			errs: []string{"params.note"}, texts: []string{"say why the host is accepted"}},
 		{name: "no note", action: ActionAccept,
 			errs: []string{"params.note"}, texts: []string{"is required"}},
+		{name: "a hold's note, trimmed", action: ActionHold, params: map[string]string{"note": " runs the old shop "},
+			want: map[string]string{"note": "runs the old shop"}},
+		{name: "a hold's longest note", action: ActionHold, params: map[string]string{"note": long[1:]},
+			want: map[string]string{"note": long[1:]}},
+		{name: "a hold's note too long", action: ActionHold, params: map[string]string{"note": long},
+			errs: []string{"params.note"}, texts: []string{"longer than 256 bytes"}},
+		{name: "a hold's note with a control character", action: ActionHold, params: map[string]string{"note": "a\x1b[31mb"},
+			errs: []string{"params.note"}, texts: []string{"without control characters"}},
+		{name: "a hold's blank note", action: ActionHold, params: map[string]string{"note": " "},
+			want: map[string]string{"note": ""}},
+		{name: "a hold without a note", action: ActionHold},
+		{name: "parameters of release", action: ActionRelease, params: map[string]string{"note": "x"},
+			errs: []string{"params"}, texts: []string{"release takes no parameters"}},
 		{name: "parameters of acquire", action: ActionAcquire, params: map[string]string{"note": "x"},
 			errs: []string{"params"}, texts: []string{"acquire takes no parameters"}},
 	} {

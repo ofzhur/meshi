@@ -85,11 +85,16 @@ const (
 	// HostsUpdate changes a host: labels, settings, its price and date;
 	// it also archives and restores hosts, and, with hosts.operate, sets
 	// their reverse DNS (the action set-rdns), accepts hosts that are not
-	// acquired (the action accept) and acquires them through the rescue
-	// system (the action acquire-rescue).
+	// acquired (the action accept), acquires them through the rescue
+	// system (the action acquire-rescue) and leaves servers alone (the
+	// action hold).
 	HostsUpdate Permission = "hosts.update"
 	// AccountsSync asks for an account's sync.
 	AccountsSync Permission = "accounts.sync"
+	// HostsInstall installs an operating system on a server, decides what
+	// happens to its disks, and releases held hosts (the action release;
+	// all there is of the three yet), with hosts.operate.
+	HostsInstall Permission = "hosts.install"
 	// HostsForce runs host actions with force.
 	HostsForce Permission = "hosts.force"
 	// HostsDelete deletes hosts, archived ones included.
@@ -118,7 +123,7 @@ const (
 
 // Permissions are every permission, in the order of the role table.
 var Permissions = []Permission{
-	InventoryRead, HostsOperate, HostsUpdate, AccountsSync,
+	InventoryRead, HostsOperate, HostsUpdate, AccountsSync, HostsInstall,
 	HostsForce, HostsDelete, AccountsWrite,
 	AccessRead, AccessManage,
 }
@@ -150,7 +155,7 @@ type RoleDefinition struct {
 
 var (
 	viewerPermissions   = []Permission{InventoryRead}
-	operatorPermissions = append(slices.Clone(viewerPermissions), HostsOperate, HostsUpdate, AccountsSync)
+	operatorPermissions = append(slices.Clone(viewerPermissions), HostsOperate, HostsUpdate, AccountsSync, HostsInstall)
 	adminPermissions    = append(slices.Clone(operatorPermissions), HostsForce, HostsDelete, AccountsWrite)
 	roleTable           = []RoleDefinition{
 		{Name: RoleViewer, Permissions: viewerPermissions},

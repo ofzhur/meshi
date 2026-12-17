@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -25,17 +26,19 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
+	authv1alpha1 "github.com/ofzhur/meshi/api/auth/v1alpha1"
+	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/secrets"
 	kstore "github.com/ofzhur/meshi/internal/secrets/kubernetes"
 	"github.com/ofzhur/meshi/internal/secrets/secretstest"
+	"github.com/ofzhur/meshi/internal/testenv"
 )
 
-// The envtest cases run the store against a real kube-apiserver and etcd
-// (KUBEBUILDER_ASSETS, e.g. bin/k8s/1.34.1) as a user that may get,
-// create, update, patch and delete Secrets, and nothing else: no list,
-// no watch. They are skipped with -short or without KUBEBUILDER_ASSETS.
+// The envtest cases run the store against a real kube-apiserver and etcd,
+// or meshi's database (internal/testenv). With Kubernetes it is a user
+// that may get, create, update, patch and delete Secrets, and nothing
+// else: no list, no watch.
 
 var (
 	suite      *envSuite
@@ -43,11 +46,12 @@ var (
 )
 
 type envSuite struct {
-	env    *envtest.Environment
+	env    *testenv.Environment
 	scheme *runtime.Scheme
 	admin  client.Client // creates namespaces and writes Secrets as people do
 	// store is the Secret rights the chart's Role <fullname>-auth gives:
-	// get, create, update, patch, delete; no list, no watch.
+	// get, create, update, patch, delete; no list, no watch. The
+	// database knows no rights.
 	store *rest.Config
 	// nobody may do nothing.
 	nobody *rest.Config
@@ -60,15 +64,10 @@ func TestMain(m *testing.M) {
 }
 
 func runTests(m *testing.M) int {
-	switch {
-	case testing.Short():
-		skipReason = "the envtest cases do not run with -short"
-	case os.Getenv("KUBEBUILDER_ASSETS") == "":
-		skipReason = "KUBEBUILDER_ASSETS is not set: the envtest cases need kube-apiserver and etcd (make test sets it to bin/k8s/<version>)"
-	default:
+	if skipReason = testenv.SkipReason(); skipReason == "" {
 		s, err := startSuite()
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "starting envtest:", err)
+			fmt.Fprintln(os.Stderr, "starting the suite:", err)
 			return 1
 		}
 		suite = s
@@ -79,10 +78,12 @@ func runTests(m *testing.M) int {
 
 func startSuite() (*envSuite, error) {
 	scheme := runtime.NewScheme()
-	if err := clientgoscheme.AddToScheme(scheme); err != nil {
-		return nil, err
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, v1alpha1.AddToScheme, authv1alpha1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			return nil, err
+		}
 	}
-	env := &envtest.Environment{Scheme: scheme}
+	env := &testenv.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "..", "config", "crd", "bases")}, Scheme: scheme}
 	cfg, err := env.Start()
 	if err != nil {
 		return nil, err
@@ -98,7 +99,18 @@ func startSuite() (*envSuite, error) {
 	mapper := meta.NewDefaultRESTMapper(nil)
 	mapper.Add(corev1.SchemeGroupVersion.WithKind("Secret"), meta.RESTScopeNamespace)
 	s.mapper = mapper
+	if env.Store == testenv.SQLite {
+		s.store, s.nobody = cfg, testenv.Forbidden(cfg)
+		return s, nil
+	}
+	if err := s.addUsers(); err != nil {
+		return fail(err)
+	}
+	return s, nil
+}
 
+// addUsers makes the two users and gives the store's its rights.
+func (s *envSuite) addUsers() error {
 	ctx := context.Background()
 	role := &rbacv1.ClusterRole{
 		ObjectMeta: metav1.ObjectMeta{Name: "meshi-secrets"},
@@ -114,17 +126,17 @@ func startSuite() (*envSuite, error) {
 	}
 	for _, o := range []client.Object{role, binding} {
 		if err := s.admin.Create(ctx, o); err != nil {
-			return fail(err)
+			return err
 		}
 	}
 	for name, dst := range map[string]**rest.Config{"meshi-store": &s.store, "nobody": &s.nobody} {
-		u, err := env.AddUser(envtest.User{Name: name}, nil)
+		cfg, err := s.env.AddUser(name)
 		if err != nil {
-			return fail(err)
+			return err
 		}
-		*dst = u.Config()
+		*dst = cfg
 	}
-	return s, nil
+	return nil
 }
 
 func needEnvtest(t *testing.T) {
@@ -159,11 +171,32 @@ func noListOrWatch(t *testing.T, c client.WithWatch) client.WithWatch {
 func (s *envSuite) namespace(t *testing.T, prefix string) string {
 	t.Helper()
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: prefix + "-"}}
-	if err := s.admin.Create(context.Background(), ns); err != nil {
+	if err := testenv.CreateNamespace(context.Background(), s.admin, ns); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.admin.Delete(context.Background(), ns) })
 	return ns.Name
+}
+
+// makeOwner makes an account or a user and returns its UID.
+func (s *envSuite) makeOwner(t *testing.T, kind, namespace, name string) types.UID {
+	t.Helper()
+	meta := metav1.ObjectMeta{Namespace: namespace, Name: name}
+	var o client.Object
+	switch kind {
+	case kstore.OwnerKindAccount:
+		o = &v1alpha1.MeshiAccount{ObjectMeta: meta, Spec: v1alpha1.MeshiAccountSpec{
+			Type: v1alpha1.ProviderHetznerRobot, CredentialsRef: v1alpha1.SecretReference{Name: name + "-credentials"},
+		}}
+	case secrets.OwnerKindMeshiUser:
+		o = &authv1alpha1.MeshiUser{ObjectMeta: meta, Spec: authv1alpha1.MeshiUserSpec{Type: authv1alpha1.UserLocal}}
+	default:
+		t.Fatalf("an owner of the kind %s", kind)
+	}
+	if err := s.admin.Create(t.Context(), o); err != nil {
+		t.Fatal(err)
+	}
+	return o.GetUID()
 }
 
 func (s *envSuite) newStore(t *testing.T, c client.WithWatch, sys string) *kstore.Store {
@@ -180,7 +213,7 @@ func TestContractEnvtest(t *testing.T) {
 	secretstest.Run(t, func(t *testing.T) secretstest.Harness {
 		team, sys := suite.namespace(t, "team"), suite.namespace(t, "meshi")
 		c := noListOrWatch(t, suite.client(t, suite.store))
-		return secretstest.Harness{
+		h := secretstest.Harness{
 			Store:           suite.newStore(t, c, sys),
 			Backend:         secrets.Kubernetes,
 			Namespace:       team,
@@ -192,17 +225,17 @@ func TestContractEnvtest(t *testing.T) {
 				if errors.Is(cause, secrets.ErrForbidden) {
 					return suite.newStore(t, suite.client(t, suite.nobody), sys)
 				}
-				// An API server that is not there: the connection is refused.
-				cfg := rest.CopyConfig(suite.store)
-				cfg.Host = "https://127.0.0.1:1"
-				cfg.Timeout = 5 * time.Second
-				return suite.newStore(t, suite.client(t, cfg), sys)
+				return suite.newStore(t, suite.client(t, testenv.Unreachable(suite.store)), sys)
 			},
 		}
+		if suite.env.Store == testenv.SQLite {
+			h.MakeOwner = suite.makeOwner
+		}
+		return h
 	})
 }
 
-// TestEnvtestPreconditions: the API server itself refuses an update or a
+// TestEnvtestPreconditions: the API server, or the database, itself refuses an update or a
 // delete whose version moved after the store's read.
 func TestEnvtestPreconditions(t *testing.T) {
 	needEnvtest(t)

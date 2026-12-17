@@ -326,7 +326,7 @@ columns:
 
 | Column | Shows |
 |---|---|
-| Phase | `Pending`, `Available`, `Maintenance`, `Claimed` or `Missing`; next to `Pending`, where its [acquisition](hosts.md#acquisition) is what keeps the host there: `waiting for acquisition`, `acquiring`, `acquisition failed` or `ruled out`, and why when you hover over it; archived hosts are on the [archive](#the-archive) |
+| Phase | `Pending`, `Available`, `Maintenance`, `Held`, `Claimed` or `Missing`; on a [held host](hosts.md#held-hosts-and-release), also one that is `Missing`, hover over it to see who holds it and why; next to `Pending`, where its [acquisition](hosts.md#acquisition) is what keeps the host there: `waiting for acquisition`, `acquiring`, `acquisition failed` or `ruled out`, and why when you hover over it; archived hosts are on the [archive](#the-archive) |
 | Power | `on`, `off` or `unknown` |
 | Account | the host's account |
 | Provider | the ISP and its product, `Hetzner Robot` or `Hetzner Cloud`, after the ISP's mark: its initial in a plain badge, `H` for Hetzner |
@@ -428,6 +428,7 @@ The bar runs each action on every selected host:
 | **Maintenance on**, **Maintenance off** | switches [maintenance](hosts.md#maintenance) | no |
 | **Refresh** | the `refresh` operation | no |
 | **Acquire** | the `acquire` operation ([acquisition](hosts.md#acquisition)) | no |
+| **Leave alone…** | the `hold` operation: the hosts are [held](hosts.md#held-hosts-and-release) until each is released | a dialog with the list of hosts, and one reason for all if you like |
 | **Labels → Add or set a label…** | sets one label to one value | a dialog with the key and value |
 | **Labels → Remove a label…** | removes one label | a dialog with the key |
 | **Power → Power on…**, **Power off…**, **Reboot…** | the power operations | yes, with the list of hosts |
@@ -438,24 +439,30 @@ The bar runs each action on every selected host:
   under `meshi.zhurko.de/` are meshi's own and refused. A label set
   this way merges: other labels stay.
 - The power dialogs list the hosts by title, with the object's name in
-  brackets where it differs (the first eight, then `… and 12 more`),
-  and say what the action does. Power off and reboot open with
-  the focus on **Cancel**. When some of the hosts are claimed by a
-  cluster, the dialog says so and offers **Force it**; without it, the
-  API refuses power actions on those hosts.
-- Each host gets its own request. A message at the bottom right says
-  how it went: `Reboot: 3 hosts`, or `Reboot: 1 of 3 failed` with the
-  first failures and their reasons. The label dialogs keep the
-  failures in the dialog instead.
-- An action runs only on the hosts whose namespace allows it: labels
-  and maintenance need `hosts.update`, refresh, acquire and power
-  `hosts.operate`, and power on a claimed host also `hosts.force`. The
-  others are left out, and the message says so: `2 hosts skipped: no
-  permission hosts.update in namespace team-b`.
+  brackets where it differs (the first eight, then `… and 12 more`), and
+  say what the action does. Power off and reboot open with the focus on
+  **Cancel**. When some of the hosts are claimed by a cluster, the
+  dialog says so and offers **Force it**; without it, the API refuses
+  power actions on those hosts. When somebody left some of the servers
+  alone, the dialog says first who, when and why, also before it
+  switches servers on.
+- **Leave alone…** leaves out the hosts that are held already or claimed
+  by a cluster, and the dialog says how many. It does not touch a hold
+  that is there.
+- Each host gets its own request. A message at the bottom right says how
+  it went: `Reboot: 3 hosts`, or `Reboot: 1 of 3 failed` with the first
+  failures and their reasons. The label dialogs and **Leave alone…**
+  keep the failures in the dialog instead.
+- An action runs only on the hosts whose namespace allows it: labels and
+  maintenance need `hosts.update`, refresh, acquire and power
+  `hosts.operate`, leaving alone both, and power on a claimed host also
+  `hosts.force`. The others are left out, and the message says so: `2
+  hosts skipped: no permission hosts.update in namespace team-b`.
 - `inspect`, `power-off-hard`, `reset` and `acquire-rescue` are not
   offered for several hosts at once; run them from a host's page.
   Neither is accepting hosts that are not acquired: each needs a reason
-  of its own.
+  of its own. Nor is
+  releasing held hosts: decide that for each server on its page.
 
 [Security](security.md#operations-blast-radius-and-safety-rails) has
 the safety rails around operations.
@@ -477,8 +484,9 @@ running`). Under the title: the host's object name where it differs, the
 server's ID, the ISP and its product with the ISP's mark (`Hetzner
 Robot`), the account (a link to the account's hosts, or its name and
 `deleted` when the account is gone), product and location. Below it is
-the last operation. A server renamed at the ISP gets its new title at
-the next sync; the page's address stays.
+the last operation, and on a [held host](#held-hosts) who holds it. A
+server renamed at the ISP gets its new title at the next sync; the
+page's address stays.
 
 ### Operations
 
@@ -492,9 +500,10 @@ right ask meshi for an [operation](hosts.md#operations):
 | **Power on** | when the host is not on | no |
 | **Power off** | when the host is not off | yes |
 | **Reboot** | always | yes |
+| **⋮ → Leave this server alone…** | with `hosts.update` too, on a host that is not [held](#held-hosts); off on a claimed one | a dialog with an optional reason |
 | **⋮ → Power off (hard)…** | always | yes, and you type the host's object name |
 | **⋮ → Reset…** | always | yes, and you type the host's object name |
-| **⋮ → Acquire through rescue…** | with `hosts.update` too | yes, and you type the host's object name |
+| **⋮ → Acquire through rescue…** | with `hosts.update` too; off, with the reason, on a claimed host, on a server [left alone](#held-hosts) and where the rescue system would not let meshi in | yes, and you type the host's object name |
 
 **Acquire** and **Accept…** are in the [Acquisition
 panel](#the-panels).
@@ -522,6 +531,8 @@ panel](#the-panels).
 - On a claimed host every power action asks, and offers **Force it**.
   Without `hosts.force` in the namespace the power buttons are off and
   say why, and so is the **⋮** menu.
+- On a [held host](#held-hosts) every power action asks, **Power on**
+  too, and the dialog says first who left the server alone, when and why.
 - The buttons are off while the host's last operation is pending or
   running (`An operation is running on this host`), and the power
   buttons when the account's provider cannot switch power. Hover over
@@ -545,18 +556,37 @@ while it cleans up) and its last progress line.
 
 **Cancel…** on the last operation cancels it, for those who may ask for
 its action (`hosts.operate`, and `hosts.update` too for `set-rdns`,
-`acquire-rescue` and `accept`). It is there for a request that waits
-(`Pending`), and for an operation of several steps that runs and does
-not clean up. The dialog says what happens: a waiting request is
-withdrawn and nothing happens at the provider; an operation of several
-steps stops after its current step and runs its cleanup, which cannot be
-cancelled. A running operation of one step has no **Cancel…**: it runs
-to its end. A refusal of the API shows in the dialog ([cancelling an
+`accept`, `acquire-rescue` and `hold`, `hosts.install` for `release`).
+It is there for a request that waits (`Pending`), and for an operation
+of several steps that runs and does not clean up. The dialog says what
+happens: a waiting request is withdrawn and nothing happens at the
+provider; an operation of several steps stops after its current step and
+runs its cleanup, which cannot be cancelled. A running operation of one
+step has no **Cancel…**: it runs to its end. A refusal of the API shows
+in the dialog ([cancelling an
 operation](hosts.md#cancelling-an-operation)).
 
 The page follows the operation as it runs, without a reload ([live
 updates](#live-updates)). A refresh, an inspection or an acquisition
 that finishes brings new provider details or hardware facts with it.
+
+### Held hosts
+
+**⋮ → Leave this server alone…** is for a server that is in use: nothing
+is installed on it, whatever else is asked, until somebody releases it
+([held hosts](hosts.md#held-hosts-and-release)). The dialog asks **Why
+(optional)**, at most 256 bytes that everybody who sees the host reads,
+and **Leave it alone** does it. You type no name: nothing is lost by it.
+
+Below the header, a held host's page then says who holds it and since
+when (`bob, 17 Dec: it is in use`), the reason they gave, and what a hold
+means. Next to it, those with `hosts.operate` and `hosts.install` have
+**Release…**. Its dialog says whose hold it ends and why that person left
+the server alone, what the host is afterwards (`Available`: a cluster may
+claim it; or `Maintenance`, `Pending` or `Missing`, and why), and that
+the server is not touched and its disks are kept as they are.
+**Release** ends the hold. Everybody else reads that releasing needs the
+permission `hosts.install`.
 
 ### The panels
 
@@ -653,20 +683,21 @@ that finishes brings new provider details or hardware facts with it.
   characters) and archives the host
   ([archiving a host](hosts.md#archiving-a-host)). When the ISP still
   lists the server and does not say it is cancelled, the dialog warns
-  that the ISP may still bill it. Off for a claimed host and while an
-  operation is pending or running.
+  that the ISP may still bill it. Off for a claimed host, for a held one
+  (the panel says who holds it; release it first) and while an operation
+  is pending or running.
 
   ![The History, Timeline and Archive panels of nbg-app-01: power off and on, archived and restored, a reboot and a refresh; Since, the date you set, with the badge yours; and Archive…](images/ui-history.png)
 
 - **Remove from inventory**: **Delete from inventory**, after you type
-  the host's object name. The server is not touched; if the account still
-  lists it, the next sync brings the host back as `Pending`, without
-  your labels and description. A claimed host cannot be deleted, and
-  neither can a host while an operation of several steps runs on it:
-  the button is off and says why (cancel the operation and wait for
-  its cleanup, or wait for it to end; while it cleans up, wait for the
-  cleanup). To keep the record, archive the host instead.
-  [Hosts](hosts.md#removing-a-host) has more.
+  the host's object name. The server is not touched; if the account
+  still lists it, the next sync brings the host back as `Pending`,
+  without your labels and description. A claimed host and a held one
+  cannot be deleted, and neither can a host while an operation of
+  several steps runs on it: the button is off and says why (cancel the
+  operation and wait for its cleanup, or wait for it to end; while it
+  cleans up, wait for the cleanup). To keep the record, archive the host
+  instead. [Hosts](hosts.md#removing-a-host) has more.
 
 ![The page of the archived host staging-nbg-1: who archived it, when and why, that the ISP still lists the server, its price and date when it was archived, and Restore](images/ui-archived-host.png)
 
@@ -764,7 +795,7 @@ namespace. A card shows:
 | `Synced` | the last sync went through |
 | `Sync failing` | the account is ready, but its last sync failed: the error is on the card |
 | `Not ready` | meshi cannot use the account, for example because its Secret is missing or incomplete, or the ISP refused its credentials (HTTP 401): the card says why |
-| `Paused` | no syncs, and no operation starts until it is resumed; one of several steps that has started goes on |
+| `Paused` | no syncs, and no operation but leaving a server alone and releasing it starts until it is resumed; one of several steps that has started goes on |
 | `Waiting for first sync` | new; the first sync has not run yet |
 
 [Troubleshooting](troubleshooting.md#accounts) explains each failure.
@@ -782,9 +813,9 @@ permission in the account's namespace:
   with it, and so do the Secrets meshi made for it; the servers at the
   provider are not touched. Its archived hosts stay in the archive, and
   the dialog says how many. While one of its hosts is claimed by a
-  cluster, or one of its hosts (archived ones too) has an operation of
-  several steps under way, the API refuses, and the dialog shows the
-  refusal with the host.
+  cluster or held, or one of its hosts (archived ones too) has an
+  operation of several steps under way, the API refuses, and the dialog
+  shows the refusal with the host.
 
 ### The SSH key
 
@@ -1194,7 +1225,7 @@ everyone is `admin`.
 | | `viewer` | `operator` | `admin` | `user-admin` |
 |---|---|---|---|---|
 | Hosts page | search, filters, sorting; no checkboxes | selection and bulk actions | the same | no hosts (no inventory permission) |
-| A host's page | everything shown, nothing to change | operations, acquiring and accepting, reverse DNS, maintenance, description, labels, price and date, archive and restore | also **Force it** and delete | none |
+| A host's page | everything shown, nothing to change | operations, acquiring and accepting, leaving the server alone and releasing it, reverse DNS, maintenance, description, labels, price and date, archive and restore | also **Force it** and delete | none |
 | Archive | the archived hosts | **Restore** | the same | none |
 | Accounts | the cards, with when each account was created | **Sync now** | also add, pause, resume, edit, delete | no accounts |
 | OS profiles | both lists, and every profile's text | the same | also **New profile**, edit, delete | none |

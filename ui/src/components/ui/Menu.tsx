@@ -159,10 +159,12 @@ export interface MenuItemProps {
   hint?: ReactNode;
   /** Why the item cannot be chosen: disables it, and stands below its name. */
   reason?: string;
+  /** Why it is disabled, where the hint is too short to say it. */
+  title?: string;
   children: ReactNode;
 }
 
-export function MenuItem({ onSelect, icon, danger, disabled, hint, reason, children }: MenuItemProps) {
+export function MenuItem({ onSelect, icon, danger, disabled, hint, reason, title, children }: MenuItemProps) {
   const { close } = useContext(MenuContext);
   return (
     <button
@@ -170,6 +172,7 @@ export function MenuItem({ onSelect, icon, danger, disabled, hint, reason, child
       role="menuitem"
       tabIndex={-1}
       disabled={disabled || Boolean(reason)}
+      title={title}
       className={cn(ITEM, danger ? 'text-rose-600 dark:text-rose-400' : 'text-fg')}
       onClick={() => {
         close();

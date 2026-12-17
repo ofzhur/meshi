@@ -7,7 +7,6 @@ package v1alpha1_test
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,24 +16,19 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	authv1alpha1 "github.com/ofzhur/meshi/api/auth/v1alpha1"
+	"github.com/ofzhur/meshi/internal/testenv"
 )
 
-// The CRDs' schemas and rules, on a real API server (envtest:
-// KUBEBUILDER_ASSETS, e.g. bin/k8s/1.34.1); skipped without one.
+// The CRDs' schemas and rules, on a real API server or the database
+// (internal/testenv).
 
-// crdClient starts an API server with meshi's CRDs for one test, and
+// crdClient starts a store with meshi's CRDs for one test, and
 // returns a client and a fresh namespace.
 func crdClient(t *testing.T) (client.Client, string) {
 	t.Helper()
-	switch {
-	case testing.Short():
-		t.Skip("envtest does not run with -short")
-	case os.Getenv("KUBEBUILDER_ASSETS") == "":
-		t.Skip("KUBEBUILDER_ASSETS is not set: this test needs kube-apiserver and etcd (make test sets it to bin/k8s/<version>)")
-	}
+	testenv.Need(t)
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -42,18 +36,18 @@ func crdClient(t *testing.T) (client.Client, string) {
 	if err := authv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	env := &envtest.Environment{
+	env := &testenv.Environment{
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "..", "config", "crd", "bases")},
 		ErrorIfCRDPathMissing: true,
 		Scheme:                scheme,
 	}
 	cfg, err := env.Start()
 	if err != nil {
-		t.Fatalf("starting envtest: %v", err)
+		t.Fatalf("starting the store: %v", err)
 	}
 	t.Cleanup(func() {
 		if err := env.Stop(); err != nil {
-			t.Errorf("stopping envtest: %v", err)
+			t.Errorf("stopping the store: %v", err)
 		}
 	})
 	c, err := client.New(cfg, client.Options{Scheme: scheme})
@@ -61,7 +55,7 @@ func crdClient(t *testing.T) (client.Client, string) {
 		t.Fatal(err)
 	}
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "meshi-system-"}}
-	if err := c.Create(context.Background(), ns); err != nil {
+	if err := testenv.CreateNamespace(context.Background(), c, ns); err != nil {
 		t.Fatal(err)
 	}
 	return c, ns.Name

@@ -364,8 +364,8 @@ Things to know:
   them at once, keep accounts as plain manifests applied after the
   release (a Flux Kustomization that `dependsOn` the HelmRelease).
 - **Removing an account from the values deletes it, and its hosts with
-  it** (with their labels, descriptions and maintenance flags; the
-  servers at the ISP are not touched, and a new account lists them
+  it** (with their labels, descriptions, maintenance flags and holds;
+  the servers at the ISP are not touched, and a new account lists them
   again). Its archived hosts stay: they have no owner, and a new account
   of the same name leaves them archived. `keep: true` leaves the account
   in place when it leaves the values or the release is uninstalled.

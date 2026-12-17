@@ -79,6 +79,58 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## SQLite and its Go driver
+
+The store in `internal/sqlstore` uses SQLite through the Go module
+`modernc.org/sqlite` (v1.64.0), which is SQLite's C code translated to
+Go, with `modernc.org/libc`, `modernc.org/mathutil` and
+`modernc.org/memory`. Only meshi's tests use that store so far; the
+`meshi` binary does not contain it.
+Sources: <https://sqlite.org/>, <https://gitlab.com/cznic/sqlite>.
+
+SQLite itself is in the public domain: "All of the code and
+documentation in SQLite has been dedicated to the public domain by the
+authors" (`LICENSE-SQLITE` in the module). The Go modules have the BSD
+3-Clause licence; `modernc.org/libc` also holds code of Go, musl libc,
+go-netdb and nixpkgs, under the BSD and MIT licences in its
+`LICENSE-3RD-PARTY.md`, and `modernc.org/memory` code of Go and of
+mmap-go, under the BSD 3-Clause licences in its `LICENSE-GO` and
+`LICENSE-MMAP-GO`.
+
+```text
+Copyright (c) 2017 The Sqlite Authors. All rights reserved.
+Copyright (c) 2017 The Libc Authors. All rights reserved.
+Copyright (c) 2014 The mathutil Authors. All rights reserved.
+Copyright (c) 2017 The Memory Authors. All rights reserved.
+Copyright (c) 2009 The Go Authors. All rights reserved.
+Copyright (c) 2011, Evan Shaw <edsrzf@gmail.com>. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+this list of conditions and the following disclaimer in the documentation
+and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its contributors
+may be used to endorse or promote products derived from this software without
+specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
 ## Simple Icons
 
 The marks on the sign-in buttons for GitHub, GitLab, Keycloak and Okta

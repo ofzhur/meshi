@@ -42,7 +42,7 @@ describe('administration texts', () => {
 
   it('says that an operator may restart a server into the rescue system', () => {
     expect(ROLE_HELP.operator).toContain('acquiring hosts through the rescue system (which restarts them)');
-    expect(PERMISSION_HELP['hosts.operate']).toMatch(/acquire through the rescue system .*with hosts\.update/);
+    expect(PERMISSION_HELP['hosts.operate']).toMatch(/acquire through the rescue system,? .*with hosts\.update/);
     expect(PERMISSION_HELP['hosts.update']).toMatch(/with hosts\.operate, .*acquire them through the rescue system/);
   });
 

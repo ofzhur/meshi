@@ -135,9 +135,10 @@ type OperationRequest struct {
 	// Force lets a power action through on a claimed host.
 	Force bool `json:"force,omitempty"`
 	// Params are the action's parameters, strings by name (set-rdns: ip
-	// and name; accept: note); an action that takes none has none. They are no
-	// secrets: anyone who reads the host reads them. CheckParams says
-	// what an action takes; a meshi older than the field ignores it.
+	// and name; accept and hold: note); an action that takes none has
+	// none. They are no secrets: anyone who reads the host reads them.
+	// CheckParams says what an action takes; a meshi older than the field
+	// ignores it.
 	Params map[string]string `json:"params,omitempty"`
 }
 
@@ -239,10 +240,11 @@ func sanitize(s string) string {
 // ComputePhase is a host's phase from its spec and conditions, the first
 // that applies: Archived when spec.archive is set (whatever the listing
 // says), Missing when the last listing did not have it, then Claimed,
-// Maintenance, Pending until its details were read once, Pending while
-// acquisition keeps it (its Acquired condition is there and False), else
-// Available. A host without that condition is one no sync has seen since
-// meshi has acquisitions: it keeps the phase it had.
+// Held (spec.hold), Maintenance, Pending until its details were read
+// once, Pending while acquisition keeps it (its Acquired condition is
+// there and False), else Available. A host without that condition is one
+// no sync has seen since meshi has acquisitions: it keeps the phase it
+// had.
 func ComputePhase(h *MeshiHost) HostPhase {
 	if h.Spec.Archive != nil {
 		return HostArchived
@@ -253,6 +255,8 @@ func ComputePhase(h *MeshiHost) HostPhase {
 	switch {
 	case h.Spec.ConsumerRef != nil:
 		return HostClaimed
+	case IsHeld(h):
+		return HostHeld
 	case h.Spec.Maintenance:
 		return HostMaintenance
 	case h.Status.DetailsUpdated == nil, AwaitsAcquisition(h):

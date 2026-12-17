@@ -18,13 +18,14 @@ import (
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	"github.com/ofzhur/meshi/internal/manager"
+	"github.com/ofzhur/meshi/internal/testenv"
 )
 
-// The envtest every test of the package shares; testCfg is nil when it
-// does not run, and skipReason says why.
+// The store every test of the package shares (internal/testenv): envtest
+// or the database. testCfg is nil when it does not run, and skipReason
+// says why.
 var (
 	testCfg    *rest.Config
 	testClient client.Client
@@ -40,7 +41,7 @@ func TestMain(m *testing.M) {
 	os.Exit(runSuite(m))
 }
 
-// runSuite starts envtest with every CRD of config/crd/bases, runs the
+// runSuite starts the store with every CRD of config/crd/bases, runs the
 // tests and stops it.
 func runSuite(m *testing.M) int {
 	global := funcr.New(func(prefix, args string) {
@@ -49,12 +50,7 @@ func runSuite(m *testing.M) int {
 	klog.SetLogger(global)
 	ctrl.SetLogger(global)
 
-	switch {
-	case testing.Short():
-		skipReason = "envtest does not run with -short"
-		return m.Run()
-	case os.Getenv("KUBEBUILDER_ASSETS") == "":
-		skipReason = "KUBEBUILDER_ASSETS is not set: these tests need kube-apiserver and etcd (make test sets it to bin/k8s/<version>)"
+	if skipReason = testenv.SkipReason(); skipReason != "" {
 		return m.Run()
 	}
 	scheme, err := manager.NewScheme()
@@ -62,19 +58,19 @@ func runSuite(m *testing.M) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	env := &envtest.Environment{
+	env := &testenv.Environment{
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases")},
 		ErrorIfCRDPathMissing: true,
 		Scheme:                scheme,
 	}
 	cfg, err := env.Start()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "starting envtest: %v\n", err)
+		fmt.Fprintf(os.Stderr, "starting the store: %v\n", err)
 		return 1
 	}
 	defer func() {
 		if err := env.Stop(); err != nil {
-			fmt.Fprintf(os.Stderr, "stopping envtest: %v\n", err)
+			fmt.Fprintf(os.Stderr, "stopping the store: %v\n", err)
 		}
 	}()
 	c, err := client.New(cfg, client.Options{Scheme: scheme})
@@ -86,7 +82,7 @@ func runSuite(m *testing.M) int {
 	return m.Run()
 }
 
-// needEnv skips the test without envtest.
+// needEnv skips the test without a store.
 func needEnv(t *testing.T) {
 	t.Helper()
 	if testCfg == nil {

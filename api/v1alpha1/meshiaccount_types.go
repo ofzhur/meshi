@@ -150,9 +150,10 @@ type InspectionSpec struct {
 	// Auto has the sync worker ask for an inspection of every host of
 	// the account whose hardware no inspection has read yet: listed,
 	// powered on, with an IPv4 address and its details read, not
-	// archived, not claimed, not waiting for its acquisition (which reads
-	// the hardware too), with no operation asked for, and not within an
-	// hour of a failed inspection. Acquisitions do not depend on it.
+	// archived, not claimed, not held, not waiting for its acquisition
+	// (which reads the hardware too), with no operation asked for, and not
+	// within an hour of a failed inspection. Acquisitions do not depend on
+	// it.
 	// +optional
 	Auto bool `json:"auto,omitempty"`
 }

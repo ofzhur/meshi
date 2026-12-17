@@ -131,17 +131,23 @@ func removeOperation(ctx context.Context, c client.Client, h *v1alpha1.MeshiHost
 // archived (a person may archive it after the caller read it: meshi asks
 // for no operation on an archived host).
 func requestOperation(ctx context.Context, p patcher, h *v1alpha1.MeshiHost, req v1alpha1.OperationRequest) (bool, error) {
+	return requestWhile(ctx, p, h, req, func(h *v1alpha1.MeshiHost) bool { return !v1alpha1.OperationActive(h) && !isArchived(h) })
+}
+
+// requestWhile puts an operation request on a host while due holds on the
+// copy the request is written to; false when it did not. due says no of a
+// host that has a request already.
+func requestWhile(ctx context.Context, p patcher, h *v1alpha1.MeshiHost, req v1alpha1.OperationRequest, due func(*v1alpha1.MeshiHost) bool) (bool, error) {
 	added := false
 	err := patchMeta(ctx, p, h, true, func(h *v1alpha1.MeshiHost) {
-		added = false
-		if v1alpha1.OperationActive(h) || isArchived(h) {
+		added = due(h)
+		if !added {
 			return
 		}
 		if h.Annotations == nil {
 			h.Annotations = map[string]string{}
 		}
 		h.Annotations[v1alpha1.AnnotationOperation] = req.String()
-		added = true
 	})
 	return added, err
 }

@@ -39,6 +39,7 @@ async function openMenu(state: MockState, name = ROBOT, opts: Parameters<typeof 
 
 describe('why a host cannot be acquired through the rescue system', () => {
   const state = createMockState();
+  const held = (reason: string) => ({ reason, operationID: 'r1', by: 'user:bob', at: '2026-12-12T10:00:00Z', note: '' });
   const robot = accountOf(state);
   const noKey = { ...robot, inspection: { ...robot.inspection!, sshKeySecret: '', passwordSet: true } };
   const cloud = { ...robot, type: 'hetzner-cloud' };
@@ -48,6 +49,9 @@ describe('why a host cannot be acquired through the rescue system', () => {
     { name: 'a host that is off', host: { power: 'off' }, account: robot, want: null },
     { name: 'capabilities not known yet', host: { accountCapabilities: [] }, account: robot, want: null },
     { name: 'claimed', host: { phase: 'Claimed' }, account: robot, want: /Never on a claimed host/ },
+    { name: 'left alone', host: { phase: 'Held', hold: held('InUse') }, account: robot, want: /^bob left worker-07 alone on 12 Dec(?: 2026)?: it is in use\. Release it first$/ },
+    { name: 'left alone, and missing', host: { phase: 'Missing', hold: held('InUse') }, account: robot, want: /Release it first$/ },
+    { name: 'held after an install', host: { phase: 'Held', hold: held('Install') }, account: robot, want: null },
     { name: 'missing', host: { phase: 'Missing' }, account: robot, want: /does not list the server/ },
     { name: 'no rescue system', host: { accountCapabilities: ['inventory', 'power'] }, account: robot, want: /no rescue system meshi can start/ },
     { name: 'no power', host: { accountCapabilities: ['inventory', 'rescue'] }, account: robot, want: /no rescue system meshi can start/ },

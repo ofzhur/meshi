@@ -271,14 +271,7 @@ func (d *directHost) deleteAccount() {
 
 func (d *directHost) setPaused(paused bool) {
 	d.t.Helper()
-	acct, err := d.s.getAccount(d.key.Namespace, "steps")
-	if err != nil {
-		d.t.Fatal(err)
-	}
-	acct.Spec.Paused = paused
-	if err := d.s.c.Update(context.Background(), acct); err != nil {
-		d.t.Fatal(err)
-	}
+	d.s.changeAccount(d.t, d.key.Namespace, "steps", func(a *v1alpha1.MeshiAccount) { a.Spec.Paused = paused })
 }
 
 // stepsSecret is the account's password: it must show nowhere.

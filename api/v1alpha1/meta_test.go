@@ -90,6 +90,7 @@ func TestComputePhase(t *testing.T) {
 		return []metav1.Condition{{Type: ConditionListed, Status: s}}
 	}
 	archive := &HostArchive{ArchivedAt: metav1.Now()}
+	hold := &HostHold{Reason: HoldInUse}
 	for _, tt := range []struct {
 		name string
 		spec MeshiHostSpec
@@ -100,6 +101,11 @@ func TestComputePhase(t *testing.T) {
 		{"available", MeshiHostSpec{}, listed(metav1.ConditionTrue), HostAvailable},
 		{"maintenance", MeshiHostSpec{Maintenance: true}, listed(metav1.ConditionTrue), HostMaintenance},
 		{"missing over maintenance", MeshiHostSpec{Maintenance: true}, listed(metav1.ConditionFalse), HostMissing},
+		// Held comes before what it is without the hold, and after Missing.
+		{"held", MeshiHostSpec{Hold: hold}, listed(metav1.ConditionTrue), HostHeld},
+		{"held over pending", MeshiHostSpec{Hold: hold}, nil, HostHeld},
+		{"held over maintenance", MeshiHostSpec{Hold: hold, Maintenance: true}, listed(metav1.ConditionTrue), HostHeld},
+		{"missing over held", MeshiHostSpec{Hold: hold}, listed(metav1.ConditionFalse), HostMissing},
 		// Archived comes first, whatever the listing and the spec say.
 		{"archived", MeshiHostSpec{Archive: archive}, listed(metav1.ConditionTrue), HostArchived},
 		{"archived over missing", MeshiHostSpec{Archive: archive}, listed(metav1.ConditionFalse), HostArchived},

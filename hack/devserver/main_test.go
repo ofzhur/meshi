@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -17,7 +18,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -40,6 +40,7 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/local/password"
 	"github.com/ofzhur/meshi/internal/auth/local/totp"
 	"github.com/ofzhur/meshi/internal/manager"
+	"github.com/ofzhur/meshi/internal/testport"
 )
 
 func TestVersionLess(t *testing.T) {
@@ -446,6 +447,47 @@ func TestSeed(t *testing.T) {
 	}
 }
 
+// TestSeedHold: the host the first sync brings is left alone; a sync that
+// does not bring it, and a meshi that stops, end the wait.
+func TestSeedHold(t *testing.T) {
+	scheme, err := manager.NewScheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+	seeded := make(chan error, 1)
+	go func() { seeded <- seedHold(ctx, c, nil) }()
+	h := &v1alpha1.MeshiHost{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "robot-demo-2345608"},
+		Spec:       v1alpha1.MeshiHostSpec{AccountRef: v1alpha1.LocalReference{Name: robotAccount}, ServerID: "2345608"},
+	}
+	if err := c.Create(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-seeded; err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(h), h); err != nil {
+		t.Fatal(err)
+	}
+	if hold := h.Spec.Hold; hold == nil || hold.Reason != v1alpha1.HoldInUse || hold.By != "dev-server" || hold.At == nil || hold.Note == "" {
+		t.Errorf("hold %+v", hold)
+	}
+
+	c = fake.NewClientBuilder().WithScheme(scheme).Build()
+	stopped := make(chan error, 1)
+	stopped <- errors.New("no port")
+	if err := seedHold(ctx, c, stopped); err == nil || !strings.Contains(err.Error(), "meshi stopped: no port") {
+		t.Errorf("a meshi that stopped: %v", err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := seedHold(cancelled, c, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled: %v", err)
+	}
+}
+
 func TestCollectOrphans(t *testing.T) {
 	scheme, err := manager.NewScheme()
 	if err != nil {
@@ -649,15 +691,13 @@ func TestServeAuthAll(t *testing.T) {
 	if _, err := envtestAssets(repo); err != nil {
 		t.Skipf("no envtest binaries: %v", err)
 	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	_, port, err := net.SplitHostPort(testport.Addr(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	port := l.Addr().(*net.TCPAddr).Port
-	_ = l.Close()
 
 	var stdout, stderr syncBuffer
-	cfg, code := parseFlags([]string{"--auth=all", "--port", strconv.Itoa(port), "--auth-idle-timeout=45s"}, &stderr)
+	cfg, code := parseFlags([]string{"--auth=all", "--port", port, "--auth-idle-timeout=45s"}, &stderr)
 	if code != -1 {
 		t.Fatalf("flags: %d %s", code, stderr.String())
 	}
@@ -699,6 +739,16 @@ func TestServeAuthAll(t *testing.T) {
 			t.Errorf("the banner has no %q:\n%s", want, banner)
 		}
 	}
+	waitFor(t, "the host that is left alone", time.Minute, func() error {
+		var h v1alpha1.MeshiHost
+		if err := r.client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: heldHost}, &h); err != nil {
+			return err
+		}
+		if h.Status.Phase != v1alpha1.HostHeld || h.Status.Provider.ServerName != "nbg-backup-01" {
+			return fmt.Errorf("%s is %s", h.Status.Provider.ServerName, h.Status.Phase)
+		}
+		return nil
+	})
 	idp := map[string]*fakeIDP{}
 	for _, p := range r.idps {
 		idp[p.id] = p

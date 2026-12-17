@@ -24,6 +24,7 @@ import (
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/auth/audit"
+	"github.com/ofzhur/meshi/internal/testenv"
 )
 
 // accountOwner is the owner reference the sync worker gives the hosts
@@ -572,7 +573,7 @@ func TestSummaryArchived(t *testing.T) {
 	if s.Hosts.Total != 2 || s.Hosts.Archived != 4 || s.Hosts.ArchivedListed != 2 || s.Hosts.Unpriced != 0 {
 		t.Errorf("hosts %+v", s.Hosts)
 	}
-	if len(s.Hosts.ByPhase) != 5 || s.Hosts.ByPhase["Available"] != 1 || s.Hosts.ByPhase["Missing"] != 1 {
+	if len(s.Hosts.ByPhase) != 6 || s.Hosts.ByPhase["Available"] != 1 || s.Hosts.ByPhase["Missing"] != 1 {
 		t.Errorf("byPhase %v", s.Hosts.ByPhase)
 	}
 	if _, ok := s.Hosts.ByPhase["Archived"]; ok {
@@ -589,7 +590,7 @@ func TestSummaryArchived(t *testing.T) {
 	rec := e.admin(http.MethodGet, "/api/v1/summary", nil)
 	expectStatus(t, rec, http.StatusOK)
 	if !strings.Contains(rec.Body.String(), `"archived":1,"archivedListed":1`) ||
-		!strings.Contains(rec.Body.String(), `"byPhase":{"Available":1,"Claimed":0,"Maintenance":0,"Missing":0,"Pending":0}`) {
+		!strings.Contains(rec.Body.String(), `"byPhase":{"Available":1,"Claimed":0,"Held":0,"Maintenance":0,"Missing":0,"Pending":0}`) {
 		t.Errorf("summary %s", rec.Body.String())
 	}
 }
@@ -613,7 +614,7 @@ func TestArchiveOnTheAPIServer(t *testing.T) {
 	c := crdClient(t)
 	ctx := context.Background()
 	nsObj := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "meshi-test-"}}
-	if err := c.Create(ctx, nsObj); err != nil {
+	if err := testenv.CreateNamespace(ctx, c, nsObj); err != nil {
 		t.Fatal(err)
 	}
 	namespace := nsObj.Name
@@ -751,7 +752,7 @@ func TestOlderCRDRefusesArchive(t *testing.T) {
 	c := crdClientWith(t, dir)
 	ctx := context.Background()
 	nsObj := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "meshi-test-"}}
-	if err := c.Create(ctx, nsObj); err != nil {
+	if err := testenv.CreateNamespace(ctx, c, nsObj); err != nil {
 		t.Fatal(err)
 	}
 	namespace := nsObj.Name

@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -27,20 +26,21 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/apiserver"
 	"github.com/ofzhur/meshi/internal/fakehetzner"
 	"github.com/ofzhur/meshi/internal/osprofile/osprofiletest"
+	"github.com/ofzhur/meshi/internal/testenv"
+	"github.com/ofzhur/meshi/internal/testport"
 )
 
 // noStorage is a URL where no storage answers, for --ump-storage: no test
 // reads ump's own.
 const noStorage = "http://127.0.0.1:9"
 
-// startEnv starts a kube-apiserver and etcd with meshi's CRDs, or skips
-// the test without them (KUBEBUILDER_ASSETS) or with -short.
+// startEnv starts a store with meshi's CRDs (internal/testenv): a
+// kube-apiserver and etcd, or the database.
 func startEnv(t *testing.T) (*rest.Config, client.Client) {
 	t.Helper()
 	return startEnvCRDs(t, filepath.Join("..", "..", "config", "crd", "bases"))
@@ -49,28 +49,23 @@ func startEnv(t *testing.T) (*rest.Config, client.Client) {
 // startEnvCRDs is startEnv with the CRDs of these directories and files.
 func startEnvCRDs(t *testing.T, crds ...string) (*rest.Config, client.Client) {
 	t.Helper()
-	if testing.Short() {
-		t.Skip("envtest does not run with -short")
-	}
-	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-		t.Skip("KUBEBUILDER_ASSETS is not set: this test needs kube-apiserver and etcd (make test sets it to bin/k8s/<version>)")
-	}
+	testenv.Need(t)
 	scheme, err := NewScheme()
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := &envtest.Environment{
+	env := &testenv.Environment{
 		CRDDirectoryPaths:     crds,
 		ErrorIfCRDPathMissing: true,
 		Scheme:                scheme,
 	}
 	cfg, err := env.Start()
 	if err != nil {
-		t.Fatalf("starting envtest: %v", err)
+		t.Fatalf("starting the store: %v", err)
 	}
 	t.Cleanup(func() {
 		if err := env.Stop(); err != nil {
-			t.Errorf("stopping envtest: %v", err)
+			t.Errorf("stopping the store: %v", err)
 		}
 	})
 	c, err := client.New(cfg, client.Options{Scheme: scheme})
@@ -78,17 +73,6 @@ func startEnvCRDs(t *testing.T, crds ...string) (*rest.Config, client.Client) {
 		t.Fatal(err)
 	}
 	return cfg, c
-}
-
-// freeAddr returns an address of 127.0.0.1 nothing listens on.
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	return l.Addr().String()
 }
 
 func waitFor(t *testing.T, what string, timeout time.Duration, check func() error) {
@@ -152,7 +136,7 @@ func send(method, url string, body any) (int, string, error) {
 
 func createNamespace(t *testing.T, c client.Client, name string) {
 	t.Helper()
-	if err := c.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil {
+	if err := testenv.CreateNamespace(context.Background(), c, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil {
 		t.Fatalf("creating namespace %s: %v", name, err)
 	}
 }
@@ -180,7 +164,7 @@ func createCloudAccount(t *testing.T, c client.Client, ns, name, token, url stri
 	}
 }
 
-// TestRun runs meshi against envtest and a fake Hetzner Cloud API, as
+// TestRun runs meshi against a store and a fake Hetzner Cloud API, as
 // cmd/meshi does: the controllers sync an account in a watched namespace
 // and leave one in another alone, the API answers with the token, the
 // probes and metrics answer, the leader holds its Lease, and Run returns
@@ -205,7 +189,7 @@ func TestRun(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(uiDir, "index.html"), []byte("<!doctype html><title>meshi test</title>"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	apiAddr, healthAddr, metricsAddr := freeAddr(t), freeAddr(t), freeAddr(t)
+	apiAddr, healthAddr, metricsAddr := testport.Addr(t), testport.Addr(t), testport.Addr(t)
 	opts := DefaultOptions()
 	opts.APIBindAddress = apiAddr
 	opts.HealthProbeBindAddress = healthAddr
@@ -328,7 +312,7 @@ func TestRunDevelopmentProviderURLs(t *testing.T) {
 	createCloudAccount(t, c, "default", "dev", "dev-token", "")
 
 	opts := DefaultOptions()
-	opts.APIBindAddress = freeAddr(t)
+	opts.APIBindAddress = testport.Addr(t)
 	opts.HealthProbeBindAddress = "0"
 	opts.MetricsBindAddress = "0"
 	opts.AuthMode = "none"
@@ -392,7 +376,7 @@ func TestRunOSProfiles(t *testing.T) {
 	defer fake.Close()
 
 	opts := DefaultOptions()
-	opts.APIBindAddress = freeAddr(t)
+	opts.APIBindAddress = testport.Addr(t)
 	opts.HealthProbeBindAddress = "0"
 	opts.MetricsBindAddress = "0"
 	opts.AuthMode = "none"

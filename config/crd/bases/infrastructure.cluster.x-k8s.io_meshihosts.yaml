@@ -219,6 +219,53 @@ spec:
                 description: Description is free text for the operators.
                 maxLength: 1024
                 type: string
+              hold:
+                description: |-
+                  Hold, when set, keeps the host as it is: nothing is installed on
+                  the server, no cluster claims the host, and meshi starts no
+                  acquisition and no inspection of it by itself, until somebody
+                  releases it. The host controller sets it for the action hold and
+                  removes it for the action release, which a person asks for; meshi
+                  never does either by itself. Setting or removing it with kubectl
+                  bypasses the permissions those actions need.
+                properties:
+                  at:
+                    description: At is since when.
+                    format: date-time
+                    type: string
+                  by:
+                    description: |-
+                      By is who holds it: the principal's name for a request of the API
+                      ("user:alice", "token:admin"); empty for a hold set with kubectl
+                      that names nobody.
+                    maxLength: 256
+                    type: string
+                  note:
+                    description: |-
+                      Note says why, in the words of whoever holds it: text without
+                      control characters.
+                    maxLength: 256
+                    pattern: ^[^\x00-\x1f\x7f-\x9f]*$
+                    type: string
+                  operationID:
+                    description: |-
+                      OperationID is the operation request's ID that took the hold; empty
+                      for one set with kubectl.
+                    maxLength: 64
+                    type: string
+                  reason:
+                    description: |-
+                      Reason is why the host is held: InUse (a person left the server
+                      alone) or Install (it runs a system that was installed on it
+                      outside a cluster). The CRD checks its form, not a list, so that a
+                      later release may add one.
+                    maxLength: 32
+                    minLength: 1
+                    pattern: ^[A-Z][A-Za-z]*$
+                    type: string
+                required:
+                - reason
+                type: object
               maintenance:
                 description: Maintenance takes the host out of provisioning.
                 type: boolean
@@ -276,6 +323,10 @@ spec:
               rule: self.serverID == oldSelf.serverID
             - message: an archived host cannot be claimed
               rule: '!has(self.archive) || !has(self.consumerRef)'
+            - message: a held host cannot be claimed; release it first
+              rule: '!has(self.hold) || !has(self.consumerRef)'
+            - message: a held host cannot be archived; release it first
+              rule: '!has(self.hold) || !has(self.archive)'
           status:
             description: MeshiHostStatus is what meshi observed of the host.
             properties:
@@ -1044,7 +1095,8 @@ spec:
                   action:
                     description: |-
                       Action is one of refresh, inspect, acquire, acquire-rescue, accept,
-                      power-on, power-off, power-off-hard, reboot, reset, set-rdns.
+                      power-on, power-off, power-off-hard, reboot, reset, set-rdns, hold,
+                      release.
                     type: string
                   checkpoint:
                     description: |-
@@ -1179,7 +1231,7 @@ spec:
                 type: integer
               phase:
                 description: |-
-                  Phase is Archived, Missing, Claimed, Maintenance, Pending or
+                  Phase is Archived, Missing, Claimed, Held, Maintenance, Pending or
                   Available, the first that applies (docs/concepts.md).
                 maxLength: 32
                 pattern: ^[A-Z][A-Za-z]*$

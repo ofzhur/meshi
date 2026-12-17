@@ -9,11 +9,12 @@ SPDX-License-Identifier: Apache-2.0
 Every server of your ISP accounts is a `MeshiHost` (short name `mhost`),
 created and kept current by meshi's sync worker. This page is about
 working with them: reading the inventory, finding hosts, putting them in
-maintenance, describing and labeling them, giving them your price and
-date, running operations, getting hardware facts, getting hosts
-acquired, dealing with hosts that went missing, and archiving servers
-you gave up. How meshi thinks about hosts is in [concepts](concepts.md);
-every field is in the [resource reference](reference.md).
+maintenance, leaving servers alone, describing and labeling them, giving
+them your price and date, running operations, getting hardware facts,
+getting hosts acquired, dealing with hosts that went missing, and
+archiving servers you gave up. How meshi thinks about hosts is in
+[concepts](concepts.md); every field is in the [resource
+reference](reference.md).
 
 The examples use the accounts `robot-main` (`hetzner-robot`) and
 `cloud-main` (`hetzner-cloud`) in the namespace `default`. Add `-n
@@ -31,10 +32,10 @@ API=http://localhost:8080/api/v1
 
 The `viewer` token is enough for the requests that only read. With
 sign-in sessions, what a person may do depends on their role in the
-host's namespace: `viewer` reads, `operator` runs operations,
-changes labels, maintenance, descriptions, prices and dates, and
-archives and restores hosts, `admin` also forces power actions on
-claimed hosts and deletes hosts
+host's namespace: `viewer` reads, `operator` runs operations, changes
+labels, maintenance, descriptions, prices and dates, archives and
+restores hosts, and leaves servers alone and releases them, `admin` also
+forces power actions on claimed hosts and deletes hosts
 ([roles](authentication.md#roles-and-permissions)). The API itself is
 described in [REST API](api.md).
 
@@ -63,7 +64,7 @@ robot-main-2345682   legacy-01   robot-main   192.0.2.21     EX44        hel1-dc
 | CORES | `status.hardware.cpu.cores` | physical cores; a cloud server's vCPUs |
 | MEMORY | `status.hardware.memory` | |
 | POWER | `status.power` | `on`, `off` or `unknown` |
-| PHASE | `status.phase` | `Pending`, `Available`, `Maintenance`, `Claimed`, `Missing` or `Archived` |
+| PHASE | `status.phase` | `Pending`, `Available`, `Maintenance`, `Held`, `Claimed`, `Missing` or `Archived` |
 | TYPE | `status.provider.type` | with `-o wide` only: `hetzner-robot` or `hetzner-cloud` |
 | AGE | `metadata.creationTimestamp` | since the sync worker created the host |
 
@@ -234,11 +235,12 @@ address, so a link or the browser's Back returns to the same view. See
 ## Maintenance
 
 Maintenance takes a host out of provisioning: its phase becomes
-`Maintenance` (unless it is `Missing` or `Claimed`), and step 2's
+`Maintenance` (unless it is `Missing`, `Claimed` or `Held`), and step 2's
 machines will not claim it. It does not switch the server off, stop the
 host's syncs or refuse operations; you can reboot a host in maintenance
-as any other. Put a host in maintenance while you work on it, or to keep
-a server you use otherwise out of clusters.
+as any other. Put a host in maintenance while you work on it. A server
+that is in use is better [left alone](#held-hosts-and-release): that
+says who left it alone and why, and ending it needs more than a switch.
 
 ```console
 $ kubectl patch mhost robot-main-2345679 --type merge -p '{"spec":{"maintenance":true}}'
@@ -263,6 +265,102 @@ $ curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'Content-Type: applicati
 
 In the UI, the host's page switches maintenance on and off, and the
 hosts table does it for the selected hosts.
+
+## Held hosts and release
+
+A server may already run something: an old shop, a backup, a machine a
+customer rents. Leave such a server alone, and its host is `Held` until
+somebody releases it:
+
+- Nothing is installed on it, whatever else is asked, and no cluster of
+  [step 2](concepts.md#step-2-hosts-for-clusters) claims it. meshi itself
+  installs no operating system yet; the hold is there for what comes.
+- meshi neither inspects nor acquires it by itself. You still can: both
+  only read. An [acquisition through the rescue
+  system](#acquiring-through-the-rescue-system) is refused, whatever
+  `force` says, as it restarts the server: release the host first.
+- It stays in the inventory. Its account's syncs go on, and it counts in
+  the capacity and the monthly cost.
+- Power actions stay allowed, without `force`. In the UI their dialogs
+  say first who left the server alone and why.
+- Its host cannot be archived or deleted, nor can its account be deleted,
+  through the UI or the API.
+
+In the UI, open the host, press **Leave this server alone…** in the menu
+behind the three dots, and say why if you like (256 bytes at most). The
+hosts table does it for the selected hosts, with one reason for all. With
+the API, where `note` may be left out:
+
+```console
+$ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"action": "hold", "params": {"note": "runs the old shop"}}' \
+    "$API/hosts/default/robot-main-2345678/actions" | jq .operation.state
+"Pending"
+```
+
+It is a moment until the host is `Held`. `spec.hold` then says who, since
+when and why:
+
+```console
+$ kubectl get mhost robot-main-2345678 -o jsonpath='{.status.phase}: {.spec.hold.by}, {.spec.hold.at}: {.spec.hold.note}{"\n"}'
+Held: user:bob, 2026-12-17T10:00:00Z: runs the old shop
+```
+
+A host that is `Pending`, `Available`, in `Maintenance` or `Missing` can be
+left alone. A claimed host cannot (what is on it is the cluster's), nor
+can an archived one, one with an operation under way, or one that is held
+already. The note is in the host's history and in the audit log, so write
+no secret there.
+
+Leaving a server alone needs `hosts.operate` and `hosts.update`,
+releasing it `hosts.operate` and `hosts.install`: the careful direction
+needs less. `operator` and `admin` have all three
+([roles](authentication.md#roles-and-permissions)).
+
+### Releasing a host
+
+A release ends the hold and nothing else: the server is not touched, and
+its disks stay as they are. From then on the host is used as every other
+one. In the UI, press **Release…** on the host's page: the dialog says
+whose hold it ends, and what the host's phase is afterwards. With the API:
+
+```console
+$ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"action": "release"}' "$API/hosts/default/robot-main-2345678/actions" | jq .operation.state
+"Pending"
+```
+
+The phase is then what it would be without the hold: `Missing`,
+`Maintenance`, `Pending` or `Available`
+([phases](concepts.md#phases)). Release one host at a time: there is no
+release for a selection.
+
+Both work whatever the host's account is, also while it is paused or
+gone, and on a host that is `Missing`. When two people ask at once, the
+first one counts, and the other is refused (`409`) with who was first.
+
+### Holds and kubectl
+
+`hold` and `release` are operations, so an annotation asks for them too
+([with kubectl annotate](#with-kubectl-annotate)). You can also write
+`spec.hold` yourself; only `reason` is required
+([HostHold](reference.md#hosthold)):
+
+```sh
+kubectl patch mhost robot-main-2345678 --type merge \
+  -p '{"spec":{"hold":{"reason":"InUse","by":"kubectl:jane","at":"2026-12-17T10:00:00Z","note":"runs the old shop"}}}'
+kubectl patch mhost robot-main-2345678 --type json -p '[{"op":"remove","path":"/spec/hold"}]'
+```
+
+That is in no audit log of meshi's, and whoever may patch hosts in
+Kubernetes may do it, whatever their role in meshi
+([security](security.md#what-rights-on-meshis-objects-mean)). Kubernetes
+refuses a hold on a claimed or an archived host, and a claim or an archive
+of a held one, whoever writes them.
+
+A hold is part of the host object. `kubectl delete` does not ask for a
+release: a held host that is deleted comes back with the next sync
+without its hold.
 
 ## Descriptions
 
@@ -400,6 +498,8 @@ annotation ([concepts](concepts.md#operations)).
 | `power-off-hard` | holds the power button, which cuts the power; nothing when the server is off | the `poweroff` action, which cuts the power | the `power` capability |
 | `reboot` | Robot's software reset (`sw`), which asks the operating system to reboot; a server that is off is switched on instead | the `reboot` action (ACPI) | the `power` capability |
 | `reset` | Robot's hardware reset (`hw`); a server that is off is switched on instead | the `reset` action (hard) | the `power` capability |
+| `hold` | leaves the server alone, for the reason its `note` gives: the host is `Held` ([held hosts](#held-hosts-and-release)); asks neither the server nor Robot anything | the same | a host that is neither claimed nor held, and the permission `hosts.update` besides `hosts.operate` |
+| `release` | ends the hold of a held host; the server and its disks stay as they are ([releasing a host](#releasing-a-host)); asks neither the server nor Robot anything | the same | a held host, and the permission `hosts.install` besides `hosts.operate` |
 | `set-rdns` | sets, changes or removes the reverse DNS entry of one address with Robot's `/rdns` API, then reads the account's entries again | the `change_dns_ptr` action; removing the entry of an IPv4 address gives it Hetzner Cloud's default name again | the `rdns` capability, the parameters `ip` and `name`, and the permission `hosts.update` besides `hosts.operate` ([reverse DNS](#reverse-dns)) |
 
 Both Hetzner providers have the `describe`, `power`, `rescue` and
@@ -415,10 +515,10 @@ time; on Hetzner Cloud meshi follows the action until Hetzner reports it
 finished. After a power action meshi reads the server's power again; if
 a Robot server has not changed yet, the next sync shows where it ended.
 
-`refresh`, `inspect` and `acquire` only read, and `accept` changes
-nothing but meshi's own record. Power actions act on the server
-whatever runs on it: `power-off-hard` and `reset` do not let the
-operating system shut down. `acquire-rescue` resets the server twice
+`refresh`, `inspect` and `acquire` only read, and `accept`, `hold` and
+`release` change nothing but meshi's own record. Power actions act on
+the server whatever runs on it: `power-off-hard` and `reset` do not let
+the operating system shut down. `acquire-rescue` resets the server twice
 and writes nothing on its disks. `set-rdns` changes one entry at the
 ISP and nothing on the server.
 
@@ -428,18 +528,22 @@ The API refuses a request at once:
 
 | Answer | When |
 |---|---|
-| `403` | the caller lacks `hosts.operate` in the host's namespace, `hosts.update` for `set-rdns`, `acquire-rescue` and `accept`, or `hosts.force` for a request with `force`; the answer names the permission and the namespace |
+| `403` | the caller lacks `hosts.operate` in the host's namespace, `hosts.update` for `set-rdns`, `accept`, `acquire-rescue` and `hold`, `hosts.install` for `release`, or `hosts.force` for a request with `force`; the answer names the permission and the namespace |
 | `404` | the caller may not read the host's namespace: the host is not found, as if it did not exist |
 | `409` | the host has a request that is not done yet (its annotation is there) |
 | `409` | the host cleans up after an operation of several steps that was cancelled (its request is gone) (`... is cleaning up after <action>; wait for it`) |
 | `409` | a power action on a `Claimed` host without `force`; `acquire-rescue` on a `Claimed` host, with `force` too |
 | `409` | `acquire-rescue` on a `Missing` host |
-| `409` | the host's account is paused, or does not exist |
+| `409` | the host's account is paused, or does not exist; not for `hold` and `release` |
 | `409` | `accept` on a host that neither waits for its acquisition, nor failed it, nor is ruled out (`... needs no accept: it is acquired`) |
-| `422` | an action that is not one of the eleven |
+| `409` | `hold` on a claimed host (`... is claimed by ...: what is on it is the cluster's`) or one that is held already (`bob left worker-07 alone on 17 Dec: it is in use`) |
+| `409` | `acquire-rescue` on a host that somebody left alone (`bob left worker-07 alone on 17 Dec: it is in use. Release it first`), with `force` too |
+| `409` | `release` on a host that is not held (`... is not held`, and who released it last) |
+| `409` | `hold` or `release` while an operation is requested or under way (`an operation is under way on worker-07: cancel it or wait for it`, and which, asked for by whom) |
+| `422` | an action that is not one of the thirteen |
 | `422` | `acquire-rescue` without the host's name in `confirm` (`confirm: type the host's name to confirm (robot-main-2345678)`) |
-| `422` | `params` the action does not take: any for an action other than `set-rdns` and `accept`, or another name than theirs; a `set-rdns` without both `ip` and `name`, an `accept` without a `note` |
-| `422` | an `accept` whose `note` is longer than 256 bytes, or not one line of text |
+| `422` | `params` the action does not take: any for an action other than `set-rdns`, `accept` and `hold`, or another name than theirs; a `set-rdns` without both `ip` and `name`, an `accept` without a `note` |
+| `422` | an `accept` or a `hold` whose `note` is longer than 256 bytes, or has control characters |
 | `422` | a `set-rdns` whose `ip` is not one of the host's public addresses, or whose `name` is no host name |
 | `422` | `inspect` or `acquire` on a host whose account has no inspection settings |
 | `422` | `acquire-rescue` on a host without an IPv4 address, of an account without an SSH key, or of a Hetzner Cloud account without `passwordToNewHostKey` |
@@ -447,16 +551,16 @@ The API refuses a request at once:
 
 A request written with kubectl skips these checks, and meshi's
 permissions too: whoever may patch the host in Kubernetes may ask for
-any action, `set-rdns` and `acquire-rescue` included, the latter
-without the name to confirm. The host controller checks the
-request itself (the action, its parameters, the address, the
-capability, for `acquire-rescue` also that nobody claimed the host and
+any action, `set-rdns` and `acquire-rescue` included, the latter without
+the name to confirm. The host controller checks the request itself (the
+action, its parameters, the address, the capability, for
+`acquire-rescue` also that nobody claimed the host or left it alone, and
 what its account needs), and a request it refuses ends as `Failed` with
-a message saying why. The exception is a paused account: there the request waits
-as `Pending`, with a message saying so, and runs once you resume the
-account. An `inspect` or `acquire` of a host without an IPv4 address
-passes the API and fails when it runs: meshi logs in at that address
-only.
+a message saying why. The exception is a paused account: there the
+request waits as `Pending`, with a message saying so, and runs once you
+resume the account; a `hold` or a `release` runs at once. An `inspect`
+or `acquire` of a host without an IPv4 address passes the API and fails
+when it runs: meshi logs in at that address only.
 
 A `refresh`, power or `set-rdns` operation that the ISP refuses for its
 rate limit, or an `acquire` that has to ask the provider for the
@@ -478,17 +582,16 @@ check the power before asking again`.
 ### From the UI or the API
 
 In the UI, the host's page has the operations, and the hosts table runs
-`refresh`, `acquire`, `power-on`, `power-off` and `reboot` on the
-selected hosts. `acquire` and `accept` are in the page's
-**Acquisition** panel ([acquisition](#acquisition)); `acquire-rescue`
-is in the menu of hard actions next to the page's buttons, and asks for
-the host's name.
-The reverse DNS entries are edited next to the addresses in the
-**Server** panel ([reverse DNS](#reverse-dns)); the hosts table does
-not set them.
-When the API refuses a power action, its dialog stays open with the
-reason; on a claimed host, tick **Force it** there and confirm again.
-With the API:
+`refresh`, `acquire`, `hold`, `power-on`, `power-off` and `reboot` on
+the selected hosts. `acquire` and `accept` are in the page's
+**Acquisition** panel ([acquisition](#acquisition)), `hold` in the menu
+behind the three dots, and `release` next to who holds the host ([held
+hosts](#held-hosts-and-release)). `acquire-rescue` is in the same menu
+as `hold`, and asks for the host's name. The reverse DNS entries are
+edited next to the addresses in the **Server** panel ([reverse
+DNS](#reverse-dns)); the hosts table does not set them. When the API
+refuses a power action, its dialog stays open with the reason; on a
+claimed host, tick **Force it** there and confirm again. With the API:
 
 ```console
 $ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
@@ -529,11 +632,11 @@ Write the request yourself as the value of the annotation. Its fields:
 | Field | Required | Value |
 |---|---|---|
 | `id` | yes | a new ID for every request; the API uses 16 random hexadecimal digits |
-| `action` | yes | `refresh`, `inspect`, `acquire`, `acquire-rescue`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset` or `set-rdns` |
+| `action` | yes | `refresh`, `inspect`, `acquire`, `acquire-rescue`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset`, `set-rdns`, `hold` or `release` |
 | `requestedBy` | no | who asked, free text; it shows in `status.lastOperation`. The API writes the principal's name here (`token:admin`, `user:alice`); a name of your own, such as `kubectl:alice`, keeps the two apart |
 | `requestedAt` | no, but give it | when, in RFC 3339 (`2026-12-12T10:01:00Z`); it shows in `status.lastOperation` |
 | `force` | no | `true` lets a power action through on a `Claimed` host |
-| `params` | for `set-rdns` and `accept` | the action's parameters, an object of strings: `{"ip": "192.0.2.17", "name": "mail.example.com"}`, where `name` `""` removes the entry; `{"note": "one drive is known to be missing"}`. Other actions take none. Never put a secret here: anyone who reads the host reads them, and the API's audit log records those it gets |
+| `params` | for `set-rdns` and `accept`; `hold` may have them | the action's parameters, an object of strings: `{"ip": "192.0.2.17", "name": "mail.example.com"}`, where `name` `""` removes the entry; `{"note": "one drive is known to be missing"}`, also for `hold`. Other actions take none. Never put a secret here: anyone who reads the host reads them, and the API's audit log records those it gets |
 
 Ready to paste; set the host, the action and your note in the first
 lines:
@@ -541,7 +644,7 @@ lines:
 ```sh
 ns=default
 host=robot-main-2345678
-action=reboot   # refresh, inspect, acquire, acquire-rescue, power-on, power-off, power-off-hard, reboot, reset; accept and set-rdns need params, see below
+action=reboot   # refresh, inspect, acquire, acquire-rescue, power-on, power-off, power-off-hard, reboot, reset, hold, release; accept and set-rdns need params, see below
 by=kubectl      # free text for requestedBy
 id=$(openssl rand -hex 8)
 request=$(printf '{"id":"%s","action":"%s","requestedBy":"%s","requestedAt":"%s"}' \
@@ -553,7 +656,8 @@ Without `openssl`, `id=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')`
 makes the same kind of ID. For a power action on a claimed host, add
 `,"force":true` before the closing brace of the format; for `set-rdns`,
 add `,"params":{"ip":"192.0.2.17","name":"mail.example.com"}`, for
-`accept` `,"params":{"note":"one drive is known to be missing"}`.
+`accept`, and for `hold` if you like,
+`,"params":{"note":"one drive is known to be missing"}`.
 
 Do not use `--overwrite`. `kubectl annotate` refuses to replace an
 annotation that is there, and an annotation that is there is a request
@@ -566,12 +670,13 @@ removes the annotation and runs nothing.
 If meshi stops while an operation runs (an upgrade, a new leader, a
 crash), the annotation stays and the next leader takes the request up
 again. `refresh`, `inspect`, `acquire`, `accept`, `power-on`,
-`power-off`, `power-off-hard` and `set-rdns` simply run again: a second
-run does what the first did. Every other action is not sent a second time,
-since the first may have reached the ISP. A `reboot` or `reset` ends
-`Failed` with `interrupted: meshi stopped or lost its connection to
-the API server while the reboot ran, after it may have reached the
-provider; check the server and ask again if it is still needed`. An
+`power-off`, `power-off-hard`, `set-rdns`, `hold` and `release` simply
+run again: a second run does what the first did. Every other action is
+not sent a second time, since the first may have reached the ISP. A
+`reboot` or `reset` ends `Failed` with `interrupted: meshi stopped or
+lost its connection to the API server while the reboot ran, after it may
+have reached the provider; check the server and ask again if it is still
+needed`. An
 `acquire-rescue` goes on at the step it was at and looks at the server
 first. It never arms the rescue system or resets the server into it a
 second time where the first may have gone out. The reset back to the
@@ -706,12 +811,12 @@ Writing another request over the annotation (`kubectl annotate
 --overwrite`) cancels the same way; the new request runs once the
 cleanup ended.
 
-Cancelling through the UI or the API needs `hosts.operate`, and
-`hosts.update` too for `set-rdns`, `acquire-rescue` and `accept`: the
-action's own permission. It does
-not need `hosts.force`, also for a request that had `force`. The
-`api.write` audit event has the operation's `id` and `action`. Removing
-the annotation with kubectl bypasses meshi's authorization: whoever may
+Cancelling through the UI or the API needs `hosts.operate`, and the
+action's own permission: `hosts.update` for `set-rdns`, `accept`,
+`acquire-rescue` and `hold`, `hosts.install` for `release`. It does not
+need `hosts.force`, also for a request that had `force`. The `api.write`
+audit event has the operation's `id` and `action`. Removing the
+annotation with kubectl bypasses meshi's authorization: whoever may
 patch the host may cancel any operation on it.
 
 ## Reverse DNS
@@ -856,9 +961,10 @@ inspection reads the server itself.
    ([operations](#operations)). Or set `auto: true` in the account's
    inspection settings, and meshi inspects by itself every host that
    is listed, on, has an IPv4 address, has had its details read, has no
-   facts from an inspection yet, is not archived, is not claimed, has
-   no request waiting, is not kept `Pending` by its acquisition and
-   whose last inspection did not fail within the hour; the account's
+   facts from an inspection yet, is not archived, is not claimed, is
+   not [held](#held-hosts-and-release), has no request waiting, is not
+   kept `Pending` by its acquisition and whose last inspection did not
+   fail within the hour; the account's
    syncs ask for these inspections. With the account's
    [acquisition](#acquisition) on, meshi reads the same facts of each
    new host by itself, and more, whatever `auto` says.
@@ -1043,7 +1149,8 @@ $ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: applicatio
 ```
 
 It needs `hosts.operate` and `hosts.update` (`operator` has both). It
-does not run on a claimed host, whatever `force` says, nor on one the
+does not run on a claimed host or on a server [somebody left
+alone](#held-hosts-and-release), whatever `force` says, nor on one the
 account does not list. The account needs an SSH key, as the rescue
 system is armed with it. A Hetzner Cloud account also needs
 `passwordToNewHostKey`: Hetzner Cloud does not say which host key its
@@ -1106,7 +1213,7 @@ one found. It needs a note that says why, of 1 to 256 bytes, which goes
 into the host's history, its record (`status.acquisition.override`) and
 the audit log with who accepted it. So write no secret there. The host
 counts as acquired until an acquisition that someone asks for rules it
-out: it is `Available`, unless it is in maintenance, claimed or
+out: it is `Available`, unless it is in maintenance, held, claimed or
 `Missing`, or its details were not read yet.
 
 In the UI, press **Accept…** in the host's Acquisition panel. With the
@@ -1182,10 +1289,11 @@ curl -s -H "Authorization: Bearer $TOKEN" "$API/hosts?phase=Archived" | jq -r '.
 ```
 
 Archiving needs `hosts.update` (`operator` has it). It is refused
-(`409`) for a claimed host, a host with an operation request that is
-not done yet, a host that cleans up after an operation of several
-steps that was cancelled (`... is cleaning up after <action>; wait for
-it`), and a host that is archived already.
+(`409`) for a claimed host, a host with an operation request that is not
+done yet, a held host (`bob left worker-07 alone on 17 Dec: it is in
+use. Release it first`), a host that cleans up after an operation of
+several steps that was cancelled (`... is cleaning up after <action>;
+wait for it`), and a host that is archived already.
 
 Archiving does not cancel anything at the ISP. A Robot server you
 cancelled stays in Robot's listing, with the provider status
@@ -1244,7 +1352,8 @@ The API also records the host's price and date in the archive, and the
 Every host has a history in `status.history`: when it was discovered,
 its phase changes, when it went missing and was listed again, the
 operations people asked for (who, and how they ended), and when it was
-archived and restored. An acquisition leaves an entry whoever asked for
+archived and restored. A hold and a release are operations people asked
+for, with who and why. An acquisition leaves an entry whoever asked for
 it. meshi's own successful refreshes and inspections leave none, and of
 meshi's own operations that fail only the first of a run of failures of
 the same action does. An accept's entry has its note. It keeps the last
@@ -1265,28 +1374,30 @@ $ kubectl delete mhost robot-main-2345682
 $ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" "$API/hosts/default/robot-main-2345682"
 ```
 
-The API refuses to delete a `Claimed` host (`409`); kubectl does not
-check, so do not delete claimed hosts with it. The API also refuses to
-delete a host while an operation of several steps is under way on it,
-or requested of it: cancel the operation and wait for its cleanup, or
-wait for it to end; a cleanup under way cannot be cancelled, only
-waited for. The cleanup needs the host; a kubectl delete of the
-host stops it where it is. Deleting needs `hosts.delete` (`admin`),
-also for an archived host. To keep a record of a server you gave up,
+The API refuses to delete a `Claimed` or a held host (`409`); kubectl
+does not check, so do not delete those with it. The API also refuses to
+delete a host while an operation of several steps is under way on it, or
+requested of it: cancel the operation and wait for its cleanup, or wait
+for it to end; a cleanup under way cannot be cancelled, only waited for.
+The cleanup needs the host; a kubectl delete of the host stops it where
+it is. Deleting needs `hosts.delete` (`admin`), also for an archived
+host. To keep a record of a server you gave up,
 [archive](#archiving-a-host) its host instead.
 
 If the account still lists the server, the next sync creates the host
 again, as a new object: `Pending` until its details are read and, where
 the account's [acquisition](#acquisition) is on, until it is acquired or
 accepted again. It comes without what you had given it (labels,
-description, maintenance, your price and date), its last operation, its
-acquisition record (an acceptance with it) and its recorded SSH host
-key. meshi has no setting that leaves single servers of an account out
-of the inventory. To keep a server out of clusters, put its host in
+description, maintenance, a hold, your price and date), its last
+operation, its acquisition record (an acceptance with it) and its
+recorded SSH host key. meshi has no setting that leaves single servers
+of an account out of the inventory. To keep a server out of clusters,
+[leave it alone](#held-hosts-and-release) or put its host in
 [maintenance](#maintenance) instead of deleting it.
 
 Deleting an account deletes all of its hosts but the archived ones
-([concepts](concepts.md#ownership-and-deletion)).
+([concepts](concepts.md#ownership-and-deletion)). The API refuses it
+while one of them is claimed or held.
 
 ## See also
 

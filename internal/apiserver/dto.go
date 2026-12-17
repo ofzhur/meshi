@@ -69,6 +69,9 @@ type Host struct {
 	Acquisition HostAcquisition `json:"acquisition"`
 	// Archive is the host's archive; null when it is not archived.
 	Archive *HostArchive `json:"archive"`
+	// Hold is who holds the host as it is, and why; null when nobody
+	// does.
+	Hold *HostHold `json:"hold"`
 	// HistoryAt is the time of the last entry of the host's history
 	// (status.history); null without one. A new entry changes it, so a
 	// watcher of hosts, whose events carry no history, knows to read the
@@ -92,6 +95,20 @@ type HostArchive struct {
 	// Price, else the effective date now. null without either.
 	Since       *string `json:"since"`
 	SinceSource string  `json:"sinceSource"`
+}
+
+// HostHold is a host's spec.hold.
+type HostHold struct {
+	// Reason is InUse (a person left the server alone), Install (it runs
+	// a system installed on it outside a cluster) or one a later meshi
+	// wrote.
+	Reason string `json:"reason"`
+	// OperationID, By and Note are "" and At is null for what a hold set
+	// with kubectl leaves out.
+	OperationID string     `json:"operationID"`
+	By          string     `json:"by"`
+	At          *time.Time `json:"at"`
+	Note        string     `json:"note"`
 }
 
 // HostDetail is a Host with what only its own page shows.
@@ -381,6 +398,7 @@ func NewHost(h *v1alpha1.MeshiHost) Host {
 		LastOperation:  hostOperation(h),
 		Acquisition:    newHostAcquisition(h),
 		Archive:        newArchive(h),
+		Hold:           newHold(h),
 		Conditions:     newConditions(st.Conditions),
 		CreatedAt:      h.CreationTimestamp.UTC(),
 	}
@@ -400,6 +418,15 @@ func NewHost(h *v1alpha1.MeshiHost) Host {
 		out.Since = &since
 	}
 	return out
+}
+
+// newHold converts a host's spec.hold; nil when nobody holds it.
+func newHold(h *v1alpha1.MeshiHost) *HostHold {
+	hold := h.Spec.Hold
+	if hold == nil {
+		return nil
+	}
+	return &HostHold{Reason: hold.Reason, OperationID: hold.OperationID, By: hold.By, At: timePtr(hold.At), Note: hold.Note}
 }
 
 // newArchive converts a host's spec.archive; nil when it is not archived.

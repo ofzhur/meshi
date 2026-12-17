@@ -80,7 +80,7 @@ Each route needs a permission. Roles hold permissions per namespace
 | Role | Permissions |
 |---|---|
 | `viewer` | `inventory.read` |
-| `operator` | `viewer`'s, `hosts.operate`, `hosts.update`, `accounts.sync` |
+| `operator` | `viewer`'s, `hosts.operate`, `hosts.update`, `accounts.sync`, `hosts.install` |
 | `admin` | `operator`'s, `hosts.force`, `hosts.delete`, `accounts.write` |
 | `user-admin` | `access.read`, `access.manage`; in all namespaces only |
 
@@ -93,8 +93,9 @@ Each route needs a permission. Roles hold permissions per namespace
   it in some namespace, and the handler checks the rest:
   `accounts.write` in the namespace of a new account or OS profile,
   `hosts.force` for a forced action, `hosts.update` for an action that
-  changes a setting at the ISP (`set-rdns`, `acquire-rescue`) or takes a
-  host as it is (`accept`).
+  changes a setting at the ISP (`set-rdns`, `acquire-rescue`), takes a
+  host as it is (`accept`) or leaves a server alone (`hold`),
+  `hosts.install` for one that frees a held host (`release`).
 - Lists, the summary and the event stream hold only the namespaces
   where the caller holds `inventory.read`. `?namespace=` of a namespace
   the caller cannot read finds nothing.
@@ -140,7 +141,7 @@ A `401` carries `WWW-Authenticate: Bearer realm="meshi"`; a `429` and a
 | 403 | `forbidden`, `escalation`, `self_grant`, `csrf_header_missing` |
 | 404 | `not_found` |
 | 405 | `method_not_allowed` (a known path, another method; `Allow` names the methods it takes) |
-| 409 | `conflict` (already exists, an operation request is not done, a host is claimed, a host is archived (or, to restore it, is not), the account is paused or missing, the Secret is not meshi's, a stale `resourceVersion`, a binding of `auth.yaml`), `last_user_admin` |
+| 409 | `conflict` (already exists, an operation request is not done, a host is claimed or held (or, to release it, is not held), a host is archived (or, to restore it, is not), the account is paused or missing, the Secret is not meshi's, a stale `resourceVersion`, a binding of `auth.yaml`), `last_user_admin` |
 | 421 | `misdirected_host` |
 | 422 | `invalid` (validation: the message names the field), `unknown_user`, `password_policy` |
 | 429 | `too_many_failures`, `too_many_streams` |
@@ -223,6 +224,7 @@ session routes); unknown JSON fields are `400`.
   },
   "acquisition": {"state": "acquired", "message": "every check passed"},
   "archive": null,
+  "hold": null,
   "historyAt": "2026-12-12T10:01:04Z",
   "conditions": [
     {"type": "Listed", "status": "True", "reason": "Listed", "message": "", "lastTransitionTime": "2026-12-01T09:00:00Z"}
@@ -238,8 +240,8 @@ session routes); unknown JSON fields are `400`.
   accounts and change at the ISP. The UI names a host by `serverName`,
   or by `name` where `serverName` is empty.
 - `hardware`, `price`, `providerPrice`, `consumer`, `since`,
-  `lastOperation`, `archive`, the times other than `createdAt` are
-  `null` when unknown; strings are `""`, lists `[]`, maps `{}` (never
+  `lastOperation`, `archive`, `hold`, the times other than `createdAt`
+  are `null` when unknown; strings are `""`, lists `[]`, maps `{}` (never
   `null`).
 - `price` is the price that counts: the one set by hand (`spec.price`,
   `source` `manual`) where there is one, else the provider's (`source`
@@ -272,14 +274,29 @@ session routes); unknown JSON fields are `400`.
 
   `price` and `since` are the host's as it was archived. An archive
   written with kubectl without them shows the host's current ones.
+- `hold` is `null` unless somebody holds the host as it is
+  ([held hosts](hosts.md#held-hosts-and-release)):
+
+  ```json
+  {"reason": "InUse", "operationID": "0b4c9d27a1e65f38", "by": "user:bob",
+   "at": "2026-12-12T11:00:00Z", "note": "runs the old shop"}
+  ```
+
+  `reason` is `InUse` (a person left the server alone), `Install` (the
+  server runs a system installed on it outside a cluster; meshi writes
+  none yet) or one a later release adds: show a reason you do not know as
+  a hold like any other. `operationID`, `by` and `note` are `""`, and
+  `at` is `null`, where a hold written with kubectl leaves them out. A
+  `Missing` host may be held too: ask `hold`, not `phase`, whether a host
+  is.
 - `lastOperation` is the last operation asked of the host. A request
   the host controller has not taken up yet shows here at once, as
   `Pending` ([actions](#hosts)), although the host's
   `status.lastOperation` still holds the operation before it. While an
   operation of several steps is under way, forward or cleaning up, it
   shows that operation, not a request written meanwhile.
-- `phase`: `Archived`, `Missing`, `Claimed`, `Maintenance`, `Pending`,
-  `Available` ([phase](reference.md#phase)).
+- `phase`: `Archived`, `Missing`, `Claimed`, `Held`, `Maintenance`,
+  `Pending`, `Available` ([phase](reference.md#phase)).
 - `acquisition` is the host's condition `Acquired`
   ([acquisition](concepts.md#acquisition)), `message` why. With the
   `state` `waiting`, `inProgress`, `failed` or `ruledOut` the host stays
@@ -574,7 +591,7 @@ Any principal.
 
 ```json
 {
-  "hosts": {"total": 20, "byPhase": {"Available": 15, "Pending": 1, "Maintenance": 2, "Claimed": 0, "Missing": 2},
+  "hosts": {"total": 20, "byPhase": {"Available": 15, "Pending": 1, "Maintenance": 1, "Held": 1, "Claimed": 0, "Missing": 2},
             "byProvider": {"hetzner-robot": 12, "hetzner-cloud": 8},
             "byLocation": {"fsn1-dc14": 5}, "byPower": {"on": 18, "off": 2, "unknown": 0},
             "byAcquisition": {"waiting": 1, "inProgress": 0, "failed": 0, "ruledOut": 0}, "unpriced": 3,
@@ -610,7 +627,7 @@ that one; one the caller cannot read counts nothing).
 | `POST /api/v1/accounts` | `accounts.write` | AccountCreate | `201` Account |
 | `GET /api/v1/accounts/{namespace}/{name}` | `inventory.read` | | Account |
 | `PATCH /api/v1/accounts/{namespace}/{name}` | `accounts.write` | AccountPatch | Account |
-| `DELETE /api/v1/accounts/{namespace}/{name}` | `accounts.write` | | `204`; its hosts go with it, archived ones stay; `409` when one is claimed, or while one of them, archived ones included, has an operation of several steps under way or requested |
+| `DELETE /api/v1/accounts/{namespace}/{name}` | `accounts.write` | | `204`; its hosts go with it, archived ones stay; `409` when one is claimed or held, or while one of them, archived ones included, has an operation of several steps under way or requested |
 | `POST /api/v1/accounts/{namespace}/{name}/sync` | `accounts.sync` | | `202` Account; sets the sync-requested annotation |
 | `POST /api/v1/accounts/{namespace}/{name}/ssh-key` | `accounts.write` | | Account; a new SSH key meshi makes ([below](#a-new-ssh-key)) |
 
@@ -742,10 +759,11 @@ acquire-rescue under way on robot-main-2345678; wait for it or cancel
 it`): the rescue system is armed with the key.
 
 Deleting an account deletes its hosts but the archived ones, so it is
-`409` while one of them is claimed (`consumerRef`), as deleting the
-claimed host itself is. Archived hosts stay: they have no owner. The
-API first removes the account's owner reference from an archived host
-that still has one (archived with kubectl a moment before).
+`409` while one of them is claimed (`consumerRef`) or held
+(`spec.hold`), as deleting such a host itself is. Archived hosts stay:
+they have no owner. The API first removes the account's owner reference
+from an archived host that still has one (archived with kubectl a moment
+before).
 
 #### A new SSH key
 
@@ -861,9 +879,9 @@ unavailable` when the storage cannot be read.
 | `GET /api/v1/hosts?namespace=&account=&phase=&provider=&location=&power=&acquisition=&q=&selector=` | `inventory.read` | | `{"items": [Host], "total": n}` |
 | `GET /api/v1/hosts/{namespace}/{name}` | `inventory.read` | | HostDetail |
 | `PATCH /api/v1/hosts/{namespace}/{name}` | `hosts.update` | HostPatch | HostDetail |
-| `DELETE /api/v1/hosts/{namespace}/{name}` | `hosts.delete` | | `204`; `409` when claimed, or while an operation of several steps is under way or requested |
-| `POST /api/v1/hosts/{namespace}/{name}/actions` | `hosts.operate`; `hosts.update` too for `set-rdns`, `acquire-rescue` and `accept`; `hosts.force` too with `force` | Action | `202` `{"operation": Operation}` |
-| `DELETE /api/v1/hosts/{namespace}/{name}/actions/{id}` | `hosts.operate`; and what the action needs besides (`hosts.update` for `set-rdns`, `acquire-rescue` and `accept`) | | `202` `{"operation": Operation}`, as it stood; `404` when the host has no request of that ID; `409` for a cleanup, or a running operation of one step |
+| `DELETE /api/v1/hosts/{namespace}/{name}` | `hosts.delete` | | `204`; `409` when claimed or held, or while an operation of several steps is under way or requested |
+| `POST /api/v1/hosts/{namespace}/{name}/actions` | `hosts.operate`; `hosts.update` too for `set-rdns`, `accept`, `acquire-rescue` and `hold`; `hosts.install` too for `release`; `hosts.force` too with `force` | Action | `202` `{"operation": Operation}` |
+| `DELETE /api/v1/hosts/{namespace}/{name}/actions/{id}` | `hosts.operate`; and what the action needs besides (`hosts.update` for `set-rdns`, `accept`, `acquire-rescue` and `hold`, `hosts.install` for `release`) | | `202` `{"operation": Operation}`, as it stood; `404` when the host has no request of that ID; `409` for a cleanup, or a running operation of one step |
 | `POST /api/v1/hosts/{namespace}/{name}/archive` | `hosts.update` | `{"reason": "..."}`, optional | HostDetail |
 | `DELETE /api/v1/hosts/{namespace}/{name}/archive` | `hosts.update` | | HostDetail |
 
@@ -936,9 +954,11 @@ locked to the host's `resourceVersion`: a host that changed meanwhile
 is read again and checked again. The `api.write` audit event has the
 reason as its `reason`. It answers:
 
-- `409` when the host is claimed, has an operation request that is not
-  done yet, cleans up after an operation of several steps (`... is
-  cleaning up after <action>; wait for it`), or is archived already,
+- `409` when the host is claimed, is held (`bob left worker-07 alone on
+  12 Dec: it is in use. Release it first`), has an operation request
+  that is not done yet, cleans up after an operation of several steps
+  (`... is cleaning up after <action>; wait for it`), or is archived
+  already,
 - `422` when the reason is too long,
 - `500` when the cluster's MeshiHost CRD is older than meshi and does
   not know `spec.archive` (upgrade the CRDs).
@@ -963,16 +983,24 @@ Action:
 {"action": "set-rdns", "params": {"ip": "192.0.2.17", "name": "mail.example.com"}}
 {"action": "accept", "params": {"note": "hardware RAID, both drives are there"}}
 {"action": "acquire-rescue", "confirm": "robot-main-2345678"}
+{"action": "hold", "params": {"note": "runs the old shop"}}
+{"action": "release"}
 ```
 
 `action` is one of `refresh`, `inspect`, `acquire`, `acquire-rescue`,
 `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset`,
-`set-rdns` ([what each does](hosts.md#what-each-action-does)). `params`
-are the action's parameters, strings by name; only `set-rdns` and
-`accept` take any. `accept` takes:
+`set-rdns`, `hold`, `release`
+([what each does](hosts.md#what-each-action-does)). `params` are the
+action's parameters, strings by name; only `set-rdns`, `accept` and
+`hold` take any. `accept` takes:
 
 - `note`: why the host is taken as it is, one line of 1 to 256 bytes;
   spaces around it are dropped.
+
+`hold` takes:
+
+- `note`: why the server is left alone, one line of at most 256 bytes;
+  spaces around it are dropped. It may be `""` or left out.
 
 `set-rdns` takes:
 
@@ -1001,28 +1029,36 @@ operation as `Pending`. Its `api.write` audit event has the `action`,
 not. A caller without `hosts.operate` is refused before the body is
 read: that event has only the method, path and status. It answers:
 
-- `403` for `set-rdns`, `acquire-rescue` and `accept` when the caller
-  lacks `hosts.update` in the host's namespace, and with `force` when it
-  lacks `hosts.force`,
+- `403` for `set-rdns`, `accept`, `acquire-rescue` and `hold` when the
+  caller lacks `hosts.update` in the host's namespace, for `release`
+  when it lacks `hosts.install`, and with `force` when it lacks
+  `hosts.force`,
 - `422` for an `acquire-rescue` whose `confirm` is missing or is not the
   host's name (`confirm: type the host's name to confirm
   (robot-main-2345678)`),
 - `422` for `params` the action does not take (any for an action other
-  than `set-rdns` and `accept`, or other names than theirs), a missing
-  one, or one the action refuses (`params.name: "worker_1.example.com"
-  is no host name: ...`), and for an `ip` that is not one of the host's
-  public addresses,
+  than `set-rdns`, `accept` and `hold`, or other names than theirs), a
+  missing one, or one the action refuses (`params.name:
+  "worker_1.example.com" is no host name: ...`), and for an `ip` that is
+  not one of the host's public addresses,
 - `409` when the host has an operation request that is not done yet
   (the annotation is there),
 - `409` while the host cleans up after an operation of several steps
   (`... is cleaning up after <action>; wait for it`),
 - `409` when the host is archived,
 - `409` for a power action on a claimed host without `force`, and for an
-  `acquire-rescue` on a claimed host, whatever `force` says,
+  `acquire-rescue` on a claimed host or on a server somebody left alone
+  (`hold`), whatever `force` says,
 - `409` for `acquire-rescue` when the account does not list the host's
   server (`Missing`),
 - `409` for `accept` unless the host's acquisition is `waiting`,
   `failed` or `ruledOut` (`... needs no accept: it is acquired`),
+- `409` for `hold` on a claimed host (`worker-07 is claimed by
+  meshimachine default/md-0-abc: what is on it is the cluster's`) and on
+  one that is held (`bob left worker-07 alone on 12 Dec: it is in use`),
+- `409` for `release` on a host that is not held (`worker-07 is not
+  held`, and where its history knows who released it last `: bob released
+  it on 12 Dec`),
 - `409` when the host's account does not exist (`... is not there;
   nothing can run its operations`),
 - `422` for `acquire-rescue` when the account has no SSH key, when it is
@@ -1034,6 +1070,13 @@ read: that event has only the method, path and status. It answers:
   for `acquire-rescue`, `rdns` for `set-rdns`); an account that has not
   synced yet has no capabilities, and then the host controller checks,
 - `409` when the account is paused.
+
+`hold` and `release` change only the host. What is said above of the
+account does not stop them: they also run while it is paused, and when it
+is not there. While any operation of the host is requested or under way,
+they are `409` with `an operation is under way on worker-07: cancel it or
+wait for it (inspect, asked for by alice)`. They ask for no confirmation
+of their own: a client shows its user first whose hold a release ends.
 
 Operation:
 
@@ -1068,19 +1111,18 @@ request only once the controller takes it up. A `refresh`, power or
 `DELETE .../actions/{id}` cancels the operation of that ID: it removes
 the request from the annotation, with a patch locked to the host it
 read, after the action's own permission checks: `hosts.operate`, and
-`hosts.update` too for `set-rdns`, `acquire-rescue` and `accept` (`403`
-otherwise). It
-does not need `hosts.force`, also for a request that had `force`. A
-request the controller holds `Pending` ends `Failed` (`cancelled: ...`);
-one it never took up is gone, and `lastOperation` shows the operation
-before it again. An operation of several steps stops after the step
-under way and runs its cleanup, then ends `Failed`. It answers `202`
-with the operation as it stood; `404` when the host has no request of
-that ID; `409` when that operation is cleaning up (`... its cleanup
-cannot be cancelled`), or is an operation of one step that runs
-(`<action> is running and runs to its end`). Its `api.write` audit event
-has the `id` and the `action`. Removing the annotation with kubectl does
-the same without meshi's permission checks.
+`hosts.update` too for `set-rdns`, `accept`, `acquire-rescue` and
+`hold`, `hosts.install` for `release` (`403` otherwise). It does not
+need `hosts.force`, also for a request that had `force`. A request the controller holds `Pending`
+ends `Failed` (`cancelled: ...`); one it never took up is gone, and
+`lastOperation` shows the operation before it again. An operation of
+several steps stops after the step under way and runs its cleanup, then
+ends `Failed`. It answers `202` with the operation as it stood; `404`
+when the host has no request of that ID; `409` when that operation is
+cleaning up (`... its cleanup cannot be cancelled`), or is an operation
+of one step that runs (`<action> is running and runs to its end`). Its
+`api.write` audit event has the `id` and the `action`. Removing the
+annotation with kubectl does the same without meshi's permission checks.
 
 Deleting a host, or its account, is `409` while an operation of
 several steps is under way on the host, or requested of it, its
@@ -1089,6 +1131,11 @@ the host page, or remove the meshi.zhurko.de/operation annotation) and
 wait for its cleanup, or wait for it to end`. For an account, every
 host whose `spec.accountRef` names it counts, archived ones too, as
 the cache had them a moment before.
+
+Both are `409` while the host, or one of the account's hosts, is held:
+`bob left worker-07 alone on 12 Dec: it is in use. Release it first`; for
+an account, `meshiaccount default/robot-main cannot be deleted while one
+of its hosts is held: ` comes before it.
 
 ### `GET /api/v1/events`
 
@@ -1250,7 +1297,8 @@ Session:
               "createdAt": "2026-12-12T09:00:00Z", "lastActivityAt": "2026-12-12T10:00:00Z",
               "idleExpiresAt": "2026-12-12T10:15:00Z", "expiresAt": "2026-12-12T17:00:00Z",
               "address": "198.51.100.7", "current": true},
-  "permissions": {"team-a": ["inventory.read", "hosts.operate", "hosts.update", "accounts.sync"]},
+  "permissions": {"team-a": ["inventory.read", "hosts.operate", "hosts.update", "accounts.sync",
+                             "hosts.install"]},
   "roles": [{"role": "operator", "namespaces": ["team-a"], "bindings": ["team-a-operators"]}]
 }
 ```

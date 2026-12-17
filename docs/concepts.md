@@ -105,6 +105,10 @@ The spec is intent, the status is observation:
   ([your price and your date](hosts.md#your-price-and-your-date)).
   `spec.archive` archives a server you gave up
   ([archiving a host](hosts.md#archiving-a-host)).
+- `spec.hold` says that the server is left alone, and by whom: nothing is
+  installed on it and no cluster claims it until someone releases it
+  ([held hosts](hosts.md#held-hosts-and-release)). The host controller
+  writes it when somebody asks for `hold`, and removes it for `release`.
 - `spec.consumerRef` belongs to the provisioning controller of
   [step 2](#step-2-hosts-for-clusters).
 - `status` is meshi's: what the provider's listing says (server name,
@@ -222,7 +226,7 @@ states](#operation-states)).
 
 A host's phase says where it is in its life in the inventory. meshi
 computes it; you change it only through what it is computed from
-(`spec.maintenance`, `spec.archive`, the host's
+(`spec.maintenance`, `spec.hold`, `spec.archive`, the host's
 [acquisition](#acquisition), and in step 2 `spec.consumerRef`).
 
 ```mermaid
@@ -235,6 +239,8 @@ stateDiagram-v2
   Available --> Maintenance: maintenance on
   Maintenance --> Available: maintenance off
   Maintenance --> Pending: maintenance off, details never read or not acquired
+  Available --> Held: left alone
+  Held --> Available: released
   Available --> Claimed: consumerRef set (step 2)
   Claimed --> Available: consumerRef cleared
   Pending --> Missing: not listed
@@ -249,17 +255,19 @@ stateDiagram-v2
   Archived --> Missing: restored, not listed
 ```
 
-Every phase but `Claimed` can be archived; the diagram shows the two
-usual ones. A restored host takes whatever phase the rest says. "And
-acquired or accepted" and "ruled out" are for accounts whose
-acquisition is on; without it a host is `Available` once its details
-were read.
+Every phase but `Claimed` and `Held` can be archived, and a host that is
+`Pending`, `Missing` or in `Maintenance` can be left alone as well; the
+diagram shows the usual ones. A restored or released host takes whatever
+phase the rest says. "And acquired or accepted" and "ruled out" are for
+accounts whose acquisition is on; without it a host is `Available` once
+its details were read.
 
 | Phase | Means | Entered when | Left when |
 |---|---|---|---|
-| `Pending` | listed, details not read yet; or not acquired yet, on an account whose acquisition is on | the sync worker creates the host; an acquisition a person asked for rules an `Available` host out; a host that is not acquired comes out of maintenance, is released, listed again or restored | the first `refresh` succeeded (`status.detailsUpdated` is set) and, with the account's acquisition on, the host is acquired or accepted, or acquisition is turned off; maintenance is turned on, a listing lacks it, or a person archives it |
-| `Available` | listed and described, and acquired where the account asks for it; free to be provisioned | the first refresh succeeded, with acquisition on the host is also acquired or accepted; maintenance is turned off; a consumer releases the host; a missing host is listed again; the host is restored | maintenance is turned on, the host is claimed, an acquisition rules it out, a listing lacks it, or a person archives it |
-| `Maintenance` | taken out of provisioning by an operator | you set `spec.maintenance: true`; the host is restored | you set it to `false`, a listing lacks it, or a person archives it |
+| `Pending` | listed, details not read yet; or not acquired yet, on an account whose acquisition is on | the sync worker creates the host; an acquisition a person asked for rules an `Available` host out; a host that is not acquired comes out of maintenance, is released, listed again or restored | the first `refresh` succeeded (`status.detailsUpdated` is set) and, with the account's acquisition on, the host is acquired or accepted, or acquisition is turned off; maintenance is turned on, a person leaves the server alone or archives the host, or a listing lacks it |
+| `Available` | listed and described, and acquired where the account asks for it; free to be provisioned | the first refresh succeeded, with acquisition on the host is also acquired or accepted; maintenance is turned off; a person or a consumer releases the host; a missing host is listed again; the host is restored | maintenance is turned on, a person leaves the server alone or archives the host, the host is claimed, an acquisition rules it out, or a listing lacks it |
+| `Maintenance` | taken out of provisioning by an operator | you set `spec.maintenance: true`; the host is restored or released | you set it to `false`, a person leaves the server alone or archives the host, or a listing lacks it |
+| `Held` | a person left the server alone: nothing is installed on it, and no cluster claims it | somebody asks for `hold` (`spec.hold` is set); a held host is listed again | somebody releases it (`spec.hold` is removed), or a listing lacks it |
 | `Claimed` | a consumer (in step 2 a `MeshiMachine`) holds the host | `spec.consumerRef` is set | `spec.consumerRef` is cleared, or a listing lacks it |
 | `Missing` | the account's last successful listing did not have the server | a successful sync does not list it (`Listed=False`); the host is restored | a later sync lists it again, you archive or delete the host |
 | `Archived` | a person decommissioned the server; counted nowhere, no operations | `spec.archive` is set | `spec.archive` is removed (restore) |
@@ -269,14 +277,16 @@ The phase is the first of these that applies:
 1. `Archived` when `spec.archive` is set;
 2. `Missing` when condition `Listed` is `False`;
 3. `Claimed` when `spec.consumerRef` is set;
-4. `Maintenance` when `spec.maintenance` is true;
-5. `Pending` when the details were never read, or when condition
+4. `Held` when `spec.hold` is set;
+5. `Maintenance` when `spec.maintenance` is true;
+6. `Pending` when the details were never read, or when condition
    `Acquired` is `False`;
-6. `Available` otherwise.
+7. `Available` otherwise.
 
 So a host that is listed again returns to whatever the rest says
-(`Maintenance` if you had put it in maintenance), maintenance on a
-claimed host leaves it `Claimed`, and maintenance on a host that was
+(`Maintenance` if you had put it in maintenance, `Held` if the server
+was left alone), maintenance on a claimed or held host leaves it
+`Claimed` or `Held`, and maintenance on a host that was
 never described, or that is not acquired, is `Maintenance`, then
 `Pending` again when you turn it off. Only a successful listing makes a
 host `Missing`: a sync that fails leaves every host as it was.
@@ -310,7 +320,7 @@ Condition `Acquired` says where a host is, and its message says why:
 | `RuledOut` | `False` | the last acquisition found something wrong: a disk that fails its health check, fewer disks or less memory than the provider names |
 
 With `False` the host is `Pending`, unless it is archived, missing,
-claimed or in maintenance.
+claimed, held or in maintenance.
 
 - Accounts added in the UI or through the API have acquisition on
   unless you say otherwise (`--acquisition-for-new-accounts`). Accounts
@@ -319,8 +329,8 @@ claimed or in maintenance.
   before meshi had acquisitions.
 - Turning it on takes nothing away: a host that is `Available` at that
   moment stays so. Every other host of the account waits for its
-  acquisition, a claimed one or one in maintenance until it is released
-  or out of maintenance.
+  acquisition, a claimed or held one or one in maintenance until it is
+  released or out of maintenance.
 - Turning it off makes the hosts that waited, failed or were ruled out
   `Available`. The records of the acquisitions stay.
 - A host that is `Available` leaves that phase only when an acquisition
@@ -341,7 +351,8 @@ is in [ISP accounts](accounts.md#acquisition).
 ## Operations
 
 Anything that changes a server, or reads more of it than the listing
-does, is an operation:
+does, is an operation, and so is what decides whether a server may be
+used (`accept`, `hold`, `release`):
 
 | Action | Does |
 |---|---|
@@ -356,6 +367,8 @@ does, is an operation:
 | `reboot` | asks the operating system to reboot (ACPI) |
 | `reset` | resets the server (hard) |
 | `set-rdns` | sets or removes the reverse DNS entry of one of the server's addresses at the ISP; takes the parameters `ip` and `name` |
+| `hold` | leaves the server alone: the host is `Held`, and nothing is installed on it and no cluster claims it until someone releases it; takes the parameter `note`, why, which may be left out; asks neither the server nor the provider anything |
+| `release` | ends the hold; the server and its disks stay as they are; asks neither the server nor the provider anything |
 
 What each does per provider, and when it is refused, is in
 [hosts](hosts.md#operations).
@@ -371,8 +384,8 @@ object, into the host's `meshi.zhurko.de/operation` annotation:
 
 An action that takes parameters has them in `params`, plain strings
 that are never secrets (`{"ip": "192.0.2.17", "name":
-"mail.example.com"}` for `set-rdns`, `{"note": "..."}` for `accept`);
-the other actions take none.
+"mail.example.com"}` for `set-rdns`, `{"note": "..."}` for `accept` and
+`hold`, which may leave it out); the other actions take none.
 
 The UI, the API and `kubectl annotate` all do this. Through the UI or
 the API, `requestedBy` is the name of who asked: `token:admin` for the
@@ -405,7 +418,7 @@ stateDiagram-v2
 
 | State | Means |
 |---|---|
-| `Pending` | asked for, not started. The API answers a request with it, and shows it as the host's `lastOperation` at once; the host's `status.lastOperation` shows the request once the host controller takes it up (until then the operation before it). A request on a paused account waits in it, with a message saying so, until the account is resumed; a `refresh`, power or `set-rdns` operation that hit the ISP's rate limit, or an `acquire` that has to ask the provider for the hardware, waits in it for 5 minutes and runs again. |
+| `Pending` | asked for, not started. The API answers a request with it, and shows it as the host's `lastOperation` at once; the host's `status.lastOperation` shows the request once the host controller takes it up (until then the operation before it). A request on a paused account waits in it, with a message saying so, until the account is resumed, unless it is a `hold` or a `release`; a `refresh`, power or `set-rdns` operation that hit the ISP's rate limit, or an `acquire` that has to ask the provider for the hardware, waits in it for 5 minutes and runs again. |
 | `Running` | the host controller is running it; `startedAt` is set. An operation of several steps stays `Running` from its first step to its end: between its steps, while a step waits (to look again, or for the ISP's rate limit, which does not send it back to `Pending`), and through its cleanup. `step` says which step it is at, `progress` how far it got. |
 | `Succeeded` | it went through; `finishedAt` is set |
 | `Failed` | it did not go through, it was refused, or it was cancelled or interrupted; `message` says why. An operation of several steps that fails, runs out of time, is cancelled or whose host is archived runs its cleanup first, and its message ends with what the cleanup did. |
@@ -432,16 +445,16 @@ The rules:
 - **Restarts repeat what is safe to repeat.** If meshi stops while an
   operation runs (an upgrade, a new leader, a crash), the request is
   still there and the next leader takes it up: `refresh`, `inspect`,
-  `acquire`, `accept`, `power-on`, `power-off`, `power-off-hard` and
-  `set-rdns` run again, as a second run does no harm. Every other action
-  is not sent again: a `reboot` or `reset` may already have reached the
-  ISP, and a second one would reboot the server again. It ends `Failed`
-  with a message beginning `interrupted:`. Check the server and ask
-  again if it is still needed. An operation of several steps records
-  each step before it starts it, and resumes at that step: a step that
-  is safe to repeat runs again, a step that can check whether it went
-  through checks first, and a step that can do neither ends the
-  operation as interrupted and runs its cleanup. An `acquire-rescue`
+  `acquire`, `accept`, `power-on`, `power-off`, `power-off-hard`,
+  `set-rdns`, `hold` and `release` run again, as a second run does no
+  harm. Every other action is not sent again: a `reboot` or `reset` may
+  already have reached the ISP, and a second one would reboot the server
+  again. It ends `Failed` with a message beginning `interrupted:`. Check
+  the server and ask again if it is still needed. An operation of
+  several steps records each step before it starts it, and resumes at
+  that step: a step that is safe to repeat runs again, a step that can
+  check whether it went through checks first, and a step that can do
+  neither ends the operation as interrupted and runs its cleanup. An `acquire-rescue`
   records what it sends to the ISP before it goes out, and looks at the
   server before it sends anything again: a restart of meshi does not arm
   the rescue system a second time, nor repeat a reset that went through.
@@ -455,33 +468,39 @@ The rules:
   end, and a cleanup cannot be cancelled. Writing another request over
   the annotation with `--overwrite` cancels the same way; the new
   request runs after the cleanup.
-- **Paused accounts.** A paused account starts no operations: a
-  request waits in `Pending`. An acquisition that meshi asked for by
-  itself does not wait: it ends with `skipped: the account is paused`,
-  and meshi asks again once the account is resumed. An operation of
-  several steps that has started goes on to its end, or to its cleanup;
-  Cancel stops it.
-- **Checks.** The host's account must exist; a power action on a
-  `Claimed` host needs `force`; `inspect` and `acquire` need inspection
-  settings on the account and an IPv4 address on the host; `accept`
-  needs a host that waits for its acquisition, failed it or is ruled
-  out; `acquire-rescue` needs a host that is listed and not claimed,
-  whatever `force` says, an IPv4 address, the account's SSH key, on
-  Hetzner Cloud its `passwordToNewHostKey`, and the host's name to
-  confirm; `refresh` needs the provider's `describe` capability, the
-  power actions its `power` capability, `acquire-rescue` its `rescue`
-  and `power` capabilities and `set-rdns` its `rdns` capability
-  and one of the host's addresses; parameters must be those the action
-  takes. The API refuses such a request at once (all but the missing
-  IPv4 address of an `inspect` or `acquire`, which fails the login); a
-  request written with kubectl is checked by the host controller, all
-  but the name to confirm, and ends as `Failed` with a message.
+- **Paused accounts.** A paused account starts no operations: a request
+  waits in `Pending`. The exception is `hold` and `release`, which
+  change only the host: they run whether its account is paused or gone,
+  and on a host that is `Missing`. An acquisition that meshi asked for
+  by itself does not wait: it ends with `skipped: the account is
+  paused`, and meshi asks again once the account is resumed. An
+  operation of several steps that has started goes on to its end, or to
+  its cleanup; Cancel stops it.
+- **Checks.** The host's account must exist, except for `hold` and
+  `release`; a power action on a `Claimed` host needs `force`;
+  `inspect` and `acquire` need inspection settings on the account and an
+  IPv4 address on the host; `accept` needs a host that waits for its
+  acquisition, failed it or is ruled out; `acquire-rescue` needs a host
+  that is listed, not claimed and not left alone, whatever `force` says,
+  an IPv4 address, the account's SSH key, on Hetzner Cloud its
+  `passwordToNewHostKey`, and the host's name to confirm; `hold` needs a
+  host that is neither claimed nor held and has no other operation under
+  way, `release` a held one; `refresh` needs the provider's `describe`
+  capability, the power actions its `power` capability, `acquire-rescue`
+  its `rescue` and `power` capabilities and `set-rdns` its `rdns`
+  capability and one of the host's addresses; parameters must be those
+  the action takes. The API refuses such a request at once (all but the
+  missing IPv4 address of an `inspect` or `acquire`, which fails the
+  login); a request written with kubectl is checked by the host
+  controller, all but the name to confirm, and ends as `Failed` with a
+  message. A `release` of a host that is not held is the exception:
+  asked for with kubectl, it ends `Succeeded` and changes nothing.
 - **Permissions.** The API checks each action's permission:
-  `hosts.operate` for every action, and `hosts.update` too for
-  `set-rdns`, `acquire-rescue` and `accept`. Cancelling an operation
-  needs `hosts.operate` and the action's own permission (`hosts.update`
-  too for `set-rdns`, `acquire-rescue` and `accept`), not `hosts.force`,
-  also for a request that had `force`. A
+  `hosts.operate` for every action, `hosts.update` too for `set-rdns`,
+  `accept`, `acquire-rescue` and `hold`, and `hosts.install` too for
+  `release`. Cancelling an operation needs `hosts.operate` and the
+  action's own permission, not `hosts.force`, also for a request that
+  had `force`. A
   request written or removed with kubectl bypasses meshi's
   authorization: whoever may patch the host may ask for any action, and
   cancel any.
@@ -499,18 +518,19 @@ request waiting:
   the account's acquisition on, has them wait for their acquisition.
 - `inspect`, when the account's `spec.inspection.auto` is set, for a
   host that is listed, on, has an IPv4 address, has had its details
-  read, has no hardware from an inspection yet, is not claimed, is not
-  kept `Pending` by its acquisition, and whose last inspection did not
-  fail within the last hour. Each sync asks for the hosts that are due.
+  read, has no hardware from an inspection yet, is neither claimed nor
+  held, is not kept `Pending` by its acquisition, and whose last
+  inspection did not fail within the last hour. Each sync asks for the
+  hosts that are due.
 - `acquire`, when the account's `spec.acquisition.enabled` is set, for a
   host that waits for its acquisition, or whose last one failed more
   than an hour ago, and that is listed, on, has an IPv4 address and has
-  had its details read, is neither claimed nor in maintenance, and that
-  the account's SSH settings can reach. It runs read-only commands.
+  had its details read, is neither claimed, held nor in maintenance, and
+  that the account's SSH settings can reach. It runs read-only commands.
   The accounts take turns. Within an account, the hosts that wait for
   their first acquisition go first, the one first seen longest ago
-  before the others, then those whose last one failed. meshi acquires
-  at most 2 hosts of an account at a time
+  before the others, then those whose last one failed. meshi acquires at
+  most 2 hosts of an account at a time
   (`--max-automatic-operations-per-account`), and of all accounts
   together one fewer than `--max-concurrent-operations`, so that a
   person's request finds a worker, but at least 1: with
@@ -593,14 +613,14 @@ both: at every sync the account's value replaces the host's.
 
 ## Ownership and deletion
 
-- Every host but an archived one has an owner reference to its
-  account, as the account's controller. Deleting an account makes the
-  Kubernetes garbage collector delete its hosts. Archived hosts have
-  no owner and stay, with their record and history; the UI and the
-  API show their account as deleted. The API and the UI refuse to
-  delete an account while one of its hosts is claimed, or while one of
-  its hosts, archived ones included, has an operation of several steps
-  under way or requested (`409`); kubectl does not check.
+- Every host but an archived one has an owner reference to its account,
+  as the account's controller. Deleting an account makes the Kubernetes
+  garbage collector delete its hosts. Archived hosts have no owner and
+  stay, with their record and history; the UI and the API show their
+  account as deleted. The API and the UI refuse to delete an account
+  while one of its hosts is claimed or held, or while one of its hosts,
+  archived ones included, has an operation of several steps under way or
+  requested (`409`); kubectl does not check.
 - The Secrets the API or the UI created for an account
   (`<account>-credentials`, `<account>-ssh`, `<account>-ssh-password`, labeled
   `meshi.zhurko.de/managed-by: meshi` and `meshi.zhurko.de/account`)
@@ -612,10 +632,10 @@ both: at every sync the account's value replaces the host's.
 - Deleting a single host removes it from the inventory, nothing more.
   If its account still lists the server, the next sync creates the
   host again, as a new object: `Pending`, without your labels,
-  description and maintenance flag, its last operation and its
+  description, maintenance flag and hold, its last operation and its
   recorded SSH host key. The API and the UI refuse to delete a host
-  while it is claimed, or while an operation of several steps is under
-  way on it or requested (`409`); kubectl does not check. See
+  while it is claimed or held, or while an operation of several steps is
+  under way on it or requested (`409`); kubectl does not check. See
   [hosts](hosts.md#removing-a-host).
 - meshi puts no finalizers on its objects in step 1; deleting an
   account or a host is not held up by meshi.
@@ -629,6 +649,9 @@ both: at every sync the account's value replaces the host's.
 - **Switch power.** A sync only reads the power state. Power changes
   only on an operation request that someone made: a power action, or an
   `acquire-rescue`, which restarts the server twice.
+- **Leave a server alone, or release it.** Only people do, on an
+  operation request or with kubectl. meshi neither inspects nor acquires
+  a held host by itself.
 - **Change a server.** An inspection and an acquisition log in and run
   read-only commands: an inspection only on request or when the
   account's `auto` is set, an acquisition only on request or when the
@@ -707,9 +730,9 @@ that someone asked for, and only to undo what that operation started.
 Step 2 changes servers: it boots a host into a rescue system by itself,
 writes a new operating system over its disks and restarts it. It is
 planned to do that only to a host that a `MeshiMachine` of one of your
-clusters has claimed, and a host in maintenance is never claimed.
-Nothing of this is to run while the cluster is paused, and a host whose
-machine has gone is not to be released by itself.
+clusters has claimed, and a host that is held or in maintenance is never
+claimed. Nothing of this is to run while the cluster is paused, and a
+host whose machine has gone is not to be released by itself.
 
 ## Step 2: hosts for clusters
 
@@ -737,6 +760,9 @@ What this means for the inventory today:
   and `Claimed` hosts are not claimed either. With acquisition on, a
   host is `Available` only once meshi looked at the server, or somebody
   accepted it.
+- A held host is never claimed: Kubernetes refuses a `spec.consumerRef`
+  on a host with a `spec.hold`, and a hold on a claimed host, whoever
+  writes them ([held hosts](hosts.md#held-hosts-and-release)).
 - Power actions on a claimed host need `force`, and the API refuses to
   delete a claimed host, or an account with one.
 

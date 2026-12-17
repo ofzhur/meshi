@@ -87,7 +87,9 @@ type stepCode struct {
 	// may look again.
 	resume resumeRule
 	// once runs the step of an action of one step: the whole operation,
-	// as run, do and finish call it.
+	// as run, do and finish call it. The account of an action that
+	// changes only the host (v1alpha1.ActionInfo.HostOnly) is an empty
+	// one: nobody read it.
 	once func(r *HostReconciler, ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) outcome
 	// run runs a step of an action of several steps, or a cleanup step,
 	// within the step's limit.
@@ -129,6 +131,8 @@ var stepsTable = map[string]actionCode{
 	v1alpha1.ActionReboot:  oneStepCode(v1alpha1.ActionReboot, resumeNone, (*HostReconciler).runPower),
 	v1alpha1.ActionReset:   oneStepCode(v1alpha1.ActionReset, resumeNone, (*HostReconciler).runPower),
 	v1alpha1.ActionSetRDNS: oneStepCode(v1alpha1.ActionSetRDNS, resumeRepeat, (*HostReconciler).runSetRDNS),
+	v1alpha1.ActionHold:    oneStepCode(v1alpha1.ActionHold, resumeRepeat, (*HostReconciler).runHold),
+	v1alpha1.ActionRelease: oneStepCode(v1alpha1.ActionRelease, resumeRepeat, (*HostReconciler).runRelease),
 
 	v1alpha1.ActionAcquireRescue: acquireRescueCode,
 }

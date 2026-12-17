@@ -4,7 +4,7 @@
 
 import { expect, test } from '@playwright/test';
 import { ADMIN_TOKEN } from './env';
-import { monthlyEuros, openFirstHost, openHost, signIn, unpriced } from './helpers';
+import { filterHosts, hostLinks, monthlyEuros, openFirstHost, openHost, settled, signIn, unpriced } from './helpers';
 
 // Operations run against the fake Hetzner APIs in the background.
 const OPERATION_TIMEOUT = 45_000;
@@ -226,4 +226,65 @@ test('an acquisition through the rescue system asks for the typed name', async (
   } finally {
     expect((await request.patch(account, { headers, data: { inspection: null } })).ok()).toBe(true);
   }
+});
+
+test('a server left alone is Held: neither archived nor deleted, and only Release… ends it', async ({ page }) => {
+  // The dev server leaves nbg-backup-01 alone.
+  const held = { namespace: 'default', name: 'robot-demo-2345608' };
+  await page.goto('/');
+  await settled(page);
+  await filterHosts(page, 'Phase', 'Held');
+  await expect(hostLinks(page)).toHaveText(['nbg-backup-01']);
+  await expect(page.getByTestId('phase-badge')).toHaveText('Held');
+
+  await openHost(page, held);
+  await expect(page.getByTestId('phase-badge')).toHaveText('Held');
+  const banner = page.getByTestId('held-banner');
+  await expect(banner.getByTestId('hold-line')).toHaveText(/^dev-server, \d{1,2} [A-Z][a-z]{2}: it is in use$/);
+  await expect(banner.getByTestId('hold-note')).toHaveText('the backups of the old shop');
+  await expect(page.getByRole('button', { name: 'Archive…' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Delete from inventory' })).toBeDisabled();
+
+  // A look at the release, without one.
+  await banner.getByRole('button', { name: 'Release…' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Release nbg-backup-01?' });
+  await expect(dialog.getByTestId('release-hold')).toHaveText(/^dev-server left this server alone on .*: "the backups of the old shop"$/);
+  await expect(dialog.getByTestId('release-phase')).toContainText('Afterwards the host is Available');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
+  await page.reload();
+  await expect(page.getByTestId('phase-badge')).toHaveText('Held');
+
+  // Whoever restarts it reads first that somebody left it alone.
+  await page.getByRole('group', { name: 'Host actions' }).getByRole('button', { name: 'Reboot' }).click();
+  const reboot = page.getByRole('dialog', { name: 'Reboot nbg-backup-01?' });
+  await expect(reboot.getByTestId('held-sentence')).toContainText('dev-server left nbg-backup-01 alone');
+  await reboot.getByRole('button', { name: 'Cancel' }).click();
+  await expect(reboot).toBeHidden();
+});
+
+test('a server is left alone with a reason, and released', async ({ page }) => {
+  // nbg-db-01 is not used by the other tests of this file.
+  await openHost(page, { namespace: 'default', name: 'robot-demo-2345603' });
+  await expect(page.getByTestId('phase-badge')).toHaveText('Available', { timeout: OPERATION_TIMEOUT });
+  await page.getByRole('button', { name: 'More actions' }).click();
+  await page.getByRole('menuitem', { name: 'Leave this server alone…' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Leave nbg-db-01 alone?' });
+  await dialog.getByLabel('Why (optional)').fill('runs the old shop');
+  await dialog.getByRole('button', { name: 'Leave it alone' }).click();
+  await expect(dialog).toBeHidden();
+
+  const op = page.getByTestId('last-operation');
+  await expect(op).toHaveAttribute('data-state', 'Succeeded', { timeout: OPERATION_TIMEOUT });
+  await expect(page.getByTestId('operation-state')).toContainText('Leave alone');
+  await expect(page.getByTestId('phase-badge')).toHaveText('Held');
+  const banner = page.getByTestId('held-banner');
+  await expect(banner.getByTestId('hold-note')).toHaveText('runs the old shop');
+  await expect(page.getByRole('button', { name: 'Archive…' })).toBeDisabled();
+
+  await banner.getByRole('button', { name: 'Release…' }).click();
+  await page.getByRole('dialog', { name: 'Release nbg-db-01?' }).getByRole('button', { name: 'Release' }).click();
+  await expect(banner).toBeHidden({ timeout: OPERATION_TIMEOUT });
+  await expect(page.getByTestId('phase-badge')).toHaveText('Available');
+  await expect(page.getByRole('button', { name: 'Archive…' })).toBeEnabled();
 });

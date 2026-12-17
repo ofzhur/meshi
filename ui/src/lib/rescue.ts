@@ -6,6 +6,7 @@
 // through the rescue system").
 
 import type { Account, HostDetail } from '../api/types';
+import { heldRefusal } from './hold';
 
 /**
  * Whether the account's provider reports no host key for its rescue
@@ -25,6 +26,8 @@ export function rescueKeyUnreported(provider: string): boolean {
 export function rescueProblem(host: HostDetail, account: Account | undefined): string | null {
   const caps = host.accountCapabilities;
   if (host.phase === 'Claimed') return 'Never on a claimed host, also not with force';
+  // held after an install it can be: meshi knows what runs on it
+  if (host.hold && host.hold.reason !== 'Install') return heldRefusal(host) ?? null;
   if (host.phase === 'Missing') return 'The account does not list the server';
   if (caps.length > 0 && !(caps.includes('rescue') && caps.includes('power'))) {
     return "The account's provider has no rescue system meshi can start";

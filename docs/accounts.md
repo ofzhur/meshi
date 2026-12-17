@@ -530,9 +530,10 @@ While an account is paused:
 - no sync runs; `Synced` is `False` with the reason `Paused`;
 - its hosts stay as they are: nothing becomes `Missing`, and no host
   is acquired;
-- no operation starts: the API refuses new requests (`409`), and a
-  request made by annotation stays `Pending` with a message saying the
-  account is paused, until you resume it or [cancel
+- no operation starts but `hold` and `release`, which change only the
+  host: the API refuses other requests (`409`), and another request
+  made by annotation stays `Pending` with a message saying the account
+  is paused, until you resume it or [cancel
   it](hosts.md#cancelling-an-operation);
 - an operation of several steps that has started goes on to its end,
   or to its cleanup; Cancel on the host page stops it.
@@ -620,9 +621,12 @@ or **Delete** in the UI, or `DELETE /api/v1/accounts/default/robot-main`.
   lists). Restore one to count it again; restoring gives it the new
   account as its owner.
 - The UI and the API refuse (`409`) while one of the account's hosts is
-  claimed by a cluster (`consumerRef`); the message names the host and
-  its consumer. kubectl does not check: do not delete such an account
-  with it.
+  claimed by a cluster (`consumerRef`) or
+  [held](hosts.md#held-hosts-and-release); the message names the host
+  and its consumer, or who holds it. kubectl does not check: do not
+  delete such an account with it. Held hosts of an account that is
+  deleted with kubectl go with it, and come back with the account
+  without their holds.
 - They refuse too (`409`) while one of its hosts, archived ones
   included, has an operation of several steps under way or requested:
   its cleanup needs the account's credentials. Cancel the operation and
@@ -1063,7 +1067,7 @@ a refusal changes nothing.
   ([hosts](hosts.md#with-kubectl-annotate)).
 - **By itself**, with `auto: true`: meshi inspects every host of the
   account that is listed, on, has an IPv4 address, has had its details
-  read, has no facts from an inspection yet, is not archived, is not
+  read, has no facts from an inspection yet, is not archived, held or
   claimed by a cluster, is not kept `Pending` by its acquisition and has
   no operation request waiting. A host whose inspection failed is not
   tried again by itself within the hour. The account's syncs ask for
@@ -1194,9 +1198,9 @@ UI and the API off.
 
 **Turning it on.** Hosts that are `Available` at that moment stay so.
 Every other host waits for its acquisition: those that are `Pending`,
-and those claimed, in maintenance, archived or missing once they are
-released, out of maintenance, restored or listed again. New hosts wait
-from the start.
+and those claimed, [held](hosts.md#held-hosts-and-release), in
+maintenance, archived or missing once they are released, out of
+maintenance, restored or listed again. New hosts wait from the start.
 
 **Turning it off.** The hosts that waited, failed or were ruled out
 become `Available` with the sync that the change starts (on a paused

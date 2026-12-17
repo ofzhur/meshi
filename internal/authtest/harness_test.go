@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -38,6 +37,8 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/local/password"
 	"github.com/ofzhur/meshi/internal/fakehetzner"
 	"github.com/ofzhur/meshi/internal/manager"
+	"github.com/ofzhur/meshi/internal/testenv"
+	"github.com/ofzhur/meshi/internal/testport"
 )
 
 // pollEvery is how often eventually checks.
@@ -66,17 +67,6 @@ func eventuallyEvery(t testing.TB, what string, timeout, interval time.Duration,
 	}
 }
 
-// freeAddr is an address of 127.0.0.1 that nothing listens on.
-func freeAddr(t testing.TB) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	return l.Addr().String()
-}
-
 // randomString is n random lower-case letters and digits.
 func randomString(n int) string {
 	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
@@ -94,13 +84,16 @@ func randomString(n int) string {
 // many passwords, under -race.
 var cheapHash = password.Options{Argon2: &password.Argon2Params{Memory: 8, Time: 1, Threads: 1}}
 
-// installation is one meshi installation on the shared envtest: its own
+// installation is one meshi installation on the shared store: its own
 // system namespace, inventory namespaces, auth.yaml and shared tokens,
 // and the replicas that run with them. It keeps every secret value the
 // test handed out or saw, and every answer of meshi's API, and checks at
 // the end that no secret is where it must not be (checkLeaks).
 type installation struct {
 	t *testing.T
+	// cfg is the store the replicas use, and client a client of it.
+	cfg    *rest.Config
+	client client.Client
 	// ns is meshi's own namespace; inv the namespaces it watches.
 	ns  string
 	inv []string
@@ -139,6 +132,13 @@ var runs atomic.Int64
 // Hetzner APIs.
 func newInstallation(t *testing.T, ns string, inv ...string) *installation {
 	t.Helper()
+	return newInstallationOn(t, testCfg, testClient, ns, inv...)
+}
+
+// newInstallationOn is newInstallation on another store than the shared
+// one.
+func newInstallationOn(t *testing.T, cfg *rest.Config, c client.Client, ns string, inv ...string) *installation {
+	t.Helper()
 	if len(inv) == 0 {
 		inv = []string{ns + "-inv"}
 	}
@@ -151,13 +151,13 @@ func newInstallation(t *testing.T, ns string, inv ...string) *installation {
 		inv[i] += "-" + run
 	}
 	in := &installation{
-		t: t, ns: ns, inv: inv,
-		publicURL:  "http://" + freeAddr(t),
+		t: t, cfg: cfg, client: c, ns: ns, inv: inv,
+		publicURL:  "http://" + testport.Addr(t),
 		configPath: filepath.Join(t.TempDir(), "auth.yaml"),
 		tokensDir:  t.TempDir(),
 	}
 	for _, name := range append([]string{ns}, inv...) {
-		if err := testClient.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil {
+		if err := testenv.CreateNamespace(context.Background(), c, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil {
 			t.Fatalf("creating namespace %s: %v", name, err)
 		}
 	}
@@ -249,7 +249,7 @@ func alternating(n int) string {
 // createSecret creates a Secret in meshi's namespace.
 func (in *installation) createSecret(name string, data map[string]string) {
 	in.t.Helper()
-	if err := testClient.Create(context.Background(), &corev1.Secret{
+	if err := in.client.Create(context.Background(), &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Namespace: in.ns, Name: name}, StringData: data,
 	}); err != nil {
 		in.t.Fatal(err)
@@ -276,13 +276,13 @@ func (in *installation) fakeCloudWith(cloud *fakehetzner.Cloud) {
 func (in *installation) createAccount(ns, name, token string) {
 	in.t.Helper()
 	ctx := context.Background()
-	if err := testClient.Create(ctx, &corev1.Secret{
+	if err := in.client.Create(ctx, &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name + "-credentials"},
 		StringData: map[string]string{"token": token},
 	}); err != nil {
 		in.t.Fatal(err)
 	}
-	if err := testClient.Create(ctx, &v1alpha1.MeshiAccount{
+	if err := in.client.Create(ctx, &v1alpha1.MeshiAccount{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
 		Spec: v1alpha1.MeshiAccountSpec{
 			Type: v1alpha1.ProviderHetznerCloud, CredentialsRef: v1alpha1.SecretReference{Name: name + "-credentials"},
@@ -314,7 +314,7 @@ func (in *installation) startReplica(name string, edit func(*manager.Options), p
 	t.Helper()
 	r := &replica{
 		in: in, name: name,
-		api: "http://" + freeAddr(t), health: "http://" + freeAddr(t),
+		api: "http://" + testport.Addr(t), health: "http://" + testport.Addr(t),
 		logs: &syncBuffer{}, audit: &syncBuffer{}, wire: &wire{},
 	}
 	opts := manager.DefaultOptions()
@@ -322,7 +322,7 @@ func (in *installation) startReplica(name string, edit func(*manager.Options), p
 	opts.HealthProbeBindAddress = strings.TrimPrefix(r.health, "http://")
 	opts.MetricsBindAddress = "0"
 	if in.metrics {
-		r.metrics = "http://" + freeAddr(t)
+		r.metrics = "http://" + testport.Addr(t)
 		opts.MetricsBindAddress = strings.TrimPrefix(r.metrics, "http://")
 	}
 	opts.LeaderElect = true
@@ -353,7 +353,7 @@ func (in *installation) startReplica(name string, edit func(*manager.Options), p
 	for _, p := range prepare {
 		p(r)
 	}
-	cfg := rest.CopyConfig(testCfg)
+	cfg := rest.CopyConfig(in.cfg)
 	cfg.Wrap(r.wire.wrap)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -362,8 +362,12 @@ func (in *installation) startReplica(name string, edit func(*manager.Options), p
 		cancel()
 		t.Fatalf("replica %s: %v", name, err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- mgr.Start(ctx) }()
+	done := make(chan struct{})
+	var stopped error // once done is closed
+	go func() {
+		stopped = mgr.Start(ctx)
+		close(done)
+	}()
 	var once sync.Once
 	r.stop = func() {
 		once.Do(func() {
@@ -372,9 +376,9 @@ func (in *installation) startReplica(name string, edit func(*manager.Options), p
 			r.wire.secretsDown.Store(false)
 			cancel()
 			select {
-			case err := <-done:
-				if err != nil {
-					t.Errorf("replica %s stopped with %v", name, err)
+			case <-done:
+				if stopped != nil {
+					t.Errorf("replica %s stopped with %v", name, stopped)
 				}
 			case <-time.After(30 * time.Second):
 				t.Errorf("replica %s did not stop within 30s", name)
@@ -391,6 +395,11 @@ func (in *installation) startReplica(name string, edit func(*manager.Options), p
 	in.replicas = append(in.replicas, r)
 	in.mu.Unlock()
 	eventually(t, "replica "+name+" ready", time.Minute, func() error {
+		select {
+		case <-done:
+			t.Fatalf("replica %s stopped before it was ready: %v", name, stopped)
+		default:
+		}
 		code, body, err := plainGet(r.health + "/readyz")
 		if err != nil {
 			return err
@@ -568,7 +577,7 @@ func (in *installation) leakSources() map[string]string {
 	}
 	var objs strings.Builder
 	add := func(list client.ObjectList, ns string) {
-		if err := testClient.List(ctx, list, client.InNamespace(ns)); err != nil {
+		if err := in.client.List(ctx, list, client.InNamespace(ns)); err != nil {
 			t.Errorf("listing %T in %s: %v", list, ns, err)
 			return
 		}
@@ -601,9 +610,6 @@ func (in *installation) leakSources() map[string]string {
 // value by its label.
 func (in *installation) checkLeaks() {
 	t := in.t
-	if testCfg == nil {
-		return
-	}
 	in.mu.Lock()
 	vals := append([]secretValue(nil), in.secrets...)
 	in.mu.Unlock()

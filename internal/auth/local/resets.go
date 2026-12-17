@@ -252,8 +252,11 @@ func temporaryStatus(n *authv1alpha1.MeshiUser, now time.Time, lifetime time.Dur
 // written.
 func (s *Service) credentialError(ctx context.Context, err error, u *authv1alpha1.MeshiUser, origin token.Origin) error {
 	var ae *authz.AuthError
-	if errors.As(err, &ae) {
+	switch {
+	case errors.As(err, &ae):
 		return err
+	case errors.Is(err, errUserChanged):
+		return errNoUser(u.Name)
 	}
 	return s.storeError(ctx, err, u, origin)
 }
@@ -583,7 +586,10 @@ func (s *Service) handleReset(ctx context.Context, cached *authv1alpha1.MeshiUse
 	set := s.Settings()
 	actor := kubernetesActor(u)
 	temp, err := s.temporaryCredentials(ctx, set, u, r.MFA)
-	if err != nil {
+	switch {
+	case errors.Is(err, errUserChanged):
+		return nil
+	case err != nil:
 		return err
 	}
 	now := s.now()
@@ -591,7 +597,10 @@ func (s *Service) handleReset(ctx context.Context, cached *authv1alpha1.MeshiUse
 	if set.TemporaryLifetime > 0 {
 		expires = now.Add(set.TemporaryLifetime)
 	}
-	if err := s.writeResetSecret(ctx, u, temp, expires); err != nil {
+	switch err := s.writeResetSecret(ctx, u, temp, expires); {
+	case errors.Is(err, errUserChanged):
+		return nil
+	case err != nil:
 		return err
 	}
 	where := s.resetLocation(u.UID)
@@ -632,7 +641,8 @@ func (s *Service) resetLocation(uid types.UID) string {
 	return "item " + secrets.ResetItem(uid)
 }
 
-// writeResetSecret writes the temporary password of an annotation reset.
+// writeResetSecret writes the temporary password of an annotation reset;
+// errUserChanged when the user is gone.
 func (s *Service) writeResetSecret(ctx context.Context, u *authv1alpha1.MeshiUser, temp string, expires time.Time) error {
 	ref, owner := s.resetRef(u.UID), s.ownerOf(u)
 	data := map[string][]byte{
@@ -644,6 +654,9 @@ func (s *Service) writeResetSecret(ctx context.Context, u *authv1alpha1.MeshiUse
 		data[KeyExpiresAt] = []byte(expires.UTC().Format(time.RFC3339))
 	}
 	_, err := s.store.Create(ctx, ref, data, owner)
+	if errors.Is(err, secrets.ErrNotFound) {
+		return errUserChanged
+	}
 	if errors.Is(err, secrets.ErrExists) {
 		meta, herr := s.store.Head(ctx, ref)
 		if herr != nil {

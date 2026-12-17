@@ -1,0 +1,111 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+// Package sqlstore keeps meshi's objects in an SQLite database instead of
+// in Kubernetes.
+//
+// meshi's code uses the Kubernetes client (controller-runtime) for
+// everything it keeps, and goes on doing so: Store.RESTConfig is a client
+// configuration whose requests do not go over a network but into this
+// package, which answers them as an API server would. There is no port
+// and no socket (internal/inprocess), no API server and no etcd.
+//
+// # What it copies from the API server
+//
+// Custom resources follow the CRD files, through the API server's own
+// library (k8s.io/apiextensions-apiserver): pruning, defaults when reading
+// and when writing, validation, CEL rules, list types, ratcheting. Beside
+// it are resourceVersions and conflicts, the status subresource,
+// generation, managedFields, finalizers, preconditions, dry run, field
+// validation, selectors, JSON and merge patches, and lists and watches
+// that fit together, with 410 Expired when a watch begins too early.
+//
+// The package contract tests these on both stores. Some need a changed CRD
+// or a database that has forgotten something, and are tested here, on
+// SQLite only: pruning and defaults when reading, ratcheting, and 410
+// Expired. So is the end of old Events.
+//
+// A new kind needs its CRD file and a new objectVersion (below), and no
+// other code here. Secrets, Events and Leases have no CRD; their rules are
+// in builtin.go.
+//
+// # What is different
+//
+//   - There are no Namespaces, no users and no RBAC. Whoever has the
+//     Store may do everything.
+//   - There is no garbage collector. Dependents are deleted with their
+//     owner, in one transaction, and a write that names an owner that does
+//     not exist is refused with 404.
+//   - A watch sees the newest state of an object: changes that come faster
+//     than it reads are one event.
+//   - Server-side apply, strategic merge patches of Secrets, lists in
+//     parts, reading old states, streaming lists, and deletion in the
+//     foreground or without the dependents are refused. The clients in use
+//     either do not ask for them or do without when they are refused.
+//   - An object that is larger than etcd takes is refused with 413, where
+//     an API server passes on etcd's error.
+//
+// # The database
+//
+// Every write is one transaction that takes the next number of one counter,
+// the revision. It is the resourceVersion of what was written. Rows are
+// never read by SQL beyond their key and revision: what the objects mean
+// is the CRDs' business. createTables describes the tables.
+//
+// One process has the database open at a time; a lock file beside it keeps
+// a second one out. A write is on the disk before its caller hears of it.
+//
+// The data of Secrets is encrypted with AES-256-GCM, bound to its object,
+// with a key from a file of its own (Keys). What is deleted is
+// overwritten in the database, and the write-ahead log is emptied after
+// it, so a deleted credential is nowhere in the database's files any more.
+// While a long read is running, by another program for example, the log
+// keeps it, and is emptied soon after the read has ended (wal.go).
+//
+// Errors leave the package as a Kubernetes status in one place,
+// Store.status. They name what a client can act on; the cause, with its
+// files and statements, goes to the log.
+//
+// # Two version numbers
+//
+// The database says which tables and which objects it holds. A meshi that
+// knows less than that does not open it; one that knows more updates it
+// when it opens it, in one transaction.
+//
+//   - The version of the tables is the length of migrations. It changes
+//     when the tables, their columns or what is in a column change: add a
+//     migration at its end. Migrations that a release has run stay as they
+//     are.
+//   - objectVersion is the version of the objects. Raise it with a change
+//     of a CRD after which an older meshi must not write the objects any
+//     more, because it would drop, misread or leave behind something: a
+//     new kind (an older meshi does not delete its objects with their
+//     owner, and nothing else would later), a new field, a new value of an
+//     enum or a wider range, another meaning of an old field. Another
+//     description, a narrower rule, or a new default needs no new number.
+//     The same holds for the rules in builtin.go.
+//
+// # PostgreSQL later
+//
+// The statements are few, and written so that another database can take
+// them. These places know SQLite:
+//
+//   - sqlite.go opens the file, with its pragmas and its lock, and wal.go
+//     empties the write-ahead log.
+//   - failureOf knows the errors, and readVersions reads sqlite_master.
+//   - The placeholders are question marks.
+//   - sealed is a BLOB. usedKeys and sealedWithOtherKeys read the key's id
+//     from it with CAST(... AS TEXT), which gives something else for a
+//     bytea.
+//   - Store.read counts on one state of the database for the whole
+//     transaction. SQLite has no other; PostgreSQL needs REPEATABLE READ
+//     for it, or a feed and a list would miss changes without a word.
+//   - The one writer connection puts the revisions in the order of the
+//     commits, and nothing changes between what a write reads and what it
+//     writes (requireOwners). With several writers the lock on the row in
+//     meta, which UPDATE meta in writeTx.next takes, has to come first in
+//     every write.
+//   - hub wakes the watches of this process only. Several need something
+//     like NOTIFY.
+package sqlstore

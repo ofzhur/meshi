@@ -6,7 +6,6 @@ package session
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -16,7 +15,6 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	authv1alpha1 "github.com/ofzhur/meshi/api/auth/v1alpha1"
 	"github.com/ofzhur/meshi/internal/auth/audit"
@@ -25,20 +23,15 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/token"
 	"github.com/ofzhur/meshi/internal/secrets"
 	"github.com/ofzhur/meshi/internal/secrets/memory"
+	"github.com/ofzhur/meshi/internal/testenv"
 )
 
-// TestAgainstAPIServer runs the store against a real kube-apiserver
-// (KUBEBUILDER_ASSETS, e.g. bin/k8s/1.34.1) with meshi's CRDs: the
-// records pass the CRD's validation, the status writes reach the status
-// subresource, and the holder index works in a controller-runtime cache.
-// It is skipped with -short or without KUBEBUILDER_ASSETS.
+// TestAgainstAPIServer runs the store against a real kube-apiserver, or
+// the database (internal/testenv), with meshi's CRDs: the records pass
+// the CRD's validation, the status writes reach the status subresource,
+// and the holder index works in a controller-runtime cache.
 func TestAgainstAPIServer(t *testing.T) {
-	if testing.Short() {
-		t.Skip("envtest does not run with -short")
-	}
-	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-		t.Skip("KUBEBUILDER_ASSETS is not set: envtest needs kube-apiserver and etcd")
-	}
+	testenv.Need(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -46,7 +39,7 @@ func TestAgainstAPIServer(t *testing.T) {
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	testEnv := &envtest.Environment{
+	testEnv := &testenv.Environment{
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "..", "config", "crd", "bases")},
 		ErrorIfCRDPathMissing: true,
 		Scheme:                scheme,
@@ -61,7 +54,7 @@ func TestAgainstAPIServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := direct.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
+	if err := testenv.CreateNamespace(ctx, direct, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
 		t.Fatal(err)
 	}
 	informers, err := cache.New(cfg, cache.Options{Scheme: scheme})

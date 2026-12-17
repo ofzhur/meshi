@@ -222,16 +222,10 @@ func TestRobotAccountSync(t *testing.T) {
 	s.yoursSurvivesSync(t, ns, "robot-main", robotHost(fakehetzner.RobotCI), false)
 
 	// host labels follow the account's hostLabels; operators' labels stay
-	h, _ := s.getHost(ns, robotHost(fakehetzner.RobotCI))
-	h.Labels["rack"] = "r12"
-	if err := s.c.Update(context.Background(), h); err != nil {
-		t.Fatalf("labeling a host: %v", err)
-	}
-	acct, _ = s.getAccount(ns, "robot-main")
-	acct.Spec.HostLabels = map[string]string{"pool": "general"}
-	if err := s.c.Update(context.Background(), acct); err != nil {
-		t.Fatalf("updating the account: %v", err)
-	}
+	s.changeHost(t, ns, robotHost(fakehetzner.RobotCI), func(h *v1alpha1.MeshiHost) { h.Labels["rack"] = "r12" })
+	s.changeAccount(t, ns, "robot-main", func(a *v1alpha1.MeshiAccount) {
+		a.Spec.HostLabels = map[string]string{"pool": "general"}
+	})
 	s.waitHost(t, ns, robotHost(fakehetzner.RobotCI), "new host labels", func(h *v1alpha1.MeshiHost) error {
 		if _, ok := h.Labels["team"]; ok || h.Labels["pool"] != "general" || h.Labels["rack"] != "r12" || h.Labels[v1alpha1.LabelAccount] != "robot-main" {
 			return fmt.Errorf("labels %v", h.Labels)
@@ -333,11 +327,9 @@ func TestClaimedHostRefusesPowerActions(t *testing.T) {
 	s.waitSettled(t, ns, "robot-main", 10)
 	name := robotHost(fakehetzner.RobotDB)
 
-	h, _ := s.getHost(ns, name)
-	h.Spec.ConsumerRef = &corev1.ObjectReference{Kind: "MeshiMachine", Namespace: ns, Name: "cluster-a-md-0-x7k2p"}
-	if err := s.c.Update(context.Background(), h); err != nil {
-		t.Fatalf("claiming the host: %v", err)
-	}
+	s.changeHost(t, ns, name, func(h *v1alpha1.MeshiHost) {
+		h.Spec.ConsumerRef = &corev1.ObjectReference{Kind: "MeshiMachine", Namespace: ns, Name: "cluster-a-md-0-x7k2p"}
+	})
 	s.waitHost(t, ns, name, "claimed", func(h *v1alpha1.MeshiHost) error {
 		if h.Status.Phase != v1alpha1.HostClaimed || h.Status.ObservedGeneration != h.Generation {
 			return fmt.Errorf("phase %s, observed %d of %d", h.Status.Phase, h.Status.ObservedGeneration, h.Generation)
@@ -346,7 +338,7 @@ func TestClaimedHostRefusesPowerActions(t *testing.T) {
 	})
 
 	req := s.requestOperation(t, ns, name, v1alpha1.ActionPowerOffHard, false)
-	h = s.waitOperation(t, ns, name, req)
+	h := s.waitOperation(t, ns, name, req)
 	if op := h.Status.LastOperation; op.State != v1alpha1.OperationFailed || !strings.Contains(op.Message, "claimed") || op.StartedAt != nil {
 		t.Errorf("power-off-hard without force: %+v", op)
 	}
@@ -608,14 +600,7 @@ func TestPausedAccount(t *testing.T) {
 
 	setPaused := func(paused bool) {
 		t.Helper()
-		acct, err := s.getAccount(ns, "robot-main")
-		if err != nil {
-			t.Fatal(err)
-		}
-		acct.Spec.Paused = paused
-		if err := s.c.Update(context.Background(), acct); err != nil {
-			t.Fatalf("pausing %v: %v", paused, err)
-		}
+		s.changeAccount(t, ns, "robot-main", func(a *v1alpha1.MeshiAccount) { a.Spec.Paused = paused })
 	}
 	setPaused(false)
 	s.waitSettled(t, ns, "robot-main", 10)
@@ -753,14 +738,9 @@ func TestInspection(t *testing.T) {
 	}
 
 	// a key Secret that meshi writes for itself is refused before any login
-	var sec corev1.Secret
-	if err := s.c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: "inspection-key"}, &sec); err != nil {
-		t.Fatal(err)
-	}
-	sec.Labels = map[string]string{secrets.LabelSystemSecret: secrets.SystemSecretValue}
-	if err := s.c.Update(context.Background(), &sec); err != nil {
-		t.Fatal(err)
-	}
+	s.changeSecret(t, ns, "inspection-key", func(sec *corev1.Secret) {
+		sec.Labels = map[string]string{secrets.LabelSystemSecret: secrets.SystemSecretValue}
+	})
 	req = s.requestOperation(t, ns, name, v1alpha1.ActionInspect, false)
 	h = s.waitOperation(t, ns, name, req)
 	if op := h.Status.LastOperation; op.State != v1alpha1.OperationFailed || !strings.Contains(op.Message, "system-secret") {
@@ -821,11 +801,8 @@ func TestInterruptedOperations(t *testing.T) {
 	name = robotHost(fakehetzner.RobotWorker1)
 	started = metav1.NewTime(time.Now().Add(-OperationTimeout - time.Minute).Truncate(time.Second))
 	setLastOperation(name, v1alpha1.OperationStatus{ID: "gone-power-off", Action: v1alpha1.ActionPowerOff, State: v1alpha1.OperationRunning, StartedAt: &started}, v1alpha1.PowerOff)
-	h, _ = s.getHost(ns, name)
-	h.Spec.Description = "rack 12" // any change of the host reconciles it
-	if err := s.c.Update(ctx, h); err != nil {
-		t.Fatal(err)
-	}
+	// any change of the host reconciles it
+	s.changeHost(t, ns, name, func(h *v1alpha1.MeshiHost) { h.Spec.Description = "rack 12" })
 	s.waitHost(t, ns, name, "stale operation closed", func(h *v1alpha1.MeshiHost) error {
 		op := h.Status.LastOperation
 		if op == nil || op.ID != "gone-power-off" || op.State != v1alpha1.OperationFailed || op.FinishedAt == nil || !strings.Contains(op.Message, "removed") {
@@ -844,11 +821,7 @@ func TestInterruptedOperations(t *testing.T) {
 	// a request that waited (Pending) and was removed is closed too
 	name = robotHost(fakehetzner.RobotCI)
 	setLastOperation(name, v1alpha1.OperationStatus{ID: "gone-pending", Action: v1alpha1.ActionReboot, State: v1alpha1.OperationPending, Message: "waits"}, "")
-	h, _ = s.getHost(ns, name)
-	h.Spec.Maintenance = true
-	if err := s.c.Update(ctx, h); err != nil {
-		t.Fatal(err)
-	}
+	s.changeHost(t, ns, name, func(h *v1alpha1.MeshiHost) { h.Spec.Maintenance = true })
 	s.waitHost(t, ns, name, "pending operation closed", func(h *v1alpha1.MeshiHost) error {
 		op := h.Status.LastOperation
 		if op == nil || op.ID != "gone-pending" || op.State != v1alpha1.OperationFailed || !strings.Contains(op.Message, "removed") {

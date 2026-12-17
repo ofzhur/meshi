@@ -30,6 +30,7 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/audit"
 	"github.com/ofzhur/meshi/internal/auth/config"
 	"github.com/ofzhur/meshi/internal/controller"
+	"github.com/ofzhur/meshi/internal/inprocess"
 	"github.com/ofzhur/meshi/internal/ispclient"
 	"github.com/ofzhur/meshi/internal/osprofile"
 	"github.com/ofzhur/meshi/internal/version"
@@ -109,6 +110,9 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 		// Secrets are read from the API server, never cached: meshi has no
 		// rights to list or watch them.
 		Client: client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}}}},
+	}
+	if inprocess.IsConfig(cfg) {
+		mopts.NewClient = newSettlingClient
 	}
 	if opts.skipNameValidation {
 		mopts.Controller.SkipNameValidation = &opts.skipNameValidation

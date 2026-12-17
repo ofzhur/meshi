@@ -6,7 +6,7 @@
 // objects and times are null; strings are "", lists [] and maps {}.
 
 /** The phases of the hosts the inventory counts (filters, summary); archived hosts have a page of their own. */
-export const HOST_PHASES = ['Pending', 'Available', 'Maintenance', 'Claimed', 'Missing'] as const;
+export const HOST_PHASES = ['Pending', 'Available', 'Maintenance', 'Held', 'Claimed', 'Missing'] as const;
 export type LivePhase = (typeof HOST_PHASES)[number];
 /** A host's phase: a live one, or Archived (decommissioned by a person, counted nowhere). */
 export type HostPhase = LivePhase | 'Archived';
@@ -31,6 +31,8 @@ export const HOST_ACTIONS = [
   'reboot',
   'reset',
   'set-rdns',
+  'hold',
+  'release',
 ] as const;
 export type HostAction = (typeof HOST_ACTIONS)[number];
 
@@ -51,6 +53,7 @@ export const PERMISSIONS = [
   'hosts.operate',
   'hosts.update',
   'accounts.sync',
+  'hosts.install',
   'hosts.force',
   'hosts.delete',
   'accounts.write',
@@ -64,6 +67,7 @@ export const INVENTORY_WRITE_PERMISSIONS: readonly Permission[] = [
   'hosts.operate',
   'hosts.update',
   'accounts.sync',
+  'hosts.install',
   'hosts.force',
   'hosts.delete',
   'accounts.write',
@@ -199,6 +203,23 @@ export interface Operation {
   cleanup: boolean;
 }
 
+/**
+ * Why a host is held, so that nothing is installed on it and no cluster
+ * claims it: InUse (a person left the server alone), Install (it runs a
+ * system that was installed on it outside a cluster), or a reason of a
+ * later meshi.
+ */
+export interface HostHold {
+  reason: string;
+  /** The operation that took it; "" for a hold set with kubectl. */
+  operationID: string;
+  /** Who holds it, a principal's name ("user:alice"); "" when the hold names nobody. */
+  by: string;
+  at: string | null;
+  /** Why, in the words of whoever holds it; "" without one. */
+  note: string;
+}
+
 /** A host's archive: who archived it, when and why, and what it cost and since when then. */
 export interface HostArchive {
   reason: string;
@@ -322,6 +343,8 @@ export interface Host {
   detailsUpdated: string | null;
   lastOperation: Operation | null;
   acquisition: HostAcquisition;
+  /** Why the host is held; null when it is not. */
+  hold: HostHold | null;
   /** The archive; null when the host is not archived. */
   archive: HostArchive | null;
   /**
@@ -851,7 +874,7 @@ export interface ActionRequest {
   force?: boolean;
   /** The host's object name, typed by whoever asks: acquire-rescue needs it. */
   confirm?: string;
-  /** The action's parameters: set-rdns takes ip and name (empty removes the entry), accept a note; the others none. */
+  /** The action's parameters: set-rdns takes ip and name (empty removes the entry), accept a note, hold one that may be left out; the others none. */
   params?: Record<string, string>;
 }
 

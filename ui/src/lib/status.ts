@@ -9,6 +9,7 @@ export const PHASE_TONE: Record<HostPhase, Tone> = {
   Pending: 'info',
   Available: 'success',
   Maintenance: 'warning',
+  Held: 'fuchsia',
   Claimed: 'violet',
   Missing: 'danger',
   Archived: 'neutral',
@@ -18,6 +19,7 @@ export const PHASE_HELP: Record<HostPhase, string> = {
   Pending: 'Listed; its details were not read yet, or its acquisition keeps it from being Available',
   Available: 'Ready to be claimed by a cluster',
   Maintenance: 'Held back by an operator',
+  Held: 'Kept as it is: nothing is installed on it and no cluster claims it until someone releases it',
   Claimed: 'In use by a Cluster API machine',
   Missing: "The account's last listing did not have it",
   Archived: 'Decommissioned by a person; counted nowhere until restored',
@@ -44,6 +46,8 @@ export const ACTION_LABEL: Record<HostAction, string> = {
   reboot: 'Reboot',
   reset: 'Reset',
   'set-rdns': 'Set reverse DNS',
+  hold: 'Leave alone',
+  release: 'Release',
 };
 
 /** What an action does, for confirmations. */
@@ -61,6 +65,8 @@ export const ACTION_HELP: Record<HostAction, string> = {
   reboot: 'Asks the operating system to restart (ACPI).',
   reset: 'Resets the server at once, as pressing the reset button. Unsaved data is lost.',
   'set-rdns': "Sets or removes the reverse DNS (PTR) entry of one of the host's addresses at the ISP.",
+  hold: 'Nothing is installed on it, whatever else is asked, until someone releases it. It stays in the inventory, and you can still look at it and restart it.',
+  release: 'Ends the hold: from then on the host is used as every other one. The server and its disks stay as they are.',
 };
 
 export function isOperationActive(state: OperationState | undefined): boolean {
@@ -80,6 +86,8 @@ export const ACTION_PERMISSION: Record<HostAction, Permission | null> = {
   reboot: null,
   reset: null,
   'set-rdns': 'hosts.update',
+  hold: 'hosts.update',
+  release: 'hosts.install',
 };
 
 /** Whether an operation of several steps is under way (forward or its cleanup), as v1alpha1.StepsActive. */

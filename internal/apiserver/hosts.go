@@ -121,8 +121,8 @@ func checkSince(p *problems, v string, now time.Time) {
 type actionRequest struct {
 	Action string `json:"action"`
 	Force  bool   `json:"force"`
-	// Params are the action's parameters (set-rdns: ip and name; accept:
-	// note); v1alpha1.CheckParams says what each action takes.
+	// Params are the action's parameters (set-rdns: ip and name; accept
+	// and hold: note); v1alpha1.CheckParams says what each action takes.
 	Params map[string]string `json:"params"`
 	// Confirm is the host's name, typed by the person who asks, for an
 	// action that needs it (ActionInfo.Confirm: acquire-rescue); the others
@@ -567,6 +567,9 @@ func (s *Server) handleDeleteHost(w http.ResponseWriter, r *http.Request) error 
 		if h.Spec.ConsumerRef != nil {
 			return errConflict("%s is claimed by %s; it cannot be deleted while claimed", hostRef(ns, name), claimedBy(h))
 		}
+		if v1alpha1.IsHeld(h) {
+			return errConflict("%s", v1alpha1.HeldRefusal(h, s.now()))
+		}
 		if action := stepsUnderWay(h); action != "" {
 			return stepsRefusal(h, action)
 		}
@@ -626,17 +629,23 @@ var lookupAction = v1alpha1.LookupAction
 
 // actionPermission is the permission an action needs besides the
 // route's hosts.operate: set-rdns changes the server's reverse DNS at
-// the ISP, acquire-rescue what it boots and the keys there, and accept
-// makes a host Available, as a change of the host needs hosts.update.
+// the ISP, acquire-rescue what it boots and the keys there, accept makes a
+// host Available and hold leaves a server alone, as a change of the host
+// needs hosts.update; release frees a held host for what erases its disks,
+// so it needs hosts.install.
 func actionPermission(action string) authz.Permission {
 	info, _ := lookupAction(action)
 	return authz.Permission(info.Permission)
 }
 
 // checkAction refuses an action the host or its account cannot take now.
+// What changes only the host asks nothing of the account.
 func (s *Server) checkAction(ctx context.Context, h *v1alpha1.MeshiHost, in *actionRequest) error {
 	if h.Spec.Archive != nil {
 		return errConflict("%s is archived: meshi runs no operations on archived hosts; restore it first", hostRef(h.Namespace, h.Name))
+	}
+	if info, _ := lookupAction(in.Action); info.HostOnly {
+		return s.checkHostOnlyAction(h, in.Action)
 	}
 	if v, ok := h.Annotations[v1alpha1.AnnotationOperation]; ok {
 		return errConflict("%s has %s that is not done yet; wait for it", hostRef(h.Namespace, h.Name), requestName(v))
@@ -651,6 +660,9 @@ func (s *Server) checkAction(ctx context.Context, h *v1alpha1.MeshiHost, in *act
 		return errConflict("%s is claimed by %s; %s never runs on a claimed host", hostRef(h.Namespace, h.Name), claimedBy(h), in.Action)
 	case v1alpha1.IsPowerAction(in.Action) && !in.Force:
 		return errConflict("%s is claimed by %s; %s needs force", hostRef(h.Namespace, h.Name), claimedBy(h), in.Action)
+	}
+	if info.SparesHeld && v1alpha1.LeftAlone(h) {
+		return errConflict("%s", v1alpha1.HeldRefusal(h, s.now()))
 	}
 	acctName := h.Spec.AccountRef.Name
 	var acct v1alpha1.MeshiAccount
@@ -707,9 +719,9 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
 		setAuditDetails(w, map[string]string{"params": string(b)})
 	}
 	// The route needs hosts.operate whatever the action; an action may
-	// need a permission of its own too (set-rdns, acquire-rescue and
-	// accept: hosts.update), and force needs hosts.force, whatever the action and
-	// whether the host is claimed.
+	// need a permission of its own too (set-rdns, accept, acquire-rescue
+	// and hold: hosts.update; release: hosts.install), and force needs
+	// hosts.force, whatever the action and whether the host is claimed.
 	if perm := actionPermission(in.Action); perm != authz.HostsOperate {
 		if err := s.require(r, perm, ns); err != nil {
 			return err

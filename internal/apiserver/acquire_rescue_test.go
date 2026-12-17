@@ -98,11 +98,16 @@ func TestAcquireRescueOwnPermission(t *testing.T) {
 }
 
 // TestAcquireRescueRefused: a request without the host's name, for a
-// claimed host, whatever force says, and for a host or an account that
-// lacks what the rescue system needs.
+// claimed host or a server somebody left alone, whatever force says, and
+// for a host or an account that lacks what the rescue system needs.
 func TestAcquireRescueRefused(t *testing.T) {
 	claimed := func(h *v1alpha1.MeshiHost) {
 		h.Spec.ConsumerRef = &corev1.ObjectReference{Kind: "MeshiMachine", Namespace: "clusters", Name: "md-0-abc"}
+	}
+	held := func(reason string) func(*v1alpha1.MeshiHost) {
+		return func(h *v1alpha1.MeshiHost) {
+			h.Spec.Hold = &v1alpha1.HostHold{Reason: reason, By: "user:bob"}
+		}
 	}
 	forced := rescueBody("robot-main-1")
 	forced["force"] = true
@@ -124,6 +129,10 @@ func TestAcquireRescueRefused(t *testing.T) {
 		{"parameters", robotAccount(rescueKey), nil, withParams, http.StatusUnprocessableEntity, "acquire-rescue takes no parameters"},
 		{"claimed", robotAccount(rescueKey), []func(*v1alpha1.MeshiHost){claimed}, rescueBody("robot-main-1"), http.StatusConflict, "is claimed by meshimachine clusters/md-0-abc; acquire-rescue never runs on a claimed host"},
 		{"claimed, with force", robotAccount(rescueKey), []func(*v1alpha1.MeshiHost){claimed}, forced, http.StatusConflict, "acquire-rescue never runs on a claimed host"},
+		{"left alone", robotAccount(rescueKey), []func(*v1alpha1.MeshiHost){held(v1alpha1.HoldInUse)}, rescueBody("robot-main-1"), http.StatusConflict, "bob left worker-1 alone: it is in use. Release it first"},
+		{"left alone, with force", robotAccount(rescueKey), []func(*v1alpha1.MeshiHost){held(v1alpha1.HoldInUse)}, forced, http.StatusConflict, "bob left worker-1 alone: it is in use. Release it first"},
+		{"held for a reason of a later version", robotAccount(rescueKey), []func(*v1alpha1.MeshiHost){held("Rented")}, rescueBody("robot-main-1"), http.StatusConflict, "worker-1 is held by bob (Rented); release it first"},
+		{"held after an install", robotAccount(rescueKey), []func(*v1alpha1.MeshiHost){held(v1alpha1.HoldInstall)}, rescueBody("robot-main-1"), http.StatusAccepted, ""},
 		{"missing", robotAccount(rescueKey), []func(*v1alpha1.MeshiHost){func(h *v1alpha1.MeshiHost) { h.Status.Conditions[0].Status = metav1.ConditionFalse }}, rescueBody("robot-main-1"), http.StatusConflict, "meshiaccount default/robot-main does not list the server of meshihost default/robot-main-1; acquire-rescue needs it listed"},
 		{"archived", robotAccount(rescueKey), []func(*v1alpha1.MeshiHost){archived("returned")}, rescueBody("robot-main-1"), http.StatusConflict, "archived"},
 		{"another operation", robotAccount(rescueKey), []func(*v1alpha1.MeshiHost){request(v1alpha1.ActionRefresh)}, rescueBody("robot-main-1"), http.StatusConflict, "refresh"},

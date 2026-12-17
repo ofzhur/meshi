@@ -34,7 +34,8 @@ The fields that answer most questions:
 |---|---|---|
 | MeshiAccount | `status.conditions` `Ready`, `Synced` | whether the credentials work (`Ready` is also `False` when the ISP refused them), whether the last listing went through, and why not |
 | MeshiAccount | `status.lastSyncError`, `lastSyncTime`, `lastSyncAttempt` | the last listing's error, the last success, the last try |
-| MeshiHost | `status.phase` | `Pending`, `Available`, `Maintenance`, `Claimed`, `Missing`, `Archived` |
+| MeshiHost | `status.phase` | `Pending`, `Available`, `Maintenance`, `Held`, `Claimed`, `Missing`, `Archived` |
+| MeshiHost | `spec.hold` | who left the server alone, since when and why |
 | MeshiHost | `status.history` | the host's last 100 events: phase changes, missing and listed again, operations, archived and restored |
 | MeshiHost | `status.lastOperation` | the last operation: action, state, message, who, when |
 | MeshiHost | `status.inspection` | the recorded host key, the last inspection, its error |
@@ -156,10 +157,10 @@ condition's reason says which case it is:
 
 #### The account is paused
 
-Reason `Paused`. Paused accounts do not sync and start no operations;
-an operation of several steps that started goes on. Set `spec.paused`
-to `false`, or choose **Resume** on the account in the UI
-([pausing](accounts.md#pausing-an-account)).
+Reason `Paused`. Paused accounts do not sync and start no operations
+but `hold` and `release`; an operation of several steps that started
+goes on. Set `spec.paused` to `false`, or choose **Resume** on the
+account in the UI ([pausing](accounts.md#pausing-an-account)).
 
 #### Bad credentials (HTTP 401)
 
@@ -322,6 +323,7 @@ message say what it waits for, or what went wrong
 | `Waiting`, `the power is unknown: ask for acquire` | The provider does not say whether the server is on, so meshi does not try by itself. | Ask for `acquire`: it logs in whatever the power says. |
 | `Waiting`, `no IPv4 address: accept the host` | meshi logs in at the IPv4 address only. | [Accept the host](hosts.md#accepting-a-host). |
 | `Waiting`, `a password goes only to a recorded host key: ...` | The account has a password only, and no login has recorded the server's host key yet. | Give the account a key, or set `inspection.passwordToNewHostKey: true`, knowing the risk ([host keys and passwords](security.md#ssh-inspection)). |
+| `Waiting`, `the server is left alone, as it is in use: it waits until it is released` | Somebody [left the server alone](hosts.md#held-hosts-and-release) (`spec.hold`), so meshi does not log in to it by itself. Its phase is `Held`, not `Pending`. | Nothing, as long as it is in use. Ask for `acquire` if you want its checks all the same: it only reads. |
 | `Waiting`, the host is claimed, in maintenance, archived, or the account does not list it | Such a host is not `Pending`; it keeps its place and is acquired once it is released, out of maintenance, restored or listed again. | Nothing. |
 | `InProgress` | An acquisition runs. | Wait: it takes 3 minutes at most, one through the rescue system some minutes, and at most half an hour before it cleans up; when it has to ask the provider for the hardware and hits the rate limit, it waits 5 minutes first (the host's `lastOperation` says so). |
 | `Failed`, `the server does not hold the account's key SHA256:...: add the account's public key ...` | The server refused the key: it is not in the `authorized_keys` of the user the message names. A server that was ordered before the account's key existed does not have it. | Add the public key (the account's card, `status.ssh.publicKey`) to the server, then ask for `acquire`; or acquire the host [through the rescue system](hosts.md#acquiring-through-the-rescue-system), which restarts the server. |
@@ -387,8 +389,30 @@ Archive a host with **Archive…** on its page, or `POST
 /api/v1/hosts/default/robot-main-2345679/archive`. Delete one with
 `kubectl -n default delete mhost robot-main-2345679`, **Delete** on its
 page in the UI, or `DELETE /api/v1/hosts/default/robot-main-2345679`.
-A claimed host cannot be archived, nor deleted through the API
+A claimed or a held host cannot be archived, nor deleted through the API
 (`409`).
+
+### A host stays Held
+
+`Held` means that somebody left the server alone, as it is in use:
+nothing is installed on it and no cluster claims it until somebody
+releases it. A hold has no end of its own, and meshi never releases a
+host by itself. The host page says who holds the host, since when and
+why, and so does `spec.hold`:
+
+```console
+$ kubectl -n default get mhost robot-main-2345678 -o jsonpath='{.spec.hold}{"\n"}'
+```
+
+| What you see | Why | What to do |
+|---|---|---|
+| The host is `Held`, and the server is not in use any more | Nobody released it. | Ask whoever left it alone, then press **Release…** on its page, or ask for `release` ([releasing a host](hosts.md#releasing-a-host)). What is on its disks stays. |
+| No **Release…** on the page | Releasing needs `hosts.install` and `hosts.operate` in the host's namespace, as the page says. Those who may leave a server alone (`hosts.update`) need not be able to release it. | Ask an `operator` or `admin` of the namespace. |
+| **Release…** is off, or `409` `an operation is under way on ...: cancel it or wait for it` | Another operation of the host is asked for, waits or runs. On a paused account it waits until the account is resumed. | Wait for it, or cancel it, then release the host. |
+| The host is released, and not `Available` | It has the phase it would have had without the hold: `Maintenance`, `Missing`, or `Pending` where it is not acquired yet. | [Hosts stay Pending](#hosts-stay-pending), [Hosts are Missing](#hosts-are-missing), or switch maintenance off. |
+| The host is held with a reason other than `InUse` | Somebody wrote `spec.hold` with kubectl, or a later meshi did. Every reason holds the host. | Find out who and why, then release it as any other. |
+| The host was `Held` and is not, and its history has no `release` | `spec.hold` was removed with kubectl; the host was deleted, with kubectl, and came back; or a rollback to a meshi that does not know holds dropped it ([upgrade](install.md#crds-and-new-fields)). | Leave the server alone again. |
+| `409` `Release it first` when archiving or deleting the host, or deleting its account | The host is held. | Release it, if the server is not in use any more. |
 
 ### An archived host
 
@@ -397,7 +421,7 @@ A claimed host cannot be archived, nor deleted through the API
 | A host is gone from the hosts page | It was archived. | The summary's `N archived` leads to the archive; its page says who archived it and why. **Restore** brings it back. |
 | `409` `conflict`, `... is archived: meshi runs no operations on archived hosts; restore it first` | An action on an archived host. | Restore it first, if you mean it. |
 | An operation by annotation ends `Failed` with `the host is archived` | The same, asked with kubectl. | Restore it first. |
-| `409` `conflict` when archiving | The host is claimed, has an operation request that is not done yet, cleans up after an operation of several steps that was cancelled (`is cleaning up after <action>; wait for it`), or is archived already. | Wait for the operation or its cleanup; a claimed host must be released first. |
+| `409` `conflict` when archiving | The host is claimed, has an operation request that is not done yet, cleans up after an operation of several steps that was cancelled (`is cleaning up after <action>; wait for it`), is held, or is archived already. | Wait for the operation or its cleanup; a claimed or held host must be released first. |
 | `500`, `... does not know spec.archive; upgrade meshi's CRDs` | The cluster's MeshiHost CRD is older than meshi. | Apply the CRDs of meshi's version ([upgrade](install.md#crds-and-new-fields)). |
 | `Not counted: N archived hosts the ISP still lists` | Archived servers the ISP still lists: a cancelled Robot server until its term ends, or one nobody cancelled. | Check them at the ISP; the ISP may still bill them. |
 | The account of an archived host shows `deleted` | Its account was deleted; the archived host stayed. | Nothing; delete the host when you no longer need its record. |
@@ -408,8 +432,8 @@ A claimed host cannot be archived, nor deleted through the API
 Deleting a host removes it from the inventory only. While its account
 lists the server, the next sync creates the host again (`Pending`, then
 `Available`, once it is acquired where the account's acquisition is on).
-To keep a server away from provisioning, put its host in maintenance
-instead ([hosts](hosts.md#maintenance)).
+To keep a server that is in use away from provisioning, leave it alone
+instead ([held hosts](hosts.md#held-hosts-and-release)).
 
 ### A price or date is not kept
 
@@ -515,9 +539,14 @@ no interval makes a whole listing fit, and some hosts keep showing
 |---|---|---|
 | `409` `conflict`, an operation is not done yet | The host has an operation request that is not done (its `meshi.zhurko.de/operation` annotation is there), running or waiting. | Wait until the annotation is gone; `status.lastOperation` then shows the outcome. |
 | `409` `conflict`, the host is claimed | A power operation on a host a cluster machine holds. | Make sure you mean it, then send `"force": true`. |
+| `409` `conflict` for `hold` or `release`, `an operation is under way on ...: cancel it or wait for it` | Another operation of the host is asked for, waits or runs; the message names it and who asked for it. | Wait for it, or cancel it. |
+| `409` `conflict` for `hold`, `... left ... alone on ...: it is in use` | The server is left alone already. | Nothing: whoever was first holds it. |
+| `409` `conflict` for `hold`, `is claimed by ...: what is on it is the cluster's` | A cluster machine holds the host. | Nothing: a claimed host is the cluster's. |
+| `409` `conflict` for `release`, `is not held` | Nobody holds the host, or somebody released it a moment before; the message says who and when. | Nothing. |
 | `409` `conflict`, `acquire-rescue never runs on a claimed host` | An `acquire-rescue` on a host a cluster machine holds: it would stop the machine. `force` does not change that. | None while the host is claimed. |
+| `409` `conflict` for `acquire-rescue`, `... left ... alone on ...: it is in use. Release it first` | Somebody left the server alone, and an `acquire-rescue` restarts it. `force` does not change that. | Ask whoever the message names. [Release the host](hosts.md#releasing-a-host) if the server may be restarted. |
 | `409` `conflict` on a change of an account's SSH key, `has acquire-rescue under way on <host>; wait for it or cancel it` | The rescue system of that host is armed, or is to be, with the key. | Wait for the operation, or cancel it and wait for its cleanup; then change the key. |
-| `409` `conflict`, the account is paused | Paused accounts start no operations. | Resume the account. |
+| `409` `conflict`, the account is paused | Paused accounts start no operations but `hold` and `release`. | Resume the account. |
 | `409` `conflict`, the host is archived | Archived hosts start no operations. | Restore the host first. |
 | `409` `conflict`, `is cleaning up after <action>; wait for it` | The host runs the cleanup of an operation of several steps that was cancelled (its request is gone). It takes no other request, and is not archived, until the cleanup ended. While one that failed or ran out of time cleans up, its request is still there, and the refusal is the one for a request that is not done yet. | Wait; `lastOperation` shows the cleanup's step and progress. |
 | `409` `conflict` on a delete, `has <action> under way; cancel it ...` | An operation of several steps is under way on the host, or on a host of the account (archived ones too), or requested; its cleanup needs the host and the account's credentials. | Cancel it (Cancel on the host page) and wait for its cleanup, or wait for it to end; then delete. |
@@ -533,7 +562,7 @@ no interval makes a whole listing fit, and some hosts keep showing
 | `409` `conflict` for `acquire-rescue`, `does not list the server of ...` | The host is `Missing`. | [Hosts are Missing](#hosts-are-missing). |
 | `409` `conflict` for `accept`, `needs no accept: ...` | The host does not wait for an acquisition, and none failed or ruled it out; the message says why (the account's acquisition is off, it is acquired, somebody accepted it). | Nothing: the acquisition does not keep the host from being `Available`. |
 | `422` `invalid` for another action | The account's provider lacks the capability (`power` for the power actions, `describe` for `refresh`, `rescue` and `power` for `acquire-rescue`, `rdns` for `set-rdns`); `status.capabilities` of the account lists what it has. | None within meshi; the provider cannot do it. |
-| `422` `invalid` with `params...` | Parameters the action does not take or refuses, or a `set-rdns` `ip` that is not one of the host's public addresses; an `accept` without a `note`, or with one longer than 256 bytes. | Send the parameters the action takes ([setting an entry](hosts.md#setting-an-entry), [accepting a host](hosts.md#accepting-a-host)). |
+| `422` `invalid` with `params...` | Parameters the action does not take or refuses, or a `set-rdns` `ip` that is not one of the host's public addresses; an `accept` without a `note`, or with one longer than 256 bytes; a `hold` with such a `note`. | Send the parameters the action takes ([setting an entry](hosts.md#setting-an-entry), [accepting a host](hosts.md#accepting-a-host), [held hosts](hosts.md#held-hosts-and-release)). |
 | `403` `forbidden` | The request was made with the viewer token. | Use the admin token. |
 
 ### An operation stays Pending
@@ -576,7 +605,7 @@ To withdraw a request that has not run yet, see
 
 | Message contains | Cause | Fix |
 |---|---|---|
-| `the operation request cannot be run: operation request: unknown action "restart" (known: refresh, inspect, acquire, acquire-rescue, accept, power-on, power-off, power-off-hard, reboot, reset, set-rdns)` | An annotation written by hand with a wrong action, a missing `id` (`id is empty`) or JSON that does not parse. The annotation is removed. | Write the request again ([hosts](hosts.md#with-kubectl-annotate)). |
+| `the operation request cannot be run: operation request: unknown action "restart" (known: refresh, inspect, acquire, acquire-rescue, accept, power-on, power-off, power-off-hard, reboot, reset, set-rdns, hold, release)` | An annotation written by hand with a wrong action, a missing `id` (`id is empty`) or JSON that does not parse. The annotation is removed. | Write the request again ([hosts](hosts.md#with-kubectl-annotate)). |
 | `the operation request cannot be run: operation request: params.name: ...` | A request by annotation with `params` the action does not take, without one it requires, or with a value it refuses (a name that is no host name). | Write the request again with the parameters [the action takes](hosts.md#setting-an-entry). |
 | `192.0.2.99 is not one of the host's public addresses (...)` | A `set-rdns` by annotation for an address of another server. | Use one of the addresses the message lists, or one of the host's IPv6 prefix. |
 | `setting the reverse DNS of ... failed: hetzner-cloud: insufficient permissions ...` | The Hetzner Cloud project token has Read permission only. | Use a Read & Write token ([accounts](accounts.md#create-an-api-token)), or set the entry in the Cloud Console. |
@@ -605,7 +634,9 @@ To withdraw a request that has not run yet, see
 | `the server does not hold the account's key SHA256:...` | An `acquire` with a key the server refused. | [Hosts stay Pending](#hosts-stay-pending). |
 | `the host needs no accept: ...` | An `accept` by annotation on a host that does not wait for an acquisition. | Nothing. |
 | `... of acquire-rescue failed: ...` | An acquisition through the rescue system failed. | The table below. |
-| `skipped: ...` (the operation `Succeeded`) | meshi asked for an `acquire` by itself, and the host was claimed, put into maintenance or otherwise no longer due before it ran. meshi did not log in. | Nothing; ask for `acquire` if you want it all the same. |
+| `the MeshiHost CRD in the cluster (...) is older than meshi and does not know spec.hold; upgrade meshi's CRDs ...` | A `hold`, and the cluster's CRDs are older than meshi. The host is not held. | Apply the CRDs of meshi's version ([upgrade](install.md#crds-and-new-fields)), then leave the server alone again. |
+| `... left ... alone on ...: it is in use`, `... is claimed by ...: what is on it is the cluster's` | A `hold` by annotation on a host that is held already, or claimed. | Nothing. |
+| `skipped: ...` (the operation `Succeeded`) | meshi asked for an `acquire` by itself, and the host was claimed, left alone, put into maintenance or otherwise no longer due before it ran; or it asked for an `inspect` by itself, and the host was left alone before it ran. meshi did not log in. | Nothing; ask for the `acquire` or the `inspect` if you want it all the same. |
 
 An `acquire-rescue` names the step that failed, why, and how its cleanup
 went, such as `enter-rescue of acquire-rescue failed: a rescue system is
@@ -780,7 +811,8 @@ was, and meshi's log says why.
 With `inspection.auto`, meshi inspects a host by itself only when it is
 listed, on, has an IPv4 address, has had its details read (it is not
 `Pending`), has no facts from an inspection yet, is not archived, is not
-claimed, has no operation request waiting, does not wait for an
+claimed, is not [held](hosts.md#held-hosts-and-release), has no
+operation request waiting, does not wait for an
 [acquisition](accounts.md#acquisition) (its condition `Acquired` is not
 `False`; the acquisition reads the hardware too), and its last
 inspection did not fail within the hour. The account's syncs ask for
@@ -788,7 +820,8 @@ these inspections, so a host that meets the conditions is inspected
 after the next sync. A host without an IPv4 address (an IPv6-only Cloud
 server) cannot be inspected at all. For a host whose last inspection
 failed, request an inspection by hand to see the error at once rather
-than in an hour.
+than in an hour. A held host is not inspected by itself before someone
+releases it; you can ask for an inspection of it all the same.
 
 ### The serial numbers or the UUID are empty
 

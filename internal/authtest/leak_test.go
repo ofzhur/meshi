@@ -214,6 +214,7 @@ func TestLeak(t *testing.T) {
 	users := map[string]*localUser{}
 	for _, name := range []string{"lena", "mona", "nora", "olive", "pia"} {
 		users[name] = alice.createUser(a, name)
+		alice.seen(a, name, "with a password", func(u apiUser) bool { return u.PasswordMustChange })
 	}
 	lena := users["lena"]
 	lenaB := in.browser("lena")

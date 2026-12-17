@@ -305,6 +305,72 @@ func TestHostArchiveValidation(t *testing.T) {
 	}
 }
 
+// TestHostHoldValidation: spec.hold's limits; a held host can be neither
+// claimed nor archived.
+func TestHostHoldValidation(t *testing.T) {
+	s := needSuite(t)
+	ns := s.namespace(t)
+	host := func(hold map[string]any, more ...map[string]any) map[string]any {
+		spec := map[string]any{"accountRef": map[string]any{"name": "robot-main"}, "serverID": "2345601", "hold": hold}
+		for _, m := range more {
+			for k, v := range m {
+				spec[k] = v
+			}
+		}
+		return map[string]any{
+			"apiVersion": v1alpha1.GroupVersion.String(),
+			"kind":       "MeshiHost",
+			"metadata":   map[string]any{"namespace": ns, "name": "robot-main-2345601"},
+			"spec":       spec,
+		}
+	}
+	hold := func(k string, v any) map[string]any { return map[string]any{"reason": "InUse", k: v} }
+	for _, h := range []map[string]any{
+		{"reason": "InUse"},
+		{"reason": "Install"},
+		// a later release's reason passes: the CRD lists none
+		{"reason": strings.Repeat("R", 32)},
+		{"reason": "InUse", "operationID": strings.Repeat("a", 64), "by": strings.Repeat("ü", 256), "at": "2026-12-17T10:00:00Z", "note": strings.Repeat("ü", 256)},
+		hold("note", ""),
+		hold("note", `runs "the old shop"`),
+	} {
+		if err := s.dryRun(host(h)); err != nil {
+			t.Errorf("hold %.200v refused: %v", h, err)
+		}
+	}
+	for _, h := range []map[string]any{
+		{},
+		{"note": "no reason"},
+		{"reason": ""},
+		{"reason": "inUse"},
+		{"reason": "In use"},
+		{"reason": strings.Repeat("R", 33)},
+		hold("operationID", strings.Repeat("a", 65)),
+		hold("by", strings.Repeat("b", 257)),
+		hold("at", "yesterday"),
+		hold("note", strings.Repeat("n", 257)),
+		hold("note", "two\nlines"),
+		hold("note", "an escape \x1b[31m"),
+		hold("note", "a C1 control \u0085"),
+	} {
+		if err := s.dryRun(host(h)); err == nil {
+			t.Errorf("hold %.200q accepted", h)
+		}
+	}
+	inUse := map[string]any{"reason": "InUse"}
+	if err := s.dryRun(host(inUse, map[string]any{"maintenance": true})); err != nil {
+		t.Errorf("a held host in maintenance: %v", err)
+	}
+	if err := s.dryRun(host(inUse, map[string]any{"consumerRef": map[string]any{"kind": "MeshiMachine", "name": "m-1"}})); err == nil ||
+		!strings.Contains(err.Error(), "a held host cannot be claimed; release it first") {
+		t.Errorf("a held, claimed host: %v", err)
+	}
+	if err := s.dryRun(host(inUse, map[string]any{"archive": map[string]any{"archivedAt": "2026-12-15T10:00:00Z"}})); err == nil ||
+		!strings.Contains(err.Error(), "a held host cannot be archived; release it first") {
+		t.Errorf("a held, archived host: %v", err)
+	}
+}
+
 // TestHostHistoryValidation: status.phase and the history's types are
 // checked for their form, not against a list, so that a later release's
 // phases and entries pass an older CRD; the history holds 100 entries.

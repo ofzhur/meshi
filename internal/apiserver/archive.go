@@ -67,6 +67,8 @@ func (s *Server) handleArchiveHost(w http.ResponseWriter, r *http.Request) error
 			return nil, errConflict("%s is archived already", hostRef(ns, name))
 		case h.Spec.ConsumerRef != nil:
 			return nil, errConflict("%s is claimed by %s; a claimed host cannot be archived", hostRef(ns, name), claimedBy(h))
+		case v1alpha1.IsHeld(h):
+			return nil, errConflict("%s", v1alpha1.HeldRefusal(h, s.now()))
 		}
 		if v, ok := h.Annotations[v1alpha1.AnnotationOperation]; ok {
 			return nil, errConflict("%s has %s that is not done yet; wait for it", hostRef(ns, name), requestName(v))
@@ -181,6 +183,14 @@ func (s *Server) patchHostLocked(ctx context.Context, ns, name string, h *v1alph
 			case fresh.ResourceVersion != h.ResourceVersion:
 				return apierrors.NewConflict(schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "meshihosts"}, name, err)
 			}
+		case apierrors.IsNotFound(err):
+			// The host is gone, or it is there and the account that the
+			// patch gives it as its owner is gone: ops then says so.
+			fresh, ferr := s.freshHost(ctx, ns, name)
+			if ferr != nil {
+				return ferr
+			}
+			return apierrors.NewConflict(schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "meshihosts"}, fresh.Name, err)
 		}
 		return err
 	})

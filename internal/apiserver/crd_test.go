@@ -18,51 +18,47 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/osprofile"
 	"github.com/ofzhur/meshi/internal/osprofile/osprofiletest"
+	"github.com/ofzhur/meshi/internal/testenv"
 )
 
 // The API checks what it writes so that Kubernetes never refuses it: a
 // refusal there would be a 500 instead of a 422 naming the field. These
-// tests hold the API's checks against the CRDs on a real API server
-// (envtest: KUBEBUILDER_ASSETS, e.g. bin/k8s/1.34.1) and skip without
-// one.
+// tests hold the API's checks against the CRDs on a real API server, or
+// on the database (internal/testenv).
 
 // crdDir is where meshi's CRDs are.
 var crdDir = filepath.Join("..", "..", "config", "crd", "bases")
 
-// crdClient starts an API server with meshi's CRDs for one test.
+// crdClient starts a store with meshi's CRDs for one test.
 func crdClient(t *testing.T) client.WithWatch {
 	t.Helper()
 	return crdClientWith(t, crdDir)
 }
 
-// crdClientWith starts an API server with the CRDs in dir for one test.
+// crdClientWith starts a store with the CRDs in dir for one test.
 func crdClientWith(t *testing.T, dir string) client.WithWatch {
 	t.Helper()
-	switch {
-	case testing.Short():
-		t.Skip("envtest does not run with -short")
-	case os.Getenv("KUBEBUILDER_ASSETS") == "":
-		t.Skip("KUBEBUILDER_ASSETS is not set: this test needs kube-apiserver and etcd (make test sets it to bin/k8s/<version>)")
-	}
+	testenv.Need(t)
+	return storeClient(t, &testenv.Environment{CRDDirectoryPaths: []string{dir}, ErrorIfCRDPathMissing: true})
+}
+
+// storeClient starts env for one test.
+func storeClient(t *testing.T, env *testenv.Environment) client.WithWatch {
+	t.Helper()
 	scheme := testScheme(t)
-	env := &envtest.Environment{
-		CRDDirectoryPaths:     []string{dir},
-		ErrorIfCRDPathMissing: true,
-		Scheme:                scheme,
-	}
+	env.Scheme = scheme
 	cfg, err := env.Start()
 	if err != nil {
-		t.Fatalf("starting envtest: %v", err)
+		t.Fatalf("starting the store: %v", err)
 	}
 	t.Cleanup(func() {
 		if err := env.Stop(); err != nil {
-			t.Errorf("stopping envtest: %v", err)
+			t.Errorf("stopping the store: %v", err)
 		}
 	})
 	c, err := client.NewWithWatch(cfg, client.Options{Scheme: scheme})
@@ -88,7 +84,7 @@ func TestChecksAgreeWithTheCRDs(t *testing.T) {
 	c := crdClient(t)
 	ctx := context.Background()
 	nsObj := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "meshi-test-"}}
-	if err := c.Create(ctx, nsObj); err != nil {
+	if err := testenv.CreateNamespace(ctx, c, nsObj); err != nil {
 		t.Fatal(err)
 	}
 	namespace := nsObj.Name
@@ -415,6 +411,62 @@ func TestChecksAgreeWithTheCRDs(t *testing.T) {
 		}
 	})
 
+	// The note the API takes is what the host controller writes into
+	// spec.hold.
+	t.Run("a hold's note", func(t *testing.T) {
+		for _, tt := range []struct {
+			what, note string
+			api, crd   bool
+		}{
+			{"empty", "", true, true},
+			{"quotes", `runs "the old shop"`, true, true},
+			{"256 bytes", strings.Repeat("n", v1alpha1.MaxHoldNote), true, true},
+			{"257 bytes", strings.Repeat("n", v1alpha1.MaxHoldNote+1), false, false},
+			{"256 characters of more bytes", strings.Repeat("é", v1alpha1.MaxHoldNote), false, true},
+			{"a newline", "two\nlines", false, false},
+			{"a tab", "two\twords", false, false},
+			{"delete", "a\x7fb", false, false},
+			{"a C1 control", "a\u0085b", false, false},
+			{"a line separator", "a\u2028b", true, true},
+		} {
+			_, problems := v1alpha1.CheckParams(v1alpha1.ActionHold, map[string]string{v1alpha1.ParamNote: tt.note})
+			if got := len(problems) == 0; got != tt.api {
+				t.Errorf("%s: the API takes it: %v, want %v (%v)", tt.what, got, tt.api, problems)
+			}
+			err := dryRunHostSpec(func(s *v1alpha1.MeshiHostSpec) {
+				s.Hold = &v1alpha1.HostHold{Reason: v1alpha1.HoldInUse, Note: tt.note}
+			})
+			if got := err == nil; got != tt.crd {
+				t.Errorf("%s: Kubernetes takes it: %v, want %v (%v)", tt.what, got, tt.crd, err)
+			}
+		}
+	})
+
+	// What the API refuses on a held host, and what it never checks (a
+	// claim), the CRD refuses too, whoever writes.
+	t.Run("a held host", func(t *testing.T) {
+		hold := &v1alpha1.HostHold{Reason: v1alpha1.HoldInUse, By: "user:bob", At: mtime(t0)}
+		for want, mod := range map[string]func(*v1alpha1.MeshiHostSpec){
+			"a held host cannot be claimed; release it first": func(s *v1alpha1.MeshiHostSpec) {
+				s.ConsumerRef = &corev1.ObjectReference{Kind: "MeshiMachine", Name: "worker-1"}
+			},
+			"a held host cannot be archived; release it first": func(s *v1alpha1.MeshiHostSpec) {
+				s.Archive = &v1alpha1.HostArchive{ArchivedAt: metav1.NewTime(t0)}
+			},
+		} {
+			if err := dryRunHostSpec(mod); err != nil {
+				t.Errorf("without the hold: %v", err)
+			}
+			err := dryRunHostSpec(func(s *v1alpha1.MeshiHostSpec) { mod(s); s.Hold = hold })
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%v, want %q", err, want)
+			}
+		}
+		if err := dryRunHostSpec(func(s *v1alpha1.MeshiHostSpec) { s.Hold, s.Maintenance = hold, true }); err != nil {
+			t.Errorf("held and in maintenance: %v", err)
+		}
+	})
+
 	t.Run("OS profiles through the API", func(t *testing.T) {
 		dir := t.TempDir()
 		writeFile(t, filepath.Join(dir, "admin"), adminToken)
@@ -505,7 +557,7 @@ func TestOlderCRDRefusesPriceAndSince(t *testing.T) {
 	c := crdClientWith(t, dir)
 	ctx := context.Background()
 	nsObj := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "meshi-test-"}}
-	if err := c.Create(ctx, nsObj); err != nil {
+	if err := testenv.CreateNamespace(ctx, c, nsObj); err != nil {
 		t.Fatal(err)
 	}
 	namespace := nsObj.Name

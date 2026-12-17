@@ -27,9 +27,11 @@ how people sign in and what they may do.
   theirs (CAPH's `HetznerBareMetalHost`, Metal3's `BareMetalHost`). The
   provisioning controller of step 2 claims hosts with the API server's
   optimistic concurrency and owner references; `kubectl get mhost` is
-  the table; GitOps can create accounts. No other database. One
-  inventory serving several management clusters, possibly on dedicated
-  storage, is a future feature: [multi-cluster
+  the table; GitOps can create accounts. meshi has a store of its own for
+  the same objects, [an SQLite database](#the-store-in-sqlite), which
+  only its tests use so far: there is no setting that runs meshi on it.
+  One inventory serving several management clusters, possibly on
+  dedicated storage, is a future feature: [multi-cluster
   inventory](multi-cluster-inventory.md).
 - **ump does the talking to providers.** meshi imports
   `github.com/ofzhur/ump/pkg/provider` (ump's provider layer as a
@@ -110,9 +112,10 @@ which meshi never writes and which win over `status.price` and the date
 of `status.firstSeen` (`EffectivePrice`, `Since` in `api/v1alpha1`),
 `consumerRef` (set by step 2's controller), `archive` (`HostArchive`:
 reason, archivedBy, archivedAt, and the effective price and date then,
-`NewArchive`; CEL refuses it together with `consumerRef`). Labels: the
-operators', plus
-the **system labels** the sync worker sets and keeps
+`NewArchive`; CEL refuses it together with `consumerRef`), `hold`
+(`HostHold`: reason, operationID, by, at, note; CEL refuses it together
+with `consumerRef` and with `archive`; [below](#holds)). Labels: the
+operators', plus the **system labels** the sync worker sets and keeps
 (`meshi.zhurko.de/account`, `/provider`, `/server-id`, `/kind`,
 `/location`, `/product`, `/arch`; the host controller also sets a
 missing `/arch` when an operation finds the architecture) and the
@@ -138,11 +141,11 @@ the host has just read the power (it is newer); one recorded as
 `Running` for longer than the operation timeout does not hold them.
 
 Phase (`ComputePhase`), the first that applies: `Archived`
-(spec.archive), `Missing` (the last successful listing did not have
-it, condition Listed=False), `Claimed` (consumerRef), `Maintenance`,
-`Pending` (details never read, or condition Acquired=False),
-`Available`. A host without the condition `Acquired` counts as one whose
-account's acquisition is off.
+(spec.archive), `Missing` (the last successful listing did not have it,
+condition Listed=False), `Claimed` (consumerRef), `Held` (spec.hold),
+`Maintenance`, `Pending` (details never read, or condition
+Acquired=False), `Available`. A host without the condition `Acquired`
+counts as one whose account's acquisition is off.
 
 History: `setPhase` (in `internal/controller`) recomputes the phase
 inside a status patch's mutate and appends an `Archived`, `Restored` or
@@ -194,12 +197,16 @@ internal/fakehetzner/   fake Hetzner Robot and Cloud APIs (tests, dev server)
 internal/apiserver/     REST API (docs/api.md), the request pipeline, permissions, live events, the UI's files
 internal/auth/          sign-in: principals and permissions, tokens, sessions, providers, local users, audit
 internal/secrets/       the secret store seam: references, Store, the kubernetes and memory backends
-internal/authtest/      end-to-end tests of sign-in: the real manager on envtest, several replicas
+internal/authtest/      end-to-end tests of sign-in: the real manager on envtest or SQLite, several replicas
+internal/sqlstore/      meshi's objects in SQLite, behind the Kubernetes client (no setting uses it yet)
+internal/inprocess/     a Kubernetes client configuration whose requests a handler in this process answers
+internal/testenv/       the store of the tests: envtest or SQLite
+internal/testport/      ports for the programs that tests start
 ui/                     web UI (Vite, React, TypeScript), embedded with go:embed (ui/embed.go)
 hack/devserver/         local stack: envtest API server + fakes + meshi, for `make dev` and e2e
 hack/authconfig/        checks the auth.yaml the chart renders with meshi's own loader
 charts/meshi/           Helm chart
-config/crd/bases/       generated CRDs (controller-gen); copied into the chart
+config/crd/bases/       generated CRDs (controller-gen); copied into the chart, embedded for internal/sqlstore
 ```
 
 ### ispclient
@@ -268,6 +275,9 @@ reconciler, so a new key from the API shows at once. Then:
    through), and `observedGeneration` the generation the sync started
    from: a spec that changed during the sync is synced again at once.
 
+An account that is deleted during its sync ends it: there is no status
+to write, no error in the log and no other sync.
+
 ### Host controller (MeshiHost reconciler)
 
 Runs operation requests (`meshi.zhurko.de/operation` annotation, an
@@ -277,19 +287,24 @@ the number of operation steps that run at once).
 
 The actions are a table in `api/v1alpha1` (`LookupAction`): each
 action's permission of the API (`hosts.operate`, or `hosts.update` for
-one that changes a setting at the ISP, or takes a host as it is), its
+one that changes a setting at the ISP, takes a host as it is or leaves a
+server alone, or `hosts.install` for one that frees a held host), its
 provider capabilities and the parameters it takes, each with a check
 that may normalize the value, whether a request of the API must name the
 host (`Confirm`) and whether it never runs on a claimed host
 (`Unclaimed`), and its steps (`Steps`, each with a name and a time
 limit), cleanup steps (`CleanupSteps`) and, for several steps, a
 `Deadline`; `Queued` marks an action whose requests by meshi itself are
-counted ([the queue](#the-queue)). `acquire-rescue` has [steps of its
+counted ([the queue](#the-queue)), `HostOnly` one that changes only the
+MeshiHost ([holds](#holds)), and `SparesHeld` one that never runs on a
+server that somebody left alone. `acquire-rescue` has [steps of its
 own](#acquisition-through-the-rescue-system). Every other action has one
 step named after it, with the limit of 10 minutes (`inspect`: 60
-seconds, `acquire`: 3 minutes, `accept`: 1 minute). `ActionInfo.Check`
-holds the rules: step names of `^[a-z][a-z0-9-]*$`, at most 32 steps and
-16 cleanup steps, a deadline exactly when there are several steps. An
+seconds, `acquire`: 3 minutes, `accept`, `hold` and `release`: 1
+minute). `ActionInfo.Check` holds the rules: step names of
+`^[a-z][a-z0-9-]*$`, at most 32 steps and 16 cleanup steps, a deadline
+exactly when there are several steps, one step and no capability with
+`HostOnly`. An
 `OperationRequest` has `params`, a map of non-secret strings
 (`CheckParams`: at most `MaxParams` = 16, names
 `^[a-z][a-zA-Z0-9]{0,31}$`, values of at most 256 bytes of text, only
@@ -363,7 +378,8 @@ with the message, then remove the annotation. Waits keep the request
 and set state Pending with a message saying why:
 
 - Paused accounts: the request waits (requeue in 1 minute) until the
-  account is resumed. An `acquire` of meshi's own ends instead, with
+  account is resumed, unless it is a `hold` or a `release`
+  ([holds](#holds)). An `acquire` of meshi's own ends instead, with
   `skipped: the account is paused`: waiting, it would hold a place in
   [the queue](#the-queue) that all accounts share.
 - Rate limits: a `refresh`, power or `set-rdns` operation the provider
@@ -380,12 +396,13 @@ lease, a crash), or cannot record the outcome, leaves the request and a
 `Running` lastOperation. When the request is taken up again (by the next
 leader, or after the failed write), the actions of an explicit allowlist
 (`repeatableActions`: `refresh`, `inspect`, `acquire`, `accept`,
-`power-on`, `power-off`, `power-off-hard`, `set-rdns`) run again (a
-second run does no harm). Every other action, a `reboot`, a `reset` and
-any action added later unless it is put on the list, may have reached
-the provider already and is not sent again: it is recorded as Failed
-(`interrupted: meshi stopped or lost its connection to the API server
-while the reboot ran, ...`; startedAt kept) and removes the annotation.
+`power-on`, `power-off`, `power-off-hard`, `set-rdns`, `hold`,
+`release`) run again (a second run does no harm). Every other action, a
+`reboot`, a `reset` and any action added later unless it is put on the
+list, may have reached the provider already and is not sent again: it is
+recorded as Failed (`interrupted: meshi stopped or lost its connection
+to the API server while the reboot ran, ...`; startedAt kept) and
+removes the annotation.
 
 A request whose annotation is removed before it finished is closed:
 a Pending lastOperation becomes Failed (`cancelled: the request was
@@ -464,9 +481,10 @@ actions.
   a rate limit or a cleanup retry), so a worker of
   `--max-concurrent-operations` is held only while a step runs.
 - **Pause and archive.** A paused account holds back operations that
-  have not started; one of several steps that has started goes on to
-  its end or its cleanup. An archived host starts none; one of several
-  steps under way when its host was archived runs only its cleanup.
+  have not started, but `hold` and `release`; one of several steps that
+  has started goes on to its end or its cleanup. An archived host
+  starts none; one of several steps under way when its host was archived
+  runs only its cleanup.
 - **Cancel.** The API's `DELETE
   /api/v1/hosts/{namespace}/{name}/actions/{id}` removes the request
   with a JSON patch locked to the host it read, after the action's
@@ -484,20 +502,66 @@ actions.
   account while an operation of several steps is under way or
   requested.
 
-Auto inspection: when the account's inspection has `auto` set, the
-sync worker, at each sync, asks for an `inspect` of every host that
-is listed, on, has an IPv4 address, has had its details read, has no
-`ssh` hardware, is not archived, is not claimed, has no operation
-request, whose Acquired condition is not False (its acquisition reads
-the hardware too), and whose last inspection did not fail within the
-hour.
+Auto inspection: when the account's inspection has `auto` set, the sync
+worker, at each sync, asks for an `inspect` of every host that is
+listed, on, has an IPv4 address, has had its details read, has no `ssh`
+hardware, is not archived, claimed or held, has no operation request,
+whose Acquired condition is not False (its acquisition reads the
+hardware too), and whose last inspection did not fail within the hour.
+It checks that on the copy the request is written to. A host that is
+held after that (with kubectl, while the request waits for a worker or
+for a paused account) is not inspected: before meshi's own `inspect`
+runs, the host controller looks for a hold on the host's fresh copy, and
+the operation ends Succeeded with `skipped: <why>`, without a login and
+without a history entry.
 
 Every reconcile also recomputes `status.phase` (the operators change
-`maintenance` and `archive`, step 2 sets `consumerRef`), records the
-Archived or Restored event, and removes the account's owner reference
-from an archived host (one archived with kubectl). An operation request
-on an archived host ends Failed (`the host is archived: ...`) without
-running.
+`maintenance`, `archive` and, with kubectl, `hold`, step 2 sets
+`consumerRef`), records the Archived or Restored event, and removes the
+account's owner reference from an archived host (one archived with
+kubectl). An operation request on an archived host ends Failed (`the
+host is archived: ...`) without running.
+
+### Holds
+
+`spec.hold` keeps a host as it is. Whatever installs on a host or claims
+one has to ask `IsHeld` first; today that is the queue of acquisitions
+(`notDue`), `inspectionDue` and the start of an inspection meshi asked
+for before the hold, and the CRD's rules stop a claim. `acquire-rescue`
+restarts the server, so nobody runs it on one that is left alone
+(`SparesHeld`): the API and the controller ask `LeftAlone`, which is true
+for every reason but `Install`, where meshi knows what runs. The host
+controller writes it for the actions `hold` and `release`, only for
+a person's request (`internal/controller/hold.go`); meshi asks for
+neither by itself.
+
+- **`hold`** (param `note`, optional) sets the reason `InUse`, the
+  request's ID, who asked and when, with a merge patch locked to the
+  `resourceVersion` it checked (`HoldProblem`: not claimed, not held) and
+  with strict field validation: a CRD without `spec.hold` fails the
+  operation instead of dropping the field. A claim made meanwhile is a
+  conflict, and the check runs again on a fresh copy. A second run after
+  a restart finds its own operation ID in the hold and changes nothing.
+- **`release`** removes `spec.hold`, whatever its reason. A host that is
+  not held any more when it runs is released: the operation ends
+  `Succeeded`, so a second run does too.
+- **`HostOnly`.** Both ask neither the server, the provider nor the
+  account anything, so the controller does not read the account: they run
+  while it is paused or gone, and on a `Missing` host. They run as any
+  operation otherwise, one per host at a time, with a history entry, an
+  event and a `lastOperation`. The API refuses them while any operation
+  of the host is requested or under way, and names who asked for it.
+- **Reasons.** A reason is a word the CRD checks by its form, not a
+  list, so a later release can add one without a CRD change and an older
+  meshi still treats such a host as held. `Install` is defined and
+  written by nothing yet.
+- **The sentences** that say who holds a host, since when and why
+  (`HeldText`, `HeldRefusal`, `HoldProblem` in `api/v1alpha1/hold.go`)
+  are shared by the API's refusals and the controller's; the UI has the
+  same words for the hosts it shows (`ui/src/lib/hold.ts`).
+- **Deleting.** The API refuses to delete a held host and its account, in
+  the same checks that refuse a claimed host. A delete with kubectl is
+  not held back: there is no finalizer.
 
 ### Inspection
 
@@ -649,10 +713,11 @@ meshi asks for acquisitions itself (`acquisitionQueue.admit` in
 `internal/controller/acquisition_queue.go`), on hosts that are due
 (`notDue`): Waiting, or Failed with `failedAt` an hour ago
 (`AcquisitionRetry`), listed, on, with an IPv4 address and details read,
-neither archived, claimed nor in maintenance, no operation under way,
-the account not paused and with settings that can log in to that host.
-A host that is not admitted carries no request: its place in the queue
-is nowhere but in the order below, worked out from the hosts each time.
+neither archived, claimed, held nor in maintenance, no operation under
+way, the account not paused and with settings that can log in to that
+host. A host that is not admitted carries no request: its place in the
+queue is nowhere but in the order below, worked out from the hosts each
+time.
 
 - **The bounds.** At most `--max-automatic-operations-per-account` hosts
   of an account have a request of meshi's for a `Queued` action, and at
@@ -682,7 +747,7 @@ is nowhere but in the order below, worked out from the hosts each time.
   say what is under way; only the accounts' turns start over.
 
 Before it runs, meshi's own `acquire` checks on the host's fresh copy
-that it is still due; when it is not (claimed, in maintenance,
+that it is still due; when it is not (claimed, held, in maintenance,
 acquisition off, its account paused), it ends Succeeded with `skipped:
 <why>`, without a login and without a history entry.
 
@@ -899,6 +964,161 @@ comes two minutes before the idle limit. The administration pages under
 settings) are for holders of `access.read`; the UI hides what a person
 may not do, and the API refuses it anyway.
 
+## The store in SQLite
+
+`internal/sqlstore` keeps meshi's objects in an SQLite file instead of
+in Kubernetes. **Nothing can switch it on yet**: meshi runs on
+Kubernetes, and only the tests run on both ([testing](#testing)). What
+comes next is in the
+[roadmap](roadmap.md#soon-a-database-instead-of-kubernetes).
+
+meshi's code does not know which store it runs on. It uses the
+Kubernetes client for everything it keeps, with its caches, watches,
+conflicts and owner references, and goes on doing so. `sqlstore.Open`
+opens the file, and `Store.RESTConfig` is a client configuration whose
+requests do not leave the process: `internal/inprocess` hands each one
+to the store's handler, which answers as a Kubernetes API server would.
+There is no port, no socket, no API server and no etcd.
+
+### What it copies from the API server
+
+- **Custom resources** follow the CRD files in `config/crd/bases`,
+  through the API server's own library (`k8s.io/apiextensions-apiserver`):
+  unknown fields go, defaults come when an object is written and when it
+  is read, and the schema, the CEL rules, the list types and the
+  selectable fields hold with the same errors.
+- **Writes.** Create, update, JSON patch and merge patch, conflicts by
+  `resourceVersion`, the status subresource, `generation`,
+  `managedFields` (meshi reads them to tell who changed an object),
+  finalizers, preconditions, dry run, strict field validation. The field
+  manager is the request's `fieldManager`, or else the name given to
+  `RESTConfig`.
+- **Reads.** Lists with label and field selectors, and watches that
+  begin where a list ended. A list and its `resourceVersion` come from
+  one transaction. A watch that begins before what the store still knows
+  gets `410 Expired`, and the client lists again.
+- **Secrets, Events and Leases** have no CRD. Their few rules are
+  written by hand (`builtin.go`). An Event goes an hour after its last
+  write.
+- **Errors** are Kubernetes statuses, so callers retry, give up or
+  report as they do with an API server. They hold no file name, no
+  statement and no key; the cause is in the log.
+
+A contract test (`internal/sqlstore/contract`) runs on a real API server
+and on SQLite, and compares what can be tested on both. Tested on SQLite
+only, because they need a changed CRD or a database that has forgotten
+something: defaults for what an older version wrote, changes of an object
+that a stricter CRD would refuse as a whole, `410 Expired`, and the end
+of old Events.
+
+**A new kind needs its CRD file and a new [version of the
+objects](#versions), and no other code in the store.** The store reads
+every file in `config/crd/bases`.
+
+### What it leaves out
+
+- **No namespaces as objects, no users, no RBAC.** An object's namespace
+  is a part of its name. Whoever has the store may do everything.
+- **No garbage collector.** The dependents of an owner go with it, in
+  the same transaction. A write that names an owner that is gone, by
+  name or by uid, is refused with `404`: nobody would clean up later. A
+  sync whose account is deleted meanwhile ends there, without an error.
+- **No history of an object.** A watch delivers the newest state: of
+  changes that come faster than it reads, it may deliver only the last.
+  It never misses that an object changed or went.
+- **Refused**: server-side apply; strategic merge patches of custom
+  resources (as the API server does) and of Secrets; lists in parts
+  (`continue`; a `limit` is ignored and the list is whole); reading old
+  states; deleting in the foreground, or without the dependents.
+  Streaming lists (`sendInitialEvents`) are refused as an API server
+  without them does, and clients then list.
+- **Size.** An object of more than 1.5 MiB is refused with `413`, a
+  request of more than 3 MiB too.
+
+### The tables
+
+Every write is one transaction, and the transactions run one after the
+other. Each takes the next number of one counter, the revision, which is
+the `resourceVersion` of what it wrote. SQL only ever looks at an
+object's key and revision; what is in it is the business of the CRDs.
+
+| Table | Holds |
+|---|---|
+| `meta` | one row: the version of the tables, the version of the objects, the newest revision |
+| `objects` | the current state of each object as JSON, with its kind, namespace, name, uid and revision; a Secret's data sealed, in a column of its own |
+| `owners` | the owner references, by the owner's uid: what goes with an object |
+| `tombstones` | the deletions of the last hour, for the watches |
+| `compactions` | per kind, up to which revision the deletions are forgotten: a watch from before gets `410` |
+
+### The files
+
+- **The database**, with SQLite's write-ahead log beside it. A write is
+  on the disk before its caller hears of it (`synchronous=FULL`, and
+  `fullfsync`, which macOS needs for it), so a crash loses nothing that
+  was acknowledged.
+- **The lock** (`<file>.lock`). One process at a time has the database
+  open; a second one is refused. The system drops the lock with the
+  process, so a crash leaves nothing to clean up.
+- **The key file**, outside the database. The data of Secrets is sealed
+  with AES-256-GCM, bound to the object's kind, namespace, name and uid.
+  The first key in the file seals and all of them open, so a key can be
+  replaced: put a new one in front, seal everything again
+  (`Store.Reseal`), take the old one out. Without a key file, the first
+  start makes one and says in the log that it needs a backup apart from
+  the database: nobody can read the Secrets without it. A key file that
+  lacks a key the database needs is refused.
+
+All of them are readable and writable for their user only (`0600`). A
+file that is not meshi's, named by mistake, is refused and stays as it
+is. What is deleted is overwritten in the database, and the write-ahead
+log is emptied after it, so a deleted credential is in none of the files
+any more. While a long read of the database is running, such as another
+program's backup, the log cannot be emptied; meshi tries again every
+second until it is, and says so in its log when that takes long.
+
+### Versions
+
+The database says which tables and which objects it holds. A meshi that
+knows less than that refuses to open it, instead of dropping fields it
+does not know; one that knows more brings it up to date when it opens
+it, in one transaction.
+
+- **The version of the tables** is the number of migrations
+  (`version.go`). Change a table by adding a migration at the end. One
+  that a release has run never changes.
+- **The version of the objects** (`objectVersion`). Raise it when a CRD
+  changes so that an older meshi would drop, misread or leave behind
+  something: a new kind (an older meshi would not delete its objects with
+  their owner), a new field, a new value of an enum, a wider range,
+  another meaning. A description, a narrower rule or a new default needs
+  no new number: defaults are applied when an object is read.
+
+`TestObjectVersion` compares the CRDs with a recorded hash and fails
+when they change, until somebody has decided about the number; its
+message says how.
+
+### Reads after writes
+
+meshi reads from a cache that follows the store some milliseconds
+behind. A person who was created a moment ago could not sign in yet, and
+a session that was ended a moment ago would still be taken. On the store
+in SQLite, the manager's client (`internal/manager/settle.go`) therefore
+returns from a write only once this process's own cache has it. It waits
+for a second at most; the write itself holds in any case. The store's
+`resourceVersion`s are numbers that grow with every write, which is what
+makes the comparison possible.
+
+With Kubernetes the same race exists, and there the client is
+controller-runtime's, unchanged. The watches of an API server are
+usually faster than the next request, so it is rare: a page that is
+loaded right after a change can show the state before it, a session can
+work for a moment after its end, and the first sign-in of a person made
+a moment ago can fail; trying again helps. Where a stale cache would
+last or let too much through, meshi reads past it: a session the cache
+does not have yet ([sessions across
+replicas](#sessions-across-replicas)), and the user once the password is
+right.
+
 ## Authentication
 
 Who may use the API and the UI, and what they may do. People's view of
@@ -1066,16 +1286,24 @@ with `-ldflags -X`.
 
 - Unit tests next to the code: conversions, names, phase, parsers,
   handlers (controller-runtime's fake client), auth.
+- The tests that need a store run on both: envtest (a real
+  kube-apiserver and etcd; `make envtest` downloads them with
+  setup-envtest) and [SQLite](#the-store-in-sqlite).
+  `internal/testenv` starts the one that `MESHI_TEST_STORE` selects, and
+  `make test` runs them on both. A test about Kubernetes itself skips on
+  SQLite and says why.
+- The store (`internal/sqlstore`): the contract on both stores, and on
+  SQLite alone what only a database has: versions, keys, the lock, a
+  process killed in the middle of its writes, a full disk, a damaged
+  row, slow and late watches.
 - Sign-in end to end (`internal/authtest`): the manager as the binary
-  builds it, on one envtest with one to three replicas, against the fake
+  builds it, on one store with one to three replicas, against the fake
   OpenID Connect and GitHub providers; sessions across replicas, the
   rules for changing access, and a leak test that seeds secrets through
   every sign-in path and searches logs, audit lines, answers, events and
   objects for them.
-- Integration tests with envtest (a real kube-apiserver and etcd;
-  `make test` downloads them with setup-envtest) and the fake Hetzner
-  APIs: an account syncs, hosts appear with hardware, a server that
-  goes is Missing, operations run.
+- Integration tests with the fake Hetzner APIs: an account syncs, hosts
+  appear with hardware, a server that goes is Missing, operations run.
 - The rescue system: `installtest.Machine` of ump's library plays a
   server with an SSH server in memory, its disks and its rescue system.
   `fakehetzner` passes a server's arm, resets and power on to the Machine

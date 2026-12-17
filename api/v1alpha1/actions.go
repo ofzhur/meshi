@@ -25,6 +25,9 @@ const (
 	// PermissionHostsUpdate changes what a host is; an action that
 	// changes a setting of the server at the ISP needs it too.
 	PermissionHostsUpdate = "hosts.update"
+	// PermissionHostsInstall installs an operating system on a server,
+	// decides what happens to its disks, and releases held hosts.
+	PermissionHostsInstall = "hosts.install"
 )
 
 // The provider capabilities that actions need, as ump names them.
@@ -63,7 +66,8 @@ const (
 	ParamName = "name"
 )
 
-// ParamNote is the parameter of accept: why the host is taken as it is.
+// ParamNote is the parameter of accept (why the host is taken as it is)
+// and of hold (why the server is left alone).
 const ParamNote = "note"
 
 // The limits of an operation request's parameters.
@@ -155,6 +159,9 @@ type ActionInfo struct {
 	// Unclaimed says that the action never runs on a claimed host,
 	// whatever the request's force says.
 	Unclaimed bool
+	// SparesHeld says that the action never runs on a server that
+	// somebody left alone (LeftAlone), whatever the request's force says.
+	SparesHeld bool
 	// Params are the parameters it takes; none when empty.
 	Params []ActionParam
 	// Steps are the action's forward steps, in order; at least one. An
@@ -174,6 +181,11 @@ type ActionInfo struct {
 	// hosts of an account at a time, so that the hosts of a large account
 	// do not take every worker.
 	Queued bool
+	// HostOnly says that the action changes only the MeshiHost: it asks
+	// nothing of the server, the provider or the account, so it needs no
+	// capability, and it runs whatever its account is (paused, deleted)
+	// and on a Missing host.
+	HostOnly bool
 }
 
 // actionTable is LookupAction's table, one entry per action of Actions.
@@ -182,10 +194,10 @@ type ActionInfo struct {
 // power call waits for the provider's action to finish), inspect the 60
 // seconds an inspection may take (internal/inspect's Timeout), acquire
 // the 3 minutes of an acquisition (its AcquireTimeout); accept only
-// writes the host's status. acquire-rescue has several steps: one run of
-// enter-rescue waits for the server for a part of its limit and looks
-// again later, and collect has an acquisition's 3 minutes and the time
-// the connection takes.
+// writes the host's status, hold and release only its spec and status.
+// acquire-rescue has several steps: one run of enter-rescue waits for the
+// server for a part of its limit and looks again later, and collect has an
+// acquisition's 3 minutes and the time the connection takes.
 var actionTable = map[string]ActionInfo{
 	ActionRefresh:      {Permission: PermissionHostsOperate, Capabilities: []string{CapabilityDescribe}, Steps: oneStep(ActionRefresh, 10*time.Minute)},
 	ActionInspect:      {Permission: PermissionHostsOperate, Steps: oneStep(ActionInspect, 60*time.Second)},
@@ -205,6 +217,7 @@ var actionTable = map[string]ActionInfo{
 		Capabilities: []string{CapabilityRescue, CapabilityPower},
 		Confirm:      true,
 		Unclaimed:    true,
+		SparesHeld:   true,
 		Steps: []ActionStep{
 			{Name: StepCheck, Limit: time.Minute},
 			{Name: StepEnterRescue, Limit: 4 * time.Minute},
@@ -227,6 +240,15 @@ var actionTable = map[string]ActionInfo{
 		},
 		Steps: oneStep(ActionSetRDNS, 10*time.Minute),
 	},
+	// Leaving a server alone is the careful direction: it needs less than
+	// the release, which frees the host for what erases its disks.
+	ActionHold: {
+		Permission: PermissionHostsUpdate,
+		Params:     []ActionParam{{Name: ParamNote, Check: CheckHoldNote}},
+		Steps:      oneStep(ActionHold, time.Minute),
+		HostOnly:   true,
+	},
+	ActionRelease: {Permission: PermissionHostsInstall, Steps: oneStep(ActionRelease, time.Minute), HostOnly: true},
 }
 
 // oneStep is the step of an action of one step: named after the action.
@@ -285,7 +307,8 @@ func findStep(steps []ActionStep, name string) (ActionStep, bool) {
 // step and at most MaxSteps, at most MaxCleanupSteps cleanup steps,
 // names of the form ^[a-z][a-z0-9-]*$ of at most MaxStepName characters
 // and each once, no negative limit; an action of several steps has a
-// deadline, one of one step neither a deadline nor cleanup steps.
+// deadline, one of one step neither a deadline nor cleanup steps; one that
+// changes only the host needs no capability and has one step.
 func (a ActionInfo) Check() error {
 	var problems []string
 	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
@@ -320,6 +343,12 @@ func (a ActionInfo) Check() error {
 		add("an action of one step has no deadline (its step's limit bounds it)")
 	case !a.MultiStep() && len(a.CleanupSteps) > 0:
 		add("an action of one step has no cleanup steps")
+	}
+	if a.HostOnly && len(a.Capabilities) > 0 {
+		add("an action that changes only the host needs no capability (%s)", strings.Join(a.Capabilities, ", "))
+	}
+	if a.HostOnly && len(a.Steps) > 1 {
+		add("an action that changes only the host has one step: the steps of several run with the account")
 	}
 	if len(problems) > 0 {
 		return errors.New(strings.Join(problems, "; "))
@@ -427,6 +456,10 @@ func CheckParams(action string, params map[string]string) (map[string]string, Pa
 	}
 	if len(problems) > 0 {
 		return nil, problems
+	}
+	if len(out) == 0 {
+		// an action whose parameters may all be left out
+		return nil, nil
 	}
 	return out, nil
 }
