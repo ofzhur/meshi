@@ -42,7 +42,9 @@ The `Makefile` has the targets; `make help` lists them:
 
 ```sh
 make build         # bin/meshi, with the UI that ui/dist holds
-make test          # the Go tests, the envtest suite included
+make test          # the Go tests, those that need a store on both: envtest and SQLite
+make test-envtest  # all Go tests, with envtest as the store
+make test-sqlite   # the Go tests that need a store, with SQLite as the store, without envtest
 make test-short    # the Go unit tests only, without envtest
 make envtest       # download kube-apiserver and etcd for envtest into bin/k8s
 make fmt           # gofmt the Go code
@@ -57,10 +59,11 @@ make docker-build  # the container image
 ```
 
 - **Go tests.** Unit tests live next to the code. The integration
-  tests run the controllers against a real kube-apiserver and etcd
-  (envtest); `make test` downloads both into `bin/k8s` on first use and
-  sets `KUBEBUILDER_ASSETS`. Without it, or with `-short`, the envtest
-  suite is skipped.
+  tests run on two stores: a real kube-apiserver and etcd (envtest),
+  which `make test` downloads into `bin/k8s` on first use, setting
+  `KUBEBUILDER_ASSETS`, and SQLite, which needs nothing. Without
+  `KUBEBUILDER_ASSETS`, or with `-short`, the envtest suites are
+  skipped ([two stores](docs/development.md#two-stores)).
 - **No ISP accounts needed.** The Hetzner Robot and Cloud APIs are
   faked (`internal/fakehetzner`), and the SSH inspection's parsers are
   tested on recorded outputs. No test talks to a real ISP.
@@ -76,7 +79,9 @@ make docker-build  # the container image
 - **Generated files.** After changing the types in `api/v1alpha1` or a
   kubebuilder marker, run `make generate` and commit what it changed:
   the deepcopy code, `config/crd/bases`, `config/rbac` and the chart's
-  copy of the CRDs. Do not edit generated files by hand.
+  copy of the CRDs. Do not edit generated files by hand. A changed CRD
+  also needs [a decision about the version of the stored
+  objects](docs/design.md#versions); a test says so.
 
 [Development](docs/development.md) covers the toolchain, the dev stack,
 the end-to-end and Helm tests, and releasing.
@@ -90,8 +95,8 @@ ui-test` for UI changes.
   title becomes the commit message: say what changed and why, in a
   sentence.
 - **New behaviour comes with a test**: a unit test next to the code,
-  an envtest test for controller behaviour, a Vitest test for a UI
-  component, a Playwright test for a flow through the UI.
+  an integration test on both stores for controller behaviour, a Vitest
+  test for a UI component, a Playwright test for a flow through the UI.
 - **Documentation changes with the code.** A change that users see
   updates its documentation in the same pull request: a new field in
   `docs/reference.md`, a new endpoint in `docs/api.md` and

@@ -203,6 +203,7 @@ func TestAccess(t *testing.T) {
 	} {
 		users[p.name] = root.createUser(r, p.name)
 		root.bind(r, p.name+"-"+p.role, p.role, p.namespaces, userSubject(p.name))
+		root.seen(r, p.name, "with a password", func(u apiUser) bool { return u.PasswordMustChange })
 		people[p.name] = in.browser(p.name)
 		people[p.name].localSignIn(r, users[p.name])
 	}
@@ -260,6 +261,7 @@ func TestAccess(t *testing.T) {
 	if err := olga.ended(r, "user_deleted"); err != nil {
 		t.Errorf("olga's session after her name was made again: %v", err)
 	}
+	root.seen(r, "olga", "made again", func(u apiUser) bool { return u.PasswordMustChange })
 	in.browser("the new olga").localSignIn(r, newOlga)
 
 	t.Log("the shared admin token: no users, bindings or sign-outs, neither as a bearer token nor as a session")

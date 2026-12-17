@@ -310,14 +310,14 @@ docs/                documentation
 ```console
 $ git clone https://github.com/ofzhur/meshi.git && cd meshi
 $ make ui-deps ui-build   # the web UI, embedded into the binary
-$ make test               # Go tests, envtest suites included
+$ make test               # Go tests, on envtest and on SQLite
 $ make dev                # meshi on your machine: a local API server and fake Hetzner APIs
 $ make chart-check        # lint the chart and validate what it renders
 ```
 
 [Development](docs/development.md) has the toolchain, every `make`
-target, the UI's dev server, the tests (unit, envtest, Playwright,
-Helm, kind), the image and how releases are cut.
+target, the UI's dev server, the tests (unit, envtest, SQLite,
+Playwright, Helm, kind), the image and how releases are cut.
 
 ## The name
 

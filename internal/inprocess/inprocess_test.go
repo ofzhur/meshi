@@ -1,0 +1,305 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package inprocess
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
+	"k8s.io/client-go/rest"
+)
+
+// logLines is a logger whose lines a test can read.
+type logLines struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (l *logLines) logger() logr.Logger {
+	return funcr.New(func(_, args string) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.lines = append(l.lines, args)
+	}, funcr.Options{})
+}
+
+func (l *logLines) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Join(l.lines, "\n")
+}
+
+// serve returns an HTTP client of h, and its server and log.
+func serve(t *testing.T, h http.HandlerFunc) (*http.Client, *Server, *logLines) {
+	t.Helper()
+	log := &logLines{}
+	s := NewServer(log.logger())
+	t.Cleanup(s.Close)
+	c, err := rest.HTTPClientFor(s.Config(h))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, s, log
+}
+
+func get(t *testing.T, ctx context.Context, c *http.Client) *http.Response {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, host+"/x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	return resp
+}
+
+func TestWholeResponse(t *testing.T) {
+	c, _, _ := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		w.Header().Set("X-Test", "yes")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write(append([]byte("got "), b...))
+	})
+	resp, err := c.Post(host+"/x", "text/plain", strings.NewReader("this"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil || string(b) != "got this" || resp.StatusCode != http.StatusCreated || resp.Header.Get("X-Test") != "yes" || resp.ContentLength != 8 {
+		t.Errorf("response %d %v %q (length %d), %v", resp.StatusCode, resp.Header, b, resp.ContentLength, err)
+	}
+}
+
+func TestStream(t *testing.T) {
+	next := make(chan string)
+	ended := make(chan struct{})
+	c, _, _ := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		defer close(ended)
+		w.(http.Flusher).Flush()
+		for {
+			select {
+			case line := <-next:
+				_, _ = io.WriteString(w, line+"\n")
+				w.(http.Flusher).Flush()
+			case <-r.Context().Done():
+				return
+			}
+		}
+	})
+	resp := get(t, t.Context(), c)
+	lines := bufio.NewScanner(resp.Body)
+	for _, want := range []string{"one", "two"} {
+		next <- want
+		if !lines.Scan() || lines.Text() != want {
+			t.Fatalf("line %q (%v), want %q", lines.Text(), lines.Err(), want)
+		}
+	}
+	// Hanging up ends the handler.
+	if err := resp.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, ended, "the handler after the client hung up")
+}
+
+// TestStreamEnds: the end of a handler is the end of the body, not an
+// error, however late the client reads it.
+func TestStreamEnds(t *testing.T) {
+	ended := make(chan struct{})
+	c, _, _ := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		defer close(ended)
+		w.(http.Flusher).Flush()
+		_, _ = io.WriteString(w, "last")
+	})
+	resp := get(t, t.Context(), c)
+	waitFor(t, ended, "the handler")
+	time.Sleep(10 * time.Millisecond)
+	b, err := io.ReadAll(resp.Body)
+	if err != nil || string(b) != "last" {
+		t.Errorf("read %q, %v", b, err)
+	}
+}
+
+// TestUnreadResponse: a client that never reads does not keep a handler
+// that does not stream.
+func TestUnreadResponse(t *testing.T) {
+	c, s, _ := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(make([]byte, 1<<20)) })
+	get(t, t.Context(), c)
+	closeInTime(t, s)
+}
+
+func TestPanic(t *testing.T) {
+	t.Run("before the response", func(t *testing.T) {
+		c, _, log := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-Test", "yes")
+			_, _ = io.WriteString(w, "half of a")
+			panic("a mistake")
+		})
+		resp := get(t, t.Context(), c)
+		b, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusInternalServerError || strings.Contains(string(b), "half") || strings.Contains(string(b), "mistake") {
+			t.Errorf("response %d %q", resp.StatusCode, b)
+		}
+		if l := log.String(); !strings.Contains(l, "a mistake") || !strings.Contains(l, "inprocess_test.go") {
+			t.Errorf("the log lacks the panic or its stack: %s", l)
+		}
+	})
+	t.Run("while streaming", func(t *testing.T) {
+		c, _, log := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.(http.Flusher).Flush()
+			panic(errors.New("a mistake"))
+		})
+		resp := get(t, t.Context(), c)
+		if _, err := io.ReadAll(resp.Body); err == nil {
+			t.Error("the stream ended without an error")
+		}
+		if l := log.String(); !strings.Contains(l, "a mistake") {
+			t.Errorf("the log lacks the panic: %s", l)
+		}
+	})
+	t.Run("abort", func(t *testing.T) {
+		c, _, log := serve(t, func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })
+		if resp := get(t, t.Context(), c); resp.StatusCode != http.StatusInternalServerError {
+			t.Errorf("status %d", resp.StatusCode)
+		}
+		if l := log.String(); l != "" {
+			t.Errorf("the log has %s", l)
+		}
+	})
+}
+
+// TestCancelledRequest: the caller does not wait for a handler that is
+// slow to notice, and the handler not for the caller when it streams what
+// nobody will read.
+func TestCancelledRequest(t *testing.T) {
+	release, ended := make(chan struct{}), make(chan struct{})
+	c, s, _ := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		defer close(ended)
+		<-release
+		for range 2 {
+			_, _ = io.WriteString(w, "line\n")
+			w.(http.Flusher).Flush()
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, host+"/x", nil)
+	if _, err := c.Do(req); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("error %v", err)
+	}
+	close(release)
+	waitFor(t, ended, "the handler of the cancelled request")
+	closeInTime(t, s)
+}
+
+func TestClose(t *testing.T) {
+	started := make(chan struct{}, 2)
+	c, s, _ := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost { // an ordinary request
+			started <- struct{}{}
+			<-r.Context().Done()
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		// A watch whose client does not read.
+		w.(http.Flusher).Flush()
+		started <- struct{}{}
+		for r.Context().Err() == nil {
+			_, _ = io.WriteString(w, "line\n")
+			w.(http.Flusher).Flush()
+		}
+	})
+	watch := get(t, t.Context(), c)
+	codes := make(chan int)
+	go func() {
+		resp, err := c.Post(host+"/x", "text/plain", nil)
+		if err != nil {
+			codes <- 0
+			return
+		}
+		_ = resp.Body.Close()
+		codes <- resp.StatusCode
+	}()
+	<-started
+	<-started
+	closeInTime(t, s)
+	if code := <-codes; code != http.StatusServiceUnavailable {
+		t.Errorf("the running request got %d", code)
+	}
+	if _, err := io.ReadAll(watch.Body); err != nil && !errors.Is(err, errClosed) {
+		t.Errorf("the watch ended with %v", err)
+	}
+	if resp := get(t, t.Context(), c); resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("a request after Close got %d", resp.StatusCode)
+	}
+	closeInTime(t, s) // once more does no harm
+}
+
+// TestCloseRace: requests that begin while the server closes are answered
+// or refused, and none is left behind.
+func TestCloseRace(t *testing.T) {
+	c, s, _ := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") })
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 100 {
+				resp, err := c.Get(host + "/x")
+				if err != nil {
+					t.Errorf("a request while closing: %v", err)
+					return
+				}
+				_ = resp.Body.Close()
+			}
+		})
+	}
+	closeInTime(t, s)
+	wg.Wait()
+}
+
+func TestIsConfig(t *testing.T) {
+	s := NewServer(logr.Discard())
+	defer s.Close()
+	cfg := s.Config(http.NotFoundHandler())
+	wrapped := rest.CopyConfig(cfg)
+	wrapped.Wrap(func(rt http.RoundTripper) http.RoundTripper { return rt })
+	for name, c := range map[string]*rest.Config{"a configuration": cfg, "a wrapped copy": wrapped} {
+		if !IsConfig(c) {
+			t.Errorf("%s is not known", name)
+		}
+	}
+	for name, c := range map[string]*rest.Config{"none": nil, "a cluster's": {Host: "https://192.0.2.1:6443"}} {
+		if IsConfig(c) {
+			t.Errorf("%s counts as in-process", name)
+		}
+	}
+}
+
+func waitFor(t *testing.T, done <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s did not end", what)
+	}
+}
+
+func closeInTime(t *testing.T, s *Server) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { s.Close(); close(done) }()
+	waitFor(t, done, "Close")
+}

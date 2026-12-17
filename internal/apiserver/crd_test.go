@@ -18,51 +18,47 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/osprofile"
 	"github.com/ofzhur/meshi/internal/osprofile/osprofiletest"
+	"github.com/ofzhur/meshi/internal/testenv"
 )
 
 // The API checks what it writes so that Kubernetes never refuses it: a
 // refusal there would be a 500 instead of a 422 naming the field. These
-// tests hold the API's checks against the CRDs on a real API server
-// (envtest: KUBEBUILDER_ASSETS, e.g. bin/k8s/1.34.1) and skip without
-// one.
+// tests hold the API's checks against the CRDs on a real API server, or
+// on the database (internal/testenv).
 
 // crdDir is where meshi's CRDs are.
 var crdDir = filepath.Join("..", "..", "config", "crd", "bases")
 
-// crdClient starts an API server with meshi's CRDs for one test.
+// crdClient starts a store with meshi's CRDs for one test.
 func crdClient(t *testing.T) client.WithWatch {
 	t.Helper()
 	return crdClientWith(t, crdDir)
 }
 
-// crdClientWith starts an API server with the CRDs in dir for one test.
+// crdClientWith starts a store with the CRDs in dir for one test.
 func crdClientWith(t *testing.T, dir string) client.WithWatch {
 	t.Helper()
-	switch {
-	case testing.Short():
-		t.Skip("envtest does not run with -short")
-	case os.Getenv("KUBEBUILDER_ASSETS") == "":
-		t.Skip("KUBEBUILDER_ASSETS is not set: this test needs kube-apiserver and etcd (make test sets it to bin/k8s/<version>)")
-	}
+	testenv.Need(t)
+	return storeClient(t, &testenv.Environment{CRDDirectoryPaths: []string{dir}, ErrorIfCRDPathMissing: true})
+}
+
+// storeClient starts env for one test.
+func storeClient(t *testing.T, env *testenv.Environment) client.WithWatch {
+	t.Helper()
 	scheme := testScheme(t)
-	env := &envtest.Environment{
-		CRDDirectoryPaths:     []string{dir},
-		ErrorIfCRDPathMissing: true,
-		Scheme:                scheme,
-	}
+	env.Scheme = scheme
 	cfg, err := env.Start()
 	if err != nil {
-		t.Fatalf("starting envtest: %v", err)
+		t.Fatalf("starting the store: %v", err)
 	}
 	t.Cleanup(func() {
 		if err := env.Stop(); err != nil {
-			t.Errorf("stopping envtest: %v", err)
+			t.Errorf("stopping the store: %v", err)
 		}
 	})
 	c, err := client.NewWithWatch(cfg, client.Options{Scheme: scheme})
@@ -88,7 +84,7 @@ func TestChecksAgreeWithTheCRDs(t *testing.T) {
 	c := crdClient(t)
 	ctx := context.Background()
 	nsObj := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "meshi-test-"}}
-	if err := c.Create(ctx, nsObj); err != nil {
+	if err := testenv.CreateNamespace(ctx, c, nsObj); err != nil {
 		t.Fatal(err)
 	}
 	namespace := nsObj.Name
@@ -561,7 +557,7 @@ func TestOlderCRDRefusesPriceAndSince(t *testing.T) {
 	c := crdClientWith(t, dir)
 	ctx := context.Background()
 	nsObj := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "meshi-test-"}}
-	if err := c.Create(ctx, nsObj); err != nil {
+	if err := testenv.CreateNamespace(ctx, c, nsObj); err != nil {
 		t.Fatal(err)
 	}
 	namespace := nsObj.Name

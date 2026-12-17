@@ -22,11 +22,11 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/auth/audit"
+	"github.com/ofzhur/meshi/internal/testenv"
 )
 
 // lastEntries are the last n entries of a host's history, in a line each.
@@ -633,14 +633,14 @@ func TestHoldOnAnOlderCRD(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	env := &envtest.Environment{CRDDirectoryPaths: []string{dir}, ErrorIfCRDPathMissing: true, Scheme: s.c.Scheme()}
+	env := &testenv.Environment{CRDDirectoryPaths: []string{dir}, ErrorIfCRDPathMissing: true, Scheme: s.c.Scheme()}
 	cfg, err := env.Start()
 	if err != nil {
-		t.Fatalf("starting envtest: %v", err)
+		t.Fatalf("starting the store: %v", err)
 	}
 	t.Cleanup(func() {
 		if err := env.Stop(); err != nil {
-			t.Errorf("stopping envtest: %v", err)
+			t.Errorf("stopping the store: %v", err)
 		}
 	})
 	c, err := client.NewWithWatch(cfg, client.Options{Scheme: s.c.Scheme()})

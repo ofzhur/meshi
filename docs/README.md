@@ -50,7 +50,7 @@ For contributors.
 | Document | What it covers |
 |---|---|
 | [Design](design.md) | Architecture: principles, objects, components, the sync worker, the host controller, inspection, OS profiles, the API server, the UI, authentication, flags, testing, conventions. |
-| [Development](development.md) | Toolchain, `make` targets, the local dev stack (`make dev`: a Kubernetes API server, fake Hetzner APIs and meshi on your machine), tests (unit, envtest, UI, end to end, Helm), releasing. |
+| [Development](development.md) | Toolchain, `make` targets, the local dev stack (`make dev`: a Kubernetes API server, fake Hetzner APIs and meshi on your machine), tests (unit, envtest and SQLite, UI, end to end, Helm), releasing. |
 | [UI development](../ui/README.md) | The web UI's stack, scripts and tests. |
 | [Brand](brand.md) | Benihime, meshi's mascot; the UI's pictures and where they live, colors and theme tokens, type, voice, making new pictures. |
 | [Roadmap](roadmap.md) | Step 1 (the inventory, done), step 2 (provisioning), step 3 (more providers), ideas for later. |

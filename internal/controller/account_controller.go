@@ -103,7 +103,7 @@ func (r *AccountReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	setSSH := r.sshStatus(ctx, &acct)
 	if acct.Spec.Paused {
 		observed := acct.Generation
-		return ctrl.Result{}, patchStatus(ctx, r.patcher(), &acct, func(a *v1alpha1.MeshiAccount) {
+		return ctrl.Result{}, r.recordStatus(ctx, &acct, func(a *v1alpha1.MeshiAccount) {
 			a.Status.ObservedGeneration = observed
 			setCondition(&a.Status.Conditions, v1alpha1.ConditionSynced, metav1.ConditionFalse, ReasonPaused,
 				"the account is paused: no syncs, and its hosts' operations wait", observed, now)
@@ -224,6 +224,9 @@ func (r *AccountReconciler) sync(ctx context.Context, acct *v1alpha1.MeshiAccoun
 
 	a, err := r.Options.Cache.Get(ctx, acct)
 	if err != nil {
+		if r.gone(ctx, acct) {
+			return ctrl.Result{}, nil // its credentials went with it
+		}
 		reason := ispclient.ReasonBuildFailed
 		var e *ispclient.Error
 		if errors.As(err, &e) {
@@ -233,7 +236,7 @@ func (r *AccountReconciler) sync(ctx context.Context, acct *v1alpha1.MeshiAccoun
 		log.Error(err, "the provider of the account could not be built", "retryIn", delay)
 		recordEvent(r.Recorder, acct, nil, corev1.EventTypeWarning, reason, "Sync", "%s", err.Error())
 		now := r.now()
-		return ctrl.Result{RequeueAfter: delay}, patchStatus(ctx, r.patcher(), acct, func(a *v1alpha1.MeshiAccount) {
+		return ctrl.Result{RequeueAfter: delay}, r.recordStatus(ctx, acct, func(a *v1alpha1.MeshiAccount) {
 			a.Status.ObservedGeneration = observed
 			a.Status.LastSyncAttempt = ptrTime(now)
 			a.Status.LastSyncError = truncate(err.Error(), maxSyncError)
@@ -249,7 +252,7 @@ func (r *AccountReconciler) sync(ctx context.Context, acct *v1alpha1.MeshiAccoun
 	inv, ok := a.Provider.(provider.Inventory)
 	if !ok {
 		now := r.now()
-		return ctrl.Result{}, patchStatus(ctx, r.patcher(), acct, func(a *v1alpha1.MeshiAccount) {
+		return ctrl.Result{}, r.recordStatus(ctx, acct, func(a *v1alpha1.MeshiAccount) {
 			a.Status.ObservedGeneration = observed
 			a.Status.Capabilities = caps
 			setCondition(&a.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionTrue, ReasonProviderReady, readyMsg, observed, now)
@@ -279,7 +282,7 @@ func (r *AccountReconciler) sync(ctx context.Context, acct *v1alpha1.MeshiAccoun
 		msg := fmt.Sprintf("listing the servers failed: %v", listErr)
 		log.Error(listErr, "listing the account's servers failed", "retryIn", delay)
 		recordEvent(r.Recorder, acct, nil, corev1.EventTypeWarning, reason, "Sync", "%s", msg)
-		return ctrl.Result{RequeueAfter: delay}, patchStatus(ctx, r.patcher(), acct, func(a *v1alpha1.MeshiAccount) {
+		return ctrl.Result{RequeueAfter: delay}, r.recordStatus(ctx, acct, func(a *v1alpha1.MeshiAccount) {
 			a.Status.ObservedGeneration = observed
 			a.Status.LastSyncAttempt = ptrTime(now)
 			a.Status.LastSyncError = truncate(listErr.Error(), maxSyncError)
@@ -314,11 +317,16 @@ func (r *AccountReconciler) sync(ctx context.Context, acct *v1alpha1.MeshiAccoun
 		complete = false
 	}
 	hosts, created, missing, errs := r.syncHosts(ctx, acct, machines, listedAt, complete)
+	if errors.Is(errors.Join(errs...), errAccountGone) {
+		log.V(1).Info("the account was deleted during its sync")
+		return ctrl.Result{}, nil
+	}
 	// every listed host is in line with the account's acquisition
 	acquisitionOn := v1alpha1.AcquisitionEnabled(acct) && len(errs) == 0
 	if err := r.Options.queue.admit(ctx, r.patcher(), r.Options, key, hosts, r.now()); err != nil {
 		errs = append(errs, err)
 	}
+	hostsErr := errors.Join(errs...)
 	now := r.now()
 	if created > 0 {
 		recordEvent(r.Recorder, acct, nil, corev1.EventTypeNormal, "HostsDiscovered", "Sync", "found %d new servers", created)
@@ -329,14 +337,14 @@ func (r *AccountReconciler) sync(ctx context.Context, acct *v1alpha1.MeshiAccoun
 	result := ctrl.Result{RequeueAfter: interval}
 	syncedStatus, syncedReason := metav1.ConditionTrue, ReasonSynced
 	syncedMsg := fmt.Sprintf("listed %d servers", len(machines))
-	if err := errors.Join(errs...); err != nil {
+	if hostsErr != nil {
 		result.RequeueAfter = r.failed(key, interval)
-		syncedStatus, syncedReason, syncedMsg = metav1.ConditionFalse, ReasonHostUpdateFailed, "updating the hosts failed: "+err.Error()
-		log.Error(err, "updating the account's hosts failed", "retryIn", result.RequeueAfter)
+		syncedStatus, syncedReason, syncedMsg = metav1.ConditionFalse, ReasonHostUpdateFailed, "updating the hosts failed: "+hostsErr.Error()
+		log.Error(hostsErr, "updating the account's hosts failed", "retryIn", result.RequeueAfter)
 	} else {
 		r.setFailures(key, 0)
 	}
-	return result, patchStatus(ctx, r.patcher(), acct, func(a *v1alpha1.MeshiAccount) {
+	return result, r.recordStatus(ctx, acct, func(a *v1alpha1.MeshiAccount) {
 		a.Status.ObservedGeneration = observed
 		a.Status.LastSyncAttempt = ptrTime(now)
 		a.Status.LastSyncRequest = request
@@ -356,6 +364,23 @@ func (r *AccountReconciler) sync(ctx context.Context, acct *v1alpha1.MeshiAccoun
 	})
 }
 
+// recordStatus patches the account's status. An account that was deleted
+// meanwhile has none to record: that is no error.
+func (r *AccountReconciler) recordStatus(ctx context.Context, acct *v1alpha1.MeshiAccount, mutate func(*v1alpha1.MeshiAccount)) error {
+	return client.IgnoreNotFound(patchStatus(ctx, r.patcher(), acct, mutate))
+}
+
+// errAccountGone ends a sync whose account was deleted meanwhile.
+var errAccountGone = errors.New("the account was deleted during its sync")
+
+// gone says whether the account was deleted, or deleted and made again,
+// since it was read.
+func (r *AccountReconciler) gone(ctx context.Context, acct *v1alpha1.MeshiAccount) bool {
+	var now v1alpha1.MeshiAccount
+	err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(acct), &now)
+	return apierrors.IsNotFound(err) || (err == nil && now.UID != acct.UID)
+}
+
 // maxSyncError is the most of an error an account's status keeps in
 // lastSyncError (the Synced condition's message keeps more).
 const maxSyncError = 4096
@@ -369,7 +394,8 @@ func ptrTime(t time.Time) *metav1.Time {
 // listing that started at listedAt) and, when the listing is complete,
 // marks the account's other hosts missing. It returns the account's hosts
 // as it left them, how many of them it created and how many became
-// missing.
+// missing. It stops at the first host that the store refuses because the
+// account is gone (errAccountGone).
 func (r *AccountReconciler) syncHosts(ctx context.Context, acct *v1alpha1.MeshiAccount, machines []provider.Machine, listedAt time.Time, complete bool) (hosts []*v1alpha1.MeshiHost, created, missing int, errs []error) {
 	var list v1alpha1.MeshiHostList
 	if err := r.List(ctx, &list, client.InNamespace(acct.Namespace), client.MatchingFields{IndexHostAccount: acct.Name}); err != nil {
@@ -387,7 +413,11 @@ func (r *AccountReconciler) syncHosts(ctx context.Context, acct *v1alpha1.MeshiA
 		if h == nil {
 			var isNew bool
 			var err error
-			if h, isNew, err = r.createHost(ctx, acct, m); err != nil {
+			h, isNew, err = r.createHost(ctx, acct, m)
+			if errors.Is(err, errAccountGone) {
+				return hosts, created, missing, []error{err}
+			}
+			if err != nil {
 				errs = append(errs, err)
 				continue
 			}
@@ -445,6 +475,9 @@ func (r *AccountReconciler) createHost(ctx context.Context, acct *v1alpha1.Meshi
 	err := r.Create(ctx, h)
 	if err == nil {
 		return h, true, nil
+	}
+	if apierrors.IsNotFound(err) && r.gone(ctx, acct) {
+		return nil, false, errAccountGone
 	}
 	if !apierrors.IsAlreadyExists(err) {
 		return nil, false, fmt.Errorf("creating meshihost %s/%s for server %s: %w", h.Namespace, h.Name, m.ID, err)
