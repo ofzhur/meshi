@@ -128,5 +128,8 @@ ok "delete the backups" sudo rm -r /var/backups/meshi
 ok "delete the settings" sudo rm -rf /etc/meshi
 # It takes a moment until the last sudo -u meshi counts as signed out.
 ok "delete the user" soon sudo userdel meshi
-no_orphans() { left=$(find / -xdev \( -nouser -o -nogroup \)) && [ -z "$left" ] || { echo "$left"; return 1; }; }
+# /pkg and /test are the test's own, and belong to whoever runs it.
+no_orphans() {
+	left=$(find / -xdev \( -path /pkg -o -path /test \) -prune -o \( -nouser -o -nogroup \) -print) && [ -z "$left" ] || { echo "$left"; return 1; }
+}
 ok "nothing is left for the next user with that number" no_orphans
