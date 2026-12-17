@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-logr/logr"
 	_ "modernc.org/sqlite" // the database/sql driver "sqlite"
 )
 
@@ -84,6 +85,11 @@ func databaseFile(file string) (string, error) {
 	if file == "" {
 		return "", errors.New("the database needs a file")
 	}
+	if os.IsPathSeparator(file[len(file)-1]) {
+		// filepath.Abs drops the separator: a file would be made in the
+		// directory's place.
+		return "", fmt.Errorf("the database %s names a directory: name a file in it, such as %smeshi.db", file, file)
+	}
 	abs, err := filepath.Abs(file)
 	if err != nil {
 		return "", fmt.Errorf("the database %s: %w", file, err)
@@ -93,6 +99,9 @@ func databaseFile(file string) (string, error) {
 	}
 	resolved, err := filepath.EvalSymlinks(abs)
 	if err == nil {
+		if st, err := os.Stat(resolved); err == nil && st.IsDir() {
+			return "", fmt.Errorf("opening the database %s: it is a directory: name a file in it", file)
+		}
 		return resolved, nil
 	}
 	if st, statErr := os.Lstat(abs); statErr == nil && st.Mode()&fs.ModeSymlink != 0 {
@@ -113,11 +122,34 @@ func checkDirectory(file, what string) error {
 	st, err := os.Stat(dir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return fmt.Errorf("the directory %s of %s does not exist", dir, what)
+		return fmt.Errorf("the directory %s of %s does not exist: make it, or name a file in another one", dir, what)
 	case err != nil:
 		return fmt.Errorf("the directory of %s: %w", what, err)
 	case !st.IsDir():
 		return fmt.Errorf("%s, where %s should be, is not a directory", dir, what)
+	}
+	return nil
+}
+
+// checkRights fails when the user may not read and write the database, or
+// one of SQLite's files beside it that is there already. The system's error
+// names the file, which SQLite's does not. And SQLite reads a database that
+// it may not write all the same, and makes its log and the log's index for
+// that, with the database's mode: they would stay, and nobody could start
+// on them when the database has its rights back. So this runs before
+// anything opens the database.
+func checkRights(file string) error {
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		f, err := os.OpenFile(file+suffix, os.O_RDWR, 0)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := f.Close(); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -139,12 +171,7 @@ func checkDirectory(file, what string) error {
 //     would fail, also for a database of meshi's whose first start was
 //     killed while SQLite made the file; this way it counts as a new one.
 func checkForeign(ctx context.Context, file string) (err error) {
-	switch st, err := os.Stat(file); {
-	case errors.Is(err, fs.ErrNotExist):
-		return nil
-	case err != nil:
-		return err
-	case st.Size() == 0: // as SQLite leaves a new database
+	if !hasContent(file) { // there is none, or it is as SQLite leaves a new one
 		return nil
 	}
 	params := url.Values{"_pragma": {busyPragma()}}
@@ -179,7 +206,7 @@ func hasContent(file string) bool {
 //
 // It must run before connect: closing a file drops every POSIX lock this
 // process has on it, SQLite's among them.
-func makePrivate(file string) error {
+func makePrivate(file string, log logr.Logger) error {
 	f, err := os.OpenFile(file, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return fmt.Errorf("opening the database: %w", err)
@@ -188,18 +215,24 @@ func makePrivate(file string) error {
 		return fmt.Errorf("opening the database: %w", err)
 	}
 	for _, name := range []string{file, file + "-wal", file + "-shm"} {
-		if err := tighten(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := tighten(name, log); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("the database: %w", err)
 		}
 	}
 	return nil
 }
 
-// tighten takes the rights of other users on file away.
-func tighten(file string) error {
+// tighten takes the rights of other users on file away, and says so when
+// there were any: somebody may have used them. The rights of a file's
+// owner it cannot take away, so it only says whose they are.
+func tighten(file string, log logr.Logger) error {
 	st, err := os.Stat(file)
 	if err != nil {
 		return err
+	}
+	if uid, other := OtherOwner(st); other {
+		log.Info("WARNING: this file belongs to another user, who can read and change it: give it to the user who runs meshi (chown)",
+			"file", file, "owner", uid)
 	}
 	if st.Mode().Perm()&0o077 == 0 {
 		return nil
@@ -207,6 +240,8 @@ func tighten(file string) error {
 	if err := os.Chmod(file, 0o600); err != nil {
 		return fmt.Errorf("other users may read %s, and taking that right away failed: %w", file, err)
 	}
+	log.Info("WARNING: other users had rights on this file; meshi has taken them away. Find out who could read or change it until now",
+		"file", file, "mode", st.Mode().Perm().String())
 	return nil
 }
 
@@ -223,12 +258,12 @@ func lockDatabase(file string) (*fileLock, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the lock of the database: %w", err)
 	}
-	if err := tighten(name); err != nil {
+	if err := tighten(name, logr.Discard()); err != nil { // the file is empty: nobody has read anything
 		return nil, errors.Join(fmt.Errorf("the lock of the database: %w", err), f.Close())
 	}
 	if err := lockFile(f); err != nil {
 		if errors.Is(err, errLockHeld) {
-			err = fmt.Errorf("another meshi has the database %s open: only one process can use it at a time", file)
+			err = fmt.Errorf("another meshi has the database %s open: only one process can use it at a time. Stop that one, or name another file", file)
 		} else {
 			err = fmt.Errorf("locking the database %s: %w", file, err)
 		}

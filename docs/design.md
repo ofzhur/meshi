@@ -22,17 +22,17 @@ how people sign in and what they may do.
 
 ## Principles
 
-- **Kubernetes is the database.** Accounts, hosts and OS profiles are
-  custom resources in the management cluster, as Cluster API providers keep
-  theirs (CAPH's `HetznerBareMetalHost`, Metal3's `BareMetalHost`). The
-  provisioning controller of step 2 claims hosts with the API server's
-  optimistic concurrency and owner references; `kubectl get mhost` is
-  the table; GitOps can create accounts. meshi has a store of its own for
-  the same objects, [an SQLite database](#the-store-in-sqlite), which
-  only its tests use so far: there is no setting that runs meshi on it.
-  One inventory serving several management clusters, possibly on
-  dedicated storage, is a future feature: [multi-cluster
-  inventory](multi-cluster-inventory.md).
+- **Kubernetes or a database of its own.** Accounts, hosts and OS
+  profiles are custom resources in the management cluster, as Cluster
+  API providers keep theirs (CAPH's `HetznerBareMetalHost`, Metal3's
+  `BareMetalHost`). The provisioning controller of step 2 claims hosts
+  with the API server's optimistic concurrency and owner references;
+  `kubectl get mhost` is the table; GitOps can create accounts. Where
+  there is no Kubernetes, `--database` keeps the same objects in [an
+  SQLite database](#the-store-in-sqlite), and meshi's code does not know
+  the difference. Cluster API needs the first. One inventory serving
+  several management clusters, possibly on dedicated storage, is a
+  future feature: [multi-cluster inventory](multi-cluster-inventory.md).
 - **ump does the talking to providers.** meshi imports
   `github.com/ofzhur/ump/pkg/provider` (ump's provider layer as a
   library) and never calls an ISP API itself. Supporting another of
@@ -40,7 +40,8 @@ how people sign in and what they may do.
   its ISP, product and mark to the UI's registry
   (`ui/src/lib/providers.ts`; `ui/providers_test.go` checks).
 - **One binary.** `meshi` is the controller manager, the inventory API
-  and the UI (embedded) in one process; Helm deploys it.
+  and the UI (embedded) in one process; Helm deploys it, and with
+  `--database` it needs nothing else.
 - **Imperative actions are requests in objects.** The API (and kubectl)
   asks for an operation by annotating a host; the host controller,
   running in the leader only, runs it through ump and records the
@@ -194,11 +195,11 @@ internal/apiserver/     REST API (docs/api.md), the request pipeline, permission
 internal/auth/          sign-in: principals and permissions, tokens, sessions, providers, local users, audit
 internal/secrets/       the secret store seam: references, Store, the kubernetes and memory backends
 internal/authtest/      end-to-end tests of sign-in: the real manager on envtest or SQLite, several replicas
-internal/sqlstore/      meshi's objects in SQLite, behind the Kubernetes client (no setting uses it yet)
+internal/sqlstore/      meshi's objects in SQLite, behind the Kubernetes client (--database)
 internal/inprocess/     a Kubernetes client configuration whose requests a handler in this process answers
 internal/testenv/       the store of the tests: envtest or SQLite
 ui/                     web UI (Vite, React, TypeScript), embedded with go:embed (ui/embed.go)
-hack/devserver/         local stack: envtest API server + fakes + meshi, for `make dev` and e2e
+hack/devserver/         local stack: a database or an envtest API server + fakes + meshi, for `make dev` and e2e
 hack/authconfig/        checks the auth.yaml the chart renders with meshi's own loader
 charts/meshi/           Helm chart
 config/crd/bases/       generated CRDs (controller-gen); copied into the chart, embedded for internal/sqlstore
@@ -792,9 +793,10 @@ may not do, and the API refuses it anyway.
 ## The store in SQLite
 
 `internal/sqlstore` keeps meshi's objects in an SQLite file instead of
-in Kubernetes. **Nothing can switch it on yet**: meshi runs on
-Kubernetes, and only the tests run on both ([testing](#testing)). What
-comes next is in the
+in Kubernetes. `--database sqlite:<file>` runs meshi on it ([what that
+changes](#meshi-on-the-store)); [installation](install.md#without-kubernetes)
+is the guide for people. The tests run on both stores
+([testing](#testing)). What comes next is in the
 [roadmap](roadmap.md#soon-a-database-instead-of-kubernetes).
 
 meshi's code does not know which store it runs on. It uses the
@@ -804,6 +806,36 @@ opens the file, and `Store.RESTConfig` is a client configuration whose
 requests do not leave the process: `internal/inprocess` hands each one
 to the store's handler, which answers as a Kubernetes API server would.
 There is no port, no socket, no API server and no etcd.
+
+### meshi on the store
+
+`internal/manager/database.go` has what `--database` changes:
+
+- `Options.CompleteFlags` gives the addresses and `--tokens-dir` other
+  defaults and refuses the flags that mean nothing here. Without
+  `--database` (and `$MESHI_DATABASE`) it changes nothing.
+- `OpenDatabase` opens the store, registers its metrics
+  (`meshi_database_*`) and makes what is missing: the database, its key
+  file, and the token files. `cmd/meshi` prints its errors as one line.
+  It never asks for a cluster's configuration then: only a start without
+  a database does.
+- `Database.Run` is the same `Run` as on Kubernetes, on the store's
+  client configuration. It adds the readiness check `database`, and the
+  message `meshi is ready`, which says where the UI is and how to sign
+  in, once both work. The database is closed after the manager has
+  ended, when nothing writes any more.
+
+`/readyz` fails while the database cannot be read, and the log has the
+cause. `/healthz` does not: a restart would not mend it. When the
+database fails a request, the store answers `503`, or `500` when the
+file or an object in it is damaged or nobody has thought of the cause;
+`inprocess.IsFailure` knows both, and also a request whose time was over
+before the store answered: writes go one after the other, and one may
+wait for long when the file is locked or the disk hangs. The API and the
+sign-in then answer `503 unavailable` with a fixed text, and the cause
+is in the log only.
+With a full disk reads go on and writes fail that way until there is
+space again.
 
 ### What it copies from the API server
 
@@ -893,13 +925,15 @@ object's key and revision; what is in it is the business of the CRDs.
   the database: nobody can read the Secrets without it. A key file that
   lacks a key the database needs is refused.
 
-All of them are readable and writable for their user only (`0600`). A
-file that is not meshi's, named by mistake, is refused and stays as it
-is. What is deleted is overwritten in the database, and the write-ahead
-log is emptied after it, so a deleted credential is in none of the files
-any more. While a long read of the database is running, such as another
-program's backup, the log cannot be emptied; meshi tries again every
-second until it is, and says so in its log when that takes long.
+All of them are readable and writable for their user only (`0600`),
+whatever the umask; from files that others have rights on, meshi takes
+those rights away and says so. A file that is not meshi's, named by
+mistake, is refused and stays as it is. What is deleted is overwritten
+in the database, and the write-ahead log is emptied after it, so a
+deleted credential is in none of the files any more. While a long read
+of the database is running, such as another program's backup, the log
+cannot be emptied; meshi tries again every second until it is, and says
+so in its log when that takes long.
 
 ### Versions
 
@@ -1079,13 +1113,17 @@ for itself).
 
 ## Flags (`meshi`)
 
+With `--database`, the default after "with a database" counts.
+
 | Flag | Default | |
 |---|---|---|
-| `--api-bind-address` | `:8080` | API and UI |
-| `--health-probe-bind-address` | `:8081` | `/healthz`, `/readyz`; `0` turns off |
-| `--metrics-bind-address` | `:8082` | Prometheus metrics; `0` turns off |
-| `--leader-elect` | false | leader election (the Helm chart turns it on) |
-| `--leader-election-namespace` | | where the lease is; in-cluster: the pod's namespace |
+| `--database` | `$MESHI_DATABASE`, else none | `sqlite:<file>`: keep everything in this database, without Kubernetes |
+| `--database-key-file` | with a database: `<file>.key` | the key of the secrets in the database |
+| `--api-bind-address` | `:8080`; with a database `127.0.0.1:8080` | API and UI |
+| `--health-probe-bind-address` | `:8081`; with a database `127.0.0.1:8081` | `/healthz`, `/readyz`; `0` turns off |
+| `--metrics-bind-address` | `:8082`; with a database `127.0.0.1:8082` | Prometheus metrics; `0` turns off |
+| `--leader-elect` | false | leader election (the Helm chart turns it on); refused with a database |
+| `--leader-election-namespace` | | where the lease is; in-cluster: the pod's namespace; refused with a database |
 | `--watch-namespaces` | all | comma-separated namespaces to watch |
 | `--default-namespace` | `default`, or the first of `--watch-namespaces` | the namespace of meshi's accounts, hosts and OS profiles: new accounts and profiles that name none go there |
 | `--multi-namespace` | false | the UI shows namespaces even while accounts, hosts and OS profiles are in one; without it, only once they are in several or `--watch-namespaces` names several |
@@ -1095,12 +1133,12 @@ for itself).
 | `--acquisition-for-new-accounts` | true | accounts created through the API or in the UI that do not say have `spec.acquisition.enabled`; not those of kubectl or the chart |
 | `--ump-storage` | `https://ump.zhurko.de/dl` | base URL of ump's storage, where the published OS profiles are read; `http` or `https`, without an `@` (a user or a password), `?` or `#` |
 | `--auth-mode` | `token` | `token` or `none` |
-| `--tokens-dir` | `/etc/meshi/tokens` | files `admin` and `viewer`; may be empty with `--auth-config`: no shared tokens |
+| `--tokens-dir` | `/etc/meshi/tokens`; with a database `tokens` beside it, made at the first start | files `admin` and `viewer`; may be empty with `--auth-config`: no shared tokens |
 | `--auth-config` | | path of `auth.yaml` (publicURL, providers, local users, bindings); none: shared tokens only |
 | `--allowed-hosts` | | comma-separated host names and addresses the API answers for; others get `421`; none: the check is off (the chart always sets it) |
 | `--trusted-proxies` | | comma-separated CIDRs of proxies whose `X-Forwarded-For` names the client's address |
 | `--proxy-user-header` | | auth mode `none`: the header in which a trusted proxy names the person, for the audit log; gives no role |
-| `--system-namespace` | the pod's namespace | meshi's own namespace: users, role bindings, sessions, sign-in Secrets |
+| `--system-namespace` | the pod's namespace; with a database `meshi` | meshi's own namespace: users, role bindings, sessions, sign-in Secrets |
 | `--ui-dir` | | serve the UI from a directory instead of the embedded files (development) |
 
 Accounts sync two at once (`controller.DefaultMaxConcurrentSyncs`);

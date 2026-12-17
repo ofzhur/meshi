@@ -21,7 +21,7 @@ Node 22.12 or newer.
 
 ```sh
 npm ci
-make -C .. dev     # the API on :8080: envtest, fake Hetzner APIs and meshi
+make -C .. dev     # the API on :8080: meshi on a new SQLite database, fake Hetzner APIs
 npm run dev        # the UI on :5173, /api, /auth/ and /healthz proxied to :8080
 ```
 
@@ -105,10 +105,12 @@ go run ../hack/devserver --port 18080 \
   --viewer-token e2e-viewer-token-for-playwright-tests-only
 ```
 
-and runs the inventory specs of `e2e/` in Chromium. The browsers come
-from `PLAYWRIGHT_BROWSERS_PATH`; install them with `npx playwright
-install chromium` where none are present. The tests change the dev
-server's hosts, so they run one at a time.
+and runs the inventory specs of `e2e/` in Chromium. The dev server keeps
+everything in a new SQLite database; `make -C .. ui-e2e
+DEV_STORE=kubernetes` runs the same tests with a Kubernetes API server
+from envtest. The browsers come from `PLAYWRIGHT_BROWSERS_PATH`; install
+them with `npx playwright install chromium` where none are present. The
+tests change the dev server's hosts, so they run one at a time.
 
 That is the `token` suite, meshi as a quick start runs it. `E2E_SUITE`
 picks another:

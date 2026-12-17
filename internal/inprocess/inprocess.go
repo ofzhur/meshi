@@ -79,7 +79,7 @@ func IsConfig(cfg *rest.Config) bool {
 }
 
 // Close ends the running requests and waits for their handlers. Every
-// later request is answered with 503 Service Unavailable.
+// later request is answered with 503 Service Unavailable (Failure).
 func (s *Server) Close() {
 	s.mu.Lock()
 	s.closed = true
@@ -112,7 +112,7 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	w := newResponse()
 	if !t.server.start() {
 		closeBody(req)
-		http.Error(w, errClosed.Error(), http.StatusServiceUnavailable)
+		answerFailure(w, http.StatusServiceUnavailable, errClosed.Error())
 		return w.whole(req), nil
 	}
 	ctx, cancel := context.WithCancelCause(req.Context())
@@ -237,7 +237,7 @@ func (w *response) fail() {
 	}
 	w.header, w.code = http.Header{}, 0
 	w.buf.Reset()
-	http.Error(w, "the store failed to answer; its log says why", http.StatusInternalServerError)
+	answerFailure(w, http.StatusInternalServerError, "the store failed to answer; its log says why")
 }
 
 // whole is the response of a handler that returned without a Flush.

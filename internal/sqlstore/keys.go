@@ -119,7 +119,7 @@ func openKeys(file string, used []string, log logr.Logger) (Keys, error) {
 	if err := checkDirectory(file, "the database's key file"); err != nil {
 		return nil, err
 	}
-	keys, err := readKeys(file)
+	keys, err := readKeys(file, log)
 	if errors.Is(err, fs.ErrNotExist) {
 		if len(used) > 0 {
 			return nil, fmt.Errorf("the key file %s is missing, and the database holds secrets sealed with the key %s: "+
@@ -131,10 +131,11 @@ func openKeys(file string, used []string, log logr.Logger) (Keys, error) {
 		}
 		if made {
 			log.Info("made a new key for the secrets in the database. Back this file up, and apart from the database: "+
-				"without it nobody can read the secrets, and with both anybody can", "file", file)
+				"without it the credentials of the ISP accounts, the SSH keys and the secrets of the sign-in are lost, "+
+				"and whoever has both files can read them", "file", file)
 		}
 		// What counts is what the file has now, whoever made it.
-		if keys, err = readKeys(file); err != nil {
+		if keys, err = readKeys(file, log); err != nil {
 			return nil, fmt.Errorf("the database's key file: %w", err)
 		}
 	} else if err != nil {
@@ -149,11 +150,14 @@ func openKeys(file string, used []string, log logr.Logger) (Keys, error) {
 	return keys, nil
 }
 
+// rightKeyFile is what to do about a file that is no key file.
+const rightKeyFile = "name the key file of this database, or put it back from its backup"
+
 // readKeys reads a key file: one key a line, in base64, the one that
 // seals first. Empty lines and lines that begin with # do not count. No
 // error quotes the file. A file that holds keys is made private; another
 // one, which a wrong name led to, stays as it is.
-func readKeys(file string) (Keys, error) {
+func readKeys(file string, log logr.Logger) (Keys, error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err
@@ -166,18 +170,18 @@ func readKeys(file string) (Keys, error) {
 		}
 		raw, err := base64.StdEncoding.DecodeString(string(line))
 		if err != nil {
-			return nil, fmt.Errorf("%s, line %d: not a key in base64", file, i+1)
+			return nil, fmt.Errorf("%s, line %d: not a key in base64: %s", file, i+1, rightKeyFile)
 		}
 		k, err := newKey(raw)
 		if err != nil {
-			return nil, fmt.Errorf("%s, line %d: %w", file, i+1, err)
+			return nil, fmt.Errorf("%s, line %d: %w: %s", file, i+1, err, rightKeyFile)
 		}
 		out = append(out, k)
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("%s holds no key", file)
+		return nil, fmt.Errorf("%s holds no key: %s", file, rightKeyFile)
 	}
-	return out, tighten(file)
+	return out, tighten(file, log)
 }
 
 // makeKeyFile writes a key file with one new key, and says whether it did:

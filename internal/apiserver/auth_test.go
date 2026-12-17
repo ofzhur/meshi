@@ -264,6 +264,9 @@ func TestInfoRoles(t *testing.T) {
 		if info.Role != tt.role || info.ReadOnly != tt.readOnly || info.AuthMode != "token" {
 			t.Errorf("info %+v, want role %s readOnly %v authMode token", info, tt.role, tt.readOnly)
 		}
+		if info.Storage != StorageKubernetes {
+			t.Errorf("the storage is %q, want %q", info.Storage, StorageKubernetes)
+		}
 	}
 }
 

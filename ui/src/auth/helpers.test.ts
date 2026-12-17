@@ -110,6 +110,16 @@ describe('signInFailure', () => {
     expect(signInFailure(new ApiError(503, 'auth_unavailable', 'x', { retryAfter: 30 }), 'password')).toBe(AUTH_UNAVAILABLE);
   });
 
+  it.each(['password', 'code', 'token'] as const)("shows the API's sentence when the database failed (%s)", (step) => {
+    const msg = "meshi's database does not answer, or cannot store anything, at the moment; meshi's log says why. Try again later (reference abc123)";
+    expect(signInFailure(new ApiError(503, 'unavailable', msg), step)).toBe(msg);
+  });
+
+  it('says that meshi is busy for any other 503', () => {
+    expect(signInFailure(new ApiError(503, 'busy', 'x'), 'password')).toBe('meshi is busy. Try again in 2 seconds.');
+    expect(signInFailure(new ApiError(503, 'busy', 'x', { retryAfter: 5 }), 'code')).toBe('meshi is busy. Try again in 5 seconds.');
+  });
+
   it('counts seconds and minutes', () => {
     expect(tryAgainIn(1)).toBe('in 1 second');
     expect(tryAgainIn(45)).toBe('in 45 seconds');

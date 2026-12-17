@@ -7,9 +7,12 @@
 package sqlstore
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -46,7 +49,67 @@ func TestPrivateFiles(t *testing.T) {
 	for _, name := range []string{opts.File, opts.File + ".lock", opts.KeyFile} {
 		must(t, os.Chmod(name, 0o644))
 	}
+	log := &logLines{}
+	opts.Log = log.logger()
 	s = openTest(t, opts)
 	must(t, newClient(t, s).Create(t.Context(), newSecret("y", planted)))
 	check("opened again")
+	// The lock file is empty: nobody has read anything in it.
+	if text := log.String(); strings.Count(text, "WARNING: other users had rights on this file") != 2 || strings.Contains(text, ".lock") {
+		t.Errorf("the log warns of other files than the database and its key: %s", text)
+	}
+}
+
+// TestReadOnlyFiles: a database that may not be written, as one copied
+// back from a backup may be, is refused, and the start leaves nothing
+// beside it that would fail the next one, when its rights are back. The
+// error names the file that lacks them, also when it is one of SQLite's.
+func TestReadOnlyFiles(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("this user may write every file")
+	}
+	opts := testOptions(t)
+	s := openTest(t, opts)
+	must(t, newClient(t, s).Create(t.Context(), newSecret("x", planted)))
+	closeTest(t, s)
+	wal, shm := opts.File+"-wal", opts.File+"-shm"
+
+	must(t, os.Chmod(opts.File, 0o400))
+	wantText(t, refused(t, opts), filepath.Base(opts.File)+": permission denied: the user who runs meshi needs the right to read and write this file")
+	for _, name := range []string{wal, shm} {
+		if _, err := os.Stat(name); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the refused start left %s (error %v)", name, err)
+		}
+	}
+	must(t, os.Chmod(opts.File, 0o600))
+	closeTest(t, openTest(t, opts))
+
+	for _, name := range []string{wal, shm} {
+		must(t, os.WriteFile(name, nil, 0o400))
+		wantText(t, refused(t, opts), filepath.Base(name)+": permission denied: the user who runs meshi needs the right to read and write this file")
+		must(t, os.Chmod(name, 0o600))
+	}
+	must(t, newClient(t, openTest(t, opts)).Create(t.Context(), newSecret("y", planted)))
+}
+
+// ownedFile is a file of the user uid.
+type ownedFile struct {
+	fs.FileInfo
+	uid int
+}
+
+func (f ownedFile) Sys() any { return &syscall.Stat_t{Uid: uint32(f.uid)} }
+
+// TestOtherOwner: whose files are nobody else's are root's and one's own.
+func TestOtherOwner(t *testing.T) {
+	st, err := os.Stat(t.TempDir())
+	must(t, err)
+	if uid, other := OtherOwner(st); other || uid != os.Geteuid() {
+		t.Errorf("a directory of one's own belongs to %d, another: %v", uid, other)
+	}
+	for uid, want := range map[int]bool{0: false, os.Geteuid(): false, os.Geteuid() + 1: true} {
+		if got, other := OtherOwner(ownedFile{st, uid}); got != uid || other != want {
+			t.Errorf("a file of %d belongs to %d, another: %v, want %v", uid, got, other, want)
+		}
+	}
 }

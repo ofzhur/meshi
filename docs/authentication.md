@@ -172,6 +172,13 @@ prefix, and browsers send cookies for `localhost` to every port: any
 other program serving on your machine gets meshi's session cookie when
 the browser opens it.
 
+Without Kubernetes the settings go into an
+[`auth.yaml`](reference.md#authyaml) that `--auth-config` names, and
+sign-in works as this page says. But there is no way yet to what this
+page reads from a Secret or writes into one, the first administrator's
+password and the client secrets above all ([without
+Kubernetes](install.md#what-you-do-with-kubectl-elsewhere)).
+
 Things to know before you turn it on:
 
 - **Trusted proxies.** Behind an Ingress, set `api.trustedProxies` to

@@ -33,11 +33,13 @@ Both ways lead to the same meshi. If you start here, you can install
 Cluster API into the same cluster later ([Helm instead of
 clusterctl](cluster-api.md#helm-instead-of-clusterctl)). A meshi that
 needs no Kubernetes is
-[planned](roadmap.md#soon-a-database-instead-of-kubernetes).
+[planned](roadmap.md#soon-a-database-instead-of-kubernetes); those who
+build meshi from source can run it [that
+way](install.md#without-kubernetes) already.
 
 > **Try it without an ISP account.** In a checkout of the repository,
-> `make dev` runs meshi on your machine against a local Kubernetes API
-> server and fake Hetzner Robot and Cloud APIs that serve made-up
+> `make dev` runs meshi on your machine with a new SQLite database and
+> against fake Hetzner Robot and Cloud APIs that serve made-up
 > servers: no cluster, no Hetzner account, no real servers. It is the
 > quickest way to see the UI and an inventory.
 > [Development](development.md) says what `make dev` needs and how to

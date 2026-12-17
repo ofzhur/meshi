@@ -30,7 +30,11 @@ sign-in; this page has what protects it. To report a vulnerability, see
 | The session keyring, local users' password hashes, TOTP seeds and recovery code hashes | meshi's ServiceAccount; anyone who can read Secrets in `meshi-system` |
 | The audit log | your log pipeline, which collects meshi's stderr |
 
-The rest of this page goes through these one by one.
+The rest of this page goes through these one by one. It speaks of meshi
+on Kubernetes. [Without Kubernetes](install.md#without-kubernetes) the
+same things are in files on one machine, and [meshi's
+database](#meshis-database) says who can do what with them; sign-in,
+roles, sessions, the audit log and the SSH rules are the same.
 
 ## Sign-in and its threats
 
@@ -94,6 +98,12 @@ $ kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}
 Anyone who can read Secrets in `meshi-system` can read the tokens.
 Keep that right to the people who administer meshi.
 
+Without Kubernetes, meshi makes both tokens at its first start, 64 random
+hexadecimal digits each, in the files `admin` and `viewer` of the
+directory `tokens` beside the database, which only the user who runs
+meshi can read ([the files](install.md#the-files)). The log says where
+they are, never what is in them.
+
 A token of your own must have at least 32 characters (`openssl rand
 -hex 32` makes one of 64). A shorter one turns its role off, and meshi
 logs the ERROR `token file admin has 20 characters; at least 32 are
@@ -126,6 +136,9 @@ the token any more. Sign in again.` and asks for the new one. Every
 change of a token file is recorded as `auth.tokens.changed`, with the
 first 8 hex digits of the token's SHA-256 (none for a token that is
 refused).
+
+Without Kubernetes, write the new token into its file; the rest is the
+same.
 
 Rotate when someone who knew the token leaves, and when a token may
 have been exposed (pasted into a ticket, a terminal recording, a log).
@@ -640,6 +653,9 @@ expose it without TLS:
   sends `Strict-Transport-Security: max-age=31536000` on the answers for
   that host (not for the Service's names, which are plain HTTP inside
   the cluster).
+- **Without Kubernetes** meshi listens on `127.0.0.1` only. Reach it
+  from another machine through an SSH tunnel, or through a web server
+  with TLS in front of it on the same machine.
 - Inside the cluster, from the Ingress controller to meshi, traffic is
   plain HTTP. Use your service mesh's mutual TLS if your policy asks
   for encryption there too.
@@ -860,6 +876,59 @@ them, or plant one of them:
 - While sign-in is on, the API refuses new accounts in `meshi-system`
   (`422`). The chart refuses `publicURL` while its `accounts` would go
   into the release's namespace.
+
+## meshi's database
+
+[Without Kubernetes](install.md#without-kubernetes) there is no RBAC, no
+etcd and no Secret that Kubernetes guards. The rights on a few files of
+one machine take their place:
+
+| File | Who reads it | Who writes it |
+|---|---|---|
+| `meshi.db`, with `-wal` and `-shm` | learns the inventory, the OS profiles, the users and role bindings, and the names of the secrets, but not what is in them | **is an administrator of meshi**: can give a role to anybody, and ask for any operation on any server |
+| `meshi.db.key` | can open every secret in a copy of the database | can make the secrets unreadable |
+| `tokens/admin`, `tokens/viewer` | has the role | gives the role to whom they like |
+| `auth.yaml` | learns the settings of sign-in, no secret | is an administrator of meshi |
+
+- **Modes.** meshi makes its files with mode `0600` and the directory
+  `tokens` with `0700`, whatever the umask is. If other users have rights
+  on the database or the key when it starts, it takes them away and logs a
+  WARNING, for somebody may have used them. For a token file it only logs
+  the WARNING, when it starts and whenever you write a new token: make
+  the file private (`chmod 600`) and write another token into it. A file
+  that belongs to another user, neither meshi's nor `root`, gets a WARNING
+  too: its owner can read and change it whatever its mode is.
+- **The directory counts too.** Who may write in it can put another file
+  in the place of one of these, such as a token of their own, and is
+  `admin` with it. At its start meshi logs a WARNING that names the
+  directory of the database, of the key or of the tokens when other users
+  may write in it, or own it. It does not look at the directories above,
+  nor at that of `auth.yaml`. Keep the files in a directory of meshi's
+  user alone, and run meshi as a user of its own, not as `root`.
+- **What the key protects.** The secrets are encrypted with AES-256-GCM
+  before they are written: ISP credentials, SSH keys and passwords, the
+  keyring, password hashes, TOTP seeds, one-time passwords and client
+  secrets. Each is bound to its place, so one secret cannot be put into
+  the place of another. A backup, a copied file or a lost disk without
+  the key gives none of them away. A deleted secret is overwritten, also
+  in the write-ahead log.
+- **What it does not protect.** Everything else in the database is
+  readable: server names, addresses, prices, labels, OS profiles with
+  their scripts, users and their emails, who asked for what. Who has the
+  database and the key has the secrets, and so has who can become the
+  user who runs meshi, or `root`. The key does not stop somebody from
+  changing what is not encrypted. An encrypted disk helps against what
+  the key does not cover.
+- **Keep the key apart from the database** in your backups, and make one:
+  without it the secrets are lost ([back up and
+  restore](install.md#back-up-and-restore)).
+
+meshi listens on `127.0.0.1` there, for every user and program of the
+machine. They still need a token or a session, except with `--auth-mode
+none`: then each of them is `admin`, and so is a web page in a browser on
+that machine that gets past the [Host check](#the-host-check), which is off
+until `--allowed-hosts` names the hosts. Use that mode only [behind a
+proxy](#behind-an-authenticating-proxy).
 
 ## The `url` setting and outbound requests
 
@@ -1237,10 +1306,13 @@ These, `/healthz`, `/readyz`, the API description and the UI's static
 files hold no inventory data. While sign-in sessions are off, the
 sign-in and administration routes answer `404`.
 
-meshi connects out to the Kubernetes API, to each account's ISP API
-(HTTPS), to ump's storage (HTTPS) for OS profiles, to hosts on the
-inspection port (SSH) when inspection is configured, and to your
-identity providers (HTTPS) when sign-in is on.
+Without Kubernetes, all three listen on `127.0.0.1` until the flags say
+otherwise.
+
+meshi connects out to the Kubernetes API (never with `--database`), to
+each account's ISP API (HTTPS), to ump's storage (HTTPS) for OS
+profiles, to hosts on the inspection port (SSH) when inspection is
+configured, and to your identity providers (HTTPS) when sign-in is on.
 
 ## Known limits
 

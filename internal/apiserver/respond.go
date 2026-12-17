@@ -20,6 +20,7 @@ import (
 
 	"github.com/ofzhur/meshi/internal/auth/authz"
 	"github.com/ofzhur/meshi/internal/auth/ratelimit"
+	"github.com/ofzhur/meshi/internal/inprocess"
 )
 
 // maxBodyBytes is the largest request body the API reads.
@@ -112,7 +113,8 @@ type errorDetail struct {
 // asAPIError maps an error to the answer it makes: an apiError as it is,
 // an authz.RuleError and an authz.AuthError with their status, code,
 // reason, permission and namespace, the Kubernetes API's refusals to
-// their codes, anything else internal.
+// their codes, a failure of meshi's own database to a 503 that does not
+// say more, and anything else internal.
 func asAPIError(err error) *apiError {
 	var ae *apiError
 	if errors.As(err, &ae) {
@@ -133,6 +135,8 @@ func asAPIError(err error) *apiError {
 		return errBadRequest("request body is larger than %d bytes", mbe.Limit)
 	}
 	switch {
+	case inprocess.IsFailure(err):
+		return newError(http.StatusServiceUnavailable, CodeUnavailable, inprocess.UnavailableMessage)
 	case apierrors.IsNotFound(err):
 		return errNotFound("%s", apiStatusMessage(err))
 	case apierrors.IsAlreadyExists(err), apierrors.IsConflict(err):

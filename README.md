@@ -56,7 +56,7 @@ will never join one: see the [quick start](#quick-start).
 - **Is Kubernetes-native.** Accounts, hosts and your own OS profiles are
   custom resources: `kubectl get mhost` is the inventory table, labels
   select hosts, GitOps creates accounts, RBAC and audit logs apply. There
-  is no other database.
+  is no other database to run.
 - **Has a UI.** A fast, simple web UI to search, filter and sort hosts,
   see their hardware and provider details, label them, put them in
   maintenance and run operations; light and dark.
@@ -139,7 +139,9 @@ the choice is not final: Cluster API can come into the cluster later
 
 No Kubernetes at all, or no access to its API for meshi? That is
 planned: meshi [on a database of its
-own](docs/roadmap.md#soon-a-database-instead-of-kubernetes).
+own](docs/roadmap.md#soon-a-database-instead-of-kubernetes). If you build
+meshi from source, you can run it on one machine [without
+Kubernetes](docs/install.md#without-kubernetes) today.
 
 ### With Helm
 
@@ -271,7 +273,7 @@ installs and how it fits GitOps.
 | [Getting started](docs/getting-started.md) | install, first account, first hosts |
 | [Concepts](docs/concepts.md) | accounts, hosts, phases, syncs, operations, hardware sources |
 | [Cluster API](docs/cluster-api.md) | a management cluster with `clusterctl init --infrastructure meshi`, what works today, clusters from the inventory (step 2) |
-| [Installation](docs/install.md) | Helm, upgrades, clusterctl, exposing the UI, sign-in for people in production |
+| [Installation](docs/install.md) | Helm, upgrades, clusterctl, exposing the UI, sign-in for people in production, without Kubernetes (from source) |
 | [Authentication](docs/authentication.md) | tokens, sign-in sessions, roles per namespace, role bindings, local users, identity providers |
 | [The Helm chart](docs/helm.md) | what the chart installs, CRDs and tokens across upgrades, accounts from values, GitOps ([values](charts/meshi/README.md)) |
 | [ISP accounts](docs/accounts.md) | Hetzner Robot and Cloud credentials, sync intervals, rate limits, SSH inspection, acquisition |
@@ -308,7 +310,7 @@ docs/                documentation
 $ git clone https://github.com/ofzhur/meshi.git && cd meshi
 $ make ui-deps ui-build   # the web UI, embedded into the binary
 $ make test               # Go tests, on envtest and on SQLite
-$ make dev                # meshi on your machine: a local API server and fake Hetzner APIs
+$ make dev                # meshi on your machine: an SQLite database and fake Hetzner APIs
 $ make chart-check        # lint the chart and validate what it renders
 ```
 

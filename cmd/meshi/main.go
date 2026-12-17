@@ -15,16 +15,26 @@
 //	meshi --leader-elect --auth-config /etc/meshi/auth/auth.yaml --allowed-hosts meshi.example.com
 //
 // It reads the cluster from the usual places (--kubeconfig, $KUBECONFIG,
-// the pod's service account). Flags: meshi -h, and docs/design.md. The
-// audit log goes to stderr, one JSON line per event (logger "audit").
+// the pod's service account). With --database, or $MESHI_DATABASE, it
+// looks at none of them: it keeps everything in a database of its own, in
+// one file, and needs no Kubernetes:
+//
+//	meshi --database sqlite:/var/lib/meshi/meshi.db
+//
+// Flags: meshi -h, and docs/design.md. The audit log goes to stderr, one
+// JSON line per event (logger "audit").
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
+	"github.com/go-logr/logr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -47,6 +57,17 @@ bindings, sessions and sign-in Secrets are kept in --system-namespace.
 --proxy-user-header only in auth mode none, behind a trusted proxy.
 `
 
+// databaseUsage is the help's paragraph on --database.
+const databaseUsage = `Storage: meshi keeps everything in the Kubernetes cluster it runs in or that
+--kubeconfig names. With --database sqlite:<file> it needs no Kubernetes and
+keeps everything in that file. It then listens on 127.0.0.1 only, unless the
+--...-bind-address flags say otherwise, and makes at the first start what is
+missing: the database, its key file (--database-key-file), and the tokens, in
+the directory tokens beside the database, unless --tokens-dir, --auth-config
+or --auth-mode none says how people sign in. --kubeconfig and --leader-elect
+do not go with it.
+`
+
 // run is meshi's main, returning the exit code.
 func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("meshi", flag.ContinueOnError)
@@ -60,7 +81,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// --kubeconfig, which ctrl.GetConfig reads.
 	config.RegisterFlags(fs)
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, "Usage: meshi [flags]\n\nmeshi %s: CAPSHI, the Cluster API infrastructure provider meshi (controllers, inventory API and web UI).\n\n%s\nFlags:\n", version.Version, authUsage)
+		fmt.Fprintf(stderr, "Usage: meshi [flags]\n\nmeshi %s: CAPSHI, the Cluster API infrastructure provider meshi (controllers, inventory API and web UI).\n\n%s\n%s\nFlags:\n", version.Version, databaseUsage, authUsage)
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -77,13 +98,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, version.Version)
 		return 0
 	}
-	if _, err := opts.Complete(); err != nil {
+	err := opts.CompleteFlags(fs, os.Getenv)
+	if err == nil {
+		_, err = opts.Complete()
+	}
+	if err != nil {
 		fmt.Fprintf(stderr, "meshi: %v\n", err)
 		return 2
 	}
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zapOpts), zap.WriteTo(stderr)))
 	log := ctrl.Log.WithName("meshi")
+	if opts.Database != "" {
+		return runOnDatabase(ctrl.SetupSignalHandler(), opts, log, stderr)
+	}
 	cfg, err := ctrl.GetConfig()
 	if err != nil {
 		log.Error(err, "reading the cluster's configuration")
@@ -91,6 +119,28 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx := ctrl.SetupSignalHandler()
 	if err := manager.Run(ctx, cfg, opts); err != nil {
+		log.Error(err, "meshi stopped")
+		return 1
+	}
+	return 0
+}
+
+// runOnDatabase runs meshi until ctx ends with everything in --database,
+// and returns the exit code. Why a database does not open is one line for
+// the person who typed the command. The database is closed last, when
+// nothing writes to it any more.
+func runOnDatabase(ctx context.Context, opts manager.Options, log logr.Logger, stderr io.Writer) int {
+	db, err := manager.OpenDatabase(ctx, opts)
+	if err != nil && ctx.Err() != nil {
+		log.Info("stopped before the database was open")
+		return 0
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "meshi: %s\n", strings.ReplaceAll(err.Error(), "\n", "; "))
+		return 1
+	}
+	err = db.Run(ctx, opts)
+	if err = errors.Join(err, db.Close()); err != nil {
 		log.Error(err, "meshi stopped")
 		return 1
 	}

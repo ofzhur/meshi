@@ -7,7 +7,6 @@ package sqlstore
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 
@@ -16,27 +15,39 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
+
+	"github.com/ofzhur/meshi/internal/inprocess"
 )
 
-// status is the answer to a request that failed with err. Every error
-// passes through here on its way out of the store: those that are for the
-// client are a status already, and of the others the client learns only
-// what it can do, while the cause goes to the log. A cause may name
-// files, statements or rows.
-func (s *Store) status(err error) metav1.Status {
+// status is the answer to a request that failed with err; a is what it did.
+// Every error passes through here on its way out of the store: those that
+// are for the client are a status already, and of the others the client
+// learns only what it can do, while the cause goes to the log. A cause may
+// name files, statements or rows. Each of these others is an
+// inprocess.Failure: the client knows by it that the store failed, and not
+// its request.
+func (s *Store) status(a access, err error) metav1.Status {
 	var known apierrors.APIStatus
 	var damaged *damagedError
 	var out apierrors.APIStatus
 	switch {
 	case errors.As(err, &known):
 		out = known
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, context.Canceled):
 		// The client is gone, or the store closes.
-		out = apierrors.NewServiceUnavailable("the request ended before the database answered")
+		out = inprocess.Failure(http.StatusServiceUnavailable, "the request ended before the database answered")
+	case errors.Is(err, context.DeadlineExceeded):
+		// The client has waited as long as it can: for the writes before
+		// its own, or for the disk.
+		s.metrics.failed(a)
+		s.log.Error(err, "the database did not answer in time")
+		out = inprocess.Failure(http.StatusServiceUnavailable, "the database did not answer in time")
 	case errors.As(err, &damaged):
+		s.metrics.failed(a)
 		s.log.Error(damaged.cause, "an object in the database cannot be read", "object", damaged.object)
-		out = apierrors.NewInternalError(fmt.Errorf("%s in the database cannot be read", damaged.object))
+		out = inprocess.Failure(http.StatusInternalServerError, damaged.object+" in the database cannot be read")
 	default:
+		s.metrics.failed(a)
 		s.log.Error(err, "the database failed")
 		out = failureOf(err)
 	}
@@ -52,16 +63,16 @@ func failureOf(err error) *apierrors.StatusError {
 	if errors.As(err, &e) {
 		switch e.Code() & 0xff { // the rest of the code is the detail
 		case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
-			return apierrors.NewServiceUnavailable("another program has locked the database")
+			return inprocess.Failure(http.StatusServiceUnavailable, "another program has locked the database")
 		case sqlite3.SQLITE_FULL:
-			return apierrors.NewServiceUnavailable("the disk of the database is full")
+			return inprocess.Failure(http.StatusServiceUnavailable, "the disk of the database is full")
 		case sqlite3.SQLITE_IOERR, sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_NOMEM:
-			return apierrors.NewServiceUnavailable("the file of the database cannot be read or written")
+			return inprocess.Failure(http.StatusServiceUnavailable, "the file of the database cannot be read or written")
 		case sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB:
-			return apierrors.NewInternalError(errors.New("the file of the database is damaged"))
+			return inprocess.Failure(http.StatusInternalServerError, "the file of the database is damaged")
 		}
 	}
-	return apierrors.NewInternalError(errors.New("the database failed"))
+	return inprocess.Failure(http.StatusInternalServerError, "the database failed")
 }
 
 // newConflict is the API server's answer to a write that is based on an

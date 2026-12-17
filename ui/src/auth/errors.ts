@@ -109,6 +109,8 @@ export function signInFailure(err: unknown, step: 'password' | 'code' | 'token')
   }
   if (err.status === 429) return `Too many failed sign-ins. Try again ${tryAgainIn(err.retryAfter)}.`;
   if (err.code === 'auth_unavailable') return AUTH_UNAVAILABLE;
+  // meshi's own database failed: the API's sentence points to the log.
+  if (err.code === 'unavailable') return errorMessage(err);
   if (err.status === 503) return `meshi is busy. Try again ${tryAgainIn(err.retryAfter ?? 2)}.`;
   return errorMessage(err);
 }

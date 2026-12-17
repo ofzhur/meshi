@@ -240,12 +240,19 @@ func TestRun(t *testing.T) {
 		t.Fatalf("info: %d %s %v", code, body, err)
 	}
 	var info struct {
-		Role, DefaultNamespace string
-		MultiNamespace         bool
+		Role, DefaultNamespace, Storage string
+		MultiNamespace                  bool
 	}
 	// One watched namespace: the account of team-b does not count.
 	if err := json.Unmarshal([]byte(body), &info); err != nil || info.Role != "admin" || info.DefaultNamespace != "team-a" || info.MultiNamespace {
 		t.Errorf("info: %s (%v)", body, err)
+	}
+	storage := apiserver.StorageKubernetes
+	if testenv.OnSQLite() {
+		storage = apiserver.StorageSQLite
+	}
+	if info.Storage != storage {
+		t.Errorf("the storage is %q, want %q", info.Storage, storage)
 	}
 	if code, _, _ := get(api+"/api/v1/info", ""); code != http.StatusUnauthorized {
 		t.Errorf("info without a token: %d, want 401", code)

@@ -93,7 +93,7 @@ func (s *Store) follow(ctx context.Context, f *feed, out *eventStream) {
 			return
 		}
 		if err != nil {
-			st := s.status(err)
+			st := s.status(accessRead, err)
 			events = []event{{watch.Error, &st}}
 		}
 		for _, e := range events {

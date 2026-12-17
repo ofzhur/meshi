@@ -6,7 +6,9 @@
 # too broad for every pull request: the chart with Helm 3, the install
 # into kind, the image for linux/amd64 and linux/arm64, the UI's
 # end-to-end tests (the inventory suite in Chromium, the sign-in suites
-# in Chromium, Firefox and WebKit), and each fuzz target for 30 seconds.
+# in Chromium, Firefox and WebKit, with meshi on SQLite, and both suites
+# in Chromium with meshi on Kubernetes), and each fuzz target for 30
+# seconds.
 #
 # They run on request, on any branch: Actions, "Full checks", "Run
 # workflow", or `gh workflow run full.yml --ref <branch>`. The release
@@ -175,9 +177,15 @@ jobs:
           cache-to: type=gha,mode=max
 
   e2e:
-    name: UI end to end
+    name: UI end to end (${{ matrix.store }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        store: [sqlite, kubernetes]
+    env:
+      DEV_STORE: ${{ matrix.store }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -208,22 +216,27 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.store }}
           path: |
             meshi/ui/playwright-report/
             meshi/ui/test-results/
           retention-days: 7
 
   e2e-auth:
-    name: UI sign-in end to end (${{ matrix.browser }})
+    name: UI sign-in end to end (${{ matrix.browser }}, ${{ matrix.store }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         browser: [chromium, firefox, webkit]
+        store: [sqlite]
+        include:
+          - browser: chromium
+            store: kubernetes
     env:
       BROWSER: ${{ matrix.browser }}
+      DEV_STORE: ${{ matrix.store }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -257,7 +270,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: playwright-auth-report-${{ matrix.browser }}
+          name: playwright-auth-report-${{ matrix.browser }}-${{ matrix.store }}
           # test-results/servers/ holds the dev servers' audit logs.
           path: |
             meshi/ui/playwright-report/

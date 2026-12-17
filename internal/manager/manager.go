@@ -93,10 +93,7 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 	if err != nil {
 		return nil, err
 	}
-	log := opts.Logger
-	if log.GetSink() == nil {
-		log = ctrl.Log.WithName("meshi")
-	}
+	log := opts.logger()
 	scheme, err := NewScheme()
 	if err != nil {
 		return nil, err
@@ -111,8 +108,10 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 		// rights to list or watch them.
 		Client: client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}}}},
 	}
+	storage := apiserver.StorageKubernetes
 	if inprocess.IsConfig(cfg) {
 		mopts.NewClient = newSettlingClient
+		storage = apiserver.StorageSQLite
 	}
 	if opts.skipNameValidation {
 		mopts.Controller.SkipNameValidation = &opts.skipNameValidation
@@ -218,6 +217,7 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 		BindAddress:         opts.APIBindAddress,
 		AuthMode:            opts.AuthMode,
 		TokensDir:           opts.TokensDir,
+		TokenFiles:          opts.tokenSource(),
 		AllowedHosts:        opts.AllowedHosts,
 		TrustedProxies:      opts.TrustedProxies,
 		ProxyUserHeader:     opts.ProxyUserHeader,
@@ -229,6 +229,7 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 		Profiles:            profiles,
 		UI:                  uiFiles,
 		Version:             version.Version,
+		Storage:             storage,
 		Log:                 log.WithName("api"),
 
 		AcquisitionForNewAccounts: opts.AcquisitionForNewAccounts,
@@ -264,6 +265,11 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 	if stack != nil {
 		if err := mgr.AddReadyzCheck("auth", stack.ready); err != nil {
 			return nil, fmt.Errorf("adding the sign-in readiness check: %w", err)
+		}
+	}
+	if opts.database != nil {
+		if err := addDatabase(mgr, opts, srv, stack, log); err != nil {
+			return nil, err
 		}
 	}
 	return mgr, nil

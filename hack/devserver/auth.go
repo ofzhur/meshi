@@ -263,8 +263,8 @@ func teamServers() []fakehetzner.CloudServer {
 // with an account of its own fake Cloud project.
 func prepareAuth(ctx context.Context, c client.Client, idps []*fakeIDP, teamCloudURL string) error {
 	for _, ns := range []string{systemNamespace, teamNamespace} {
-		if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil && !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("creating namespace %s: %w", ns, err)
+		if err := createNamespace(ctx, c, ns); err != nil {
+			return err
 		}
 	}
 	for _, p := range idps {
@@ -477,7 +477,7 @@ func defaultPublicURL(address string, port int) (string, error) {
 }
 
 // printAuthBanner prints how to sign in with each method of --auth=all.
-func printAuthBanner(w io.Writer, cfg config, boot *bootstrap, idps []*fakeIDP, authFile, kubeconfig string) {
+func printAuthBanner(w io.Writer, cfg config, boot *bootstrap, idps []*fakeIDP, authFile string, st *store) {
 	fmt.Fprintf(w, `
 Sign-in sessions are on at %s only; other hosts get the shared tokens.
 Open it and sign in:
@@ -513,6 +513,10 @@ Open it and sign in:
   auth.yaml        %s
   idle limit       %s
   team-b           account %s, its own fake Cloud project (token %s)
-  kubectl          kubectl --kubeconfig %s -n %s get meshiusers,meshirolebindings,meshisessions
-`, authFile, idle, teamAccount, TeamCloudToken, kubeconfig, systemNamespace)
+`, authFile, idle, teamAccount, TeamCloudToken)
+	if st.kubeconfig != "" {
+		fmt.Fprintf(w, "  kubectl          kubectl --kubeconfig %s -n %s get meshiusers,meshirolebindings,meshisessions\n", st.kubeconfig, systemNamespace)
+	} else {
+		fmt.Fprintln(w, "  users, bindings  sign in as alice, and open Administration")
+	}
 }

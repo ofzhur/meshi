@@ -7,8 +7,9 @@ SPDX-License-Identifier: Apache-2.0
 # Installation
 
 meshi installs into a Kubernetes cluster as one Deployment with its
-CRDs, RBAC, a Service and the Secret with the API tokens. Which cluster,
-and with which tool, depends on what meshi is for:
+CRDs, RBAC, a Service and the Secret with the API tokens, or [runs
+without Kubernetes](#without-kubernetes) when you build it from source.
+Which cluster, and with which tool, depends on what meshi is for:
 
 - **A fleet to see and operate, without Cluster API**: any cluster you
   want to keep the inventory in, with **Helm**. meshi needs nothing of
@@ -24,8 +25,7 @@ The two tools install the same objects:
   from the chart for each release, for those who manage their providers
   with clusterctl.
 
-A meshi that keeps its inventory in a database, without Kubernetes or
-without access to its API, is
+A release that runs without Kubernetes, or without access to its API, is
 [planned](roadmap.md#soon-a-database-instead-of-kubernetes).
 
 > **Step 1 installs the inventory only.** meshi keeps the inventory of
@@ -701,6 +701,166 @@ The published [OS profiles](profiles.md) come from ump's storage. Set
 the storage, the list of published profiles is empty and says why, and
 a profile of your own can be checked as long as it names no entries of
 the storage.
+
+## Without Kubernetes
+
+meshi can keep everything in a database of its own: one SQLite file, on
+one machine. Then it is one program and a few files, with no Kubernetes,
+no API server and no database server. The inventory, the UI and the API
+are the same. No release has this yet: this section is for those who
+build meshi from source. It ends with [what is
+missing](#what-is-missing-so-far).
+
+### Start it
+
+You need Go, Node.js and `make` ([versions](development.md#toolchain)),
+on Linux or macOS:
+
+```console
+$ git clone https://github.com/ofzhur/meshi.git && cd meshi
+$ make ui-deps ui-build build
+$ mkdir -m 700 "$HOME/meshi"
+$ bin/meshi --database "sqlite:$HOME/meshi/meshi.db"
+```
+
+Make the directory yourself; meshi makes the files in it. Write
+`$HOME`, not `~`: most shells leave a `~` after `sqlite:` as it is. The
+variable `MESHI_DATABASE` does the same as the flag.
+
+meshi logs to the terminal, one JSON object a line. Among the last lines
+of the start is one with where the UI is and how to sign in:
+
+```
+{"level":"info", ..., "msg":"meshi is ready: open http://127.0.0.1:8080 and sign in with the admin token; it is in the file /home/jane/meshi/tokens/admin"}
+```
+
+```console
+$ cat "$HOME/meshi/tokens/admin"
+```
+
+Then add an account under **Accounts → Add account**. Ctrl-C or a
+`SIGTERM` stops meshi; the next start with the same file goes on where it
+stopped. When the database does not open, meshi says why and what to do
+in one line, and ends ([it does not
+start](troubleshooting.md#it-does-not-start)).
+
+What is different from a meshi in a cluster:
+
+- **It listens on this machine only**: the API and the UI on
+  `127.0.0.1:8080`, the health checks on `127.0.0.1:8081`, the metrics
+  on `127.0.0.1:8082`. The [flags](reference.md#flags) give other
+  addresses. meshi has no TLS of its own, so do not open it to a network
+  as it is. From another machine use a tunnel (`ssh -L
+  8080:127.0.0.1:8080 <machine>`), or a web server with TLS in front on
+  the same machine ([TLS](security.md#tls)).
+- **It reaches no cluster** and reads no kubeconfig, whatever
+  `$KUBECONFIG` or `~/.kube/config` say. `--kubeconfig` is refused.
+- **One meshi has the database open.** A second one with the same file is
+  refused, and so are `--leader-elect` and
+  `--leader-election-namespace`.
+- **Namespaces are only names.** New accounts go to `default`; another
+  name needs nothing made before. meshi's own namespace is `meshi`, or
+  what `--system-namespace` names.
+
+Like any meshi it needs a way out to the ISP APIs and, for inspections,
+to your servers. It runs without a way to ump's storage: only the
+published [OS profiles](profiles.md) and the entries of the storage are
+missing then.
+
+### The files
+
+The first start makes them, for the user who runs meshi and nobody else
+(mode `0600`, and `0700` for the directory `tokens`):
+
+| File | Holds |
+|---|---|
+| `meshi.db` | everything meshi keeps. What Kubernetes keeps in Secrets (ISP credentials, SSH keys and passwords, the secrets of sign-in) is encrypted in it |
+| `meshi.db.key` | the key of those secrets; `--database-key-file` names another place |
+| `tokens/admin`, `tokens/viewer` | the API tokens of the two roles, each a random one |
+| `meshi.db-wal`, `meshi.db-shm` | the newest changes, while meshi runs or after a crash; they belong to the database |
+| `meshi.db.lock` | nothing: meshi holds it while it has the database open |
+
+meshi makes the tokens when you do not say how people sign in: not with
+`--tokens-dir`, `--auth-config` or `--auth-mode none`. It writes them into
+a new or empty directory only, and never over a file that is there. To
+change a token, write another one of at least 32 characters into its
+file; to turn a role off, empty the file. meshi sees it within 5 seconds.
+
+Whoever may write these files, or the directory they are in, is an
+administrator of meshi. At its start meshi logs a WARNING when others may
+do that. [Security](security.md#meshis-database) says what the key
+protects.
+
+### Back up and restore
+
+Three things make a backup: the database, its key, and the tokens. Stop
+meshi first. While it runs, and after a crash, the newest changes are in
+`meshi.db-wal`; a clean stop puts them into `meshi.db`.
+
+```console
+$ cp -p "$HOME/meshi/meshi.db" /backup/database/
+$ cp -Rp "$HOME/meshi/meshi.db.key" "$HOME/meshi/tokens" /backup/keys/
+```
+
+Keep the key apart from the database. Together they are your ISP
+credentials in the clear. Without the key nobody can read them again,
+and you would have to add every account's credentials anew. The key does
+not change by itself, so one copy of it is enough; the database changes
+all the time. After a crash, start and stop meshi once before you copy.
+
+To restore, put the files back under the same names, readable for the
+user who runs meshi only, and with no older `meshi.db-wal` or
+`meshi.db-shm` beside them. With the key missing, or another one, meshi
+does not start, and leaves both files as they are.
+
+A newer meshi brings the database up to date when it opens it. An older
+meshi then refuses it, so make a backup before you change the version.
+
+### What you do with kubectl elsewhere
+
+There is no API server, so `kubectl`, GitOps and manifests do not work
+here. What the rest of the documentation does with them goes like this:
+
+| | Without Kubernetes |
+|---|---|
+| list and read accounts, hosts and OS profiles | the UI, or the [API](api.md) |
+| create and change an account, its credentials, its SSH key or password; pause it; sync it now (the `sync-requested` annotation) | the UI, or the [API](api.md#accounts) |
+| ask for an operation with an annotation, or cancel it | the UI, or the [API](api.md#hosts) |
+| make a Secret yourself and name it in an account (**Use an existing Secret**, `existingSecret`) | not yet; give the credentials and the SSH key to the UI or the API, which keep them |
+| label a host, put it in maintenance, describe it, set its price and date, archive or delete it | the UI, or the API |
+| write OS profiles | the UI, or the [API](api.md#os-profiles) |
+| read an object's events | the host's history in the UI; for accounts too, meshi's log with `--zap-log-level debug` |
+| read or change an API token | its file, above |
+| change `auth.yaml` in the ConfigMap | the file that `--auth-config` names; meshi reads it again every 10 seconds |
+| manage users, role bindings and sessions | the administration pages or the API, for a person with `user-admin` |
+| read the first administrator's one-time password (the Secret `meshi-auth-bootstrap`) | not yet |
+| write the client secret of an identity provider (`clientSecretRef`) | not yet |
+| reset a person's password or second factor with an annotation; delete the keyring | not yet; a user-admin resets others in the UI |
+| clear the recorded SSH host key of a server that was installed again | not yet |
+| set an account's `url` | not yet |
+| keep accounts, hosts' settings and role bindings in git, or edit any object as YAML | not yet; a script can use the API |
+
+**Sign-in for people waits for that too.** `--auth-config` works as on
+Kubernetes: local users, the first administrator, two-factor
+authentication, identity providers, role bindings, sessions and the
+audit log. But the first administrator's password and the client secrets
+are Secrets in the database, and nothing reads or writes them for you
+yet. Until then use the tokens: start meshi once without `--auth-config`,
+so that it makes them, or write one into the file that the log names.
+Nobody else may read that file: give it the mode `0600`, and the
+directory `tokens`, which you may have to make, the mode `0700`.
+
+### What is missing so far
+
+- Commands for the lines with "not yet" above, for a backup while meshi
+  runs, and for a new key.
+- Packages, a service unit and an example with a container. The Helm
+  chart has no setting for a database.
+- PostgreSQL, and several replicas.
+- A way to move from Kubernetes to a database, or back.
+
+The [roadmap](roadmap.md#soon-a-database-instead-of-kubernetes) has the
+order.
 
 ## See also
 

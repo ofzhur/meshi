@@ -14,6 +14,10 @@ can differ between versions.
 
 ## Where to look
 
+Without Kubernetes, look in the UI and in meshi's log, which goes to
+standard error; [a meshi with a database](#a-meshi-with-a-database) has
+what is particular to it.
+
 meshi writes what it knows into the objects themselves. Start there,
 then go to the log.
 
@@ -921,6 +925,52 @@ meshi serves the UI at the root path, and the UI loads its files from
 (`https://ops.example.com/meshi/`) those requests miss. Give meshi a
 host name of its own and route `/` to the Service `meshi`, port 80
 ([installation](install.md)).
+
+## A meshi with a database
+
+For meshi [without Kubernetes](install.md#without-kubernetes).
+
+### It does not start
+
+When the database does not open, meshi writes one line and ends with
+exit code 1:
+
+| The message says | Why | What to do |
+|---|---|---|
+| `another meshi has the database ... open` | A meshi runs on this file already: one process at a time. | Use that one, or stop it. The file `meshi.db.lock` blocks nothing by itself; leave it. |
+| `the directory ... of the database does not exist` | meshi makes files, not directories. A `~` after `sqlite:` is no home directory either: most shells leave it as it is. | Make the directory, or write `$HOME`. |
+| `the user who runs meshi needs the right to read and write this file, and to make files in its directory` | The file that the message names belongs to somebody else or has not the mode `0600`, such as after a start as `root` or a restore. | Give it to the user who runs meshi (`chown`, `chmod 600`), or start meshi as its owner. |
+| `the key file ... is missing, and the database holds secrets` or `... which is not in the key file` | The key file is not the one of this database. | Put the right one back from its backup, or name it with `--database-key-file`. meshi makes no new key in its place: without the old one the secrets cannot be read. |
+| `a newer meshi wrote it` | The database has been opened by a later version. | Run that version, or restore the backup from before. |
+| `not a database`, or `not one of meshi's` | The name leads to another file. meshi has not changed it. | Name the right one. |
+| `disk I/O error`, `database or disk is full`, `no space left on device` | The disk of the database is full. `disk I/O error` can also mean that it fails. | Make room on the disk. If there is room, look at the system's log. |
+| `... names a directory` | The name of the database ends in a slash. | Name a file in the directory, such as `meshi.db`. |
+| `the file is damaged` | The disk or a copy of a running meshi's file. | Restore the [backup](install.md#back-up-and-restore). |
+
+When meshi starts but logs a `WARNING` that other users can write in a
+directory, or that a file belongs to another user, see [who can do what
+with the files](security.md#meshis-database).
+
+An exit code of 2 means that meshi cannot use a flag; the message names
+it. `bind: address already in use` in the log means that another program
+has the port it names: give another one with `--api-bind-address`,
+`--health-probe-bind-address` or `--metrics-bind-address`.
+
+### The API answers 503 unavailable
+
+The UI and the API say `meshi's database does not answer, or cannot store
+anything, at the moment`. The log has the cause, with the logger
+`meshi.database`. Most often the disk is full: everything can still be
+read, and nothing can be changed or synced. Make room; meshi goes on by
+itself. `the database did not answer in time` in the log means that a
+request waited in vain, 30 seconds for a change: another program keeps
+the database locked, such as a shell of SQLite, or the disk hangs.
+
+`/readyz` fails only when the database cannot be read either; then the
+log has the cause once, as `the database cannot be read`, and `the
+database can be read again` when it is over. Two
+[metrics](reference.md#metrics) tell you earlier:
+`meshi_database_errors_total` and `meshi_database_size_bytes`.
 
 ## Asking for help
 

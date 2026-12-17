@@ -39,6 +39,11 @@ KIND_IMG ?= meshi:kind-test
 # hack/devserver, for example DEV_FLAGS="--port 8081 --auth-idle-timeout 45s".
 DEV_AUTH ?= token
 DEV_FLAGS ?=
+# Where meshi keeps everything with make dev and make ui-e2e: sqlite (a new
+# database in a temporary directory) or kubernetes (envtest's
+# kube-apiserver and etcd, which make then downloads once).
+DEV_STORE ?= sqlite
+DEV_STORE_NEEDS := $(if $(filter kubernetes,$(DEV_STORE)),envtest)
 UMP_REPLACED := $(shell grep -Eq '^[[:space:]]*(replace[[:space:]]+)?github\.com/ofzhur/ump[[:space:]]+=>' go.mod && echo yes)
 
 .PHONY: all
@@ -99,8 +104,8 @@ ui-test: ## Lint, type-check and unit-test the UI.
 	cd ui && npm run lint && npm run typecheck && npm test
 
 .PHONY: ui-e2e
-ui-e2e: ui-build envtest ## Run the UI's Playwright tests against the dev server (which embeds ui/dist).
-	cd ui && KUBEBUILDER_ASSETS=$(BIN)/k8s/$(ENVTEST_K8S_VERSION) npm run e2e
+ui-e2e: ui-build $(DEV_STORE_NEEDS) ## Run the UI's Playwright tests against the dev server (which embeds ui/dist).
+	cd ui && DEV_STORE=$(DEV_STORE) KUBEBUILDER_ASSETS=$(BIN)/k8s/$(ENVTEST_K8S_VERSION) npm run e2e
 
 ##@ Build
 
@@ -109,8 +114,8 @@ build: ## Build bin/meshi (with whatever ui/dist holds).
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)/meshi ./cmd/meshi
 
 .PHONY: dev
-dev: envtest ## Run meshi locally against an envtest API server and fake Hetzner APIs (DEV_AUTH=token|all|none).
-	KUBEBUILDER_ASSETS=$(BIN)/k8s/$(ENVTEST_K8S_VERSION) go run ./hack/devserver --auth=$(DEV_AUTH) $(DEV_FLAGS)
+dev: $(DEV_STORE_NEEDS) ## Run meshi locally against fake Hetzner APIs (DEV_AUTH=token|all|none, DEV_STORE=sqlite|kubernetes).
+	KUBEBUILDER_ASSETS=$(BIN)/k8s/$(ENVTEST_K8S_VERSION) go run ./hack/devserver --store=$(DEV_STORE) --auth=$(DEV_AUTH) $(DEV_FLAGS)
 
 .PHONY: dev-auth
 dev-auth: ## Run make dev with sign-in sessions: local users with TOTP, fake identity providers and role bindings.

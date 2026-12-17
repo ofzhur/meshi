@@ -71,7 +71,7 @@ A release needs a released ump ([releasing](#releasing)).
 | `make ui-build` | build the UI into `ui/dist`, which the binary embeds |
 | `make ui-test` | ESLint, the TypeScript check, Vitest |
 | `make ui-e2e` | Playwright against the dev stack: the inventory suite; `E2E_SUITE=auth` the sign-in suites, `E2E_SUITE=all` both |
-| `make dev` | the dev stack: meshi with a local API server and fake Hetzner APIs, the shared tokens only (`DEV_AUTH=token`) |
+| `make dev` | the dev stack: meshi with a new SQLite database and fake Hetzner APIs, the shared tokens only (`DEV_AUTH=token`); `DEV_STORE=kubernetes` with a local API server instead (downloads envtest first) |
 | `make dev-auth` | the dev stack with sign-in sessions: local users with TOTP, fake identity providers, role bindings (`make dev DEV_AUTH=all`) |
 | `make docker-build` | the image `IMG` (default `ghcr.io/ofzhur/meshi:<git describe>`), from a `go.mod` without the ump replace |
 | `make docker-build-dev` | the image, with the ump checkout in `UMP_DIR` (`../ump`) as the build context `ump` |
@@ -85,8 +85,10 @@ Variables: `VERSION` (default `git describe`) is stamped into the
 binary and the image; `IMG` names the image; `HELM`, `KUBECONFORM`,
 `HELM_DOCS`, `KIND` override the tools; `KUBERNETES_VERSION` is the
 version manifests are validated against. `DEV_AUTH` (`token`, `all` or
-`none`) is the dev stack's sign-in, and `DEV_FLAGS` passes more flags
-to it, such as `DEV_FLAGS="--port 8081 --auth-idle-timeout 45s"`.
+`none`) is the dev stack's sign-in, `DEV_STORE` (`sqlite` or
+`kubernetes`) where its meshi keeps everything, for `make ui-e2e` too,
+and `DEV_FLAGS` passes more flags to it, such as `DEV_FLAGS="--port 8081
+--auth-idle-timeout 45s"`.
 `E2E_SUITE` (`token`, `auth`, `all`) and `E2E_BROWSERS` (`chromium`,
 `firefox`, `webkit`, comma-separated) pick what `make ui-e2e` runs.
 
@@ -96,35 +98,51 @@ to it, such as `DEV_FLAGS="--port 8081 --auth-idle-timeout 45s"`.
 $ make dev
 ```
 
-runs `hack/devserver`: a Kubernetes API server and etcd from envtest
-(no cluster, no kubelet), the fake Hetzner Robot and Cloud APIs of
-`internal/fakehetzner` with made-up servers, a small copy of ump's
-storage of OS profiles (`internal/osprofile/osprofiletest`), and meshi's
-controllers, API and UI against them, on <http://localhost:8080>. It seeds two
-accounts in the namespace `default`, `robot-demo` and `cloud-demo`,
-syncing every minute, and prints the admin and viewer tokens
-(`dev-admin-token-for-local-development-only`,
-`dev-viewer-token-for-local-development-only`), a kubeconfig for
-`kubectl get macct,mhost,mosp`, and the fakes' URLs and credentials. Accounts
-you add in the UI talk to the fakes: a Hetzner Cloud account with the
-fake's token (`e2e-cloud-token`) lists the fake project's servers, one
-with any other token fails its sync as a wrong token does. Nothing
-reaches a real ISP or ump's storage.
+runs `hack/devserver`: meshi's controllers, API and UI on
+<http://localhost:8080>, with a new SQLite database in a temporary
+directory, as [`--database`](install.md#without-kubernetes) runs it, the
+fake Hetzner Robot and Cloud APIs of `internal/fakehetzner` with made-up
+servers, and a small copy of ump's storage of OS profiles
+(`internal/osprofile/osprofiletest`). It needs no cluster and no
+envtest. It seeds two accounts in the namespace `default`, `robot-demo`
+and `cloud-demo`, syncing every minute, and prints the admin and viewer
+tokens (`dev-admin-token-for-local-development-only`,
+`dev-viewer-token-for-local-development-only`), a `curl` command that
+lists the hosts, and the fakes' URLs and credentials. Accounts you add
+in the UI talk to the fakes: a Hetzner Cloud account with the fake's
+token (`e2e-cloud-token`) lists the fake project's servers, one with any
+other token fails its sync as a wrong token does. Nothing reaches a real
+ISP or ump's storage.
 
-`go run ./hack/devserver -h` lists its flags: `--port` (8080),
-`--address` (127.0.0.1), `--token`, `--viewer-token` (empty turns the
-role off), `--ui-dir` (serve a build from disk), `-v` (the providers'
-calls), `--multi-namespace` (meshi's flag: the UI shows namespaces
-although the demo accounts are all in `default`), `--no-meshi` (the
-API server, the fakes and the demo accounts only, to run `go run
-./cmd/meshi --kubeconfig <its kubeconfig>` or the image yourself, in a
-debugger for instance), `--auth` and the sign-in
-flags below, and `--audit-log` (the audit log's file, `-` for stderr;
-by default `audit.log` in the temporary directory). It needs envtest's
-binaries in `KUBEBUILDER_ASSETS` or `bin/k8s/<version>` (`make
-envtest`). envtest runs no garbage collector, so the dev server deletes
-the hosts and Secrets of a deleted account itself, as a cluster would.
-Ctrl-C stops it and removes its temporary directory.
+For `kubectl`, run it on Kubernetes:
+
+```console
+$ make dev DEV_STORE=kubernetes
+```
+
+starts a Kubernetes API server and etcd from envtest (no cluster, no
+kubelet) in place of the database, and prints a kubeconfig for `kubectl
+get macct,mhost,mosp`. It needs envtest's binaries in
+`KUBEBUILDER_ASSETS` or `bin/k8s/<version>`, which `make` downloads.
+envtest runs no garbage collector, so the dev server deletes the hosts
+and Secrets of a deleted account itself, as a cluster would; a database
+does it by itself. Without `kubectl` you look at objects through the API,
+and change them in the UI or through the API; there is nothing for the
+Secrets. Work on what people do with `kubectl`, such as operations asked
+for with an annotation, needs this way.
+
+`go run ./hack/devserver -h` lists its flags: `--store` (`sqlite` or
+`kubernetes`, as `DEV_STORE`), `--port` (8080), `--address` (127.0.0.1),
+`--token`, `--viewer-token` (empty turns the role off), `--ui-dir`
+(serve a build from disk), `-v` (the providers' calls),
+`--multi-namespace` (meshi's flag: the UI shows namespaces although the
+demo accounts are all in `default`), `--no-meshi` (the store with the
+demo accounts, and the fakes, only, to run `go run ./cmd/meshi` yourself
+on them, in a debugger for instance: it prints the flags, `--database
+<its database>` or `--kubeconfig <its kubeconfig>`), `--auth` and the
+sign-in flags below, and `--audit-log` (the audit log's file, `-` for
+stderr; by default `audit.log` in the temporary directory). Ctrl-C stops
+it and removes its temporary directory, the database included.
 
 The dev server embeds `ui/dist` as it was when it was compiled: build
 the UI first for the UI as it is now, or work on the UI with Vite's dev
@@ -166,8 +184,9 @@ says how to sign in:
   fake Cloud project, for roles per namespace. With it, accounts are in
   two namespaces, so the UI shows namespaces (`make dev` has one, and
   leaves them out);
-- the path of the `auth.yaml` it wrote and a `kubectl` command for the
-  `MeshiUser`, `MeshiRoleBinding` and `MeshiSession` objects.
+- the path of the `auth.yaml` it wrote, and with `DEV_STORE=kubernetes`
+  a `kubectl` command for the `MeshiUser`, `MeshiRoleBinding` and
+  `MeshiSession` objects.
 
 Other hosts, such as `localhost:8080` when `publicURL` is
 `127.0.0.1:8080`, get the shared tokens only, as an installation does.
@@ -253,6 +272,13 @@ $ cd ui && npm run dev
 
   A failing input lands in the package's `testdata/fuzz/` and becomes a
   regression test.
+- **The binary on its own** (`cmd/meshi/database_test.go`): builds
+  meshi and runs it with `--database`, an empty home directory and a
+  umask that protects nothing: the first start, accounts, power,
+  profiles and a local user, a stop, a `kill -9` in the middle of two
+  operations, a backup put back, and no secret in the raw files or the
+  log. With every way to name a cluster set to a trap, nothing
+  connects to it. On macOS a sandbox keeps the process from the network.
 - **UI** (`make ui-test`): Vitest and Testing Library, the API mocked.
 - **End to end** (`make ui-e2e`): Playwright drives Chromium against the
   dev stack. Once: `cd ui && npx playwright install chromium` (the
@@ -284,10 +310,10 @@ $ cd ui && npm run dev
 
 ### Two stores
 
-meshi keeps its objects in Kubernetes, and has [a store in
-SQLite](design.md#the-store-in-sqlite) that nothing can switch on yet.
-The tests that need a store run on both. `MESHI_TEST_STORE` selects it;
-only the tests read that variable:
+meshi keeps its objects in Kubernetes, or with `--database` in [a store
+in SQLite](design.md#the-store-in-sqlite). The tests that need a store
+run on both. `MESHI_TEST_STORE` selects it; only the tests read that
+variable:
 
 | `MESHI_TEST_STORE` | The store | Needs |
 |---|---|---|
@@ -392,8 +418,8 @@ rest:
 | Fuzz | each fuzz target for 30 seconds; failing inputs kept |
 | Install into kind | `make kind-test` |
 | Image | the image for linux/amd64 and linux/arm64, not pushed; left out in a release, which builds it right after |
-| UI end to end | the inventory suite in Chromium, the report kept on failure |
-| UI sign-in end to end | `E2E_SUITE=auth make ui-e2e`, once each in Chromium, Firefox and WebKit |
+| UI end to end | the inventory suite in Chromium, with meshi on SQLite and on Kubernetes (`DEV_STORE`), the report kept on failure |
+| UI sign-in end to end | `E2E_SUITE=auth make ui-e2e`, once each in Chromium, Firefox and WebKit with meshi on SQLite, and in Chromium with meshi on Kubernetes |
 
 They run on request, on any branch: in the Actions tab, "Full checks",
 "Run workflow", or

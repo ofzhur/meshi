@@ -28,7 +28,7 @@ wait for them:
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
 | [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 7 of 12 [parts](#the-parts-in-order) done, the latest of them acquisition through the running system and the OS profiles |
-| [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: the store in SQLite is built, not usable yet |
+| [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: meshi runs on SQLite on one machine, built from source; commands, packages and PostgreSQL come next |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
 | [Clusters in the UI](#clusters-in-the-ui) | creating and managing clusters in meshi's UI, once step 2 provisions | planned |
@@ -48,8 +48,8 @@ them. [Design](design.md) describes how.
 - **Two custom resources.** `MeshiAccount` (`macct`), one per ISP
   account, and `MeshiHost` (`mhost`), one per server, in
   `infrastructure.cluster.x-k8s.io/v1alpha1`, namespaced and labeled
-  for clusterctl. Kubernetes is the database: RBAC, audit logs and
-  GitOps apply.
+  for clusterctl. Kubernetes keeps them: RBAC, audit logs and GitOps
+  apply.
 - **Two providers.** Hetzner Robot (`hetzner-robot`, dedicated
   servers) and Hetzner Cloud (`hetzner-cloud`, the servers of a
   project), through [ump](https://github.com/ofzhur/ump)'s provider
@@ -607,10 +607,10 @@ parts](#the-parts-in-order).
 ## Soon: a database instead of Kubernetes
 
 meshi is a UI and an API for a fleet of servers, and that is useful
-without Cluster API. It runs without Cluster API today, but not without
-Kubernetes: accounts, hosts, people and credentials are objects of the
-Kubernetes API ([design](design.md#principles)). Two kinds of users need
-something else:
+without Cluster API. It runs without Cluster API today, but its releases
+do not run without Kubernetes: accounts, hosts, people and credentials
+are objects of the Kubernetes API ([design](design.md#principles)). Two
+kinds of users need something else:
 
 - **Standalone.** Whoever has servers but no Kubernetes, and does not
   want to run it for an inventory, starts meshi on a machine of their
@@ -637,15 +637,19 @@ for everything it keeps, controllers, watches and caches included. Below
 it, a store inside the same process answers the requests from an SQLite
 database, with the rules of the Kubernetes API and the CRDs, and with
 credentials encrypted ([how it works](design.md#the-store-in-sqlite)).
-meshi's own test suites pass on it as they do on an API server. **It
-cannot be used yet**: there is no setting that runs meshi on it.
+meshi's own test suites pass on it as they do on an API server.
+
+**Built: meshi on one machine.** `meshi --database sqlite:<file>` is the
+whole program: controllers, API and UI, with everything in that file and
+no connection to any cluster. No release has it yet; built from source
+it runs, and [installation](install.md#without-kubernetes) says how, and
+what is missing.
 
 What follows, in this order:
 
-1. **meshi on SQLite, on one machine.** The setting that starts it, and
-   commands for what needs `kubectl` today, such as the first
-   administrator's password, with backup and restore and a new key for
-   the credentials.
+1. **Commands** for what needs `kubectl` today, such as the first
+   administrator's password and the client secrets of identity
+   providers, with backup and restore and a new key for the credentials.
 2. **Packages**, and the choice between Kubernetes and a database at the
    installation.
 3. **PostgreSQL**, where several replicas run, and the chart without

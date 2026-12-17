@@ -7,9 +7,12 @@ package inprocess
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -17,7 +20,14 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // logLines is a logger whose lines a test can read.
@@ -302,4 +312,91 @@ func closeInTime(t *testing.T, s *Server) {
 	done := make(chan struct{})
 	go func() { s.Close(); close(done) }()
 	waitFor(t, done, "Close")
+}
+
+// secretGetter returns what reads a Secret from h with a client of the
+// API, as meshi does.
+func secretGetter(t *testing.T, s *Server, h http.HandlerFunc) func(ctx context.Context) error {
+	t.Helper()
+	mapper := meta.NewDefaultRESTMapper(nil)
+	mapper.Add(corev1.SchemeGroupVersion.WithKind("Secret"), meta.RESTScopeNamespace)
+	api, err := client.New(s.Config(h), client.Options{Mapper: mapper, Scheme: clientgoscheme.Scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(ctx context.Context) error {
+		return api.Get(ctx, client.ObjectKey{Namespace: "meshi", Name: "x"}, &corev1.Secret{})
+	}
+}
+
+// TestFailureLate: no answer in the time that a request has is a failure
+// of the store too. A caller that goes away before is none, and neither is
+// another server that is late.
+func TestFailureLate(t *testing.T) {
+	s := NewServer(logr.Discard())
+	release := make(chan struct{})
+	defer s.Close()
+	defer close(release)
+	get := secretGetter(t, s, func(http.ResponseWriter, *http.Request) { <-release })
+
+	late, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	err := get(late)
+	if !errors.Is(err, context.DeadlineExceeded) || !IsFailure(err) || !IsFailure(fmt.Errorf("reading: %w", err)) {
+		t.Errorf("a request whose time is over: %v is no failure", err)
+	}
+	gone, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(10*time.Millisecond, cancel)
+	if err := get(gone); !errors.Is(err, context.Canceled) || IsFailure(err) {
+		t.Errorf("a cancelled request: %v is a failure", err)
+	}
+	if err := (&url.Error{Op: "Get", URL: "https://192.0.2.1:6443/api", Err: context.DeadlineExceeded}); IsFailure(err) {
+		t.Errorf("a cluster that is late: %v is a failure", err)
+	}
+}
+
+// TestFailure: a client of the API knows a store's own failure from every
+// other error, also with words around it; and one that the handler has
+// not answered itself counts too.
+func TestFailure(t *testing.T) {
+	answer := func(w http.ResponseWriter, st metav1.Status) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(int(st.Code))
+		st.TypeMeta = metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}
+		_ = json.NewEncoder(w).Encode(&st)
+	}
+	secrets := schema.GroupResource{Resource: "secrets"}
+	for name, c := range map[string]struct {
+		handle http.HandlerFunc
+		want   bool
+		code   int32
+	}{
+		"full":    {func(w http.ResponseWriter, _ *http.Request) { answer(w, Failure(503, "the disk is full").Status()) }, true, 503},
+		"damaged": {func(w http.ResponseWriter, _ *http.Request) { answer(w, Failure(500, "the file is damaged").Status()) }, true, 500},
+		"panic":   {func(http.ResponseWriter, *http.Request) { panic("a mistake") }, true, 500},
+		"unavailable": {func(w http.ResponseWriter, _ *http.Request) {
+			answer(w, apierrors.NewServiceUnavailable("later").Status())
+		}, false, 503},
+		"not found": {func(w http.ResponseWriter, _ *http.Request) { answer(w, apierrors.NewNotFound(secrets, "x").Status()) }, false, 404},
+		"plain":     {func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "no", http.StatusServiceUnavailable) }, false, 503},
+	} {
+		s := NewServer(logr.Discard())
+		get := secretGetter(t, s, c.handle)
+		check := func(when string, want bool, code int32) {
+			t.Helper()
+			err := get(t.Context())
+			if IsFailure(err) != want || IsFailure(fmt.Errorf("reading: %w", err)) != want {
+				t.Errorf("%s: IsFailure(%v) is not %v", when, err, want)
+			}
+			if st, ok := err.(apierrors.APIStatus); !ok || st.Status().Code != code {
+				t.Errorf("%s: %v has not the code %d", when, err, code)
+			}
+		}
+		check(name, c.want, c.code)
+		s.Close()
+		check(name+", closed", true, http.StatusServiceUnavailable)
+	}
+	if IsFailure(nil) || IsFailure(errClosed) {
+		t.Error("an error of no request counts as a failure of the store")
+	}
 }
