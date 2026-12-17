@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -33,6 +32,7 @@ import (
 	"github.com/ofzhur/meshi/internal/fakehetzner"
 	"github.com/ofzhur/meshi/internal/osprofile/osprofiletest"
 	"github.com/ofzhur/meshi/internal/testenv"
+	"github.com/ofzhur/meshi/internal/testport"
 )
 
 // noStorage is a URL where no storage answers, for --ump-storage: no test
@@ -73,17 +73,6 @@ func startEnvCRDs(t *testing.T, crds ...string) (*rest.Config, client.Client) {
 		t.Fatal(err)
 	}
 	return cfg, c
-}
-
-// freeAddr returns an address of 127.0.0.1 nothing listens on.
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	return l.Addr().String()
 }
 
 func waitFor(t *testing.T, what string, timeout time.Duration, check func() error) {
@@ -200,7 +189,7 @@ func TestRun(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(uiDir, "index.html"), []byte("<!doctype html><title>meshi test</title>"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	apiAddr, healthAddr, metricsAddr := freeAddr(t), freeAddr(t), freeAddr(t)
+	apiAddr, healthAddr, metricsAddr := testport.Addr(t), testport.Addr(t), testport.Addr(t)
 	opts := DefaultOptions()
 	opts.APIBindAddress = apiAddr
 	opts.HealthProbeBindAddress = healthAddr
@@ -330,7 +319,7 @@ func TestRunDevelopmentProviderURLs(t *testing.T) {
 	createCloudAccount(t, c, "default", "dev", "dev-token", "")
 
 	opts := DefaultOptions()
-	opts.APIBindAddress = freeAddr(t)
+	opts.APIBindAddress = testport.Addr(t)
 	opts.HealthProbeBindAddress = "0"
 	opts.MetricsBindAddress = "0"
 	opts.AuthMode = "none"
@@ -394,7 +383,7 @@ func TestRunOSProfiles(t *testing.T) {
 	defer fake.Close()
 
 	opts := DefaultOptions()
-	opts.APIBindAddress = freeAddr(t)
+	opts.APIBindAddress = testport.Addr(t)
 	opts.HealthProbeBindAddress = "0"
 	opts.MetricsBindAddress = "0"
 	opts.AuthMode = "none"

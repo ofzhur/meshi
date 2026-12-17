@@ -105,8 +105,10 @@ fake Hetzner Robot and Cloud APIs of `internal/fakehetzner` with made-up
 servers, and a small copy of ump's storage of OS profiles
 (`internal/osprofile/osprofiletest`). It needs no cluster and no
 envtest. It seeds two accounts in the namespace `default`, `robot-demo`
-and `cloud-demo`, syncing every minute, and prints the admin and viewer
-tokens (`dev-admin-token-for-local-development-only`,
+and `cloud-demo`, syncing every minute, leaves one server of
+`robot-demo` alone once it is listed (`nbg-backup-01`, so that there is a
+`Held` host to look at), and prints the admin and viewer tokens
+(`dev-admin-token-for-local-development-only`,
 `dev-viewer-token-for-local-development-only`), a `curl` command that
 lists the hosts, and the fakes' URLs and credentials. Accounts you add
 in the UI talk to the fakes: a Hetzner Cloud account with the fake's
@@ -345,6 +347,11 @@ stores is there too: `CreateNamespace` (SQLite has none to create),
 `KubernetesOnly`, which skips a test about Kubernetes itself on SQLite,
 with the reason. Use it only where the database has nothing to test:
 installing CRDs while meshi runs is the one case today.
+
+A test that starts meshi on a port of its own takes the address from
+`testport.Addr` (`internal/testport`). A port that the system chose for a
+listener and that was closed again can be another program's by the time
+meshi listens on it.
 
 After a change of the types or their markers, `TestObjectVersion` in
 `internal/sqlstore` fails until you have decided whether [the version of

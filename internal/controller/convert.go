@@ -321,13 +321,13 @@ func lastInspectionFailure(h *v1alpha1.MeshiHost) time.Time {
 // details were read, no inspection read its hardware yet, it has no
 // operation requested or under way (v1alpha1.OperationActive: a cleanup
 // too), it is not claimed (a cluster's machine need not take meshi's
-// key) nor archived, it does not wait for its acquisition (which logs in
-// and reads the hardware itself), and its last inspection did not fail
-// within InspectionRetry.
+// key), held (somebody left the server alone) nor archived, it does not
+// wait for its acquisition (which logs in and reads the hardware itself),
+// and its last inspection did not fail within InspectionRetry.
 func inspectionDue(h *v1alpha1.MeshiHost, now time.Time) bool {
 	switch {
 	case h.Status.Power != v1alpha1.PowerOn, h.Status.Addresses.IPv4 == "", h.Status.DetailsUpdated == nil,
-		h.Spec.ConsumerRef != nil, isArchived(h), v1alpha1.AwaitsAcquisition(h), v1alpha1.OperationActive(h),
+		h.Spec.ConsumerRef != nil, v1alpha1.IsHeld(h), isArchived(h), v1alpha1.AwaitsAcquisition(h), v1alpha1.OperationActive(h),
 		h.Status.Hardware != nil && h.Status.Hardware.Source == v1alpha1.HardwareSourceSSH,
 		meta.IsStatusConditionFalse(h.Status.Conditions, v1alpha1.ConditionListed):
 		return false

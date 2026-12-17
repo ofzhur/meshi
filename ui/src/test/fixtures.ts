@@ -4,7 +4,7 @@
 
 // Made-up test data: documentation address ranges, invented names and IDs.
 
-import type { Account, AccountSSH, AcquisitionRecord, HistoryEntry, HostDetail, Info, ProviderType } from '../api/types';
+import type { Account, AccountSSH, AcquisitionRecord, HistoryEntry, HostDetail, HostHold, Info, ProviderType } from '../api/types';
 
 export const NOW = '2026-12-12T10:00:00Z';
 
@@ -81,6 +81,7 @@ const base = {
   lastOperation: null,
   acquisition: { state: '' as const, message: '' },
   acquisitionRecord: null,
+  hold: null,
   archive: null,
   historyAt: null,
   createdAt: '2026-12-01T09:00:00Z',
@@ -113,6 +114,11 @@ export function acquisitionRecord(r: Partial<AcquisitionRecord> = {}): Acquisiti
     override: null,
     ...r,
   };
+}
+
+/** A hold as bob takes it on 17 December 2026 for a server in use. */
+export function hold(h: Partial<HostHold> = {}): HostHold {
+  return { reason: 'InUse', operationID: '3k9x1m5q7a2t9', by: 'user:bob', at: '2026-12-17T10:00:00Z', note: 'runs the old shop', ...h };
 }
 
 export function hosts(): HostDetail[] {

@@ -53,7 +53,7 @@ export function AcceptDialog({ host, onClose }: { host: HostDetail; onClose: () 
       onClose={onClose}
       busy={accept.isPending}
       title={`Accept ${hostTitle(host)}?`}
-      description="The host counts as acquired as it is, without an acquisition that went through: it becomes Available unless it is in maintenance, claimed or Missing, or its details were not read yet. Who accepted it and the note are recorded in the host's history and in the audit log."
+      description="The host counts as acquired as it is, without an acquisition that went through: it becomes Available unless it is in maintenance, held, claimed or Missing, or its details were not read yet. Who accepted it and the note are recorded in the host's history and in the audit log."
       onSubmit={submit}
       footer={
         <>

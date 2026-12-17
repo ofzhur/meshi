@@ -38,6 +38,7 @@ import (
 	"github.com/ofzhur/meshi/internal/fakehetzner"
 	"github.com/ofzhur/meshi/internal/manager"
 	"github.com/ofzhur/meshi/internal/secrets"
+	"github.com/ofzhur/meshi/internal/testport"
 )
 
 // These tests build meshi and run it as a person does who has no
@@ -183,17 +184,6 @@ func waitFor(t *testing.T, what string, check func() error) {
 	}
 }
 
-// freeAddr is an address of this machine nothing listens on.
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	return l.Addr().String()
-}
-
 // site is one installation: its directory, its addresses, and everything
 // secret that the test knows of it.
 type site struct {
@@ -207,7 +197,7 @@ type site struct {
 func newSite(t *testing.T) *site {
 	t.Helper()
 	s := &site{t: t, home: t.TempDir(), dir: filepath.Join(t.TempDir(), "data"), secrets: map[string]string{}}
-	s.api, s.health, s.metrics = freeAddr(t), freeAddr(t), freeAddr(t)
+	s.api, s.health, s.metrics = testport.Addr(t), testport.Addr(t), testport.Addr(t)
 	if err := os.Mkdir(s.dir, 0o700); err != nil {
 		t.Fatal(err)
 	}

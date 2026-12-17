@@ -355,7 +355,7 @@ paths:
         Archived hosts stay: they have no owner. The API first removes the
         account's owner reference from an archived host that still has one
         (archived with kubectl a moment before). Refused (409) while one of
-        the account's hosts is claimed, as deleting a claimed host is, and
+        the account's hosts is claimed or held, as deleting such a host is, and
         while one of its hosts, archived ones included, has an operation of
         several steps under way or requested, its cleanup included ('<host>
         has <action> under way; cancel it ... and wait for its cleanup, or
@@ -616,8 +616,9 @@ paths:
         Deletes the host, archived or not, with all meshi knew of it. If its
         account still lists the server, the next sync brings it back as a
         new host (Pending, not archived). Refused with 409 while it is
-        claimed, and while an operation of several steps is under way on
-        it or requested, its cleanup included ('<host> has <action> under
+        claimed or held ('bob left ax41-05 alone on 17 Dec: it is in use.
+        Release it first'), and while an operation of several steps is under
+        way on it or requested, its cleanup included ('<host> has <action> under
         way; cancel it ... and wait for its cleanup, or wait for it to
         end'). An operation of one step does not hold a delete back.
       x-meshi-permission: hosts.delete
@@ -653,7 +654,8 @@ paths:
         has it (`Pending`) until the host controller takes it up, then as the
         controller records it; its `requestedBy` is the caller's principal
         (`user:alice`, `token:admin`). Needs `hosts.operate` for every
-        action, `set-rdns` and `accept` also `hosts.update`, and with `force`
+        action, `set-rdns`, `accept` and `hold` also `hosts.update`,
+        `release` also `hosts.install`, and with `force`
         also `hosts.force` (403 otherwise). Refused with 409 when the host has a
         request that is not done yet, while it cleans up after an operation
         of several steps ('<host> is cleaning up after <action>; wait for
@@ -667,7 +669,17 @@ paths:
         (`params`), and for a `set-rdns` address that is not one of the
         host's public addresses. The `api.write` audit event records the
         action, `force` and the parameters that pass their checks, also
-        when `set-rdns`'s, `accept`'s or `force`'s permission refuses the request.
+        when the action's own or `force`'s permission refuses the request.
+
+        `hold` leaves a server alone, as it is in use: the host becomes
+        `Held`. `release` ends a hold, whoever took it; what is on the
+        server's disks stays. Both change only the host: they do not read
+        its account, so they also run when that is paused or deleted, and
+        when the host is `Missing`. `hold` is refused with 409 on a claimed
+        host, an archived one, one with an operation under way and one that
+        is held already ('bob left ax41-05 alone on 17 Dec: it is in use');
+        `release` on a host that is not held, and while an operation is
+        under way.
       x-meshi-permission: hosts.operate
       security:
         - bearer: []
@@ -724,8 +736,9 @@ paths:
         (`cleanup` true) until the cleanup ended, then ends `Failed`.
 
         Needs `hosts.operate` and the action's own permission
-        (`set-rdns` and `accept`: also `hosts.update`; 403 otherwise), not
-        `hosts.force`, also for a request that had `force`. 404
+        (`set-rdns`, `accept` and `hold`: also `hosts.update`; `release`:
+        also `hosts.install`; 403 otherwise), not `hosts.force`, also for a
+        request that had `force`. 404
         when the host has no request of that ID; 409 when that operation
         is cleaning up ('its cleanup cannot be cancelled') and when it is
         an operation of one step that is running ('<action> is running and
@@ -777,8 +790,8 @@ paths:
         event. The body may be left out, or be empty whatever the
         Content-Type says.
 
-        Refused with 409 when the host is archived already, is claimed,
-        has an operation request that is not done yet, or cleans up after
+        Refused with 409 when the host is archived already, is claimed or
+        held, has an operation request that is not done yet, or cleans up after
         an operation of several steps; with 422 for a
         reason longer than 1024 characters. Written with field validation
         Strict: a MeshiHost CRD older than meshi is a 500 that names it.
@@ -2356,7 +2369,7 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     Conflict:
-      description: Already exists, an operation is not done yet, the host is claimed, the account is paused, a changed object, an expired TOTP set-up (code conflict).
+      description: Already exists, an operation is not done yet, the host is claimed or held, the account is paused, a changed object, an expired TOTP set-up (code conflict).
       content:
         application/json:
           schema:
@@ -2537,8 +2550,8 @@ components:
         auth_unavailable, too_many_failures]
     Permission:
       type: string
-      enum: [inventory.read, hosts.operate, hosts.update, accounts.sync, hosts.force, hosts.delete, accounts.write,
-        access.read, access.manage]
+      enum: [inventory.read, hosts.operate, hosts.update, accounts.sync, hosts.install, hosts.force, hosts.delete,
+        accounts.write, access.read, access.manage]
     Role:
       type: string
       enum: [viewer, operator, admin, user-admin]
@@ -3246,7 +3259,7 @@ components:
         type: string
     Phase:
       type: string
-      enum: [Pending, Available, Maintenance, Claimed, Missing, Archived]
+      enum: [Pending, Available, Maintenance, Held, Claimed, Missing, Archived]
     Power:
       type: string
       enum: ["on", "off", unknown]
@@ -3510,14 +3523,16 @@ components:
           $ref: "#/components/schemas/Operation"
     ActionName:
       type: string
-      enum: [refresh, inspect, acquire, accept, power-on, power-off, power-off-hard, reboot, reset, set-rdns]
+      enum: [refresh, inspect, acquire, accept, power-on, power-off, power-off-hard, reboot, reset, set-rdns,
+        hold, release]
     Action:
       type: object
       required: [action]
       additionalProperties: false
       description: |
-        An action and, for `set-rdns` and `accept`, its parameters. The other
-        actions take none: `params` must then be left out, `null` or `{}`.
+        An action and, for `set-rdns`, `accept` and `hold`, its parameters.
+        The other actions take none: `params` must then be left out, `null`
+        or `{}`.
       properties:
         action:
           $ref: "#/components/schemas/ActionName"
@@ -3533,9 +3548,10 @@ components:
             32 characters), values of at most 256 bytes of text without
             control characters. A name the action does not take is refused
             with 422.
-          oneOf:
+          anyOf:
             - $ref: "#/components/schemas/SetRDNSParams"
             - $ref: "#/components/schemas/AcceptParams"
+            - $ref: "#/components/schemas/HoldParams"
             - type: object
               maxProperties: 0
             - type: "null"
@@ -3589,6 +3605,22 @@ components:
             Why the host is accepted; the host's record, its history and the
             audit log keep it. 1 to 256 bytes, spaces at its ends trimmed.
           example: checked by hand
+    HoldParams:
+      type: object
+      additionalProperties: false
+      description: |
+        The parameter of `hold`, which leaves a server alone, as it is in
+        use: the host is `Held` until it is released. Needs `hosts.update`.
+        It asks neither the server nor the ISP anything. It may be left out.
+      properties:
+        note:
+          type: string
+          maxLength: 256
+          description: |
+            Why the server is left alone; the host shows it, its history and
+            the audit log keep it. At most 256 bytes, spaces at its ends
+            trimmed; may be empty.
+          example: runs the old shop
     PTRRecord:
       type: object
       required: [address, name]
@@ -3604,8 +3636,8 @@ components:
       type: object
       required: [namespace, name, account, provider, serverID, serverName, kind, product, location, providerStatus, arch,
         ipv4, ipv6, power, phase, maintenance, description, labels, hardware, price, providerPrice, consumer, since,
-        sinceSource, firstSeen, lastSeen, removedAt, detailsUpdated, lastOperation, acquisition, archive, historyAt,
-        conditions, createdAt]
+        sinceSource, firstSeen, lastSeen, removedAt, detailsUpdated, lastOperation, acquisition, archive, hold,
+        historyAt, conditions, createdAt]
       properties:
         namespace:
           type: string
@@ -3717,6 +3749,13 @@ components:
           description: The host's archive (`spec.archive`); null when it is not archived.
           oneOf:
             - $ref: "#/components/schemas/HostArchive"
+            - type: "null"
+        hold:
+          description: |
+            Who holds the host as it is, since when and why (`spec.hold`);
+            null when nobody does.
+          oneOf:
+            - $ref: "#/components/schemas/HostHold"
             - type: "null"
         historyAt:
           description: |
@@ -3866,6 +3905,35 @@ components:
         sinceSource:
           type: string
           enum: [manual, firstSeen, ""]
+    HostHold:
+      type: object
+      required: [reason, operationID, by, at, note]
+      description: |
+        A hold keeps a host as it is until it is released: no cluster claims
+        it, and meshi starts nothing on the server by itself.
+      properties:
+        reason:
+          type: string
+          pattern: "^[A-Z][A-Za-z]*$"
+          maxLength: 32
+          description: |
+            `InUse`: a person left the server alone. `Install`: it runs a
+            system that was installed on it outside a cluster; meshi writes
+            none yet. A later release may add one.
+          example: InUse
+        operationID:
+          type: string
+          description: The operation that took the hold; "" for one set with kubectl.
+          example: 6f1c0f3e9b2a4d1e
+        by:
+          type: string
+          description: Who holds it, the principal's name (`user:alice`, `token:admin`); "" when a hold set with kubectl names nobody.
+        at:
+          $ref: "#/components/schemas/NullableTime"
+        note:
+          type: string
+          description: Why, in the words of whoever holds it; may be empty.
+          example: runs the old shop
     ArchiveRequest:
       type: object
       additionalProperties: false

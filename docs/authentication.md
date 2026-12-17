@@ -330,9 +330,10 @@ namespace of the object it touches.
 | Permission | What it allows |
 |---|---|
 | `inventory.read` | read accounts, hosts, OS profiles (whole, their userdata included), the summary and the event stream of a namespace |
-| `hosts.operate` | host actions without `force`: refresh, inspect, acquire, power-on, power-off, power-off-hard, reboot, reset; set-rdns and accept with `hosts.update`; cancelling an operation, with the permissions its action needs |
-| `hosts.update` | change a host's labels, settings, price and date (`PATCH`); archive and restore a host; with `hosts.operate`, set the reverse DNS of its addresses (the action `set-rdns`) and accept a host that is not acquired (the action `accept`) |
+| `hosts.operate` | host actions without `force`: refresh, inspect, acquire, power-on, power-off, power-off-hard, reboot, reset; set-rdns, accept and hold with `hosts.update`, release with `hosts.install`; cancelling an operation, with the permissions its action needs |
+| `hosts.update` | change a host's labels, settings, price and date (`PATCH`); archive and restore a host; with `hosts.operate`, set the reverse DNS of its addresses (the action `set-rdns`), accept a host that is not acquired (the action `accept`) and leave a server alone (the action `hold`) |
 | `accounts.sync` | sync an account now |
+| `hosts.install` | with `hosts.operate`, release a [held host](hosts.md#held-hosts-and-release) (the action `release`), so that it is free again for what may erase its disks. It is the permission for whoever installs systems and decides about disks; meshi installs none yet, so the release is all it allows |
 | `hosts.force` | host actions with `force` |
 | `hosts.delete` | delete a host, an archived one too |
 | `accounts.write` | create, change and delete accounts and OS profiles, and set or replace the accounts' credentials |
@@ -342,7 +343,7 @@ namespace of the object it touches.
 | Role | Permissions | Namespaces |
 |---|---|---|
 | `viewer` | `inventory.read` | listed, or all |
-| `operator` | viewer, plus `hosts.operate`, `hosts.update`, `accounts.sync` | listed, or all |
+| `operator` | viewer, plus `hosts.operate`, `hosts.update`, `accounts.sync`, `hosts.install` | listed, or all |
 | `admin` | operator, plus `hosts.force`, `hosts.delete`, `accounts.write` | listed, or all |
 | `user-admin` | `access.read`, `access.manage` | all only |
 

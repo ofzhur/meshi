@@ -18,6 +18,7 @@ describe('roles page', () => {
       'hosts.operate',
       'hosts.update',
       'accounts.sync',
+      'hosts.install',
     ]);
     const userAdmin = screen.getByRole('row', { name: 'Role user-admin' });
     expect(within(userAdmin).getByText('all only')).toBeInTheDocument();

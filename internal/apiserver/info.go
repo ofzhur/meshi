@@ -84,7 +84,7 @@ type InfoAuth struct {
 // writePermissions are the permissions that change something; a
 // principal without any of them is read-only.
 var writePermissions = []authz.Permission{
-	authz.HostsOperate, authz.HostsUpdate, authz.AccountsSync, authz.HostsForce, authz.HostsDelete, authz.AccountsWrite, authz.AccessManage,
+	authz.HostsOperate, authz.HostsUpdate, authz.AccountsSync, authz.HostsInstall, authz.HostsForce, authz.HostsDelete, authz.AccountsWrite, authz.AccessManage,
 }
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) error {
@@ -396,7 +396,7 @@ type AccountCounts struct {
 // hoursPerMonth is what an hourly price is multiplied by.
 const hoursPerMonth = 730
 
-var phases = []v1alpha1.HostPhase{v1alpha1.HostPending, v1alpha1.HostAvailable, v1alpha1.HostMaintenance, v1alpha1.HostClaimed, v1alpha1.HostMissing}
+var phases = []v1alpha1.HostPhase{v1alpha1.HostPending, v1alpha1.HostAvailable, v1alpha1.HostMaintenance, v1alpha1.HostHeld, v1alpha1.HostClaimed, v1alpha1.HostMissing}
 var powerStates = []v1alpha1.PowerState{v1alpha1.PowerOn, v1alpha1.PowerOff, v1alpha1.PowerUnknown}
 
 // handleSummary counts the hosts and accounts of the namespaces where the

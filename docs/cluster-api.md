@@ -26,7 +26,7 @@ once step 2 is done.
 |---|---|---|
 | `clusterctl init --infrastructure meshi`, `upgrade`, `delete` | yes | yes |
 | Accounts, hosts, the UI, the API, operations | yes | yes |
-| Labels and maintenance to prepare hosts for clusters | yes | used by host selectors |
+| Labels, maintenance and holds to prepare hosts for clusters | yes | used by host selectors |
 | `clusterctl generate cluster --infrastructure meshi` | no | yes |
 | A `Cluster` whose machines are inventory hosts | no | yes |
 
@@ -207,7 +207,7 @@ it on.
 ## 6. Get hosts ready for clusters
 
 In step 2, machines pick their hosts with label selectors, and never
-take a host in maintenance. What you do now carries over:
+take a held host or one in maintenance. What you do now carries over:
 
 - **Have the servers checked** before their hosts are `Available`: turn
   the accounts' [acquisition](accounts.md#acquisition) on. Only
@@ -228,14 +228,18 @@ take a host in maintenance. What you do now carries over:
   management cluster, has no control plane hosts: all its hosts are
   workers.
 
-- **Put servers that must never become machines in maintenance**: the
-  database server, anything you run by hand. In the UI, or:
+- **Leave the servers alone that must never become machines**: the
+  database server, anything you run by hand. Their hosts are `Held`
+  until somebody releases them
+  ([held hosts](hosts.md#held-hosts-and-release)). In the UI, or:
 
   ```console
-  $ kubectl patch mhost robot-main-2345678 --type merge -p '{"spec":{"maintenance":true}}'
+  $ kubectl patch mhost robot-main-2345678 --type merge \
+      -p '{"spec":{"hold":{"reason":"InUse","by":"kubectl:jane","note":"the database server"}}}'
   ```
 
-[Hosts](hosts.md) has selectors, maintenance and operations in depth.
+[Hosts](hosts.md) has selectors, held hosts, maintenance and operations
+in depth.
 
 ## Sign-in with clusterctl
 
@@ -872,30 +876,39 @@ says it where the provider writes one, and the machine template's
 data itself
 ([source](https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/blob/e48ddd88a7f616fc133cdc73c537fd9ed3863360/controllers/secrets.go#L168-L204)).
 
-ump writes it next to the new system as a NoCloud seed. NoCloud is
-how cloud-init reads its data from the machine itself: from a small
-vfat or ISO 9660 filesystem labeled `cidata`, or from a seed directory
-in the installed system
+For cloud-init, ump writes it next to the new system as a NoCloud
+seed. NoCloud is how cloud-init reads its data from the machine itself:
+from a small vfat or ISO 9660 filesystem labeled `cidata`, or from a
+seed directory in the installed system
 ([cloud-init](https://github.com/canonical/cloud-init/blob/72073b0b1d7c65a16a016f9d75d123df1425dde0/cloudinit/sources/DataSourceNoCloud.py#L27-L59)).
-For cloud-init, ump writes either. Talos's `nocloud` platform reads a
-volume with the same label at the first boot. Talos documents a CD-ROM
-or USB volume
-([nocloud](https://docs.siderolabs.com/talos/v1.14/platform-specific-installations/cloud-platforms/nocloud));
-its
-[code](https://github.com/siderolabs/talos/blob/e3d06c54ff647f9d532478881b710e6d02f25853/internal/app/machined/pkg/runtime/v1alpha1/platform/internal/blockutils/blockutils.go#L31-L60)
-also matches a partition, so for Talos ump writes a small partition
-labeled `cidata`. Whether that works on real servers is to be tested.
+ump writes either.
+
+For Talos, ump writes it to the STATE partition of the new system,
+where Talos looks for its machine configuration before it looks
+anywhere else
+([configuration](https://docs.siderolabs.com/talos/v1.14/configure-your-talos-cluster/system-configuration/acquire.md)).
+Talos's `nocloud` platform could read a volume labeled `cidata`
+instead, but it takes any volume of the server with that label
+([code](https://github.com/siderolabs/talos/blob/e3d06c54ff647f9d532478881b710e6d02f25853/internal/app/machined/pkg/runtime/v1alpha1/platform/internal/blockutils/blockutils.go#L31-L60)).
+On a server that keeps some of its disks, that can be the cloud-init
+volume of a virtual machine, and the new system would start with that
+machine's configuration. Talos does not document STATE as a way to
+hand over a configuration. Whether it works on real servers is to be
+tested.
+
 Flatcar's Ignition file comes later.
 
-Next to the data, the seed carries meta-data that meshi writes for the
-machine: an instance ID, a hostname of its own and its provider ID.
+Next to the data, cloud-init's seed carries meta-data that meshi writes
+for the machine: an instance ID, a hostname of its own and its provider
+ID.
 cloud-init renders kubeadm's cloud-config as a template, so a kubeadm
 configuration can take the node's name or the kubelet's provider ID
 from that meta-data
 ([Cluster API](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/bootstrap/kubeadm/pkg/cloudinit/cloudinit.go#L35),
-[Metal3](https://github.com/metal3-io/cluster-api-provider-metal3/blob/38d25da3dd0d7f49f60a5e661704642166212518/docs/api.md#L146-L172)),
-and Talos's `nocloud` platform takes the hostname from it
-([Talos](https://github.com/siderolabs/talos/blob/e3d06c54ff647f9d532478881b710e6d02f25853/internal/app/machined/pkg/runtime/v1alpha1/platform/nocloud/nocloud.go#L40-L57)).
+[Metal3](https://github.com/metal3-io/cluster-api-provider-metal3/blob/38d25da3dd0d7f49f60a5e661704642166212518/docs/api.md#L146-L172)).
+Talos gets no meta-data: ump adds the hostname to the machine
+configuration it writes, unless the configuration names the host
+itself.
 
 The bootstrap data holds the cluster's secrets. meshi never logs it.
 A later step may serve it once per machine from a short-lived address
@@ -926,7 +939,7 @@ Until it does, the machine has no node. Who sets it:
 - **A cloud controller manager**, where one runs, such as Hetzner's.
 - **meshi**, otherwise: it is meant to set the provider ID on the Node
   in the workload cluster once the node has registered, finding the
-  node by the hostname it put into the meta-data, as the Metal3
+  node by the hostname the machine was installed with, as the Metal3
   provider does
   ([Metal3](https://github.com/metal3-io/cluster-api-provider-metal3/blob/38d25da3dd0d7f49f60a5e661704642166212518/baremetal/metal3machine_manager.go#L2383-L2454)).
   A node's provider ID can be set once, from empty, and not changed

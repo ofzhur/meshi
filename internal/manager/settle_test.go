@@ -22,6 +22,7 @@ import (
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/testenv"
+	"github.com/ofzhur/meshi/internal/testport"
 )
 
 // never is a delay of the cache that no test waits for.
@@ -317,7 +318,7 @@ func TestClientOfTheStore(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	opts := DefaultOptions()
-	opts.APIBindAddress, opts.HealthProbeBindAddress, opts.MetricsBindAddress = freeAddr(t), freeAddr(t), "0"
+	opts.APIBindAddress, opts.HealthProbeBindAddress, opts.MetricsBindAddress = testport.Addr(t), testport.Addr(t), "0"
 	opts.AuthMode = "none"
 	opts.skipNameValidation = true
 	mgr, err := New(ctx, cfg, opts)

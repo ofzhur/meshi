@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -219,15 +220,10 @@ func (s *testSuite) secret(t *testing.T, ns, name string, data map[string]string
 
 func (s *testSuite) updateSecret(t *testing.T, ns, name string, data map[string]string) {
 	t.Helper()
-	var sec corev1.Secret
-	if err := s.c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: name}, &sec); err != nil {
-		t.Fatalf("reading secret %s: %v", name, err)
-	}
-	sec.Data = nil
-	sec.StringData = data
-	if err := s.c.Update(context.Background(), &sec); err != nil {
-		t.Fatalf("updating secret %s: %v", name, err)
-	}
+	s.changeSecret(t, ns, name, func(sec *corev1.Secret) {
+		sec.Data = nil
+		sec.StringData = data
+	})
 }
 
 // account creates a MeshiAccount with a sync interval of an hour, so
@@ -294,6 +290,38 @@ func (s *testSuite) getHost(ns, name string) (*v1alpha1.MeshiHost, error) {
 	var h v1alpha1.MeshiHost
 	err := s.c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: name}, &h)
 	return &h, err
+}
+
+// change reads obj, changes it and writes it. The suite's controllers may
+// write the object in between: then it does so again, on a fresh copy.
+func change[T client.Object](t *testing.T, c client.Client, obj T, mutate func(T)) {
+	t.Helper()
+	key := client.ObjectKeyFromObject(obj)
+	if err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		fresh := obj.DeepCopyObject().(T)
+		if err := c.Get(context.Background(), key, fresh); err != nil {
+			return err
+		}
+		mutate(fresh)
+		return c.Update(context.Background(), fresh)
+	}); err != nil {
+		t.Fatalf("changing %T %s: %v", obj, key, err)
+	}
+}
+
+func (s *testSuite) changeAccount(t *testing.T, ns, name string, mutate func(*v1alpha1.MeshiAccount)) {
+	t.Helper()
+	change(t, s.c, &v1alpha1.MeshiAccount{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}, mutate)
+}
+
+func (s *testSuite) changeHost(t *testing.T, ns, name string, mutate func(*v1alpha1.MeshiHost)) {
+	t.Helper()
+	change(t, s.c, &v1alpha1.MeshiHost{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}, mutate)
+}
+
+func (s *testSuite) changeSecret(t *testing.T, ns, name string, mutate func(*corev1.Secret)) {
+	t.Helper()
+	change(t, s.c, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}, mutate)
 }
 
 // waitAccount waits until check accepts the account.

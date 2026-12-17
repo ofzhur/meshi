@@ -49,6 +49,9 @@ will never join one: see the [quick start](#quick-start).
   on, meshi logs in to each new server, checks its disks and its memory
   against what the provider says, and keeps the host out until it
   passes or somebody accepts it.
+- **Leaves servers alone.** Mark a server that is in use, with a note
+  that says why: its host is `Held`, and no cluster can claim it, until
+  somebody with the permission releases it.
 - **Operates hosts.** Refresh, inspect, acquire, power on, power off,
   reboot, reset and set the reverse DNS of a server's addresses, from
   the UI, the API or a `kubectl annotate`. Every operation is recorded
@@ -277,7 +280,7 @@ installs and how it fits GitOps.
 | [Authentication](docs/authentication.md) | tokens, sign-in sessions, roles per namespace, role bindings, local users, identity providers |
 | [The Helm chart](docs/helm.md) | what the chart installs, CRDs and tokens across upgrades, accounts from values, GitOps ([values](charts/meshi/README.md)) |
 | [ISP accounts](docs/accounts.md) | Hetzner Robot and Cloud credentials, sync intervals, rate limits, SSH inspection, acquisition |
-| [Hosts](docs/hosts.md) | the inventory, labels, maintenance, operations, kubectl |
+| [Hosts](docs/hosts.md) | the inventory, labels, maintenance, held hosts, operations, kubectl |
 | [OS profiles](docs/profiles.md) | what servers are to become: ump's published profiles and your own |
 | [Web UI](docs/ui.md) | a tour of the UI, sign-in and administration included |
 | [REST API](docs/api.md) | the API the UI uses, for scripts and integrations |

@@ -37,8 +37,8 @@ const (
 	maxAcquisitionID      = 64
 )
 
-// skipped is what the message of an acquire of meshi's own that did not
-// run any more starts with; the history leaves those out.
+// skipped is what the message of an acquire or an inspection of meshi's
+// own that did not run any more starts with; the history leaves those out.
 const skipped = "skipped: "
 
 // msgNotRequired is the Acquired condition's message while the account's
@@ -137,6 +137,8 @@ func waitsFor(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) string {
 		return "the account does not list the server: meshi acquires it once it is listed again"
 	case h.Spec.ConsumerRef != nil:
 		return "the host is claimed: meshi acquires it once it is released"
+	case v1alpha1.IsHeld(h):
+		return heldWaits(h)
 	case h.Spec.Maintenance:
 		return "the host is in maintenance: meshi acquires it once it is out of it"
 	case in == nil || (in.SSHKeyRef == nil && in.PasswordRef == nil):

@@ -133,7 +133,7 @@ status:
 | `type` | string | | required; `hetzner-robot` or `hetzner-cloud`; immutable | The ump provider type of the account. `hetzner-robot` is a Hetzner Robot web service user (dedicated servers), `hetzner-cloud` a Hetzner Cloud project. |
 | `credentialsRef` | [SecretReference](#secretreference) | | required | The Secret, in the account's namespace, whose data keys are the provider type's settings ([credentials Secret](#credentials-secret)). |
 | `syncInterval` | duration | the manager's `--default-sync-interval`, `15m` | a Go duration (units `h`, `m`, `s`, `ms`, `us`, `ns`, an optional leading `+`) of at least `1m`, at most 64 characters. Kubernetes refuses anything else (`1d`, `2w`, `3 days`, negative values, `30s`): `spec.syncInterval: Invalid value: "string": must be a Go duration of at least 1m (e.g. 15m, 1h30m)`. The sync worker treats a shorter value, which only an account stored before this check can hold, as `1m`. | How often the account's servers are listed. Hetzner Robot allows 200 requests an hour per account; a listing costs one plus one per server. |
-| `paused` | boolean | `false` | | Stops the account's syncs and its hosts' operations: the API refuses operations on its hosts, and requests written with kubectl wait until it is `false` again. |
+| `paused` | boolean | `false` | | Stops the account's syncs and its hosts' operations, but `hold` and `release`: the API refuses the others, and others written with kubectl wait until it is `false` again. |
 | `description` | string | `""` | at most 1024 characters, in Kubernetes and the API; characters, not bytes (`é` is one) | Free text for the operators. |
 | `hostLabels` | map | | at most 64 entries. Kubernetes refuses keys under `meshi.zhurko.de` ([reserved keys](#reserved-keys)): `keys under meshi.zhurko.de are meshi's own`; keys that are no label keys (an optional lower-case DNS subdomain and `/`, then a name of at most 63 characters); and values longer than 63 characters. The API refuses all of these, more than 64 entries included, with a `422` naming the problem. A value with characters a label value may not hold (`has space`) passes kubectl, but the API refuses it and the sync worker does not apply it. | Labels the sync worker puts on every host of the account, for host selectors. A key removed from the map, or whose value is no longer a valid label value, is removed from the hosts at the next sync; a host's own label with the same key is overwritten. |
 | `inspection` | [InspectionSpec](#inspectionspec) | none: no SSH inspection | | Lets meshi log in to the account's servers over SSH with a key, a password or both and read their hardware with read-only commands. Hosts are inspected on request, and by themselves when `auto` is set. |
@@ -156,7 +156,7 @@ well](accounts.md#a-password-instead-of-a-key-or-as-well)).
 | `passwordToNewHostKey` | boolean | `false` | | Send the password also to a server whose host key meshi has not recorded yet, trusting the first key it presents (and recording it). A risk: someone between meshi and the server at that first connection gets the password. Off, such a server gets no password: meshi tries the key alone, or, with a password only, does not connect (`HostKeyUnknown`). |
 | `user` | string | `root` | the API takes at most 64 characters without spaces | The login name. |
 | `port` | integer | `22` | 1 to 65535 | The SSH port. |
-| `auto` | boolean | `false` | | Inspect, without being asked, every host of the account that is listed, on, has an IPv4 address, has had its details read, has no hardware from an inspection yet, is not archived, is not claimed, is not kept `Pending` by its acquisition and has no operation request. The account's syncs ask for these inspections. A host whose last inspection failed is tried again after an hour. Acquisitions do not depend on it. |
+| `auto` | boolean | `false` | | Inspect, without being asked, every host of the account that is listed, on, has an IPv4 address, has had its details read, has no hardware from an inspection yet, is not archived, is not claimed, is not held, is not kept `Pending` by its acquisition and has no operation request. The account's syncs ask for these inspections. A host whose last inspection failed is tried again after an hour. Acquisitions do not depend on it. |
 
 ### AcquisitionSpec
 
@@ -390,14 +390,15 @@ rest is the operators' and, in step 2, the provisioning controller's.
 | `description` | string | `""` | at most 1024 characters, in Kubernetes and the API; characters, not bytes (`é` is one) | Free text for the operators. |
 | `price` | [PriceSpec](#pricespec) | | all three fields required | The price you pay for the server, set by hand. It wins over `status.price` in the UI, the API and the summary's monthly cost. meshi never writes it. |
 | `since` | string | | a date, `YYYY-MM-DD`, that exists; at most 10 characters | The day the server came to you, set by hand, from your order or contract. It wins over the date of `status.firstSeen`. meshi never writes it. |
-| `consumerRef` | ObjectReference | | not with `archive` | The object that claimed the host for a cluster (a `MeshiMachine`), with `apiVersion`, `kind`, `namespace`, `name`, `uid`, `resourceVersion` and `fieldPath`; replaced as a whole. Set and cleared by step 2's provisioning controller; phase `Claimed`. |
-| `archive` | [HostArchive](#hostarchive) | | not with `consumerRef` (`an archived host cannot be claimed`) | Set when a person archives the host: a server you gave up. Phase `Archived`; meshi runs no operations on the host and counts it nowhere. Removing it restores the host. See [archiving a host](hosts.md#archiving-a-host). |
+| `hold` | [HostHold](#hosthold) | | not with `consumerRef` (`a held host cannot be claimed; release it first`) or `archive` (`a held host cannot be archived; release it first`) | Keeps the host as it is: nothing is installed on the server, no cluster claims the host, and meshi neither inspects nor acquires it by itself, until somebody releases it. Phase `Held`. The host controller sets it for the action `hold` and removes it for `release`; meshi does neither by itself. See [held hosts](hosts.md#held-hosts-and-release). |
+| `consumerRef` | ObjectReference | | not with `archive` or `hold` | The object that claimed the host for a cluster (a `MeshiMachine`), with `apiVersion`, `kind`, `namespace`, `name`, `uid`, `resourceVersion` and `fieldPath`; replaced as a whole. Set and cleared by step 2's provisioning controller; phase `Claimed`. |
+| `archive` | [HostArchive](#hostarchive) | | not with `consumerRef` (`an archived host cannot be claimed`) or `hold` | Set when a person archives the host: a server you gave up. Phase `Archived`; meshi runs no operations on the host and counts it nowhere. Removing it restores the host. See [archiving a host](hosts.md#archiving-a-host). |
 
 ### MeshiHost status
 
 | Field | Type | Description |
 |---|---|---|
-| `phase` | string | `Archived`, `Missing`, `Claimed`, `Maintenance`, `Pending` or `Available`; see [phase](#phase). |
+| `phase` | string | `Archived`, `Missing`, `Claimed`, `Held`, `Maintenance`, `Pending` or `Available`; see [phase](#phase). |
 | `provider` | [ProviderInfo](#providerinfo) | What the provider's listing says of the server. |
 | `addresses` | [HostAddresses](#hostaddresses) | The server's public addresses. |
 | `reverseDNS` | list of [PTRRecord](#ptrrecord) | The reverse DNS entries the ISP has for the server's addresses; at most 256. |
@@ -485,6 +486,20 @@ rules and answers 422 with the field's path. See
 | `currency` | string | required; three capital letters | The currency's ISO 4217 code: `EUR`, `USD`. meshi does not convert currencies; the monthly cost has one total per currency. |
 | `period` | string | required; `month` or `hour` | Hourly prices count 730 hours a month. |
 
+### HostHold
+
+`spec.hold`: who holds the host, since when and why. The host controller
+writes it when somebody asks for `hold`; with kubectl you write it
+yourself (see [holds and kubectl](hosts.md#holds-and-kubectl)).
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `reason` | string | required; a capital letter, then letters, at most 32 characters | Why the host is held. `InUse`: a person left the server alone. `Install` is for a server that runs a system installed on it outside a cluster; meshi writes no such hold yet. Later releases may add reasons; any reason holds the host. |
+| `operationID` | string | at most 64 characters | The ID of the operation that took the hold. |
+| `by` | string | at most 256 characters | Who: the principal's name of the request (`user:alice`, `token:admin`). |
+| `at` | time | | Since when. |
+| `note` | string | at most 256 characters, no control characters | Why, in the words of whoever left the server alone; may be empty. Never a secret: whoever reads the host reads it. |
+
 ### HostArchive
 
 `spec.archive`: who archived the host, when and why, and what it cost
@@ -530,7 +545,7 @@ run of them keeps its first entry, even when the message changes;
 | Type | Written by | When |
 |---|---|---|
 | `Discovered` | either | the first listing had the server, at `status.firstSeen`. A host from an older meshi gets it when meshi first writes its status after the upgrade. |
-| `Phase` | either | the phase changed to `Pending`, `Available`, `Maintenance` or `Claimed`; not for a host's first phase |
+| `Phase` | either | the phase changed to `Pending`, `Available`, `Maintenance`, `Held` or `Claimed`; not for a host's first phase |
 | `Missing` | the sync worker | the account's listing no longer had the server |
 | `Listed` | the sync worker | the listing had it again; `phase` is the phase after (an archived host stays `Archived`) |
 | `Operation` | the host controller | an operation ended, with `action`, `state`, `operationID`, `by` and `message` |
@@ -650,8 +665,8 @@ A DetailField:
 | Field | Type | Validation | Description |
 |---|---|---|---|
 | `id` | string | required | The operation request's ID. |
-| `action` | string | required | `refresh`, `inspect`, `acquire`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset` or `set-rdns`. |
-| `state` | string | required; `Pending`, `Running`, `Succeeded` or `Failed` | Where the operation is. `Pending`: not started, or put back: it waits while the account is paused (but an `acquire` meshi asked for by itself ends, `skipped: the account is paused`), and a `refresh`, power or `set-rdns` operation that hit the provider's rate limit (or an `acquire` that had to ask the provider for the hardware) runs again 5 minutes later; the message says which. `Running`: running; an operation of several steps stays `Running` from its first step to its end, between its steps, while a step waits (also for the rate limit) and through its cleanup. `Succeeded`, `Failed`: done; `Failed` also for a request that was cancelled (`cancelled: ...`) or interrupted (`interrupted: ...`, see [the operation annotation](#meshizhurkodeoperation)), and for an operation of several steps that cleaned up. |
+| `action` | string | required | `refresh`, `inspect`, `acquire`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset`, `set-rdns`, `hold` or `release`. |
+| `state` | string | required; `Pending`, `Running`, `Succeeded` or `Failed` | Where the operation is. `Pending`: not started, or put back: it waits while the account is paused (but a `hold` or a `release` runs, and an `acquire` meshi asked for by itself ends, `skipped: the account is paused`), and a `refresh`, power or `set-rdns` operation that hit the provider's rate limit (or an `acquire` that had to ask the provider for the hardware) runs again 5 minutes later; the message says which. `Running`: running; an operation of several steps stays `Running` from its first step to its end, between its steps, while a step waits (also for the rate limit) and through its cleanup. `Succeeded`, `Failed`: done; `Failed` also for a request that was cancelled (`cancelled: ...`) or interrupted (`interrupted: ...`, see [the operation annotation](#meshizhurkodeoperation)), and for an operation of several steps that cleaned up. |
 | `message` | string | | What happened; the error when it failed. |
 | `requestedBy` | string | | Who asked: the name of the person or token that asked through the API (`user:alice`, `user:github-octocat`, `token:admin`, `proxy:alice@example.com` in auth mode `none` behind a proxy that names people, `anonymous` without one), `meshi` for the requests meshi makes by itself, or the note of a request written with kubectl. Hosts operated before this version show the role alone (`admin`). |
 | `requestedAt` | time | | When it was asked for. |
@@ -757,6 +772,7 @@ that applies:
 | `Archived` | `spec.archive` is set |
 | `Missing` | condition `Listed` is `False` |
 | `Claimed` | `spec.consumerRef` is set |
+| `Held` | `spec.hold` is set |
 | `Maintenance` | `spec.maintenance` is `true` |
 | `Pending` | `status.detailsUpdated` is unset: the details were never read; or condition `Acquired` is `False` |
 | `Available` | otherwise |
@@ -1446,16 +1462,17 @@ request in JSON:
 {"id": "6f1c0f3e9b2a4d1e", "action": "reboot", "requestedBy": "token:admin", "requestedAt": "2026-12-12T10:01:00Z", "force": false}
 {"id": "0a9e7c41d2b35f68", "action": "set-rdns", "requestedBy": "user:alice", "requestedAt": "2026-12-12T10:05:00Z", "params": {"ip": "192.0.2.17", "name": "mail.example.com"}}
 {"id": "5d2b8f60c3a94e17", "action": "accept", "requestedBy": "user:alice", "requestedAt": "2026-12-12T10:07:00Z", "params": {"note": "hardware RAID, both drives are there"}}
+{"id": "c41b7e90f2d85a36", "action": "hold", "requestedBy": "user:bob", "requestedAt": "2026-12-17T10:00:00Z", "params": {"note": "runs the old shop"}}
 ```
 
 | Field | Type | Validation | Description |
 |---|---|---|---|
 | `id` | string | required, not empty | Identifies the request; a new request needs a new ID. The API uses 16 random hexadecimal digits. |
-| `action` | string | required; `refresh`, `inspect`, `acquire`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset` or `set-rdns` | The operation. |
+| `action` | string | required; `refresh`, `inspect`, `acquire`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset`, `set-rdns`, `hold` or `release` | The operation. |
 | `requestedBy` | string | | Who asked. |
 | `requestedAt` | time | RFC 3339 when given | When. |
 | `force` | boolean | | Lets a power action through on a `Claimed` host. |
-| `params` | map of strings | at most 16; names of a lower-case letter, then letters and digits, at most 32 characters; values of at most 256 bytes of text without control characters; only those the action takes | The action's parameters. `set-rdns` takes `ip`, one of the host's public addresses, and `name`, a fully qualified host name (one trailing dot is dropped), or `""` to remove the entry; both are required. `accept` takes `note`, required: why the host is taken as it is, 1 to 256 bytes, spaces around it dropped. No other action takes any. Never a secret: anyone who reads the host reads them, and the API records them in its audit log and log. A meshi older than this field ignores it. |
+| `params` | map of strings | at most 16; names of a lower-case letter, then letters and digits, at most 32 characters; values of at most 256 bytes of text without control characters; only those the action takes | The action's parameters. `set-rdns` takes `ip`, one of the host's public addresses, and `name`, a fully qualified host name (one trailing dot is dropped), or `""` to remove the entry; both are required. `accept` takes `note`, required: why the host is taken as it is, 1 to 256 bytes, spaces around it dropped. `hold` takes the same `note`, why the server is left alone, and it may be left out. No other action takes any. Never a secret: anyone who reads the host reads them, and the API records them in its audit log and log. A meshi older than this field ignores it. |
 
 The actions, what each needs and whether it runs again after an
 interruption:
@@ -1469,12 +1486,18 @@ interruption:
 | `power-on`, `power-off`, `power-off-hard` | `hosts.operate` | `power` | | yes |
 | `reboot`, `reset` | `hosts.operate` | `power` | | no |
 | `set-rdns` | `hosts.operate` and `hosts.update` | `rdns` | `ip`, `name` | yes |
+| `hold` | `hosts.operate` and `hosts.update` | | `note`, optional | yes |
+| `release` | `hosts.operate` and `hosts.install` | | | yes |
+
+`hold` and `release` change only the `MeshiHost`: they ask nothing of the
+server, the provider or the account. So they run while the account is
+paused or after it is gone, and on a `Missing` host.
 
 The permissions are the API's. A request written with kubectl bypasses
-meshi's authorization: whoever may patch the host in Kubernetes may
-ask for any action. The host controller checks the action, its
-parameters, the address of a `set-rdns`, whether an `accept` has
-anything to accept, and the capability.
+meshi's authorization: whoever may patch the host in Kubernetes may ask
+for any action. The host controller checks the action, its parameters,
+the address of a `set-rdns`, whether an `accept` has anything to accept,
+whether a host can be left alone, and the capability.
 
 The host controller runs the request, records it in
 `status.lastOperation` and removes the annotation. Until the controller
@@ -1493,12 +1516,13 @@ annotation stays. If meshi stops while an operation runs (a rolling
 upgrade, a lost leader lease, a crash), or cannot record how it went,
 the annotation stays too, and the request is taken up again: `refresh`,
 `inspect`, `acquire`, `accept`, `power-on`, `power-off`,
-`power-off-hard` and `set-rdns` run again; every other action is not
-sent again. A `reboot` or `reset`, which may already have reached the
-provider, ends `Failed` with `interrupted: meshi stopped or lost its
-connection to the API server while the reboot ran, after it may have
-reached the provider; check the server and ask again if it is still
-needed` (`startedAt` kept), and the annotation is removed.
+`power-off-hard`, `set-rdns`, `hold` and `release` run again; every
+other action is not sent again. A `reboot` or `reset`, which may already
+have reached the provider, ends `Failed` with `interrupted: meshi
+stopped or lost its connection to the API server while the reboot ran,
+after it may have reached the provider; check the server and ask again
+if it is still needed` (`startedAt` kept), and the annotation is
+removed.
 
 An operation of several steps keeps its annotation until it ends, and
 records each step in `status.lastOperation` before the step does
@@ -2016,7 +2040,7 @@ Every error of the API is `{"error": {"code", "message"}}`, with
 | `csrf_header_missing` | 403 | a change without a bearer token and without `X-Meshi-CSRF: 1` |
 | `not_found` | 404 | no such object, or one in a namespace the caller cannot read; a sign-in route while sessions are off |
 | `method_not_allowed` | 405 | a known path, another method; `Allow` names the methods it takes |
-| `conflict` | 409 | already exists, a stale `resourceVersion`, a configuration binding, an operation request that is not done, a claimed host, an archived host (or, for a restore, one that is not archived), a paused or missing account, a Secret that is not meshi's, an expired TOTP set-up |
+| `conflict` | 409 | already exists, a stale `resourceVersion`, a configuration binding, an operation request that is not done, a claimed or a held host (or, for a release, one that is not held), an archived host (or, for a restore, one that is not archived), a paused or missing account, a Secret that is not meshi's, an expired TOTP set-up |
 | `last_user_admin` | 409 | the change would leave no enabled user with `access.manage` |
 | `misdirected_host` | 421 | a `Host` meshi does not answer (`--allowed-hosts`) |
 | `invalid` | 422 | validation; the message names the field |

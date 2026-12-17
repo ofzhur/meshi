@@ -25,7 +25,8 @@ import type {
 } from '../api/types';
 import { NOT_ACQUIRED, POWER_ACTIONS } from '../api/types';
 import { checkAcceptNote, countsNotAcquired, isAcceptable, isNotAcquired } from '../lib/acquisition';
-import { compareHosts } from '../lib/host';
+import { checkHoldNote, heldRefusal, heldText, holdDay, holderText } from '../lib/hold';
+import { compareHosts, hostTitle } from '../lib/host';
 import { checkPTRName } from '../lib/rdns';
 import { ACTION_PERMISSION, stepsActive } from '../lib/status';
 import { accounts, acquisitionRecord, FAKE_KEYS, fakeSSH, hosts, info, ONE_STEP, providerTypes } from './fixtures';
@@ -122,6 +123,20 @@ export function takeUpOperation(
     h.acquisition = { state: 'overridden', message: `accepted by ${by}: ${note}` };
     h.phase = phaseOf(h);
   }
+  if (opState === 'Succeeded' && req.action === 'hold') {
+    const note = opNotes.get(req) ?? '';
+    h.hold = { reason: 'InUse', operationID: req.id, by: req.requestedBy, at: now, note };
+    op.message = `left alone: ${note || 'it is in use'}`;
+    h.phase = phaseOf(h);
+  }
+  if (opState === 'Succeeded' && req.action === 'release') {
+    h.hold = null;
+    h.phase = phaseOf(h);
+    op.message = `released: the disks are kept; ${hostTitle(h)} is ${h.phase}`;
+    const { id, action, requestedBy: by, message } = op;
+    h.history = [...h.history, { time: now, type: 'Operation', phase: '', action, state: opState, operationID: id, by, message }];
+    h.historyAt = now;
+  }
   const set = opState === 'Succeeded' ? opParams.get(req) : undefined;
   if (set) {
     // As set-rdns: the entry changes, and the entries are read again.
@@ -142,7 +157,7 @@ export function takeUpOperation(
 /** The parameters of the set-rdns requests waiting, by request. */
 const opParams = new WeakMap<Operation, { ip: string; name: string }>();
 
-/** The notes of the accept requests waiting, by request. */
+/** The notes of the accept and hold requests waiting, by request. */
 const opNotes = new WeakMap<Operation, string>();
 
 /** As v1alpha1.CheckParams: the problems of an action's parameters, "field: problem". */
@@ -152,6 +167,13 @@ function paramProblems(action: Operation['action'], params: Record<string, strin
     const problem = 'note' in params ? checkAcceptNote(params.note ?? '') : 'is required';
     return [
       ...keys.filter((k) => k !== 'note').map((k) => `params.${k}: accept takes no parameter ${k} (it takes note)`),
+      ...(problem ? [`params.note: ${problem}`] : []),
+    ];
+  }
+  if (action === 'hold') {
+    const problem = checkHoldNote(params.note ?? '');
+    return [
+      ...keys.filter((k) => k !== 'note').map((k) => `params.${k}: hold takes no parameter ${k} (it takes note)`),
       ...(problem ? [`params.note: ${problem}`] : []),
     ];
   }
@@ -207,6 +229,29 @@ function cleaningUp(h: HostDetail): Response | null {
   return apiError(409, 'conflict', `meshihost ${h.namespace}/${h.name} is cleaning up after ${op.action}; wait for it`);
 }
 
+/** As the API: why a host that is held already, claimed or not held at all takes no hold or release. */
+function holdRefusal(h: HostDetail, action: Operation['action'], waiting: Operation | undefined): Response | null {
+  const busy = stepsActive(h.lastOperation) ? h.lastOperation : waiting;
+  const title = hostTitle(h);
+  if (busy) {
+    return apiError(
+      409,
+      'conflict',
+      `an operation is under way on ${title}: cancel it or wait for it (${busy.action}, asked for by ${holderText(busy.requestedBy)})`,
+    );
+  }
+  if (action === 'release') {
+    if (h.hold) return null;
+    const last = h.history.filter((e) => e.action === 'release' && e.state === 'Succeeded').at(-1);
+    return apiError(409, 'conflict', `${title} is not held${last ? `: ${holderText(last.by)} released it on ${holdDay(last.time)}` : ''}`);
+  }
+  if (h.consumer) {
+    const c = h.consumer;
+    return apiError(409, 'conflict', `${title} is claimed by ${c.kind.toLowerCase()} ${c.namespace}/${c.name}: what is on it is the cluster's`);
+  }
+  return h.hold ? apiError(409, 'conflict', heldText(h)) : null;
+}
+
 /** The requests that changed something, for assertions. */
 export function mutations(state: MockState): RecordedRequest[] {
   return state.requests.filter((r) => r.method !== 'GET');
@@ -233,6 +278,7 @@ function phaseOf(h: HostDetail): HostDetail['phase'] {
   if (h.archive) return 'Archived';
   if (h.conditions.some((c) => c.type === 'Listed' && c.status === 'False')) return 'Missing';
   if (h.consumer) return 'Claimed';
+  if (h.hold) return 'Held';
   if (h.maintenance) return 'Maintenance';
   if (!h.detailsUpdated || isNotAcquired(h.acquisition.state)) return 'Pending';
   return 'Available';
@@ -304,7 +350,7 @@ function summary(state: MockState, ns: string | null, readable: (ns: string) => 
   const s: Summary = {
     hosts: {
       total: 0,
-      byPhase: { Pending: 0, Available: 0, Maintenance: 0, Claimed: 0, Missing: 0 },
+      byPhase: { Pending: 0, Available: 0, Maintenance: 0, Held: 0, Claimed: 0, Missing: 0 },
       byProvider: {},
       byLocation: {},
       byPower: { on: 0, off: 0, unknown: 0 },
@@ -494,7 +540,7 @@ export function handlers(state: MockState) {
       const granted = readableNamespaces(caller);
       const inUse = new Set([...state.accounts, ...state.hosts, ...state.profiles.own].map((x) => x.namespace));
       const namespaces = (granted ?? [...new Set([base.defaultNamespace, ...inUse])]).sort();
-      const writes = (['hosts.operate', 'hosts.update', 'accounts.sync', 'hosts.force', 'hosts.delete', 'accounts.write', 'access.manage'] as const).some(
+      const writes = (['hosts.operate', 'hosts.update', 'accounts.sync', 'hosts.install', 'hosts.force', 'hosts.delete', 'accounts.write', 'access.manage'] as const).some(
         (p) => namespaces.some((ns) => callerCan(caller, p, ns)) || callerCan(caller, p, '*'),
       );
       // As the API: namespaces are shown with the flag, or when the
@@ -647,6 +693,8 @@ export function handlers(state: MockState) {
       if (h.consumer) {
         return apiError(409, 'conflict', `meshihost ${key} is claimed by ${h.consumer.kind} ${h.consumer.namespace}/${h.consumer.name}; a claimed host cannot be archived`);
       }
+      const held = heldRefusal(h);
+      if (held) return apiError(409, 'conflict', held);
       const waiting = state.operationRequests[key];
       if (waiting) return apiError(409, 'conflict', `meshihost ${key} has a ${waiting.action} request (id ${waiting.id}) that is not done yet; wait for it`);
       const busy = cleaningUp(h);
@@ -695,6 +743,8 @@ export function handlers(state: MockState) {
       if (h.consumer || h.name.includes('claimed')) {
         return apiError(409, 'conflict', `meshihost ${h.namespace}/${h.name} is claimed by a machine`);
       }
+      const held = heldRefusal(h);
+      if (held) return apiError(409, 'conflict', held);
       const busy = stepsRefusal(h);
       if (busy) return busy;
       state.hosts = state.hosts.filter((x) => x !== h);
@@ -708,11 +758,12 @@ export function handlers(state: MockState) {
       const body = raw as { action: Operation['action']; force?: boolean; params?: Record<string, string> | null };
       const h = findHost(String(params.ns), String(params.name));
       if (!h || !reads(caller)(h.namespace)) return apiError(404, 'not_found', 'not found');
-      // As the API: the route needs hosts.operate, set-rdns and accept
-      // hosts.update too, and force hosts.force.
+      // As the API: the route needs hosts.operate, some actions a
+      // permission of their own too, and force hosts.force.
+      const own = ACTION_PERMISSION[body.action];
       const no =
         need(caller, 'hosts.operate', h.namespace) ??
-        (body.action === 'set-rdns' || body.action === 'accept' ? need(caller, 'hosts.update', h.namespace) : null) ??
+        (own ? need(caller, own, h.namespace) : null) ??
         (body.force ? need(caller, 'hosts.force', h.namespace) : null);
       if (no) return no;
       const problems = paramProblems(body.action, body.params ?? {});
@@ -720,6 +771,9 @@ export function handlers(state: MockState) {
       const key = `${h.namespace}/${h.name}`;
       if (h.archive) return apiError(409, 'conflict', `meshihost ${key} is archived: meshi runs no operations on archived hosts; restore it first`);
       const waiting = state.operationRequests[key];
+      const hostOnly = body.action === 'hold' || body.action === 'release';
+      const refused = hostOnly ? holdRefusal(h, body.action, waiting) : null;
+      if (refused) return refused;
       if (waiting) {
         return apiError(
           409,
@@ -758,7 +812,7 @@ export function handlers(state: MockState) {
         const checked = checkPTRName(body.params.name ?? '');
         opParams.set(op, { ip: body.params.ip ?? '', name: 'name' in checked ? checked.name : '' });
       }
-      if (body.action === 'accept') opNotes.set(op, (body.params?.note ?? '').trim());
+      if (body.action === 'accept' || body.action === 'hold') opNotes.set(op, (body.params?.note ?? '').trim());
       state.operationRequests[key] = op;
       return HttpResponse.json({ operation: op }, { status: 202 });
     }),
@@ -902,7 +956,10 @@ export function handlers(state: MockState) {
       // As the API: no account whose host, archived ones included, has an
       // operation of several steps under way.
       for (const h of state.hosts) {
-        const busy = h.namespace === a.namespace && h.account === a.name ? stepsRefusal(h) : null;
+        if (h.namespace !== a.namespace || h.account !== a.name) continue;
+        const held = heldRefusal(h);
+        if (held) return apiError(409, 'conflict', `meshiaccount ${a.namespace}/${a.name} cannot be deleted while one of its hosts is held: ${held}`);
+        const busy = stepsRefusal(h);
         if (busy) return busy;
       }
       state.accounts = state.accounts.filter((x) => x !== a);

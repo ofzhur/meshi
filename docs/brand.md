@@ -163,8 +163,8 @@ which is why it is never used for text there.
 ### Status colors
 
 Phases keep their own colors, the same in both themes, from Tailwind's
-palette: Available is emerald, Pending sky, Maintenance amber, Claimed
-violet, Missing rose (`ui/src/lib/status.ts`). A status is always written as well as colored.
+palette: Available is emerald, Pending sky, Maintenance amber, Held
+fuchsia, Claimed violet, Missing rose (`ui/src/lib/status.ts`). A status is always written as well as colored.
 Ginger is the brand, not a status: nothing turns orange because it is
 in trouble. Nor are providers: the [ISP marks](#isp-marks) stay
 neutral.

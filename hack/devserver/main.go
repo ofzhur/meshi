@@ -44,12 +44,14 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"go.uber.org/zap/zapcore"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -348,6 +350,10 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 		cancel()
 		return err
 	}
+	if err := seedHold(ctx, c, done); err != nil {
+		cancel()
+		return err
+	}
 	r := &running{base: base, client: c, auditLog: auditPath}
 	var authBanner func(io.Writer)
 	if cfg.auth == authAll {
@@ -551,6 +557,44 @@ func seed(ctx context.Context, c client.Client, robotURL, cloudURL string) error
 	return nil
 }
 
+// heldHost is the host the dev server leaves alone (Held): the backup
+// server of the fake Robot fleet.
+var heldHost = v1alpha1.HostName(robotAccount, strconv.Itoa(fakehetzner.RobotStorage))
+
+// seedHold waits for the first sync to bring heldHost in, and leaves it
+// alone as kubectl would: in use, by the dev server.
+func seedHold(ctx context.Context, c client.Client, done <-chan error) error {
+	key := client.ObjectKey{Namespace: namespace, Name: heldHost}
+	deadline := time.After(time.Minute)
+	for {
+		var h v1alpha1.MeshiHost
+		err := c.Get(ctx, key, &h)
+		if err == nil {
+			orig := h.DeepCopy()
+			h.Spec.Hold = &v1alpha1.HostHold{Reason: v1alpha1.HoldInUse, By: "dev-server", At: new(metav1.Now()), Note: "the backups of the old shop"}
+			if err := c.Patch(ctx, &h, client.MergeFrom(orig)); err != nil {
+				return fmt.Errorf("holding host %s: %w", key, err)
+			}
+			return nil
+		}
+		if !apierrors.IsNotFound(err) {
+			return fmt.Errorf("reading host %s: %w", key, err)
+		}
+		select {
+		case <-time.After(100 * time.Millisecond):
+		case err := <-done:
+			if err != nil {
+				return fmt.Errorf("meshi stopped: %w", err)
+			}
+			return errors.New("meshi stopped")
+		case <-deadline:
+			return fmt.Errorf("the first sync of account %s/%s brought no host %s within a minute", namespace, robotAccount, heldHost)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
 // waitHealthy waits for meshi's API to answer, or for meshi to stop.
 func waitHealthy(ctx context.Context, url string, done <-chan error) error {
 	hc := &http.Client{Timeout: time.Second}
@@ -608,7 +652,8 @@ meshi (version %s) is running, with %s and fake Hetzner APIs.
   OS profiles   %s  (a small copy of ump's storage)
   audit log     %s
 
-Accounts robot-demo and cloud-demo sync every %s. Accounts you add talk to
+Accounts robot-demo and cloud-demo sync every %s. The host nbg-backup-01 is
+Held: somebody left the server alone. Accounts you add talk to
 the fakes: a Hetzner Cloud account with the token above lists the fake
 project's servers, a Robot account with the login and password above the
 fake dedicated servers. Nothing reaches a real ISP.

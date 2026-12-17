@@ -153,10 +153,12 @@ export interface MenuItemProps {
   danger?: boolean;
   disabled?: boolean;
   hint?: ReactNode;
+  /** Why it is disabled, where the hint is too short to say it. */
+  title?: string;
   children: ReactNode;
 }
 
-export function MenuItem({ onSelect, icon, danger, disabled, hint, children }: MenuItemProps) {
+export function MenuItem({ onSelect, icon, danger, disabled, hint, title, children }: MenuItemProps) {
   const { close } = useContext(MenuContext);
   return (
     <button
@@ -164,6 +166,7 @@ export function MenuItem({ onSelect, icon, danger, disabled, hint, children }: M
       role="menuitem"
       tabIndex={-1}
       disabled={disabled}
+      title={title}
       className={cn(ITEM, danger ? 'text-rose-600 dark:text-rose-400' : 'text-fg')}
       onClick={() => {
         close();

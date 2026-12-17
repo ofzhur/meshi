@@ -28,6 +28,7 @@ import (
 	ctrlzap "sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	"github.com/ofzhur/meshi/internal/inprocess"
+	"github.com/ofzhur/meshi/internal/testport"
 )
 
 // completed are the options of a command line, with $MESHI_DATABASE.
@@ -325,7 +326,7 @@ type databaseMeshi struct {
 func startOnDatabase(t *testing.T, dir string, args ...string) *databaseMeshi {
 	t.Helper()
 	m := &databaseMeshi{t: t, log: &syncBuffer{}}
-	api, health, metrics := freeAddr(t), freeAddr(t), freeAddr(t)
+	api, health, metrics := testport.Addr(t), testport.Addr(t), testport.Addr(t)
 	m.api, m.health, m.metrics = "http://"+api, "http://"+health, "http://"+metrics
 	opts, err := completed(t, "", slices.Concat([]string{
 		"--database=sqlite:" + filepath.Join(dir, "meshi.db"), "--ump-storage=" + noStorage,
@@ -488,7 +489,7 @@ func TestDatabaseFailure(t *testing.T) {
 	}
 	dir := t.TempDir()
 	auth := filepath.Join(dir, "auth.yaml")
-	addr := freeAddr(t)
+	addr := testport.Addr(t)
 	if err := os.WriteFile(auth, []byte("apiVersion: auth.meshi.zhurko.de/v1alpha1\nkind: AuthConfig\npublicURL: http://"+addr+"\nlocal: {enabled: true}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -564,7 +565,7 @@ func TestDatabaseFailure(t *testing.T) {
 func TestSignInWithoutTokens(t *testing.T) {
 	for _, uiSignIn := range []bool{true, false} {
 		dir := t.TempDir()
-		auth, addr := filepath.Join(dir, "auth.yaml"), freeAddr(t)
+		auth, addr := filepath.Join(dir, "auth.yaml"), testport.Addr(t)
 		if err := os.WriteFile(auth, fmt.Appendf(nil, "apiVersion: auth.meshi.zhurko.de/v1alpha1\nkind: AuthConfig\npublicURL: http://%s\n"+
 			"local: {enabled: true, bootstrap: {username: alice}}\ntokens: {uiSignIn: %v}\n", addr, uiSignIn), 0o600); err != nil {
 			t.Fatal(err)

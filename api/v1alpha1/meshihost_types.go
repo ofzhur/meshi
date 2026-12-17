@@ -11,8 +11,8 @@ import (
 )
 
 // HostPhase is where a host is in its life in the inventory: Pending,
-// Available, Maintenance, Claimed, Missing or Archived. Later releases
-// may add phases, so the CRD checks a phase's form, not a list.
+// Available, Maintenance, Held, Claimed, Missing or Archived. Later
+// releases may add phases, so the CRD checks a phase's form, not a list.
 //
 // +kubebuilder:validation:MaxLength=32
 // +kubebuilder:validation:Pattern=`^[A-Z][A-Za-z]*$`
@@ -27,6 +27,9 @@ const (
 	HostAvailable HostPhase = "Available"
 	// HostMaintenance: taken out of provisioning by an operator.
 	HostMaintenance HostPhase = "Maintenance"
+	// HostHeld: somebody left the server alone, as it is in use
+	// (spec.hold), until it is released.
+	HostHeld HostPhase = "Held"
 	// HostClaimed: a consumer (a MeshiMachine) holds the host.
 	HostClaimed HostPhase = "Claimed"
 	// HostMissing: the account's last successful listing did not have it.
@@ -54,6 +57,8 @@ const (
 // +kubebuilder:validation:XValidation:rule="self.accountRef == oldSelf.accountRef",message="accountRef is immutable"
 // +kubebuilder:validation:XValidation:rule="self.serverID == oldSelf.serverID",message="serverID is immutable"
 // +kubebuilder:validation:XValidation:rule="!has(self.archive) || !has(self.consumerRef)",message="an archived host cannot be claimed"
+// +kubebuilder:validation:XValidation:rule="!has(self.hold) || !has(self.consumerRef)",message="a held host cannot be claimed; release it first"
+// +kubebuilder:validation:XValidation:rule="!has(self.hold) || !has(self.archive)",message="a held host cannot be archived; release it first"
 type MeshiHostSpec struct {
 	// AccountRef names the MeshiAccount, in the host's namespace, that
 	// lists the server.
@@ -96,6 +101,16 @@ type MeshiHostSpec struct {
 	// itself: the API's archive and restore do, for a person.
 	// +optional
 	Archive *HostArchive `json:"archive,omitempty"`
+
+	// Hold, when set, keeps the host as it is: nothing is installed on
+	// the server, no cluster claims the host, and meshi starts no
+	// acquisition and no inspection of it by itself, until somebody
+	// releases it. The host controller sets it for the action hold and
+	// removes it for the action release, which a person asks for; meshi
+	// never does either by itself. Setting or removing it with kubectl
+	// bypasses the permissions those actions need.
+	// +optional
+	Hold *HostHold `json:"hold,omitempty"`
 
 	// ConsumerRef is the object that claimed the host for a cluster (a
 	// MeshiMachine). Set and cleared by the provisioning controller.
@@ -462,11 +477,17 @@ const (
 	// ActionAccept makes a host that waits for its acquisition, or that
 	// failed it, Available as it is (parameter note).
 	ActionAccept = "accept"
+	// ActionHold leaves a server alone, as it is in use: it sets spec.hold
+	// (parameter note, optional).
+	ActionHold = "hold"
+	// ActionRelease ends a hold: it removes spec.hold. What is on the
+	// server's disks stays.
+	ActionRelease = "release"
 )
 
 // Actions are every operation action, in display order. LookupAction
 // says what each needs and takes.
-var Actions = []string{ActionRefresh, ActionInspect, ActionAcquire, ActionAccept, ActionPowerOn, ActionPowerOff, ActionPowerOffHard, ActionReboot, ActionReset, ActionSetRDNS}
+var Actions = []string{ActionRefresh, ActionInspect, ActionAcquire, ActionAccept, ActionPowerOn, ActionPowerOff, ActionPowerOffHard, ActionReboot, ActionReset, ActionSetRDNS, ActionHold, ActionRelease}
 
 // PowerActions are the actions that change a host's power.
 var PowerActions = []string{ActionPowerOn, ActionPowerOff, ActionPowerOffHard, ActionReboot, ActionReset}
@@ -488,7 +509,7 @@ type OperationStatus struct {
 	// ID is the operation request's ID.
 	ID string `json:"id"`
 	// Action is one of refresh, inspect, acquire, accept, power-on,
-	// power-off, power-off-hard, reboot, reset, set-rdns.
+	// power-off, power-off-hard, reboot, reset, set-rdns, hold, release.
 	Action string `json:"action"`
 	// State is Pending, Running, Succeeded or Failed.
 	State OperationState `json:"state"`
@@ -609,8 +630,8 @@ const (
 	// HistoryDiscovered: a listing first had the server (at firstSeen).
 	HistoryDiscovered = "Discovered"
 	// HistoryPhase: the phase changed, to Phase (Pending, Available,
-	// Maintenance, Claimed); Missing, listed again, archived and restored
-	// have entries of their own.
+	// Maintenance, Held, Claimed); Missing, listed again, archived and
+	// restored have entries of their own.
 	HistoryPhase = "Phase"
 	// HistoryMissing: the account's listing no longer had the server.
 	HistoryMissing = "Missing"
@@ -688,7 +709,7 @@ type InspectionStatus struct {
 
 // MeshiHostStatus is what meshi observed of the host.
 type MeshiHostStatus struct {
-	// Phase is Archived, Missing, Claimed, Maintenance, Pending or
+	// Phase is Archived, Missing, Claimed, Held, Maintenance, Pending or
 	// Available, the first that applies (docs/concepts.md).
 	// +optional
 	Phase HostPhase `json:"phase,omitempty"`
