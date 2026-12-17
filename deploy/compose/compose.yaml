@@ -1,0 +1,39 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# meshi with Docker Compose, without Kubernetes: one container, and a
+# volume with the database, its key and the tokens.
+#
+#   docker compose up -d
+#   docker compose exec meshi /meshi token show admin
+#
+# Then open http://127.0.0.1:8080 on this machine. How to update meshi, to
+# back it up and to reach it from elsewhere:
+# https://github.com/ofzhur/meshi/blob/main/docs/install.md#with-docker-compose
+
+name: meshi
+
+services:
+  meshi:
+    image: ghcr.io/ofzhur/meshi:dev
+    # Further flags of meshi go here; docs/reference.md has them all.
+    command:
+      - --api-bind-address=:8080
+    environment:
+      # meshi and its commands in the container find the database with it.
+      MESHI_DATABASE: sqlite:/var/lib/meshi/meshi.db
+    volumes:
+      - data:/var/lib/meshi
+    ports:
+      # For this machine only, as meshi has no TLS of its own.
+      - 127.0.0.1:8080:8080
+    restart: unless-stopped
+    # meshi gives its own work 30 seconds to end.
+    stop_grace_period: 45s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+volumes:
+  data:

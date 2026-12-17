@@ -29,10 +29,11 @@ too. If you have a fix, put it in the report.
 ### What to include
 
 - **What is affected:** the component (the controllers, the REST API,
-  the web UI, the Helm chart, the container image) and meshi's version
-  (`GET /api/v1/info` answers it, or the image tag of the Deployment
-  `meshi`).
-- **How meshi was set up**, where it matters: the chart's values you
+  the web UI, the Helm chart, the container image, the packages) and
+  meshi's version (`GET /api/v1/info` answers it, or `meshi version`, or
+  the image tag of the Deployment `meshi`).
+- **How meshi was set up**, where it matters: on Kubernetes, as a
+  package, with Docker Compose or as a binary; the chart's values you
   changed, `--auth-mode`, how the API is exposed (port-forward, an
   Ingress, an authenticating proxy), whether SSH inspection is on.
 - **How to reproduce it:** the steps, the requests, the objects
@@ -56,7 +57,8 @@ Please keep the issue to yourself until then.
 
 Fixes go into the latest minor release only, as a new patch release of
 it. Older releases get no fixes: upgrade to the latest release
-(`helm upgrade`, see [installation](docs/install.md)).
+(`helm upgrade`, or the new package or image, see
+[installation](docs/install.md)).
 
 ## Scope
 
@@ -71,7 +73,10 @@ In scope is what this repository ships:
   keyring and the audit log;
 - the Helm chart (`charts/meshi`): its RBAC, the tokens Secret, its
   defaults;
-- the container image built from this repository.
+- the container image built from this repository;
+- the deb and rpm packages with their service, and the files for Docker
+  Compose (`packaging`, `deploy/compose`): who can read or change the
+  database's files, the rights of the service and of the container.
 
 What counts is anything that lets someone, against what the
 [security documentation](docs/security.md) says:

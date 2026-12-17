@@ -2,10 +2,10 @@
 # Author: Oleg Zhurko <oleg@zhurko.de>
 # SPDX-License-Identifier: Apache-2.0
 
-# Monthly update pull requests for the Dockerfile's base images, the
-# GitHub actions, the Go modules and the web UI's npm packages: monthly
-# rather than weekly, because each pull request runs CI. Security updates
-# do not wait for this schedule.
+# Monthly update pull requests for the Dockerfile's base images, the proxy
+# of the Docker Compose files, the GitHub actions, the Go modules and the
+# web UI's npm packages: monthly rather than weekly, because each pull
+# request runs CI. Security updates do not wait for this schedule.
 
 version: 2
 updates:
@@ -26,6 +26,15 @@ updates:
     groups:
       base-images:
         patterns: ["*"]
+
+  # Caddy in the files for Docker Compose, pinned by version. meshi's own
+  # image has the version of the release there (make dist).
+  - package-ecosystem: docker-compose
+    directory: /deploy/compose
+    schedule:
+      interval: monthly
+    ignore:
+      - dependency-name: ghcr.io/ofzhur/meshi
 
   # The actions, pinned to commit SHAs, in the workflows and in the
   # composite action that checks out ump.

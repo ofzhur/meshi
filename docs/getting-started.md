@@ -10,7 +10,8 @@ This tutorial takes you from an empty Kubernetes cluster to an
 inventory of your Hetzner servers. You install meshi with Helm, sign in
 to its web UI, add a Hetzner Cloud project in the UI and a Hetzner
 Robot account with YAML, look at the hosts meshi finds, put one in
-maintenance, run a first operation and label hosts for later.
+maintenance, run a first operation and label hosts for later. Without a
+cluster you can follow most of it too, [as below](#choose-your-way).
 
 Nothing in this tutorial changes your servers. meshi lists them, reads
 their details and records what it finds; maintenance and labels are
@@ -19,9 +20,19 @@ only reads.
 
 ## Choose your way
 
-- **You want to see and operate your servers**, and Cluster API does not
-  matter to you. Stay here: the tutorial needs a Kubernetes cluster of
-  any kind and nothing of Cluster API.
+- **You want to see and operate your servers**, and you have a Kubernetes
+  cluster, of any kind. Stay here: the tutorial needs nothing of Cluster
+  API.
+- **You want the same without Kubernetes.** Install meshi as a package on a
+  Linux machine, with Docker Compose, or as a binary: the [quick
+  start](../README.md#quick-start) takes you to the UI, signed in as
+  `admin`. Then continue here at [3. Add a Hetzner Cloud project in the
+  UI](#3-add-a-hetzner-cloud-project-in-the-ui). What the tutorial shows
+  in the UI and with the API is the same for you. Leave out what it does
+  with `kubectl`, and add the Robot account in the UI as you add the first
+  one. Where it reads the token for the API with `kubectl`, meshi's own
+  command does that: with the package it is `TOKEN=$(sudo meshi token show
+  admin)`, and [installation](install.md#commands) has the other ways.
 - **You want the servers for Cluster API.** Follow [Cluster
   API](cluster-api.md) to add meshi to a management cluster with
   `clusterctl init --infrastructure meshi`, then continue here at [2.
@@ -29,13 +40,12 @@ only reads.
   inventory; workload clusters on its hosts come with the roadmap's
   [step 2](roadmap.md#step-2-provisioning).
 
-Both ways lead to the same meshi. If you start here, you can install
-Cluster API into the same cluster later ([Helm instead of
-clusterctl](cluster-api.md#helm-instead-of-clusterctl)). A meshi that
-needs no Kubernetes is
-[planned](roadmap.md#soon-a-database-instead-of-kubernetes); those who
-build meshi from source can run it [that
-way](install.md#without-kubernetes) already.
+All ways lead to the same meshi. With Helm, you can install Cluster API
+into the same cluster later ([Helm instead of
+clusterctl](cluster-api.md#helm-instead-of-clusterctl)). From a meshi
+without Kubernetes nothing leads into a cluster yet, or back, but to add
+the accounts again: [installation](install.md) has the choice in one
+table.
 
 > **Try it without an ISP account.** In a checkout of the repository,
 > `make dev` runs meshi on your machine with a new SQLite database and
@@ -46,6 +56,8 @@ way](install.md#without-kubernetes) already.
 > use it.
 
 ## What you need
+
+Without Kubernetes, only the Hetzner account.
 
 - **A Kubernetes cluster**, version 1.31 or later (the chart's
   `kubeVersion`), and `kubectl` configured for it, with the rights to

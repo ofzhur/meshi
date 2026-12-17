@@ -40,8 +40,9 @@ how people sign in and what they may do.
   its ISP, product and mark to the UI's registry
   (`ui/src/lib/providers.ts`; `ui/providers_test.go` checks).
 - **One binary.** `meshi` is the controller manager, the inventory API
-  and the UI (embedded) in one process; Helm deploys it, and with
-  `--database` it needs nothing else.
+  and the UI (embedded) in one process. Helm deploys it; with
+  `--database` it needs nothing else, and runs as a service from a deb or
+  rpm package, or in one container.
 - **Imperative actions are requests in objects.** The API (and kubectl)
   asks for an operation by annotating a host; the host controller,
   running in the leader only, runs it through ump and records the
@@ -202,12 +203,15 @@ internal/secrets/       the secret store seam: references, Store, the kubernetes
 internal/authtest/      end-to-end tests of sign-in: the real manager on envtest or SQLite, several replicas
 internal/sqlstore/      meshi's objects in SQLite, behind the Kubernetes client (--database)
 internal/inprocess/     a Kubernetes client configuration whose requests a handler in this process answers
+internal/sdnotify/      tells systemd that meshi is ready, or stops
 internal/testenv/       the store of the tests: envtest or SQLite
 internal/testport/      ports for the programs that tests start
 ui/                     web UI (Vite, React, TypeScript), embedded with go:embed (ui/embed.go)
 hack/devserver/         local stack: a database or an envtest API server + fakes + meshi, for `make dev` and e2e
 hack/authconfig/        checks the auth.yaml the chart renders with meshi's own loader
 charts/meshi/           Helm chart
+packaging/              the deb and rpm packages, the service, the archives of a release, and their tests
+deploy/compose/         the files for Docker Compose, and their test
 config/crd/bases/       generated CRDs (controller-gen); copied into the chart, embedded for internal/sqlstore
 ```
 
@@ -1000,11 +1004,14 @@ handler over it.
 - `Database.Run` is the same `Run` as on Kubernetes, on the store's
   client configuration. It adds the readiness check `database`, and the
   message `meshi is ready`, which says where the UI is and how to sign
-  in, once both work and the first administrator's password is there. The
-  database is closed after the manager has
-  ended, when nothing writes any more.
+  in, once both work, the socket takes commands and the first
+  administrator's password is there. It tells systemd at the same moment
+  ([the service](#the-service)). The database is closed after the manager
+  has ended, when nothing writes any more.
 - `internal/manager/commands.go` gives the [commands](#the-commands) what
   they work with, in the server and in a process of their own.
+- `internal/manager/settings.go` finds the database of the service for
+  them.
 
 `/readyz` fails while the database cannot be read, and the log has the
 cause. `/healthz` does not: a restart would not mend it. When the
@@ -1096,7 +1103,9 @@ object's key and revision; what is in it is the business of the CRDs.
   was acknowledged.
 - **The lock** (`<file>.lock`). One process at a time has the database
   open; a second one is refused. The system drops the lock with the
-  process, so a crash leaves nothing to clean up.
+  process, so a crash leaves nothing to clean up. A meshi that starts asks
+  for the lock for 5 seconds before it gives up, as a command may have it
+  for a moment (`manager.OpenDatabase`).
 - **The key file**, outside the database. The data of Secrets is sealed
   with AES-256-GCM, bound to the object's kind, namespace, name and uid.
   The first key in the file seals and all of them open, so a key can be
@@ -1180,6 +1189,71 @@ A command that cannot be undone returns a question instead of doing
 anything. The program puts it to the person at a terminal and sends the
 call again with `Yes`; without a terminal it ends there.
 
+A command that nobody has told which database, by `--database` or
+`$MESHI_DATABASE`, reads `/etc/meshi/meshi.env`, the environment of the
+packaged service (`command.SettingsFile`). It takes the database from
+there, and from `MESHI_ARGS` the flags that commands have too: the key
+file, the tokens, `auth.yaml` and meshi's namespace. With them it finds
+the same files as the service, also while that is stopped. The file is
+read as systemd reads it, and nothing in it is run or expanded. The server
+does not look at it: a meshi that started on another database than the
+one that was typed would be worse than one that asks.
+
+People type a command right after the start, as in `docker compose up -d`
+and then `exec`. So it waits where meshi is not ready for it:
+
+- **For the first start.** Where the settings or the variable name the
+  database and it is not there, or the token is not, the program looks
+  again for 5 seconds. It does not take the lock meanwhile, which the
+  starting meshi needs. A name that was typed is an error at once.
+- **At a later start** the database is there, and the command can have its
+  lock before meshi has. Then the command opens the database itself, as
+  beside a stopped meshi, and it is meshi that waits. If it ended instead,
+  Docker would start the container again, and the command would end with the
+  old one, perhaps in the middle of a change.
+- **For the sign-in.** The socket is there before `auth.yaml` is read and
+  the first administrator is made. In `command.Server` the commands about
+  users wait for both, within the minute that a command has.
+
+**root is refused where it could be led astray.** While meshi is stopped,
+root opens the database only when every directory and symbolic link on the
+way to it is root's, and nobody else may write in these directories. The
+same goes for the way to a token, for the commands that use one. Otherwise
+another user could have these names lead to files of root's. A sticky
+directory such as `/tmp` may be on the way, as nobody can rename there what
+is root's, but it may not be the one that the files are in. With a running
+meshi root only asks over the socket, or reads the database, and SQLite
+follows no link in the place of one of its files.
+
+### The service
+
+`packaging/meshi.service` runs meshi for the packages, and
+`packaging/meshi.env` has its settings.
+
+- **Ready means ready** (`Type=notify`). `internal/sdnotify` sends
+  `READY=1` to the socket in `$NOTIFY_SOCKET` when the log says `meshi is
+  ready`, and `STOPPING=1` when meshi stops. So `systemctl start` returns
+  when the token is there and the commands work. The address of the
+  metrics is tried before anything starts: the manager binds it beside the
+  rest, and a port that is taken would end a meshi that had just said it
+  was ready. Without that variable, as in a container or a terminal,
+  `internal/sdnotify` does nothing.
+- **A user of its own**, `meshi`, that stays. A user that systemd makes
+  for each start (`DynamicUser=`) would be nobody's the moment meshi is
+  stopped, and then nobody could run a command on the database. Whoever is
+  that user has everything, so the package does not take over a user
+  `meshi` with a shell to sign in with: it stops the installation
+  (`packaging/scripts/preinstall.sh`). An upgrade does not look.
+- **A start that cannot work ends.** meshi starts again after a crash,
+  after 5 seconds. After 10 starts in 2 minutes systemd gives up. The exit
+  code does not decide: a panic of Go ends with 2 as a wrong flag does.
+- **The package starts nothing and deletes nothing.** An update restarts
+  a meshi that runs. Its removal, also `apt purge`, leaves the database:
+  only a person knows whether it is needed.
+- **The image is the one for Kubernetes.** It has an empty
+  `/var/lib/meshi` that belongs to its user, so that a new volume there
+  does as well. `deploy/compose/compose.yaml` adds the rest from outside.
+
 ### Versions
 
 The database says which tables and which objects it holds. A meshi that
@@ -1200,6 +1274,11 @@ it, in one transaction.
 `TestObjectVersion` compares the CRDs with a recorded hash and fails
 when they change, until somebody has decided about the number; its
 message says how.
+
+Both numbers are 1 so far, so no meshi has changed the database of an
+older one yet. The first that does has to leave a copy beside it before:
+the package starts a new version on the database by itself, and people
+have to be able to go back. `TestNoRewrite` fails until that is there.
 
 ### Reads after writes
 
@@ -1410,6 +1489,9 @@ with `-ldflags -X`.
   running one, in `internal/command`, and again with the real binary in
   `cmd/meshi`, where `database rotate-key` and `database restore` are
   also killed at random moments.
+- The packages and the files for Docker Compose: in containers, with the
+  commands of [the installation](install.md#without-kubernetes)
+  (`packaging/test.sh`, `deploy/compose/test.sh`).
 - Sign-in end to end (`internal/authtest`): the manager as the binary
   builds it, on one store with one to three replicas, against the fake
   OpenID Connect and GitHub providers; sessions across replicas, the

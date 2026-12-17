@@ -359,3 +359,14 @@ func TestWrongCRDs(t *testing.T) {
 		wantText(t, refused(t, opts), want)
 	}
 }
+
+// TestNoRewrite: the package starts a newer meshi on the database by
+// itself, so a version that rewrites a database has to leave a copy of it.
+// None does so far.
+func TestNoRewrite(t *testing.T) {
+	if len(migrations) > 1 || objectVersion > 1 {
+		t.Error(`this version changes older databases, and an older meshi does not open them any more. ` +
+			`Have migrate leave a copy beside the database first, with a test in the place of this one, ` +
+			`and say where it is in docs/install.md ("Update and go back") and docs/design.md ("Versions")`)
+	}
+}

@@ -1928,6 +1928,10 @@ meshi is the server.
 | `--zap-time-encoding` | `epoch` | `epoch`, `millis`, `nano`, `iso8601`, `rfc3339` or `rfc3339nano` |
 | `--version` | | print the version and exit |
 
+The service of the deb and rpm packages gets `--database` as
+`MESHI_DATABASE` and the others as `MESHI_ARGS`, both from
+`/etc/meshi/meshi.env` ([settings](install.md#with-a-package)).
+
 `meshi -h` prints them. A flag meshi cannot use stops it at start with
 exit code 2 and a message that names the flag. A database it cannot open
 stops it with exit code 1 and one line that says why and what to do.
@@ -1970,8 +1974,8 @@ would do, and ends with 1; `--yes` lets it go on.
 
 | Flag | What it does |
 |---|---|
-| `--database` | the database, as for the server: `sqlite:<file>`, else `$MESHI_DATABASE` |
-| `--database-key-file`, `--tokens-dir`, `--auth-config`, `--system-namespace` | what the server was started with, where it is not the default. Needed only while meshi is stopped: one that runs uses its own. Without `--auth-config`, `user reset-password` and `user enable` are refused then, and `user list` leaves out the roles that `auth.yaml` gives and takes the default of 90 days for `users.inactiveAfter`. Without `--tokens-dir` the token commands use the directory `tokens` beside the database, and `token rotate` says so. A command makes no key file: where there is none of that name, it is refused |
+| `--database` | the database, as for the server: `sqlite:<file>`, else `$MESHI_DATABASE`, else the `MESHI_DATABASE` in `/etc/meshi/meshi.env`, the settings of the packaged service |
+| `--database-key-file`, `--tokens-dir`, `--auth-config`, `--system-namespace` | what the server was started with, where it is not the default. With the database from `/etc/meshi/meshi.env` they come from `MESHI_ARGS` there, unless you give them. Needed only while meshi is stopped: one that runs uses its own. Without `--auth-config`, `user reset-password` and `user enable` are refused then, and `user list` leaves out the roles that `auth.yaml` gives and takes the default of 90 days for `users.inactiveAfter`. Without `--tokens-dir` the token commands use the directory `tokens` beside the database, and `token rotate` says so. A command makes no key file: where there is none of that name, it is refused |
 | `--yes` | do what cannot be undone without asking |
 | `--reset-mfa` | `user reset-password`: also remove the second factor |
 | `--reason` | why, 3 to 500 characters, for the audit log. `user reset-password` needs it, `user enable` takes it |

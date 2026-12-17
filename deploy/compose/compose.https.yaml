@@ -1,0 +1,101 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# meshi with Docker Compose for several people: as compose.yaml, with Caddy
+# in front, which has the certificate. meshi has no port on the machine, and
+# from the network only Caddy can be reached. Beside this file there are
+#
+#   Caddyfile         the settings of Caddy, from the same release
+#   auth/auth.yaml    how people sign in, with publicURL: https://<the name>
+#   .env              the line MESHI_HOST=<the name>, such as
+#                     MESHI_HOST=meshi.example.com
+#
+# Then:
+#
+#   docker compose -f compose.https.yaml up -d
+#   docker compose -f compose.https.yaml exec meshi /meshi user initial-password
+#
+# The volume is the one of compose.yaml, so a meshi can go from one file to
+# the other. An auth.yaml to begin with, and more about all this:
+# https://github.com/ofzhur/meshi/blob/main/docs/install.md#docker-compose-with-https
+
+name: meshi
+
+services:
+  meshi:
+    image: ghcr.io/ofzhur/meshi:dev
+    # Further flags of meshi go here; docs/reference.md has them all.
+    command:
+      - --api-bind-address=:8080
+      - --auth-config=/etc/meshi/auth/auth.yaml
+      - --allowed-hosts=${MESHI_HOST:?write MESHI_HOST=meshi.example.com into .env, with the name that people open}
+      # Caddy says in X-Forwarded-For who a request comes from, and nobody
+      # else may: the programs of this machine can reach the container too.
+      - --trusted-proxies=${MESHI_NETWORK:-10.213.77}.14/32
+    environment:
+      # meshi and its commands in the container find the database with it.
+      MESHI_DATABASE: sqlite:/var/lib/meshi/meshi.db
+    volumes:
+      - data:/var/lib/meshi
+      # The directory, as meshi reads a changed auth.yaml again, and a
+      # single file would stay the old one.
+      - type: bind
+        source: ./auth
+        target: /etc/meshi/auth
+        read_only: true
+        bind:
+          create_host_path: false
+    restart: unless-stopped
+    # meshi gives its own work 30 seconds to end.
+    stop_grace_period: 45s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  caddy:
+    image: caddy:2.11.9
+    environment:
+      MESHI_HOST: ${MESHI_HOST}
+    volumes:
+      - type: bind
+        source: ./Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind:
+          create_host_path: false
+      # The certificates, which are not to be asked for again and again.
+      - caddy-data:/data
+      - caddy-config:/config
+    ports:
+      # For IPv4 only: what comes over IPv6, Docker would pass on from an
+      # address of its own, the same one for every client. So the name needs
+      # an A record, and no AAAA record.
+      - 0.0.0.0:80:80
+      - 0.0.0.0:443:443
+      - 0.0.0.0:443:443/udp
+    depends_on: [meshi]
+    networks:
+      default:
+        ipv4_address: ${MESHI_NETWORK:-10.213.77}.14
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: [no-new-privileges:true]
+
+networks:
+  default:
+    ipam:
+      config:
+        # Caddy's address has to be known, for --trusted-proxies. Where
+        # another network has these addresses, name the first three numbers
+        # of free ones in .env, such as MESHI_NETWORK=10.213.78
+        - subnet: ${MESHI_NETWORK:-10.213.77}.0/28
+          # The other containers get theirs from here, and never Caddy's.
+          ip_range: ${MESHI_NETWORK:-10.213.77}.0/29
+
+volumes:
+  data:
+  caddy-data:
+  caddy-config:

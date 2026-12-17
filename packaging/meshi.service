@@ -1,0 +1,60 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# meshi with a database in a file, without Kubernetes. Its settings are in
+# /etc/meshi/meshi.env. systemctl edit meshi changes this unit.
+
+[Unit]
+Description=meshi, the inventory of your ISP accounts' servers
+Documentation=https://github.com/ofzhur/meshi/blob/main/docs/install.md
+Wants=network-online.target
+After=network-online.target
+# A meshi that cannot start, as with a wrong flag, ends after ten tries.
+StartLimitIntervalSec=120
+StartLimitBurst=10
+
+[Service]
+Type=notify
+EnvironmentFile=/etc/meshi/meshi.env
+ExecStart=/usr/bin/meshi $MESHI_ARGS
+User=meshi
+Group=meshi
+# /var/lib/meshi has the database, its key and the tokens.
+StateDirectory=meshi
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5
+# meshi gives its own work 30 seconds to end.
+TimeoutStopSec=45
+
+# It needs the network and its own directory, and nothing else.
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateUsers=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RemoveIPC=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

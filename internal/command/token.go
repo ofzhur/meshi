@@ -30,6 +30,14 @@ func (e *Env) tokens() (token.Files, error) {
 	return token.Files{Dir: e.TokensDir}, nil
 }
 
+// tokenFile is the file with the token of the role in args.
+func tokenFile(files Files, args []string) string {
+	if files.TokensDir == "" {
+		return ""
+	}
+	return token.Files{Dir: files.TokensDir}.Where(authz.Role(args[0]))
+}
+
 func tokenShow(_ context.Context, e *Env, c Call, a *Answer) error {
 	files, err := e.tokens()
 	if err != nil {

@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -30,6 +31,7 @@ import (
 	"github.com/ofzhur/meshi/internal/apiserver"
 	"github.com/ofzhur/meshi/internal/command"
 	"github.com/ofzhur/meshi/internal/inprocess"
+	"github.com/ofzhur/meshi/internal/sqlstore"
 	"github.com/ofzhur/meshi/internal/testport"
 )
 
@@ -450,11 +452,34 @@ func (m *databaseMeshi) request(method, path, body, token string) (int, string) 
 	return resp.StatusCode, string(b)
 }
 
+// notifySocket is systemd's socket for what a service says: each call
+// returns the next word.
+func notifySocket(t *testing.T) func() string {
+	t.Helper()
+	socket := filepath.Join(shortDir(t), "notify")
+	l, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: socket, Net: "unixgram"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	t.Setenv("NOTIFY_SOCKET", socket)
+	return func() string {
+		b := make([]byte, 100)
+		_ = l.SetReadDeadline(time.Now().Add(30 * time.Second))
+		n, err := l.Read(b)
+		if err != nil {
+			t.Error(err)
+		}
+		return string(b[:n])
+	}
+}
+
 // TestRunOnDatabase: the tokens that the first start made, the readiness
-// check, the metrics, the word that meshi is ready, and everything again
-// after a second start.
+// check, the metrics, the word that meshi is ready, in the log and for
+// systemd, and everything again after a second start.
 func TestRunOnDatabase(t *testing.T) {
 	dir := t.TempDir()
+	systemd := notifySocket(t)
 	m := startOnDatabase(t, dir)
 	var info struct{ Role, Storage string }
 	code, body := m.send(http.MethodGet, "/api/v1/info", "")
@@ -494,7 +519,13 @@ func TestRunOnDatabase(t *testing.T) {
 		t.Errorf("the log speaks of the key file's backup %d times", n)
 	}
 	admin := m.token("admin")
+	if got := systemd(); got != "READY=1" {
+		t.Errorf("systemd got %q", got)
+	}
 	m.stop()
+	if got := systemd(); got != "STOPPING=1" {
+		t.Errorf("systemd got %q at the end", got)
+	}
 	if strings.Contains(m.log.String(), admin) {
 		t.Error("the log has the admin token")
 	}
@@ -527,6 +558,50 @@ func TestRunOnDatabase(t *testing.T) {
 	}
 	if code, _, _ := get(m.health+"/healthz", ""); code != http.StatusOK {
 		t.Errorf("liveness without the database: %d", code)
+	}
+}
+
+// TestMetricsAddressTaken: a meshi that cannot listen for its metrics does
+// not start, and systemd never hears that it is ready.
+func TestMetricsAddressTaken(t *testing.T) {
+	systemd, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: filepath.Join(shortDir(t), "notify"), Net: "unixgram"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer systemd.Close()
+	t.Setenv("NOTIFY_SOCKET", systemd.LocalAddr().String())
+	other, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	log := &syncBuffer{}
+	opts, err := completed(t, "", "--database=sqlite:"+filepath.Join(t.TempDir(), "meshi.db"), "--ump-storage="+noStorage,
+		"--api-bind-address=127.0.0.1:0", "--health-probe-bind-address=0", "--metrics-bind-address="+other.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.Logger, opts.AuditLog, opts.skipNameValidation = ctrlzap.New(ctrlzap.WriteTo(log)), log, true
+	db, err := OpenDatabase(t.Context(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	err = db.Run(ctx, opts)
+	if err == nil || !strings.HasPrefix(err.Error(), "the metrics (--metrics-bind-address): listen tcp "+other.Addr().String()+": ") {
+		t.Errorf("with the port taken: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Error(err)
+	}
+	_ = systemd.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	word := make([]byte, 100)
+	if n, err := systemd.Read(word); err == nil {
+		t.Errorf("systemd got %q", word[:n])
+	}
+	if l := log.String(); strings.Contains(l, "meshi is ready") {
+		t.Errorf("the log has\n%s", l)
 	}
 }
 
@@ -643,11 +718,8 @@ func TestSignInWithoutTokens(t *testing.T) {
 		if said != want {
 			t.Errorf("with uiSignIn %v the log says\n%s, want\n%s", uiSignIn, said, want)
 		}
+		// They work as soon as the log has them.
 		commands := regexp.MustCompile(`'meshi ([^']+)'`).FindAllStringSubmatch(said, -1)
-		waitFor(t, "the socket for the commands", 10*time.Second, func() error {
-			_, err := os.Lstat(filepath.Join(dir, "meshi.db.sock"))
-			return err
-		})
 		password := strings.TrimSpace(runCommand(t, strings.Fields(commands[0][1])...))
 		if code, body := m.post("/api/v1/auth/login/password", `{"username":"alice","password":"`+password+`"}`); code != http.StatusOK {
 			t.Errorf("the sign-in of alice: %d %s", code, body)
@@ -668,6 +740,40 @@ func TestSignInWithoutTokens(t *testing.T) {
 	}
 }
 
+// TestInitialPasswordAtOnce: the command that shows the first
+// administrator's password works from the moment on that meshi has its
+// socket, which is before that password is there. People type it right
+// after docker compose up.
+func TestInitialPasswordAtOnce(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a running meshi takes no commands")
+	}
+	dir := shortDir(t)
+	auth, database := filepath.Join(dir, "auth.yaml"), filepath.Join(dir, "meshi.db")
+	if err := os.WriteFile(auth, []byte("apiVersion: auth.meshi.zhurko.de/v1alpha1\nkind: AuthConfig\npublicURL: https://meshi.example.com\n"+
+		"local: {enabled: true, bootstrap: {username: alice}}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		code      int
+		out, errs string
+	}
+	done := make(chan result, 1)
+	go func() {
+		for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(time.Millisecond) {
+			if _, err := os.Lstat(database + ".sock"); err == nil {
+				break
+			}
+		}
+		code, out, errs := tryCommand(t.Context(), "user", "initial-password", "--database=sqlite:"+database)
+		done <- result{code, out, errs}
+	}()
+	startOnDatabase(t, dir, "--auth-config="+auth)
+	if got := <-done; got.code != 0 || len(strings.TrimSpace(got.out)) < 10 || !strings.Contains(got.errs, "This is the one-time password of alice") {
+		t.Errorf("the code %d\n%s", got.code, got.errs)
+	}
+}
+
 // shortDir is a directory whose name has room for that of a socket in it.
 func shortDir(t *testing.T) string {
 	t.Helper()
@@ -685,6 +791,15 @@ func shortDir(t *testing.T) string {
 // runCommand runs one of meshi's commands, and returns its output.
 func runCommand(t *testing.T, args ...string) string {
 	t.Helper()
+	code, out, errs := tryCommand(t.Context(), args...)
+	if code != 0 {
+		t.Fatalf("meshi %v: the code %d\n%s", args, code, errs)
+	}
+	return out
+}
+
+// tryCommand is runCommand for a command that may fail.
+func tryCommand(ctx context.Context, args ...string) (code int, output, words string) {
 	var out, errs strings.Builder
 	opts := DefaultOptions()
 	opts.AuditLog, opts.Logger = &errs, logr.Discard()
@@ -697,10 +812,8 @@ func runCommand(t *testing.T, args ...string) string {
 			return CommandSite(opts)
 		}
 	}}
-	if code := m.Run(t.Context(), args); code != 0 {
-		t.Fatalf("meshi %v: the code %d\n%s", args, code, &errs)
-	}
-	return out.String()
+	code = m.Run(ctx, args)
+	return code, out.String(), errs.String()
 }
 
 // TestNewTokenFiles: an operator writes a token while meshi runs, and with
@@ -788,6 +901,55 @@ func TestNewTokenFiles(t *testing.T) {
 			}
 			check("after the second start", "admin", "viewer")
 		})
+	}
+}
+
+// TestDatabaseInUseForAMoment: a start waits for the command that has the
+// database open, and the log says of a database that the command has made,
+// as a restore does, that meshi has opened it. Who stops meshi meanwhile
+// does not wait.
+func TestDatabaseInUseForAMoment(t *testing.T) {
+	dir := t.TempDir()
+	open := func(ctx context.Context, name string) (string, error) {
+		t.Helper()
+		opts, err := completed(t, "", "--database=sqlite:"+filepath.Join(dir, name), "--database-key-file="+filepath.Join(dir, "key"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		log := &syncBuffer{}
+		opts.Logger = ctrlzap.New(ctrlzap.WriteTo(log))
+		db, err := OpenDatabase(ctx, opts)
+		if err == nil {
+			err = db.Close()
+		}
+		return log.String(), err
+	}
+	if l, err := open(t.Context(), "first.db"); err != nil || !strings.Contains(l, "made a new, empty database") {
+		t.Fatalf("the first start: %v\n%s", err, l)
+	}
+	file := filepath.Join(dir, "meshi.db")
+	lock, err := sqlstore.OpenFile(file, true)
+	if err != nil || lock.InUse() {
+		t.Fatalf("the lock: %v", err)
+	}
+
+	stopped, stop := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer stop()
+	begin := time.Now()
+	if _, err := open(stopped, "meshi.db"); !errors.Is(err, sqlstore.ErrInUse) || time.Since(begin) > lockWait/2 {
+		t.Errorf("a start that is stopped ended after %v with %v", time.Since(begin), err)
+	}
+
+	done := make(chan error, 1)
+	time.AfterFunc(time.Second, func() {
+		done <- errors.Join(os.Rename(filepath.Join(dir, "first.db"), file), lock.Close())
+	})
+	l, err := open(t.Context(), "meshi.db")
+	if err := errors.Join(err, <-done); err != nil {
+		t.Fatalf("a start beside a command: %v", err)
+	}
+	if !strings.Contains(l, "opened the database") || strings.Contains(l, "made a new, empty database") {
+		t.Errorf("the log says\n%s", l)
 	}
 }
 

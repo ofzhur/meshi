@@ -6,18 +6,40 @@ SPDX-License-Identifier: Apache-2.0
 
 # Installation
 
-meshi installs into a Kubernetes cluster as one Deployment with its
-CRDs, RBAC, a Service and the Secret with the API tokens, or [runs
-without Kubernetes](#without-kubernetes) when you build it from source.
-Which cluster, and with which tool, depends on what meshi is for:
+meshi runs in a Kubernetes cluster, or without one on a database of its
+own. First the choice:
 
-- **A fleet to see and operate, without Cluster API**: any cluster you
-  want to keep the inventory in, with **Helm**. meshi needs nothing of
-  Cluster API, neither its controllers nor its CRDs nor cert-manager.
-- **Servers for Cluster API**: the management cluster, with
-  **clusterctl** or with Helm.
+| You have | Take | You get | You do without |
+|---|---|---|---|
+| a Kubernetes cluster, 1.31 or later | [Helm](#install-with-helm), or [clusterctl](#clusterctl) in a Cluster API management cluster | `kubectl`, GitOps and Kubernetes' own rights for all that meshi keeps; several replicas; Cluster API in [step 2](roadmap.md#step-2-provisioning) | nothing, but the cluster is yours to run |
+| one Linux machine | [the package](#with-a-package), deb or rpm | one program, one file with everything in it, and a service | `kubectl`, GitOps, Cluster API, a second replica |
+| Docker | [Docker Compose](#with-docker-compose) | one container and one volume with everything in it; HTTPS with a second file | the same |
+| a laptop, to look at it | [the binary](#with-the-binary), or [`make dev`](development.md#the-local-dev-stack) with made-up servers | meshi in a terminal, gone when you delete its directory | the same, and a service that starts it |
 
-The two tools install the same objects:
+It is the same meshi every way, with the same inventory, UI and API, and
+it does the same to your servers.
+
+- **A fleet to see and operate, without Cluster API**: the package or
+  Docker Compose is the simpler choice, as there is no cluster to run for
+  it. With a cluster at hand, or with the wish to keep accounts in git,
+  take Helm: meshi needs nothing of Cluster API there, neither its
+  controllers nor its CRDs nor cert-manager.
+- **Servers for Cluster API**: the management cluster, with clusterctl or
+  with Helm. Creating clusters on meshi's hosts, in step 2, needs
+  Kubernetes.
+- **Changing later**: nothing moves a meshi from a database into
+  Kubernetes yet, or back
+  ([roadmap](roadmap.md#soon-a-database-instead-of-kubernetes)). Who
+  changes adds the accounts again; the labels, notes, prices and the
+  history of the hosts, and the users, stay behind.
+
+> **What is in a release.** The only release so far, v0.1.0-rc.1, runs on
+> Kubernetes only. The packages, the files for Docker Compose and the
+> binaries are in the [releases](https://github.com/ofzhur/meshi/releases)
+> from the next one on; until then you [build them](#build-them-yourself).
+
+On Kubernetes, the two tools install the same objects, one Deployment
+with its CRDs, RBAC, a Service and the Secret with the API tokens:
 
 - **Helm**, the chart `oci://ghcr.io/ofzhur/charts/meshi` (or
   `charts/meshi` in a checkout): every option, upgrades, GitOps.
@@ -25,8 +47,9 @@ The two tools install the same objects:
   from the chart for each release, for those who manage their providers
   with clusterctl.
 
-A release that runs without Kubernetes, or without access to its API, is
-[planned](roadmap.md#soon-a-database-instead-of-kubernetes).
+The sections from [Requirements](#requirements) to [Air-gapped
+clusters](#air-gapped-clusters) are about Kubernetes. [Without
+Kubernetes](#without-kubernetes) has the other ways.
 
 > **Step 1 installs the inventory only.** meshi keeps the inventory of
 > your ISP accounts' servers and operates them (refresh, inspection,
@@ -753,55 +776,420 @@ the storage.
 
 meshi can keep everything in a database of its own: one SQLite file, on
 one machine. Then it is one program and a few files, with no Kubernetes,
-no API server and no database server. The inventory, the UI and the API
-are the same. No release has this yet: this section is for those who
-build meshi from source. It ends with [what is
-missing](#what-is-missing-so-far).
+no API server and no database server. There are three ways to run it. They
+differ in this:
 
-### Start it
+| | [Package](#with-a-package) | [Docker Compose](#with-docker-compose) | [Binary](#with-the-binary) |
+|---|---|---|---|
+| Runs on | Linux, as the service `meshi` | what runs Docker | Linux and macOS |
+| Its files | `/var/lib/meshi` | the volume `meshi_data`, which is `/var/lib/meshi` in the container | where you put the database |
+| Settings | `/etc/meshi/meshi.env` | `compose.yaml` | the flags that you start it with |
+| Start and stop | `sudo systemctl start meshi`, `stop` | `docker compose up -d`, `stop` | start it, and Ctrl-C |
+| Log | `sudo journalctl -u meshi` | `docker compose logs meshi` | the terminal |
+| [Commands](#commands) | `sudo meshi ...` | `docker compose exec meshi /meshi ...` | `meshi ... --database sqlite:<file>` |
 
-You need Go, Node.js and `make` ([versions](development.md#toolchain)),
-on Linux or macOS:
+What comes after the three is for all of them: [what is
+different](#what-is-different-from-a-meshi-in-a-cluster) from a meshi in
+a cluster, [the files](#the-files), [the commands](#commands), [back up
+and restore](#back-up-and-restore), [update and go
+back](#update-and-go-back), and [sign-in for people](#sign-in-for-people).
+
+### With a package
+
+The packages are for amd64 and arm64, and tested on Debian 12 and 13,
+Ubuntu 24.04 and 26.04, Fedora 43 and Rocky Linux 9 and 10. On Debian and
+Ubuntu:
+
+```console
+$ sudo apt install ./meshi_*_amd64.deb
+```
+
+On Fedora, RHEL and Rocky Linux:
+
+```console
+$ sudo dnf install ./meshi-*.x86_64.rpm
+```
+
+On arm64 the names end with `_arm64.deb` and `.aarch64.rpm`. The release
+has `SHA256SUMS`, with which `sha256sum --check --ignore-missing
+SHA256SUMS` compares what you have downloaded.
+
+The installation starts nothing. It says how to go on:
+
+```console
+$ sudo systemctl enable --now meshi
+$ sudo meshi token show admin
+```
+
+The first line starts meshi, now and at every boot, and returns when it
+is ready. The second prints the admin token. Browse to
+<http://127.0.0.1:8080> on that machine, paste the token, and add an
+account under **Accounts → Add account**. From another machine, open a
+tunnel first and use the same address there:
+
+```console
+$ ssh -L 8080:127.0.0.1:8080 <machine>
+```
+
+| File | What it is |
+|---|---|
+| `/usr/bin/meshi` | the program |
+| `/etc/meshi/meshi.env` | the settings. An update keeps your changes |
+| `/var/lib/meshi` | [the database](#the-files) with its key and the tokens, for the user `meshi` only |
+| `/usr/lib/systemd/system/meshi.service` | the service. `sudo systemctl edit meshi` changes it without touching this file |
+
+The service runs as the user `meshi`, whom the package makes, and has no
+more rights than it needs ([security](security.md#the-service)). That user
+is the service's alone: when somebody can sign in as a user `meshi` on this
+machine already, the installation stops, and says how to rename that one.
+
+**Settings** are two lines in `/etc/meshi/meshi.env`: `MESHI_DATABASE`
+names the database, and `MESHI_ARGS` holds further
+[flags](reference.md#flags), all in one line. The file has examples. After
+a change:
+
+```console
+$ sudo systemctl restart meshi
+```
+
+A database in another directory, which has to belong to the user `meshi`,
+needs two lines more, as the service may write to `/var/lib/meshi` only.
+`sudo systemctl edit meshi` takes them:
+
+```ini
+[Service]
+ReadWritePaths=/srv/meshi
+```
+
+[meshi's commands](#commands) read the settings too, so `sudo meshi user
+list` finds the database by itself. While the service is stopped, only the
+user `meshi` can use them:
+
+```console
+$ sudo -u meshi meshi database check
+```
+
+**Back up** into a directory for that user, while meshi runs or not
+([more about it](#back-up-and-restore)):
+
+```console
+$ sudo install -d -o meshi -g meshi -m 0700 /var/backups/meshi
+$ sudo -u meshi meshi database backup /var/backups/meshi/meshi-2026-12-17.db
+```
+
+The key and the tokens are the rest of it. Keep them somewhere else than
+the database:
+
+```console
+$ sudo install -d -m 0700 /root/meshi-keys
+$ sudo cp -Rp /var/lib/meshi/meshi.db.key /var/lib/meshi/tokens /root/meshi-keys/
+```
+
+Restore with the service stopped:
+
+```console
+$ sudo systemctl stop meshi
+$ sudo -u meshi meshi database restore /var/backups/meshi/meshi-2026-12-17.db
+$ sudo systemctl start meshi
+```
+
+**Update** with the new package, after a backup ([the
+commands](#update-and-go-back)). A meshi that runs is started again with
+the new version, and a stopped one stays stopped. There is no apt or yum
+repository yet, so nothing updates meshi by itself.
+
+**Remove** it with `sudo apt remove meshi` or `sudo dnf remove meshi`. The
+service stops. The database stays, with its key and the tokens, also after
+`sudo apt purge meshi`: no package ever deletes it. When you are sure,
+delete it with the backups and the settings, and the user `meshi` last:
+
+```console
+$ sudo rm -r /var/lib/meshi
+$ sudo rm -r /var/backups/meshi
+$ sudo rm -rf /etc/meshi
+$ sudo userdel meshi
+```
+
+The system gives the number of a deleted user to the next one that it
+makes, and with it every file that still has that number. So leave nothing
+of the user `meshi` behind, also not in another directory that you have
+chosen. Backups that you want to keep go to `root` first, with `sudo chown
+-R root:root /var/backups/meshi` in the place of the second line.
+
+### With Docker Compose
+
+Put `compose.yaml` of the release into a directory of its own. It names
+the image of the same release. In that directory:
+
+```console
+$ docker compose up -d
+$ docker compose exec meshi /meshi token show admin
+```
+
+Browse to <http://127.0.0.1:8080> on that machine, paste the token, and
+add an account under **Accounts → Add account**. The file publishes meshi
+on `127.0.0.1` only. From another machine, use a tunnel as [with the
+package](#with-a-package), or [HTTPS under a name of your
+own](#docker-compose-with-https).
+
+Docker keeps other machines away from `127.0.0.1` from Docker Engine 28 on.
+With an older one, such as the one in Debian 12 and 13, a machine in the
+same network can send its requests to the container's own address, and
+reaches meshi without TLS. There they still need a token or an account, as
+everybody does. Use a newer Docker (`docker version` shows yours), or have
+the firewall drop what other machines send to meshi's container, in the
+chain `DOCKER-USER`.
+
+The container runs as the user with the number 65532, with a read-only
+root file system and without any capability. All that meshi writes is in
+the volume `meshi_data`: [the database](#the-files) with its key and the
+tokens.
+
+**Settings** are in `compose.yaml`: add [flags](reference.md#flags) under
+`command:`, and run `docker compose up -d` again.
+
+**A directory instead of the volume** has to exist, and to belong to the
+user of the container:
+
+```console
+$ sudo install -d -o 65532 -g 65532 -m 0700 /srv/meshi
+```
+
+Then write `/srv/meshi:/var/lib/meshi` in the place of
+`data:/var/lib/meshi`. Use a disk of the machine: on a network file system
+an SQLite database can be damaged. On a system with SELinux, such as
+Fedora, a directory of the machine needs a `:z` at the end, as in
+`/srv/meshi:/var/lib/meshi:z`, and so does the one for the backups below.
+Do not write `:Z`, which gives the directory to one container alone: a
+backup runs in a second one, and would take the database away from meshi.
+
+**Back up** into a directory `backup` beside `compose.yaml`, which belongs
+to the same user. Docker Desktop, on a Mac, does not need that: there
+`mkdir backup` does. meshi goes on working meanwhile:
+
+```console
+$ sudo install -d -o 65532 -g 65532 -m 0700 backup
+$ docker compose run --rm -v "$PWD/backup:/backup" meshi database backup /backup/meshi-2026-12-17.db
+```
+
+The key and the tokens are the [rest of the
+backup](#back-up-and-restore). They come out of the container with:
+
+```console
+$ mkdir -m 700 keys
+$ docker compose cp meshi:/var/lib/meshi/meshi.db.key keys/
+$ docker compose cp meshi:/var/lib/meshi/tokens keys/
+```
+
+To restore the backup:
+
+```console
+$ docker compose stop
+$ docker compose run --rm -v "$PWD/backup:/backup" meshi database restore /backup/meshi-2026-12-17.db
+$ docker compose up -d
+```
+
+**On another machine**, or when the volume is gone, the key and the tokens
+go into a new volume first. In a directory with `compose.yaml`, `keys` and
+`backup`:
+
+```console
+$ docker compose create
+$ docker compose cp keys/. meshi:/var/lib/meshi/
+$ docker run --rm -v meshi_data:/data -v "$PWD/backup:/backup" busybox chown -R 65532:65532 /data /backup
+$ docker compose run --rm -v "$PWD/backup:/backup" meshi database restore /backup/meshi-2026-12-17.db
+$ docker compose up -d
+```
+
+The third line gives the files to the user of the container. Copied files
+belong to whoever copies them, and meshi could not read its key.
+
+**Update**: make a [backup](#update-and-go-back). Then take
+`compose.yaml` of the new release, or write the new tag behind `image:` in
+yours, and run `docker compose up -d`. A new container starts with the
+same volume.
+
+**Remove** it with `docker compose down`. The volume stays, and `docker
+compose up -d` goes on with it. `docker compose down --volumes` deletes
+the volume too, with the database, its key and the tokens.
+
+The image has meshi in it and nothing else, no shell either. To look at
+the files in the volume, or to delete an old one that `database restore`
+has kept, use an image that has one:
+
+```console
+$ docker run --rm -v meshi_data:/data busybox ls -l /data
+```
+
+### Docker Compose with HTTPS
+
+For [people who sign in](#sign-in-for-people) with accounts of their own,
+`compose.https.yaml` puts [Caddy](https://caddyserver.com/) in front of
+meshi. Caddy has the certificate and the ports 80 and 443. meshi has no
+port on the machine: from the network, people reach it through Caddy only,
+with [Docker Engine 28 or later](#with-docker-compose). You need a name in
+the DNS that leads to the machine, here `meshi.example.com`. Caddy gets
+the certificate from Let's Encrypt or ZeroSSL by itself when the two ports
+can be reached from the internet.
+
+Give the name an A record and no AAAA record: the file publishes the ports
+for IPv4 only. Over IPv6, Docker would hide who a request comes from. All
+clients would have one address then, in the audit log and for the limit on
+failed sign-ins, and one of them could lock the others out.
+
+Put `compose.https.yaml` and `Caddyfile` of the release into a directory,
+and a file `.env` beside them:
+
+```
+COMPOSE_FILE=compose.https.yaml
+MESHI_HOST=meshi.example.com
+```
+
+The first line makes every `docker compose` command above work with this
+file. Then write `auth/auth.yaml`, which says how people sign in. This one
+is enough for the first administrator, here `alice`:
+
+```yaml
+apiVersion: auth.meshi.zhurko.de/v1alpha1
+kind: AuthConfig
+publicURL: https://meshi.example.com
+local:
+  enabled: true
+  bootstrap:
+    username: alice
+```
+
+There is no secret in it, and the user of the container has to read it
+(`chmod 755 auth`, `chmod 644 auth/auth.yaml`). Start both, and print the
+one-time password of `alice`:
+
+```console
+$ docker compose up -d
+$ docker compose exec meshi /meshi user initial-password
+```
+
+Browse to `https://meshi.example.com` and sign in with it.
+
+- **The volume is the one of `compose.yaml`.** A meshi that you have
+  started with that file goes on here with its accounts and hosts, after
+  `docker compose down` there.
+- **A certificate of your own**, or a name that only your network knows:
+  the comment in `Caddyfile` says what to write there.
+- **The network between the two** has the addresses `10.213.77.0/28`, and
+  Caddy always has `10.213.77.14`: meshi takes the address of a client
+  from Caddy, and from nobody else. If you use these addresses already,
+  name the first three numbers of free ones in `.env`, such as
+  `MESHI_NETWORK=10.213.78`.
+- **The programs of the machine itself** can reach meshi's container past
+  Caddy. They need a token or a session as everybody does, and they cannot
+  pass for another address ([TLS](security.md#tls)).
+- **With SELinux**, as on Fedora, the two containers may not read your
+  files until you allow it. Run `chcon -R -t container_file_t auth
+  Caddyfile` before the first start.
+
+### With the binary
+
+An archive has the program, with the UI in it, for Linux and macOS, amd64
+and arm64. Unpack the one for your machine, here a Mac with an Apple chip,
+and start meshi with a database beside it:
+
+```console
+$ tar -xzf meshi_*_darwin_arm64.tar.gz && cd meshi_*_darwin_arm64/
+$ mkdir -m 700 data
+$ ./meshi --database "sqlite:$PWD/data/meshi.db"
+```
+
+Make the directory yourself; meshi makes the files in it. Do not write
+`~` in the name: most shells leave a `~` after `sqlite:` as it is. meshi
+logs to the terminal, one JSON object a line. Among the last lines of the
+start is one that says where the UI is and how to sign in:
+
+```
+{"level":"info", ..., "msg":"meshi is ready: open http://127.0.0.1:8080 and sign in with the admin token; it is in the file /home/jane/meshi/data/tokens/admin"}
+```
+
+In another terminal, in the same directory, print the token:
+
+```console
+$ export MESHI_DATABASE="sqlite:$PWD/data/meshi.db"
+$ ./meshi token show admin
+```
+
+The variable `MESHI_DATABASE` does the same as the flag `--database`, for
+the server and for [the commands](#commands). Browse to
+<http://127.0.0.1:8080>, paste the token, and add an account under
+**Accounts → Add account**.
+
+Ctrl-C or a `SIGTERM` stops meshi; the next start with the same file goes
+on where it stopped. An update is another binary on the same database,
+after a [backup](#update-and-go-back). To remove meshi, delete the
+directory.
+
+macOS does not open a program that a browser has downloaded and that Apple
+does not know: meshi's is not signed. The browser marks the archive, and
+the Finder passes the mark on to what it unpacks; `tar`, as above, does
+not. If you have unpacked the archive in the Finder, compare it with
+`SHA256SUMS`, and then take the mark off with `xattr -d
+com.apple.quarantine meshi`.
+
+**As a service on another Linux**, one without deb or rpm packages: the
+archive for Linux has the package's unit and settings file. In the
+unpacked directory:
+
+```console
+$ sudo install -m 0755 meshi /usr/bin/meshi
+$ sudo useradd --system --user-group --home-dir /var/lib/meshi --no-create-home --shell /usr/sbin/nologin meshi
+$ sudo install -d /etc/meshi
+$ sudo install -o root -g meshi -m 0640 meshi.env /etc/meshi/meshi.env
+$ sudo install -m 0644 meshi.service /etc/systemd/system/meshi.service
+$ sudo systemctl daemon-reload
+$ sudo systemctl enable --now meshi
+$ sudo meshi token show admin
+```
+
+From then on it is as [with the package](#with-a-package), except for two
+things. For an update, replace `/usr/bin/meshi` yourself, and run `sudo
+systemctl restart meshi`. To remove meshi, take away what you have
+installed:
+
+```console
+$ sudo systemctl disable --now meshi
+$ sudo rm /etc/systemd/system/meshi.service /usr/bin/meshi
+$ sudo systemctl daemon-reload
+```
+
+The database and the settings stay until you delete them, as with the
+package, and the user `meshi` after them.
+
+### Build them yourself
+
+Until the next release, or for a change of your own. You need Go, Node.js
+and `make` on Linux or macOS, or Docker alone for the image
+([versions](development.md#toolchain)):
 
 ```console
 $ git clone https://github.com/ofzhur/meshi.git && cd meshi
-$ make ui-deps ui-build build
-$ mkdir -m 700 "$HOME/meshi"
-$ bin/meshi --database "sqlite:$HOME/meshi/meshi.db"
 ```
 
-Make the directory yourself; meshi makes the files in it. Write
-`$HOME`, not `~`: most shells leave a `~` after `sqlite:` as it is. The
-variable `MESHI_DATABASE` does the same as the flag, for the server and
-for the commands below.
+| For | Run | Then you have |
+|---|---|---|
+| the package | `make packages` | the deb and rpm packages in `dist/` |
+| Docker Compose | `make docker-build VERSION=dev` | the image `ghcr.io/ofzhur/meshi:dev`, which the files in the directory `deploy/compose` name: go on there |
+| the binary | `make ui-deps ui-build build` | `bin/meshi`, for this machine |
+| all files of a release | `make dist` | the packages, the archives for Linux and macOS, the files for Docker Compose and `SHA256SUMS` in `dist/` |
 
-meshi logs to the terminal, one JSON object a line. Among the last lines
-of the start is one with where the UI is and how to sign in:
+`make packages` and `make dist` build for amd64 and arm64. With
+`DIST_ARCHS=amd64` behind it, it is one of them.
 
-```
-{"level":"info", ..., "msg":"meshi is ready: open http://127.0.0.1:8080 and sign in with the admin token; it is in the file /home/jane/meshi/tokens/admin"}
-```
-
-In another terminal, print the token:
-
-```console
-$ export MESHI_DATABASE="sqlite:$HOME/meshi/meshi.db"
-$ bin/meshi token show admin
-```
-
-Then add an account under **Accounts → Add account**. Ctrl-C or a
-`SIGTERM` stops meshi; the next start with the same file goes on where it
-stopped. When the database does not open, meshi says why and what to do
-in one line, and ends ([it does not
-start](troubleshooting.md#it-does-not-start)).
-
-What is different from a meshi in a cluster:
+### What is different from a meshi in a cluster
 
 - **It listens on this machine only**: the API and the UI on
   `127.0.0.1:8080`, the health checks on `127.0.0.1:8081`, the metrics
   on `127.0.0.1:8082`. The [flags](reference.md#flags) give other
-  addresses. meshi has no TLS of its own, so do not open it to a network
-  as it is. From another machine use a tunnel (`ssh -L
+  addresses. With Docker Compose the API listens on the container's port
+  8080, which the file publishes on `127.0.0.1` only, and the other two
+  are for the container. meshi has no TLS of its own, so do not open it to
+  a network as it is. From another machine use a tunnel (`ssh -L
   8080:127.0.0.1:8080 <machine>`), or a web server with TLS in front on
   the same machine ([TLS](security.md#tls)).
 - **It reaches no cluster** and reads no kubeconfig, whatever
@@ -839,6 +1227,10 @@ change a token, run `meshi token rotate admin`, or write one of your own,
 of at least 32 characters, into its file; to turn a role off, empty the
 file. meshi sees it within 5 seconds.
 
+Where they are: in `/var/lib/meshi` with the package, in the volume with
+Docker Compose, and beside the database that you have named with the
+binary.
+
 Whoever may write these files, or the directory they are in, is an
 administrator of meshi. At its start meshi logs a WARNING when others may
 do that. [Security](security.md#meshis-database) says what the key
@@ -856,28 +1248,40 @@ $ meshi user list
 $ meshi database check
 ```
 
-`meshi` is `bin/meshi` after the build above. `meshi help` lists the
-commands, `meshi help <command>` says more about one, and the
-[reference](reference.md#commands) has them all. They find the database
-as the server does, by `--database` or `$MESHI_DATABASE`.
+`meshi help` lists the commands, `meshi help <command>` says more about
+one, and the [reference](reference.md#commands) has them all.
 
+- **They find the database** as the server does, by `--database` or
+  `$MESHI_DATABASE`. Where neither names one, a command reads
+  `/etc/meshi/meshi.env`, the settings of the service that the package
+  installs, with the flags there that say where the key, the tokens and
+  `auth.yaml` are. What you give with the command wins. The server itself
+  never reads that file: systemd gives it what is in there.
+- **With the package**: `sudo meshi token show admin`, and while the
+  service is stopped `sudo -u meshi meshi token show admin`.
+- **With Docker Compose**: `docker compose exec meshi /meshi token show
+  admin`, and with `-T` for a command that reads a value from a file or a
+  pipe. While the container is stopped: `docker compose run --rm meshi
+  database check`.
+- **With the binary**: `meshi token show admin --database
+  sqlite:<file>`, or with `MESHI_DATABASE` set. sudo does not pass that
+  variable on.
 - **Run them as the user who runs meshi.** Anybody else is refused, and
-  told which user it is; root can use them while meshi runs. sudo does
-  not pass `MESHI_DATABASE` on, so name the database with the command:
-  `sudo -u meshi meshi user list --database
-  sqlite:/var/lib/meshi/meshi.db`. In a container: `docker exec meshi
-  /meshi token show admin`, and with `-i` for a command that reads a
-  value.
+  told which user it is; root can use them while meshi runs.
+- **They wait for a meshi that has just been started**, some seconds for
+  the database and the tokens of a first start, and up to a minute for the
+  sign-in. So a command can follow right after the start.
 - **While meshi runs**, the command goes to it over a socket beside the
   database, `meshi.db.sock`. Nothing is added to the API, and nobody
   reaches the socket from the network. Who may use it is in
   [Security](security.md#meshis-database).
 - **While meshi is stopped**, the command opens the database itself.
-  Name your `auth.yaml` then with `--auth-config` for the commands that
-  deal with users, and the files that you have put elsewhere with the
-  flags of the server: `--tokens-dir`, or `token rotate` changes a token
-  that nobody uses, and `--database-key-file`, or the command is refused:
-  it makes no key file. A running meshi knows its own.
+  Unless `/etc/meshi/meshi.env` says it, name your `auth.yaml` then with
+  `--auth-config` for the commands that deal with users, and the files
+  that you have put elsewhere with the flags of the server:
+  `--tokens-dir`, or `token rotate` changes a token that nobody uses, and
+  `--database-key-file`, or the command is refused: it makes no key file.
+  A running meshi knows its own.
 - **What cannot be undone asks first** when you type the command at a
   terminal. Elsewhere it changes nothing and says what it would do, and
   `--yes` lets it go on.
@@ -896,7 +1300,10 @@ need it stopped.
 
 ### Back up and restore
 
-Three things make a backup: the database, its key, and the tokens.
+Three things make a backup: the database, its key, and the tokens. [With
+a package](#with-a-package) and [with Docker
+Compose](#with-docker-compose) there are the exact commands for these
+two. With the binary, and a database in `$HOME/meshi`:
 
 ```console
 $ meshi database backup /backup/database/meshi-2026-12-17.db
@@ -904,7 +1311,8 @@ $ cp -Rp "$HOME/meshi/meshi.db.key" "$HOME/meshi/tokens" /backup/keys/
 ```
 
 If you start meshi with `--auth-config`, your `auth.yaml` is the fourth.
-It holds no secret, so it can lie with the database:
+It holds no secret, so it can lie with the database. So can
+`/etc/meshi/meshi.env`, or the files of Docker Compose:
 
 ```console
 $ cp -p "$HOME/meshi/auth.yaml" /backup/database/
@@ -935,16 +1343,52 @@ then it puts the backup in place, and keeps the database until now as
 `meshi.db.before-<time>`. On another machine, or after the directory is
 lost, make the directory, copy the key file, `tokens` and your
 `auth.yaml` into it, for the user who runs meshi and nobody else, and then
-run the command. People's passwords and sessions are as they were at the
-backup too. Operations that waited or ran at the time of the backup can
-run again when meshi starts, such as a reboot that went through since.
+run the command. With the package, `sudo chown -R meshi:meshi
+/var/lib/meshi` gives the files to that user, and [with Docker
+Compose](#with-docker-compose) there are the commands for a new volume.
+People's passwords and sessions are as they were at the backup too.
+Operations that waited or ran at the time of the backup can run again when
+meshi starts, such as a reboot that went through since.
 
 `meshi database check` reads the whole database and says whether it is in
 order, its version, its size, what is in it, and which keys it needs. It
 works on a running meshi too.
 
-A newer meshi brings the database up to date when it opens it. An older
-meshi then refuses it, so make a backup before you change the version.
+### Update and go back
+
+Make a backup before you change the version of meshi. A newer meshi may
+bring the database up to date when it opens it, and an older one then
+refuses it: `a newer meshi wrote it`. The backup is the way back. Here the
+new version is 0.3.0:
+
+```console
+$ sudo -u meshi meshi database backup /var/backups/meshi/before-the-update.db
+$ sudo apt install ./meshi_0.3.0_amd64.deb
+```
+
+This is with the package; a meshi that runs is started again with the new
+version. With dnf the second line is `sudo dnf install
+./meshi-0.3.0-1.x86_64.rpm`. Name the version here: with the old package
+beside the new one, a `*` would mean both. The other two ways have their
+line about updates above.
+
+To go back, stop meshi, put the older version in its place, and start it.
+Here that is 0.2.0:
+
+```console
+$ sudo systemctl stop meshi
+$ sudo apt install --allow-downgrades ./meshi_0.2.0_amd64.deb
+$ sudo systemctl start meshi
+```
+
+With dnf the second line is `sudo dnf downgrade
+./meshi-0.2.0-1.x86_64.rpm`. With Docker Compose, write the older tag into
+`compose.yaml` and run `docker compose up -d`.
+
+When the older meshi refuses the database, restore the backup from before
+the update with it, as above. What has changed since then is lost: new
+accounts, notes, users and the history. The servers themselves are as they
+are, and meshi finds them again.
 
 ### Give the database a new key
 
@@ -997,9 +1441,10 @@ here. What the rest of the documentation does with them goes like this:
 
 `--auth-config` works as on Kubernetes: local users, the first
 administrator, two-factor authentication, identity providers, role
-bindings, sessions and the audit log. Write an `auth.yaml` that only the
-user who runs meshi can change. This one is enough for the first
-administrator, here `alice`:
+bindings, sessions and the audit log. [Docker Compose with
+HTTPS](#docker-compose-with-https) has it all in its files. Elsewhere,
+write an `auth.yaml` that only the user who runs meshi, or `root`, can
+change. This one is enough for the first administrator, here `alice`:
 
 ```yaml
 apiVersion: auth.meshi.zhurko.de/v1alpha1
@@ -1013,22 +1458,53 @@ local:
 
 `publicURL` is the address that people open in the browser. `http` works
 for this machine only; with a web server in front it is its `https://`
-address. [Authentication](authentication.md#authyaml-without-the-charts-values)
-has the rest, identity providers and role bindings among it. Start meshi
-with the file:
+address.
+[Authentication](authentication.md#authyaml-without-the-charts-values) has
+the rest, identity providers and role bindings among it.
+
+With the binary, start meshi with the file:
 
 ```console
 $ meshi --database "sqlite:$HOME/meshi/meshi.db" --auth-config "$HOME/meshi/auth.yaml"
 ```
 
-Then, in another terminal:
+With the package, put the file where the service can read it:
+
+```console
+$ sudo install -o root -g meshi -m 0640 auth.yaml /etc/meshi/auth.yaml
+```
+
+Name it in `/etc/meshi/meshi.env`, and run `sudo systemctl restart meshi`:
+
+```
+MESHI_ARGS=--auth-config=/etc/meshi/auth.yaml
+```
+
+Then print the one-time password of the first administrator, whom
+`local.bootstrap` names:
 
 ```console
 $ meshi user initial-password
 ```
 
-This prints the one-time password of the first administrator, whom
-`local.bootstrap` names. Open `http://localhost:8080` and sign in with it.
+With the package it is `sudo meshi user initial-password`. Open
+`http://localhost:8080` and sign in with the password.
+
+For people on other machines, a web server with a certificate has to be
+in front, on the same machine. With [Caddy](https://caddyserver.com/) this
+is the whole Caddyfile:
+
+```
+meshi.example.com {
+	reverse_proxy 127.0.0.1:8080
+}
+```
+
+`publicURL` is `https://meshi.example.com` then, and meshi gets two flags
+more: `--allowed-hosts=meshi.example.com`, so that it answers for that
+name only, and `--trusted-proxies=127.0.0.1/32`, so that it takes the
+address of a client from Caddy. The settings file of the package has this
+line as an example.
 
 The client secret of an identity provider goes into the database from a
 file or a pipe, under the names that its `clientSecretRef` has:
@@ -1044,16 +1520,19 @@ rotate admin` makes one where there is none.
 ### What is missing so far
 
 - A way for the lines with "not yet" above.
-- Packages, a service unit and an example with a container. The Helm
-  chart has no setting for a database.
-- PostgreSQL, and several replicas.
+- PostgreSQL, and with it several replicas.
+- The Helm chart with a database, for a cluster whose API meshi may not
+  use.
 - A way to move from Kubernetes to a database, or back.
+- An apt and a yum repository.
 
 The [roadmap](roadmap.md#soon-a-database-instead-of-kubernetes) has the
 order.
 
 ## See also
 
+- [Getting started](getting-started.md): from the installation to the
+  first hosts.
 - [Cluster API](cluster-api.md): meshi in a Cluster API management
   cluster, today and in step 2.
 - [The chart](helm.md): what it renders, the CRDs and tokens across
@@ -1063,5 +1542,5 @@ order.
   providers and local users, roles and role bindings.
 - [OS profiles](profiles.md): the published ones, the storage, your own.
 - [Security](security.md): tokens, sessions, RBAC, network exposure.
-- [Troubleshooting](troubleshooting.md): a pod that does not start, an
-  account that does not sync.
+- [Troubleshooting](troubleshooting.md): a pod or a service that does not
+  start, an account that does not sync.

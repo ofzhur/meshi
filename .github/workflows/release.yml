@@ -4,8 +4,10 @@
 
 # Release of a tag v*: the multi-arch image ghcr.io/ofzhur/meshi, the Helm
 # chart oci://ghcr.io/ofzhur/charts/meshi, and a GitHub release with
-# clusterctl's infrastructure-components.yaml and metadata.yaml and the
-# chart's package, once the full checks (full.yml) pass on the tag.
+# clusterctl's infrastructure-components.yaml and metadata.yaml, the
+# chart's package, and what runs meshi without Kubernetes (make dist): the
+# archives with the binary, the deb and rpm packages and the files for
+# Docker Compose. All of it once the full checks (full.yml) pass on the tag.
 # docs/development.md#releasing says how to cut one.
 
 name: Release
@@ -101,9 +103,40 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+  # Apart from the job that may write, as npm packages build the UI here.
+  files:
+    name: Packages, archives and Docker Compose files
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No job pushes: keep the token out of .git/config (and out of
+          # build contexts and caches).
+          persist-credentials: false
+          path: meshi
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: meshi/go.mod
+          cache-dependency-path: meshi/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: meshi/ui/package-lock.json
+      - name: Build them
+        run: make dist VERSION="$GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dist
+          path: meshi/dist/
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     name: Chart and GitHub release
-    needs: image
+    needs: [image, files]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -135,6 +168,12 @@ jobs:
           helm push "out/meshi-${{ steps.version.outputs.chart }}.tgz" "$CHARTS"
       - name: clusterctl components and metadata
         run: make release-manifests VERSION="$GITHUB_REF_NAME"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: dist
+          path: meshi/dist
+      - name: The files are complete
+        run: cd dist && sha256sum --check SHA256SUMS
       - name: GitHub release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
@@ -145,8 +184,38 @@ jobs:
             meshi/out/infrastructure-components.yaml
             meshi/out/metadata.yaml
             meshi/out/meshi-*.tgz
+            meshi/dist/*.tar.gz
+            meshi/dist/*.deb
+            meshi/dist/*.rpm
+            meshi/dist/compose.yaml
+            meshi/dist/compose.https.yaml
+            meshi/dist/Caddyfile
+            meshi/dist/SHA256SUMS
           body: |
-            Install with Helm:
+            There are several ways to run meshi, with Kubernetes and without
+            ([which one fits](https://github.com/ofzhur/meshi/blob/main/docs/install.md)).
+
+            On a Linux machine, with the package of it below (here Debian's and
+            Ubuntu's for x86-64):
+
+            ```console
+            sudo apt install ./meshi_${{ steps.version.outputs.chart }}_amd64.deb
+            sudo systemctl enable --now meshi
+            sudo meshi token show admin
+            ```
+
+            With Docker Compose, in a directory with `compose.yaml` from below:
+
+            ```console
+            docker compose up -d
+            docker compose exec meshi /meshi token show admin
+            ```
+
+            Both have the UI on <http://127.0.0.1:8080>, for this machine.
+            `SHA256SUMS` has the checksums of the packages, the archives with the
+            binary and the Docker Compose files.
+
+            Into a Kubernetes cluster with Helm:
 
             ```console
             helm install meshi ${{ env.CHARTS }}/meshi --version ${{ steps.version.outputs.chart }} --namespace meshi-system --create-namespace

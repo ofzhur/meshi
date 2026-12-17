@@ -9,14 +9,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -276,6 +279,135 @@ func TestSocketUser(t *testing.T) {
 	}
 	if text := log.String(); strings.Contains(text, "nobody-else") || strings.Contains(text, "checked") || !strings.Contains(text, `"user"="`+me+`" "sudoUser"="jane" "command"="test run"`) {
 		t.Errorf("the log has %s", text)
+	}
+}
+
+// TestNotMine: whom a database does not belong to learns which command
+// works. The settings of meshi's service name the database for every user,
+// and --database and the variable do not go through sudo.
+func TestNotMine(t *testing.T) {
+	const owner, jane = 4711000, 4712000 // who have no name
+	for _, c := range []struct {
+		settings string
+		me       int
+		want     string
+	}{
+		{"", jane, "run this command as that user, such as with sudo -u '#4711000', and name the database there with --database, as sudo does not pass $MESHI_DATABASE on"},
+		{"", 0, "run this command as that user, such as with sudo -u '#4711000', and name the database there with --database, as sudo does not pass $MESHI_DATABASE on"},
+		{"/etc/meshi/meshi.env", jane, "run this command with sudo, or as that user, with sudo -u '#4711000', while meshi is stopped"},
+		{"/etc/meshi/meshi.env", 0, "and no meshi takes commands there: start it, or run this command as that user, with sudo -u '#4711000'. If it runs, its log says at its start why it has no socket"},
+	} {
+		s := Site{Database: "/srv/meshi.db", Settings: c.settings}
+		if got := s.notMine(owner, c.me).Error(); !strings.HasPrefix(got, "the database /srv/meshi.db belongs to the user with the number 4711000") || !strings.HasSuffix(got, c.want) {
+			t.Errorf("settings %q, user %d: %s", c.settings, c.me, got)
+		}
+	}
+}
+
+// TestInOtherHands: root opens no database that another user can put
+// something else in the place of, and uses no such token.
+// packaging/test/files.sh has the cases that matter, with files of root's
+// and links to them.
+func TestInOtherHands(t *testing.T) {
+	if os.Geteuid() <= 0 {
+		t.Skip("there is no other user than root")
+	}
+	const roots = "/etc/hosts" // in a directory of root's
+	check, show := find("database check"), find("token show")
+	if err := (&Site{Database: roots}).safeForRoot(check, nil); err != nil {
+		t.Errorf("a file of root's in a directory of root's: %v", err)
+	}
+	dir := shortDir(t)
+	mine := " belongs to the user " + userName(os.Geteuid()) + ", who can put another file in its place"
+	for _, name := range []string{"meshi.db", "data/meshi.db"} { // neither is there
+		database := filepath.Join(dir, name)
+		err := (&Site{Database: database}).safeForRoot(check, nil)
+		if err == nil || !strings.HasPrefix(err.Error(), "root does not open the database "+database+" while meshi is stopped: /") || !strings.Contains(err.Error(), mine) {
+			t.Errorf("%s in a directory of this user's: %v", name, err)
+		}
+	}
+	// The tokens can be elsewhere, which matters to who uses them only.
+	s := &Site{Database: roots, Files: Files{TokensDir: dir}}
+	err := s.safeForRoot(show, []string{"viewer"})
+	if err == nil || !strings.HasPrefix(err.Error(), "root does not use the token in "+filepath.Join(dir, "viewer")+" while meshi is stopped: /") || !strings.Contains(err.Error(), mine) {
+		t.Errorf("tokens in a directory of this user's: %v", err)
+	}
+	if err := s.safeForRoot(check, nil); err != nil {
+		t.Errorf("a command that uses no token: %v", err)
+	}
+}
+
+// TestSharedDirectories: in a directory that others may write in, they can
+// put something else in the place of a file, also when it belongs to the
+// right user. In a sticky one that is so for what is missing and for what
+// goes into it, but not for a directory that is there.
+func TestSharedDirectories(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directories have no such modes")
+	}
+	dir := shortDir(t)
+	shared, inner := filepath.Join(dir, "shared"), filepath.Join(dir, "shared", "inner")
+	link, linked := filepath.Join(dir, "link"), filepath.Join(dir, "linked")
+	if err := errors.Join(os.Mkdir(shared, 0o700), os.Mkdir(inner, 0o700), os.Symlink(inner+"/", link),
+		os.WriteFile(filepath.Join(shared, "meshi.db"), nil, 0o600), os.Symlink("shared/inner/../meshi.db", linked)); err != nil {
+		t.Fatal(err)
+	}
+	const no, direct, all = 0, 1, 2 // which of the files are refused: none, those right in shared, all that lead through it
+	for mode, want := range map[fs.FileMode]int{
+		0o700: no, 0o750: no, 0o755: no, 0o770: all, 0o702: all, 0o777: all, 0o770 | fs.ModeSticky: direct, 0o777 | fs.ModeSticky: direct,
+	} {
+		if err := os.Chmod(shared, mode); err != nil {
+			t.Fatal(err)
+		}
+		for file, from := range map[string]int{
+			filepath.Join(shared, "meshi.db"): direct, linked: direct, filepath.Join(shared, "missing", "meshi.db"): direct,
+			filepath.Join(inner, "meshi.db"): all, filepath.Join(link, "meshi.db"): all,
+		} {
+			err := inOtherHands(file, os.Geteuid())
+			if refused := want >= from; refused != (err != nil) {
+				t.Errorf("%s with the mode %v: %v", file, mode, err)
+			} else if text := fmt.Sprintf("%s has the mode %#o, so other users can put another file in its place", shared, mode.Perm()); refused && !strings.HasPrefix(err.Error(), text) {
+				t.Errorf("%s with the mode %v: %v, want %s", file, mode, err, text)
+			}
+		}
+	}
+}
+
+// TestSignInFirst: the socket takes commands before meshi has read its
+// auth.yaml and made the first administrator. A command about users waits
+// for that, others do not, and one that has waited too long says so.
+func TestSignInFirst(t *testing.T) {
+	var ready atomic.Bool
+	ran := func(_ context.Context, _ *Env, _ Call, a *Answer) error {
+		a.line("ready: %v", ready.Load())
+		return nil
+	}
+	withCommand(t, "test run", ran)
+	withCommand(t, "test user", ran)
+	find("test user").signIn = true
+	s := &Server{Log: logr.Discard(), SignIn: func(*http.Request) error {
+		if !ready.Load() {
+			return errors.New("not yet")
+		}
+		return nil
+	}}
+	database, _ := serve(t, s)
+	if r, err := call(t, t.Context(), database, Call{Command: "test run"}); err != nil || r.Output != "ready: false\n" {
+		t.Errorf("a command that needs no sign-in: %+v %v", r, err)
+	}
+	short, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if a := s.run(short, Call{Command: "test user"}); !strings.HasPrefix(a.Error, "meshi is still starting, and nobody can sign in yet: try again") || a.Output != "" {
+		t.Errorf("a command whose time ends: %+v", a)
+	}
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	if a := s.run(gone, Call{Command: "test user"}); a.Error != errInterrupted {
+		t.Errorf("a command that is interrupted: %+v", a)
+	}
+	time.AfterFunc(200*time.Millisecond, func() { ready.Store(true) })
+	if r, err := call(t, t.Context(), database, Call{Command: "test user"}); err != nil || r.Output != "ready: true\n" {
+		t.Errorf("a command that needs the sign-in: %+v %v", r, err)
 	}
 }
 

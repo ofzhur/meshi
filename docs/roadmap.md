@@ -28,7 +28,7 @@ wait for them:
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
 | [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 9 of 13 [parts](#the-parts-in-order) done, the latest of them the OS profiles, leaving a server alone, and acquisition through the rescue system, when a person asks for it |
-| [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: meshi runs on SQLite on one machine, built from source, with commands for what needs `kubectl` elsewhere; packages and PostgreSQL come next |
+| [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: meshi runs on SQLite on one machine, as a package with a service, with Docker Compose or as one binary, with commands for what needs `kubectl` elsewhere; in releases from the next one on. PostgreSQL comes next |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
 | [Clusters in the UI](#clusters-in-the-ui) | creating and managing clusters in meshi's UI, once step 2 provisions | planned |
@@ -635,10 +635,10 @@ parts](#the-parts-in-order).
 ## Soon: a database instead of Kubernetes
 
 meshi is a UI and an API for a fleet of servers, and that is useful
-without Cluster API. It runs without Cluster API today, but its releases
-do not run without Kubernetes: accounts, hosts, people and credentials
-are objects of the Kubernetes API ([design](design.md#principles)). Two
-kinds of users need something else:
+without Cluster API. Its only release so far, v0.1.0-rc.1, needs
+Kubernetes: accounts, hosts, people and credentials are objects of the
+Kubernetes API ([design](design.md#principles)). Two kinds of users need
+something else:
 
 - **Standalone.** Whoever has servers but no Kubernetes, and does not
   want to run it for an inventory, starts meshi on a machine of their
@@ -669,9 +669,8 @@ meshi's own test suites pass on it as they do on an API server.
 
 **Built: meshi on one machine.** `meshi --database sqlite:<file>` is the
 whole program: controllers, API and UI, with everything in that file and
-no connection to any cluster. No release has it yet; built from source
-it runs, and [installation](install.md#without-kubernetes) says how, and
-what is missing.
+no connection to any cluster. [Installation](install.md#without-kubernetes)
+says how to run it, and what is missing.
 
 **Built: the commands.** What needs `kubectl` on Kubernetes, the program
 does itself on a database: the shared tokens, the first administrator's
@@ -680,15 +679,22 @@ recorded host key, the session keys, and for the database a backup while
 meshi runs, restore, a check and a new key for the credentials
 ([commands](install.md#commands)).
 
+**Built: the packages, and the choice.** deb and rpm packages with a
+service, files for Docker Compose, with HTTPS too, and archives with the
+binary for Linux and macOS. The [quick start](../README.md#quick-start)
+and [installation](install.md) begin with the choice between these and
+Kubernetes. The releases have them from the next one on.
+
 What follows, in this order:
 
-1. **Packages**, and the choice between Kubernetes and a database at the
-   installation.
-2. **PostgreSQL**, where several replicas run, and the chart without
-   access to the Kubernetes API.
+1. **PostgreSQL**, where several replicas run.
+2. **The chart with a database**, for a cluster whose API meshi may not
+   use.
+3. **Moving** from one store to the other: a database into Kubernetes, and
+   back. Until then there is no way but to begin anew. How it will work is
+   still open.
 
-Still open: how data moves from one store to the other. The same storage
-is what [one inventory for several management
+The same storage is what [one inventory for several management
 clusters](multi-cluster-inventory.md) would build on.
 
 <a id="next-secrets-in-vault"></a>

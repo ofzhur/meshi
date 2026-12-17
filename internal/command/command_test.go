@@ -601,6 +601,36 @@ func TestStoppedFlags(t *testing.T) {
 	}
 }
 
+// TestFirstStart: a command that comes before the first start of meshi has
+// made what it needs waits for that when the settings or the variable name
+// the database, as right after docker compose up. A name that somebody has
+// typed and that leads nowhere is an error at once.
+func TestFirstStart(t *testing.T) {
+	s := newSite(t)
+	for _, gone := range [][]string{{"meshi.db", "meshi.db.key", "tokens"}, {"tokens"}} {
+		for _, name := range gone {
+			if err := os.RemoveAll(s.file(name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		started := make(chan struct{})
+		time.AfterFunc(500*time.Millisecond, func() {
+			defer close(started)
+			s.store(func(client.Client) {})
+		})
+		s.want(0, `\S{32,}\n`, `^$`, "", "token", "show", "admin")
+		<-started
+	}
+	var out, errs bytes.Buffer
+	begin := time.Now()
+	if code := s.main(strings.NewReader(""), &out, &errs, "").Run(t.Context(), []string{"token", "show", "admin", "--database=sqlite:" + s.file("nowhere.db")}); code != 1 || !strings.Contains(errs.String(), "there is no database ") {
+		t.Errorf("a name that leads nowhere: %d %s", code, &errs)
+	}
+	if took := time.Since(begin); took > 3*time.Second {
+		t.Errorf("that took %v", took)
+	}
+}
+
 // TestStoppedKey: a command that is not told where the key file is makes
 // none. It would seal with a key of its own, and meshi would not start any
 // more with the one it has.

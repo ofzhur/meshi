@@ -49,10 +49,10 @@ COPY . .
 COPY --from=ui /src/ui/dist ./ui/dist
 RUN --mount=type=cache,target=/go/pkg/mod \
 	--mount=type=cache,target=/root/.cache/go-build \
-	CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-	go build -trimpath \
-	-ldflags "-s -w -X github.com/ofzhur/meshi/internal/version.Version=${VERSION}" \
-	-o /meshi ./cmd/meshi
+	GOOS=${TARGETOS} GOARCH=${TARGETARCH} VERSION=${VERSION} \
+	hack/build.sh /meshi
+# An empty directory, for the image below.
+RUN install -d -m 0700 /data/meshi
 
 FROM gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 ARG VERSION=dev
@@ -62,6 +62,10 @@ LABEL org.opencontainers.image.title="meshi" \
 	org.opencontainers.image.licenses="Apache-2.0" \
 	org.opencontainers.image.version="${VERSION}"
 COPY --from=build /meshi /meshi
+# For a database (docs/install.md, "With Docker Compose"): a new volume
+# takes the owner and the rights from here. Nothing is in it, and on
+# Kubernetes nothing uses it.
+COPY --from=build --chown=65532:65532 /data/ /var/lib/
 USER 65532:65532
 EXPOSE 8080 8081 8082
 ENTRYPOINT ["/meshi"]

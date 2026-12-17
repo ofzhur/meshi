@@ -748,7 +748,7 @@ key and clear the recorded one once.
 |---|---|---|
 | `connecting: dial tcp 203.0.113.11:22: connect: connection refused` | Nothing listens on the port: SSH on another port, or the server is in a rescue system or off. | Set `inspection.port`; check the server; [a host left in the rescue system](#a-host-left-in-the-rescue-system). |
 | `connecting: dial tcp 203.0.113.11:22: i/o timeout` | A firewall drops the connection (the Robot firewall, a Cloud Firewall, the server's own), or the server is off. | Allow SSH from the cluster's egress addresses. |
-| `logging in as meshi: the server refused the key` (reason `LoginRefused`) | The server does not accept the key for that user: the public key is not in the user's `authorized_keys`, the user is another one, or a `from=` restriction does not match the address meshi comes from (behind NAT, the NAT's address). | Authorize the key for the user `inspection.user` names ([setup](accounts.md#2-authorize-it-on-the-servers)); check the server's `sshd` log for the reason. |
+| `logging in as meshi-inspect: the server refused the key` (reason `LoginRefused`) | The server does not accept the key for that user: the public key is not in the user's `authorized_keys`, the user is another one, or a `from=` restriction does not match the address meshi comes from (behind NAT, the NAT's address). | Authorize the key for the user `inspection.user` names ([setup](accounts.md#2-authorize-it-on-the-servers)); check the server's `sshd` log for the reason. |
 | `the server refused the password`, or `the server refused the key and the password` (reason `LoginRefused`) | The password in the account's password Secret is not the user's, or the user may not log in with a password: for `root`, OpenSSH's default `PermitRootLogin prohibit-password` refuses every password. meshi tried the key first where there is one. | Correct the password ([a password instead of a key](accounts.md#a-password-instead-of-a-key-or-as-well)), or allow password logins for the user. The automatic inspection tries again only after an hour; inspect on request once it is fixed. |
 | `the server took none of meshi's ways to log in (it offers publickey); it takes no password logins` | The account has a password only, and the server takes keys only (`PasswordAuthentication no` and `KbdInteractiveAuthentication no`). `it takes no key logins` is the other way round. | Give the account a key, or let the server take passwords. |
 | `the server asks for more than the password (a second factor), which meshi does not answer` (reason `LoginRefused`) | The server asks a second question after the password (an OTP, say). meshi answers the password once and nothing more. The password may well be right: the server did not say. | Let meshi's user log in with the password alone, or give the account a key. Do not replace the password for this. |
@@ -1044,14 +1044,35 @@ For meshi [without Kubernetes](install.md#without-kubernetes).
 
 ### It does not start
 
+Where the reason is:
+
+| How it runs | Look at |
+|---|---|
+| the package | `sudo systemctl status meshi`, and `sudo journalctl -u meshi -n 50` for the last lines of the log |
+| Docker Compose | `docker compose ps -a`, and `docker compose logs meshi` |
+| the binary | the terminal |
+
+The service tries again after 5 seconds, ten times at most. Then
+`systemctl status` says `failed`, and the log `Start request repeated too
+quickly`. The lines before that say why. Mend the cause, such as a flag in
+`/etc/meshi/meshi.env`, and start it again:
+
+```console
+$ sudo systemctl reset-failed meshi
+$ sudo systemctl start meshi
+```
+
+Docker goes on trying, and `docker compose up -d` takes a changed
+`compose.yaml`.
+
 When the database does not open, meshi writes one line and ends with
 exit code 1:
 
 | The message says | Why | What to do |
 |---|---|---|
-| `another meshi has the database ... open` | A meshi runs on this file already, or one of [its commands](install.md#commands) does: one process at a time. | Use that one, or stop it; a command ends by itself. The file `meshi.db.lock` blocks nothing by itself; leave it. |
+| `another meshi has the database ... open` | A meshi runs on this file already, or one of [its commands](install.md#commands) does: one process at a time. meshi has waited 5 seconds for it. | Use that one, or stop it; a command ends by itself. The file `meshi.db.lock` blocks nothing by itself; leave it. |
 | `the directory ... of the database does not exist` | meshi makes files, not directories. A `~` after `sqlite:` is no home directory either: most shells leave it as it is. | Make the directory, or write `$HOME`. |
-| `the user who runs meshi needs the right to read and write this file, and to make files in its directory` | The file that the message names belongs to somebody else or has not the mode `0600`, such as after a start as `root` or a restore. | Give it to the user who runs meshi (`chown`, `chmod 600`), or start meshi as its owner. |
+| `the user who runs meshi needs the right to read and write this file, and to make files in its directory` | The file that the message names belongs to somebody else or has not the mode `0600`, such as after a start as `root` or a restore. In a container: a directory of the machine that the user of the container may not write to. | Give it to the user who runs meshi (`chown`, `chmod 600`), or start meshi as its owner. With the package that is `sudo chown -R meshi:meshi /var/lib/meshi`, in a container the number 65532 ([a directory instead of the volume](install.md#with-docker-compose)). |
 | `the key file ... is missing, and the database holds secrets`, `... which is not in the key file`, or for a command `there is no key file ...` | The key file is not the one of this database. | Put the right one back from its backup, or name it with `--database-key-file`. meshi makes no new key in its place: without the old one the secrets cannot be read. A backup from before `meshi database rotate-key` needs the key file from then. |
 | `a newer meshi wrote it` | The database has been opened by a later version. | Run that version, or restore the backup from before. |
 | `not a database`, or `not one of meshi's` | The name leads to another file. meshi has not changed it. | Name the right one. |
@@ -1064,9 +1085,27 @@ directory, or that a file belongs to another user, see [who can do what
 with the files](security.md#meshis-database).
 
 An exit code of 2 means that meshi cannot use a flag; the message names
-it. `bind: address already in use` in the log means that another program
-has the port it names: give another one with `--api-bind-address`,
-`--health-probe-bind-address` or `--metrics-bind-address`.
+it.
+
+### The port is taken
+
+`bind: address already in use` in the log means that another program has
+the port that the line names: 8080 is the UI's and the API's, 8081 the
+health checks', 8082 the metrics'. meshi does not start without any of
+them. Give it another one with
+`--api-bind-address`, `--health-probe-bind-address` or
+`--metrics-bind-address`. With the package they go into `MESHI_ARGS` in
+`/etc/meshi/meshi.env`:
+
+```
+MESHI_ARGS=--api-bind-address=127.0.0.1:8090
+```
+
+With Docker Compose the message comes from Docker, `port is already
+allocated` or `address already in use`. Change the first port of
+`127.0.0.1:8080:8080` in `compose.yaml`, such as `127.0.0.1:8090:8080`.
+`sudo ss -ltnp` says on Linux which program has a port, and `lsof -nP
+-iTCP:8080 -sTCP:LISTEN` on macOS.
 
 ### A command is refused
 
@@ -1076,8 +1115,15 @@ Each says why in one line:
 
 | The message says | Why | What to do |
 |---|---|---|
-| `neither --database nor $MESHI_DATABASE names one` | The command does not know which database, or this meshi runs on Kubernetes. | Set `MESHI_DATABASE` as for the server. On Kubernetes use the `kubectl` line that the message has. |
-| `the database ... belongs to the user ...: run this command as that user` | Only the user who runs meshi may use the commands; `root` may too while meshi runs. | `sudo -u <user> meshi ... --database sqlite:<file>`, as sudo does not pass `MESHI_DATABASE` on, or `docker exec` for a container. |
+| `neither --database nor $MESHI_DATABASE nor /etc/meshi/meshi.env names one` | The command does not know which database, or this meshi runs on Kubernetes. `/etc/meshi/meshi.env` is there only with the package, and names one only with a line `MESHI_DATABASE=sqlite:<file>`. | Set `MESHI_DATABASE` as for the server, or add `--database`. In a container, run the command there, with `docker compose exec meshi /meshi ...`. On Kubernetes use the `kubectl` line that the message has. |
+| `no database is named, and only root and the user who runs meshi may read /etc/meshi/meshi.env` | The package is installed, and you are neither of them. | `sudo meshi ...`, or name a database of your own with `--database`. |
+| `the database ... belongs to the user meshi, and no meshi takes commands there` | `root` runs the command, and the service of the package is stopped, or runs without a socket. Without one only meshi's own user may use the database, so that no file of `root`'s is left there and no link there leads `root` to another file. | `sudo systemctl status meshi` says whether it runs. If not, start it, or use `sudo -u meshi meshi ...`. If it does, look in its log for `meshi's commands work only while meshi is stopped`, which says why it has no socket. |
+| `root does not open the database ... while meshi is stopped: ... belongs to the user ...` | The database is `root`'s, and a directory on the way to it is not. Its owner could put another file there, for `root` to write to. | Give the directory and the database to one user, and run meshi and its commands as that one. With the package that is `sudo chown -R meshi:meshi /var/lib/meshi`, such as after a start by hand as `root`. |
+| `root does not open the database ... while meshi is stopped: ... has the mode 0770, so other users can put another file in its place` | The same, as a group or everybody may write in a directory on the way. | If meshi runs as `root`, take that right away with `sudo chmod go-w <directory>`. Else give the directory and the database to the user who runs meshi, and run its commands as that one. |
+| `root does not use the token in ... while meshi is stopped: ...` | The same for the directory of the tokens, which `--tokens-dir` names. | As in the two lines above, for that directory. |
+| `the database ... belongs to the user ...: run this command as that user`, or `... with sudo` | Only the user who runs meshi may use the commands; `root` may too while meshi runs. | `sudo meshi ...` with the package. Elsewhere `sudo -u <user> meshi ... --database sqlite:<file>`, as sudo does not pass `MESHI_DATABASE` on, or `docker compose exec` for a container. |
+| `meshi is still starting, and nobody can sign in yet` | The command is about users. meshi has not read `auth.yaml` or made its session keys within a minute. | Look in its log for an ERROR, and try again. |
+| `there is no database ...` | The name leads nowhere, and a command makes no database. Before the first start of meshi there is none. A command waits for that start for 5 seconds when the settings or `MESHI_DATABASE` name the database. | Start meshi once, or name the right file. |
 | `nothing has changed. With --yes, ...` | The command cannot be undone, and nobody is at a terminal to ask. | Read what would happen, and add `--yes`. |
 | `another process has the database ... open, most likely meshi, and cannot take commands` | The name of the database is too long for a socket beside it: more than 94 bytes on macOS, 98 on Linux. | Stop meshi for the command, or move the files into a directory with a shorter name. |
 | `another process has the database ... open and takes no commands` | meshi starts or ends just now, another command runs, or meshi could not make its socket. | Try again. If it stays so, look in the log for `meshi's commands work only while meshi is stopped`, which says why, and stop meshi for the command. |

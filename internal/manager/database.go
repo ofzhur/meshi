@@ -31,6 +31,7 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/audit"
 	"github.com/ofzhur/meshi/internal/auth/authz"
 	"github.com/ofzhur/meshi/internal/auth/token"
+	"github.com/ofzhur/meshi/internal/sdnotify"
 	"github.com/ofzhur/meshi/internal/sqlstore"
 )
 
@@ -182,11 +183,7 @@ func OpenDatabase(ctx context.Context, opts Options) (*Database, error) {
 		return nil, err
 	}
 	log := opts.logger().WithName("database")
-	opened := "opened the database"
-	if _, err := os.Stat(file); errors.Is(err, fs.ErrNotExist) {
-		opened = "made a new, empty database"
-	}
-	store, err := sqlstore.Open(ctx, sqlstore.Options{File: file, KeyFile: keyFile, CRDs: crds, Log: log})
+	store, opened, err := openStore(ctx, sqlstore.Options{File: file, KeyFile: keyFile, CRDs: crds, Log: log})
 	if err != nil {
 		return nil, err
 	}
@@ -219,6 +216,36 @@ func OpenDatabase(ctx context.Context, opts Options) (*Database, error) {
 	return db, nil
 }
 
+// lockWait is how long a start waits for another process that has the
+// database open. One of meshi's commands that came first, as people type
+// one right after the start, is done by then; another meshi is not.
+const lockWait = 5 * time.Second
+
+// openStore opens the database of opts, and waits for lockWait while
+// another process has it open, unless ctx ends before. opened is what the
+// log says of it.
+func openStore(ctx context.Context, opts sqlstore.Options) (store *sqlstore.Store, opened string, err error) {
+	file, err := sqlstore.OpenFile(opts.File, true)
+	for end := time.Now().Add(lockWait); err == nil && file.InUse() && ctx.Err() == nil && time.Now().Before(end); {
+		select {
+		case <-ctx.Done():
+		case <-time.After(100 * time.Millisecond):
+			file, err = sqlstore.OpenFile(opts.File, true)
+		}
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	// With the lock: whoever had it until now may have made the database, as
+	// a restore does.
+	opened = "opened the database"
+	if _, err := os.Stat(file.Name()); errors.Is(err, fs.ErrNotExist) {
+		opened = "made a new, empty database"
+	}
+	store, err = file.Open(ctx, opts) // an ErrInUse when it still is
+	return store, opened, err
+}
+
 // Config is a client configuration of the database.
 func (d *Database) Config() *rest.Config {
 	// Writes that name no field manager get the program's name, as an API
@@ -228,8 +255,26 @@ func (d *Database) Config() *rest.Config {
 
 // Run is Run with everything kept in the database. It does not close it.
 func (d *Database) Run(ctx context.Context, opts Options) error {
+	if err := checkMetricsAddress(ctx, opts.MetricsBindAddress); err != nil {
+		return err
+	}
 	opts.database = d
 	return Run(ctx, d.Config(), opts)
+}
+
+// checkMetricsAddress fails when meshi cannot listen for the metrics, as
+// when another program has the port. The manager would find that out beside
+// everything else that it starts, and meshi could say that it is ready
+// right before it ends.
+func checkMetricsAddress(ctx context.Context, address string) error {
+	if address == "0" { // no metrics
+		return nil
+	}
+	l, err := new(net.ListenConfig).Listen(ctx, "tcp", address)
+	if err != nil {
+		return fmt.Errorf("the metrics (--metrics-bind-address): %w", err)
+	}
+	return l.Close()
 }
 
 // Close closes the database. Nothing may run on it any more.
@@ -266,9 +311,9 @@ func addDatabase(mgr ctrl.Manager, opts Options, srv *apiserver.Server, stack *a
 	if err := mgr.Add(commands); err != nil {
 		return fmt.Errorf("adding the commands to the manager: %w", err)
 	}
-	checks := []healthz.Checker{apiListening(srv)}
+	checks := []healthz.Checker{apiListening(srv), commands.Settled}
 	if stack != nil {
-		checks = append(checks, stack.ready)
+		checks = append(checks, stack.started) // the text names the command that shows the one-time password
 	}
 	if err := mgr.Add(&welcome{opts: opts, srv: srv, stack: stack, checks: checks, log: log}); err != nil {
 		return fmt.Errorf("adding the message that meshi is ready: %w", err)
@@ -276,8 +321,9 @@ func addDatabase(mgr ctrl.Manager, opts Options, srv *apiserver.Server, stack *a
 	return nil
 }
 
-// welcome says where the UI is and how to sign in, once both work. The
-// controllers start meanwhile, so the log may go on with lines of theirs.
+// welcome says where the UI is and how to sign in, once both work and the
+// commands do too, and tells systemd the same. The controllers start
+// meanwhile, so the log may go on with lines of theirs.
 type welcome struct {
 	opts   Options
 	srv    *apiserver.Server
@@ -291,6 +337,7 @@ var _ manager.Runnable = (*welcome)(nil)
 // Start implements manager.Runnable. The manager calls it when its cache
 // has synced.
 func (w *welcome) Start(ctx context.Context) error {
+	defer w.tell(sdnotify.Stopping)
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
 	for !w.ready() {
@@ -301,7 +348,17 @@ func (w *welcome) Start(ctx context.Context) error {
 		}
 	}
 	w.log.Info("meshi is ready: " + w.text())
+	w.tell(sdnotify.Ready)
+	<-ctx.Done()
 	return nil
+}
+
+// tell tells systemd, where that has started meshi. meshi runs on when it
+// cannot: systemd ends a service itself that it does not hear of.
+func (w *welcome) tell(state string) {
+	if err := sdnotify.Send(state); err != nil {
+		w.log.Error(err, "systemd does not know what this service is doing")
+	}
 }
 
 func (w *welcome) ready() bool {
@@ -310,9 +367,7 @@ func (w *welcome) ready() bool {
 			return false
 		}
 	}
-	// The text names the command that shows the first administrator's
-	// password, which takes a moment to make.
-	return w.stack == nil || !w.stack.gate.isOpen() || w.stack.local.BootstrapChecked()
+	return true
 }
 
 // text never has a token in it, only the file that has, or the command

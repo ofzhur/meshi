@@ -4,7 +4,8 @@
 
 # The full checks of meshi: CI's job (ci.yml), and what is too long or
 # too broad for every pull request: the chart with Helm 3, the install
-# into kind, the image for linux/amd64 and linux/arm64, the UI's
+# into kind, the image for linux/amd64 and linux/arm64, the deb and rpm
+# packages on every distribution, the files for Docker Compose, the UI's
 # end-to-end tests (the inventory suite in Chromium, the sign-in suites
 # in Chromium, Firefox and WebKit, with meshi on SQLite, and both suites
 # in Chromium with meshi on Kubernetes), and each fuzz target for 30
@@ -175,6 +176,50 @@ jobs:
           build-args: VERSION=${{ steps.version.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  packages:
+    name: Packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No job pushes: keep the token out of .git/config (and out of
+          # build contexts and caches).
+          persist-credentials: false
+          path: meshi
+      - uses: ./meshi/.github/actions/checkout-ump
+        with:
+          ref: ${{ vars.UMP_REF || 'main' }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: meshi/go.mod
+          cache-dependency-path: meshi/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: meshi/ui/package-lock.json
+      # The service with the oldest systemd of these, the newest, and Debian's.
+      - name: Build the packages, install, upgrade, run and remove them
+        run: make package-test SERVICE_TEST_IMAGES="rockylinux/rockylinux:9 debian:13 ubuntu:26.04"
+
+  compose:
+    name: Docker Compose
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No job pushes: keep the token out of .git/config (and out of
+          # build contexts and caches).
+          persist-credentials: false
+          path: meshi
+      - uses: ./meshi/.github/actions/checkout-ump
+        with:
+          ref: ${{ vars.UMP_REF || 'main' }}
+      - name: Build the image, and run both files with it
+        run: make compose-test
 
   e2e:
     name: UI end to end (${{ matrix.store }})

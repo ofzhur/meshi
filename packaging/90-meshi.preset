@@ -1,0 +1,6 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# meshi runs on a machine whose operator starts it, never by itself.
+disable meshi.service

@@ -36,7 +36,8 @@ You need:
 - Go, the version `go.mod` names (with `GOTOOLCHAIN=auto` an older Go
   fetches it);
 - Node.js 22.12 or later with npm, for the web UI;
-- Docker, for the container image only.
+- Docker, for the container image and for the tests of the packages and
+  of Docker Compose only.
 
 The `Makefile` has the targets; `make help` lists them:
 
@@ -56,6 +57,9 @@ make ui-test       # lint, type-check and unit-test the UI
 make ui-e2e        # the UI's Playwright tests against the dev server
 make dev           # meshi on your machine against fake Hetzner APIs, on SQLite (DEV_STORE=kubernetes: envtest)
 make docker-build  # the container image
+make packages      # the deb and rpm packages into dist/
+make package-test  # install, upgrade, run and remove the packages in containers
+make compose-test  # run the files in deploy/compose with the image of your tree
 ```
 
 - **Go tests.** Unit tests live next to the code. The integration
@@ -85,8 +89,13 @@ make docker-build  # the container image
   also needs [a decision about the version of the stored
   objects](docs/design.md#versions); a test says so.
 
+- **The packages and Docker Compose.** After a change in `packaging/` or
+  `deploy/compose/`, run `make package-test` or `make compose-test`, and
+  look at the commands in [the
+  installation](docs/install.md#without-kubernetes): the tests use them.
+
 [Development](docs/development.md) covers the toolchain, the dev stack,
-the end-to-end and Helm tests, and releasing.
+the end-to-end and Helm tests, the packages, and releasing.
 
 Before you push, run `make fmt vet test` for Go changes and `make
 ui-test` for UI changes.
@@ -115,10 +124,10 @@ ui-test` for UI changes.
   anything destructive by itself.
 - **Go code** is `gofmt`ed and `go vet` clean, and its errors say what
   failed and on what.
-- **Open it as a draft while you still push to it.** CI runs one job
-  on a pull request once it is ready for review, and skips one that
-  changes only documentation; the longer checks run on request
-  ([CI](docs/development.md#ci)).
+- **Open it as a draft while you still push to it.** CI runs two jobs
+  on a pull request once it is ready for review, the checks and the
+  packages, and skips one that changes only documentation; the longer
+  checks run on request ([CI](docs/development.md#ci)).
 
 ## File headers
 

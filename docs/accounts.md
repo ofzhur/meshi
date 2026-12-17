@@ -753,10 +753,10 @@ The dedicated user is for accounts you only inspect. To create the user
 on a server, with the public key from the account's card:
 
 ```console
-# useradd -m -s /bin/sh meshi
-# install -d -m 700 -o meshi -g meshi /home/meshi/.ssh
-# echo 'restrict,from="198.51.100.7" ssh-ed25519 AAAAC3Nza... meshi:default/robot-main' > /home/meshi/.ssh/authorized_keys
-# chown meshi:meshi /home/meshi/.ssh/authorized_keys && chmod 600 /home/meshi/.ssh/authorized_keys
+# useradd -m -s /bin/sh meshi-inspect
+# install -d -m 700 -o meshi-inspect -g meshi-inspect /home/meshi-inspect/.ssh
+# echo 'restrict,from="198.51.100.7" ssh-ed25519 AAAAC3Nza... meshi:default/robot-main' > /home/meshi-inspect/.ssh/authorized_keys
+# chown meshi-inspect:meshi-inspect /home/meshi-inspect/.ssh/authorized_keys && chmod 600 /home/meshi-inspect/.ssh/authorized_keys
 ```
 
 Add `restrict` and `from=` yourself: the public key meshi shows has
@@ -765,7 +765,9 @@ inspection does not use; `from=` admits the key only from your
 cluster's egress address (`198.51.100.7` here). Give the user no sudo
 rights. meshi runs `sh -s` and sends the script on its standard input,
 so the server needs `sh`, and the user's login shell must run commands
-(not `nologin`).
+(not `nologin`). Any name will do but `meshi`: that is the user of the
+service where [meshi's package](install.md#with-a-package) is installed,
+and whoever is that user can read all that meshi keeps.
 
 To use root instead, add the public key to root's `authorized_keys`
 (for a key of your own: `ssh-copy-id -i ./meshi-inspect.pub
@@ -810,9 +812,9 @@ spec:
   inspection:
     sshKeyRef:
       name: robot-main-ssh
-    user: meshi      # default: root
-    port: 22         # default: 22
-    auto: true       # inspect hosts by themselves; default: false
+    user: meshi-inspect   # default: root
+    port: 22              # default: 22
+    auto: true            # inspect hosts by themselves; default: false
 ```
 
 With the API, `inspection` in a create, or in a patch of an account
@@ -829,7 +831,7 @@ that has no inspection yet, takes the key one of four ways:
   otherwise the API answers `422`.
 
 ```console
-$ jq -n '{inspection: {user: "meshi", port: 22, auto: false}}' |
+$ jq -n '{inspection: {user: "meshi-inspect", port: 22, auto: false}}' |
   curl -sS -X PATCH http://localhost:8080/api/v1/accounts/default/robot-main \
     -H "Authorization: Bearer $TOKEN" \
     -H 'Content-Type: application/json' \
@@ -840,7 +842,7 @@ makes a key for `robot-main`; with a key of your own:
 
 ```console
 $ jq -n --rawfile key ./meshi-inspect \
-    '{inspection: {sshPrivateKey: $key, user: "meshi", port: 22, auto: true}}' |
+    '{inspection: {sshPrivateKey: $key, user: "meshi-inspect", port: 22, auto: true}}' |
   curl -sS -X PATCH http://localhost:8080/api/v1/accounts/default/robot-main \
     -H "Authorization: Bearer $TOKEN" \
     -H 'Content-Type: application/json' \
@@ -848,7 +850,7 @@ $ jq -n --rawfile key ./meshi-inspect \
 ```
 
 or name a Secret you created: `{"inspection": {"existingSecret":
-"robot-main-ssh", "user": "meshi"}}`. A patch of an account that has
+"robot-main-ssh", "user": "meshi-inspect"}}`. A patch of an account that has
 inspection already keeps the key you leave out: meshi makes a new key
 there only on request ([below](#a-new-key)). A key you paste, a Secret
 you name and `"sshPrivateKey": null` replace or remove the key meshi
@@ -1031,7 +1033,7 @@ and owned like `<name>-ssh`):
 
 ```console
 $ jq -n --rawfile pw ./ssh-password \
-    '{inspection: {password: ($pw | rtrimstr("\n")), user: "meshi", auto: true}}' |
+    '{inspection: {password: ($pw | rtrimstr("\n")), user: "meshi-inspect", auto: true}}' |
   curl -sS -X PATCH http://localhost:8080/api/v1/accounts/default/robot-main \
     -H "Authorization: Bearer $TOKEN" \
     -H 'Content-Type: application/json' \
@@ -1326,7 +1328,7 @@ spec:
   inspection:
     sshKeyRef:
       name: robot-main-ssh
-    user: meshi
+    user: meshi-inspect
 ```
 
 The SSH key Secret (`kubernetes.io/ssh-auth`, key `ssh-privatekey`)

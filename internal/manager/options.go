@@ -155,6 +155,10 @@ type Options struct {
 	// defaultTokens says that TokensDir is the default of a database, as no
 	// flag names it.
 	defaultTokens bool
+	// settingsFile is the file that named Database for a command
+	// (CompleteCommandFlags). Those are the service's settings, so what
+	// they do not have, the service does not have either.
+	settingsFile string
 	// skipNameValidation lets the tests run several managers in one
 	// process (controller names are unique per process).
 	skipNameValidation bool

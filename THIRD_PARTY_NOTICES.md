@@ -11,7 +11,9 @@ It contains the third-party material below, under its own licence. The
 Go modules in `go.mod` and the npm packages in `ui/package.json` keep
 their licences, which come with their sources; this file lists the
 material that is copied into meshi's own tree or whose notice the
-licence asks to be shown with the build.
+licence asks to be shown with the build. The packages and the archives of
+a release have the licences of those modules and npm packages as well, in
+the file `THIRD_PARTY_LICENSES`, which the build writes.
 
 ## SecLists
 

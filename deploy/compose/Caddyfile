@@ -1,0 +1,23 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# Caddy in front of meshi (compose.https.yaml). It gets a certificate for
+# the name from Let's Encrypt or ZeroSSL by itself, which needs the ports 80
+# and 443 open from the internet. Otherwise write one of these lines above
+# reverse_proxy:
+#
+#	tls /etc/caddy/cert.pem /etc/caddy/key.pem
+#
+# a certificate of your own: name both files in the volumes of caddy, as the
+# Caddyfile is there. They have to belong to root.
+#
+#	tls internal
+#
+# a certificate that Caddy signs itself, for a name that only your network
+# knows. Browsers have to trust Caddy's authority first, the file
+# /data/caddy/pki/authorities/local/root.crt in its container.
+
+{$MESHI_HOST} {
+	reverse_proxy meshi:8080
+}

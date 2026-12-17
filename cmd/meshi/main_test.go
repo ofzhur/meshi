@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -14,9 +15,13 @@ import (
 
 func TestRunFlags(t *testing.T) {
 	// Should meshi take a flag here that it must refuse, it does not go on
-	// to the tester's own cluster or database.
+	// to the tester's own cluster or database, nor to the meshi that a
+	// package has installed.
 	t.Setenv("KUBECONFIG", "/dev/null")
 	t.Setenv("MESHI_DATABASE", "")
+	before := settingsFile
+	settingsFile = filepath.Join(t.TempDir(), "meshi.env")
+	defer func() { settingsFile = before }()
 	for _, tc := range []struct {
 		name     string
 		args     []string
@@ -35,7 +40,7 @@ func TestRunFlags(t *testing.T) {
 		{"help explains the commands", []string{"-h"}, 0, "", "meshi help lists them"},
 		{"version as a command", []string{"version"}, 0, version.Version + "\n", ""},
 		{"a command after flags", []string{"--database=sqlite:meshi.db", "token", "show", "admin"}, 2, "", "The flags go after the command"},
-		{"a command without a database", []string{"token", "show", "admin"}, 2, "", "neither --database nor $MESHI_DATABASE names one. On Kubernetes, do the same with:\n  kubectl "},
+		{"a command without a database", []string{"token", "show", "admin"}, 2, "", "neither --database nor $MESHI_DATABASE nor /etc/meshi/meshi.env names one. On Kubernetes, do the same with:\n  kubectl "},
 		{"a command with a flag of the server", []string{"token", "show", "admin", "--leader-elect"}, 2, "", "flag provided but not defined: -leader-elect"},
 		{"bad option", []string{"--auth-mode=basic"}, 2, "", `--auth-mode "basic": use token or none`},
 		{"bad interval", []string{"--default-sync-interval=10s"}, 2, "", "--default-sync-interval 10s is shorter than 1m0s"},
