@@ -22,12 +22,14 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/ofzhur/ump/pkg/profile"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/apiserver"
 	"github.com/ofzhur/meshi/internal/auth/local/password"
 	"github.com/ofzhur/meshi/internal/controller"
+	"github.com/ofzhur/meshi/internal/osprofile"
 )
 
 // LeaderElectionID is the name of the Lease the replicas elect their
@@ -65,8 +67,8 @@ type Options struct {
 	DefaultNamespace string
 	// MultiNamespace has the UI show namespaces even while one is in use
 	// (GET /api/v1/info's multiNamespace). Without it, the UI shows them
-	// once meshi watches several namespaces or accounts and hosts are in
-	// several. It changes no permission and nothing meshi watches.
+	// once meshi watches several namespaces or accounts, hosts and OS
+	// profiles are in several. It changes no permission and nothing meshi watches.
 	MultiNamespace bool
 	// DefaultSyncInterval is an account's sync interval when it sets none.
 	DefaultSyncInterval time.Duration
@@ -74,6 +76,10 @@ type Options struct {
 	// once: an operation of one step is one step; operations of several
 	// steps may be under way between their steps in any number.
 	MaxConcurrentOperations int
+	// UmpStorage is the base URL of ump's storage, which publishes the OS
+	// profiles; empty: ump's own (profile.DefaultStorage). It is read
+	// without credentials, and has none in it.
+	UmpStorage string
 	// AuthMode is the API's authentication: "token" or "none".
 	AuthMode string
 	// TokensDir holds the token files admin and viewer (auth mode token).
@@ -157,9 +163,10 @@ func (o *Options) BindFlags(fs *flag.FlagSet) {
 	fs.StringVar(&o.LeaderElectionNamespace, "leader-election-namespace", o.LeaderElectionNamespace, "namespace of the leader election Lease (default: the pod's namespace)")
 	fs.Var((*listFlag)(&o.WatchNamespaces), "watch-namespaces", "comma-separated namespaces to watch (default: all)")
 	fs.StringVar(&o.DefaultNamespace, "default-namespace", o.DefaultNamespace, `namespace of new accounts that name none (default: "default", or the first of --watch-namespaces)`)
-	fs.BoolVar(&o.MultiNamespace, "multi-namespace", o.MultiNamespace, "show namespaces in the UI even while accounts and hosts are in one (default: only once they are in several)")
+	fs.BoolVar(&o.MultiNamespace, "multi-namespace", o.MultiNamespace, "show namespaces in the UI even while accounts, hosts and OS profiles are in one (default: only once they are in several)")
 	fs.DurationVar(&o.DefaultSyncInterval, "default-sync-interval", o.DefaultSyncInterval, "sync interval of accounts that set none (at least 1m)")
 	fs.IntVar(&o.MaxConcurrentOperations, "max-concurrent-operations", o.MaxConcurrentOperations, "host operation steps that run at once")
+	fs.StringVar(&o.UmpStorage, "ump-storage", o.UmpStorage, "base URL of ump's storage, which publishes the OS profiles, without credentials (default: "+profile.DefaultStorage+")")
 	fs.StringVar(&o.AuthMode, "auth-mode", o.AuthMode, "API authentication: token, or none (only behind an authenticating proxy)")
 	fs.StringVar(&o.TokensDir, "tokens-dir", o.TokensDir, "directory of the API token files admin and viewer (auth mode token); may be empty with --auth-config: no shared tokens")
 	fs.StringVar(&o.UIDir, "ui-dir", o.UIDir, "serve the UI from this directory instead of the embedded build (development)")
@@ -257,6 +264,11 @@ func (o Options) validate() error {
 	}
 	if o.MaxConcurrentOperations < 1 {
 		errs = append(errs, fmt.Errorf("--max-concurrent-operations %d: at least 1 operation must run at once", o.MaxConcurrentOperations))
+	}
+	if o.UmpStorage != "" {
+		if err := osprofile.CheckURL(o.UmpStorage); err != nil {
+			errs = append(errs, fmt.Errorf("--ump-storage: %w", err))
+		}
 	}
 	switch o.AuthMode {
 	case apiserver.AuthModeToken:

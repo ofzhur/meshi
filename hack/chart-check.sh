@@ -107,8 +107,9 @@ account() {
 step "what each value set must render"
 [[ $(count ClusterRole "$work/default.yaml") == 1 ]] || fail "default: want one ClusterRole"
 [[ $(count Secret "$work/default.yaml") == 1 ]] || fail "default: want the tokens Secret"
-[[ $(count CustomResourceDefinition "$work/default.yaml") == 5 ]] || fail "default: want five CRDs"
+[[ $(count CustomResourceDefinition "$work/default.yaml") == 6 ]] || fail "default: want six CRDs"
 grep -q 'helm.sh/resource-policy: keep' "$work/default.yaml" || fail "default: the CRDs must be kept on uninstall"
+has "  name: meshiosprofiles.infrastructure.cluster.x-k8s.io" "$work/default.yaml" || fail "default: want the CRD meshiosprofiles.infrastructure.cluster.x-k8s.io"
 for crd in meshiusers meshirolebindings meshisessions; do
 	has "  name: $crd.auth.meshi.zhurko.de" "$work/default.yaml" || fail "default: want the CRD $crd.auth.meshi.zhurko.de"
 done
@@ -141,6 +142,14 @@ grep -q -- '--auth-mode=none' "$work/auth-none.yaml" || fail "auth-none: want --
 if grep -q -- '--tokens-dir' "$work/auth-none.yaml"; then fail "auth-none: want no --tokens-dir"; fi
 [[ $(count ClusterRole "$work/watch-namespaces.yaml") == 0 ]] || fail "watch-namespaces: want no ClusterRole"
 [[ $(count Role "$work/watch-namespaces.yaml") == 3 ]] || fail "watch-namespaces: want a Role in each of 2 namespaces and the leader election's"
+# meshi's rules, in the ClusterRole and in the Role of each namespace.
+for rules in 'default 1' 'watch-namespaces 2'; do
+	read -r name want <<<"$rules"
+	for resources in '"meshiaccounts", "meshihosts", "meshiosprofiles"' '"meshiaccounts/status", "meshihosts/status", "meshiosprofiles/status"'; do
+		got=$(grep -cxF -- "    resources: [$resources]" "$work/$name.yaml" || true)
+		[[ $got == "$want" ]] || fail "$name: the rule for [$resources] is there $got times, want $want"
+	done
+done
 [[ $(count Secret "$work/watch-namespaces.yaml") == 0 ]] || fail "watch-namespaces: want no tokens Secret with existingSecret"
 grep -q -- '--watch-namespaces=infra,team-a' "$work/watch-namespaces.yaml" || fail "watch-namespaces: want --watch-namespaces=infra,team-a"
 for kind in Ingress ServiceMonitor PodDisruptionBudget NetworkPolicy; do
@@ -161,6 +170,7 @@ grep -A1 -x '    passwordRef:' "$work/cloud-main.yaml" | has '      name: cloud-
 has '    passwordToNewHostKey: true' "$work/cloud-main.yaml" || fail "full: want cloud-main's passwordToNewHostKey"
 if grep -q 'sshKeyRef' "$work/cloud-main.yaml"; then fail "full: want no sshKeyRef on cloud-main, which has a password only"; fi
 args "$work/full.yaml" >"$work/args"
+has '--ump-storage=https://storage.example.com/ump/dl' "$work/args" || fail "full: want --ump-storage with ump.storage"
 has "$want_hosts,meshi.example.com" "$work/args" || fail "full: want the Ingress host in --allowed-hosts"
 has '--multi-namespace' "$work/args" || fail "full: want --multi-namespace (multiNamespace)"
 
@@ -227,6 +237,9 @@ grep -q "get secret meshi-api-tokens -o jsonpath='{.data.admin}'" "$work/notes" 
 if grep -q 'WARNING' "$work/notes"; then fail "NOTES default: want no WARNING"; fi
 # One namespace: the inventory's; several: all.
 has '  kubectl get macct,mhost -n default' "$work/notes" || fail "NOTES default: want kubectl get in the namespace default"
+grep -q 'MeshiOSProfile (mosp)' "$work/notes" || fail "NOTES default: want MeshiOSProfile among the CRDs"
+notes "CRDs of one's own" --set crds.install=false
+grep -q 'without the CRD of MeshiOSProfile (mosp) meshi stops' "$work/notes" || fail "NOTES crds.install=false: want what a missing CRD does"
 notes "one watched namespace" --set 'watchNamespaces={infra}'
 has '  kubectl get macct,mhost -n infra' "$work/notes" || fail "NOTES one watched namespace: want kubectl get in infra"
 notes multiNamespace --set multiNamespace=true
@@ -279,6 +292,10 @@ refuse "/accounts/0/name" --set 'accounts[0].name=a-very-long-account-name-that-
 refuse "replicas" --set replicas=2
 refuse "/defaultSyncInterval" --set defaultSyncInterval=often
 refuse "/multiNamespace" --set multiNamespace=maybe
+refuse "/ump/storage" --set ump.storage=ftp://storage.example.com
+refuse "/ump/storage" --set ump.storage=https://ops@storage.example.com/dl
+refuse "/ump/storage" --set 'ump.storage=https://ops:12345/x@storage.example.com/dl'
+refuse "/ump/storage" --set 'ump.storage=https://storage.example.com/dl?a=b'
 refuse "api.auth.mode none makes every request to meshi's API port an admin's" --set api.auth.mode=none
 refuse "api.auth.mode none makes every request to meshi's API port an admin's" --set api.auth.mode=none --set networkPolicy.enabled=true
 refuse "api.auth.mode none makes every request to meshi's API port an admin's" --set api.auth.mode=none \
@@ -389,5 +406,8 @@ render "a wildcard Ingress host" --set ingress.enabled=true --set 'ingress.hosts
 has "$want_hosts" <(args "$work/out.yaml") || fail "a wildcard Ingress host: want it left out of --allowed-hosts"
 render "namespaces in the UI" --set multiNamespace=true
 has '--multi-namespace' <(args "$work/out.yaml") || fail "multiNamespace: want --multi-namespace"
+# What helm upgrade --reuse-values renders after a release without ump.
+render "values of a release before OS profiles" --set ump=null
+if grep -q -- '--ump-storage' <(args "$work/out.yaml"); then fail "ump=null: want no --ump-storage"; fi
 
 echo "chart-check: ok"

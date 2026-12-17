@@ -23,7 +23,9 @@ sign-in; this page has what protects it. To report a vulnerability, see
 | The reverse DNS entries of every server's addresses at the ISP | whoever holds `hosts.operate` and `hosts.update` in the host's namespace; the shared `admin` token; anyone who may patch `MeshiHost` objects |
 | SSH keys and passwords for inspection, which log in to the servers | meshi's ServiceAccount; anyone who can read Secrets in the account's namespace; for a password, also whoever runs the server an inspection reaches: anyone who may patch `meshihosts/status` and request an inspection can set a host's IPv4 address and recorded host key to a server of their own and receive the password ([SSH inspection](#ssh-inspection)) |
 | The inventory: addresses, prices, hardware with serial numbers, contract details | whoever holds `inventory.read` in the namespace; both shared tokens; anyone who may read `MeshiHost` objects |
+| OS profiles of your own: the users, the keys and the scripts run as root before the first boot that servers are to get (meshi installs none yet) | read whole by whoever holds `inventory.read` in the namespace, or may read `MeshiOSProfile` objects; written by whoever holds `accounts.write` there, the shared `admin` token, and anyone who may write `MeshiOSProfile` objects |
 | Outbound HTTPS to each account's API URL, outbound SSH to the hosts | whoever can create accounts or write their Secrets decides where to |
+| Outbound HTTPS to ump's storage | whoever sets meshi's flag `--ump-storage` decides where to; whoever can change that storage decides what the published OS profiles say |
 | Who may do what in meshi: users, role bindings, `auth.yaml` | user-admins (`access.manage`) through the API; anyone who may write `MeshiRoleBinding` or `MeshiUser` objects, or the ConfigMap `meshi-auth`, in `meshi-system` |
 | The session keyring, local users' password hashes, TOTP seeds and recovery code hashes | meshi's ServiceAccount; anyone who can read Secrets in `meshi-system` |
 | The audit log | your log pipeline, which collects meshi's stderr |
@@ -173,13 +175,13 @@ namespace ([Role bindings](authentication.md#role-bindings)).
 
 | Permission | Allows |
 |---|---|
-| `inventory.read` | read hosts, accounts (without credentials), the summary and the event stream |
+| `inventory.read` | read hosts, accounts (without credentials), OS profiles (whole, their userdata included), the summary and the event stream |
 | `hosts.operate` | host actions without `force`: refresh, inspect, power operations; every action needs it |
 | `hosts.update` | change a host: labels, settings, its price and date; archive and restore it; with `hosts.operate`, set the reverse DNS of its addresses (`set-rdns`) |
 | `accounts.sync` | start an account's sync |
 | `hosts.force` | operations on hosts a cluster machine has claimed (with `hosts.operate`) |
 | `hosts.delete` | delete hosts, archived ones too |
-| `accounts.write` | create, change and delete accounts, set and rotate their credentials |
+| `accounts.write` | create, change and delete accounts, set and rotate their credentials; create, change and delete OS profiles |
 | `access.read` | read users, bindings, sessions, identity providers and the settings |
 | `access.manage` | create and change users and bindings, reset credentials, end other people's sessions, run test sign-ins |
 
@@ -551,7 +553,7 @@ them where meshi's administrators cannot change them.
 | `keyring.created`, `keyring.rotated` | the keyring, with key IDs only |
 | `bootstrap.created`, `bootstrap.used`, `bootstrap.expired` | the first administrator's password |
 | `access.denied` | every `403`, and every `404` for a namespace the person cannot read |
-| `api.write` | every change to accounts and hosts, done or not; for a host action, its `action`, `force` and `params` in `details`; for a cancel, the operation's `id` and `action`; for an account, what it did to the inspection's key and password (`sshKey`: `set`, `generated`, `replaced`, `rotated`, `removed`; `password`: `set`, `replaced`, `removed`; never a value), and `account` when it is created with inspection settings |
+| `api.write` | every change to accounts, hosts and OS profiles, done or not (an allowed check of a profile, `?dryRun=true`, changes nothing and leaves none, and a profile's event does not hold its YAML); for a host action, its `action`, `force` and `params` in `details`; for a cancel, the operation's `id` and `action`; for an account, what it did to the inspection's key and password (`sshKey`: `set`, `generated`, `replaced`, `rotated`, `removed`; `password`: `set`, `replaced`, `removed`; never a value), and `account` when it is created with inspection settings |
 | `api.read` | every read, with `api.auth.audit.reads: true` only |
 | `operation.succeeded`, `operation.failed`, `operation.cancelled` | an operation on a host ended (`cancelled`: it was cancelled, or a waiting request was withdrawn), recorded by the host controller with the actor `meshi:host-controller` (kind `System`), never the requester, as a kubectl request's `requestedBy` is not checked. `details` has `action`, `operationID`, `requestedBy`, `force`, `params` as JSON, the `message` cut to 256 characters and, for an operation of several steps, the `step` it ended at and the `cleanup`'s result. Recorded exactly when the host's history gets the entry: not for meshi's own `refresh` and `inspect` that went through, and once for automatic failures that repeat. |
 
@@ -585,7 +587,7 @@ metric.
 | 10.2.1.4 invalid logical access attempts | `auth.login.failure`, `auth.mfa.failure`, `auth.token.failure`, `auth.session.failure`, `access.denied`, `session.mac_invalid`. Past the first 10 a minute per address, failures are recorded as a count with address and minute, which may not be detail enough for every assessor |
 | 10.2.1.5 changes to identification and authentication credentials | `user.*`, `binding.*`, `auth.password.*`, `auth.mfa.*`, `keyring.*`, `auth.tokens.changed`, `auth.config.loaded` |
 | 10.2.1.6 initialization, stopping or pausing of the audit logs | `audit.started`, `audit.stopping` |
-| 10.2.1.7 creation and deletion of system-level objects | accounts and hosts (`api.write`), users, bindings, the keyring |
+| 10.2.1.7 creation and deletion of system-level objects | accounts, hosts and OS profiles (`api.write`), users, bindings, the keyring |
 | 10.2.2 user, type of event, date and time, success or failure, origin, affected component | `actor`, `event`, `time`, `outcome`, `source`, `target` in every event |
 
 ## Behind an authenticating proxy
@@ -675,8 +677,8 @@ more:
 
 | API group | Resources | Verbs | Why |
 |---|---|---|---|
-| `infrastructure.cluster.x-k8s.io` | `meshiaccounts`, `meshihosts` | get, list, watch, create, update, patch, delete | The sync worker creates and updates hosts; the API creates, changes and deletes accounts and hosts. |
-| `infrastructure.cluster.x-k8s.io` | `meshiaccounts/status`, `meshihosts/status` | get, update, patch | Syncs, operations and inspections write status. |
+| `infrastructure.cluster.x-k8s.io` | `meshiaccounts`, `meshihosts`, `meshiosprofiles` | get, list, watch, create, update, patch, delete | The sync worker creates and updates hosts; the API creates, changes and deletes accounts, hosts and OS profiles. |
+| `infrastructure.cluster.x-k8s.io` | `meshiaccounts/status`, `meshihosts/status`, `meshiosprofiles/status` | get, update, patch | Syncs, operations, inspections and checks of profiles write status. |
 | `infrastructure.cluster.x-k8s.io` | `meshiaccounts/finalizers` | update | Making an account the owner of its hosts (owner references that block the account's deletion until they are gone). |
 | `""` | `secrets` | get, create, update, patch, delete | Read the credentials and SSH key Secrets the accounts name; create, rotate and delete the Secrets the API manages. |
 | `""`, `events.k8s.io` | `events` | create, patch | Events about accounts, hosts and operations, and about its leader election. |
@@ -702,9 +704,9 @@ meshi's ServiceAccount can read every Secret in the cluster. So:
 ### Restricting meshi to namespaces
 
 `--watch-namespaces=infra,team-a` makes meshi watch those namespaces
-only: accounts and hosts elsewhere are invisible to its controllers and
-its API. Keep accounts in few, dedicated namespaces, not in the
-namespaces of applications.
+only: accounts, hosts and OS profiles elsewhere are invisible to its
+controllers and its API. Keep accounts in few, dedicated namespaces, not
+in the namespaces of applications.
 
 The flag narrows what meshi looks at, not what its ServiceAccount may
 do: rights come from RBAC. To narrow those as well, grant meshi's rules
@@ -716,8 +718,8 @@ itself. The API, too, keeps to the watched namespaces: reads elsewhere
 find nothing, and changes, deletions, syncs and actions on objects there
 answer `404`. Role bindings narrow it further, per person.
 
-By default meshi keeps its accounts and hosts in one namespace
-(`--default-namespace`), and the UI leaves namespaces out while they
+By default meshi keeps its accounts, hosts and OS profiles in one
+namespace (`--default-namespace`), and the UI leaves namespaces out while they
 are all there ([install](install.md#one-namespace-or-several)). That
 is presentation only, not a boundary: meshi still watches every
 namespace, and an account that someone creates in another namespace
@@ -728,8 +730,8 @@ defaultNamespace: infra
 watchNamespaces: [infra]
 ```
 
-The chart then grants meshi's rules for accounts, hosts and Secrets
-with a Role in `infra` alone.
+The chart then grants meshi's rules for accounts, hosts, OS profiles
+and Secrets with a Role in `infra` alone.
 
 The chart grants these rights to the ServiceAccount it makes, or, with
 `serviceAccount.create: false`, to the one `serviceAccount.name` names;
@@ -744,12 +746,15 @@ such:
 | A user who may | can |
 |---|---|
 | `get`, `list` `meshihosts`, `meshiaccounts` | read the inventory and the accounts' settings (not their credentials) |
+| `get`, `list` `meshiosprofiles` | read the OS profiles of your own whole, their scripts included |
 | `patch`, `update` `meshihosts` | request any operation by annotating a host, power operations on claimed hosts included (with `force`) and `set-rdns`, past meshi's own permissions; archive a host, which takes it out of the counts and out of its account's ownership |
 | `patch` `meshihosts/status` | set or clear a host's address and recorded SSH host key: the next inspection goes to the server and key they choose, and for an account with a password it sends that server the password, without `passwordToNewHostKey` |
 | `patch` `meshiaccounts/status` | set an account's `status.ssh` to a public key of their own: the card and the API show it as the account's key until the account controller reads the key again (at the account's next reconcile; a paused account's only when it is changed or resumed). The API works the fingerprints out of that key itself, shows only a single key, and never marks one made by meshi that the account's annotation does not name, so the fingerprint shown is that of their key. Whoever puts that key into `authorized_keys` lets them in; [check a key against its Secret](accounts.md#2-authorize-it-on-the-servers) before you do. |
 | `create`, `update` `meshiaccounts` | make meshi read any Secret of the namespace by name (except meshi's own), use it as ISP credentials or as an SSH key or password, and inspect servers with it: as `passwordRef`, any Secret with a `password` key, whose value meshi sends in clear to the servers the account inspects (meshi refuses one that an account of the namespace names as its credentials); let the password go to servers whose host key meshi has not recorded (`passwordToNewHostKey`) |
 | `create`, `update` `secrets` in an account's namespace | change where meshi sends that account's requests ([the `url` setting](#the-url-setting-and-outbound-requests)) |
 | `delete` `meshiaccounts` | remove an account and all its hosts from the inventory |
+| `create`, `update` `meshiosprofiles` | write OS profiles for the hosts of the namespace: users with sudo, their keys, and scripts that run as root before the first boot. meshi installs none yet; give this right only to people who may log in to the namespace's servers as root |
+| `patch` `meshiosprofiles/status` | change what the lists show of a profile, such as whether it is valid, until meshi checks it again |
 | `get` `secrets` in `meshi-system` | read the API tokens, the keyring, password hashes, TOTP seeds and temporary passwords |
 | create pods or `pods/exec` in `meshi-system` | act as meshi's ServiceAccount |
 
@@ -764,7 +769,7 @@ metadata:
   name: meshi-inventory-reader
 rules:
   - apiGroups: ["infrastructure.cluster.x-k8s.io"]
-    resources: ["meshiaccounts", "meshihosts"]
+    resources: ["meshiaccounts", "meshihosts", "meshiosprofiles"]
     verbs: ["get", "list", "watch"]
 ```
 
@@ -881,12 +886,53 @@ meshi takes only an absolute `http` or `https` URL with a host. So:
   in watched namespaces to trusted people only.
 - Restrict meshi's outbound traffic to what it needs: DNS, the
   Kubernetes API, HTTPS to the ISP APIs (`robot-ws.your-server.de`,
-  `api.hetzner.cloud`) and to your identity providers, and SSH to your
-  servers' addresses on the inspection port. A NetworkPolicy matches
+  `api.hetzner.cloud`), to ump's storage (`ump.zhurko.de`) and to your
+  identity providers, and SSH to your servers' addresses on the
+  inspection port. A NetworkPolicy matches
   addresses, not host names; at the least, deny meshi the link-local
   range (169.254.0.0/16) and the cluster's and your internal networks'
   ranges other than the Kubernetes API (`networkPolicy.egress` in the
   chart).
+
+meshi also reads the published OS profiles from ump's storage, over
+HTTPS and without credentials
+([OS profiles](profiles.md#the-storage)). Its address is a flag
+(`--ump-storage`, `ump.storage` in the chart), never a setting of an
+account or a profile, so no one sets it through the API. It must not
+hold a user or a password: meshi does not start with a URL that has an
+`@` anywhere, and the error does not repeat such a URL. meshi sends
+nothing about your accounts or hosts there. What the storage answers, its
+published profiles and its errors, is shown to everyone who holds
+`inventory.read`.
+
+## OS profiles
+
+An OS profile decides who may log in to a server once it is installed,
+and what runs in it as root before its first boot
+([OS profiles](profiles.md)). meshi lists and checks profiles; it
+installs none yet. Still, treat them as what they are to become:
+
+- **Who writes them.** Changing a profile of your own needs
+  `accounts.write`, which `admin` holds and `operator` does not. With
+  kubectl it needs the right to write `meshiosprofiles`, and meshi's
+  roles do not count there.
+- **The published ones are ump's.** Whoever can change the storage
+  decides what they say. Use ump's storage or a mirror you control, and
+  over HTTPS: over plain `http` anyone on the way can change them.
+- **A profile cannot use up meshi's memory.** meshi reads the texts of
+  everyone who may write a profile, and the storage's, within
+  [limits](profiles.md#limits) on their size and form, and refuses the
+  others before it works on them.
+- **No secrets in a profile.** It is readable whole, scripts included,
+  with `inventory.read`, by both shared tokens and with the read-only
+  role above. It is an ordinary object, not a Secret: encryption at rest
+  for Secrets does not cover it. A private key among a user's `keys` is
+  refused, and neither the answer, the condition nor the log repeats it;
+  meshi does not look for secrets elsewhere in the text.
+- **Keys.** A profile names public keys only. meshi reads no file and
+  asks no SSH agent for one, whatever the profile says
+  ([keys of users](profiles.md#keys-of-users)).
+- **`Valid` is no approval.** It says that ump understands the profile.
 
 ## SSH inspection
 
@@ -1153,8 +1199,9 @@ files hold no inventory data. While sign-in sessions are off, the
 sign-in and administration routes answer `404`.
 
 meshi connects out to the Kubernetes API, to each account's ISP API
-(HTTPS), to hosts on the inspection port (SSH) when inspection is
-configured, and to your identity providers (HTTPS) when sign-in is on.
+(HTTPS), to ump's storage (HTTPS) for OS profiles, to hosts on the
+inspection port (SSH) when inspection is configured, and to your
+identity providers (HTTPS) when sign-in is on.
 
 ## Known limits
 
@@ -1256,6 +1303,8 @@ public issues.
   bindings, sessions, local users, identity providers, runbooks.
 - [ISP accounts](accounts.md): credentials, rotation, SSH inspection
   setup.
+- [OS profiles](profiles.md): the published ones and your own, the
+  storage.
 - [Installation](install.md): the chart, exposing the UI.
 - [REST API](api.md#authentication-and-roles): authentication and
   errors.

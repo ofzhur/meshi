@@ -84,6 +84,10 @@ spec:
             {{- end }}
             - --default-sync-interval={{ .Values.defaultSyncInterval }}
             - --max-concurrent-operations={{ .Values.maxConcurrentOperations }}
+            {{- /* helm upgrade --reuse-values keeps an older release's values, which have no ump */}}
+            {{- with (.Values.ump | default dict).storage }}
+            - --ump-storage={{ . }}
+            {{- end }}
             - --auth-mode={{ $auth.mode }}
             {{- if $tokens }}
             - --tokens-dir=/etc/meshi/tokens

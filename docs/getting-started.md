@@ -57,7 +57,9 @@ needs no Kubernetes is
 
   To keep it, without a cluster at hand, one small machine with
   [k3s](https://docs.k3s.io/quick-start) does. The cluster needs outbound HTTPS to Hetzner's APIs
-  (`robot-ws.your-server.de` for Robot, `api.hetzner.cloud` for Cloud).
+  (`robot-ws.your-server.de` for Robot, `api.hetzner.cloud` for Cloud),
+  and to ump's storage (`ump.zhurko.de`) for the published [OS
+  profiles](profiles.md).
 - **Helm 3.8 or later**, which installs charts from OCI registries.
 - **At least one Hetzner account with servers**: a Hetzner Cloud
   project, a Hetzner Robot account, or both. You create credentials for
@@ -88,12 +90,12 @@ $ cd meshi
 $ helm install meshi charts/meshi --namespace meshi-system --create-namespace
 ```
 
-The chart installs the CRDs `MeshiAccount` and `MeshiHost` (and the
-three CRDs of sign-in, which stay unused until you turn sign-in on),
-meshi's Deployment with its ServiceAccount and RBAC, the Service `meshi`
-(port 80 to the container's 8080), and the Secret `meshi-api-tokens`
-with a random token for each of the API's two roles, `admin` and
-`viewer`. [Installation](install.md) covers the chart's values,
+The chart installs the CRDs `MeshiAccount`, `MeshiHost` and
+`MeshiOSProfile` (and the three CRDs of sign-in, which stay unused until
+you turn sign-in on), meshi's Deployment with its ServiceAccount and
+RBAC, the Service `meshi` (port 80 to the container's 8080), and the
+Secret `meshi-api-tokens` with a random token for each of the API's two
+roles, `admin` and `viewer`. [Installation](install.md) covers the chart's values,
 upgrades, uninstalling and clusterctl.
 
 Wait until meshi runs:
@@ -101,10 +103,14 @@ Wait until meshi runs:
 ```console
 $ kubectl -n meshi-system rollout status deploy/meshi
 deployment "meshi" successfully rolled out
-$ kubectl get crd meshiaccounts.infrastructure.cluster.x-k8s.io meshihosts.infrastructure.cluster.x-k8s.io
-NAME                                            CREATED AT
-meshiaccounts.infrastructure.cluster.x-k8s.io   2026-12-12T10:00:00Z
-meshihosts.infrastructure.cluster.x-k8s.io      2026-12-12T10:00:00Z
+$ kubectl get crd -l cluster.x-k8s.io/provider=infrastructure-meshi
+NAME                                              CREATED AT
+meshiaccounts.infrastructure.cluster.x-k8s.io     2026-12-12T10:00:00Z
+meshihosts.infrastructure.cluster.x-k8s.io        2026-12-12T10:00:00Z
+meshiosprofiles.infrastructure.cluster.x-k8s.io   2026-12-12T10:00:00Z
+meshirolebindings.auth.meshi.zhurko.de            2026-12-12T10:00:00Z
+meshisessions.auth.meshi.zhurko.de                2026-12-12T10:00:00Z
+meshiusers.auth.meshi.zhurko.de                   2026-12-12T10:00:00Z
 ```
 
 The inventory is empty for now: `kubectl get macct,mhost -A` finds no
@@ -332,7 +338,8 @@ robot-main-2345679   db-01       robot-main   192.0.2.18     AX102       nbg1-dc
 ```
 
 `mhost` is the short name of `meshihosts`, `macct` of `meshiaccounts`;
-`kubectl get meshi` lists both kinds together.
+`kubectl get meshi` lists both kinds together, and the [OS
+profiles](profiles.md) of your own.
 
 Every host carries **system labels** that say what the server is, so
 label selectors find hosts by account, provider, server ID, kind,

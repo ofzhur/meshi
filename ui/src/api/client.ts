@@ -19,9 +19,14 @@ import type {
   LogoutAnswer,
   MfaAnswer,
   OperationAnswer,
+  OSProfile,
+  OSProfileCatalogue,
+  OSProfileCreate,
+  OSProfileList,
   PasswordChange,
   PolicyViolation,
   ProviderType,
+  PublishedProfileFile,
   RecoveryCodes,
   Session,
   SessionList,
@@ -400,6 +405,37 @@ export class ApiClient {
   /** Makes a new SSH key for the account in its Secret <name>-ssh. */
   newSSHKey(namespace: string, name: string) {
     return this.request<Account>('POST', `/accounts/${seg(namespace)}/${seg(name)}/ssh-key`);
+  }
+
+  /** The OS profiles of your own, of a namespace or of all. */
+  listOSProfiles(namespace?: string, signal?: AbortSignal) {
+    return this.request<OSProfileList>('GET', `/osprofiles${namespace ? `?namespace=${seg(namespace)}` : ''}`, undefined, signal);
+  }
+  createOSProfile(body: OSProfileCreate) {
+    return this.request<OSProfile>('POST', '/osprofiles', body);
+  }
+  /** Replaces a profile's YAML. */
+  patchOSProfile(namespace: string, name: string, yaml: string) {
+    return this.request<OSProfile>('PATCH', `/osprofiles/${seg(namespace)}/${seg(name)}`, { yaml });
+  }
+  deleteOSProfile(namespace: string, name: string) {
+    return this.request<void>('DELETE', `/osprofiles/${seg(namespace)}/${seg(name)}`);
+  }
+  /** What createOSProfile would leave, with ump's answer in valid; nothing is stored. */
+  checkNewOSProfile(body: OSProfileCreate) {
+    return this.request<OSProfile>('POST', '/osprofiles?dryRun=true', body);
+  }
+  /** What patchOSProfile would leave, with ump's answer in valid; nothing is stored. */
+  checkOSProfile(namespace: string, name: string, yaml: string) {
+    return this.request<OSProfile>('PATCH', `/osprofiles/${seg(namespace)}/${seg(name)}?dryRun=true`, { yaml });
+  }
+  /** The profiles ump's storage publishes; answers also when the storage cannot be read (error). */
+  osProfileCatalogue(signal?: AbortSignal) {
+    return this.request<OSProfileCatalogue>('GET', '/osprofile-catalogue', undefined, signal);
+  }
+  /** A published profile's file, its comments included. */
+  publishedProfile(name: string, signal?: AbortSignal) {
+    return this.request<PublishedProfileFile>('GET', `/osprofile-catalogue/${seg(name)}`, undefined, signal);
   }
 }
 

@@ -1,0 +1,10 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# Named users for the profiles' users field.
+users:
+  ump:
+    description: the administrator UMP provides
+    sudo: true
+    keys: [ump, local]

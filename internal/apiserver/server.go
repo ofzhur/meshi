@@ -34,10 +34,11 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/config"
 	"github.com/ofzhur/meshi/internal/auth/ratelimit"
 	"github.com/ofzhur/meshi/internal/auth/token"
+	"github.com/ofzhur/meshi/internal/osprofile"
 )
 
 // The API's needs of the Kubernetes API.
-// +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshiaccounts;meshihosts,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshiaccounts;meshihosts;meshiosprofiles,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;create;update;patch;delete
 
 // Defaults of Options.
@@ -120,26 +121,31 @@ type Options struct {
 	// api.write, api.read) and, for the Tokens and Throttle New makes,
 	// theirs. Nil records nothing.
 	Recorder audit.Recorder
-	// DefaultNamespace is the namespace of new accounts that name none.
+	// DefaultNamespace is the namespace of new accounts and OS profiles
+	// that name none.
 	DefaultNamespace string
 	// SystemNamespace is meshi's own namespace (--system-namespace),
 	// which holds its sign-in data. While auth.yaml sets publicURL, the
-	// API creates no accounts there, and Start logs a warning that names
-	// those that are. Empty: no such check.
+	// API creates no accounts and no OS profiles there, and Start logs a
+	// warning that names the accounts that are. Empty: no such check.
 	SystemNamespace string
 	// WatchNamespaces are the namespaces meshi watches (the manager's
-	// cache holds); empty: all. Accounts are created there only, and
-	// reads of other namespaces find nothing.
+	// cache holds); empty: all. Accounts and OS profiles are created
+	// there only, and reads of other namespaces find nothing.
 	WatchNamespaces []string
 	// MultiNamespace has Info say multiNamespace to every caller, so
 	// that the UI shows namespaces even while one is in use
 	// (--multi-namespace). Without it, Info says so when WatchNamespaces
-	// has several, or when the caller reads accounts or hosts in several.
+	// has several, or when the caller reads accounts, hosts or OS profiles
+	// in several.
 	// Presentation only: the API takes and answers namespaces either way.
 	MultiNamespace bool
 	// DefaultSyncInterval is an account's sync interval when it sets
 	// none (15m).
 	DefaultSyncInterval time.Duration
+	// Profiles reads the OS profiles ump's storage publishes; nil: a
+	// cache on ump's own storage.
+	Profiles *osprofile.Cache
 	// UI holds the web UI's build (index.html, assets/); nil serves a
 	// page saying the UI was not built.
 	UI fs.FS
@@ -236,8 +242,8 @@ type Server struct {
 	// started is set once Start runs.
 	started atomic.Bool
 
-	// inUse are the namespaces with accounts or hosts that Info found
-	// last, comma-separated, so that a change to several is logged once.
+	// inUse are the namespaces with accounts, hosts or OS profiles that
+	// Info found last, comma-separated, so that a change to several is logged once.
 	// inUseMu is held while Info reads them from the cache and logs.
 	inUseMu sync.Mutex
 	inUse   string
@@ -307,6 +313,13 @@ var apiRoutes = []route{
 	apiRoute(http.MethodDelete, "/api/v1/hosts/{namespace}/{name}/actions/{id}", authz.HostsOperate, func(s *Server) apiHandler { return s.handleCancelOperation }),
 	apiRoute(http.MethodPost, "/api/v1/hosts/{namespace}/{name}/archive", authz.HostsUpdate, func(s *Server) apiHandler { return s.handleArchiveHost }),
 	apiRoute(http.MethodDelete, "/api/v1/hosts/{namespace}/{name}/archive", authz.HostsUpdate, func(s *Server) apiHandler { return s.handleRestoreHost }),
+	apiRoute(http.MethodGet, "/api/v1/osprofiles", authz.InventoryRead, func(s *Server) apiHandler { return s.handleListOSProfiles }),
+	apiRoute(http.MethodPost, "/api/v1/osprofiles", authz.AccountsWrite, func(s *Server) apiHandler { return s.handleCreateOSProfile }),
+	apiRoute(http.MethodGet, "/api/v1/osprofiles/{namespace}/{name}", authz.InventoryRead, func(s *Server) apiHandler { return s.handleGetOSProfile }),
+	apiRoute(http.MethodPatch, "/api/v1/osprofiles/{namespace}/{name}", authz.AccountsWrite, func(s *Server) apiHandler { return s.handlePatchOSProfile }),
+	apiRoute(http.MethodDelete, "/api/v1/osprofiles/{namespace}/{name}", authz.AccountsWrite, func(s *Server) apiHandler { return s.handleDeleteOSProfile }),
+	apiRoute(http.MethodGet, "/api/v1/osprofile-catalogue", authz.InventoryRead, func(s *Server) apiHandler { return s.handleOSProfileCatalogue }),
+	apiRoute(http.MethodGet, "/api/v1/osprofile-catalogue/{name}", authz.InventoryRead, func(s *Server) apiHandler { return s.handlePublishedProfile }),
 	apiRoute(http.MethodGet, "/api/v1/events", authz.InventoryRead, func(s *Server) apiHandler { return s.handleEvents }),
 }
 
@@ -342,6 +355,9 @@ func New(opts Options) (*Server, error) {
 	if opts.DefaultSyncInterval <= 0 {
 		opts.DefaultSyncInterval = DefaultSyncInterval
 	}
+	if opts.Profiles == nil {
+		opts.Profiles = osprofile.New(osprofile.Options{})
+	}
 	if opts.Version == "" {
 		opts.Version = "dev"
 	}
@@ -349,7 +365,11 @@ func New(opts Options) (*Server, error) {
 		opts.Log = logr.Discard()
 	}
 	if len(opts.WatchNamespaces) > 0 {
-		opts.Client = watchedClient{Client: opts.Client, namespaces: opts.WatchNamespaces}
+		scope := watchedClient{Client: opts.Client, namespaces: opts.WatchNamespaces}
+		opts.Client = scope
+		if opts.APIReader != nil {
+			opts.APIReader = watchedReader{Reader: opts.APIReader, scope: scope}
+		}
 	}
 	proxies, err := ParseTrustedProxies(opts.TrustedProxies)
 	if err != nil {
@@ -556,7 +576,9 @@ func (s *Server) serveRoute(rt route) http.Handler {
 		if err != nil {
 			s.answer(rec, r, err)
 		}
-		s.recordRequest(r, p, start, rec.status, rec.reason, rec.details, err)
+		if !rec.skipAudit {
+			s.recordRequest(r, p, start, rec.status, rec.reason, rec.details, err)
+		}
 	})
 }
 
@@ -724,12 +746,14 @@ func isAuthPath(p string) bool { return p == "/auth" || strings.HasPrefix(p, "/a
 
 // statusRecorder remembers an answer's status for the log, and the
 // reason a person gave and the details of what was asked for the audit
-// event (setAuditReason, setAuditDetails).
+// event (setAuditReason, setAuditDetails), or that there is to be none
+// (setAuditSkipped).
 type statusRecorder struct {
 	http.ResponseWriter
-	status  int
-	reason  string
-	details map[string]string
+	status    int
+	reason    string
+	details   map[string]string
+	skipAudit bool
 }
 
 // recorderOf is the statusRecorder under w; nil when there is none.
@@ -769,6 +793,15 @@ func setAuditDetails(w http.ResponseWriter, details map[string]string) {
 	}
 	for k, v := range details {
 		rec.details[k] = v
+	}
+}
+
+// setAuditSkipped leaves the request out of the audit log's api.write and
+// api.read events: a check that writes nothing. A refused permission is
+// recorded (access.denied) all the same.
+func setAuditSkipped(w http.ResponseWriter) {
+	if rec := recorderOf(w); rec != nil {
+		rec.skipAudit = true
 	}
 }
 

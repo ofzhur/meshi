@@ -49,10 +49,10 @@ will never join one: see the [quick start](#quick-start).
   reset and set the reverse DNS of a server's addresses, from the UI,
   the API or a `kubectl annotate`. Every operation is recorded on the
   host with who asked, when, and how it went.
-- **Is Kubernetes-native.** Accounts and hosts are custom resources:
-  `kubectl get mhost` is the inventory table, labels select hosts, GitOps
-  creates accounts, RBAC and audit logs apply. There is no other
-  database.
+- **Is Kubernetes-native.** Accounts, hosts and your own OS profiles are
+  custom resources: `kubectl get mhost` is the inventory table, labels
+  select hosts, GitOps creates accounts, RBAC and audit logs apply. There
+  is no other database.
 - **Has a UI.** A fast, simple web UI to search, filter and sort hosts,
   see their hardware and provider details, label them, put them in
   maintenance and run operations; light and dark.
@@ -268,6 +268,7 @@ installs and how it fits GitOps.
 | [The Helm chart](docs/helm.md) | what the chart installs, CRDs and tokens across upgrades, accounts from values, GitOps ([values](charts/meshi/README.md)) |
 | [ISP accounts](docs/accounts.md) | Hetzner Robot and Cloud credentials, sync intervals, rate limits, SSH inspection |
 | [Hosts](docs/hosts.md) | the inventory, labels, maintenance, operations, kubectl |
+| [OS profiles](docs/profiles.md) | what servers are to become: ump's published profiles and your own |
 | [Web UI](docs/ui.md) | a tour of the UI, sign-in and administration included |
 | [REST API](docs/api.md) | the API the UI uses, for scripts and integrations |
 | [Resource reference](docs/reference.md) | every field, flag, audit event, metric and error code |
@@ -282,7 +283,7 @@ All of it is indexed in [docs/](docs/README.md).
 ## Repository
 
 ```
-api/v1alpha1/        MeshiAccount and MeshiHost (CRD types)
+api/v1alpha1/        MeshiAccount, MeshiHost and MeshiOSProfile (CRD types)
 api/auth/v1alpha1/   MeshiUser, MeshiRoleBinding and MeshiSession (CRD types)
 cmd/meshi/           the binary: controllers, API, UI
 internal/            controllers, ump adapter, SSH inspection, API server, sign-in

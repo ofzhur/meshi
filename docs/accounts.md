@@ -79,7 +79,7 @@ What meshi spends:
 | One refresh of a host | about 3: the server, its power and reset state, its rescue state |
 | The product catalog (hardware facts) | 1, at most once in 6 hours per account (again after meshi restarts, or after the account or its Secret changes) |
 | A power operation | about 3: read the power state, press the button or reset, read the power state again |
-| The reverse DNS entries | 1 for the account's whole list, read at the first refresh after meshi builds the account's provider and at the first read after a `set-rdns`; meshi keeps it in between, so other refreshes spend nothing on it |
+| The reverse DNS entries | 1 for the account's whole list, read at the first refresh once the list meshi has is 10 minutes old, and after a `set-rdns`; other refreshes spend nothing on it |
 | A `set-rdns` | 2 or 3: set or remove the entry (creating one takes a second request), read the account's list again |
 | An inspection | none (SSH to the server) |
 
@@ -309,7 +309,7 @@ interval and host labels. SSH inspection is on, with a key meshi makes
 and automatic inspection off ([SSH inspection](#1-generate-a-key));
 paste a key, name a Secret, choose a password, or turn it off. New
 accounts go into the default namespace (the manager's
-`--default-namespace`, `default` unless you set it). While all accounts and hosts are in that
+`--default-namespace`, `default` unless you set it). While all accounts, hosts and OS profiles are in that
 one namespace, the dialog asks for none; once you work with several,
 it has a namespace field ([one namespace or
 several](install.md#one-namespace-or-several)). The UI stores the

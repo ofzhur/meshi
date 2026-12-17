@@ -1,0 +1,29 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# An OS profile of your own with inline entries only: it names nothing of
+# ump's storage, so meshi checks it without one. The controller's tests and
+# hack/kind-test.sh apply it.
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+kind: MeshiOSProfile
+metadata:
+  name: inline
+spec:
+  yaml: |
+    description: Debian 13 for the web servers
+    os: debian-13
+    disks:
+      parts:
+        - {type: slice, target: [first], size: 1M, filesystem: bios}
+        - {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+        - {type: slice, target: [first], size: rest, filesystem: ext4, mountpoint: /}
+    users:
+      - name: ops
+        sudo: true
+        keys: [ump]
+    userdata:
+      - name: web
+        script: |
+          apt-get install -y --no-install-recommends nginx
+    firewall: {policy: drop, allow: [icmp, ssh, tcp/443]}

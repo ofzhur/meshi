@@ -1,0 +1,14 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# Named firewalls for the profiles' firewall field.
+firewalls:
+  default:
+    description: ICMP and SSH, nothing else
+    policy: drop
+    allow: [icmp, ssh]
+  web:
+    description: ICMP, SSH, HTTP and HTTPS
+    policy: drop
+    allow: [icmp, ssh, tcp/80, tcp/443]

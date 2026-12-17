@@ -27,7 +27,7 @@ wait for them:
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
-| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 5 of 12 [parts](#the-parts-in-order) done, the acquisition gate next |
+| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 6 of 12 [parts](#the-parts-in-order) done, the acquisition gate next |
 | [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on PostgreSQL or SQLite: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | soon; being designed |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
@@ -234,19 +234,19 @@ same under its card, without the version ([UI](ui.md#the-footer)).
 ### One namespace unless you want more
 
 Done. Finding hosts does not need namespaces, and most installations
-do not use them. meshi keeps accounts and hosts in one namespace by
+do not use them. meshi keeps accounts, hosts and OS profiles in one namespace by
 default, `defaultNamespace` (`default` unless you set it), and while
 they are all there the UI leaves namespaces out: no namespace
 switcher, no namespace field when adding an account, no namespace next
-to accounts and hosts, and role bindings made in the UI are for every
+to accounts, hosts and OS profiles, and role bindings made in the UI are for every
 namespace, also those added later ([installation](install.md#one-namespace-or-several),
 [UI](ui.md#one-namespace)).
 
 Several namespaces stay an option for those who separate teams or
 tenants, as Cluster API's own objects do. The UI shows them with
 `multiNamespace: true` (`--multi-namespace`), when `watchNamespaces`
-names several, or as soon as the accounts and hosts a person may read
-are in more than one namespace; meshi logs it when that happens.
+names several, or as soon as the accounts, hosts and OS profiles a person
+may read are in more than one namespace; meshi logs it when that happens.
 `GET /api/v1/info` reports it per person (`multiNamespace`). It is
 presentation only: meshi watches, and the API takes and checks,
 namespaces as before. To make the one namespace a boundary, watch only
@@ -264,9 +264,10 @@ Planned after the [inventory fixes](#first-inventory-fixes), before
 2](#step-2-provisioning). Reverse DNS, SSH with a password, the keys
 meshi generates ([a key meshi makes](#os-installs-without-a-cluster)),
 what an inspection records
-([acquisition](#acquisition-before-available)) and operations of
-several steps that survive restarts (below) are done; the rest is not
-built yet. Four changes to the inventory:
+([acquisition](#acquisition-before-available)), operations of several
+steps that survive restarts (below) and OS profiles
+([OS profiles](profiles.md)) are done; the rest is not built yet. Four
+changes to the inventory:
 
 - a host becomes `Available` only after meshi has examined the server
   itself, its **acquisition**: over SSH on its running system, or
@@ -300,13 +301,13 @@ disks. Those promises are rewritten together with the code, not before.
 | meshi's key on a server after a password login, where the account allows it | planned |
 | Acquisition through the rescue system, when a person asks for it | planned |
 | Rescue boots by meshi itself for hosts that are off, where the account allows it | planned |
-| OS profiles: ump's published ones and your own | planned |
+| OS profiles: ump's published ones and your own | done |
 | OS installs without a cluster: the install, the hold and its release, the record | planned |
 | Erasing the disks on release | planned |
 
-Everything ump adds for these parts is merged on its main branch, and no
-release of ump has it yet. The installs also need ump's rescue image
-from there, which is published as version 2026.12.16.
+Everything ump adds for these parts is in its release v0.11.0, which
+meshi uses. The installs also need ump's rescue image, which is
+published as version 2026.12.16.
 
 ### Acquisition before `Available`
 
@@ -504,18 +505,20 @@ What changes:
   restart exist now (`step`, `progress` and the checkpoint of
   `status.lastOperation`, [many steps](#acquisition-before-available));
   the installation will use them.
-- **OS profiles in meshi.** A UI that offers profiles needs them as
-  objects meshi lists, as `ump config os` lists ump's, so step 2's
-  question where your own profiles live ([open
-  questions](#open-questions)) has to be answered for this already.
+- **OS profiles in meshi.** Done ([OS profiles](profiles.md)): the UI
+  and the API list the profiles ump publishes, six of which meshi
+  offers (Ubuntu 26.04 and 24.04, Debian 13 and 12, NixOS 25.11, Arch
+  Linux), and profiles of your own, a kind of their own,
+  `MeshiOSProfile`. meshi checks yours with ump. Installing with them
+  comes with the install operation. Talos joins the offered ones once ump installs it.
 - **What meshi installed, and when.** Each host keeps a record of its
   installations: when, which profile and system, who asked, and the
   operation. The image fields the ISP reports matter less then.
 
 What ump adds for it: the installation library meshi can call, already
-on step 2's list. It is merged on ump's main branch, as `pkg/install`
-([ump](https://github.com/ofzhur/ump/blob/26d538b33e14ce1841291d57cf65607cb600aa86/docs/library.md#the-installation));
-the ump version meshi uses today does not have it yet.
+on step 2's list. It is `pkg/install`
+([ump](https://github.com/ofzhur/ump/blob/26d538b33e14ce1841291d57cf65607cb600aa86/docs/library.md#the-installation)),
+in the ump version meshi uses; meshi does not call it yet.
 The server must reach ump's storage for the installer and the image.
 
 ### Reverse DNS
@@ -540,12 +543,9 @@ at every refresh into `status.reverseDNS`, kept apart from
 - **Only what is safe to repeat runs again** after meshi stopped mid
   operation: an explicit list of actions, so that an action added later
   is never sent twice by mistake.
-
-Left for later: meshi's ump keeps Hetzner Robot's list of entries until
-a `set-rdns` or until meshi builds the account's provider again, so an
-entry changed in Robot's web interface shows late. A newer ump (merged,
-not yet released) reads the list again after 10 minutes; meshi takes it
-with its next ump version.
+- **An entry changed in Robot's web interface** shows at the first
+  refresh 10 minutes after meshi last read the account's list: meshi
+  keeps that list for 10 minutes.
 
 ### Open questions on acquisition and installs
 
@@ -991,9 +991,11 @@ Once the first targets work:
 - **Kubernetes for kubeadm**: containerd, kubelet and kubeadm in ump's
   images, one image per Kubernetes minor version, or installed by the
   cluster template at the first boot?
-- **OS profiles of your own**: where you keep them for meshi, in a
-  ConfigMap, inline in the machine template, or in a kind of their
-  own.
+- **OS profiles of your own** are a kind of their own,
+  `MeshiOSProfile`, and belong to a namespace
+  ([OS profiles](profiles.md#profiles-of-your-own)). Open: does a
+  machine template name one in its own namespace or in the inventory's?
+  That goes with claims across namespaces.
 - **Bootstrap data that does not stay on the disk**, served once per
   machine from a short-lived address, once Talos and cloud-init have
   been shown to fetch it that way.

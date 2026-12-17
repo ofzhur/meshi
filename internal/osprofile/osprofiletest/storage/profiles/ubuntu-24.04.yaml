@@ -1,0 +1,38 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# The profile for Ubuntu 24.04: what a server becomes with --profile
+# ubuntu-24.04. Every field is described in docs/profiles.md.
+name: ubuntu-24.04
+description: Ubuntu 24.04 on every disk as one linear volume group; the sudo user ump with your keys, no root over SSH; ICMP and SSH open, nothing else.
+
+os: ubuntu-24.04
+timezone: UTC
+
+kernel:
+  mitigations: false   # the CPU vulnerability mitigations (mitigations=off when false); they cost performance
+  ipv6: false          # IPv6 (ipv6.disable=1 when false); turn it on when the server needs it
+  extra: ""            # anything else for the kernel command line
+
+# a layout from layouts.yaml (lvm-linear, zfs), or an inline one
+disks: lvm-linear
+
+users: [ump]            # named users from users.yaml: ump is the administrator; or inline ones:
+  # - name: ops
+  #   sudo: true
+  #   groups: [adm]
+  #   keys: [ump]
+
+userdata: [ubuntu]      # named entries from userdata.yaml, run in order as root in the new system
+                        # before its first boot: packages, files, services; or inline:
+  # - name: web
+  #   script: |
+  #     apt-get install -y --no-install-recommends nginx
+
+# a firewall from firewalls.yaml (default, web), or an inline one ({policy: drop, allow: [icmp, ssh]})
+firewall: default
+
+network:
+  rename: true          # uniform interface names: ext01, ext02, ..., int01, ...
+  private: default      # a private network from networks.yaml; none for no address

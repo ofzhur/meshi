@@ -109,8 +109,8 @@ const (
 
 	// AccessDenied is every 403: permission, namespace, path.
 	AccessDenied = "access.denied"
-	// APIWrite is every write to accounts and hosts, successful or not:
-	// method, path, target, status.
+	// APIWrite is every write to accounts, hosts and OS profiles,
+	// successful or not: method, path, target, status.
 	APIWrite = "api.write"
 	// APIRead is every read, with audit.reads only.
 	APIRead = "api.read"

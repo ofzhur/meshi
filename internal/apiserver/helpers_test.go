@@ -20,9 +20,11 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -30,6 +32,7 @@ import (
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/auth/audit"
+	"github.com/ofzhur/meshi/internal/osprofile"
 )
 
 const (
@@ -110,6 +113,15 @@ func newEnvWith(t *testing.T, cfg envConfig, objs ...client.Object) *testEnv {
 			uid++
 			obj.SetUID(types.UID(fmt.Sprintf("uid-%d", uid)))
 			obj.SetCreationTimestamp(metav1.NewTime(t0))
+			// The fake client does not look for the name in a dry run.
+			if o := new(client.CreateOptions).ApplyOptions(opts); len(o.DryRun) > 0 {
+				there := obj.DeepCopyObject().(client.Object)
+				if err := c.Get(ctx, client.ObjectKeyFromObject(obj), there); err == nil {
+					return apierrors.NewAlreadyExists(schema.GroupResource{}, obj.GetName())
+				} else if !apierrors.IsNotFound(err) {
+					return err
+				}
+			}
 			return c.Create(ctx, obj, opts...)
 		},
 	}
@@ -129,7 +141,7 @@ func newEnvWith(t *testing.T, cfg envConfig, objs ...client.Object) *testEnv {
 	}
 	c := fake.NewClientBuilder().
 		WithScheme(testScheme(t)).
-		WithStatusSubresource(&v1alpha1.MeshiHost{}, &v1alpha1.MeshiAccount{}).
+		WithStatusSubresource(&v1alpha1.MeshiHost{}, &v1alpha1.MeshiAccount{}, &v1alpha1.MeshiOSProfile{}).
 		WithObjects(objs...).
 		WithInterceptorFuncs(funcs).
 		Build()
@@ -140,6 +152,8 @@ func newEnvWith(t *testing.T, cfg envConfig, objs ...client.Object) *testEnv {
 		Version:   "v0.1.0-test",
 		Recorder:  rec,
 		Log:       logs.logger(),
+		// nothing answers there: no test reads ump's storage
+		Profiles: osprofile.New(osprofile.Options{URL: "http://127.0.0.1:9"}),
 	}
 	if cfg.opts != nil {
 		cfg.opts(&opts)

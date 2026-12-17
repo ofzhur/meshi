@@ -6,13 +6,16 @@ package apiserver
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sort"
 	"strings"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
@@ -104,6 +107,57 @@ func TestWatchNamespacesWrites(t *testing.T) {
 	e.getHost("other", "cloud-other-1")
 	if err := c.Create(ctx, cloudAccount("default", "new")); err != nil {
 		t.Errorf("create in a watched namespace: %v", err)
+	}
+}
+
+// scopedReader is an API reader with the rights of Roles in one namespace.
+type scopedReader struct {
+	client.Reader
+	namespace string
+}
+
+func (r scopedReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if key.Namespace != r.namespace {
+		return apierrors.NewForbidden(schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "meshiosprofiles"}, key.Name,
+			fmt.Errorf("cannot get the resource in the namespace %q", key.Namespace))
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+// What the API reads past the cache in a namespace it does not watch is
+// not found either, whether meshi's RBAC reaches there or not.
+func TestWatchNamespacesPastTheCache(t *testing.T) {
+	for name, reader := range map[string]func(c client.Client) client.Reader{
+		"Roles":         func(c client.Client) client.Reader { return scopedReader{c, "default"} },
+		"a ClusterRole": func(c client.Client) client.Reader { return c },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnvWith(t, envConfig{opts: func(o *Options) {
+				o.WatchNamespaces = []string{"default"}
+				o.APIReader = reader(o.Client)
+			}}, ownProfile("default", "web"), ownProfile("other", "web"))
+			body := map[string]any{"yaml": webProfile + "# changed\n"}
+			const other = "/api/v1/osprofiles/other/web"
+			for _, rec := range []*httptest.ResponseRecorder{
+				e.admin(http.MethodGet, other, nil),
+				e.admin(http.MethodPatch, other, body),
+				e.admin(http.MethodPatch, other+"?dryRun=true", body),
+				e.admin(http.MethodDelete, other, nil),
+			} {
+				expectError(t, rec, http.StatusNotFound, CodeNotFound, "meshiosprofile other/web not found")
+			}
+			if p := e.getOSProfile("other", "web"); p.Spec.YAML != webProfile || p.DeletionTimestamp != nil {
+				t.Errorf("a profile in an unwatched namespace was changed: %+v", p)
+			}
+			if log := strings.Join(e.logs.all(), "\n"); strings.Contains(log, "API request failed") {
+				t.Errorf("the log has an error: %s", log)
+			}
+
+			// the watched namespace is read as before
+			const at = "/api/v1/osprofiles/default/web"
+			expectStatus(t, e.admin(http.MethodPatch, at, body), http.StatusOK)
+			expectStatus(t, e.admin(http.MethodDelete, at, nil), http.StatusNoContent)
+		})
 	}
 }
 

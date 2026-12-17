@@ -337,7 +337,7 @@ export function invalidateAccountOfHosts(qc: QueryClient): Promise<unknown> {
   return qc.invalidateQueries({ queryKey: qk.hostAll });
 }
 
-/** Reads the API's info again: an account added or deleted may add or take away a namespace. */
+/** Reads the API's info again: an account or an OS profile added or deleted may add or take away a namespace. */
 export function invalidateNamespaces(qc: QueryClient): Promise<unknown> {
   return qc.invalidateQueries({ queryKey: qk.infoAll });
 }

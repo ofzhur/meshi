@@ -105,6 +105,22 @@ func (c watchedClient) List(ctx context.Context, list client.ObjectList, opts ..
 	return c.Client.List(ctx, list, opts...)
 }
 
+// watchedReader is watchedClient for the reads past the cache: meshi's
+// RBAC may end at the namespaces it watches, and the API server then
+// forbids what is to be not found here. The API reads single objects that
+// way and lists none.
+type watchedReader struct {
+	client.Reader
+	scope watchedClient
+}
+
+func (r watchedReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if !r.scope.watched(key.Namespace) {
+		return r.scope.notFound(obj, key.Name)
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
 // readScope is what a list answers: the namespaces of its query where the
 // principal holds inventory.read (design section 4.5). all is true when
 // the list covers every namespace meshi watches; else it covers

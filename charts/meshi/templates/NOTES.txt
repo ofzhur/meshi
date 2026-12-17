@@ -17,12 +17,13 @@ Wait until it runs:
 
   kubectl -n {{ $ns }} rollout status deploy/{{ $fullname }}
 
-CRDs: {{ if .Values.crds.install }}MeshiAccount (macct) and MeshiHost (mhost), and MeshiUser (muser),
-MeshiRoleBinding (mrb) and MeshiSession (msess) of sign-in, installed and upgraded with
-the release{{ if .Values.crds.keep }}, and kept when it is uninstalled (delete them yourself to
-remove every account, host and user){{ end }}.{{ else }}not installed by the release (crds.install is false); apply
+CRDs: {{ if .Values.crds.install }}MeshiAccount (macct), MeshiHost (mhost) and MeshiOSProfile (mosp), and
+MeshiUser (muser), MeshiRoleBinding (mrb) and MeshiSession (msess) of sign-in, installed and
+upgraded with the release{{ if .Values.crds.keep }}, and kept when it is uninstalled (delete them yourself to
+remove every account, host, OS profile and user){{ end }}.{{ else }}not installed by the release (crds.install is false); apply
 charts/meshi/files/crds/*.yaml of this version yourself, on an upgrade before the release:
-with older CRDs the API refuses a host's own price and date and archiving (spec.price, spec.since,
+without the CRD of MeshiOSProfile (mosp) meshi stops two minutes after each start, and with
+older CRDs the API refuses a host's own price and date and archiving (spec.price, spec.since,
 spec.archive).{{ end }}
 
 {{- if and $token $auth.publicURL }}
