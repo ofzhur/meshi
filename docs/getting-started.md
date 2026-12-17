@@ -168,7 +168,12 @@ credential is an API token of that project.
    first part of every host name.
 4. Under **Credentials**, keep **Enter them** and paste the token into
    **API token**.
-5. Leave the other settings (description, sync interval, host labels,
+5. Untick **Acquire hosts before they are Available**. With it, meshi
+   logs in to each server and checks it before its host is `Available`,
+   and the hosts wait until the account's key is on the servers. This
+   tutorial does without; turn it on later in the account's edit dialog
+   ([acquisition](accounts.md#acquisition)).
+6. Leave the other settings (description, sync interval, host labels,
    SSH inspection) as they are, and choose **Add account**. SSH
    inspection is on with a key meshi makes, and inspects nothing until
    you ask: the account's card shows the key's public half for the
@@ -228,7 +233,9 @@ What happened:
    hardware (for a Cloud server, its server type's vCPUs, memory and
    disk). Once it went through, the host is `Available`: listed,
    described, and free to be given to a cluster when provisioning
-   arrives in step 2.
+   arrives in step 2. (With the account's acquisition on, it waits for
+   that first: [from a new account to Available
+   hosts](accounts.md#from-a-new-account-to-available-hosts).)
 
 From now on meshi lists the project every 15 minutes. A server you
 create appears as `Pending` and becomes `Available`; a server you
@@ -437,7 +444,8 @@ the host `Available` again.
 ## 9. Run a refresh and follow it
 
 An operation is anything that reads more of a server than the listing
-does, or changes it: `refresh`, `inspect`, and the power actions.
+does, or changes it: `refresh`, `inspect`, `acquire`, the power
+actions and a few more ([all of them](hosts.md#what-each-action-does)).
 `refresh` reads the server's details and hardware from the provider
 again; it only reads. On a Robot account it costs about three of the
 hour's 200 requests.
@@ -557,9 +565,10 @@ If you only tried meshi:
   clusterctl, and how clusters will be made from these hosts.
 - [ISP accounts](accounts.md): credentials per provider, rate limits
   and sync intervals, pausing, rotating credentials, SSH inspection for
-  exact hardware facts, accounts in GitOps.
+  exact hardware facts, acquisition, accounts in GitOps.
 - [Hosts](hosts.md): the inventory in depth, finding hosts,
-  maintenance, every operation, missing hosts, removing hosts.
+  maintenance, every operation, hosts that are not acquired, missing
+  hosts, removing hosts.
 - [Installation](install.md): the chart's values, exposing the UI
   through an Ingress or an authenticating proxy, upgrades, clusterctl.
 - [Security](security.md): tokens and roles, Kubernetes RBAC, where the

@@ -17,7 +17,8 @@ same namespace:
 - the **MeshiAccount**, which names the type and the Secret.
 
 This page covers each provider type's credentials and rate limits,
-creating and changing accounts, SSH inspection, and accounts in GitOps.
+creating and changing accounts, SSH inspection, acquisition, and
+accounts in GitOps.
 [Concepts](concepts.md) explains how accounts, hosts and syncs fit
 together; [the resource reference](reference.md) lists every field.
 
@@ -82,6 +83,7 @@ What meshi spends:
 | The reverse DNS entries | 1 for the account's whole list, read at the first refresh once the list meshi has is 10 minutes old, and after a `set-rdns`; other refreshes spend nothing on it |
 | A `set-rdns` | 2 or 3: set or remove the entry (creating one takes a second request), read the account's list again |
 | An inspection | none (SSH to the server) |
+| An acquisition | none (SSH to the server), or 1 for the product catalog when no refresh has read the server's hardware yet |
 
 A sync every `syncInterval` costs `(ready servers + 1) × 60 / interval
 in minutes` requests an hour. Keep syncs to about half of the budget, 100
@@ -109,16 +111,18 @@ keep Robot's status (`ready`) and show power `unknown`.
 **The first sync of a large account** also refreshes every new host,
 about 3 requests each. An account of 50 servers spends 51 requests on
 the listing and about 150 on refreshes, which is over the limit. A
-refresh that Robot refuses for the limit waits: its operation goes
-back to `Pending` and runs again 5 minutes later, and its host stays
-`Pending` until a refresh gets through. Expect a large account to
-need an hour or two before all its hosts are `Available`; start it with
-a long `syncInterval` (`1h`) so that the refreshes get the budget, and
-shorten it afterwards.
+refresh that Robot refuses for the limit waits: its operation goes back
+to `Pending` and runs again 5 minutes later, and its host stays
+`Pending` until a refresh gets through. Expect a large account to need
+an hour or two before all its hosts are `Available`, and longer with
+[acquisition](#acquisition) on, which takes its hosts in turns once
+their details were read; start it with a long `syncInterval` (`1h`) so
+that the refreshes get the budget, and shorten it afterwards.
 
 When a sync hits the limit, the account's `Synced` condition turns
 `False`, its hosts are left as they are, and meshi tries again in 5
-minutes. A refresh, power or `set-rdns` operation that hits it waits 5
+minutes. A refresh, power or `set-rdns` operation that hits it, or an
+`acquire` that has to ask the provider for the hardware, waits 5
 minutes (`Pending`) and runs again. See
 [troubleshooting](troubleshooting.md#rate-limits).
 
@@ -307,7 +311,10 @@ Open **Accounts → Add account**, choose the type, and fill in the name,
 the type's credentials and, if you like, a description, the sync
 interval and host labels. SSH inspection is on, with a key meshi makes
 and automatic inspection off ([SSH inspection](#1-generate-a-key));
-paste a key, name a Secret, choose a password, or turn it off. New
+paste a key, name a Secret, choose a password, or turn it off.
+[Acquisition](#acquisition) is on too: the account's hosts stay
+`Pending` until meshi looked at their servers ([from a new account to
+Available hosts](#from-a-new-account-to-available-hosts)). New
 accounts go into the default namespace (the manager's
 `--default-namespace`, `default` unless you set it). While all accounts, hosts and OS profiles are in that
 one namespace, the dialog asks for none; once you work with several,
@@ -349,7 +356,9 @@ $ rm robot-main.json
 ```
 
 The answer is `201` with the account. The API creates the Secret
-`robot-main-credentials` from `credentials`, then the account.
+`robot-main-credentials` from `credentials`, then the account. It turns
+the account's [acquisition](#acquisition) on unless the request says
+otherwise (`"acquisition": {"enabled": false}`).
 
 To use a Secret you created yourself, send `"existingSecret":
 "robot-main-credentials"` instead of `credentials`. Exactly one of the
@@ -372,6 +381,37 @@ yourself (`existingSecret`, or any account made with kubectl) is yours:
 meshi only reads it, never changes or deletes it, and the API refuses
 to rotate its credentials (`409`).
 
+### From a new account to Available hosts
+
+On an account added in the UI or through the API,
+[acquisition](#acquisition) is on: meshi logs in to each server and
+checks it before its host is `Available`. The first sync lists the
+servers, a refresh reads each one's details, and then the hosts wait,
+`Pending`, until meshi can log in. Do one of these:
+
+1. **Put the account's public key on the servers.** It is on the
+   account's card; add it to root's `authorized_keys` ([authorize
+   it](#2-authorize-it-on-the-servers)). This is the way to prefer.
+2. **Give the account a password** the servers take for root, and turn
+   `passwordToNewHostKey` on for servers whose host key meshi has not
+   recorded: meshi then sends the password to the first host key each
+   server presents ([a password instead of a
+   key](#a-password-instead-of-a-key-or-as-well) says what that
+   risks).
+
+   Then wait, or press **Acquire** on a host or on a selection to have
+   them at once. meshi acquires at most 2 hosts of an account at a
+   time. A host it could not log in to it tries again after an hour;
+   **Acquire** tries at once.
+3. **Accept the hosts as they are**, one by one, with a note that says
+   why ([accepting a host](hosts.md#accepting-a-host)).
+4. **Turn acquisition off** in the account's edit dialog. Every host
+   whose details were read is `Available` then, unseen.
+
+Accounts you write yourself, with kubectl, in git or in the chart's
+values, have acquisition off until their `spec.acquisition` turns it
+on: their hosts are `Available` once their details were read.
+
 ## Account settings
 
 | Field | Default | What it does |
@@ -381,6 +421,7 @@ to rotate its credentials (`409`).
 | `description` | | Free text for the operators, up to 1024 characters (characters, not bytes: `é` is one). |
 | `hostLabels` | | Labels put on every host of the account, for selecting hosts; at most 64. Keys under `meshi.zhurko.de` are meshi's own, and Kubernetes refuses them (`keys under meshi.zhurko.de are meshi's own`), as it refuses keys that are no label keys and values longer than 63 characters. A value with characters a label value may not hold (`has space`) passes kubectl, but the API refuses it and the sync worker does not put it on the hosts. The API refuses all of these, more than 64 entries included. |
 | `inspection` | | SSH inspection; see [below](#ssh-inspection). |
+| `acquisition` | off; on for accounts added in the UI or through the API | Whether meshi looks at each server before its host is `Available`; see [below](#acquisition). |
 
 A change to the spec starts a sync at once. Changes to `hostLabels`
 reach the hosts with that sync: new keys are set, and keys you removed
@@ -393,8 +434,8 @@ $ kubectl -n default patch macct robot-main --type merge \
 ```
 
 The same with the API (`PATCH` takes any of `description`, `paused`,
-`syncInterval`, `hostLabels`, `credentials`, `inspection`;
-`hostLabels` replaces the whole map):
+`syncInterval`, `hostLabels`, `credentials`, `inspection`,
+`acquisition`; `hostLabels` replaces the whole map):
 
 ```console
 $ curl -sS -X PATCH http://localhost:8080/api/v1/accounts/default/robot-main \
@@ -428,6 +469,9 @@ robot-main   hetzner-robot   12      True    True     11m         false    3d
   leaves them out),
   `status.capabilities` what the provider can do (`inventory`,
   `describe`, `power`, `hardware`, ...).
+- `status.acquisition.enabledSince`, with
+  [acquisition](#acquisition) on, is when a sync first brought all the
+  account's listed hosts in line with it.
 
 ```console
 $ kubectl -n default describe macct robot-main
@@ -468,7 +512,8 @@ $ kubectl -n default patch macct robot-main --type merge -p '{"spec": {"paused":
 While an account is paused:
 
 - no sync runs; `Synced` is `False` with the reason `Paused`;
-- its hosts stay as they are: nothing becomes `Missing`;
+- its hosts stay as they are: nothing becomes `Missing`, and no host
+  is acquired;
 - no operation starts: the API refuses new requests (`409`), and a
   request made by annotation stays `Pending` with a message saying the
   account is paused, until you resume it or [cancel
@@ -595,6 +640,9 @@ BIOS, and the network interfaces with their MAC addresses and speeds.
 Facts from an inspection (source `ssh`) take precedence over the
 provider's and are never replaced by a refresh.
 
+The settings of this section are those of every login of meshi's: an
+account's [acquisition](#acquisition) uses them too.
+
 ### 1. Generate a key
 
 meshi makes the key for an account you add in the UI or through the
@@ -667,15 +715,18 @@ $ kubectl -n default get macct robot-main -o jsonpath='{.status.ssh.publicKey}' 
 256 SHA256:Go0Lc+ji1AhDLyaxkv1CW6wioG6Sn60JT7bz69XSoCE meshi:default/robot-main (ED25519)
 ```
 
-The inspection does not need root: it reads files and runs commands
-that an ordinary user may read and run on common Linux systems, except
-the DMI serial numbers and the system UUID, which only root may read.
-For another user these stay empty, and the rest is read as usual
-([what an inspection runs](#what-an-inspection-runs)). A dedicated
-unprivileged user limits what the key can do if it ever leaks. (Should
-another fact come out empty for that user, a disk's serial number say,
-check what the user may read on that system.) To create the user on a
-server, with the public key from the account's card:
+The inspection does not need root: it reads files and runs commands that
+an ordinary user may read and run on common Linux systems, except the
+DMI serial numbers and the system UUID, which only root may read. For
+another user these stay empty, and the rest is read as usual ([what an
+inspection runs](#what-an-inspection-runs)). A dedicated unprivileged
+user limits what the key can do if it ever leaks. (Should another fact
+come out empty for that user, a disk's serial number say, check what the
+user may read on that system.) An [acquisition](#acquisition) is meant
+to log in as root: only root can ask the disks how they are and look for
+the BMC, so for another user the check of the disks' health is left out.
+The dedicated user is for accounts you only inspect. To create the user
+on a server, with the public key from the account's card:
 
 ```console
 # useradd -m -s /bin/sh meshi
@@ -825,31 +876,33 @@ account's, as for the key (`root` and `22` unless you set others).
   server's prompts. It answers one round of prompts; when a server asks
   again (a second factor), meshi gives no answer and the login fails.
 - **Only to a host key meshi knows.** meshi sends the password only to
-  a server whose host key an inspection has recorded ([host
-  keys](#host-keys)), after a login with the key, say. A server without
-  a recorded key gets no password: with a key, meshi tries the key
-  alone; with a password only, it does not connect at all, and the
+  a server whose host key an inspection or an acquisition has recorded
+  ([host keys](#host-keys)), after a login with the key, say. A server
+  without a recorded key gets no password: with a key, meshi tries the
+  key alone; with a password only, it does not connect at all, and the
   inspection fails with the reason `HostKeyUnknown` and a message that
-  names the setting below. A server whose key changed gets nothing, as
-  always. A recorded host key is only as trustworthy as the first
-  inspection that recorded it, a login with the key included: a fake
+  names the setting below (a host that waits for its acquisition keeps
+  waiting, with the same advice). A server whose key changed gets
+  nothing, as always. A recorded host key is only as trustworthy as the
+  first login that recorded it, one with the key included: a fake
   server can let any key in. Someone between meshi and the server at
   that first login has their host key recorded, and gets the password
-  at a later inspection by refusing the key. Before you give an account
+  at a later login by refusing the key. Before you give an account
   that has a key a password too, check the recorded fingerprints
   against the servers ([host keys](#host-keys)).
 - **`passwordToNewHostKey: true`** lets the password go to a new server
   as well: meshi trusts the first host key the server presents, and
   records it. That is a risk: someone between meshi and the server at
   that first connection gets the password, and with it every server of
-  the account that has it. Turn it on only where you trust the network
-  between meshi and the servers, and off again once their keys are
-  recorded.
+  the account that has it. With [acquisition](#acquisition) on, meshi
+  makes that first connection to each new host by itself. Turn it on
+  only where you trust the network between meshi and the servers, and
+  off again once their keys are recorded.
 - **A wrong password** fails the inspection with `the server refused the
   password` (reason `LoginRefused`); the message names the ways meshi
-  tried, never the password. The automatic inspection tries a host
-  again only after an hour, so a wrong password does not hammer the
-  server. Correct it and inspect on request.
+  tried, never the password. The automatic inspection and acquisition
+  try a host again only after an hour, so a wrong password does not
+  hammer the server. Correct it and inspect, or acquire, on request.
 
 **What a password cannot do that a key can.** A key in
 `authorized_keys` can be held to meshi's addresses (`from=`) and to
@@ -942,12 +995,18 @@ a refusal changes nothing.
   ([hosts](hosts.md#with-kubectl-annotate)).
 - **By itself**, with `auto: true`: meshi inspects every host of the
   account that is listed, on, has an IPv4 address, has had its details
-  read (it is not `Pending`), has no facts from an inspection yet, is
-  not archived, is not claimed by a cluster and has no operation request
-  waiting. A host whose inspection failed is not tried again by itself
-  within the hour. The account's syncs ask for these inspections, so
-  they start with the next sync (at once when you have just changed the
-  account).
+  read, has no facts from an inspection yet, is not archived, is not
+  claimed by a cluster, is not kept `Pending` by its acquisition and has
+  no operation request waiting. A host whose inspection failed is not
+  tried again by itself within the hour. The account's syncs ask for
+  these inspections, so they start with the next sync (at once when you
+  have just changed the account).
+
+`auto` governs inspections only. With the account's
+[acquisition](#acquisition) on, meshi logs in to each new host whatever
+`auto` says, and the host has its facts from that login; `auto` then
+has nothing left to inspect but the hosts that stayed `Available` when
+acquisition was turned on, and those someone accepted.
 
 A host without an IPv4 address cannot be inspected: meshi logs in at
 that address only.
@@ -1032,6 +1091,97 @@ needs kubectl 1.24 or newer, and you need `patch` on
 `meshihosts/status`. The trust model is described in
 [security](security.md#ssh-inspection).
 
+## Acquisition
+
+With an account's acquisition on, meshi looks at each of its servers
+before the host is `Available`: it logs in over SSH with the
+[inspection settings](#ssh-inspection) above, reads the hardware and
+the health of the disks, and compares them with what the provider says
+the server has. Until then the host is `Pending` and says what it waits
+for. How that looks on a host, what is checked, and what to do when a
+host does not get through is in [hosts](hosts.md#acquisition).
+
+```yaml
+spec:
+  acquisition:
+    enabled: true
+```
+
+| Account | Acquisition |
+|---|---|
+| added in the UI | on; the dialog's **Acquire hosts before they are Available** turns it off |
+| added through the API | on, unless the request has `"acquisition": {"enabled": false}` |
+| written with kubectl, in git or in the chart's values | off, unless it has `spec.acquisition` |
+| from before meshi had acquisitions | off, until somebody turns it on |
+
+`--acquisition-for-new-accounts=false` (Helm:
+`acquisition.enabledForNewAccounts: false`) turns the default for the
+UI and the API off.
+
+**Turning it on.** Hosts that are `Available` at that moment stay so.
+Every other host waits for its acquisition: those that are `Pending`,
+and those claimed, in maintenance, archived or missing once they are
+released, out of maintenance, restored or listed again. New hosts wait
+from the start.
+
+**Turning it off.** The hosts that waited, failed or were ruled out
+become `Available` with the sync that the change starts (on a paused
+account, once it is resumed). The records of the acquisitions stay.
+
+```console
+$ kubectl -n default patch macct robot-main --type merge -p '{"spec": {"acquisition": {"enabled": true}}}'
+```
+
+With the API, `{"acquisition": {"enabled": true}}` in a `PATCH`, and
+`null` removes the setting; in the UI, it is in the account's edit
+dialog. Both need `accounts.write`.
+
+**When meshi acquires by itself.** It asks for an acquisition of each
+host that waits and is listed, on, has an IPv4 address and has had its
+details read, once the account has a key, or a password it may send to
+that host. The host first seen longest ago comes first, at most 2 of an
+account at a time (`--max-automatic-operations-per-account`; Helm:
+`maxAutomaticOperationsPerAccount`), and all accounts together leave a
+worker free for people's requests, unless there is only one
+(`maxConcurrentOperations: 1`); the accounts take turns. A host whose
+acquisition failed is tried again after an hour, behind the hosts that
+wait for their first. One that is ruled out is not: ask for `acquire`
+when the server is put right, or accept the host.
+
+An account without inspection settings can have acquisition on: its
+hosts then wait until someone accepts them.
+
+### What an acquisition runs
+
+The script of [an inspection](#what-an-inspection-runs), with two more
+parts. It writes nothing on the server and installs nothing. Logged in
+as root, it also reads:
+
+- whether the server has a BMC: the entries of
+  `/sys/firmware/dmi/entries` and an IPMI device (`/dev/ipmi0` and its
+  like); where there is a device and `ipmitool` is installed,
+  `ipmitool lan print`, of which meshi keeps the MAC and the IP address
+  only,
+- the health of each disk, for at most 64 disks: `smartctl -n standby
+  -H -A`, or `nvme smart-log` for an NVMe drive where `smartctl` is
+  missing. It starts no self-test and wakes no disk from standby.
+
+It loads no kernel module. Each of these commands gets at most 10
+seconds, and no health check starts later than 60 seconds after the
+first. An acquisition takes at most 3 minutes from the connection to
+the end.
+
+Log in as root for it. Another user gets the same facts as from an
+inspection, the disks' health is not checked, and the host says so
+(`the login user is not root`); the number of disks and the memory are
+checked all the same. Install `smartmontools` (or `nvme-cli`) on the
+servers' images to have the disks checked: without them a disk's health
+is `unknown`, which rules nothing out.
+
+The outcome is in the host's condition `Acquired`, in
+`status.acquisition` and `status.lastOperation`, and, as for an
+inspection, in `status.inspection` and the condition `Inspected`.
+
 ## Accounts in GitOps
 
 A MeshiAccount is a plain custom resource and belongs in git like any
@@ -1096,16 +1246,22 @@ and an SSH password Secret (key `password`, named in
 meshi makes no key for an account in git; it shows the public half of
 yours in `status.ssh`.
 
+[Acquisition](#acquisition) is opt-in there: the default for new
+accounts is for those added in the UI or through the API only. Without
+`spec.acquisition` the hosts are `Available` once their details were
+read.
+
 - Rotation is a change in the secret manager. The operator updates the
   Secret, and meshi uses it from the next sync on.
 - An account that git manages is changed in git. Changes made in the UI
   or the API (pause, description, sync interval, host labels) to fields
   that git sets are undone by your GitOps tool when it next applies the
-  account. Sync now only sets an annotation that git does not hold.
-  **New key…** answers `409` for a key Secret of your own named
-  `<name>-ssh` (as `robot-main-ssh` above); for any other name it
-  points `sshKeyRef` at `<name>-ssh`, and your GitOps tool points it
-  back. Change the key in the secret manager instead.
+  account, and so is turning acquisition on or off there. Sync now only
+  sets an annotation that git does not hold. **New key…** answers `409`
+  for a key Secret of your own named `<name>-ssh` (as `robot-main-ssh`
+  above); for any other name it points `sshKeyRef` at `<name>-ssh`, and
+  your GitOps tool points it back. Change the key in the secret manager
+  instead.
 - Do not create such accounts with `credentials` in the API: the
   Secret it creates is meshi's, not your secret manager's.
 - Hosts are not in git: meshi creates them. Select them by the
@@ -1113,7 +1269,7 @@ yours in `status.ssh`.
 
 ## See also
 
-- [Hosts](hosts.md): the inventory, labels, operations.
+- [Hosts](hosts.md): the inventory, labels, operations, acquisition.
 - [Security](security.md): who can read the credentials, the `url`
   setting, the SSH trust model.
 - [Troubleshooting](troubleshooting.md): accounts that are not `Ready`

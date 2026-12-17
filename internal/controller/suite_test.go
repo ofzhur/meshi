@@ -40,7 +40,7 @@ import (
 	"github.com/ofzhur/meshi/internal/osprofile/osprofiletest"
 )
 
-// The envtest suite runs both reconcilers in a manager against a real
+// The envtest suite runs the reconcilers in a manager against a real
 // kube-apiserver and etcd (KUBEBUILDER_ASSETS, e.g. bin/k8s/1.34.1) and
 // fake Hetzner APIs. Set MESHI_TEST_LOG=1 to see the controllers' logs.
 
@@ -61,9 +61,10 @@ type testSuite struct {
 	storage *httptest.Server
 }
 
-// labelDirect marks the hosts and OS profiles the suite's manager does
-// not see (its cache leaves them out): a test drives a controller of its
-// own on them, called directly (directHost, directProfiles).
+// labelDirect marks the hosts, the accounts and the OS profiles the
+// suite's manager does not see (its cache leaves them out): a test drives
+// a controller of its own on them, called directly (directHost,
+// directProfiles), or a manager of its own.
 const labelDirect = "meshi-test/direct"
 
 func TestMain(m *testing.M) {
@@ -136,6 +137,7 @@ func startSuite() (*testSuite, error) {
 		Controller:             config.Controller{SkipNameValidation: &skip},
 		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
 			&v1alpha1.MeshiHost{}:      {Label: notDirect},
+			&v1alpha1.MeshiAccount{}:   {Label: notDirect},
 			&v1alpha1.MeshiOSProfile{}: {Label: notDirect},
 		}},
 	})

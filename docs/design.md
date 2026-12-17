@@ -68,7 +68,9 @@ that only the Secret sets: the API refuses ump's hidden settings),
 CRD enforces), `paused`, `description`, `hostLabels` (at most 64; the
 CRD refuses keys under `meshi.zhurko.de`), and optional `inspection`
 (an SSH key Secret, a password Secret or both, `passwordToNewHostKey`,
-user, port, `auto`). Both CRDs require `spec`.
+user, port, `auto`) and `acquisition` (`enabled`: the hosts are acquired
+before they are `Available`, [below](#acquisition)). Both CRDs require
+`spec`.
 
 Status: conditions `Ready` (credentials read, provider built, and the
 provider took the credentials: a listing refused with HTTP 401 makes it
@@ -78,13 +80,14 @@ False) and `Synced` (last listing went through), `observedGeneration`
 `lastSyncRequest`, `hosts`, `capabilities` (what ump says the provider
 can do), `ssh` (the public half of the key `sshKeyRef` names, its
 fingerprints, whether meshi made it, or why meshi cannot use it; never
-the private half). The annotation `meshi.zhurko.de/ssh-key`
-(`generated SHA256:...` or `given SHA256:...`), which the API writes
-with each key it puts into `<account>-ssh`, says who made that key.
-The condition reasons are constants in `internal/ispclient`
-(why a provider could not be built) and `internal/controller`
-(`convert.go`); [reference](reference.md#meshiaccount-conditions)
-lists them.
+the private half), `acquisition.enabledSince` (when a sync first brought
+every listed host in line with `spec.acquisition`). The annotation
+`meshi.zhurko.de/ssh-key` (`generated SHA256:...` or `given
+SHA256:...`), which the API writes with each key it puts into
+`<account>-ssh`, says who made that key. The condition reasons are
+constants in `internal/ispclient` (why a provider could not be built)
+and `internal/controller` (`convert.go`);
+[reference](reference.md#meshiaccount-conditions) lists them.
 
 ### MeshiHost (`mhost`)
 
@@ -115,25 +118,28 @@ annotation `meshi.zhurko.de/host-labels` (`AnnotationHostLabels`) so
 that it can remove those the account drops or gives an invalid value.
 Host selectors of step 2 match on these.
 
-Status (observed): `phase`, `provider` (type, serverName, kind,
-product, location, status, arch, labels), `addresses` (ipv4, ipv6),
-`reverseDNS` (`PTRRecord`: address, name; at most `MaxReverseDNS` =
-256; written by the host controller only, so the sync, which rewrites
-`addresses`, never drops it), `power`, `price` (decimal string), `hardware`, `details` (ump's describe
-sections as text), `firstSeen`, `lastSeen`, `detailsUpdated`,
-`lastOperation`, `inspection`, conditions `Listed`, `Described`,
-`Inspected`, and `history` (`HistoryEntry`, at most `MaxHistory` = 100,
-`AppendHistory` drops the oldest; written by the controllers only; the
-type is a pattern, not an enum, so later types need no CRD change).
-The account's listings keep `power` and
-`provider.status` current, except while a power operation of the host
-has just read the power (it is newer); one recorded as `Running` for
-longer than the operation timeout does not hold them.
+Status (observed): `phase`, `provider` (type, serverName, kind, product,
+location, status, arch, labels), `addresses` (ipv4, ipv6), `reverseDNS`
+(`PTRRecord`: address, name; at most `MaxReverseDNS` = 256; written by
+the host controller only, so the sync, which rewrites `addresses`, never
+drops it), `power`, `price` (decimal string), `hardware`, `details`
+(ump's describe sections as text), `firstSeen`, `lastSeen`,
+`detailsUpdated`, `lastOperation`, `inspection`, `acquisition` (the
+record of the host's acquisitions, [below](#acquisition)), conditions
+`Listed`, `Described`, `Inspected`, `Acquired`, and `history`
+(`HistoryEntry`, at most `MaxHistory` = 100, `AppendHistory` drops the
+oldest; written by the controllers only; the type is a pattern, not an
+enum, so later types need no CRD change). The account's listings keep
+`power` and `provider.status` current, except while a power operation of
+the host has just read the power (it is newer); one recorded as
+`Running` for longer than the operation timeout does not hold them.
 
 Phase (`ComputePhase`), the first that applies: `Archived`
 (spec.archive), `Missing` (the last successful listing did not have
 it, condition Listed=False), `Claimed` (consumerRef), `Maintenance`,
-`Pending` (details never read), `Available`.
+`Pending` (details never read, or condition Acquired=False),
+`Available`. A host without the condition `Acquired` counts as one whose
+account's acquisition is off.
 
 History: `setPhase` (in `internal/controller`) recomputes the phase
 inside a status patch's mutate and appends an `Archived`, `Restored` or
@@ -142,16 +148,18 @@ inside a status patch's mutate and appends an `Archived`, `Restored` or
 mutate decides from the object it gets: after a conflict it runs again
 on a fresh copy (`patchStatus` reads it into a new object), so an entry
 is never added twice. Operations that end add an `Operation` entry,
-except meshi's own successful `refresh` and `inspect`, and a failure of
-meshi's own `refresh` or `inspect` right after a failure of the same
-action asked by meshi, whatever its message (a server that never lets
-meshi in would fill the history). A history
-from an older meshi is seeded with `Discovered` (and `Missing`) at the
-controllers' first status write (every host is reconciled at start).
+except meshi's own successful `refresh` and `inspect`, its own `acquire`
+that was no longer due, and a failure of meshi's own `refresh`,
+`inspect` or `acquire` right after a failure of the same action asked by
+meshi, whatever its message (a server that never lets meshi in would
+fill the history). A history from an older meshi is seeded with
+`Discovered` (and `Missing`) at the controllers' first status write
+(every host is reconciled at start).
 
-Hardware precedence: `ssh` (inspection) > `api` (cloud server type) >
-`catalog` (Robot product catalog). A refresh never replaces facts of a
-higher source; an inspection replaces any.
+Hardware precedence: `ssh` (inspection, acquisition) > `api` (cloud
+server type) > `catalog` (Robot product catalog). A refresh never
+replaces facts of a higher source; an inspection or an acquisition
+replaces any.
 
 ### MeshiOSProfile (`mosp`)
 
@@ -232,12 +240,15 @@ reconciler, so a new key from the API shows at once. Then:
    labels, hostLabels, owner reference) and patch its status: provider
    info, addresses, power (from the machine's status: running -> on,
    off -> off, else unknown), price, lastSeen, firstSeen, Listed=True,
-   phase. hostLabels keys that are meshi's or invalid, and values that
+   Acquired ([acquisition](#acquisition)), phase.
+   hostLabels keys that are meshi's or invalid, and values that
    are not valid label values, are not applied (and removed where an
    earlier sync applied them). A host whose details were never read
    gets a `refresh` operation request (annotation) so the host
    controller reads them; with `inspection.auto`, a host that is due
    gets an `inspect` request ([auto inspection](#host-controller-meshihost-reconciler)).
+   Once all hosts are written, those whose acquisition is due get an
+   `acquire` request, as many as [the queue](#the-queue) admits.
    A host an operator deletes during the sync does not fail it; the
    next sync creates it again. An archived host gets its status
    (provider info, addresses, power, lastSeen, Listed=True) but no
@@ -249,9 +260,10 @@ reconciler, so a new key from the API shows at once. Then:
    with no NotListed event, and is not counted in HostsMissing). meshi
    never deletes it. A listing that says it left kinds of servers out
    (ump's `Partial`) marks none.
-6. Status: Synced=True, lastSyncTime, hosts, capabilities, and
-   `observedGeneration` the generation the sync started from: a spec
-   that changed during the sync is synced again at once.
+6. Status: Synced=True, lastSyncTime, hosts, capabilities,
+   `acquisition.enabledSince` (only once every host update went
+   through), and `observedGeneration` the generation the sync started
+   from: a spec that changed during the sync is synced again at once.
 
 ### Host controller (MeshiHost reconciler)
 
@@ -262,23 +274,27 @@ the number of operation steps that run at once).
 
 The actions are a table in `api/v1alpha1` (`LookupAction`): each
 action's permission of the API (`hosts.operate`, or `hosts.update` for
-one that changes a setting at the ISP), its provider capability and
-the parameters it takes, each with a check that may normalize the
-value, and its steps (`Steps`, each with a name and a time limit),
-cleanup steps (`CleanupSteps`) and, for several steps, a `Deadline`.
-Every action today has one step named after it, with the limit of 10
-minutes (`inspect`: 60 seconds). `ActionInfo.Check` holds the rules:
-step names of `^[a-z][a-z0-9-]*$`, at most 32 steps and 16 cleanup
-steps, a deadline exactly when there are several steps. An `OperationRequest` has `params`, a map of non-secret strings
-(`CheckParams`: at most `MaxParams` = 16, names `^[a-z][a-zA-Z0-9]{0,31}$`,
-values of at most 256 bytes of text, only those the action takes, the
-required ones present); `ParseOperationRequest` refuses a request whose
-parameters fail, so the API and the host controller check alike. The
-API checks the route's `hosts.operate`, then the parameters, then the
-action's own permission and `hosts.force` for `force` (`403`), and
-answers a problem with the parameters (`422`) only after those; its
-`api.write` event records the `action`, `force` and the checked
-`params`, also for a `403` of the action's permissions.
+one that changes a setting at the ISP, or takes a host as it is), its
+provider capability and the parameters it takes, each with a check that
+may normalize the value, and its steps (`Steps`, each with a name and a
+time limit), cleanup steps (`CleanupSteps`) and, for several steps, a
+`Deadline`; `Queued` marks an action whose requests by meshi itself are
+counted ([the queue](#the-queue)). Every action today has one step named
+after it, with the limit of 10 minutes (`inspect`: 60 seconds,
+`acquire`: 3 minutes, `accept`: 1 minute). `ActionInfo.Check` holds the
+rules: step names of `^[a-z][a-z0-9-]*$`, at most 32 steps and 16
+cleanup steps, a deadline exactly when there are several steps. An
+`OperationRequest` has `params`, a map of non-secret strings
+(`CheckParams`: at most `MaxParams` = 16, names
+`^[a-z][a-zA-Z0-9]{0,31}$`, values of at most 256 bytes of text, only
+those the action takes, the required ones present);
+`ParseOperationRequest` refuses a request whose parameters fail, so the
+API and the host controller check alike. The API checks the route's
+`hosts.operate`, then the parameters, then the action's own permission
+and `hosts.force` for `force` (`403`), and answers a problem with the
+parameters (`422`) only after those; its `api.write` event records the
+`action`, `force` and the checked `params`, also for a `403` of the
+action's permissions.
 
 - `refresh`: ump `Describe` -> `details`; ump `Hardware` -> `hardware`
   unless a higher source has it; `detailsUpdated`, Described condition.
@@ -299,6 +315,12 @@ answers a problem with the parameters (`422`) only after those; its
   they hold it; an answer that holds the password, in any letter case,
   is refused: the script's sections as sent and the facts as recorded
   (`inspect.Run`).
+- `acquire`: the login of `inspect`, with the script's acquisition
+  mode; `hardware`, `inspection` and the Inspected condition as
+  `inspect` writes them, then the checks, the record and the Acquired
+  condition ([acquisition](#acquisition)).
+- `accept` (param `note`): Acquired=True/Overridden and the record's
+  `override`; asks neither the server nor the provider anything.
 - `power-on`, `power-off` (ACPI), `power-off-hard`, `reboot` (ACPI),
   `reset` (hard): ump `Power`. Refused on a claimed host unless
   `force`. The host's power is read again after the action.
@@ -322,8 +344,8 @@ answers a problem with the parameters (`422`) only after those; its
   again (`Cache.Rebuild`), so the next refresh reads the list afresh.
 
 An operation that finds the architecture (a refresh's hardware, an
-inspection) sets the `meshi.zhurko.de/arch` label when the host has
-none.
+inspection, an acquisition) sets the `meshi.zhurko.de/arch` label when
+the host has none.
 
 Flow: parse the request (bad request: Failed with the parse error,
 annotation removed); if `status.lastOperation.id` is the request's and
@@ -333,9 +355,12 @@ with the message, then remove the annotation. Waits keep the request
 and set state Pending with a message saying why:
 
 - Paused accounts: the request waits (requeue in 1 minute) until the
-  account is resumed.
+  account is resumed. An `acquire` of meshi's own ends instead, with
+  `skipped: the account is paused`: waiting, it would hold a place in
+  [the queue](#the-queue) that all accounts share.
 - Rate limits: a `refresh`, power or `set-rdns` operation the provider
-  refuses for its rate limit (HTTP 429, Robot's `RATE_LIMIT_EXCEEDED`) goes back to
+  refuses for its rate limit (HTTP 429, Robot's `RATE_LIMIT_EXCEEDED`),
+  or an `acquire` that has to ask it for the hardware, goes back to
   Pending (`... hit the provider's rate limit (...): the operation runs
   again in 5m0s`) and runs again after 5 minutes. An action the
   provider accepted, where only waiting for it to finish failed
@@ -343,16 +368,16 @@ and set state Pending with a message saying why:
   and asks the operator to check the power first.
 
 A manager that stops mid-operation (a rolling upgrade, a lost leader
-lease, a crash), or cannot record the outcome, leaves the request and
-a `Running` lastOperation. When the request is taken up again (by the
-next leader, or after the failed write), the actions of an explicit
-allowlist (`repeatableActions`: `refresh`, `inspect`, `power-on`,
-`power-off`, `power-off-hard`, `set-rdns`) run again (a second run
-does no harm). Every other action, a `reboot`, a `reset` and any
-action added later unless it is put on the list, may have reached the
-provider already and is not sent again: it is recorded as Failed (`interrupted:
-meshi stopped or lost its connection to the API server while the
-reboot ran, ...`; startedAt kept) and removes the annotation.
+lease, a crash), or cannot record the outcome, leaves the request and a
+`Running` lastOperation. When the request is taken up again (by the next
+leader, or after the failed write), the actions of an explicit allowlist
+(`repeatableActions`: `refresh`, `inspect`, `acquire`, `accept`,
+`power-on`, `power-off`, `power-off-hard`, `set-rdns`) run again (a
+second run does no harm). Every other action, a `reboot`, a `reset` and
+any action added later unless it is put on the list, may have reached
+the provider already and is not sent again: it is recorded as Failed
+(`interrupted: meshi stopped or lost its connection to the API server
+while the reboot ran, ...`; startedAt kept) and removes the annotation.
 
 A request whose annotation is removed before it finished is closed:
 a Pending lastOperation becomes Failed (`cancelled: the request was
@@ -447,7 +472,9 @@ Auto inspection: when the account's inspection has `auto` set, the
 sync worker, at each sync, asks for an `inspect` of every host that
 is listed, on, has an IPv4 address, has had its details read, has no
 `ssh` hardware, is not archived, is not claimed, has no operation
-request, and whose last inspection did not fail within the hour.
+request, whose Acquired condition is not False (its acquisition reads
+the hardware too), and whose last inspection did not fail within the
+hour.
 
 Every reconcile also recomputes `status.phase` (the operators change
 `maintenance` and `archive`, step 2 sets `consumerRef`), records the
@@ -486,6 +513,10 @@ cut to 256 bytes, the makers' placeholders and all-zero or all-F UUIDs
 left out; the UUID is lower-cased and kept only in its usual form
 (8-4-4-4-12 hex digits). Timeout 60s. Parsers are pure functions,
 tested on recorded outputs (`internal/inspect/inspecttest/recordings`).
+The host controller refuses an answer whose facts take more than
+`MaxHardware` (256 KiB) as JSON: with more, the host's object could grow
+past what Kubernetes stores, and no write of its status would go
+through.
 
 The script has two modes. `ModeInspect`, the zero value and what
 `inspect` runs, sends `sh -s`. `ModeAcquire` sends `sh -s -- acquire`
@@ -518,9 +549,121 @@ BMC's MAC and IPv4 address are kept only as parsed values, never as
 the lines. `Result.Readings` says what the facts were read from:
 `Root`, `MemoryFrom` (`lsmem`, `meminfo` or `""`) and `DisksRead` (an
 `lsblk -J` section was parsed). Only inspections (source `ssh`) fill
-the new facts, so `mergeHardware`, `sourceRank` and `inspectionDue`
-are unchanged. The host controller's `inspect` runs `ModeInspect`; no
-action runs `ModeAcquire` yet.
+the new facts. The host controller's `inspect` runs `ModeInspect`, its
+`acquire` `ModeAcquire`.
+
+### Acquisition
+
+With `spec.acquisition.enabled` on its account, a host is `Available`
+only once meshi looked at the server, or a person accepted it
+([concepts](concepts.md#acquisition)). The gate is the condition
+`Acquired`: `ComputePhase` keeps a host `Pending` while it is there and
+False. A host without it computes as before meshi had acquisitions, so
+an upgrade changes no phase. The code is in
+`internal/controller/acquisition.go`, the types and the reasons in
+`api/v1alpha1/acquisition.go`.
+
+`status.acquisition` is the record: `expected` (the provider's memory
+and disks, never merged with what a login found; every refresh that
+reads the provider's hardware writes it), the last acquisition's
+`result`, `message`, `operationID`, `by` and `at`, its `checks`,
+`acquiredAt`, `failedAt`, `grandfatheredAt` and `override`. The
+condition says what holds now, the record what was found: turning
+acquisition off changes the condition only.
+
+#### Who writes the condition
+
+Always in the status patch that also recomputes the phase (`setPhase`),
+so nobody sees a host `Available` in between. Messages hold no times,
+counts or places in the queue, so a host that keeps waiting for the same
+thing is not written again.
+
+- **The sync** (`syncAcquired`), for every listed host, archived ones
+  too. Acquisition off: NotRequired. On, while the account has no
+  `status.acquisition.enabledSince`: a host without an acquisition (no
+  condition, or NotRequired) becomes Grandfathered when it computes
+  `Available`, else Waiting. On since: such a host becomes Waiting, and
+  a waiting host's message is kept current; every other reason stays.
+  The sync writes `enabledSince` only when all its host updates went
+  through, so one that stopped halfway is finished by the next, with
+  the rule of the switch. It clears `enabledSince` before it writes the
+  hosts when acquisition is off.
+- **The first refresh** of a host, in the write that records
+  `detailsUpdated`: Waiting, when the account has acquisition on.
+- **`acquire`**: InProgress with the operation's Running, over a False
+  condition only; an `Available` host stays so while a person's acquire
+  runs. At its end it reads the account again. With acquisition on, it
+  writes Acquired or RuledOut. With it off by then, it writes the record
+  all the same, and NotRequired over a False condition only: were an
+  `Available` host NotRequired before a sync saw acquisition off, it
+  would wait once acquisition is on again. Every end without success (an error, the time
+  limit, an interruption, a cancel) writes `failedAt`, and Failed over a
+  False condition.
+- **`accept`**: Overridden. `inspect` never changes the condition.
+
+#### The checks
+
+Functions over what the login found, what it was read from
+(`inspect.Readings`) and `expected` (`acquisitionChecks`); a further
+check is a further function, and the record keeps checks by name. A host
+is ruled out only by a check that failed; one that cannot tell is
+`notChecked` and says why.
+
+- `diskHealth`: a disk whose health is `failed` fails it. Not checked
+  without root.
+- `diskCount`: fewer disks than the provider names fail it, when the
+  disks were read; more are fine.
+- `memory`: less than 95% of the provider's fails it when `lsmem`
+  counted it. `MemTotal` leaves out what the kernel keeps for itself,
+  more than a twentieth on small servers, so too little there is
+  `notChecked`.
+
+An `acquire` asks the provider only when the host has no `expected` yet
+(one call, after the login; a rate limit has it wait like a refresh).
+Without hardware from the provider, the last two are `notChecked`.
+
+#### The queue
+
+meshi asks for acquisitions itself (`acquisitionQueue.admit` in
+`internal/controller/acquisition_queue.go`), on hosts that are due
+(`notDue`): Waiting, or Failed with `failedAt` an hour ago
+(`AcquisitionRetry`), listed, on, with an IPv4 address and details read,
+neither archived, claimed nor in maintenance, no operation under way,
+the account not paused and with settings that can log in to that host.
+A host that is not admitted carries no request: its place in the queue
+is nowhere but in the order below, worked out from the hosts each time.
+
+- **The bounds.** At most `--max-automatic-operations-per-account` hosts
+  of an account have a request of meshi's for a `Queued` action, and at
+  most one fewer than `--max-concurrent-operations` over all accounts,
+  so that a person's request finds a worker, but at least one: with a
+  single worker, a person's request can wait for an acquisition to end.
+- **The order.** A free place goes to the account with the fewest hosts
+  under way, then to the one whose last turn is longest ago, so that an
+  account whose hosts all fail keeps no other out. Within an account,
+  the hosts that wait for their first acquisition go first, the oldest
+  `firstSeen` first, then the name; then those whose last one failed,
+  the oldest `failedAt` first.
+- **When.** The sync admits hosts after it wrote them all. The host
+  controller does when an acquisition that meshi asked for ends
+  (`admitNext`), and when the request of one was withdrawn or its host
+  deleted (`admitLeft`). Each admits for every account, from the cache
+  and without a call to the ISP. A request that cannot be written leaves
+  its account out until the next time; the others go on.
+- **One queue.** The syncs and the host controller's workers share one
+  queue (`Options.queue`), which admits one at a time. The cache may lack
+  what they have just written, so the queue keeps in memory the requests
+  it wrote and the operations that ended. It drops an end once the cache
+  shows it, and reads a host from the API server when the cache does not
+  show the host's request, and when writing the request gave an error:
+  it may be there, with only the answer lost. So the bounds hold
+  whatever the cache shows. After a restart the requests on the hosts
+  say what is under way; only the accounts' turns start over.
+
+Before it runs, meshi's own `acquire` checks on the host's fresh copy
+that it is still due; when it is not (claimed, in maintenance,
+acquisition off, its account paused), it ends Succeeded with `skipped:
+<why>`, without a login and without a history entry.
 
 ### OS profiles
 
@@ -764,11 +907,12 @@ HMAC under the keyring's `audit-name` subkey.
 The host controller records how operations ended (`operation.succeeded`,
 `operation.failed`, `operation.cancelled`) through the recorder the
 manager passes it (`controller.Options.Audit`; a no-op when nil), as
-`audit.SystemActor("host-controller")`, with no source or request ID.
-It records one exactly when the host's history gets the operation's
-entry (`recordOperation`): none for meshi's own successful refreshes
-and inspections, none for an automatic failure that repeats the one
-before (`automaticFailure`: any action meshi asked for itself).
+`audit.SystemActor("host-controller")`, with no source or request ID. It
+records one exactly when the host's history gets the operation's entry
+(`recordOperation`): none for meshi's own successful refreshes and
+inspections and its skipped acquisitions, none for an automatic failure
+that repeats the one before (`automaticFailure`: any action meshi asked
+for itself).
 
 ## Flags (`meshi`)
 
@@ -784,6 +928,8 @@ before (`automaticFailure`: any action meshi asked for itself).
 | `--multi-namespace` | false | the UI shows namespaces even while accounts, hosts and OS profiles are in one; without it, only once they are in several or `--watch-namespaces` names several |
 | `--default-sync-interval` | `15m` | an account's syncInterval when it sets none |
 | `--max-concurrent-operations` | `4` | host operation steps that run at once |
+| `--max-automatic-operations-per-account` | `2` | hosts of an account meshi acquires by itself at once, at least 1 ([the queue](#the-queue)) |
+| `--acquisition-for-new-accounts` | true | accounts created through the API or in the UI that do not say have `spec.acquisition.enabled`; not those of kubectl or the chart |
 | `--ump-storage` | `https://ump.zhurko.de/dl` | base URL of ump's storage, where the published OS profiles are read; `http` or `https`, without an `@` (a user or a password), `?` or `#` |
 | `--auth-mode` | `token` | `token` or `none` |
 | `--tokens-dir` | `/etc/meshi/tokens` | files `admin` and `viewer`; may be empty with `--auth-config`: no shared tokens |

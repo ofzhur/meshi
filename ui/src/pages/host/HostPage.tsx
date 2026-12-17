@@ -19,6 +19,7 @@ import { AccountLink } from '../../components/AccountLink';
 import { hostTitle, showsObjectName } from '../../lib/host';
 import { hostsListPath, useMultiNamespace, useNamespace, withNamespace } from '../../lib/namespace';
 import { ACTION_LABEL, ACTION_PERMISSION, stepsActive } from '../../lib/status';
+import { AcquisitionPanel } from './AcquisitionPanel';
 import { ArchivedBanner, ArchivePanel } from './ArchivePanels';
 import { HistoryPanel } from './HistoryPanel';
 import { HostActions } from './HostActions';
@@ -145,7 +146,7 @@ function HostView({ host }: { host: HostDetail }) {
               <h1 ref={titleRef} tabIndex={-1} className="truncate text-xl font-semibold tracking-tight focus:outline-none">
                 {title}
               </h1>
-              <PhaseBadge phase={host.phase} />
+              <PhaseBadge phase={host.phase} acquisition={host.acquisition} />
               <PowerBadge power={host.power} />
               <StatusBadges host={host} />
               {readOnly && <ReadOnlyBadge what="hosts" namespace={host.namespace} />}
@@ -196,6 +197,7 @@ function HostView({ host }: { host: HostDetail }) {
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="space-y-4 lg:col-span-2">
           <HardwarePanel host={host} />
+          <AcquisitionPanel host={host} canOperate={canOperate} canUpdate={canUpdate} />
           <ProviderDetailsPanel host={host} />
           <HistoryPanel host={host} />
           <ConditionsPanel host={host} />

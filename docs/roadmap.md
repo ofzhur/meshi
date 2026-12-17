@@ -27,7 +27,7 @@ wait for them:
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
-| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 6 of 12 [parts](#the-parts-in-order) done, the acquisition gate next |
+| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 7 of 12 [parts](#the-parts-in-order) done, the latest of them acquisition through the running system and the OS profiles |
 | [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on PostgreSQL or SQLite: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | soon; being designed |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
@@ -57,10 +57,12 @@ them. [Design](design.md) describes how.
 - **The sync worker.** Lists every account each `syncInterval` (15
   minutes by default), at once on request (Sync now, the
   `sync-requested` annotation) or after a change to the account; backs
-  off after errors and for 5 minutes after a rate limit; at most two
-  ISP calls of one account at a time; accounts can be paused. New
-  servers appear as `Pending` and become `Available` once their details
-  are read; servers that are gone become `Missing` and are never
+  off after errors and for 5 minutes after a rate limit; at most two ISP
+  calls of one account at a time; accounts can be paused. New servers
+  appear as `Pending` and become `Available` once their details are read
+  (and, where the account has
+  [acquisition](#acquisition-before-available) on, once they are
+  acquired); servers that are gone become `Missing` and are never
   deleted by meshi.
 - **Hardware facts.** From Hetzner Robot's product catalog, from
   Hetzner Cloud's server types, and from an SSH inspection with a key
@@ -263,17 +265,18 @@ Planned after the [inventory fixes](#first-inventory-fixes), before
 [secrets in Vault](#then-secrets-in-vault) and [step
 2](#step-2-provisioning). Reverse DNS, SSH with a password, the keys
 meshi generates ([a key meshi makes](#os-installs-without-a-cluster)),
-what an inspection records
+what an inspection records, acquisition through the running system
 ([acquisition](#acquisition-before-available)), operations of several
 steps that survive restarts (below) and OS profiles
 ([OS profiles](profiles.md)) are done; the rest is not built yet. Four
 changes to the inventory:
 
 - a host becomes `Available` only after meshi has examined the server
-  itself, its **acquisition**: over SSH on its running system, or
-  through the ISP's rescue system where a person asks for it or the
-  account allows it. An account can keep today's way, where every host
-  nobody holds is `Available`;
+  itself, its **acquisition**: over SSH on its running system (done:
+  [acquisition](#acquisition-before-available)), or through the ISP's
+  rescue system where a person asks for it or the account allows it. An
+  account can keep the way before that, where every host nobody holds is
+  `Available`;
 - SSH with a **user and a password**, besides a key, for that
   examination (done: [SSH with a password](#ssh-with-a-password));
 - **installing an operating system** on a host from the UI or the API,
@@ -297,7 +300,7 @@ disks. Those promises are rewritten together with the code, not before.
 | Keys meshi generates | done |
 | What an inspection records: the maker, model and serial numbers, the firmware, the disks' identities | done |
 | Operations of several steps that survive restarts | done |
-| The acquisition gate, through the running system | next |
+| The acquisition gate, through the running system | done |
 | meshi's key on a server after a password login, where the account allows it | planned |
 | Acquisition through the rescue system, when a person asks for it | planned |
 | Rescue boots by meshi itself for hosts that are off, where the account allows it | planned |
@@ -311,10 +314,11 @@ published as version 2026.12.16.
 
 ### Acquisition before `Available`
 
-Today a host is `Available` once it is listed, not in maintenance, not
-claimed, and one `refresh` has read its details from the ISP
-([phases](concepts.md#phases)). The sync worker asks for that `refresh`
-itself when it creates a host, so a new account's servers are
+Done through the running system; the rescue system is still to come.
+Without acquisition, a host is `Available` once it is listed, not in
+maintenance, not claimed, and one `refresh` has read its details from
+the ISP ([phases](concepts.md#phases)). The sync worker asks for that
+`refresh` itself when it creates a host, so a new account's servers are
 `Available` within minutes, and nobody has logged in to any of them
 ([requests meshi makes by itself](concepts.md#requests-meshi-makes-by-itself)).
 The `inspect` operation logs in to the running system over SSH with the
@@ -326,18 +330,22 @@ inspection](accounts.md#ssh-inspection)).
 
 What changes:
 
-- **A gate.** A host is `Available` only once it is acquired: meshi has
-  logged in to the server, recorded its hardware and its host key, and
-  found nothing that rules it out. Until then it stays `Pending`, with a
-  condition that says why. Step 2 claims only `Available` hosts, so this gate
-  decides what clusters get.
-- **A setting.** Acquisition first, or today's way, where every
-  described host that nobody has claimed and that is not in maintenance
-  is `Available`. Maintenance stays the way to keep a single host out.
-  The setting is per account, and an account without it keeps today's
-  way; accounts added through the UI or the API start with it on.
-- **Through the running system.** meshi logs in as root with the
-  account's key or password, as `inspect` does, without a restart. This
+- **A gate.** Done. A host is `Available` only once it is acquired:
+  meshi has logged in to the server, recorded its hardware and its host
+  key, and found nothing that rules it out, or a person accepted the
+  host as it is. Until then it stays `Pending`, with a condition that
+  says why ([acquisition of a host](hosts.md#acquisition)). Step 2
+  claims only `Available` hosts, so this gate decides what clusters get.
+- **A setting.** Done. Acquisition first, or the way before it, where
+  every described host that nobody has claimed and that is not in
+  maintenance is `Available`. Maintenance stays the way to keep a single
+  host out. The setting is per account (`spec.acquisition`), and an
+  account without it keeps the way before; accounts added through the UI
+  or the API start with it on ([accounts](accounts.md#acquisition)).
+- **Through the running system.** Done. The `acquire` operation logs in
+  with the account's key or password, as `inspect` does, without a
+  restart, and reads the disks' health where the login is root. meshi
+  asks for it by itself, for a few hosts of an account at a time. This
   is the usual way.
 - **Through the rescue system**, for servers meshi cannot log in to.
   meshi arms the ISP's rescue system
@@ -392,15 +400,17 @@ Design points and risks:
   rescue system.
 - **Rate limits.** Robot allows 200 requests an hour per account
   ([accounts](accounts.md#rate-limit-and-sync-interval)). One
-  acquisition costs several (keys, arming, the reset, power reads), so
-  a large account is acquired over hours.
+  acquisition through the running system costs none, or one for the
+  product catalog. One through the rescue system will cost several
+  (keys, arming, the reset, power reads), so a large account is then
+  acquired over hours.
 - **Host keys.** A rescue system has a new host key at every boot.
   Robot reports its fingerprints when it arms one, so meshi can check
   them; Hetzner Cloud reports none, so that login trusts whatever key
   answers first. The key recorded for the installed system stays apart.
-- **Hosts that exist.** An upgrade changes nothing: existing accounts
-  keep today's way until someone turns acquisition on. Hosts that are
-  `Available` at that moment count as acquired. Claimed, missing and
+- **Hosts that exist.** Done. An upgrade changes nothing: existing
+  accounts keep the way before until someone turns acquisition on. Hosts
+  that are `Available` at that moment stay so. Claimed, missing and
   archived hosts and those in maintenance do not: they wait for
   acquisition once they come back.
 
@@ -408,8 +418,8 @@ Design points and risks:
 
 Done. meshi logs in over SSH with a key, a password or both, per
 account ([a password instead of a key, or as
-well](accounts.md#a-password-instead-of-a-key-or-as-well)); today for
-inspections, later for acquisition through the running system:
+well](accounts.md#a-password-instead-of-a-key-or-as-well)), for
+inspections and for acquisition through the running system:
 
 - **The account's settings.** `spec.inspection.sshKeyRef` is optional,
   `passwordRef` names a Secret with the key `password`, and Kubernetes
@@ -453,7 +463,7 @@ a password is for getting in the first time.
 
 ### OS installs without a cluster
 
-Today meshi's eight operations install nothing
+Today meshi's ten operations install nothing
 ([operations](hosts.md#operations)). ump installs with `ump server
 reinstall`: it brings the server into ump's rescue system, runs its
 installer with a profile (operating system, disk layout, users and
@@ -552,30 +562,28 @@ at every refresh into `status.reverseDNS`, kept apart from
 Most are answered; what is built from the answers is in [the
 parts](#the-parts-in-order).
 
-- **The phase**: answered: `Pending` until acquired, with a condition
-  `Acquired` that says why.
-- **The setting**: answered: per account. Accounts added through the UI
-  or the API start with acquisition on, which a flag and a chart value
-  can change; accounts that exist at the upgrade, and those from GitOps
-  that do not name it, keep today's way.
-- **The running system as a way in**: answered: a login to it acquires a
-  host, without a restart, and is the usual way.
+- **The phase**: answered and built: `Pending` until acquired, with a
+  condition `Acquired` that says why.
+- **The setting**: answered and built: per account. Accounts added
+  through the UI or the API start with acquisition on, which a flag and
+  a chart value can change; accounts that exist at the upgrade, and
+  those from GitOps that do not name it, keep the way before.
+- **The running system as a way in**: answered and built: a login to it
+  acquires a host, without a restart, and is the usual way.
 - **Rescue by itself**: answered: never, unless the account allows it,
   and then only for hosts that are off and not in maintenance, claimed
   or archived.
-- **What acquisition records**: answered for what is recorded.
-  Inspections now read the DMI data from `/sys/class/dmi/id` (the
-  system's maker, model, serial number and UUID, the board's and the
-  BIOS's), each disk's WWN, serial, model and firmware revision, and
-  whether the server booted by UEFI or BIOS ([what an inspection
-  runs](accounts.md#what-an-inspection-runs)). The acquisition adds the
-  BMC's presence, its MAC and IP address, and a health summary per
-  disk (`smartctl`, or `nvme smart-log`), as root only; the script has
-  that mode, which no operation runs yet. The acquisition itself comes
-  with the gate. What rules a host out: a disk that reports it is
-  failing, fewer disks than the catalog lists, or less than 95% of the
-  catalog's memory. A person may accept such a host all the same, which
-  is recorded.
+- **What acquisition records**: answered and built. Inspections read the
+  DMI data from `/sys/class/dmi/id` (the system's maker, model, serial
+  number and UUID, the board's and the BIOS's), each disk's WWN, serial,
+  model and firmware revision, and whether the server booted by UEFI or
+  BIOS ([what an inspection runs](accounts.md#what-an-inspection-runs)).
+  The acquisition adds the BMC's presence, its MAC and IP address, and a
+  health summary per disk (`smartctl`, or `nvme smart-log`), as root
+  only. What rules a host out: a disk that reports it is failing, fewer
+  disks than the provider names, or less than 95% of the memory it
+  names. A person may accept such a host all the same, with a note,
+  which is recorded ([accepting a host](hosts.md#accepting-a-host)).
 - **Credentials per host**: answered: one user and password per
   account, next to the key ([SSH with a password](#ssh-with-a-password));
   a per-host override only if it is asked for.
@@ -1197,15 +1205,16 @@ say what each provider can do.
 Ideas beyond step 3, in no particular order. Each needs a design before
 it is planned.
 
-- **Hardware health.** Today an inspection reads what a server has
-  (CPU, memory, disks, network, from `lscpu`, `lsmem`, `/proc/meminfo`,
-  `lsblk` and `ip`) and nothing of its health
-  ([inspection](https://github.com/ofzhur/meshi/blob/95010bd2b7a94cd18f78ff9c4f0798b3d65761a2/internal/inspect/inspect.go)).
-  The idea: an inspection, and an acquisition, also read the disks'
-  SMART data (wear, reallocated sectors, power-on hours, error logs),
-  memory error counts and hardware error logs, and the UI warns on the
-  host and in the hosts table when a part is failing or worn. Which
-  thresholds make a disk or a module risky needs deciding first.
+- **Hardware health.** Today an inspection reads what a server has (CPU,
+  memory, disks, network, from `lscpu`, `lsmem`, `/proc/meminfo`,
+  `lsblk` and `ip`) and nothing of its health; an acquisition also reads
+  whether each disk passes its own health check ([what an acquisition
+  runs](accounts.md#what-an-acquisition-runs)). The idea: both also read
+  the disks' SMART data (wear, reallocated sectors, power-on hours,
+  error logs), memory error counts and hardware error logs, and the UI
+  warns on the host and in the hosts table when a part is failing or
+  worn. Which thresholds make a disk or a module risky needs deciding
+  first.
 - **Hardware requirements in selectors.** "At least 16 cores, 64Gi of
   memory and two NVMe disks" in a machine template. Label selectors
   match strings only, so this needs fields of its own that compare

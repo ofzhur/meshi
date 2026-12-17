@@ -11,9 +11,11 @@ import {
   inNamespaces,
   methodText,
   namespacesText,
+  PERMISSION_HELP,
   reasonProblem,
   refusal,
   refusalText,
+  ROLE_HELP,
   secretExpiry,
   subjectText,
   suggestBindingName,
@@ -30,6 +32,12 @@ describe('administration texts', () => {
     expect(grantText({ role: 'admin', namespaces: ['*'] })).toBe('admin in all namespaces');
     expect(subjectText({ kind: 'User', name: 'alice' })).toBe('user alice');
     expect(subjectText({ kind: 'Group', provider: 'corp', name: 'platform-admins' })).toBe('group platform-admins at corp');
+  });
+
+  it('says that an operator may accept hosts, and with which permissions', () => {
+    expect(ROLE_HELP.operator).toContain('accepting hosts');
+    expect(PERMISSION_HELP['hosts.operate']).toContain('accept');
+    expect(PERMISSION_HELP['hosts.update']).toContain('with hosts.operate, accept hosts that are not acquired');
   });
 
   it('leaves all namespaces unsaid with one namespace in use, and names the others', () => {

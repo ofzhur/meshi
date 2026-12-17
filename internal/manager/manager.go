@@ -190,6 +190,8 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 		Cache:                   isp,
 		Audit:                   rec,
 		Profiles:                profiles,
+
+		MaxAutomaticOperationsPerAccount: opts.MaxAutomaticOperationsPerAccount,
 	}); err != nil {
 		return nil, fmt.Errorf("setting up the controllers: %w", err)
 	}
@@ -224,6 +226,8 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 		UI:                  uiFiles,
 		Version:             version.Version,
 		Log:                 log.WithName("api"),
+
+		AcquisitionForNewAccounts: opts.AcquisitionForNewAccounts,
 	}
 	var stack *authStack
 	switch {

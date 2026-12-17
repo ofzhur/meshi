@@ -65,6 +65,17 @@ defaultSyncInterval: 15m
 # -- How many host operation steps run at once (`--max-concurrent-operations`): an operation of one step is one step; one of several takes a worker only while a step runs.
 maxConcurrentOperations: 4
 
+# -- How many hosts of an account meshi acquires by itself at once (`--max-automatic-operations-per-account`). All accounts together have one fewer than `maxConcurrentOperations` (at least 1), so that a person's request does not wait for them; with `maxConcurrentOperations: 1` it can.
+maxAutomaticOperationsPerAccount: 2
+
+acquisition:
+  # -- Whether meshi acquires the hosts of an account added in the UI or
+  # over the API that does not say so itself (`--acquisition-for-new-accounts`):
+  # it logs in to each host, checks its disks and memory, and makes it
+  # Available only then. It does not apply to the `accounts` below, which
+  # say it themselves, nor to accounts that exist.
+  enabledForNewAccounts: true
+
 ump:
   # -- The storage of the published OS profiles (`--ump-storage`): the base
   # URL, `http` or `https`, of ump's storage or of a mirror of it, readable
@@ -324,10 +335,13 @@ crds:
 # that exists in its namespace: `{name, namespace, type, existingSecret,
 # description, syncInterval, paused, hostLabels, inspection:
 # {existingSecret, existingPasswordSecret, passwordToNewHostKey, user,
-# port, auto}, keep}`. `type` is `hetzner-robot` or `hetzner-cloud`;
-# `namespace` defaults to the default namespace; `keep: true` leaves the
-# account (and its hosts) in place when it is removed from this list or
-# the release is uninstalled. `inspection` needs a key Secret
+# port, auto}, acquisition: {enabled}, keep}`. `type` is `hetzner-robot`
+# or `hetzner-cloud`; `namespace` defaults to the default namespace;
+# `keep: true` leaves the account (and its hosts) in place when it is
+# removed from this list or the release is uninstalled. `acquisition:
+# {enabled: true}` has meshi acquire the account's hosts before they are
+# Available; without `acquisition` it does not, whatever
+# `acquisition.enabledForNewAccounts` says. `inspection` needs a key Secret
 # (`existingSecret`, key `ssh-privatekey`), a password Secret
 # (`existingPasswordSecret`, key `password`) or both; with both meshi
 # tries the key first. `passwordToNewHostKey: true` lets the password go
@@ -349,6 +363,8 @@ accounts: []
 #     user: root
 #     port: 22
 #     auto: false
+#   acquisition:
+#     enabled: true
 # - name: cloud-main
 #   type: hetzner-cloud
 #   existingSecret: cloud-main-credentials

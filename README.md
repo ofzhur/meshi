@@ -45,10 +45,14 @@ will never join one: see the [quick start](#quick-start).
   (Hetzner Robot), or read from the server itself over SSH with a key
   meshi makes for the account, or a key or a password you give
   (read-only commands).
-- **Operates hosts.** Refresh, inspect, power on, power off, reboot,
-  reset and set the reverse DNS of a server's addresses, from the UI,
-  the API or a `kubectl annotate`. Every operation is recorded on the
-  host with who asked, when, and how it went.
+- **Looks before it says `Available`.** With an account's acquisition
+  on, meshi logs in to each new server, checks its disks and its memory
+  against what the provider says, and keeps the host out until it
+  passes or somebody accepts it.
+- **Operates hosts.** Refresh, inspect, acquire, power on, power off,
+  reboot, reset and set the reverse DNS of a server's addresses, from
+  the UI, the API or a `kubectl annotate`. Every operation is recorded
+  on the host with who asked, when, and how it went.
 - **Is Kubernetes-native.** Accounts, hosts and your own OS profiles are
   custom resources: `kubectl get mhost` is the inventory table, labels
   select hosts, GitOps creates accounts, RBAC and audit logs apply. There
@@ -101,7 +105,7 @@ flowchart LR
   sync -- "list (ump)" --> isp
   sync -- "create, update" --> host
   ops -- "power, describe (ump)" --> isp
-  ops -. "inspect (SSH)" .-> srv
+  ops -. "inspect, acquire (SSH)" .-> srv
   user -- "browser, curl" --> api
   user -- kubectl --> host
   api -- "read, annotate" --> host
@@ -249,6 +253,10 @@ cloud-main-100002    worker-01   cloud-main   203.0.113.12   ccx33       nbg1   
 robot-main-2345678   worker-07   robot-main   192.0.2.17     AX41-NVMe   fsn1-dc14   6       64Gi     on      Available   1m
 ```
 
+The hosts of an account added in the UI stay `Pending` until meshi
+could log in to their servers: put the account's public key on them, or
+see the [other ways](docs/accounts.md#from-a-new-account-to-available-hosts).
+
 [Getting started](docs/getting-started.md) walks through this step by
 step; [Cluster API](docs/cluster-api.md) does the same with clusterctl
 and says what Cluster API can do with meshi today;
@@ -266,7 +274,7 @@ installs and how it fits GitOps.
 | [Installation](docs/install.md) | Helm, upgrades, clusterctl, exposing the UI, sign-in for people in production |
 | [Authentication](docs/authentication.md) | tokens, sign-in sessions, roles per namespace, role bindings, local users, identity providers |
 | [The Helm chart](docs/helm.md) | what the chart installs, CRDs and tokens across upgrades, accounts from values, GitOps ([values](charts/meshi/README.md)) |
-| [ISP accounts](docs/accounts.md) | Hetzner Robot and Cloud credentials, sync intervals, rate limits, SSH inspection |
+| [ISP accounts](docs/accounts.md) | Hetzner Robot and Cloud credentials, sync intervals, rate limits, SSH inspection, acquisition |
 | [Hosts](docs/hosts.md) | the inventory, labels, maintenance, operations, kubectl |
 | [OS profiles](docs/profiles.md) | what servers are to become: ump's published profiles and your own |
 | [Web UI](docs/ui.md) | a tour of the UI, sign-in and administration included |

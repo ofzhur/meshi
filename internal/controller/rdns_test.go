@@ -28,7 +28,7 @@ func TestRepeatable(t *testing.T) {
 	// action added later is not repeatable unless someone decides it is
 	// safe to run twice and puts it on both lists.
 	for _, action := range v1alpha1.Actions {
-		want := slices.Contains([]string{"refresh", "inspect", "power-on", "power-off", "power-off-hard", "set-rdns"}, action)
+		want := slices.Contains([]string{"refresh", "inspect", "acquire", "accept", "power-on", "power-off", "power-off-hard", "set-rdns"}, action)
 		if got := repeatable(action); got != want {
 			t.Errorf("repeatable(%s) = %v, want %v", action, got, want)
 		}

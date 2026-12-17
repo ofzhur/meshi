@@ -653,11 +653,12 @@ func cutBytes(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	s = s[:n]
-	for len(s) > 0 && !utf8.ValidString(s) {
-		s = s[:len(s)-1]
+	// back to the start of the character that s[n] is in the middle of; text
+	// that is not UTF-8 is cut within the length of one character too
+	for i := 1; i < utf8.UTFMax && n > 0 && !utf8.RuneStart(s[n]); i++ {
+		n--
 	}
-	return s
+	return s[:n]
 }
 
 // labelArch sets the host's arch label from what an operation found,

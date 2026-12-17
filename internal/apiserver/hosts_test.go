@@ -633,7 +633,7 @@ func TestRequestedOperationShows(t *testing.T) {
 	if h.Status.LastOperation == nil || h.Status.LastOperation.ID != previous.ID {
 		t.Errorf("status.lastOperation %+v, want the previous one", h.Status.LastOperation)
 	}
-	data, ok := e.srv.encodeEvent(Event{Type: EventModified, Object: h})
+	data, ok := e.srv.encodeEvent(t.Context(), Event{Type: EventModified, Object: h})
 	if !ok || !strings.Contains(string(data), `"lastOperation":`+string(want)) {
 		t.Errorf("event %s, want lastOperation %s", data, want)
 	}

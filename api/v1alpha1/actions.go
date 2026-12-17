@@ -44,6 +44,9 @@ const (
 	ParamName = "name"
 )
 
+// ParamNote is the parameter of accept: why the host is taken as it is.
+const ParamNote = "note"
+
 // The limits of an operation request's parameters.
 const (
 	// MaxParams is how many parameters a request may have.
@@ -139,21 +142,33 @@ type ActionInfo struct {
 	// its startedAt until its forward steps end; 0 for an action of one
 	// step, whose step's limit bounds it.
 	Deadline time.Duration
+	// Queued says that meshi asks for the action by itself for a few
+	// hosts of an account at a time, so that the hosts of a large account
+	// do not take every worker.
+	Queued bool
 }
 
 // actionTable is LookupAction's table, one entry per action of Actions.
 // The actions of one step name their step after themselves: refresh, the
 // power actions and set-rdns may take 10 minutes (on Hetzner Cloud a
 // power call waits for the provider's action to finish), inspect the 60
-// seconds an inspection may take (internal/inspect's Timeout).
+// seconds an inspection may take (internal/inspect's Timeout), acquire
+// the 3 minutes of an acquisition (its AcquireTimeout); accept only
+// writes the host's status.
 var actionTable = map[string]ActionInfo{
 	ActionRefresh:      {Permission: PermissionHostsOperate, Capability: CapabilityDescribe, Steps: oneStep(ActionRefresh, 10*time.Minute)},
 	ActionInspect:      {Permission: PermissionHostsOperate, Steps: oneStep(ActionInspect, 60*time.Second)},
+	ActionAcquire:      {Permission: PermissionHostsOperate, Steps: oneStep(ActionAcquire, 3*time.Minute), Queued: true},
 	ActionPowerOn:      {Permission: PermissionHostsOperate, Capability: CapabilityPower, Steps: oneStep(ActionPowerOn, 10*time.Minute)},
 	ActionPowerOff:     {Permission: PermissionHostsOperate, Capability: CapabilityPower, Steps: oneStep(ActionPowerOff, 10*time.Minute)},
 	ActionPowerOffHard: {Permission: PermissionHostsOperate, Capability: CapabilityPower, Steps: oneStep(ActionPowerOffHard, 10*time.Minute)},
 	ActionReboot:       {Permission: PermissionHostsOperate, Capability: CapabilityPower, Steps: oneStep(ActionReboot, 10*time.Minute)},
 	ActionReset:        {Permission: PermissionHostsOperate, Capability: CapabilityPower, Steps: oneStep(ActionReset, 10*time.Minute)},
+	ActionAccept: {
+		Permission: PermissionHostsUpdate,
+		Params:     []ActionParam{{Name: ParamNote, Required: true, Check: CheckAcquisitionNote}},
+		Steps:      oneStep(ActionAccept, time.Minute),
+	},
 	ActionSetRDNS: {
 		Permission: PermissionHostsUpdate,
 		Capability: CapabilityReverseDNS,

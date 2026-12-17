@@ -97,6 +97,12 @@ type MeshiAccountSpec struct {
 	// when Auto is set.
 	// +optional
 	Inspection *InspectionSpec `json:"inspection,omitempty"`
+
+	// Acquisition, when enabled, has meshi examine each host of the
+	// account before it is Available. Absent: hosts are Available once
+	// their details were read.
+	// +optional
+	Acquisition *AcquisitionSpec `json:"acquisition,omitempty"`
 }
 
 // InspectionSpec configures the hardware inspection over SSH: meshi logs
@@ -141,8 +147,9 @@ type InspectionSpec struct {
 	// Auto has the sync worker ask for an inspection of every host of
 	// the account whose hardware no inspection has read yet: listed,
 	// powered on, with an IPv4 address and its details read, not
-	// archived, not claimed, with no operation asked for, and not within
-	// an hour of a failed inspection.
+	// archived, not claimed, not waiting for its acquisition (which reads
+	// the hardware too), with no operation asked for, and not within an
+	// hour of a failed inspection. Acquisitions do not depend on it.
 	// +optional
 	Auto bool `json:"auto,omitempty"`
 }
@@ -195,6 +202,11 @@ type MeshiAccountStatus struct {
 	// account names no key Secret.
 	// +optional
 	SSH *AccountSSH `json:"ssh,omitempty"`
+
+	// Acquisition is where the account's acquisition is. Only the sync
+	// worker writes it.
+	// +optional
+	Acquisition *AccountAcquisitionStatus `json:"acquisition,omitempty"`
 }
 
 // AccountSSH is the public half of an account's SSH key, or why it

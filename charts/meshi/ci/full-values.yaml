@@ -13,6 +13,9 @@ image:
 imagePullSecrets:
   - name: regcred
 multiNamespace: true
+maxAutomaticOperationsPerAccount: 3
+acquisition:
+  enabledForNewAccounts: false
 ump:
   storage: https://storage.example.com/ump/dl
 extraArgs:
@@ -107,6 +110,8 @@ accounts:
       user: root
       port: 22
       auto: true
+    acquisition:
+      enabled: true
     keep: true
   - name: cloud-main
     namespace: infra

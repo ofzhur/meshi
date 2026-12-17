@@ -143,6 +143,9 @@ type Options struct {
 	// DefaultSyncInterval is an account's sync interval when it sets
 	// none (15m).
 	DefaultSyncInterval time.Duration
+	// AcquisitionForNewAccounts is the acquisition setting of an account
+	// created without one.
+	AcquisitionForNewAccounts bool
 	// Profiles reads the OS profiles ump's storage publishes; nil: a
 	// cache on ump's own storage.
 	Profiles *osprofile.Cache

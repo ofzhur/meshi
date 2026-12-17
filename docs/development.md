@@ -126,8 +126,11 @@ Ctrl-C stops it and removes its temporary directory.
 
 The dev server embeds `ui/dist` as it was when it was compiled: build
 the UI first for the UI as it is now, or work on the UI with Vite's dev
-server (next section). The SSH inspection cannot run there (the fakes'
-addresses are documentation addresses that nothing answers on).
+server (next section). SSH inspections and acquisitions cannot run there
+(the fakes' addresses are documentation addresses that nothing answers
+on). The hosts of an account you add in the UI therefore stay `Pending`:
+their acquisition fails, until you accept them or turn the account's
+acquisition off. The seeded accounts have none.
 
 ### Sign-in in the dev stack
 

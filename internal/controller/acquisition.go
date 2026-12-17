@@ -1,0 +1,590 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/ofzhur/ump/pkg/provider"
+
+	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/inspect"
+	"github.com/ofzhur/meshi/internal/ispclient"
+)
+
+// This file holds the acquisition of hosts (docs/design.md,
+// "Acquisition"): who writes the Acquired condition and the record
+// status.acquisition, what an acquire checks and what an accept does.
+// acquisition_queue.go holds the queue of the acquisitions meshi asks
+// for by itself.
+
+// The longest messages the record of an acquisition keeps, in bytes (the
+// CRD's limits).
+const (
+	maxAcquisitionMessage = 1024
+	maxAcquisitionBy      = 256
+	maxAcquisitionID      = 64
+)
+
+// skipped is what the message of an acquire of meshi's own that did not
+// run any more starts with; the history leaves those out.
+const skipped = "skipped: "
+
+// msgNotRequired is the Acquired condition's message while the account's
+// acquisition is off.
+const msgNotRequired = "the account's acquisition is off"
+
+// setAcquired writes a host's Acquired condition: False for the reasons
+// that keep it from being Available, True for the others.
+func setAcquired(h *v1alpha1.MeshiHost, reason, message string, now time.Time) {
+	status := metav1.ConditionTrue
+	switch reason {
+	case v1alpha1.AcquiredWaiting, v1alpha1.AcquiredInProgress, v1alpha1.AcquiredFailed, v1alpha1.AcquiredRuledOut:
+		status = metav1.ConditionFalse
+	}
+	setCondition(&h.Status.Conditions, v1alpha1.ConditionAcquired, status, reason, message, h.Generation, now)
+}
+
+// acquiredReason is the reason of a host's Acquired condition; "" without
+// one.
+func acquiredReason(h *v1alpha1.MeshiHost) string {
+	if c := v1alpha1.AcquiredCondition(h); c != nil {
+		return c.Reason
+	}
+	return ""
+}
+
+// unacquired says whether a host has no acquisition of any kind: no
+// Acquired condition, or one that says acquisition is off.
+func unacquired(h *v1alpha1.MeshiHost) bool {
+	r := acquiredReason(h)
+	return r == "" || r == v1alpha1.AcquiredNotRequired
+}
+
+// acquisitionRecord is a host's status.acquisition, made when it has
+// none.
+func acquisitionRecord(h *v1alpha1.MeshiHost) *v1alpha1.HostAcquisition {
+	if h.Status.Acquisition == nil {
+		h.Status.Acquisition = &v1alpha1.HostAcquisition{}
+	}
+	return h.Status.Acquisition
+}
+
+// syncAcquired brings a listed host's Acquired condition in line with its
+// account's setting, as a sync does; the host's Listed condition must be
+// this listing's.
+//
+//   - Acquisition off: NotRequired, whatever it was; the record stays.
+//   - On for the first time (no sync has finished with it on yet,
+//     status.acquisition.enabledSince of the account): a host without an
+//     acquisition that is Available stays so (Grandfathered); any other
+//     waits for one.
+//   - On since: a host without an acquisition waits for one.
+//
+// A host that waits gets the message that says what for; every other
+// reason stays.
+func syncAcquired(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opts Options, now time.Time) {
+	if !v1alpha1.AcquisitionEnabled(acct) {
+		setAcquired(h, v1alpha1.AcquiredNotRequired, msgNotRequired, now)
+		return
+	}
+	switched := acct.Status.Acquisition != nil && acct.Status.Acquisition.EnabledSince != nil
+	switch {
+	case unacquired(h) && !switched && v1alpha1.ComputePhase(h) == v1alpha1.HostAvailable:
+		msg := "the host was Available when the account's acquisition was turned on"
+		rec := acquisitionRecord(h)
+		if rec.Result == v1alpha1.AcquisitionRuledOut {
+			msg += "; ruled out before: " + rec.Message
+		}
+		rec.GrandfatheredAt = ptrTime(now)
+		setAcquired(h, v1alpha1.AcquiredGrandfathered, msg, now)
+	case unacquired(h), acquiredReason(h) == v1alpha1.AcquiredWaiting:
+		setWaiting(h, acct, opts, now)
+	}
+}
+
+// setWaiting has a host wait for its acquisition, with the message that
+// says what for.
+func setWaiting(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opts Options, now time.Time) {
+	msg := waitsFor(h, acct)
+	if msg == "" {
+		msg = fmt.Sprintf("meshi logs in to it by itself, at most %d hosts of the account at a time", opts.MaxAutomaticOperationsPerAccount)
+	}
+	setAcquired(h, v1alpha1.AcquiredWaiting, msg, now)
+}
+
+// waitsFor says what keeps meshi from acquiring a host by itself: what
+// the host is, what the account's SSH settings lack, what is not known of
+// the server; "" when nothing does. It holds no time and no count, so
+// that a host that keeps waiting for the same thing is not written again.
+func waitsFor(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) string {
+	in := acct.Spec.Inspection
+	switch {
+	case isArchived(h):
+		return "the host is archived: meshi acquires it once it is restored"
+	case v1alpha1.ComputePhase(h) == v1alpha1.HostMissing:
+		return "the account does not list the server: meshi acquires it once it is listed again"
+	case h.Spec.ConsumerRef != nil:
+		return "the host is claimed: meshi acquires it once it is released"
+	case h.Spec.Maintenance:
+		return "the host is in maintenance: meshi acquires it once it is out of it"
+	case in == nil || (in.SSHKeyRef == nil && in.PasswordRef == nil):
+		return "the account has no SSH settings: give it a key or a password, or accept the host"
+	case h.Status.DetailsUpdated == nil:
+		return "the server's details are not read yet"
+	case h.Status.Addresses.IPv4 == "":
+		return "no IPv4 address: accept the host"
+	case h.Status.Power == v1alpha1.PowerOff:
+		return "the server is off: meshi acquires it once it is on"
+	case h.Status.Power != v1alpha1.PowerOn:
+		return "the power is unknown: ask for acquire"
+	case in.SSHKeyRef == nil && !in.PasswordToNewHostKey && (h.Status.Inspection == nil || h.Status.Inspection.HostKey == ""):
+		return "a password goes only to a recorded host key: give the account a key, or set spec.inspection.passwordToNewHostKey"
+	}
+	return ""
+}
+
+// notDue says why meshi's own acquire of a host is not due, or no longer;
+// "" when it is. An acquire that runs again after a restart (InProgress)
+// is.
+func notDue(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, now time.Time) string {
+	if !v1alpha1.AcquisitionEnabled(acct) {
+		return msgNotRequired
+	}
+	switch acquiredReason(h) {
+	case v1alpha1.AcquiredWaiting, v1alpha1.AcquiredInProgress:
+	case v1alpha1.AcquiredFailed:
+		if rec := h.Status.Acquisition; rec != nil && rec.FailedAt != nil && now.Sub(rec.FailedAt.Time) < AcquisitionRetry {
+			return "its last acquisition failed less than an hour ago"
+		}
+	default:
+		return v1alpha1.AcquisitionState(h)
+	}
+	return waitsFor(h, acct)
+}
+
+// acquisitionDue says whether meshi asks for an acquire of a host by
+// itself: notDue has nothing against it, its account is not paused, and
+// no operation of it is requested or under way.
+func acquisitionDue(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, now time.Time) bool {
+	return !acct.Spec.Paused && !v1alpha1.OperationActive(h) && notDue(h, acct, now) == ""
+}
+
+// startAcquisition marks a host that waits for its acquisition, failed
+// it or is ruled out as being acquired. An Available host stays Available
+// while a person's acquire of it runs.
+func startAcquisition(h *v1alpha1.MeshiHost, now time.Time) {
+	if v1alpha1.AwaitsAcquisition(h) {
+		setAcquired(h, v1alpha1.AcquiredInProgress, "meshi logs in to the server and reads its hardware", now)
+	}
+}
+
+// endAcquisition records how an acquire that ran ended: op is its record,
+// checks what it checked when it went through. With the account's
+// acquisition on, a host is Acquired or RuledOut as the checks say; an
+// acquire that failed says nothing of the host, so it leaves one that is
+// not kept from being Available as it is. With it off (turned off
+// meanwhile too) only the record is written, and a host that waited is
+// free. A host nothing keeps from being Available stays as it is then:
+// were it NotRequired, and acquisition turned on again before a sync saw
+// it off, that sync would have an Available host wait.
+func endAcquisition(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus, checks []v1alpha1.AcquisitionCheck, enabled bool, now time.Time) {
+	rec := acquisitionRecord(h)
+	reason, msg := v1alpha1.AcquiredFailed, op.Message
+	if op.State == v1alpha1.OperationSucceeded {
+		var ruledOut bool
+		ruledOut, msg = verdict(checks)
+		rec.Checks = checks
+		if ruledOut {
+			rec.Result, reason = v1alpha1.AcquisitionRuledOut, v1alpha1.AcquiredRuledOut
+		} else {
+			rec.Result, reason = v1alpha1.AcquisitionAcquired, v1alpha1.AcquiredAcquired
+			rec.AcquiredAt = ptrTime(now)
+		}
+	} else {
+		rec.Result = v1alpha1.AcquisitionFailed
+		rec.FailedAt = ptrTime(now)
+	}
+	msg = cutBytes(msg, maxAcquisitionMessage)
+	rec.Message = msg
+	rec.OperationID = cutBytes(op.ID, maxAcquisitionID)
+	rec.By = cutBytes(op.RequestedBy, maxAcquisitionBy)
+	rec.At = ptrTime(now)
+	switch {
+	case !enabled:
+		if v1alpha1.AwaitsAcquisition(h) {
+			setAcquired(h, v1alpha1.AcquiredNotRequired, msgNotRequired, now)
+		}
+	case reason != v1alpha1.AcquiredFailed || v1alpha1.AwaitsAcquisition(h):
+		setAcquired(h, reason, msg, now)
+	}
+}
+
+// endLostAcquisition ends an acquisition nobody will: the host says one
+// is in progress, and its last operation is none that could end it (its
+// request was replaced by another's while meshi was stopped). setPhase
+// calls it, so every write of a host's status does.
+func endLostAcquisition(h *v1alpha1.MeshiHost, now time.Time) {
+	if acquiredReason(h) != v1alpha1.AcquiredInProgress {
+		return
+	}
+	if op := h.Status.LastOperation; op != nil && op.Action == v1alpha1.ActionAcquire && !isFinal(op.State) {
+		return
+	}
+	rec := acquisitionRecord(h)
+	rec.Result, rec.Message = v1alpha1.AcquisitionFailed, "interrupted: another operation replaced the acquisition; how it went is unknown"
+	rec.At, rec.FailedAt = ptrTime(now), ptrTime(now)
+	rec.OperationID, rec.By = "", ""
+	setAcquired(h, v1alpha1.AcquiredFailed, rec.Message, now)
+}
+
+// acquisitionEnabled reads a host's account from the cache again and says
+// whether its acquisition is on now: it may have been turned off while an
+// acquire ran. Without its account the host stays as it is.
+func (r *HostReconciler) acquisitionEnabled(ctx context.Context, h *v1alpha1.MeshiHost) (bool, error) {
+	var acct v1alpha1.MeshiAccount
+	key := types.NamespacedName{Namespace: h.Namespace, Name: h.Spec.AccountRef.Name}
+	err := r.Get(ctx, key, &acct)
+	switch {
+	case apierrors.IsNotFound(err):
+		return v1alpha1.AwaitsAcquisition(h), nil
+	case err != nil:
+		return false, fmt.Errorf("reading meshiaccount %s: %w", key, err)
+	}
+	return v1alpha1.AcquisitionEnabled(&acct), nil
+}
+
+// msgPaused is why meshi's own acquire of a paused account's host is no
+// longer due.
+const msgPaused = "the account is paused"
+
+// skipAcquire ends meshi's own acquire of a host that is no longer due:
+// it logs in to nothing. A host whose acquire was under way when meshi
+// stopped waits again.
+func (r *HostReconciler) skipAcquire(acct *v1alpha1.MeshiAccount, why string) outcome {
+	return outcome{message: skipped + why, mutate: func(h *v1alpha1.MeshiHost) {
+		if acquiredReason(h) != v1alpha1.AcquiredInProgress {
+			return
+		}
+		if v1alpha1.AcquisitionEnabled(acct) {
+			setWaiting(h, acct, r.Options, r.now())
+		} else {
+			setAcquired(h, v1alpha1.AcquiredNotRequired, msgNotRequired, r.now())
+		}
+	}}
+}
+
+// runAcquire logs in to the server over SSH, as an inspection does, reads
+// its hardware and the health of its disks, and checks them against what
+// the provider says the server has. finish writes the record and the
+// condition from the checks (endAcquisition).
+func (r *HostReconciler) runAcquire(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, _ *v1alpha1.OperationRequest) outcome {
+	in, err := r.logIn(ctx, h, acct, inspect.ModeAcquire)
+	if err != nil {
+		return r.loginFailed(err)
+	}
+	facts := acquisitionFacts{hw: in.hw, readings: in.readings}
+	if rec := h.Status.Acquisition; rec != nil {
+		facts.expected = rec.Expected
+	}
+	var asked *v1alpha1.HostHardware
+	if facts.expected == nil {
+		var out *outcome
+		if asked, out = r.askExpected(ctx, h, acct); out != nil {
+			if out.err != nil {
+				// the login went through: what it read is worth keeping
+				out.mutate = in.record
+			}
+			return *out
+		}
+		facts.expected = asked
+	}
+	checks := make([]v1alpha1.AcquisitionCheck, 0, len(acquisitionChecks))
+	for _, check := range acquisitionChecks {
+		c := check(facts)
+		c.Message = cutBytes(oneLine(c.Message), maxAcquisitionMessage)
+		checks = append(checks, c)
+	}
+	ruledOut, why := verdict(checks)
+	msg := fmt.Sprintf("acquired: %s; %s", in.summary, why)
+	if ruledOut {
+		msg = fmt.Sprintf("ruled out: %s (%s)", why, in.summary)
+	}
+	return outcome{
+		message: msg,
+		arch:    in.hw.Arch,
+		checks:  checks,
+		mutate: func(h *v1alpha1.MeshiHost) {
+			in.record(h)
+			if rec := acquisitionRecord(h); asked != nil {
+				rec.Expected = asked.DeepCopy()
+			}
+		},
+	}
+}
+
+// askExpected asks the provider what hardware the server has, for a host
+// no refresh has written it for; nil and nil when the provider does not
+// say. An outcome ends the acquire: the provider's rate limit (it runs
+// again later) or an error.
+func (r *HostReconciler) askExpected(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) (*v1alpha1.HostHardware, *outcome) {
+	var expected *v1alpha1.HostHardware
+	out := r.withProvider(ctx, acct, func(a *ispclient.Account) outcome {
+		reporter, ok := a.Provider.(provider.HardwareReporter)
+		if !ok {
+			return outcome{}
+		}
+		var hw *provider.Hardware
+		err := a.Do(ctx, func(ctx context.Context) error {
+			var err error
+			hw, err = reporter.Hardware(ctx, ispclient.Machine(h))
+			return err
+		})
+		switch {
+		case errors.Is(err, provider.ErrHardwareUnknown):
+			return outcome{}
+		case isRateLimited(err):
+			return rateLimited("reading the hardware", err)
+		case err != nil:
+			return failed(fmt.Errorf("reading the hardware of server %s from the provider failed: %w", h.Spec.ServerID, err))
+		}
+		expected = expectedHardware(hardwareFromProvider(hw, r.now()))
+		return outcome{}
+	})
+	if out.err != nil || out.wait > 0 {
+		return nil, &out
+	}
+	return expected, nil
+}
+
+// expectedHardware is the part of the provider's hardware an acquisition
+// compares with.
+func expectedHardware(hw *v1alpha1.HostHardware) *v1alpha1.HostHardware {
+	out := hw.DeepCopy()
+	return &v1alpha1.HostHardware{Source: out.Source, Memory: out.Memory, Disks: out.Disks, CollectedAt: out.CollectedAt}
+}
+
+// refusedKey is the error of an acquire whose key the server refused
+// (inspect.ErrKeyRefused), for an account with no password to try: the
+// person who reads it has to put the key on the server.
+func refusedKey(err error, signer ssh.Signer, user string) error {
+	if user == "" {
+		user = "root"
+	}
+	return &loginError{err: err, msg: fmt.Sprintf(
+		"the server does not hold the account's key %s: add the account's public key (on the account's card) to %s's authorized_keys, or accept the host",
+		ssh.FingerprintSHA256(signer.PublicKey()), user)}
+}
+
+// loginError is a login's error with a message of its own.
+type loginError struct {
+	err error
+	msg string
+}
+
+func (e *loginError) Error() string { return e.msg }
+func (e *loginError) Unwrap() error { return e.err }
+
+// runAccept takes a host that waits for its acquisition, failed it or is
+// ruled out as it is, for the reason its note gives. It asks neither the
+// server nor the provider anything.
+func (r *HostReconciler) runAccept(_ context.Context, h *v1alpha1.MeshiHost, _ *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) outcome {
+	if !v1alpha1.Acceptable(h) {
+		return failed(fmt.Errorf("the host needs no accept: %s", v1alpha1.AcquisitionState(h)))
+	}
+	note := opReq.Params[v1alpha1.ParamNote]
+	msg := "accepted: " + note
+	now := r.now()
+	return outcome{message: msg, mutate: func(h *v1alpha1.MeshiHost) {
+		if !v1alpha1.Acceptable(h) {
+			// its account's acquisition was turned off meanwhile
+			return
+		}
+		acquisitionRecord(h).Override = &v1alpha1.AcquisitionOverride{
+			By: cutBytes(opReq.RequestedBy, maxAcquisitionBy), At: metav1.NewTime(now), Note: note,
+		}
+		setAcquired(h, v1alpha1.AcquiredOverridden, fmt.Sprintf("accepted by %s: %s", requester(opReq), note), now)
+	}}
+}
+
+// acquisitionFacts are what an acquisition's checks read: the hardware
+// the login found and what it was read from, and the hardware the
+// provider names (nil when it names none).
+type acquisitionFacts struct {
+	hw       *v1alpha1.HostHardware
+	readings inspect.Readings
+	expected *v1alpha1.HostHardware
+}
+
+// acquisitionChecks are the checks of an acquisition, in the order the
+// record keeps them. A host is ruled out only by a check that failed: a
+// check that cannot tell says notChecked.
+var acquisitionChecks = []func(acquisitionFacts) v1alpha1.AcquisitionCheck{checkDiskHealth, checkDiskCount, checkMemory}
+
+// verdict says whether the checks rule a host out, and why: the messages
+// of those that failed; without one, what could not be checked.
+func verdict(checks []v1alpha1.AcquisitionCheck) (ruledOut bool, message string) {
+	var failed, open []string
+	for _, c := range checks {
+		switch c.Result {
+		case v1alpha1.CheckFailed:
+			failed = append(failed, c.Message)
+		case v1alpha1.CheckNotChecked:
+			open = append(open, fmt.Sprintf("%s (%s)", checkTitle(c.Name), c.Message))
+		}
+	}
+	switch {
+	case len(failed) > 0:
+		return true, strings.Join(failed, "; ")
+	case len(open) > 0:
+		return false, "no check failed; not checked: " + strings.Join(open, ", ")
+	}
+	return false, "every check passed"
+}
+
+// checkTitle is a check's name in messages.
+func checkTitle(name string) string {
+	switch name {
+	case v1alpha1.CheckDiskHealth:
+		return "the disks' health"
+	case v1alpha1.CheckDiskCount:
+		return "the number of disks"
+	case v1alpha1.CheckMemory:
+		return "the memory"
+	}
+	return name
+}
+
+// Why a check says nothing.
+const (
+	noRoot             = "the login user is not root"
+	noExpectedHardware = "the provider names no hardware"
+	noDisksRead        = "the server's disks could not be read"
+)
+
+// checkDiskHealth fails for a disk whose own health check says it fails.
+// A disk that does not say is named, and rules nothing out.
+func checkDiskHealth(f acquisitionFacts) v1alpha1.AcquisitionCheck {
+	c := v1alpha1.AcquisitionCheck{Name: v1alpha1.CheckDiskHealth, Result: v1alpha1.CheckNotChecked}
+	if !f.readings.Root {
+		c.Message = noRoot
+		return c
+	}
+	var bad, unknown []string
+	for _, d := range f.hw.Disks {
+		switch d.Health {
+		case v1alpha1.DiskHealthOK:
+		case v1alpha1.DiskHealthFailed:
+			bad = append(bad, fmt.Sprintf("disk %s fails its health check: %s", diskName(d), d.HealthMessage))
+		default:
+			unknown = append(unknown, diskName(d)+withReason(d.HealthMessage))
+		}
+	}
+	switch {
+	case len(bad) > 0:
+		c.Result, c.Message = v1alpha1.CheckFailed, strings.Join(bad, "; ")
+	case len(f.hw.Disks) == 0 && f.readings.DisksRead:
+		c.Message = "the server shows no disks"
+	case len(f.hw.Disks) == 0:
+		c.Message = noDisksRead
+	case len(unknown) == len(f.hw.Disks):
+		c.Message = "no disk says how it is: " + strings.Join(unknown, ", ")
+	case len(unknown) > 0:
+		c.Result = v1alpha1.CheckPassed
+		c.Message = "no disk fails its health check; not checked: " + strings.Join(unknown, ", ")
+	default:
+		c.Result, c.Message = v1alpha1.CheckPassed, "no disk fails its health check"
+	}
+	return c
+}
+
+func diskName(d v1alpha1.HostDisk) string {
+	if d.Name == "" {
+		return "(no name)"
+	}
+	return d.Name
+}
+
+func withReason(why string) string {
+	if why == "" {
+		return ""
+	}
+	return " (" + why + ")"
+}
+
+// checkDiskCount fails for fewer disks than the provider names. More are
+// fine: a cloud volume, a disk added later.
+func checkDiskCount(f acquisitionFacts) v1alpha1.AcquisitionCheck {
+	c := v1alpha1.AcquisitionCheck{Name: v1alpha1.CheckDiskCount, Result: v1alpha1.CheckNotChecked}
+	switch {
+	case f.expected == nil:
+		c.Message = noExpectedHardware
+		return c
+	case len(f.expected.Disks) == 0:
+		c.Message = "the provider names no disks"
+		return c
+	case !f.readings.DisksRead:
+		c.Message = noDisksRead
+		return c
+	}
+	found, expected := len(f.hw.Disks), len(f.expected.Disks)
+	c.Result = v1alpha1.CheckPassed
+	if found < expected {
+		c.Result = v1alpha1.CheckFailed
+	}
+	c.Message = fmt.Sprintf("the server has %s, the provider names %d", disks(found), expected)
+	return c
+}
+
+func disks(n int) string {
+	if n == 1 {
+		return "1 disk"
+	}
+	return fmt.Sprintf("%d disks", n)
+}
+
+// memoryShare is how much of the memory the provider names the server
+// must have, in percent: the firmware and the kernel keep some of it.
+const memoryShare = 95
+
+// checkMemory compares the server's memory with the provider's. lsmem
+// counts the installed memory, so too little of it fails; /proc/meminfo's
+// MemTotal leaves out what the kernel keeps for itself (a small server
+// lacks more than a twentieth), so too little there says nothing.
+func checkMemory(f acquisitionFacts) v1alpha1.AcquisitionCheck {
+	c := v1alpha1.AcquisitionCheck{Name: v1alpha1.CheckMemory, Result: v1alpha1.CheckNotChecked}
+	switch {
+	case f.expected == nil:
+		c.Message = noExpectedHardware
+		return c
+	case f.expected.Memory == nil:
+		c.Message = "the provider names no memory"
+		return c
+	case f.hw.Memory == nil || f.readings.MemoryFrom == "":
+		c.Message = "the server's memory could not be read"
+		return c
+	}
+	found, expected := f.hw.Memory.Value(), f.expected.Memory.Value()
+	enough := float64(found)*100 >= float64(expected)*memoryShare
+	figures := fmt.Sprintf("%s of %s", provider.Bytes(found), provider.Bytes(expected))
+	switch {
+	case enough:
+		c.Result, c.Message = v1alpha1.CheckPassed, "the server has "+figures+" of memory"
+	case f.readings.MemoryFrom == inspect.MemoryFromLsmem:
+		c.Result, c.Message = v1alpha1.CheckFailed, "the server has "+figures+" of memory"
+	default:
+		c.Message = "lsmem missing, MemTotal " + figures
+	}
+	return c
+}

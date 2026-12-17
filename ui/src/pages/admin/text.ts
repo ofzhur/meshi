@@ -14,7 +14,7 @@ import type { Tone } from '../../components/ui/tones';
 export const ROLE_HELP: Record<Role, string> = {
   viewer: 'Reads the inventory: accounts, hosts, OS profiles and the summary.',
   operator:
-    'Everything a viewer does, plus host actions without force, reverse DNS, host labels, settings, prices and dates, archiving and restoring hosts, and account syncs.',
+    'Everything a viewer does, plus host actions without force, accepting hosts, reverse DNS, host labels, settings, prices and dates, archiving and restoring hosts, and account syncs.',
   admin: 'Everything an operator does, plus forced actions, deleting hosts, and adding, changing and deleting accounts and OS profiles.',
   'user-admin': 'Manages users, role bindings and sessions, in all namespaces. Holds no inventory permission.',
 };
@@ -22,8 +22,8 @@ export const ROLE_HELP: Record<Role, string> = {
 /** What each permission allows (design section 4.1). */
 export const PERMISSION_HELP: Record<Permission, string> = {
   'inventory.read': 'Read accounts, hosts, OS profiles (whole, their userdata included), the summary and the live updates',
-  'hosts.operate': 'Run host actions without force: refresh, inspect, power on and off, reboot, reset; set reverse DNS with hosts.update',
-  'hosts.update': 'Change host labels, maintenance, description, price and date; archive and restore hosts; with hosts.operate, set reverse DNS',
+  'hosts.operate': 'Run host actions without force: refresh, inspect, acquire, power on and off, reboot, reset; accept and set reverse DNS with hosts.update',
+  'hosts.update': 'Change host labels, maintenance, description, price and date; archive and restore hosts; with hosts.operate, accept hosts that are not acquired and set reverse DNS',
   'accounts.sync': 'Ask for an account sync',
   'hosts.force': 'Run host actions with force, on hosts a cluster claimed',
   'hosts.delete': 'Delete hosts from the inventory and the archive',

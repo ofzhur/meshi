@@ -74,6 +74,22 @@ spec:
               MeshiAccountSpec is an ISP account whose servers meshi keeps in its
               inventory.
             properties:
+              acquisition:
+                description: |-
+                  Acquisition, when enabled, has meshi examine each host of the
+                  account before it is Available. Absent: hosts are Available once
+                  their details were read.
+                properties:
+                  enabled:
+                    description: |-
+                      Enabled has meshi log in to each host of the account over SSH, with
+                      the settings of Inspection, read its hardware and the health of its
+                      disks (read-only commands) and compare it with what the provider
+                      says, before the host is Available. Hosts that are Available when
+                      it is turned on stay Available; the others wait. Off: a host is
+                      Available once its details were read.
+                    type: boolean
+                type: object
               credentialsRef:
                 description: |-
                   CredentialsRef names the Secret, in the account's namespace, whose
@@ -125,8 +141,9 @@ spec:
                       Auto has the sync worker ask for an inspection of every host of
                       the account whose hardware no inspection has read yet: listed,
                       powered on, with an IPv4 address and its details read, not
-                      archived, not claimed, with no operation asked for, and not within
-                      an hour of a failed inspection.
+                      archived, not claimed, not waiting for its acquisition (which reads
+                      the hardware too), with no operation asked for, and not within an
+                      hour of a failed inspection. Acquisitions do not depend on it.
                     type: boolean
                   passwordRef:
                     description: |-
@@ -212,6 +229,19 @@ spec:
             description: MeshiAccountStatus is what the last syncs of the account
               found.
             properties:
+              acquisition:
+                description: |-
+                  Acquisition is where the account's acquisition is. Only the sync
+                  worker writes it.
+                properties:
+                  enabledSince:
+                    description: |-
+                      EnabledSince is when a sync first found acquisition on and brought
+                      every listed host in line with it; from then on a host without an
+                      acquisition waits for one. Absent while acquisition is off.
+                    format: date-time
+                    type: string
+                type: object
               capabilities:
                 description: |-
                   Capabilities are what ump says the account's provider can do

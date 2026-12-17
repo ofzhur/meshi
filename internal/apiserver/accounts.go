@@ -63,6 +63,9 @@ type accountCreate struct {
 	Credentials    map[string]string `json:"credentials"`
 	ExistingSecret string            `json:"existingSecret"`
 	Inspection     *inspectionInput  `json:"inspection"`
+	// Acquisition left out takes the server's default for new accounts
+	// (--acquisition-for-new-accounts); null writes no setting (off).
+	Acquisition Optional[acquisitionInput] `json:"acquisition"`
 }
 
 // inspectionInput is an account's inspection settings in a request: a
@@ -112,6 +115,7 @@ type accountPatch struct {
 	HostLabels   Optional[map[string]string] `json:"hostLabels"`
 	Credentials  Optional[map[string]string] `json:"credentials"`
 	Inspection   Optional[inspectionInput]   `json:"inspection"`
+	Acquisition  Optional[acquisitionInput]  `json:"acquisition"`
 }
 
 // credentialsSecretName is the name of the Secret the API makes for an
@@ -159,9 +163,18 @@ func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) erro
 		}
 		return a.Name < b.Name
 	})
+	var hosts v1alpha1.MeshiHostList
+	if err := listScope(r).list(r.Context(), s.opts.Client, &hosts, client.UnsafeDisableDeepCopy); err != nil {
+		return fmt.Errorf("listing meshihosts: %w", err)
+	}
+	waiting := notAcquired(hosts.Items)
 	out := AccountList{Items: make([]Account, 0, len(list.Items))}
 	for i := range list.Items {
-		out.Items = append(out.Items, NewAccount(&list.Items[i], s.opts.DefaultSyncInterval))
+		a := NewAccount(&list.Items[i], s.opts.DefaultSyncInterval)
+		if a.Acquisition != nil {
+			a.Acquisition.NotAcquired = waiting[types.NamespacedName{Namespace: a.Namespace, Name: a.Name}]
+		}
+		out.Items = append(out.Items, a)
 	}
 	writeJSON(w, http.StatusOK, out)
 	return nil
@@ -172,7 +185,11 @@ func (s *Server) handleGetAccount(w http.ResponseWriter, r *http.Request) error 
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, NewAccount(a, s.opts.DefaultSyncInterval))
+	out, err := s.accountAnswer(r.Context(), a)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, out)
 	return nil
 }
 
@@ -564,6 +581,7 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 	if in.Inspection != nil {
 		checkInspection(&p, in.Inspection, nil)
 	}
+	checkAcquisition(&p, in.Acquisition)
 	if err := p.err(); err != nil {
 		return err
 	}
@@ -657,6 +675,15 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 		auditSecretChanges(w, nil, inspection, in.Inspection, key)
 	}
 
+	acquisition := &v1alpha1.AcquisitionSpec{Enabled: s.opts.AcquisitionForNewAccounts}
+	switch {
+	case in.Acquisition.Null:
+		acquisition = nil
+	case in.Acquisition.Set:
+		acquisition = in.Acquisition.Value.spec()
+	}
+	setAuditDetails(w, map[string]string{"acquisition": onOff(acquisition)})
+
 	acct := &v1alpha1.MeshiAccount{
 		ObjectMeta: metav1.ObjectMeta{Namespace: in.Namespace, Name: in.Name, Annotations: annotations},
 		Spec: v1alpha1.MeshiAccountSpec{
@@ -667,6 +694,7 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 			Description:    in.Description,
 			HostLabels:     in.HostLabels,
 			Inspection:     inspection,
+			Acquisition:    acquisition,
 		},
 	}
 	if err := s.opts.Client.Create(ctx, acct); err != nil {
@@ -692,7 +720,10 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 	if inspection != nil && inspection.PasswordRef != nil {
 		s.opts.Log.Info("account SSH password set", "account", acct.Namespace+"/"+acct.Name, "by", principalOf(r))
 	}
-	out := NewAccount(acct, s.opts.DefaultSyncInterval)
+	out, err := s.accountAnswer(ctx, acct)
+	if err != nil {
+		return err
+	}
 	if inspection != nil && inspection.SSHKeyRef != nil {
 		out.SSH = s.answerSSH(ctx, acct, key)
 	}
@@ -861,6 +892,7 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 	if in.Inspection.HasValue() {
 		checkInspection(&p, &in.Inspection.Value, oldInspection)
 	}
+	checkAcquisition(&p, in.Acquisition)
 	if err := p.err(); err != nil {
 		return err
 	}
@@ -941,6 +973,13 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 	if in.Inspection.Set {
 		auditSecretChanges(w, oldInspection, newInspection, ii, key)
 	}
+	var acquisition *v1alpha1.AcquisitionSpec
+	if in.Acquisition.HasValue() {
+		acquisition = in.Acquisition.Value.spec()
+	}
+	if in.Acquisition.Set {
+		setAuditDetails(w, map[string]string{"acquisition": onOff(acquisition)})
+	}
 
 	if in.Credentials.HasValue() {
 		if err := s.rotateCredentials(ctx, acct, in.Credentials.Value); err != nil {
@@ -982,6 +1021,9 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 		if in.HostLabels.Set {
 			a.Spec.HostLabels = in.HostLabels.Value
 		}
+		if in.Acquisition.Set {
+			a.Spec.Acquisition = acquisition
+		}
 		if in.Inspection.Set {
 			a.Spec.Inspection = newInspection
 			// Says which key the API wrote into <account>-ssh, and goes
@@ -1021,7 +1063,10 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 			s.opts.Log.Info("account SSH key generated", "account", patched.Namespace+"/"+patched.Name, "fingerprint", key.public.SHA256, "by", principalOf(r))
 		}
 	}
-	out := NewAccount(patched, s.opts.DefaultSyncInterval)
+	out, err := s.accountAnswer(ctx, patched)
+	if err != nil {
+		return err
+	}
 	// A request that wrote or changed the key answers with that key, not
 	// the one the sync worker last read.
 	if newRef := inspectionKeyRef(patched); newRef != "" && (key != nil || (ii != nil && ii.ExistingSecret != "") || newRef != oldKey) {
@@ -1442,7 +1487,10 @@ func (s *Server) handleNewSSHKey(w http.ResponseWriter, r *http.Request) error {
 		return errKeyChanged(patched)
 	}
 	s.opts.Log.Info("account SSH key "+change, "account", ns+"/"+name, "fingerprint", key.public.SHA256, "by", principalOf(r))
-	out := NewAccount(patched, s.opts.DefaultSyncInterval)
+	out, err := s.accountAnswer(ctx, patched)
+	if err != nil {
+		return err
+	}
 	out.SSH = s.answerSSH(ctx, patched, key)
 	writeJSON(w, http.StatusOK, out)
 	return nil
@@ -1464,6 +1512,10 @@ func (s *Server) handleSyncAccount(w http.ResponseWriter, r *http.Request) error
 		}
 		return fmt.Errorf("asking %s for a sync: %w", accountRef(ns, name), err)
 	}
-	writeJSON(w, http.StatusAccepted, NewAccount(acct, s.opts.DefaultSyncInterval))
+	out, err := s.accountAnswer(ctx, acct)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusAccepted, out)
 	return nil
 }

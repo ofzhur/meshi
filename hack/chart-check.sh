@@ -120,7 +120,8 @@ want_hosts='--allowed-hosts=meshi,meshi.$(POD_NAMESPACE),meshi.$(POD_NAMESPACE).
 # shellcheck disable=SC2016
 printf '%s\n' --api-bind-address=:8080 --health-probe-bind-address=:8081 --metrics-bind-address=:8082 \
 	--leader-elect '--leader-election-namespace=$(POD_NAMESPACE)' --default-namespace=default \
-	--default-sync-interval=15m --max-concurrent-operations=4 --auth-mode=token \
+	--default-sync-interval=15m --max-concurrent-operations=4 \
+	--max-automatic-operations-per-account=2 --acquisition-for-new-accounts=true --auth-mode=token \
 	--tokens-dir=/etc/meshi/tokens "$want_hosts" >"$work/want-args"
 args "$work/default.yaml" >"$work/args"
 diff "$work/want-args" "$work/args" || fail "default: want the quick start's flags and --allowed-hosts only (diff above)"
@@ -169,10 +170,16 @@ grep -A1 -x '    passwordRef:' "$work/cloud-main.yaml" | has '      name: cloud-
 	fail "full: want cloud-main's passwordRef"
 has '    passwordToNewHostKey: true' "$work/cloud-main.yaml" || fail "full: want cloud-main's passwordToNewHostKey"
 if grep -q 'sshKeyRef' "$work/cloud-main.yaml"; then fail "full: want no sshKeyRef on cloud-main, which has a password only"; fi
+# robot-main has its hosts acquired; cloud-main does not say, so the chart
+# writes nothing, whatever the default for new accounts is.
+grep -A1 -x '  acquisition:' "$work/robot-main.yaml" | has '    enabled: true' - ||
+	fail "full: want robot-main's acquisition enabled"
 args "$work/full.yaml" >"$work/args"
 has '--ump-storage=https://storage.example.com/ump/dl' "$work/args" || fail "full: want --ump-storage with ump.storage"
 has "$want_hosts,meshi.example.com" "$work/args" || fail "full: want the Ingress host in --allowed-hosts"
 has '--multi-namespace' "$work/args" || fail "full: want --multi-namespace (multiNamespace)"
+has '--max-automatic-operations-per-account=3' "$work/args" || fail "full: want --max-automatic-operations-per-account=3"
+has '--acquisition-for-new-accounts=false' "$work/args" || fail "full: want --acquisition-for-new-accounts=false"
 
 for name in auth-oidc auth-local; do
 	args "$work/$name.yaml" >"$work/args"
@@ -292,6 +299,9 @@ refuse "/accounts/0/name" --set 'accounts[0].name=a-very-long-account-name-that-
 refuse "replicas" --set replicas=2
 refuse "/defaultSyncInterval" --set defaultSyncInterval=often
 refuse "/multiNamespace" --set multiNamespace=maybe
+refuse "/maxAutomaticOperationsPerAccount" --set maxAutomaticOperationsPerAccount=0
+refuse "/acquisition/enabledForNewAccounts" --set acquisition.enabledForNewAccounts=maybe
+refuse "/accounts/0/acquisition" --set 'accounts[0].name=a,accounts[0].type=hetzner-robot,accounts[0].existingSecret=s' --set-json 'accounts[0].acquisition={}'
 refuse "/ump/storage" --set ump.storage=ftp://storage.example.com
 refuse "/ump/storage" --set ump.storage=https://ops@storage.example.com/dl
 refuse "/ump/storage" --set 'ump.storage=https://ops:12345/x@storage.example.com/dl'
@@ -406,6 +416,12 @@ render "a wildcard Ingress host" --set ingress.enabled=true --set 'ingress.hosts
 has "$want_hosts" <(args "$work/out.yaml") || fail "a wildcard Ingress host: want it left out of --allowed-hosts"
 render "namespaces in the UI" --set multiNamespace=true
 has '--multi-namespace' <(args "$work/out.yaml") || fail "multiNamespace: want --multi-namespace"
+# helm upgrade --reuse-values leaves out the values a release before them
+# did not have; null does the same.
+render "the values of a release before acquisition" --set acquisition=null --set maxAutomaticOperationsPerAccount=null
+if args "$work/out.yaml" | grep -q -- '--acquisition-for-new-accounts\|--max-automatic-operations-per-account'; then
+	fail "the values of a release before acquisition: want neither of its flags"
+fi
 # What helm upgrade --reuse-values renders after a release without ump.
 render "values of a release before OS profiles" --set ump=null
 if grep -q -- '--ump-storage' <(args "$work/out.yaml"); then fail "ump=null: want no --ump-storage"; fi
