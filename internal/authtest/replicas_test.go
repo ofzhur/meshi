@@ -202,9 +202,9 @@ func TestReplicas(t *testing.T) {
 	cookie := sam.cookie(session.SessionCookie)
 	expect(t, sam.post(a, "/api/v1/auth/logout", nil), http.StatusOK)
 	sam.setCookie(session.SessionCookie, cookie)
-	eventually(t, "sam's session ended on b", 2*time.Second, func() error { return sam.ended(b, "") })
-	if err := sam.ended(a, ""); err != nil {
-		t.Error(err)
+	// Each replica sees it in its own cache, and b's may be ahead of a's.
+	for _, r := range both {
+		eventually(t, "sam's session ended on "+r.name, 2*time.Second, func() error { return sam.ended(r, "") })
 	}
 
 	t.Log("a local user, made by alice (user-admin) with her session started on a and finished on b")
