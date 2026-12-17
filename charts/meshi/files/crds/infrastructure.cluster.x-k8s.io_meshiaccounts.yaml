@@ -85,9 +85,10 @@ spec:
                       Enabled has meshi log in to each host of the account over SSH, with
                       the settings of Inspection, read its hardware and the health of its
                       disks (read-only commands) and compare it with what the provider
-                      says, before the host is Available. Hosts that are Available when
-                      it is turned on stay Available; the others wait. Off: a host is
-                      Available once its details were read.
+                      says, before the host is Available. It looks at what is on the disks
+                      as well. Hosts that are Available when it is turned on stay
+                      Available; the others wait. Off: a host is Available once its
+                      details were read.
                     type: boolean
                 type: object
               credentialsRef:
@@ -133,8 +134,9 @@ spec:
                   Inspection, when set, lets meshi log in to the account's servers
                   over SSH with a key, a password or both and read what hardware
                   they have (read-only commands: id, uname, nproc, lscpu, lsmem,
-                  lsblk, /proc and /sys). Hosts are inspected on request, and by themselves
-                  when Auto is set.
+                  lsblk, /proc and /sys), and look at what is on their disks, as root
+                  and without writing to them. Hosts are inspected on request, and by
+                  themselves when Auto is set.
                 properties:
                   auto:
                     description: |-

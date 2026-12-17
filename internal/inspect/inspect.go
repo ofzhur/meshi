@@ -10,6 +10,9 @@
 // The script has two modes: the inspection's, and the acquisition's,
 // which adds the BMC and the disks' health. The parsers are pure
 // functions of the script's sections.
+//
+// After it, on the same connection, ump's script (pkg/disks) looks at
+// what is on the server's disks (disks.go).
 package inspect
 
 import (
@@ -27,19 +30,27 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ofzhur/ump/pkg/disks"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 )
 
+// How long reading the hardware may take, from dialing to the end of the
+// script: the acquisition mode has an inspection's sections, then the BMC
+// and the disks' health within their limits (CallLimit, HealthBudget).
+const (
+	inspectHardware = 60 * time.Second
+	acquireHardware = 3 * time.Minute
+)
+
 // Timeout is how long an inspection may take, from dialing to the end of
-// the script.
-const Timeout = 60 * time.Second
+// the look at the disks (LookTimeout), which has its own part of it.
+const Timeout = inspectHardware + LookTimeout
 
 // AcquireTimeout is how long the acquisition mode may take, from dialing
-// to the end of the script: an inspection's sections, then the BMC and
-// the disks' health within their limits (CallLimit, HealthBudget).
-const AcquireTimeout = 3 * time.Minute
+// to the end of the look at the disks.
+const AcquireTimeout = acquireHardware + LookTimeout
 
 // The acquisition mode's limits, which the script is built with.
 const (
@@ -64,11 +75,11 @@ type Mode int
 
 const (
 	// ModeInspect runs the inspection: read-only commands for the
-	// hardware (Command), within Timeout.
+	// hardware (Command), then the look at the disks, within Timeout.
 	ModeInspect Mode = iota
 	// ModeAcquire runs the inspection's commands, and as root the BMC's
-	// and the disks' health checks (AcquireCommand), within
-	// AcquireTimeout.
+	// and the disks' health checks (AcquireCommand), then the look at the
+	// disks, within AcquireTimeout.
 	ModeAcquire
 )
 
@@ -80,13 +91,13 @@ func (m Mode) command() string {
 	return Command
 }
 
-// timeout is how long a mode may take, from dialing to the end of the
-// script.
+// timeout is how long a mode may take to read the hardware, from dialing
+// to the end of the script.
 func (m Mode) timeout() time.Duration {
 	if m == ModeAcquire {
-		return AcquireTimeout
+		return acquireHardware
 	}
-	return Timeout
+	return inspectHardware
 }
 
 // name is what a mode's errors call it.
@@ -387,6 +398,9 @@ type Result struct {
 	HostKey string
 	// Readings say what Hardware was read from.
 	Readings Readings
+	// Disks is what the look at the disks came to; nil when there was
+	// none (Collect makes none).
+	Disks *Look
 }
 
 // ErrPasswordInAnswer is the error (errors.Is) of an inspection whose
@@ -396,8 +410,10 @@ type Result struct {
 var ErrPasswordInAnswer = errors.New("the server's answer holds the account's password; meshi records none of it")
 
 // Run inspects a server: it dials the target, checks its host key, runs
-// Script in the target's mode and parses its output, within the mode's
-// time (Timeout, AcquireTimeout; or ctx's deadline when sooner).
+// Script in the target's mode and parses its output, then looks at the
+// disks (LookAtDisks) on the same connection, within the mode's time
+// (Timeout, AcquireTimeout; or ctx's deadline when sooner). A look that
+// fails is no error: Result.Disks says why.
 // Nothing it returns holds the target's password, as Run's errors and
 // facts end up in the host's status, its events and the logs. For a target with a password, an error holds what the server
 // said (its messages, its error output, login methods other than the
@@ -491,12 +507,12 @@ func holdsText(v any, text string) bool {
 
 // run is Run before it checks the facts for the password (run checks
 // the answer they come from).
-func run(ctx context.Context, t Target) (*Result, error) {
+func run(whole context.Context, t Target) (*Result, error) {
 	if t.Signer == nil && t.Password == "" {
 		return nil, errors.New("inspect: no private key and no password to log in with")
 	}
 	limit := t.Mode.timeout()
-	ctx, cancel := context.WithTimeout(ctx, limit)
+	ctx, cancel := context.WithTimeout(whole, limit)
 	defer cancel()
 	port, user := portOf(t), t.User
 	if user == "" {
@@ -600,7 +616,12 @@ func run(ctx context.Context, t Target) (*Result, error) {
 	if t.Password != "" && answerHolds(said.stdout.String(), t.Password) {
 		return nil, fmt.Errorf("inspecting %s: %w", addr, ErrPasswordInAnswer)
 	}
-	return &Result{Hardware: *hw, HostKey: seen, Readings: readings}, nil
+	// The look has its own time, whatever the hardware took of its own.
+	if stop() {
+		_ = conn.SetDeadline(time.Time{})
+	}
+	look := LookAtDisks(whole, connection{client: client}, disks.Options{}, t.Password)
+	return &Result{Hardware: *hw, HostKey: seen, Readings: readings, Disks: look}, nil
 }
 
 // Session runs commands on a server meshi is logged in to, each with its
@@ -612,10 +633,10 @@ type Session interface {
 
 // Collect is the part of an inspection after its login: it runs the
 // commands of mode in a session somebody else logged in (the provider's
-// rescue system) and parses their output, within the mode's time
-// (Timeout, AcquireTimeout; or ctx's deadline when sooner). The result
-// has no host key. The session stays open, for further commands. An error
-// may quote the server.
+// rescue system) and parses their output, within the mode's time for the
+// hardware (or ctx's deadline when sooner). The result has no host key,
+// and it does not look at the disks: the session stays open, for that
+// (LookAtDisks). An error may quote the server.
 func Collect(ctx context.Context, s Session, mode Mode) (*Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, mode.timeout())
 	defer cancel()

@@ -53,11 +53,11 @@ export const ACTION_LABEL: Record<HostAction, string> = {
 /** What an action does, for confirmations. */
 export const ACTION_HELP: Record<HostAction, string> = {
   refresh: "Reads the provider's details and hardware of the host again.",
-  inspect: 'Logs in over SSH and reads the hardware with read-only commands.',
+  inspect: 'Logs in over SSH, reads the hardware and looks at what is on the disks, with commands that only read.',
   acquire:
-    "Logs in over SSH, reads the hardware and the disks' health with read-only commands and checks them against what the provider says. Where the account's acquisition is on, a host it finds something wrong with, also an Available one, is Pending until an acquisition finds it in order or someone accepts it.",
+    "Logs in over SSH, reads the hardware, the disks' health and what is on the disks with commands that only read, and checks the hardware against what the provider says. Where the account's acquisition is on, a host it finds something wrong with, also an Available one, is Pending until an acquisition finds it in order or someone accepts it.",
   'acquire-rescue':
-    "Restarts the server into the ISP's rescue system, reads the hardware and the disks' health there as root, and starts the server from its disks again.",
+    "Restarts the server into the ISP's rescue system, reads the hardware, the disks' health and what is on the disks there as root, and starts the server from its disks again.",
   accept: 'Takes the host as it is: it counts as acquired without an acquisition that went through.',
   'power-on': 'Switches the server on.',
   'power-off': 'Asks the operating system to shut down (ACPI).',

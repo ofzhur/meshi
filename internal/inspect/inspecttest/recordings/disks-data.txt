@@ -1,0 +1,83 @@
+0123456789abcdef0123456789abcdef about
+format	1
+mode	running
+uid	0
+arch	x86_64
+firmware	uefi
+boot	5b0a6c1e-2f43-4d0e-9a51-7c5f0e2b9d10
+uptime	18523400
+now	1797471831
+machine	vendor=ASUSTeK\040COMPUTER\040INC.	product=System\040Product\040Name	serial=AX41-TEST-0001	uuid=3f2504e0-4f89-41d3-9a0c-0305e82c3301
+tools	blkid	lvs	mdadm	btrfs	dumpe2fs	xfs_db	sha256sum	timeout
+0123456789abcdef0123456789abcdef devices
+dev	nvme0n1	dev=259:0	size=1000215216	rotational=0	model=SAMSUNG\040MZVL2512HCJQ-00B00	nvme=S4GENA0M100001	nsid=1
+dev	nvme0n1p1	dev=259:1	size=2097152	parent=nvme0n1	part=1	start=2048
+dev	nvme0n1p2	dev=259:2	size=998115983	parent=nvme0n1	part=2	start=2099200
+dev	nvme1n1	dev=259:3	size=1000215216	rotational=0	model=SAMSUNG\040MZVL2512HCJQ-00B00	nvme=S4GENA0M100002	nsid=1
+dev	nvme1n1p1	dev=259:4	size=2097152	parent=nvme1n1	part=1	start=2048
+dev	nvme1n1p2	dev=259:5	size=998115983	parent=nvme1n1	part=2	start=2099200
+dev	md0	dev=9:0	size=2095104	slaves=nvme0n1p1,nvme1n1p1	virtual=1	md=raid1	mdmeta=1.2	mdmissing=0
+dev	md1	dev=9:1	size=997851136	slaves=nvme0n1p2,nvme1n1p2	virtual=1	md=raid1	mdmeta=1.2	mdmissing=0
+dev	sda	dev=8:0	size=7814037168	rotational=1	vendor=ATA	model=HGST-HUS726T4	wwid=naa.5000cca0000000a1	vpd=V1G0AAAA
+dev	dm-0	dev=253:0	size=976562176	slaves=sda	virtual=1	dm=data-pg	dmuuid=LVM-qym5BrzkiCQQor1NDYt524MmT7xjSSyXw0rUrbk39wdTnlHx2jMemLVowMkvftSD	rotational=1
+dev	dm-1	dev=253:1	size=1953124352	slaves=sda	virtual=1	dm=data-backup	dmuuid=LVM-qym5BrzkiCQQor1NDYt524MmT7xjSSyXjMkLReodBWjI6cKKPKQpnABNAgFUaGLj	rotational=1
+dev	dm-2	dev=253:2	size=195313664	slaves=sda	virtual=1	dm=data-media	dmuuid=LVM-qym5BrzkiCQQor1NDYt524MmT7xjSSyX4C1VrDXr3LEMCvv6crD7qVrqP27PoMei	rotational=1
+dev	dm-3	dev=253:3	size=97656832	slaves=sda	virtual=1	dm=data-vault	dmuuid=LVM-qym5BrzkiCQQor1NDYt524MmT7xjSSyXoZC7L5uEuauxvqgVTjc2O3avMxwGnKgT	rotational=1
+dev	dm-4	dev=253:4	size=97656832	slaves=sda	virtual=1	dm=data-vm1	dmuuid=LVM-qym5BrzkiCQQor1NDYt524MmT7xjSSyXcdcJzi9JebR3PqGjWcd96OZtjFjjDpbl	rotational=1
+0123456789abcdef0123456789abcdef mounts
+mount	9:1	ext4	/	/	/dev/md1	-
+mount	9:0	ext4	/	/boot	/dev/md0	-
+mount	253:0	xfs	/	/var/lib/postgresql	/dev/mapper/data-pg	-
+mount	253:1	ext4	/	/srv/backup	/dev/mapper/data-backup	-
+used	/dev/md1	/dev/md1	11718750
+used	/dev/md0	/dev/md0	96000
+used	/dev/mapper/data-pg	/dev/mapper/data-pg	273437500
+used	/dev/mapper/data-backup	/dev/mapper/data-backup	439453125
+0123456789abcdef0123456789abcdef signatures
+sig	nvme0n1	status=0	table=gpt	tableid=2d490390-af03-44ca-ad91-8f8f91ffb7d5
+sig	nvme0n1p1	status=0	type=linux_raid_member	uuid=11111111-6637-99d2-891d-8860eaed027c	sub=11111111-f7e2-6158-efba-9276894591e2	label=rescue:0	scheme=gpt	part=c95d50c1-927e-45cf-8fcb-b2e3c647cb0e
+sig	nvme0n1p2	status=0	type=linux_raid_member	uuid=22222222-6637-99d2-891d-8860eaed027c	sub=22222222-f7e2-6158-efba-9276894591e2	label=rescue:1	scheme=gpt	part=2698811f-46f3-445d-a8c4-39a6a22ad944
+sig	nvme1n1	status=0	table=gpt	tableid=00017a74-a012-49fb-9ced-8c5c0d8c2d3f
+sig	nvme1n1p1	status=0	type=linux_raid_member	uuid=11111111-6637-99d2-891d-8860eaed027c	sub=11111111-e239-9db4-9562-a2f67f115334	label=rescue:0	scheme=gpt	part=627f8a26-93b3-4935-b76a-d319fa9aa16c
+sig	nvme1n1p2	status=0	type=linux_raid_member	uuid=22222222-6637-99d2-891d-8860eaed027c	sub=22222222-e239-9db4-9562-a2f67f115334	label=rescue:1	scheme=gpt	part=4bc089f7-b570-4ebc-ad4b-63fefc5c402b
+sig	md0	status=0	type=ext4	uuid=b6c1f575-040f-4e4a-b7e7-0a5d0d84a54e
+sig	md1	status=0	type=ext4	uuid=5c0ddad0-6ae7-4e2d-bda3-c65f128d32c6
+sig	sda	status=0	type=LVM2_member	uuid=6yflxh-2YnU-gTuL-Hfwj-Ni9z-FD28-3he0t8
+sig	dm-0	status=0	type=xfs	uuid=1b3bcdc1-5454-4449-99c6-4debcc871123	label=pgdata
+sig	dm-1	status=0	type=ext4	uuid=021425e9-626e-4ee2-9b24-8113f06aac71	label=backup
+sig	dm-2	status=0	type=ext4	uuid=5b1ce699-6b45-4d61-9288-5fbf54d2c2de	label=media
+sig	dm-3	status=0	type=crypto_LUKS	uuid=efb08dc6-5317-46c8-94d6-0d086b61214f
+sig	dm-4	status=0	type=ext4	uuid=207c3c6d-46e6-4414-993a-566cc79cd46f
+0123456789abcdef0123456789abcdef volumes
+pv	6yflxh-2YnU-gTuL-Hfwj-Ni9z-FD28-3he0t8	qym5Br-zkiC-QQor-1NDY-t524-MmT7-xjSSyX	a--	/dev/sda
+ran	pvs	0
+vg	qym5Br-zkiC-QQor-1NDY-t524-MmT7-xjSSyX	4000783007744	2300737454080	0	data
+ran	vgs	0
+lv	qym5Br-zkiC-QQor-1NDY-t524-MmT7-xjSSyX	w0rUrb-k39w-dTnl-Hx2j-MemL-VowM-kvftSD	499999834112	linear			pg		/dev/sda(0)
+lv	qym5Br-zkiC-QQor-1NDY-t524-MmT7-xjSSyX	jMkLRe-odBW-jI6c-KKPK-QpnA-BNAg-FUaGLj	999999668224	linear			backup		/dev/sda(119210)
+lv	qym5Br-zkiC-QQor-1NDY-t524-MmT7-xjSSyX	4C1VrD-Xr3L-EMCv-v6cr-D7qV-rqP2-7PoMei	100000595968	linear			media		/dev/sda(357630)
+lv	qym5Br-zkiC-QQor-1NDY-t524-MmT7-xjSSyX	oZC7L5-uEua-uxvq-gVTj-c2O3-avMx-wGnKgT	50000297984	linear			vault		/dev/sda(381473)
+lv	qym5Br-zkiC-QQor-1NDY-t524-MmT7-xjSSyX	cdcJzi-9Jeb-R3Pq-GjWc-d96O-ZtjF-jjDpbl	50000297984	linear			vm1		/dev/sda(393394)
+ran	lvs	0
+0123456789abcdef0123456789abcdef sets
+array	md0	level=raid1	devices=2	uuid=11111111:663799d2:891d8860:eaed027c	name=rescue:0
+array	md1	level=raid1	devices=2	uuid=22222222:663799d2:891d8860:eaed027c	name=rescue:1
+member	nvme0n1p1	level=raid1	devices=2	name=rescue:0	uuid=11111111:663799d2:891d8860:eaed027c
+member	nvme1n1p1	level=raid1	devices=2	name=rescue:0	uuid=11111111:663799d2:891d8860:eaed027c
+member	nvme0n1p2	level=raid1	devices=2	name=rescue:1	uuid=22222222:663799d2:891d8860:eaed027c
+member	nvme1n1p2	level=raid1	devices=2	name=rescue:1	uuid=22222222:663799d2:891d8860:eaed027c
+0123456789abcdef0123456789abcdef unmounted
+super	dm-2	blocks=24414208	free=21972656	block=4096	meta=390000000	written=Mon\040Nov\040\0402\04008:12:44\0402026
+super	dm-4	blocks=12207104	free=7324219	block=4096	meta=195000000	written=Wed\040Dec\04016\04021:03:10\0402026
+0123456789abcdef0123456789abcdef systems
+system	-	name=Debian\040GNU/Linux	version_id=13	id=debian	host=ax41-01
+fstab	UUID=5c0ddad0-6ae7-4e2d-bda3-c65f128d32c6	/	ext4	defaults
+fstab	UUID=b6c1f575-040f-4e4a-b7e7-0a5d0d84a54e	/boot	ext4	defaults
+fstab	UUID=1b3bcdc1-5454-4449-99c6-4debcc871123	/var/lib/postgresql	xfs	defaults
+fstab	UUID=021425e9-626e-4ee2-9b24-8113f06aac71	/srv/backup	ext4	defaults,nofail
+0123456789abcdef0123456789abcdef samples
+0123456789abcdef0123456789abcdef folders
+folder	/srv	8
+folder	/home	28
+0123456789abcdef0123456789abcdef writes
+0123456789abcdef0123456789abcdef end ok

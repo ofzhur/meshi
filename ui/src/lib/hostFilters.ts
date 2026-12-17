@@ -7,10 +7,10 @@
 
 import type { HostFilters } from '../api/types';
 
-export type ListFilterKey = 'phase' | 'provider' | 'location' | 'power' | 'acquisition';
+export type ListFilterKey = 'phase' | 'provider' | 'location' | 'power' | 'acquisition' | 'disks';
 export type TextFilterKey = 'account' | 'q' | 'selector';
 
-const LIST_KEYS: ListFilterKey[] = ['phase', 'provider', 'location', 'power', 'acquisition'];
+const LIST_KEYS: ListFilterKey[] = ['phase', 'provider', 'location', 'power', 'acquisition', 'disks'];
 const TEXT_KEYS: TextFilterKey[] = ['account', 'q', 'selector'];
 
 /** The page's own filters: everything but the namespace (the app's). */

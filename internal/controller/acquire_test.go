@@ -276,7 +276,7 @@ func TestAcquireWrites(t *testing.T) {
 		}
 		g.ask(101, v1alpha1.ActionAcquire, nil)
 		g.run(101)
-		g.want(101, v1alpha1.HostPending, v1alpha1.AcquiredFailed, "no answer within 3m0s")
+		g.want(101, v1alpha1.HostPending, v1alpha1.AcquiredFailed, "no answer within 4m15s")
 	})
 	t.Run("turned off meanwhile", func(t *testing.T) {
 		g := newGate(t, []int{101}, nil, nil)

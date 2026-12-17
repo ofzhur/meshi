@@ -165,8 +165,8 @@ func (r *HostReconciler) runRefresh(ctx context.Context, h *v1alpha1.MeshiHost, 
 	return r.withProvider(ctx, acct, func(a *ispclient.Account) outcome { return r.refresh(ctx, h, acct, a) })
 }
 
-func (r *HostReconciler) runInspect(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, _ *v1alpha1.OperationRequest) outcome {
-	return r.inspect(ctx, h, acct)
+func (r *HostReconciler) runInspect(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) outcome {
+	return r.inspect(ctx, h, acct, opReq)
 }
 
 func (r *HostReconciler) runPower(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) outcome {
@@ -338,7 +338,8 @@ func cutProgress(s string) string {
 }
 
 // stepOutcome is how a run of a step ended: one of next, done, after and
-// err. A step's end may write its checkpoint and a progress line.
+// err. A step's end may write its checkpoint, a progress line and what it
+// found.
 type stepOutcome struct {
 	// next is the step to run next: any step of the action, an earlier
 	// one too.
@@ -355,6 +356,10 @@ type stepOutcome struct {
 	checkpoint *string
 	// progress, when not empty, is written with the step's end.
 	progress string
+	// mutate, when set, applies what a step that goes on (next, after)
+	// found to the host's status, in the write of the step's end: it stays
+	// however the operation ends. It may run more than once.
+	mutate func(h *v1alpha1.MeshiHost)
 }
 
 func stepNext(step string) stepOutcome          { return stepOutcome{next: step} }

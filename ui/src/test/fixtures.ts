@@ -4,7 +4,22 @@
 
 // Made-up test data: documentation address ranges, invented names and IDs.
 
-import type { Account, AccountSSH, AcquisitionRecord, HistoryEntry, HostDetail, HostHold, Info, ProviderType } from '../api/types';
+import type {
+  Account,
+  AccountSSH,
+  AcquisitionRecord,
+  DisksSummary,
+  HistoryEntry,
+  HostDetail,
+  HostDisks,
+  HostHold,
+  Info,
+  ProviderType,
+} from '../api/types';
+import disksData from './recordings/disks-data.json';
+import disksEmpty from './recordings/disks-empty.json';
+import disksMixed from './recordings/disks-mixed.json';
+import disksOldSystem from './recordings/disks-old-system.json';
 
 export const NOW = '2026-12-12T10:00:00Z';
 
@@ -81,6 +96,7 @@ const base = {
   lastOperation: null,
   acquisition: { state: '' as const, message: '' },
   acquisitionRecord: null,
+  disks: null,
   hold: null,
   archive: null,
   historyAt: null,
@@ -120,6 +136,23 @@ export function acquisitionRecord(r: Partial<AcquisitionRecord> = {}): Acquisiti
 /** A hold as bob takes it on 17 December 2026 for a server in use. */
 export function hold(h: Partial<HostHold> = {}): HostHold {
   return { reason: 'InUse', operationID: '3k9x1m5q7a2t9', by: 'user:bob', at: '2026-12-17T10:00:00Z', note: 'runs the old shop', ...h };
+}
+
+/** What meshi saw on a server's disks: the host's summary, and the answer to GET …/disks. */
+export interface Looked {
+  summary: DisksSummary;
+  answer: HostDisks;
+}
+
+/**
+ * What the API answers for recorded servers (the recordings of the same
+ * names in internal/inspect/inspecttest): one with data, one with an old
+ * system only, one whose disks look empty and one with a bit of
+ * everything. The look was at 2026-12-12T09:48:00Z.
+ */
+export function looked(server: 'data' | 'old-system' | 'empty' | 'mixed'): Looked {
+  const answers = { data: disksData, 'old-system': disksOldSystem, empty: disksEmpty, mixed: disksMixed };
+  return structuredClone(answers[server]) as Looked;
 }
 
 export function hosts(): HostDetail[] {

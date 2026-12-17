@@ -658,12 +658,16 @@ func TestScriptSections(t *testing.T) {
 	}
 	// the inspection and the acquisition mode run the same script
 	if Command != "sh -s" || AcquireCommand != "sh -s -- acquire" || ModeInspect.command() != Command || ModeAcquire.command() != AcquireCommand ||
-		Mode(0) != ModeInspect || ModeInspect.timeout() != Timeout || ModeAcquire.timeout() != AcquireTimeout || AcquireTimeout != 3*time.Minute {
+		Mode(0) != ModeInspect || ModeInspect.timeout() != time.Minute || ModeAcquire.timeout() != 3*time.Minute {
 		t.Error("the modes' commands or time limits")
+	}
+	// and then the look at the disks, with its own time
+	if LookTimeout != 75*time.Second || Timeout != 2*time.Minute+15*time.Second || AcquireTimeout != 4*time.Minute+15*time.Second || RescueLookTimeout != 3*time.Minute+15*time.Second {
+		t.Error("the time limits with the look at the disks")
 	}
 	// the limits fit in the acquisition's time: the health budget, a
 	// last call, the BMC's call and the rest of the script
-	if HealthBudget+2*CallLimit+Timeout > AcquireTimeout {
+	if HealthBudget+2*CallLimit+ModeInspect.timeout() > ModeAcquire.timeout() {
 		t.Error("the acquisition mode's limits exceed its time")
 	}
 }

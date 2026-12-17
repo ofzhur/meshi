@@ -454,7 +454,7 @@ describe('host page', () => {
       };
     }
     await openHost(INSPECTED, { state });
-    expect(screen.getByText(/logged in over SSH and reads the hardware/)).toBeInTheDocument();
+    expect(screen.getByText(/logged in over SSH, reads the hardware and looks at the disks/)).toBeInTheDocument();
     expect(document.querySelector('[data-mood="inspecting"]')).not.toBeNull();
   });
 

@@ -9,9 +9,9 @@ SPDX-License-Identifier: Apache-2.0
 meshi serves a web UI on the same port as its API: the inventory of
 hosts, their pages, the ISP accounts, the OS profiles and, with sign-in
 sessions, the administration of who may sign in. The UI is a view of the
-same `MeshiHost`, `MeshiAccount` and `MeshiOSProfile` objects that
-kubectl and the [REST API](api.md) show: what you change in the UI, kubectl sees, and
-the other way round. This page is a tour of it. How to reach the UI
+same `MeshiHost`, `MeshiHostDisks`, `MeshiAccount` and `MeshiOSProfile`
+objects that kubectl and the [REST API](api.md) show: what you change in
+the UI, kubectl sees, and the other way round. This page is a tour of it. How to reach the UI
 (port-forward, Ingress, a proxy) is in [installation](install.md);
 what the hosts and accounts are, in [concepts](concepts.md); how
 sign-in works and how to set it up, in
@@ -336,7 +336,7 @@ columns:
 | Product, Location | from the provider's listing |
 | IPv4, IPv6 | with a button that copies the address; IPv6 is hidden until you show it |
 | CPU | the model, and the cores (`8 cores`, `8c / 16t` with threads, `4 vCPU (shared)` on a cloud server) |
-| Memory, Disks | from the hardware facts; `—` until meshi knows them |
+| Memory, Disks | from the hardware facts; `—` until meshi knows them. Under the disks, [what is on them](hosts.md#what-is-on-the-disks) in a sentence, once meshi looked |
 | Price | per month, or per hour where the provider bills by the hour; a pencil marks a price you set ([your price](hosts.md#your-price-and-your-date)) |
 | Last seen | when a listing last had the server |
 
@@ -361,8 +361,11 @@ The bar above the table narrows the list. Everything combines.
   the server's name or ID, its addresses, product, location, CPU model
   or description. Press `/` to jump into it (when no other field has the
   focus), Escape to clear it.
-- **Account**, **Provider**, **Location**, **Phase**, **Power** and
-  **Acquisition** each choose one value, or all. **Provider** offers
+- **Account**, **Provider**, **Location**, **Phase**, **Power**,
+  **Acquisition** and **Disks** each choose one value, or all. **Disks**
+  goes by [what is on them](hosts.md#what-is-on-the-disks): `has data`,
+  `cannot tell`, `old system only`, `looks empty` or `not looked at`.
+  **Provider** offers
   every provider meshi supports and any other its hosts have, by name
   (`Hetzner Cloud`, `Hetzner Robot`); the page's address keeps the
   account type (`provider=hetzner-robot`).
@@ -393,6 +396,7 @@ address. A link opens the same view, and the browser's Back, or
 | `phase` | `phase=Pending,Missing` | comma-separated for several |
 | `power` | `power=off` | comma-separated for several |
 | `acquisition` | `acquisition=waiting,ruledOut` | comma-separated for several: `waiting`, `inProgress`, `failed`, `ruledOut`, `acquired`, `overridden`, `grandfathered`, `notRequired` |
+| `disks` | `disks=has-data,cannot-tell` | comma-separated for several: `has-data`, `cannot-tell`, `old-system`, `blank`, `not-looked` |
 | `selector` | `selector=role%3Dworker` | a label selector, URL-encoded |
 | `sort` | `sort=-memory` | column IDs, `-` for descending, comma-separated: `account,-memory` |
 | `page` | `page=2` | from 1; none for the first page |
@@ -623,10 +627,37 @@ permission `hosts.install`.
   failed or is ruled out: the host then counts as acquired as it is. It
   asks for a **Note** that says why (at most 256 bytes), which the
   host's history and the audit log keep. While an acquisition runs, the
-  panel says `Benihime is logged in over SSH, reads the hardware and
-  checks the disks. This takes up to three minutes.`; for one through
-  the rescue system it says that the server restarts into it and back,
-  and that this takes several minutes.
+  panel says `Benihime is logged in over SSH, reads the hardware, checks
+  the disks and looks at what is on them. This takes up to four
+  minutes.`; for one through the rescue system it says that the server
+  restarts into it and back, and that this takes several minutes.
+- **Disks of** the host's title:
+  [what is on the server's disks](hosts.md#what-is-on-the-disks), as the
+  last look saw it, with when that was and whether the server was
+  running or in the rescue system. First one of the words `has data`,
+  `cannot tell`, `old system only`, `looks empty` and `not looked at`, a
+  sentence that says what is there, and how long the server had been up.
+  Then a bar for each disk, with its kind, size and serial number, and
+  small beside it the name the system gave it. The pieces of the bar are
+  what lies on the disk, drawn to size; of a volume group's volumes each
+  disk shows its share, as the group does not say where they lie. Under
+  the bars is what could not be told (`Cannot tell: "data/vault" is
+  encrypted and locked`). **Show everything that was found** opens a
+  table: each partition, array and volume with the disks it is on, its
+  file system, size, how much is used, where it is mounted and when it
+  was last written. Screen readers get the table without opening it, and
+  no bars. With more than 512 things or 64 disks the sentence says how
+  many there are, and the panel shows none of them one by one.
+
+  A look that is more than a week old says so. When the last look
+  failed, the panel says why, and shows what the one before it found.
+  **Look at the disks**, or **Look again** (with `hosts.operate`, for an
+  account with inspection settings), is the same as **Inspect**. Where a
+  look failed, or nobody looked, **Look through the rescue system…**
+  (with `hosts.update` too) opens the dialog of **Acquire through
+  rescue…**: it restarts the server, so it asks for the host's name.
+  Names of volumes, labels and places come from the server; the page
+  shows them as text.
 - **Provider details**: what the provider reports beyond the listing,
   in its sections (for a Robot server its contract, features and reset
   types), with when it was read.
@@ -669,8 +700,8 @@ permission `hosts.install`.
 - **Labels**: see [below](#labels).
 - **SSH inspection**: when the host was last inspected or acquired, the
   fingerprint of its SSH host key, and the last error. While an
-  inspection runs it says `Benihime is logged in over SSH and reads the
-  hardware. This takes up to a minute.`
+  inspection runs it says `Benihime is logged in over SSH, reads the
+  hardware and looks at the disks. This takes up to two minutes.`
 - **Timeline**: **Since**, the day the server came to you, when its
   server was first and last seen, and when its details were read.
   Since has a badge: `yours` for a date you set, `first seen` for the
@@ -985,7 +1016,7 @@ its family, the architectures and the description.
   has no index, the page says that this is the built-in list. When it
   cannot be read, the page shows the error, and the list read before if
   there is one.
-- A profile that this meshi's ump cannot use says why under its
+- A profile that meshi, or the ump in it, cannot use says why under its
   description.
 - **View** shows the file as it is in the storage, with its comments.
   **New from this** starts a profile of your own from it.

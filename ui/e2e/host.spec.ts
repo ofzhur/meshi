@@ -228,6 +228,45 @@ test('an acquisition through the rescue system asks for the typed name', async (
   }
 });
 
+test('a host shows what is on its disks', async ({ page }) => {
+  // The dev server has had a look at fsn-worker-02, which has data.
+  await openHost(page, { namespace: 'default', name: 'robot-demo-2345602' });
+  const panel = page.getByTestId('disks-panel');
+  await expect(panel.getByRole('heading', { name: 'Disks of fsn-worker-02' })).toBeVisible();
+  await expect(panel.getByTestId('disks-word')).toHaveText('has data');
+  await expect(panel.getByTestId('disks-sentence')).toContainText('Debian 13, and a volume group "data" with 5 volumes');
+  await expect(panel.getByTestId('disks-sentence')).toContainText('Up 214 days.');
+  await expect(panel.getByTestId('disks-looked')).toContainText('while running');
+
+  const disks = panel.getByTestId('disk-row');
+  await expect(disks).toHaveCount(3);
+  await expect(disks.nth(2)).toContainText('HDD 4 TB');
+  await expect(disks.nth(2)).toContainText('V1G0AAAA');
+  await expect(disks.nth(2).getByTestId('disk-piece').first()).toHaveText('data: pg: 280 GB used');
+  await expect(disks.nth(1).getByTestId('disk-piece').nth(1)).toHaveText('(its mirror)');
+  await expect(panel.getByTestId('disks-note')).toHaveText('Cannot tell: "data/vault" is encrypted and locked');
+
+  const table = panel.getByRole('table', { name: 'Everything that was found on the disks' });
+  await panel.getByRole('button', { name: 'Show everything that was found' }).click();
+  await expect(table).toBeInViewport();
+  const pg = table.getByTestId('disks-thing').filter({ hasText: 'data/pg' });
+  await expect(pg).toContainText('/var/lib/postgresql');
+  await expect(pg).toContainText('280 GB');
+  // The demo accounts have no SSH settings: nobody can look again.
+  await expect(panel.getByRole('button', { name: /^Look/ })).toHaveCount(0);
+});
+
+test('a host on whose disks nobody looked says so', async ({ page }) => {
+  await openHost(page, { namespace: 'default', name: 'robot-demo-2345601' });
+  const panel = page.getByTestId('disks-panel');
+  await expect(panel.getByTestId('disks-word')).toHaveText('not looked at');
+  await expect(panel.getByTestId('disks-reason')).toContainText('the account has no inspection settings');
+  // A rescue system lets meshi in with a key only, and the account has none.
+  const rescue = panel.getByRole('button', { name: 'Look through the rescue system…' });
+  await expect(rescue).toBeDisabled();
+  await expect(rescue).toHaveAttribute('title', /no SSH key/);
+});
+
 test('a server left alone is Held: neither archived nor deleted, and only Release… ends it', async ({ page }) => {
   // The dev server leaves nbg-backup-01 alone.
   const held = { namespace: 'default', name: 'robot-demo-2345608' };

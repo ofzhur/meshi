@@ -7,8 +7,8 @@ SPDX-License-Identifier: Apache-2.0
 # Resource reference
 
 Every field of meshi's custom resources, with its type, default and
-validation: `MeshiAccount` and `MeshiHost` of the inventory,
-`MeshiOSProfile` for OS profiles of your own, and `MeshiUser`,
+validation: `MeshiAccount`, `MeshiHost` and `MeshiHostDisks` of the
+inventory, `MeshiOSProfile` for OS profiles of your own, and `MeshiUser`,
 `MeshiRoleBinding` and `MeshiSession` of sign-in. Then the
 sign-in configuration file `auth.yaml`, the conditions, labels,
 annotations, events, Secrets, owner references and names, and at the
@@ -32,16 +32,16 @@ $ kubectl explain meshiuser.status --recursive
 
 ## Overview
 
-| | `MeshiAccount` | `MeshiHost` | `MeshiOSProfile` |
-|---|---|---|---|
-| API version | `infrastructure.cluster.x-k8s.io/v1alpha1` | `infrastructure.cluster.x-k8s.io/v1alpha1` | `infrastructure.cluster.x-k8s.io/v1alpha1` |
-| Plural | `meshiaccounts` | `meshihosts` | `meshiosprofiles` |
-| Short name | `macct` | `mhost` | `mosp` |
-| Categories | `cluster-api`, `meshi` | `cluster-api`, `meshi` | `cluster-api`, `meshi` |
-| Scope | namespaced | namespaced | namespaced |
-| Status subresource | yes | yes | yes |
-| `spec` | required | required | required |
-| Created by | you | the sync worker | you |
+| | `MeshiAccount` | `MeshiHost` | `MeshiHostDisks` | `MeshiOSProfile` |
+|---|---|---|---|---|
+| API version | `infrastructure.cluster.x-k8s.io/v1alpha1` | `infrastructure.cluster.x-k8s.io/v1alpha1` | `infrastructure.cluster.x-k8s.io/v1alpha1` | `infrastructure.cluster.x-k8s.io/v1alpha1` |
+| Plural | `meshiaccounts` | `meshihosts` | `meshihostdisks` | `meshiosprofiles` |
+| Short name | `macct` | `mhost` | `mdisks` | `mosp` |
+| Categories | `cluster-api`, `meshi` | `cluster-api`, `meshi` | `cluster-api`, `meshi` | `cluster-api`, `meshi` |
+| Scope | namespaced | namespaced | namespaced | namespaced |
+| Status subresource | yes | yes | yes | yes |
+| `spec` | required | required | empty | required |
+| Created by | you | the sync worker | the host controller | you |
 
 The sign-in kinds live in meshi's own namespace (`--system-namespace`,
 the pod's namespace), and meshi reads and writes them only once
@@ -58,15 +58,15 @@ the pod's namespace), and meshi reads and writes them only once
 | `spec` | required | required | required, immutable |
 | Created by | a user-admin, meshi at a provider sign-in, you | a user-admin, you | meshi at sign-in |
 
-All six CRDs carry the label `cluster.x-k8s.io/provider:
+All seven CRDs carry the label `cluster.x-k8s.io/provider:
 infrastructure-meshi`, which clusterctl uses to find a provider's
 objects. The categories let you list them together:
 
 ```console
-$ kubectl get meshi                # every MeshiAccount, MeshiHost and MeshiOSProfile of the namespace
+$ kubectl get meshi                # every MeshiAccount, MeshiHost, MeshiHostDisks and MeshiOSProfile of the namespace
 $ kubectl get meshi -A             # of all namespaces
 $ kubectl get cluster-api -A       # with every other Cluster API object
-$ kubectl get macct,mhost,mosp     # the same as kubectl get meshi
+$ kubectl get macct,mhost,mdisks,mosp   # the same as kubectl get meshi
 $ kubectl -n meshi-system get meshi-auth   # every MeshiUser, MeshiRoleBinding and MeshiSession
 ```
 
@@ -141,7 +141,7 @@ status:
 | `paused` | boolean | `false` | | Stops the account's syncs and its hosts' operations, but `hold` and `release`: the API refuses the others, and others written with kubectl wait until it is `false` again. |
 | `description` | string | `""` | at most 1024 characters, in Kubernetes and the API; characters, not bytes (`é` is one) | Free text for the operators. |
 | `hostLabels` | map | | at most 64 entries. Kubernetes refuses keys under `meshi.zhurko.de` ([reserved keys](#reserved-keys)): `keys under meshi.zhurko.de are meshi's own`; keys that are no label keys (an optional lower-case DNS subdomain and `/`, then a name of at most 63 characters); and values longer than 63 characters. The API refuses all of these, more than 64 entries included, with a `422` naming the problem. A value with characters a label value may not hold (`has space`) passes kubectl, but the API refuses it and the sync worker does not apply it. | Labels the sync worker puts on every host of the account, for host selectors. A key removed from the map, or whose value is no longer a valid label value, is removed from the hosts at the next sync; a host's own label with the same key is overwritten. |
-| `inspection` | [InspectionSpec](#inspectionspec) | none: no SSH inspection | | Lets meshi log in to the account's servers over SSH with a key, a password or both and read their hardware with read-only commands. Hosts are inspected on request, and by themselves when `auto` is set. |
+| `inspection` | [InspectionSpec](#inspectionspec) | none: no SSH inspection | | Lets meshi log in to the account's servers over SSH with a key, a password or both, read their hardware with read-only commands and look at [what is on their disks](hosts.md#what-is-on-the-disks). Hosts are inspected on request, and by themselves when `auto` is set. |
 | `acquisition` | [AcquisitionSpec](#acquisitionspec) | none: off | | Whether meshi looks at each server before its host is `Available` ([acquisition](accounts.md#acquisition)). |
 
 ### InspectionSpec
@@ -173,7 +173,7 @@ acquisition is off.
 
 | Field | Type | Default | Validation | Description |
 |---|---|---|---|---|
-| `enabled` | boolean | `false` | | Have meshi log in to each host of the account over SSH, with the settings of `spec.inspection`, read its hardware and the health of its disks (read-only commands) and compare it with what the provider says, before the host is `Available`. Hosts that are `Available` when it is turned on stay so; the others wait. Off: a host is `Available` once its details were read. |
+| `enabled` | boolean | `false` | | Have meshi log in to each host of the account over SSH, with the settings of `spec.inspection`, read its hardware and the health of its disks (read-only commands) and compare it with what the provider says, before the host is `Available`. It looks at [what is on the disks](hosts.md#what-is-on-the-disks) as well. Hosts that are `Available` when it is turned on stay so; the others wait. Off: a host is `Available` once its details were read. |
 
 ### MeshiAccount status
 
@@ -428,6 +428,7 @@ rest is the operators' and, in step 2, the provisioning controller's.
 | `power` | string | `on`, `off` or `unknown`; see [power](#power). |
 | `price` | [Price](#price) | What the server costs, where the provider says. `spec.price` wins over it. |
 | `hardware` | [HostHardware](#hosthardware) | What meshi knows of the server's hardware. |
+| `disks` | [HostDisks](#hostdisks) | What is on the server's disks, in short; absent while nobody looked. The [MeshiHostDisks](#meshihostdisks) of the host's name has the whole. |
 | `details` | list of [DetailSection](#detailsection) | The provider's facts of the server (ump's describe), by section, for display. Read by `refresh`. |
 | `firstSeen` | time | When a listing first had the server. Its date (UTC) is the host's "since" unless `spec.since` is set. |
 | `lastSeen` | time | When a listing last had the server. |
@@ -663,6 +664,23 @@ found it. An inspection leaves `bmc` empty.
 | `mac` | string | | The hardware address, lower-case. |
 | `speedMbps` | integer | | The link speed in Mbit/s, where the kernel says (not when the link is down). |
 
+### HostDisks
+
+`status.disks`: what is on the server's disks, for lists and filters
+([hosts](hosts.md#what-is-on-the-disks)). An inspection, an acquisition
+and an `acquire-rescue` write it. Nothing in meshi decides by it.
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `word` | string | required; `NotLooked`, `HasData`, `CannotTell`, `OldSystem` or `Blank` | The first of these that is true: no look went through; there is something besides a system; something could not be read or recognised; there is only a system; there are no partitions and no file systems, and every place that was read holds zeros. |
+| `sentence` | string | at most 256 characters | What is there: the systems, what is beside them, how much is used. Names the server gave stand in double quotes. |
+| `count` | integer (int32) | | How many disks the server has. One that the server lists under several names counts once. |
+| `size` | integer (int64) | | The size of these disks together, in bytes. |
+| `at` | time | | When the look ended that this is from; unset with `NotLooked`. |
+| `from` | string | `Running` or `Rescue` | The system the look ran in: the server's own, or the rescue system that meshi started. |
+| `shape` | string | 16 hexadecimal digits | The same for servers whose disks look alike. |
+| `reason` | string | at most 256 characters | Why the last look failed; empty when it did not. The other fields are then of the look before, if there was one. |
+
 ### DetailSection
 
 An entry of `status.details`: a named group of the provider's facts,
@@ -852,6 +870,62 @@ Field selectors take a host's server name, besides `metadata.name` and
 The match is exact and case-sensitive, and a name may match several
 hosts: server names repeat across accounts. A field the table does not
 name is refused (`field label not supported`).
+
+## MeshiHostDisks
+
+What meshi saw on the disks of a host's server, when it last looked
+([hosts](hosts.md#what-is-on-the-disks)). The object has the host's name
+and belongs to it. The host controller makes it with the first look that
+goes through, writes it, and deletes it once its host is gone; an
+archived host keeps it.
+
+```yaml
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+kind: MeshiHostDisks
+metadata:
+  name: robot-main-2345678
+  namespace: default
+  # ownerReferences: the MeshiHost robot-main-2345678
+spec: {}
+status:
+  survey:
+    format: 1
+    at: "2026-12-17T08:14:09Z"
+    from: Running
+    operationID: 6f1c0f3e9b2a4d1e
+    hash: 87e97baee0f9b94efbb36520b518d7a6f19088c950f1b7b5cc0dcbf544cead00
+    text: '{"format":1,"from":"running","root":true, ...}'
+```
+
+### MeshiHostDisks spec
+
+Empty.
+
+### MeshiHostDisks status
+
+| Field | Type | Description |
+|---|---|---|
+| `survey` | [DiskSurvey](#disksurvey) | What the last look found that went through. A look that failed leaves it, unless the hardware it read beside it is another machine's: then it is taken away. |
+
+#### DiskSurvey
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `format` | integer (int32) | required | The form of `text`: ump's. A meshi that does not know the form takes the disks as not looked at. |
+| `at` | time | required | When the look ended. |
+| `from` | string | required; `Running` or `Rescue` | The system the look ran in. |
+| `operationID` | string | at most 256 characters | The operation that looked. |
+| `hash` | string | required; 64 hexadecimal digits | ump's checksum of what is on the disks. Two looks from the same kind of system have the same when nothing came, went or moved. |
+| `text` | string | required; at most 262144 characters | What was found: the JSON of ump's `pkg/disks`, whose fields are ump's. The [API](api.md#what-is-on-the-disks) gives it in meshi's form. It names volumes, labels, mount points, systems and well-known folders, as the server told them; print it as JSON. |
+
+### MeshiHostDisks printer columns
+
+| Column | Field | Shown |
+|---|---|---|
+| NAME | `metadata.name` | always |
+| LOOKED | `status.survey.at` | always |
+| FROM | `status.survey.from` | always |
+| AGE | `metadata.creationTimestamp` | always |
 
 ## MeshiOSProfile
 
@@ -1453,7 +1527,7 @@ the `system-secret` label is refused: `422` from the API, and
 |---|---|
 | `cluster.x-k8s.io/provider` | `infrastructure-meshi` |
 
-All six CRDs carry it; the sign-in CRDs also have the category
+All seven CRDs carry it; the sign-in CRDs also have the category
 `meshi-auth`.
 
 ### Reserved keys
@@ -1810,13 +1884,15 @@ the `system-secret` label.
 |---|---|---|---|
 | `MeshiHost` | its `MeshiAccount` | yes, with `blockOwnerDeletion` | deletes the host |
 | archived `MeshiHost` | none | | leaves it |
+| `MeshiHostDisks` | its `MeshiHost` | yes, with `blockOwnerDeletion` | deletes it |
 | Secret the API created | the `MeshiAccount` | no | deletes the Secret |
 | Secret you created | none | | leaves it |
 | `meshi-auth-users-<uid>`, `meshi-auth-resets-<uid>` | the `MeshiUser` | no | deletes the Secret |
 | `meshi-auth-keyring`, `meshi-auth-bootstrap` | none | | |
 
-The garbage collector of Kubernetes does the deleting. Nothing changes
-at the ISP: the servers stay as they are.
+The garbage collector of Kubernetes does the deleting; the
+`MeshiHostDisks` of a host that is gone meshi's host controller deletes
+as well. Nothing changes at the ISP: the servers stay as they are.
 
 An archived host has no owner, so it outlives its account. Archiving
 through the API removes the owner reference in the same write; for a
@@ -1830,8 +1906,8 @@ finds its archived host and leaves it archived.
 
 A `MeshiOSProfile` has no owner, and nothing goes with it.
 
-meshi puts no finalizers on accounts, hosts and OS profiles: deleting
-them is not held up by meshi. A local `MeshiUser` carries the finalizer
+meshi puts no finalizers on accounts, hosts, their `MeshiHostDisks` and
+OS profiles: deleting them is not held up by meshi. A local `MeshiUser` carries the finalizer
 `auth.meshi.zhurko.de/credentials`: meshi deletes the user's
 credentials before the object goes. A user deleted while meshi does
 not run keeps the finalizer until meshi runs again or someone removes

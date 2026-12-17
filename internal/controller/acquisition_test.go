@@ -93,7 +93,7 @@ func newGate(t *testing.T, ids []int, mutate func(*v1alpha1.MeshiAccount), opts 
 	g.cloud.SetActionDuration(0)
 	uid := 0
 	g.c = fake.NewClientBuilder().WithScheme(scheme).
-		WithStatusSubresource(&v1alpha1.MeshiHost{}, &v1alpha1.MeshiAccount{}).
+		WithStatusSubresource(&v1alpha1.MeshiHost{}, &v1alpha1.MeshiAccount{}, &v1alpha1.MeshiHostDisks{}).
 		WithIndex(&v1alpha1.MeshiHost{}, IndexHostAccount, func(o client.Object) []string {
 			return []string{o.(*v1alpha1.MeshiHost).Spec.AccountRef.Name}
 		}).

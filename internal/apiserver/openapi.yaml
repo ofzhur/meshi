@@ -8,8 +8,8 @@ info:
   version: v1
   summary: The inventory of servers that ISP accounts hold, for CAPSHI (the Cluster API infrastructure provider meshi), and who may use it.
   description: |
-    A JSON view of the MeshiAccount, MeshiHost and MeshiOSProfile custom
-    resources: anything the inventory routes show is in them (but the
+    A JSON view of the MeshiAccount, MeshiHost, MeshiHostDisks and
+    MeshiOSProfile custom resources: anything the inventory routes show is in them (but the
     published OS profiles, which meshi reads from ump's storage), anything
     they change is a change to them. The routes under `/auth`, `/api/v1/auth`, `/api/v1/session`,
     `/api/v1/sessions`, `/api/v1/users`, `/api/v1/rolebindings`,
@@ -470,7 +470,8 @@ paths:
       description: |
         The hosts of the namespaces where the caller holds `inventory.read`.
         Filters are exact matches and combine (AND); `phase`, `provider`,
-        `location`, `power` and `acquisition` take comma-separated lists.
+        `location`, `power`, `acquisition` and `disks` take comma-separated
+        lists.
 
         The order is the UI's: by namespace, then by the server's name,
         ignoring case, then by the object's name. A host with an empty
@@ -515,6 +516,15 @@ paths:
           schema:
             type: string
           example: waiting,inProgress,failed,ruledOut
+        - name: disks
+          in: query
+          description: |
+            What was seen on the hosts' disks (`disks.word`), comma-separated:
+            `has-data`, `cannot-tell`, `old-system`, `blank`, `not-looked`. A
+            host that nobody looked at counts as `not-looked`.
+          schema:
+            type: string
+          example: has-data,cannot-tell
         - name: q
           in: query
           description: |
@@ -642,6 +652,39 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /api/v1/hosts/{namespace}/{name}/disks:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Name"
+    get:
+      operationId: getHostDisks
+      tags: [hosts]
+      summary: What meshi saw last on a host's disks.
+      description: |
+        What the last look at the server's disks found that went through: the
+        disks, what lies on them, and what could not be told. An `inspect`,
+        an `acquire` and an `acquire-rescue` look, and nothing else does;
+        this request reads what they found. `survey` is null for a host that
+        nobody looked at, when no look went through, and when another
+        version of meshi wrote it.
+
+        The names in it (of volumes, labels, mount points, systems) come
+        from the server: show them as text. The event of the host says when
+        there is a newer look: its `disks.at` changes.
+      x-meshi-permission: inventory.read
+      responses:
+        "200":
+          description: What is on the disks, or why that is not known.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostDisks"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/Internal"
   /api/v1/hosts/{namespace}/{name}/actions:
@@ -3660,7 +3703,7 @@ components:
       type: object
       required: [namespace, name, account, provider, serverID, serverName, kind, product, location, providerStatus, arch,
         ipv4, ipv6, power, phase, maintenance, description, labels, hardware, price, providerPrice, consumer, since,
-        sinceSource, firstSeen, lastSeen, removedAt, detailsUpdated, lastOperation, acquisition, archive, hold,
+        sinceSource, firstSeen, lastSeen, removedAt, detailsUpdated, lastOperation, acquisition, disks, archive, hold,
         historyAt, conditions, createdAt]
       properties:
         namespace:
@@ -3769,6 +3812,14 @@ components:
             - type: "null"
         acquisition:
           $ref: "#/components/schemas/HostAcquisition"
+        disks:
+          description: |
+            What meshi saw last on the server's disks, in a line
+            (`status.disks`); null when nobody looked yet. All of it is
+            `GET /api/v1/hosts/{namespace}/{name}/disks`.
+          oneOf:
+            - $ref: "#/components/schemas/DisksSummary"
+            - type: "null"
         archive:
           description: The host's archive (`spec.archive`); null when it is not archived.
           oneOf:
@@ -3797,6 +3848,339 @@ components:
             $ref: "#/components/schemas/Condition"
         createdAt:
           $ref: "#/components/schemas/Time"
+    DisksWord:
+      type: string
+      enum: [has-data, cannot-tell, old-system, blank, not-looked]
+      description: |
+        `has-data`: something that somebody may miss; `cannot-tell`: the look
+        could not read all of it, so treat it as data; `old-system`: an
+        operating system and nothing beside it; `blank`: it looks empty, with
+        no partitions and no file systems, and every place that was read
+        holds zeros; `not-looked`: nobody looked, or no look went through.
+    DisksFrom:
+      type: string
+      enum: [running, rescue]
+      description: The system that the look ran in, the server's own or the provider's rescue system.
+    DisksSummary:
+      type: object
+      required: [word, sentence, count, size, at, from, shape, reason]
+      properties:
+        word:
+          $ref: "#/components/schemas/DisksWord"
+        sentence:
+          type: string
+          description: The same in a sentence; "" when no look went through.
+          example: Debian 13, and a volume group "data" with 5 volumes, at least 772 GB used
+        count:
+          type: integer
+          description: How many disks the server has.
+        size:
+          type: integer
+          format: int64
+          description: The size of all its disks, in bytes.
+        at:
+          description: When the last look ended that went through; null without one.
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
+        from:
+          type: string
+          enum: [running, rescue, ""]
+          description: The system that it ran in; "" without one.
+        shape:
+          type: string
+          description: |
+            16 hex digits, the same for servers whose disks look alike: the
+            word, the systems, the kinds and rough sizes of the disks, the
+            groups. It does not say whether something came or went; `hash`
+            of the host's `/disks` does. "" when no look went through.
+        reason:
+          type: string
+          description: |
+            Why the last look failed; "" when it did not. With an `at` beside
+            it, the other fields are of the look before.
+          example: "not root: the look needs root or sudo without a password"
+    HostDisks:
+      type: object
+      required: [host, resourceVersion, survey, reason]
+      properties:
+        host:
+          type: string
+          description: The host's name.
+        resourceVersion:
+          type: string
+          description: That of the host's MeshiHostDisks; "" without one.
+        survey:
+          description: What the last look found that went through; null without one.
+          oneOf:
+            - $ref: "#/components/schemas/DiskSurvey"
+            - type: "null"
+        reason:
+          type: string
+          description: Why the last look failed, or why what it found cannot be read; "" otherwise.
+    DiskSurvey:
+      type: object
+      required: [at, from, hash, stale, word, sentence, up, machine, systems, disks, things, groups, notes, tooMany]
+      description: |
+        What is on a server's disks, as the server itself said it. Sizes are
+        in bytes, and -1 is a number that is not known.
+      properties:
+        at:
+          $ref: "#/components/schemas/Time"
+        from:
+          $ref: "#/components/schemas/DisksFrom"
+        hash:
+          type: string
+          description: |
+            ump's checksum, SHA-256 in hex: two looks from the same kind of
+            system (`from`) with the same volumes open have the same one when
+            nothing came, went or moved. Device names, mount points, used
+            sizes and times are not in it.
+        stale:
+          type: boolean
+          description: The look is older than seven days.
+        word:
+          $ref: "#/components/schemas/DisksWord"
+        sentence:
+          type: string
+        up:
+          type: integer
+          format: int64
+          description: For how long the system that answered had been running, in seconds.
+        machine:
+          type: object
+          required: [vendor, product, serial, uuid]
+          description: What the machine's firmware says about it; "" for what it does not say.
+          properties:
+            vendor:
+              type: string
+            product:
+              type: string
+            serial:
+              type: string
+            uuid:
+              type: string
+        systems:
+          type: array
+          description: The operating systems, the one that runs or, from a rescue system, each on the disks.
+          items:
+            $ref: "#/components/schemas/DiskSystem"
+        disks:
+          type: array
+          description: The disks, at most 64; [] when there are more.
+          items:
+            $ref: "#/components/schemas/SurveyDisk"
+        things:
+          type: array
+          description: |
+            What lies on the disks, from the bottom up, at most 512; [] when
+            there are more.
+          items:
+            $ref: "#/components/schemas/DiskThing"
+        groups:
+          type: array
+          description: What only works as a whole, as a volume group or an array.
+          items:
+            $ref: "#/components/schemas/DiskGroup"
+        notes:
+          type: array
+          description: What could not be told, and what is odd.
+          items:
+            $ref: "#/components/schemas/SurveyNote"
+        tooMany:
+          type: integer
+          description: |
+            How many things there are, or disks when there are more of them,
+            when they are too many to list; 0 otherwise.
+    DiskSystem:
+      type: object
+      required: [name, id, version, hostName, root, running]
+      properties:
+        name:
+          type: string
+          example: Debian 13
+        id:
+          type: string
+          example: debian
+        version:
+          type: string
+        hostName:
+          type: string
+        root:
+          type: string
+          description: The key of the thing with its root file system; "" when that is none of them.
+        running:
+          type: boolean
+          description: It is the system that answered.
+    DiskIdentity:
+      type: object
+      required: [kind, value]
+      properties:
+        kind:
+          type: string
+          example: serial-nvme
+        value:
+          type: string
+    SurveyDisk:
+      type: object
+      required: [key, name, model, id, size, kind, readOnly, seenAs, unusable, word]
+      properties:
+        key:
+          type: string
+          description: Stands for the disk within this answer.
+        name:
+          type: string
+          description: The name that the system gave it, for this boot only.
+          example: nvme0n1
+        model:
+          type: string
+        id:
+          description: Its serial number, or what else it is known by; null without anything.
+          oneOf:
+            - $ref: "#/components/schemas/DiskIdentity"
+            - type: "null"
+        size:
+          type: integer
+          format: int64
+        kind:
+          type: string
+          enum: [nvme, ssd, hdd, volume, usb, virtual, raid-controller]
+        readOnly:
+          type: boolean
+        seenAs:
+          type: array
+          description: Further names of the same disk.
+          items:
+            type: string
+        unusable:
+          type: string
+          description: Why nothing is ever installed on it (`multipath`, `firmware RAID`); "" otherwise.
+        word:
+          $ref: "#/components/schemas/DisksWord"
+    DiskThing:
+      type: object
+      required: [key, "on", kind, name, id, holds, label, start, size, used, at, mounted, written, role, needs, folders]
+      description: A partition, an array, a volume or another thing that lies on disks and can be lost with them.
+      properties:
+        key:
+          type: string
+          description: Stands for the thing within this answer.
+        "on":
+          type: array
+          description: The keys of what it lies on, disks or other things.
+          items:
+            type: string
+        kind:
+          type: string
+          enum: [partition, array, volume, container, snapshot, whole-disk]
+        name:
+          type: string
+          example: data/pg
+        id:
+          description: What its contents are known by, or its place; null without anything.
+          oneOf:
+            - $ref: "#/components/schemas/DiskIdentity"
+            - type: "null"
+        holds:
+          type: string
+          description: The file system or what else is in it; `bytes` when that is not known, "" when it is nothing.
+          example: ext4
+        label:
+          type: string
+        start:
+          type: integer
+          format: int64
+        size:
+          type: integer
+          format: int64
+        used:
+          type: integer
+          format: int64
+        at:
+          type: array
+          description: Where it is mounted, or where its system mounts it.
+          items:
+            type: string
+        mounted:
+          type: boolean
+          description: It was mounted, or in use, when meshi looked.
+        written:
+          type: integer
+          format: int64
+          description: How many seconds before the look it was last written to; -1 is not known, not never.
+        role:
+          type: string
+          enum: [system, boot, swap, data, closed, carrier, empty]
+          description: |
+            `closed` is what nothing could look into, and counts as data;
+            `carrier` is what other things of this answer lie on.
+        needs:
+          type: array
+          description: The keys of what it needs elsewhere, as a journal on another disk.
+          items:
+            type: string
+        folders:
+          type: array
+          description: On the root of a system, the well-known data folders that hold something, and the places where more of its file system is mounted.
+          items:
+            type: object
+            required: [path, size, data]
+            properties:
+              path:
+                type: string
+              size:
+                type: integer
+                format: int64
+              data:
+                type: boolean
+                description: It counts as data.
+    DiskGroup:
+      type: object
+      required: [kind, name, uuid, level, size, free, disks, members, missing]
+      properties:
+        kind:
+          type: string
+          enum: [lvm, md, btrfs, zfs, bcache, ceph]
+        name:
+          type: string
+        uuid:
+          type: string
+        level:
+          type: string
+          description: That of an array.
+          example: raid1
+        size:
+          type: integer
+          format: int64
+        free:
+          type: integer
+          format: int64
+        disks:
+          type: array
+          description: The keys of the disks it lies on.
+          items:
+            type: string
+        members:
+          type: array
+          description: The keys of the things that it is made of and of those that it holds.
+          items:
+            type: string
+        missing:
+          type: integer
+          description: How many of its disks are not there.
+    SurveyNote:
+      type: object
+      required: [code, text, key]
+      properties:
+        code:
+          type: string
+          example: locked
+        text:
+          type: string
+          example: '"data/vault" is encrypted and locked'
+        key:
+          type: string
+          description: The thing or the disk that it is about; "" when it is the whole look.
     HostAcquisition:
       type: object
       required: [state, message]
@@ -4571,7 +4955,7 @@ components:
           description: meshi offers the profile itself. The others are ump's, and may be used as well.
         problem:
           type: string
-          description: Why this meshi's ump cannot install it, as far as the catalogue tells; "" when nothing is known.
+          description: Why this meshi cannot install it, as far as the catalogue tells; "" when nothing is known.
     OSProfileCatalogue:
       type: object
       required: [storage, builtin, fetchedAt, error, profiles]
@@ -4606,7 +4990,7 @@ components:
           description: The file as the storage has it; "" when meshi's ump cannot read it, or when it is beyond what meshi reads (65536 bytes, no YAML aliases, no repeated keys).
         problem:
           type: string
-          description: Why meshi cannot read the profile or its ump cannot install it; "" when it can.
+          description: Why meshi, or the ump in it, cannot read or install the profile; "" when it can.
     ProviderField:
       type: object
       required: [key, label, help, secret, required, default, choices]

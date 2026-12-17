@@ -278,21 +278,22 @@ or "cluster" (a ClusterRole).
 {{- end }}
 
 {{/*
-The rules meshi needs where accounts, hosts and OS profiles are (the
-markers in internal/controller and internal/apiserver, see config/rbac):
+The rules meshi needs where accounts, hosts, what is on their disks and
+OS profiles are (the markers in internal/controller and internal/apiserver,
+see config/rbac):
 its custom resources, the Secrets accounts name (read by name, never
 listed: meshi does not cache Secrets) and the ones the API manages,
 events.
 */}}
 {{- define "meshi.managerRules" -}}
 - apiGroups: ["infrastructure.cluster.x-k8s.io"]
-  resources: ["meshiaccounts", "meshihosts", "meshiosprofiles"]
+  resources: ["meshiaccounts", "meshihosts", "meshihostdisks", "meshiosprofiles"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 - apiGroups: ["infrastructure.cluster.x-k8s.io"]
-  resources: ["meshiaccounts/status", "meshihosts/status", "meshiosprofiles/status"]
+  resources: ["meshiaccounts/status", "meshihosts/status", "meshihostdisks/status", "meshiosprofiles/status"]
   verbs: ["get", "update", "patch"]
 - apiGroups: ["infrastructure.cluster.x-k8s.io"]
-  resources: ["meshiaccounts/finalizers"]
+  resources: ["meshiaccounts/finalizers", "meshihosts/finalizers"]
   verbs: ["update"]
 - apiGroups: [""]
   resources: ["secrets"]

@@ -194,7 +194,7 @@ func TestHostDTO(t *testing.T) {
 		"since": "null", "sinceSource": `""`, "firstSeen": "null", "lastSeen": "null", "detailsUpdated": "null",
 		"labels": "{}", "conditions": "[]", "serverName": `""`, "ipv4": `""`, "provider": `""`,
 		"power": `"unknown"`, "phase": `"Pending"`, "maintenance": "false", "createdAt": `"2026-12-11T10:00:00Z"`,
-		"removedAt": "null", "archive": "null", "historyAt": "null",
+		"removedAt": "null", "archive": "null", "historyAt": "null", "disks": "null",
 	} {
 		if got := string(b[key]); got != want {
 			t.Errorf("%s = %s, want %s", key, got, want)

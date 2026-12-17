@@ -599,6 +599,7 @@ func (in *installation) leakSources() map[string]string {
 		// last operation, the history
 		add(&v1alpha1.MeshiAccountList{}, ns)
 		add(&v1alpha1.MeshiHostList{}, ns)
+		add(&v1alpha1.MeshiHostDisksList{}, ns)
 	}
 	src["the Kubernetes data"] = objs.String()
 	return src
@@ -606,8 +607,8 @@ func (in *installation) leakSources() map[string]string {
 
 // checkLeaks fails the test when a secret value, or a sentinel's marker,
 // is in a log, an audit log, an answer of the API, a Kubernetes event, an
-// auth object, an account or a host of the installation. It names the
-// value by its label.
+// auth object, an account, a host or what was on its disks of the
+// installation. It names the value by its label.
 func (in *installation) checkLeaks() {
 	t := in.t
 	in.mu.Lock()

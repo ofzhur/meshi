@@ -169,6 +169,22 @@ server type) > `catalog` (Robot product catalog). A refresh never
 replaces facts of a higher source; an inspection or an acquisition
 replaces any.
 
+### MeshiHostDisks (`mdisks`)
+
+What meshi saw on the disks of a host's server
+([below](#what-is-on-the-disks)). One for each host that a look went
+through on, with the host's name and the host as its controller owner.
+`spec` is empty. `status.survey` has `format`, `at`, `from` (`Running`
+or `Rescue`), `operationID`, `hash` and `text`, the survey of ump's
+`pkg/disks` as JSON, at most 256 KiB. It is text and not schema, as its
+shape is ump's: a format that this meshi's ump does not know, or a text
+that it cannot read, counts as not looked at.
+
+It is a kind of its own because of its size: every list, watch and write
+of a host would carry it otherwise. The host has the summary for those,
+`status.disks`: `word`, `sentence`, `count`, `size`, `at`, `from`,
+`shape` and `reason`.
+
 ### MeshiOSProfile (`mosp`)
 
 An OS profile of your own ([profiles.md](profiles.md)): `spec.yaml` is
@@ -194,7 +210,8 @@ internal/version/       the version, stamped at build time
 internal/ispclient/     ump adapter: account + Secret -> ump provider (cached)
 internal/controller/    MeshiAccount (sync worker), MeshiHost (operations) and MeshiOSProfile (checks) reconcilers
 internal/osprofile/     OS profiles: ump's storage (cached), the profiles meshi offers, key references, checks
-internal/inspect/       SSH hardware inspection: run read-only commands, parse
+internal/inspect/       SSH hardware inspection: run read-only commands, parse; ump's look at the disks
+internal/hostdisks/     what is on a server's disks, between ump's survey and what meshi keeps of it
 internal/sshkey/        account SSH keys: generate, describe (public line, fingerprints), load from the Secret
 internal/fakehetzner/   fake Hetzner Robot and Cloud APIs (tests, dev server)
 internal/apiserver/     REST API (docs/api.md), the request pipeline, permissions, live events, the UI's files
@@ -305,9 +322,10 @@ counted ([the queue](#the-queue)), `HostOnly` one that changes only the
 MeshiHost ([holds](#holds)), and `SparesHeld` one that never runs on a
 server that somebody left alone. `acquire-rescue` has [steps of its
 own](#acquisition-through-the-rescue-system). Every other action has one
-step named after it, with the limit of 10 minutes (`inspect`: 60
-seconds, `acquire`: 3 minutes, `accept`, `hold` and `release`: 1
-minute). `ActionInfo.Check` holds the rules: step names of
+step named after it, with the limit of 10 minutes (`inspect`: 2 minutes
+15 seconds, `acquire`: 4 minutes 15 seconds, 75 seconds of each for the
+[look at the disks](#what-is-on-the-disks); `accept`, `hold` and
+`release`: 1 minute). `ActionInfo.Check` holds the rules: step names of
 `^[a-z][a-z0-9-]*$`, at most 32 steps and 16 cleanup steps, a deadline
 exactly when there are several steps, one step and no capability with
 `HostOnly`. An
@@ -597,7 +615,9 @@ name nvme*), ssd (ROTA 0), hdd (ROTA 1); loop, ram, zram, nbd, sr, fd,
 md and dm- devices and empty ones are left out. DMI values are trimmed,
 cut to 256 bytes, the makers' placeholders and all-zero or all-F UUIDs
 left out; the UUID is lower-cased and kept only in its usual form
-(8-4-4-4-12 hex digits). Timeout 60s. Parsers are pure functions,
+(8-4-4-4-12 hex digits). Timeout 60s, for the login and this script;
+then comes the [look at the disks](#what-is-on-the-disks) with its own
+time (`inspect.Timeout` is both). Parsers are pure functions,
 tested on recorded outputs (`internal/inspect/inspecttest/recordings`).
 The host controller refuses an answer whose facts take more than
 `MaxHardware` (256 KiB) as JSON: with more, the host's object could grow
@@ -606,8 +626,9 @@ through.
 
 The script has two modes. `ModeInspect`, the zero value and what
 `inspect` runs, sends `sh -s`. `ModeAcquire` sends `sh -s -- acquire`
-(the same script, within `inspect.AcquireTimeout`, 3 minutes from dial
-to end) and adds two sections, run only when `id -u` is 0: `bmc`
+(the same script, within 3 minutes from dial to its end;
+`inspect.AcquireTimeout` has the look at the disks too) and adds two
+sections, run only when `id -u` is 0: `bmc`
 (present `yes` for an SMBIOS type 38 entry or an IPMI device, `no`
 when `/sys/firmware/dmi/entries` lists neither and there is no device,
 else `unknown`; `ipmitool lan print` only where a device exists, cut
@@ -637,6 +658,60 @@ the lines. `Result.Readings` says what the facts were read from:
 `lsblk -J` section was parsed). Only inspections (source `ssh`) fill
 the new facts. The host controller's `inspect` runs `ModeInspect`, its
 `acquire` `ModeAcquire`.
+
+### What is on the disks
+
+After the hardware, `inspect.LookAtDisks` runs ump's script
+(`inspect.LookCommand`, with `disks.Script` on its standard input and a
+marker made for this look) and has `disks.Parse` read the answer
+([hosts](hosts.md#what-is-on-the-disks)). `LookCommand` is ump's
+`disks.Command` in a `sh` of its own, as the login shell may be one that
+does not read it as `sh` does. `inspect` and `acquire` do it
+in a second session on the connection they have; `collect` of
+`acquire-rescue` in the session of the rescue system, with
+`Options.Rescue`. Only there the script starts arrays and volumes and
+mounts file systems, read-only, as meshi booted that system itself and
+nothing there uses the disks. The script has 60 seconds (3 minutes in
+the rescue system), and meshi waits 15 seconds longer, as it takes back
+what it mounted after its time ran out.
+
+- **A look that fails fails nothing.** It returns a `Look` with a
+  `Reason` instead of a survey, never an error: the hardware, the checks
+  and the condition `Acquired` are as without it. The reasons are
+  meshi's words and those of ump's parser, which names a section and a
+  line; nothing of the answer is in them. An answer of more than
+  `disks.MaxOutput` (1 MiB), one that holds the account's password (as
+  for the [hardware](security.md#ssh-inspection)), one that says it is
+  from the other kind of system than meshi asked (`from`), and a look
+  without root count as failed.
+- **Where it is kept** (`internal/controller/disks.go`). First the
+  survey goes to the `MeshiHostDisks`, which is made when it is missing,
+  then the summary into the host, in the patch that writes the hardware.
+  A meshi that stops in between leaves an older summary beside a newer
+  survey. The next look puts that right, and nothing decides by the
+  summary. The summary stays however the operation ends: `acquire-rescue`
+  writes it with the end of `collect`, and an `acquire` that then waits
+  for the provider's rate limit, or fails, keeps all that it read. When
+  the survey cannot be stored, the operation goes on, and the reason says
+  so.
+- **What stays after a failed look.** The last survey and its summary,
+  with the new `reason` beside them. Not across machines: when the DMI
+  UUID that the same login read differs from the survey's, the survey is
+  dropped, and the word is `NotLooked`.
+- **One object per host, gone with it.** Its name is the host's, and
+  before it is written meshi checks that this very host owns it: one left
+  by a host of the same name that was deleted is deleted first. The host
+  controller deletes the object when it finds its host gone. With
+  Kubernetes the garbage collector does as much; the controller also
+  catches an object that was made while its host went. An archived host
+  keeps it.
+- **Reading.** The cache holds the objects without `text`
+  (`withoutSurvey` in `internal/manager`), so that a thousand servers do
+  not fill the memory. Whoever needs the survey reads it past the cache:
+  the controller and `GET /api/v1/hosts/{namespace}/{name}/disks`.
+  `internal/hostdisks` is the one place that writes and reads the stored
+  form.
+- **Only for people.** No phase, condition or check reads it.
 
 ### Acquisition
 
@@ -780,7 +855,7 @@ rescue system takes a key at all.
 |---|---|---|
 | `check` | 1 minute | runs again: it only reads |
 | `enter-rescue` | 4 minutes; it looks again every 10 seconds until 15 minutes after the reset | by ump's checkpoint: what may have gone out is not sent again |
-| `collect` | 3 minutes 15 seconds | runs again: it only reads |
+| `collect` | 6 minutes 30 seconds, of which the look at the disks has 3 minutes 15 seconds | runs again: it only reads |
 | `leave-rescue` | 1 minute | runs again: it disarms what is still armed |
 | `boot-back` | 2 minutes; it looks again every 10 seconds | by its own record |
 

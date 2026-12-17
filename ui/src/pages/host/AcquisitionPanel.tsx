@@ -30,7 +30,7 @@ import { AcceptDialog } from './AcceptDialog';
 /** What each state means for the host, and what helps. */
 const STATE_HELP: Record<AcquisitionState, string> = {
   waiting: 'The host does not become Available until an acquisition finds it in order or someone accepts it.',
-  inProgress: 'Benihime is logged in over SSH, reads the hardware and checks the disks. This takes up to three minutes.',
+  inProgress: 'Benihime is logged in over SSH, reads the hardware, checks the disks and looks at what is on them. This takes up to four minutes.',
   failed: 'A failed acquisition says nothing about the server. meshi tries again by itself an hour later; Acquire tries now.',
   ruledOut:
     'The host does not become Available until an acquisition finds it in order or someone accepts it. meshi does not try again by itself.',
@@ -42,7 +42,7 @@ const STATE_HELP: Record<AcquisitionState, string> = {
 
 /** What inProgress means for an acquisition through the rescue system. */
 const RESCUE_HELP =
-  "meshi restarts the server into the ISP's rescue system, where Benihime reads the hardware and checks the disks, and starts it from its disks again. This takes several minutes.";
+  "meshi restarts the server into the ISP's rescue system, where Benihime reads the hardware, checks the disks and looks at what is on them, and starts it from its disks again. This takes several minutes.";
 
 const RESULT_LABEL: Record<AcquisitionRecord['result'], string> = {
   Acquired: 'acquired',

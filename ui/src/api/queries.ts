@@ -153,6 +153,22 @@ export function useHost(namespace: string, name: string) {
   });
 }
 
+/**
+ * What the last look at a host's disks found. at is the host's disks.at:
+ * with another one the answer is another, so it is asked for again then.
+ * Without a look there is nothing to ask for.
+ */
+export function useHostDisks(namespace: string, name: string, at: string | null) {
+  const api = useApi();
+  return useQuery({
+    queryKey: qk.hostDisks(namespace, name, at),
+    queryFn: ({ signal }) => api.getHostDisks(namespace, name, signal),
+    enabled: at !== null,
+    // The look before stays until the new one is read; another host's never shows.
+    placeholderData: (before, query) => (query?.queryKey[1] === namespace && query.queryKey[2] === name ? before : undefined),
+  });
+}
+
 export function useAccounts(namespace: string) {
   const api = useApi();
   const { pollInterval } = useLive();

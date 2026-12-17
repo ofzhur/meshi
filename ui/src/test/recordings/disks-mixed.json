@@ -1,0 +1,1061 @@
+{
+  "answer": {
+    "host": "robot-main-2345678",
+    "resourceVersion": "1",
+    "survey": {
+      "at": "2026-12-12T09:48:00Z",
+      "from": "rescue",
+      "hash": "fe3dbb27664605d2a888d74271ae14fe04a5f6079e86e1d68a618f849ef3790e",
+      "stale": false,
+      "word": "has-data",
+      "sentence": "a volume group \"fast\" with 3 volumes, a volume group \"vgmail\" with 1 volume and 9 more, at least 43 MB used",
+      "up": 379,
+      "machine": {
+        "vendor": "QEMU",
+        "product": "QEMU Virtual Machine",
+        "serial": "",
+        "uuid": ""
+      },
+      "systems": [],
+      "disks": [
+        {
+          "key": "d440d0bf8e1",
+          "name": "sda",
+          "model": "EXAMPLE-HDD-2T",
+          "id": {
+            "kind": "serial-vpd",
+            "value": "ex0000aa"
+          },
+          "size": 2147483648,
+          "kind": "hdd",
+          "readOnly": false,
+          "seenAs": [],
+          "unusable": "",
+          "word": "has-data"
+        },
+        {
+          "key": "d69d70a14f6",
+          "name": "sdb",
+          "model": "EXAMPLE-HDD-2T",
+          "id": {
+            "kind": "serial-vpd",
+            "value": "ex0000bb"
+          },
+          "size": 2147483648,
+          "kind": "hdd",
+          "readOnly": false,
+          "seenAs": [],
+          "unusable": "",
+          "word": "has-data"
+        },
+        {
+          "key": "d12b463ecee",
+          "name": "sdc",
+          "model": "EXAMPLE-HDD-2T",
+          "id": {
+            "kind": "serial-vpd",
+            "value": "ex0000cc"
+          },
+          "size": 2147483648,
+          "kind": "hdd",
+          "readOnly": false,
+          "seenAs": [],
+          "unusable": "",
+          "word": "has-data"
+        },
+        {
+          "key": "d73ce547620",
+          "name": "sdd",
+          "model": "EXAMPLE-HDD-2T",
+          "id": {
+            "kind": "serial-vpd",
+            "value": "ex0000dd"
+          },
+          "size": 2147483648,
+          "kind": "hdd",
+          "readOnly": false,
+          "seenAs": [],
+          "unusable": "",
+          "word": "has-data"
+        },
+        {
+          "key": "d56e1a8647b",
+          "name": "sde",
+          "model": "EXAMPLE-HDD-2T",
+          "id": {
+            "kind": "serial-vpd",
+            "value": "ex0000hh"
+          },
+          "size": 2147483648,
+          "kind": "hdd",
+          "readOnly": false,
+          "seenAs": [],
+          "unusable": "",
+          "word": "has-data"
+        },
+        {
+          "key": "dd77ecbd99a",
+          "name": "sdf",
+          "model": "EXAMPLE-HDD-2T",
+          "id": {
+            "kind": "serial-vpd",
+            "value": "ex0000ii"
+          },
+          "size": 2147483648,
+          "kind": "hdd",
+          "readOnly": false,
+          "seenAs": [],
+          "unusable": "",
+          "word": "cannot-tell"
+        },
+        {
+          "key": "de93be981ab",
+          "name": "sdg",
+          "model": "EXAMPLE-HDD-2T",
+          "id": {
+            "kind": "serial-vpd",
+            "value": "ex0000ee"
+          },
+          "size": 2147483648,
+          "kind": "hdd",
+          "readOnly": false,
+          "seenAs": [],
+          "unusable": "",
+          "word": "has-data"
+        },
+        {
+          "key": "d6c54e0611e",
+          "name": "sdh",
+          "model": "EXAMPLE-HDD-2T",
+          "id": {
+            "kind": "serial-vpd",
+            "value": "ex0000jj"
+          },
+          "size": 2147483648,
+          "kind": "hdd",
+          "readOnly": false,
+          "seenAs": [],
+          "unusable": "",
+          "word": "has-data"
+        },
+        {
+          "key": "d61d9c63163",
+          "name": "sdi",
+          "model": "EXAMPLE-HDD-2T",
+          "id": {
+            "kind": "serial-vpd",
+            "value": "ex0000kk"
+          },
+          "size": 2147483648,
+          "kind": "hdd",
+          "readOnly": false,
+          "seenAs": [],
+          "unusable": "",
+          "word": "cannot-tell"
+        },
+        {
+          "key": "d96aa4326d0",
+          "name": "sdj",
+          "model": "EXAMPLE-HDD-2T",
+          "id": {
+            "kind": "serial-vpd",
+            "value": "ex0000ll"
+          },
+          "size": 2147483648,
+          "kind": "hdd",
+          "readOnly": false,
+          "seenAs": [],
+          "unusable": "",
+          "word": "has-data"
+        },
+        {
+          "key": "d1f8cd80b0d",
+          "name": "sdk",
+          "model": "LUN",
+          "id": {
+            "kind": "serial-vpd",
+            "value": "lun00017"
+          },
+          "size": 2147483648,
+          "kind": "hdd",
+          "readOnly": false,
+          "seenAs": [
+            "sdl"
+          ],
+          "unusable": "multipath",
+          "word": "has-data"
+        },
+        {
+          "key": "d1f8cd80b0d-2",
+          "name": "sdl",
+          "model": "LUN",
+          "id": {
+            "kind": "serial-vpd",
+            "value": "lun00017"
+          },
+          "size": 2147483648,
+          "kind": "hdd",
+          "readOnly": false,
+          "seenAs": [
+            "sdk"
+          ],
+          "unusable": "multipath",
+          "word": "has-data"
+        },
+        {
+          "key": "d29d9c61598",
+          "name": "sdm",
+          "model": "EXAMPLE-RO",
+          "id": {
+            "kind": "serial-vpd",
+            "value": "ex0000ro"
+          },
+          "size": 2147483648,
+          "kind": "hdd",
+          "readOnly": true,
+          "seenAs": [],
+          "unusable": "",
+          "word": "blank"
+        },
+        {
+          "key": "df906dc06d4",
+          "name": "sdn",
+          "model": "EXAMPLE-BAD",
+          "id": {
+            "kind": "serial-vpd",
+            "value": "ex0000bad"
+          },
+          "size": 2147483648,
+          "kind": "hdd",
+          "readOnly": false,
+          "seenAs": [],
+          "unusable": "",
+          "word": "cannot-tell"
+        },
+        {
+          "key": "d2b9d004bbd",
+          "name": "sdo",
+          "model": "QEMU HARDDISK",
+          "id": {
+            "kind": "serial-udev",
+            "value": "usb00017"
+          },
+          "size": 2147483648,
+          "kind": "usb",
+          "readOnly": false,
+          "seenAs": [],
+          "unusable": "",
+          "word": "has-data"
+        },
+        {
+          "key": "d2ca89d3998",
+          "name": "vda",
+          "model": "",
+          "id": {
+            "kind": "serial-udev",
+            "value": "vol-0017"
+          },
+          "size": 2147483648,
+          "kind": "virtual",
+          "readOnly": false,
+          "seenAs": [],
+          "unusable": "",
+          "word": "has-data"
+        }
+      ],
+      "things": [
+        {
+          "key": "t1",
+          "on": [
+            "d440d0bf8e1"
+          ],
+          "kind": "whole-disk",
+          "name": "sda",
+          "id": {
+            "kind": "md",
+            "value": "0d5487682ecbd893363f5be6a2f6f11e"
+          },
+          "holds": "linux_raid_member",
+          "label": "db-01:data",
+          "start": 0,
+          "size": 2147483648,
+          "used": -1,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "carrier",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t2",
+          "on": [
+            "d69d70a14f6"
+          ],
+          "kind": "whole-disk",
+          "name": "sdb",
+          "id": {
+            "kind": "md",
+            "value": "0d5487682ecbd893363f5be6a2f6f11e"
+          },
+          "holds": "linux_raid_member",
+          "label": "db-01:data",
+          "start": 0,
+          "size": 2147483648,
+          "used": -1,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "carrier",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t3",
+          "on": [
+            "d12b463ecee"
+          ],
+          "kind": "whole-disk",
+          "name": "sdc",
+          "id": {
+            "kind": "fs",
+            "value": "dba6d289-642f-4c3f-a02c-2f8cc7224bb7"
+          },
+          "holds": "btrfs",
+          "label": "pool",
+          "start": 0,
+          "size": 2147483648,
+          "used": 147456,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "data",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t4",
+          "on": [
+            "d73ce547620"
+          ],
+          "kind": "whole-disk",
+          "name": "sdd",
+          "id": {
+            "kind": "fs",
+            "value": "dba6d289-642f-4c3f-a02c-2f8cc7224bb7"
+          },
+          "holds": "btrfs",
+          "label": "pool",
+          "start": 0,
+          "size": 2147483648,
+          "used": 147456,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "data",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t5",
+          "on": [
+            "d56e1a8647b"
+          ],
+          "kind": "partition",
+          "name": "sde1",
+          "id": {
+            "kind": "fs",
+            "value": "abac-cefb"
+          },
+          "holds": "vfat",
+          "label": "SYSTEM",
+          "start": 1048576,
+          "size": 104857600,
+          "used": -1,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "boot",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t6",
+          "on": [
+            "d56e1a8647b"
+          ],
+          "kind": "partition",
+          "name": "sde2",
+          "id": {
+            "kind": "part",
+            "value": "8e606d6b-d31c-418b-af90-4a560291b949"
+          },
+          "holds": "",
+          "label": "",
+          "start": 105906176,
+          "size": 16777216,
+          "used": 0,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "empty",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t7",
+          "on": [
+            "d56e1a8647b"
+          ],
+          "kind": "partition",
+          "name": "sde3",
+          "id": {
+            "kind": "fs",
+            "value": "1a2b3c4d5e6f7788"
+          },
+          "holds": "ntfs",
+          "label": "",
+          "start": 122683392,
+          "size": 2024783360,
+          "used": -1,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "data",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t8",
+          "on": [
+            "dd77ecbd99a"
+          ],
+          "kind": "whole-disk",
+          "name": "sdf",
+          "id": {
+            "kind": "start",
+            "value": "dd77ecbd99a:0"
+          },
+          "holds": "bytes",
+          "label": "",
+          "start": 0,
+          "size": 2147483648,
+          "used": -1,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "closed",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t9",
+          "on": [
+            "de93be981ab"
+          ],
+          "kind": "partition",
+          "name": "sdg1",
+          "id": {
+            "kind": "luks",
+            "value": "37182b38-a1f3-4159-be5f-c12a8207c8f6"
+          },
+          "holds": "crypto_LUKS",
+          "label": "",
+          "start": 1048576,
+          "size": 524288000,
+          "used": -1,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "carrier",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t10",
+          "on": [
+            "de93be981ab"
+          ],
+          "kind": "partition",
+          "name": "sdg2",
+          "id": {
+            "kind": "fs",
+            "value": "321aa7be-4fe3-4f82-9dab-ba1586ec5b2e"
+          },
+          "holds": "ext4",
+          "label": "queue",
+          "start": 525336576,
+          "size": 524288000,
+          "used": 155648,
+          "at": [],
+          "mounted": false,
+          "written": 201,
+          "role": "data",
+          "needs": [
+            "t19"
+          ],
+          "folders": []
+        },
+        {
+          "key": "t11",
+          "on": [
+            "de93be981ab"
+          ],
+          "kind": "partition",
+          "name": "sdg3",
+          "id": {
+            "kind": "fs",
+            "value": "c6d4e7e8-6fe2-45b0-85e9-f14b6abc0461"
+          },
+          "holds": "swap",
+          "label": "swap",
+          "start": 1049624576,
+          "size": 209715200,
+          "used": -1,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "swap",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t12",
+          "on": [
+            "d6c54e0611e"
+          ],
+          "kind": "whole-disk",
+          "name": "sdh",
+          "id": {
+            "kind": "start",
+            "value": "d6c54e0611e:0"
+          },
+          "holds": "zfs_member",
+          "label": "tank",
+          "start": 0,
+          "size": 2147483648,
+          "used": -1,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "data",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t13",
+          "on": [
+            "d61d9c63163"
+          ],
+          "kind": "whole-disk",
+          "name": "sdi",
+          "id": {
+            "kind": "fs",
+            "value": "3f1c2d4e-5a6b-4778-8990-a1b2c3d4e5f6"
+          },
+          "holds": "bcache",
+          "label": "",
+          "start": 0,
+          "size": 2147483648,
+          "used": -1,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "closed",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t14",
+          "on": [
+            "d96aa4326d0"
+          ],
+          "kind": "whole-disk",
+          "name": "sdj",
+          "id": {
+            "kind": "pv",
+            "value": "openhk-77ra-nn1s-gqzg-ftvk-vwun-h9jadp"
+          },
+          "holds": "LVM2_member",
+          "label": "",
+          "start": 0,
+          "size": 2147483648,
+          "used": -1,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "carrier",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t15",
+          "on": [
+            "d1f8cd80b0d"
+          ],
+          "kind": "whole-disk",
+          "name": "sdk",
+          "id": {
+            "kind": "fs",
+            "value": "b7e7dee6-81e0-4415-973b-d9ed77d64a20"
+          },
+          "holds": "xfs",
+          "label": "lun",
+          "start": 0,
+          "size": 2147483648,
+          "used": 278528,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "data",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t16",
+          "on": [
+            "d1f8cd80b0d-2"
+          ],
+          "kind": "whole-disk",
+          "name": "sdl",
+          "id": {
+            "kind": "fs",
+            "value": "b7e7dee6-81e0-4415-973b-d9ed77d64a20"
+          },
+          "holds": "xfs",
+          "label": "lun",
+          "start": 0,
+          "size": 2147483648,
+          "used": 278528,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "data",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t17",
+          "on": [
+            "df906dc06d4"
+          ],
+          "kind": "whole-disk",
+          "name": "sdn",
+          "id": {
+            "kind": "start",
+            "value": "df906dc06d4:0"
+          },
+          "holds": "bytes",
+          "label": "",
+          "start": 0,
+          "size": 2147483648,
+          "used": -1,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "closed",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t18",
+          "on": [
+            "d2b9d004bbd"
+          ],
+          "kind": "whole-disk",
+          "name": "sdo",
+          "id": {
+            "kind": "fs",
+            "value": "ae3a-0602"
+          },
+          "holds": "vfat",
+          "label": "STICK",
+          "start": 0,
+          "size": 2147483648,
+          "used": -1,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "data",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t19",
+          "on": [
+            "d2ca89d3998"
+          ],
+          "kind": "partition",
+          "name": "vda1",
+          "id": {
+            "kind": "fs",
+            "value": "361fa41b-7a80-436a-bd47-4b8f0a2c9dbe"
+          },
+          "holds": "jbd",
+          "label": "jmail",
+          "start": 1048576,
+          "size": 104857600,
+          "used": -1,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "data",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t20",
+          "on": [
+            "d2ca89d3998"
+          ],
+          "kind": "partition",
+          "name": "vda2",
+          "id": {
+            "kind": "part",
+            "value": "6aab9295-2fd6-4ed4-9bc7-c4d25b338931"
+          },
+          "holds": "",
+          "label": "",
+          "start": 105906176,
+          "size": 67108864,
+          "used": 0,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "empty",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t21",
+          "on": [
+            "d2ca89d3998"
+          ],
+          "kind": "partition",
+          "name": "vda3",
+          "id": {
+            "kind": "pv",
+            "value": "krgemg-vq3x-tyoo-mtof-ph7x-ldal-rsxmu3"
+          },
+          "holds": "LVM2_member",
+          "label": "",
+          "start": 173015040,
+          "size": 1974451712,
+          "used": -1,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "carrier",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t22",
+          "on": [
+            "t1",
+            "t2"
+          ],
+          "kind": "array",
+          "name": "md127",
+          "id": {
+            "kind": "md",
+            "value": "0d5487682ecbd893363f5be6a2f6f11e"
+          },
+          "holds": "LVM2_member",
+          "label": "",
+          "start": 0,
+          "size": 2144337920,
+          "used": -1,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "carrier",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t23",
+          "on": [
+            "t22"
+          ],
+          "kind": "volume",
+          "name": "vgmail/mail",
+          "id": {
+            "kind": "lv",
+            "value": "ob3cot-vmym-3bo7-oe4z-clmv-jyh5-iva6qn"
+          },
+          "holds": "ext4",
+          "label": "mail",
+          "start": 0,
+          "size": 314572800,
+          "used": 42034176,
+          "at": [],
+          "mounted": false,
+          "written": 244,
+          "role": "data",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t24",
+          "on": [
+            "t14"
+          ],
+          "kind": "volume",
+          "name": "ceph-5d0c1b2a/osd-block-7e6f5a4b",
+          "id": {
+            "kind": "lv",
+            "value": "gvickf-gdgt-hcmf-x0l5-cumc-o8bw-rtmela"
+          },
+          "holds": "ceph_bluestore",
+          "label": "osd.3 block",
+          "start": 0,
+          "size": 2143289344,
+          "used": -1,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "data",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t25",
+          "on": [
+            "t9"
+          ],
+          "kind": "container",
+          "name": "vault",
+          "id": {
+            "kind": "luks",
+            "value": "37182b38-a1f3-4159-be5f-c12a8207c8f6"
+          },
+          "holds": "ext4",
+          "label": "vault",
+          "start": 0,
+          "size": 507510784,
+          "used": 138240,
+          "at": [],
+          "mounted": false,
+          "written": 201,
+          "role": "data",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t26",
+          "on": [
+            "t21"
+          ],
+          "kind": "volume",
+          "name": "fast/vm1",
+          "id": {
+            "kind": "lv",
+            "value": "0skjhr-tdzq-x1ro-te8c-c3cl-w3ct-jwlplj"
+          },
+          "holds": "xfs",
+          "label": "vm1",
+          "start": 0,
+          "size": 419430400,
+          "used": 278528,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "data",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t27",
+          "on": [
+            "t21"
+          ],
+          "kind": "volume",
+          "name": "fast/vm2",
+          "id": {
+            "kind": "lv",
+            "value": "c6oewr-oiic-rzjn-zgcf-frda-urz7-6hnzoy"
+          },
+          "holds": "",
+          "label": "",
+          "start": 0,
+          "size": 419430400,
+          "used": 0,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "empty",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t28",
+          "on": [
+            "t21"
+          ],
+          "kind": "volume",
+          "name": "fast/vm3",
+          "id": {
+            "kind": "lv",
+            "value": "y24k64-c3ps-2bqi-uptr-ce3p-4bsg-2jvfca"
+          },
+          "holds": "",
+          "label": "",
+          "start": 0,
+          "size": 419430400,
+          "used": 0,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "empty",
+          "needs": [],
+          "folders": []
+        }
+      ],
+      "groups": [
+        {
+          "kind": "md",
+          "name": "data",
+          "uuid": "0d5487682ecbd893363f5be6a2f6f11e",
+          "level": "raid1",
+          "size": 2144337920,
+          "free": -1,
+          "disks": [
+            "d440d0bf8e1",
+            "d69d70a14f6"
+          ],
+          "members": [
+            "t22",
+            "t1",
+            "t2"
+          ],
+          "missing": 0
+        },
+        {
+          "kind": "lvm",
+          "name": "fast",
+          "uuid": "clbkec-sz77-vmnb-zorn-ws1a-rqxd-7m7h0z",
+          "level": "",
+          "size": 1971322880,
+          "free": 1124073472,
+          "disks": [
+            "d2ca89d3998"
+          ],
+          "members": [
+            "t21",
+            "t26",
+            "t27",
+            "t28"
+          ],
+          "missing": 0
+        },
+        {
+          "kind": "lvm",
+          "name": "vgmail",
+          "uuid": "jk27gt-ncdt-7tw7-r4ji-hh9t-c0kr-wish0u",
+          "level": "",
+          "size": 2143289344,
+          "free": 1828716544,
+          "disks": [
+            "d440d0bf8e1",
+            "d69d70a14f6"
+          ],
+          "members": [
+            "t1",
+            "t2",
+            "t22",
+            "t23"
+          ],
+          "missing": 0
+        },
+        {
+          "kind": "lvm",
+          "name": "ceph-5d0c1b2a",
+          "uuid": "mxr2at-gfvo-yqsl-mtev-tdst-jc19-xnut7l",
+          "level": "",
+          "size": 2143289344,
+          "free": 0,
+          "disks": [
+            "d96aa4326d0"
+          ],
+          "members": [
+            "t14",
+            "t24"
+          ],
+          "missing": 0
+        },
+        {
+          "kind": "btrfs",
+          "name": "pool",
+          "uuid": "dba6d289-642f-4c3f-a02c-2f8cc7224bb7",
+          "level": "",
+          "size": -1,
+          "free": -1,
+          "disks": [
+            "d12b463ecee",
+            "d73ce547620"
+          ],
+          "members": [
+            "t3",
+            "t4"
+          ],
+          "missing": 0
+        },
+        {
+          "kind": "ceph",
+          "name": "osd.3",
+          "uuid": "7e6f5a4b-1111-4222-8333-944455566677",
+          "level": "",
+          "size": 2143289344,
+          "free": -1,
+          "disks": [
+            "d96aa4326d0"
+          ],
+          "members": [
+            "t24"
+          ],
+          "missing": 0
+        }
+      ],
+      "notes": [
+        {
+          "code": "twice",
+          "text": "sdk and sdl are the same disk under several names",
+          "key": "d1f8cd80b0d"
+        },
+        {
+          "code": "bytes",
+          "text": "sdf holds bytes that nothing here knows",
+          "key": "t8"
+        },
+        {
+          "code": "tool",
+          "text": "sdi holds bcache, and this system cannot look into it",
+          "key": "t13"
+        },
+        {
+          "code": "unread",
+          "text": "sdn could not be read whole",
+          "key": "t17"
+        },
+        {
+          "code": "aside",
+          "text": "sdo (USB) is never chosen by itself, and holds vfat",
+          "key": "d2b9d004bbd"
+        }
+      ],
+      "tooMany": 0
+    },
+    "reason": ""
+  },
+  "summary": {
+    "word": "has-data",
+    "sentence": "a volume group \"fast\" with 3 volumes, a volume group \"vgmail\" with 1 volume and 9 more, at least 43 MB used",
+    "count": 15,
+    "size": 32212254720,
+    "at": "2026-12-12T09:48:00Z",
+    "from": "rescue",
+    "shape": "cddc6df7acc85125",
+    "reason": ""
+  }
+}

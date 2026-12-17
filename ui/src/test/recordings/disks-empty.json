@@ -1,0 +1,69 @@
+{
+  "answer": {
+    "host": "robot-main-2345678",
+    "resourceVersion": "1",
+    "survey": {
+      "at": "2026-12-12T09:48:00Z",
+      "from": "rescue",
+      "hash": "8534bd6c127a8f097545e279968877829b910d0a85cae0619da10d877157c70e",
+      "stale": false,
+      "word": "blank",
+      "sentence": "2 disks, all look empty",
+      "up": 240,
+      "machine": {
+        "vendor": "Gigabyte Technology",
+        "product": "Example Board",
+        "serial": "EX44-TEST-0003",
+        "uuid": "1c0a7f7e-6f0e-4f0b-9f5b-0d4f3c2b1a00"
+      },
+      "systems": [],
+      "disks": [
+        {
+          "key": "dbe8965cca3",
+          "name": "sda",
+          "model": "HGST-HUS726T4",
+          "id": {
+            "kind": "serial-vpd",
+            "value": "v1g0cccc"
+          },
+          "size": 4000787030016,
+          "kind": "hdd",
+          "readOnly": false,
+          "seenAs": [],
+          "unusable": "",
+          "word": "blank"
+        },
+        {
+          "key": "d7be2a4aff4",
+          "name": "sdb",
+          "model": "HGST-HUS726T4",
+          "id": {
+            "kind": "serial-vpd",
+            "value": "v1g0dddd"
+          },
+          "size": 4000787030016,
+          "kind": "hdd",
+          "readOnly": false,
+          "seenAs": [],
+          "unusable": "",
+          "word": "blank"
+        }
+      ],
+      "things": [],
+      "groups": [],
+      "notes": [],
+      "tooMany": 0
+    },
+    "reason": ""
+  },
+  "summary": {
+    "word": "blank",
+    "sentence": "2 disks, all look empty",
+    "count": 2,
+    "size": 8001574060032,
+    "at": "2026-12-12T09:48:00Z",
+    "from": "rescue",
+    "shape": "da6fbbae811e7257",
+    "reason": ""
+  }
+}

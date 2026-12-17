@@ -236,7 +236,8 @@ export function HostActions({ host, canUpdate, canForce }: { host: HostDetail; c
   );
 }
 
-function ActionConfirm({
+/** Asks before an action: what it does to the server, and for the hardest ones the host's object name. */
+export function ActionConfirm({
   action,
   host,
   busy,

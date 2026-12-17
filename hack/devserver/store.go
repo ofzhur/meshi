@@ -145,7 +145,7 @@ func (s *store) title() string {
 // is meshi's address; token is the admin token, empty in auth mode none.
 func (s *store) printObjects(w io.Writer, base, token string) {
 	if s.kubeconfig != "" {
-		fmt.Fprintf(w, "  kubectl       kubectl --kubeconfig %s get macct,mhost,mosp\n", s.kubeconfig)
+		fmt.Fprintf(w, "  kubectl       kubectl --kubeconfig %s get macct,mhost,mdisks,mosp\n", s.kubeconfig)
 		return
 	}
 	var header string

@@ -1,0 +1,30 @@
+0123456789abcdef0123456789abcdef about
+format	1
+mode	running
+uid	0
+arch	x86_64
+firmware	uefi
+boot	0c2f9d1a-6f0b-4b3c-8a53-61a2a5f1b7de
+uptime	604800
+now	1797471831
+machine	vendor=Gigabyte\040Technology	product=Example\040Board	serial=EX44-TEST-0002	uuid=9d3c1c52-0f57-4c0f-8f2e-5a4d7e0c9a11
+tools	blkid	lvs	mdadm	btrfs	dumpe2fs	xfs_db	sha256sum	timeout
+0123456789abcdef0123456789abcdef devices
+dev	nvme0n1	dev=259:0	size=1000215216	rotational=0	model=SAMSUNG\040MZVL2512HCJQ-00B00	nvme=S4GENA0M200001	nsid=1
+dev	nvme0n1p1	dev=259:1	size=614400	parent=nvme0n1	part=1	start=2048
+dev	nvme0n1p2	dev=259:2	size=8388608	parent=nvme0n1	part=2	start=616448
+dev	nvme0n1p3	dev=259:3	size=991209472	parent=nvme0n1	part=3	start=9005056
+0123456789abcdef0123456789abcdef mounts
+mount	259:3	ext4	/	/	/dev/nvme0n1p3	-
+used	/dev/nvme0n1p3	/dev/nvme0n1p3	3027344
+swap	/dev/nvme0n1p2
+0123456789abcdef0123456789abcdef signatures
+sig	nvme0n1	status=0	table=gpt	tableid=11111111-2222-4333-8444-555555555555
+sig	nvme0n1p1	status=0	type=vfat	uuid=AAAA-0001	scheme=gpt	part=11111111-0000-4000-8000-000000000001	parttype=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+sig	nvme0n1p2	status=0	type=swap	uuid=11111111-0000-4000-8000-00000000000a	scheme=gpt	part=11111111-0000-4000-8000-000000000002
+sig	nvme0n1p3	status=0	type=ext4	uuid=11111111-0000-4000-8000-00000000000b	scheme=gpt	part=11111111-0000-4000-8000-000000000003
+0123456789abcdef0123456789abcdef systems
+system	-	id=debian	version_id=12	name=Debian\040GNU/Linux	host=web-01
+fstab	UUID=11111111-0000-4000-8000-00000000000b	/	ext4	defaults
+fstab	UUID=AAAA-0001	/boot/efi	vfat	umask=0077
+0123456789abcdef0123456789abcdef end ok

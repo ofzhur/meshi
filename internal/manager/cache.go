@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
 	authv1alpha1 "github.com/ofzhur/meshi/api/auth/v1alpha1"
+	"github.com/ofzhur/meshi/api/v1alpha1"
 )
 
 // systemCache is the manager's cache when sign-in sessions may be on.
@@ -171,4 +172,14 @@ func (c *systemCache) Start(ctx context.Context) error {
 func (c *systemCache) WaitForCacheSync(ctx context.Context) bool {
 	main := c.main.WaitForCacheSync(ctx)
 	return c.system.WaitForCacheSync(ctx) && main
+}
+
+// withoutSurvey takes the text of the survey out of a MeshiHostDisks
+// before the cache keeps it: up to 256 KiB for each host, which nobody
+// reads there. Objects of other kinds stay as they are.
+func withoutSurvey(obj any) (any, error) {
+	if d, ok := obj.(*v1alpha1.MeshiHostDisks); ok && d.Status.Survey != nil {
+		d.Status.Survey.Text = ""
+	}
+	return obj, nil
 }

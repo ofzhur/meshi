@@ -13,9 +13,9 @@ description is `GET /api/v1/openapi.yaml` (unauthenticated,
 `internal/apiserver/openapi.yaml`).
 
 The inventory routes are a view of the custom resources
-(`MeshiAccount`, `MeshiHost`, `MeshiOSProfile`): anything they show is in
-them, anything they change is a change to them. The published OS
-profiles are the exception: meshi reads them from ump's storage. kubectl
+(`MeshiAccount`, `MeshiHost`, `MeshiHostDisks`, `MeshiOSProfile`):
+anything they show is in them, anything they change is a change to them.
+The published OS profiles are the exception: meshi reads them from ump's storage. kubectl
 and GitOps work alongside.
 The routes for sign-in, sessions, users and role bindings are a view of
 `MeshiUser`, `MeshiSession` and `MeshiRoleBinding` in meshi's own
@@ -228,6 +228,9 @@ session routes); unknown JSON fields are `400`.
     "cleanup": false
   },
   "acquisition": {"state": "acquired", "message": "every check passed"},
+  "disks": {"word": "has-data", "sentence": "Debian 13, and a volume group \"data\" with 5 volumes, at least 772 GB used",
+            "count": 3, "size": 5025007411200, "at": "2026-12-12T10:00:00Z", "from": "running",
+            "shape": "297e05db314372d9", "reason": ""},
   "archive": null,
   "hold": null,
   "historyAt": "2026-12-12T10:01:04Z",
@@ -245,8 +248,8 @@ session routes); unknown JSON fields are `400`.
   accounts and change at the ISP. The UI names a host by `serverName`,
   or by `name` where `serverName` is empty.
 - `hardware`, `price`, `providerPrice`, `consumer`, `since`,
-  `lastOperation`, `archive`, `hold`, the times other than `createdAt`
-  are `null` when unknown; strings are `""`, lists `[]`, maps `{}` (never
+  `lastOperation`, `disks`, `archive`, `hold`, the times other than
+  `createdAt` are `null` when unknown; strings are `""`, lists `[]`, maps `{}` (never
   `null`).
 - `price` is the price that counts: the one set by hand (`spec.price`,
   `source` `manual`) where there is one, else the provider's (`source`
@@ -310,6 +313,16 @@ session routes); unknown JSON fields are `400`.
   `Available` when the account's acquisition was turned on),
   `notRequired` (the account's acquisition is off) or `""` (no sync has
   seen the host since meshi has acquisitions) it does not.
+- `disks` says in short [what is on the server's
+  disks](hosts.md#what-is-on-the-disks), as the last look found it that
+  went through: `word` (`has-data`, `cannot-tell`, `old-system`, `blank`
+  or `not-looked`), a `sentence`, how many disks there are and their size
+  together, when that was (`at`) and whether the server's own system
+  (`running`) or the rescue system (`rescue`) answered (`from`). `shape`
+  is the same for servers whose disks look alike. `reason` is why the
+  last look failed, `""` when it did not; the other fields are then of
+  the look before. It is `null` when nobody looked yet. The whole is
+  [below](#what-is-on-the-disks).
 - `power`: `on`, `off`, `unknown`.
 - `hardware.source`: `catalog`, `api`, `ssh`.
 - `hardware.memoryBytes` is 1024-based as RAM is sold (64 GB = 64 × 2^30);
@@ -523,9 +536,9 @@ profiles](profiles.md#published-profiles)):
 
 - `offered`: meshi offers the profile itself. The others are ump's and
   may be used as well.
-- `problem`: why this meshi's ump cannot use it, as far as the list
-  tells: "this meshi's ump does not know the family ...". Empty when
-  nothing is known.
+- `problem`: why meshi, or the ump in it, cannot use it, as far as the
+  list tells: "this meshi's ump does not know the family ...", "meshi
+  does not install Talos yet". Empty when nothing is known.
 
 `source` and `name` together name a profile: a published one and one of
 your own may have the same name.
@@ -884,8 +897,9 @@ unavailable` when the storage cannot be read.
 
 | Method and path | Permission | Body | Answer |
 |---|---|---|---|
-| `GET /api/v1/hosts?namespace=&account=&phase=&provider=&location=&power=&acquisition=&q=&selector=` | `inventory.read` | | `{"items": [Host], "total": n}` |
+| `GET /api/v1/hosts?namespace=&account=&phase=&provider=&location=&power=&acquisition=&disks=&q=&selector=` | `inventory.read` | | `{"items": [Host], "total": n}` |
 | `GET /api/v1/hosts/{namespace}/{name}` | `inventory.read` | | HostDetail |
+| `GET /api/v1/hosts/{namespace}/{name}/disks` | `inventory.read` | | [HostDisks](#what-is-on-the-disks) |
 | `PATCH /api/v1/hosts/{namespace}/{name}` | `hosts.update` | HostPatch | HostDetail |
 | `DELETE /api/v1/hosts/{namespace}/{name}` | `hosts.delete` | | `204`; `409` when claimed or held, or while an operation of several steps is under way or requested |
 | `POST /api/v1/hosts/{namespace}/{name}/actions` | `hosts.operate`; `hosts.update` too for `set-rdns`, `accept`, `acquire-rescue` and `hold`; `hosts.install` too for `release`; `hosts.force` too with `force` | Action | `202` `{"operation": Operation}` |
@@ -894,10 +908,12 @@ unavailable` when the storage cannot be read.
 | `DELETE /api/v1/hosts/{namespace}/{name}/archive` | `hosts.update` | | HostDetail |
 
 Filters are exact matches and combine (AND); `phase`, `provider`,
-`location`, `power` and `acquisition` take comma-separated lists;
+`location`, `power`, `acquisition` and `disks` take comma-separated lists;
 `acquisition` takes the states of a Host's `acquisition.state`
 (`?acquisition=waiting,inProgress,failed,ruledOut` lists the hosts that
-are not acquired). The list leaves archived hosts out unless `phase`
+are not acquired), `disks` the words of its `disks.word`
+(`?disks=has-data,cannot-tell` lists the hosts with something to lose;
+a host nobody looked at counts as `not-looked`). The list leaves archived hosts out unless `phase`
 names `Archived`: `?phase=Archived` lists the archive. `q` matches,
 case-insensitively, a substring of the name, server name, server ID,
 IPv4, IPv6, product, location, CPU model or description. `selector` is a
@@ -947,6 +963,63 @@ An archived host takes the PATCH of `price`, `since`, `description` and
 A patch with `price`, `since` or `maintenance` is locked to the host's
 `resourceVersion`, as archiving is: a host archived or restored
 meanwhile is read again and checked again.
+
+#### What is on the disks
+
+`GET /api/v1/hosts/{namespace}/{name}/disks` answers everything the last
+look found that went through. It only reads: `inspect`, `acquire` and
+`acquire-rescue` look.
+
+```json
+{
+  "host": "robot-main-2345678",
+  "resourceVersion": "48213",
+  "survey": {
+    "at": "2026-12-12T10:00:00Z", "from": "running",
+    "hash": "87e97baee0f9b94efbb36520b518d7a6f19088c950f1b7b5cc0dcbf544cead00", "stale": false,
+    "word": "has-data", "sentence": "Debian 13, and a volume group \"data\" with 5 volumes, at least 772 GB used",
+    "up": 18523400,
+    "machine": {"vendor": "ASUSTeK COMPUTER INC.", "product": "", "serial": "", "uuid": "a1b2c3d4-0000-1000-8000-d05099000001"},
+    "systems": [{"name": "Debian 13", "id": "debian", "version": "13", "hostName": "worker-07", "root": "t12", "running": true}],
+    "disks": [{"key": "d4405e864f0", "name": "nvme0n1", "model": "SAMSUNG MZVL2512HCJQ-00B00",
+               "id": {"kind": "serial-nvme", "value": "s675nx0t100001"}, "size": 512110190592, "kind": "nvme",
+               "readOnly": false, "seenAs": [], "unusable": "", "word": "has-data"}, {"...": "..."}],
+    "things": [{"key": "t6", "on": ["t5"], "kind": "volume", "name": "data/pg",
+                "id": {"kind": "lv", "value": "w0rurb-k39w-dtnl-hx2j-meml-vowm-kvftsd"}, "holds": "xfs", "label": "pgdata",
+                "start": 0, "size": 499999834112, "used": 280000000000, "at": ["/var/lib/postgresql"],
+                "mounted": true, "written": -1, "role": "data", "needs": [], "folders": []}, {"...": "..."}],
+    "groups": [{"kind": "lvm", "name": "data", "uuid": "qym5br-zkic-qqor-1ndy-t524-mmt7-xjssyx", "level": "", "size": 4000783007744, "free": 2300737454080,
+                "disks": ["dca709b3269"], "members": ["t5", "t6", "..."], "missing": 0}],
+    "notes": [{"code": "locked", "text": "\"data/vault\" is encrypted and locked", "key": "t9"}],
+    "tooMany": 0
+  },
+  "reason": ""
+}
+```
+
+- `survey` is `null` when nobody looked, when no look went through, and
+  when another version of meshi wrote it in a form this one does not
+  know. `reason` says why the last look failed, or that meshi cannot
+  read what it found. `resourceVersion` is the `MeshiHostDisks`'s, `""`
+  without one.
+- `stale` is `true` when the look is older than seven days.
+- `things` are what lies on the disks: partitions, arrays, volumes,
+  containers, snapshots, and whole disks that hold something. `on`,
+  `needs`, a system's `root` and a group's `disks` and `members` name
+  disks and things by their `key`, which is good within one answer.
+- Sizes are in bytes, `up` and `written` in seconds; `written` is how
+  long before the look something was last written to. `-1` is a number
+  that is not known.
+- `folders`, on the root of a system, are folders where data usually is
+  and places where more of the root's file system is mounted, with their
+  sizes. No names or contents of files are in the answer.
+- With more than 512 things (or 64 disks), `tooMany` is how many there
+  are, and `things` and `groups` (and `disks`) are `[]`.
+- The names, labels and places come from the server. Show them as text,
+  and as the server's.
+
+A change is an event of the host on the [stream](#get-apiv1events): read
+this again when the host's `disks.at` changes.
 
 #### Archive and restore
 

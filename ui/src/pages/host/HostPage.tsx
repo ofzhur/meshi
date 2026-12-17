@@ -22,6 +22,7 @@ import { hostsListPath, useMultiNamespace, useNamespace, withNamespace } from '.
 import { ACTION_LABEL, ACTION_PERMISSION, stepsActive } from '../../lib/status';
 import { AcquisitionPanel } from './AcquisitionPanel';
 import { ArchivedBanner, ArchivePanel } from './ArchivePanels';
+import { DisksPanel } from './DisksPanel';
 import { HistoryPanel } from './HistoryPanel';
 import { HeldBanner } from './HoldPanels';
 import { HostActions } from './HostActions';
@@ -201,9 +202,10 @@ function HostView({ host }: { host: HostDetail }) {
       )}
 
       <div className="grid gap-4 lg:grid-cols-3">
-        <div className="space-y-4 lg:col-span-2">
+        <div className="min-w-0 space-y-4 lg:col-span-2">
           <HardwarePanel host={host} />
           <AcquisitionPanel host={host} canOperate={canOperate} canUpdate={canUpdate} />
+          <DisksPanel host={host} canOperate={canOperate} canUpdate={canUpdate} />
           <ProviderDetailsPanel host={host} />
           <HistoryPanel host={host} />
           <ConditionsPanel host={host} />

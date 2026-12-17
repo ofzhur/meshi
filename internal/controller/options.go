@@ -39,6 +39,9 @@ import (
 // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshiaccounts/finalizers,verbs=update
 // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshihosts,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshihosts/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshihosts/finalizers,verbs=update
+// +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshihostdisks,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshihostdisks/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshiosprofiles,verbs=get;list;watch
 // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshiosprofiles/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get
@@ -86,9 +89,13 @@ const (
 	maxProgress = 1024
 	// inspectSecretsAllowance is how much longer than its step's limit the
 	// context of an inspection or an acquisition lasts, for reading the
-	// account's Secrets: its own limit (inspect.Timeout, AcquireTimeout)
-	// ends it first, with its own message.
+	// account's Secrets before it and writing what its look at the disks
+	// found after it: its own limit (inspect.Timeout, AcquireTimeout) ends
+	// it first, with its own message.
 	inspectSecretsAllowance = 15 * time.Second
+	// storeAllowance is how much of a step's time is left for writing what
+	// its look at the disks found.
+	storeAllowance = 5 * time.Second
 	// PausedRequeue is how often an operation of a paused account's host
 	// checks whether the account was resumed.
 	PausedRequeue = time.Minute

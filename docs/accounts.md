@@ -660,7 +660,8 @@ Wide Name and firmware revision, what the firmware says of the machine
 the serials and the UUID as root only), whether it booted by UEFI or
 BIOS, and the network interfaces with their MAC addresses and speeds.
 Facts from an inspection (source `ssh`) take precedence over the
-provider's and are never replaced by a refresh.
+provider's and are never replaced by a refresh. It also looks at [what
+is on the disks](hosts.md#what-is-on-the-disks), as root only.
 
 The settings of this section are those of every login of meshi's to the
 system a server runs: an account's [acquisition](#acquisition) uses them
@@ -749,6 +750,8 @@ come out empty for that user, a disk's serial number say, check what the
 user may read on that system.) An [acquisition](#acquisition) is meant
 to log in as root: only root can ask the disks how they are and look for
 the BMC, so for another user the check of the disks' health is left out.
+Only root sees [what is on the disks](hosts.md#what-is-on-the-disks)
+either: for another user the host says that they were not looked at.
 The dedicated user is for accounts you only inspect. To create the user
 on a server, with the public key from the account's card:
 
@@ -763,11 +766,13 @@ Add `restrict` and `from=` yourself: the public key meshi shows has
 neither. `restrict` turns off forwarding and terminals, which the
 inspection does not use; `from=` admits the key only from your
 cluster's egress address (`198.51.100.7` here). Give the user no sudo
-rights. meshi runs `sh -s` and sends the script on its standard input,
-so the server needs `sh`, and the user's login shell must run commands
-(not `nologin`). Any name will do but `meshi`: that is the user of the
-service where [meshi's package](install.md#with-a-package) is installed,
-and whoever is that user can read all that meshi keeps.
+rights: where `sudo` asks it for no password, meshi uses that to look at
+the disks, and whoever has the key is root as well. meshi starts `sh`
+and sends its scripts on the standard input, so the server needs `sh`,
+and the user's login shell must run commands (not `nologin`). Any name
+will do but `meshi`: that is the user of the service where [meshi's
+package](install.md#with-a-package) is installed, and whoever is that
+user can read all that meshi keeps.
 
 To use root instead, add the public key to root's `authorized_keys`
 (for a key of your own: `ssh-copy-id -i ./meshi-inspect.pub
@@ -1085,9 +1090,11 @@ acquisition was turned on, and those someone accepted.
 A host without an IPv4 address cannot be inspected: meshi logs in at
 that address only.
 
-An inspection takes at most 60 seconds. Its outcome is in the host's
-`status.inspection` (`hostKey`, `lastInspected`, `lastError`), its
-`Inspected` condition and `status.lastOperation`.
+An inspection takes at most 60 seconds for the login and the hardware,
+and then at most 75 seconds to look at what is on the disks. Its outcome
+is in the host's `status.inspection` (`hostKey`, `lastInspected`,
+`lastError`), its `Inspected` condition and `status.lastOperation`; what
+was on the disks is in `status.disks`.
 
 ### What an inspection runs
 
@@ -1121,6 +1128,51 @@ installs nothing and changes no setting; it runs no `ip` and no
 only: logged in as another user, they stay empty, and the rest is read
 as usual. The script is `inspect.Script` in
 `internal/inspect/inspect.go`.
+
+Then, on the same connection, a second script looks at [what is on the
+disks](hosts.md#what-is-on-the-disks). It is ump's
+(`install/survey.sh` in [ump](https://github.com/ofzhur/ump), started
+with `inspect.LookCommand`), and it reads:
+
+- of the machine: its architecture, whether it booted by UEFI or BIOS,
+  its maker, model, serial number and UUID (`/sys/class/dmi/id`), its
+  clock, how long it has been running (`/proc/uptime`), the ID of this
+  boot (`/proc/sys/kernel/random/boot_id`), and which of the tools below
+  are installed,
+- the block devices, with their sizes, models, serial numbers and World
+  Wide Names and how much was written to them since the boot
+  (`/sys/class/block`, `/run/udev/data`), and what is mounted or swapped
+  to (`/proc/self/mountinfo`, `/proc/swaps`),
+- what each of them holds, by its signature: `blkid`, and, where they are
+  installed, the tools of LVM, software RAID, btrfs and ZFS (`pvs`,
+  `vgs`, `lvs`, `mdadm --detail` and `--examine`, `btrfs filesystem
+  show`, `zpool list`), and `dumpe2fs -h` and `xfs_db -r` for file
+  systems that nobody mounted,
+- how much of the mounted file systems is used (`df`),
+- of the system: `os-release`, the host name, `/etc/fstab` and
+  `/etc/crypttab` (what is mounted where, and what is encrypted), which
+  devices the links under `/dev` that these two name lead to, and
+  whether `/etc/cryptsetup-keys.d` has a key file for a volume, not what
+  is in it,
+- the sizes (`du`) of a short list of folders where data usually is:
+  `/srv`, `/data`, `/home`, `/root`, `/opt`, `/var/www`, `/var/mail`,
+  `/var/vmail`, `/var/opt` and those of databases, containers, virtual
+  machines and the like in `/var/lib`, and of places where more of the
+  system's own file system is mounted; on btrfs, `find` looks for
+  subvolumes in them, which `du` leaves out,
+- samples of a disk or partition without a signature, and of a disk with
+  a partition table and nothing in it: whether the first and last 4 MiB
+  and 64 places between them hold zeros. Of these, only the number of
+  bytes that are not zero and a checksum leave the server.
+
+It writes nothing on the disks, starts no array, activates no volume,
+opens no encryption and mounts nothing. Reading folders and samples runs
+with the lowest priority. The script has 60 seconds and ends by itself;
+meshi waits 15 seconds longer. It needs root: logged in as another user,
+meshi starts it with `sudo -n`, where that asks for no password, and
+without root the disks stay not looked at. A look that fails does not
+fail the inspection. What leaves the server, and what does not, is in
+[security](security.md#what-is-on-the-disks).
 
 ### Host keys
 
@@ -1184,9 +1236,11 @@ With an account's acquisition on, meshi looks at each of its servers
 before the host is `Available`: it logs in over SSH with the
 [inspection settings](#ssh-inspection) above, reads the hardware and
 the health of the disks, and compares them with what the provider says
-the server has. Until then the host is `Pending` and says what it waits
-for. How that looks on a host, what is checked, and what to do when a
-host does not get through is in [hosts](hosts.md#acquisition).
+the server has. It also looks at [what is on the
+disks](hosts.md#what-is-on-the-disks), which decides nothing. Until
+then the host is `Pending` and says what it waits for. How that looks on
+a host, what is checked, and what to do when a host does not get through
+is in [hosts](hosts.md#acquisition).
 
 ```yaml
 spec:
@@ -1259,19 +1313,22 @@ as root, it also reads:
 
 It loads no kernel module. Each of these commands gets at most 10
 seconds, and no health check starts later than 60 seconds after the
-first. An acquisition takes at most 3 minutes from the connection to
-the end.
+first. All of this takes at most 3 minutes from the connection on. Then
+the acquisition looks at what is on the disks, as [an
+inspection](#what-an-inspection-runs) does, for at most 75 seconds.
 
 Log in as root for it. Another user gets the same facts as from an
 inspection, the disks' health is not checked, and the host says so
 (`the login user is not root`); the number of disks and the memory are
-checked all the same. Install `smartmontools` (or `nvme-cli`) on the
-servers' images to have the disks checked: without them a disk's health
-is `unknown`, which rules nothing out.
+checked all the same. What is on the disks another user sees only with
+`sudo` without a password. Install `smartmontools` (or `nvme-cli`) on
+the servers' images to have the disks checked: without them a disk's
+health is `unknown`, which rules nothing out.
 
 The outcome is in the host's condition `Acquired`, in
 `status.acquisition` and `status.lastOperation`, and, as for an
-inspection, in `status.inspection` and the condition `Inspected`.
+inspection, in `status.inspection`, `status.disks` and the condition
+`Inspected`.
 
 ## Accounts in GitOps
 

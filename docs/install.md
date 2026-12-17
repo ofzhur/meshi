@@ -508,15 +508,26 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
   whole CRD that is missing is different: the release with [OS
   profiles](profiles.md) added the kind `MeshiOSProfile`, and without
   its CRD meshi stops two minutes after each start, with `failed to wait
-  for meshiosprofile caches to sync` in its log. Apply it before you
-  upgrade.
+  for meshiosprofile caches to sync` in its log. The release that looks at
+  [what is on the disks](hosts.md#what-is-on-the-disks) added the kind
+  `MeshiHostDisks` (`meshihostdisks.infrastructure.cluster.x-k8s.io`),
+  and needs its CRD in the same way: the log then has `failed to wait
+  for meshihost caches to sync` and `*v1alpha1.MeshiHostDisks` in the
+  same line. Apply them before you upgrade.
 - **`rbac.create: false`**, or Roles of your own: give meshi the chart's
   rules of the new version before you upgrade the release ([the
   chart](helm.md#rights)). The release with OS profiles needs two more,
-  for `meshiosprofiles` and `meshiosprofiles/status`. Without them meshi
-  stops two minutes after each start too, with the same line in its log
-  ([which of the two it
+  for `meshiosprofiles` and `meshiosprofiles/status`, and the one that
+  looks at the disks three, for `meshihostdisks`,
+  `meshihostdisks/status` and `meshihosts/finalizers`. Without the rule
+  for `meshiosprofiles` or the one for `meshihostdisks` meshi stops two
+  minutes after each start too, with the same lines in its log ([which
+  of the two it
   is](troubleshooting.md#meshi-does-not-stay-up-after-an-upgrade)).
+  Without `meshihostdisks/status` it runs, but keeps nothing of what it
+  sees on a server's disks, and the host says that meshi [could not
+  store it](troubleshooting.md#not-looked-at); the same without
+  `meshihosts/finalizers` where Kubernetes asks for it (OpenShift does).
 - **`helm rollback`** to a release before those fields puts its older
   CRDs back, by design. Kubernetes then drops `spec.price` and
   `spec.since` from a host the next time anything writes it (a sync, a
@@ -620,6 +631,12 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
   (`crds.keep`), and so are your profiles; the older meshi does not look
   at them, and the next upgrade finds them again. With `crds.keep:
   false`, the rollback deletes the CRD and every profile with it.
+- **What is on the disks and `helm rollback`**: a release before
+  `MeshiHostDisks` leaves these objects alone. The CRD is kept
+  (`crds.keep`), and the objects stay until their hosts go or you delete
+  them (`kubectl delete mdisks --all -A`). The older CRDs drop
+  `status.disks` at a host's next status write. Nothing is lost that the
+  next `inspect` after an upgrade does not find again.
 - **clusterctl**: `clusterctl upgrade apply` brings the CRDs of the new
   version with it ([clusterctl](#clusterctl)).
 
@@ -662,9 +679,9 @@ chart's ConfigMap `meshi-auth`. It **keeps**:
 
 - the CRDs (`crds.keep`), and so every `MeshiAccount` and `MeshiHost`
   with the operators' labels, descriptions and maintenance flags, every
-  `MeshiOSProfile`, and every `MeshiUser`, `MeshiRoleBinding` and
-  `MeshiSession`: a later
-  install finds them again;
+  `MeshiHostDisks` and `MeshiOSProfile`, and every `MeshiUser`,
+  `MeshiRoleBinding` and `MeshiSession`: a later install finds them
+  again;
 - the sign-in Secrets meshi made in `meshi-system`: the keyring, the
   users' credentials, the bootstrap and reset passwords;
 - the accounts' credentials Secrets and SSH key Secrets in the accounts'
@@ -676,7 +693,7 @@ everything:
 
 ```console
 $ kubectl delete macct --all -A        # the hosts go with their accounts
-$ kubectl delete crd meshiaccounts.infrastructure.cluster.x-k8s.io meshihosts.infrastructure.cluster.x-k8s.io meshiosprofiles.infrastructure.cluster.x-k8s.io
+$ kubectl delete crd meshiaccounts.infrastructure.cluster.x-k8s.io meshihosts.infrastructure.cluster.x-k8s.io meshihostdisks.infrastructure.cluster.x-k8s.io meshiosprofiles.infrastructure.cluster.x-k8s.io
 $ kubectl delete crd meshiusers.auth.meshi.zhurko.de meshirolebindings.auth.meshi.zhurko.de meshisessions.auth.meshi.zhurko.de
 $ kubectl delete namespace meshi-system
 ```

@@ -176,6 +176,7 @@ type hostFilter struct {
 	locations []string
 	powers    []string
 	acquired  []string
+	disks     []string
 	q         string
 }
 
@@ -213,6 +214,9 @@ func (f *hostFilter) match(h *Host) bool {
 		return false
 	}
 	if len(f.acquired) > 0 && !slices.Contains(f.acquired, h.Acquisition.State) {
+		return false
+	}
+	if len(f.disks) > 0 && !slices.Contains(f.disks, disksWord(h)) {
 		return false
 	}
 	if f.q != "" {
@@ -269,6 +273,7 @@ func (s *Server) handleListHosts(w http.ResponseWriter, r *http.Request) error {
 		locations: commaList(q.Get("location")),
 		powers:    commaList(q.Get("power")),
 		acquired:  commaList(q.Get("acquisition")),
+		disks:     commaList(q.Get("disks")),
 		q:         strings.ToLower(strings.TrimSpace(q.Get("q"))),
 	}
 	var list v1alpha1.MeshiHostList

@@ -27,7 +27,7 @@ wait for them:
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
-| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 9 of 13 [parts](#the-parts-in-order) done, the latest of them the OS profiles, leaving a server alone, and acquisition through the rescue system, when a person asks for it |
+| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 10 of 14 [parts](#the-parts-in-order) done, the latest of them leaving a server alone, acquisition through the rescue system, when a person asks for it, and what is on the disks |
 | [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: meshi runs on SQLite on one machine, as a package with a service, with Docker Compose or as one binary, with commands for what needs `kubectl` elsewhere; in releases from the next one on. PostgreSQL comes next |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
@@ -267,11 +267,11 @@ Planned after the [inventory fixes](#first-inventory-fixes), before
 meshi generates ([a key meshi makes](#os-installs-without-a-cluster)),
 what an inspection records, acquisition through the running system and,
 when a person asks for it, through the rescue system
-([acquisition](#acquisition-before-available)), operations of several
-steps that survive restarts (below), OS profiles ([OS
-profiles](profiles.md)) and leaving a server alone ([the
-hold](#os-installs-without-a-cluster)) are done; the rest is not built
-yet. Four changes to the inventory:
+([acquisition](#acquisition-before-available)), the look at what is on
+the disks (there as well), operations of several steps that survive
+restarts (below), OS profiles ([OS profiles](profiles.md)) and leaving a
+server alone ([the hold](#os-installs-without-a-cluster)) are done; the
+rest is not built yet. Four changes to the inventory:
 
 - a host becomes `Available` only after meshi has examined the server
   itself, its **acquisition**: over SSH on its running system, or
@@ -306,15 +306,16 @@ for a rescue system a person asks for, they are.
 | The acquisition gate, through the running system | done |
 | meshi's key on a server after a password login, where the account allows it | planned |
 | Acquisition through the rescue system, when a person asks for it | done |
+| What is on the disks, seen at acquisition | done |
 | Rescue boots by meshi itself for hosts that are off, where the account allows it | planned |
 | OS profiles: ump's published ones and your own | done |
 | Leaving a server alone: the hold, and its release | done |
 | OS installs without a cluster: the install, the record | planned |
 | Erasing the disks on release | planned |
 
-Everything ump adds for these parts is in its release v0.11.0, which
-meshi uses. The installs also need ump's rescue image, which is
-published as version 2026.12.16.
+What ump adds for these parts is in its releases v0.11.0 and v0.11.1.
+The installs also need ump's rescue image, which is published as version
+2026.12.16.
 
 ### Acquisition before `Available`
 
@@ -378,6 +379,12 @@ What changes:
   number and `efibootmgr` output are not read. The script's acquisition
   mode adds the BMC (IPMI: its presence, MAC and IP address, not the
   whole `ipmitool lan print`) and a health summary per disk.
+- **What is on the disks.** Done. An acquisition, either way, and an
+  inspection also look at the partitions, volumes and file systems, with
+  ump's `pkg/disks`, and the host says whether there is data, an old
+  system only, whether they look empty, or that it cannot tell ([what is
+  on the disks](hosts.md#what-is-on-the-disks)). Looking writes nothing.
+  Nothing is decided by it yet: the gate does not ask for it.
 
 Design points and risks:
 

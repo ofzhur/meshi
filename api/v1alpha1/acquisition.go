@@ -18,9 +18,10 @@ type AcquisitionSpec struct {
 	// Enabled has meshi log in to each host of the account over SSH, with
 	// the settings of Inspection, read its hardware and the health of its
 	// disks (read-only commands) and compare it with what the provider
-	// says, before the host is Available. Hosts that are Available when
-	// it is turned on stay Available; the others wait. Off: a host is
-	// Available once its details were read.
+	// says, before the host is Available. It looks at what is on the disks
+	// as well. Hosts that are Available when it is turned on stay
+	// Available; the others wait. Off: a host is Available once its
+	// details were read.
 	// +optional
 	Enabled bool `json:"enabled,omitempty"`
 }

@@ -104,9 +104,13 @@ func checkNode(n *yaml.Node) error {
 	return nil
 }
 
-// validate is ump's Validate of a profile, after meshi's limits on the
-// targets of its layout, which ump compiles there.
+// validate is ump's Validate of a profile, after what meshi does not
+// install (checkInstalled) and meshi's limits on the targets of its
+// layout, which ump compiles there.
 func validate(p *profile.Profile) error {
+	if err := checkInstalled(p.OS); err != nil {
+		return err
+	}
 	if err := checkTargets(p.Disks.Layout); err != nil {
 		return fmt.Errorf("profile %s: %w", p.Name, err)
 	}
