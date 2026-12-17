@@ -13,6 +13,7 @@ import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
+import { notAcquiredQuery } from '../../lib/acquisition';
 import { formatGoDuration, plural } from '../../lib/format';
 import { useMultiNamespace, withNamespace } from '../../lib/namespace';
 import { providerLabel } from '../../lib/providers';
@@ -49,6 +50,7 @@ export function AccountCard({
   // With one namespace in use, the account's namespace goes without saying.
   const multi = useMultiNamespace();
   const accountParam = `account=${encodeURIComponent(account.name)}`;
+  const notAcquired = account.acquisition?.notAcquired ?? 0;
   const hostsLink = multi ? `${withNamespace('/', account.namespace)}&${accountParam}` : `/?${accountParam}`;
 
   return (
@@ -97,6 +99,17 @@ export function AccountCard({
             <Link to={hostsLink} className="font-semibold text-accent-text tabular hover:underline" aria-label={`${plural(account.hosts, 'host')} of ${account.name}`}>
               {account.hosts}
             </Link>
+            {notAcquired > 0 && (
+              <Link
+                to={notAcquiredQuery({ namespace: multi ? account.namespace : '', account: account.name })}
+                className="ml-2 text-xs text-accent-text whitespace-nowrap hover:underline"
+                title="Their acquisition keeps them from being Available"
+                aria-label={`${plural(notAcquired, 'host')} of ${account.name} not acquired`}
+                data-testid="not-acquired"
+              >
+                {notAcquired} not acquired
+              </Link>
+            )}
           </dd>
         </div>
         <div>
@@ -149,6 +162,7 @@ export function AccountCard({
               ? `${account.inspection.user}, port ${account.inspection.port}, ${loginWays(account.inspection)}${account.inspection.auto ? ', automatic' : ''}`
               : 'off'}
           </span>
+          <span data-testid="account-acquisition">Acquisition: {account.acquisition?.enabled ? 'on' : 'off'}</span>
         </p>
         <SSHKeyBlock account={account} canWrite={canWrite} className="pt-1" />
       </div>

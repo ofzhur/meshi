@@ -46,13 +46,13 @@ const (
 )
 
 // HostReconciler is the host controller: it runs the operations asked of
-// MeshiHosts through their operation annotation (refresh, inspect, the
-// power actions and set-rdns), one per host at a time, records how they
-// went in status.lastOperation and keeps the hosts' phase current
-// (docs/design.md, "Host controller"). An operation of one step runs in
-// one go; one of several steps runs a step per reconcile, resumes after
-// a restart at its recorded step and cleans up when it does not succeed
-// (stepper.go).
+// MeshiHosts through their operation annotation (refresh, inspect,
+// acquire, accept, the power actions and set-rdns), one per host at a
+// time, records how they went in status.lastOperation and keeps the
+// hosts' phase current (docs/design.md, "Host controller"). An operation
+// of one step runs in one go; one of several steps runs a step per
+// reconcile, resumes after a restart at its recorded step and cleans up
+// when it does not succeed (stepper.go).
 type HostReconciler struct {
 	client.Client
 	// APIReader reads from the API server, past the cache: the inspection
@@ -134,6 +134,8 @@ type outcome struct {
 	mutate func(h *v1alpha1.MeshiHost)
 	// arch is the CPU architecture the operation found.
 	arch string
+	// checks are what an acquire that went through checked.
+	checks []v1alpha1.AcquisitionCheck
 }
 
 func failed(err error) outcome { return outcome{err: err} }
@@ -145,6 +147,7 @@ func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	var cached v1alpha1.MeshiHost
 	if err := r.Get(ctx, req.NamespacedName, &cached); err != nil {
 		if apierrors.IsNotFound(err) {
+			r.admitLeft(ctx, req.NamespacedName)
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, fmt.Errorf("reading meshihost %s: %w", req.NamespacedName, err)
@@ -153,7 +156,11 @@ func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		return ctrl.Result{}, nil
 	}
 	if last := cached.Status.LastOperation; cached.Annotations[v1alpha1.AnnotationOperation] == "" && (last == nil || isFinal(last.State)) {
-		return ctrl.Result{}, r.syncPhase(ctx, &cached)
+		if err := r.syncPhase(ctx, &cached); err != nil {
+			return ctrl.Result{}, err
+		}
+		r.admitLeft(ctx, req.NamespacedName)
+		return ctrl.Result{}, nil
 	}
 	// The cache may not have this controller's last writes yet (the
 	// final status, a step's record, the annotation's removal): decide on
@@ -190,6 +197,7 @@ func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 			if err := removeOperation(ctx, r.Client, &h, value); err != nil {
 				return ctrl.Result{}, err
 			}
+			r.admitNext(ctx, req.NamespacedName, opReq.ID, opReq.Action, opReq.RequestedBy)
 			return ctrl.Result{}, r.syncPhase(ctx, &h)
 		case last.State == v1alpha1.OperationRunning && !repeatable(opReq.Action):
 			// meshi stopped while it ran, or could not record how it went:
@@ -208,14 +216,17 @@ func isFinal(s v1alpha1.OperationState) bool {
 }
 
 // repeatableActions are the actions an operation that was interrupted
-// while it ran may simply run again from the start: the reads, switching
-// the power on or off (the providers do nothing to a server already in
-// that state), and setting a reverse DNS entry (setting it again sets
-// the same). Not a reboot or reset, whose second run reboots the server
-// again, nor any action added later unless it is put here.
+// while it ran may simply run again from the start: the reads (an
+// acquisition only reads), accepting a host, switching the power on or
+// off (the providers do nothing to a server already in that state), and
+// setting a reverse DNS entry (setting it again sets the same). Not a
+// reboot or reset, whose second run reboots the server again, nor any
+// action added later unless it is put here.
 var repeatableActions = []string{
 	v1alpha1.ActionRefresh,
 	v1alpha1.ActionInspect,
+	v1alpha1.ActionAcquire,
+	v1alpha1.ActionAccept,
 	v1alpha1.ActionPowerOn,
 	v1alpha1.ActionPowerOff,
 	v1alpha1.ActionPowerOffHard,
@@ -242,6 +253,13 @@ func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) e
 			return err
 		}
 	}
+	enabled := false
+	if op := h.Status.LastOperation; op != nil && op.Action == v1alpha1.ActionAcquire && !isFinal(op.State) {
+		var err error
+		if enabled, err = r.acquisitionEnabled(ctx, h); err != nil {
+			return err
+		}
+	}
 	now := metav1.NewTime(r.now())
 	var closed *v1alpha1.OperationStatus
 	recorded := false
@@ -250,11 +268,15 @@ func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) e
 		closed, recorded = nil, false
 		if op := h.Status.LastOperation; op != nil && !isFinal(op.State) && !v1alpha1.StepsActive(h) && h.Annotations[v1alpha1.AnnotationOperation] == "" {
 			msg := msgWithdrawn
-			if op.State == v1alpha1.OperationRunning {
+			ran := op.State == v1alpha1.OperationRunning
+			if ran {
 				msg = "interrupted: the request was removed while the operation ran and meshi was stopped; how it went is unknown"
 			}
 			op.State, op.Message, op.FinishedAt = v1alpha1.OperationFailed, msg, now.DeepCopy()
 			closed = op.DeepCopy()
+			if op.Action == v1alpha1.ActionAcquire && (ran || acquiredReason(h) == v1alpha1.AcquiredInProgress) {
+				endAcquisition(h, closed, nil, enabled, now.Time)
+			}
 			seedHistory(h)
 			recorded = recordOperation(h, requestOf(op), op.State, msg, now.Time)
 		}
@@ -273,6 +295,7 @@ func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) e
 		if recorded {
 			r.auditOperation(ctx, h, closed, "")
 		}
+		r.admitNext(ctx, client.ObjectKeyFromObject(h), closed.ID, closed.Action, closed.RequestedBy)
 	}
 	return nil
 }
@@ -311,10 +334,13 @@ func (r *HostReconciler) reject(ctx context.Context, h *v1alpha1.MeshiHost, valu
 	return r.finish(ctx, h, value, opReq, nil, failed(fmt.Errorf("the operation request cannot be run: %w", parseErr)))
 }
 
-// run runs an operation request: Pending while the account is paused,
-// else Running, then Succeeded or Failed. An action of one step runs in
+// run runs an operation request: Pending while the account is paused (an
+// acquire meshi asked for itself ends, as it is not due then), else
+// Running, then Succeeded or Failed. An action of one step runs in
 // one go, within its step's limit; one of several steps runs its first
-// step and goes on step by step (startSteps).
+// step and goes on step by step (startSteps). An acquire meshi asked for
+// itself runs only while it is still due on the copy its Running is
+// written to.
 func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value string, opReq *v1alpha1.OperationRequest) (ctrl.Result, error) {
 	log := logf.FromContext(ctx).WithValues("operation", opReq.ID, "action", opReq.Action)
 	if isArchived(h) {
@@ -330,6 +356,12 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 		return ctrl.Result{}, fmt.Errorf("reading meshiaccount %s: %w", acctKey, err)
 	}
 	if acct.Spec.Paused {
+		if queued(opReq.Action, opReq.RequestedBy) {
+			// Waiting, it would hold its place in the queue, which all
+			// accounts share, for as long as the account is paused. The sync
+			// after the account is resumed asks again.
+			return r.finish(ctx, h, value, opReq, nil, r.skipAcquire(&acct, msgPaused))
+		}
 		return r.wait(ctx, h, opReq, fmt.Sprintf("account %s is paused: the operation waits until it is resumed", acct.Name), PausedRequeue)
 	}
 	if v1alpha1.IsPowerAction(opReq.Action) && h.Spec.ConsumerRef != nil && !opReq.Force {
@@ -345,14 +377,22 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 
 	started := metav1.NewTime(r.now())
 	var change phaseChange
-	began := false
+	began, notAnyMore := false, ""
 	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
 		// A request withdrawn or replaced meanwhile (the write is locked
 		// to the host as read, and a conflict reads it again), or a host
 		// archived, does not run: nothing reaches the provider.
-		began = false
+		began, notAnyMore = false, ""
 		if h.Annotations[v1alpha1.AnnotationOperation] != value || isArchived(h) {
 			return
+		}
+		if opReq.Action == v1alpha1.ActionAcquire {
+			if opReq.RequestedBy == RequestedBy {
+				if notAnyMore = notDue(h, &acct, started.Time); notAnyMore != "" {
+					return
+				}
+			}
+			startAcquisition(h, started.Time)
 		}
 		h.Status.LastOperation = operationStatus(opReq, v1alpha1.OperationRunning, "", &started, nil)
 		change = setPhase(h, started.Time)
@@ -364,6 +404,10 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
+	}
+	if notAnyMore != "" {
+		log.Info("the acquisition is not due any more", "reason", notAnyMore)
+		return r.finish(ctx, h, value, opReq, nil, r.skipAcquire(&acct, notAnyMore))
 	}
 	if !began {
 		// the change of the annotation or the archive brings its own
@@ -400,14 +444,15 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 }
 
 // oneStepLimit is how long an operation of one step may run: its step's
-// limit (OperationTimeout for an action the table lacks), and for an
-// inspection inspectSecretsAllowance more for reading the Secrets.
+// limit (OperationTimeout for an action the table lacks), and for the
+// actions that log in to the server inspectSecretsAllowance more for
+// reading the Secrets.
 func oneStepLimit(info v1alpha1.ActionInfo, action string) time.Duration {
 	limit := OperationTimeout
 	if len(info.Steps) > 0 {
 		limit = info.Steps[0].Timeout()
 	}
-	if action == v1alpha1.ActionInspect {
+	if action == v1alpha1.ActionInspect || action == v1alpha1.ActionAcquire {
 		limit += inspectSecretsAllowance
 	}
 	return limit
@@ -434,8 +479,10 @@ func rateLimited(what string, err error) outcome {
 }
 
 // refresh reads the server's details and the provider's word on its
-// hardware.
-func (r *HostReconciler) refresh(ctx context.Context, h *v1alpha1.MeshiHost, a *ispclient.Account) outcome {
+// hardware. The first one of a host whose account's acquisition is on has
+// it wait for that in the write that records its details: the host is
+// never Available in between. A host that waits is told anew what for.
+func (r *HostReconciler) refresh(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, a *ispclient.Account) outcome {
 	describer, canDescribe := a.Provider.(provider.Describer)
 	reporter, canReport := a.Provider.(provider.HardwareReporter)
 	if !canDescribe && !canReport {
@@ -517,9 +564,14 @@ func (r *HostReconciler) refresh(ctx context.Context, h *v1alpha1.MeshiHost, a *
 			if details != nil {
 				h.Status.Details = renderSections(details.Sections)
 			}
+			first := h.Status.DetailsUpdated == nil
 			h.Status.DetailsUpdated = ptrTime(now)
 			if next != nil {
 				h.Status.Hardware = mergeHardware(h.Status.Hardware, next.DeepCopy())
+				acquisitionRecord(h).Expected = expectedHardware(next)
+			}
+			if v1alpha1.AcquisitionEnabled(acct) && (first && unacquired(h) || acquiredReason(h) == v1alpha1.AcquiredWaiting) {
+				setWaiting(h, acct, r.Options, now)
 			}
 			if ptrs != nil {
 				h.Status.ReverseDNS = ptrs.records()
@@ -538,11 +590,16 @@ func archOf(hw *v1alpha1.HostHardware) string {
 
 // inspect logs in to the server over SSH and reads its hardware.
 func (r *HostReconciler) inspect(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) outcome {
-	out := r.runInspection(ctx, h, acct)
-	if out.err == nil {
-		return out
+	in, err := r.logIn(ctx, h, acct, inspect.ModeInspect)
+	if err != nil {
+		return r.loginFailed(err)
 	}
-	err := out.err
+	return outcome{message: "inspected: " + in.summary, arch: in.hw.Arch, mutate: in.record}
+}
+
+// loginFailed is the outcome of an inspection or an acquisition that read
+// nothing: the host's inspection says why.
+func (r *HostReconciler) loginFailed(err error) outcome {
 	now := r.now()
 	reason := ReasonInspectionFailed
 	var refused *ispclient.Error
@@ -556,48 +613,69 @@ func (r *HostReconciler) inspect(ctx context.Context, h *v1alpha1.MeshiHost, acc
 	case errors.As(err, &refused):
 		reason = refused.Reason
 	}
-	out.mutate = func(h *v1alpha1.MeshiHost) {
+	return outcome{err: err, mutate: func(h *v1alpha1.MeshiHost) {
 		if h.Status.Inspection == nil {
 			h.Status.Inspection = &v1alpha1.InspectionStatus{}
 		}
 		h.Status.Inspection.LastError = truncate(err.Error(), 4096)
 		setCondition(&h.Status.Conditions, v1alpha1.ConditionInspected, metav1.ConditionFalse, reason, err.Error(), h.Generation, now)
-	}
-	return out
+	}}
 }
 
-func (r *HostReconciler) runInspection(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) outcome {
+// login is what a login over SSH read of a server.
+type login struct {
+	hw       *v1alpha1.HostHardware
+	readings inspect.Readings
+	// hostKey is the server's host key, or the one recorded before when
+	// the server's is not known.
+	hostKey string
+	// summary says what was found, in a line.
+	summary string
+	at      time.Time
+}
+
+// record writes what the login read to the host's status.
+func (l *login) record(h *v1alpha1.MeshiHost) {
+	h.Status.Hardware = l.hw.DeepCopy()
+	h.Status.Inspection = &v1alpha1.InspectionStatus{HostKey: l.hostKey, LastInspected: ptrTime(l.at)}
+	setCondition(&h.Status.Conditions, v1alpha1.ConditionInspected, metav1.ConditionTrue, ReasonInspected,
+		l.summary, h.Generation, l.at)
+}
+
+// logIn logs in to the server over SSH with the account's key, password
+// or both, and runs the commands of mode.
+func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, mode inspect.Mode) (*login, error) {
 	spec := acct.Spec.Inspection
 	if spec == nil {
-		return failed(fmt.Errorf("account %s has no inspection settings (spec.inspection)", acct.Name))
+		return nil, fmt.Errorf("account %s has no inspection settings (spec.inspection)", acct.Name)
 	}
 	address := h.Status.Addresses.IPv4
 	if address == "" {
-		return failed(errors.New("the host has no IPv4 address to inspect"))
+		return nil, errors.New("the host has no IPv4 address to inspect")
 	}
 	if spec.SSHKeyRef == nil && spec.PasswordRef == nil {
-		return failed(fmt.Errorf("account %s has neither a key nor a password for inspections (spec.inspection.sshKeyRef, spec.inspection.passwordRef)", acct.Name))
+		return nil, fmt.Errorf("account %s has neither a key nor a password for inspections (spec.inspection.sshKeyRef, spec.inspection.passwordRef)", acct.Name)
 	}
-	target := inspect.Target{Address: address, Port: int(spec.Port), User: spec.User, PasswordToNewHostKey: spec.PasswordToNewHostKey}
+	target := inspect.Target{Address: address, Port: int(spec.Port), User: spec.User, PasswordToNewHostKey: spec.PasswordToNewHostKey, Mode: mode}
 	if spec.SSHKeyRef != nil {
 		signer, _, err := sshkey.Load(ctx, r.APIReader, acct)
 		if err != nil {
-			return failed(err)
+			return nil, err
 		}
 		target.Signer = signer
 	}
 	if ref := spec.PasswordRef; ref != nil {
 		if err := r.notCredentials(ctx, acct.Namespace, ref.Name); err != nil {
-			return failed(err)
+			return nil, err
 		}
 		password, key, err := r.inspectionSecret(ctx, acct.Namespace, ref.Name, v1alpha1.SSHPassword)
 		if err != nil {
-			return failed(err)
+			return nil, err
 		}
 		// a file written by echo ends in a line break; the password does not
 		target.Password = strings.TrimSuffix(strings.TrimSuffix(string(password), "\n"), "\r")
 		if target.Password == "" {
-			return failed(fmt.Errorf("the %s of secret %s is empty", v1alpha1.SSHPassword, key))
+			return nil, fmt.Errorf("the %s of secret %s is empty", v1alpha1.SSHPassword, key)
 		}
 	}
 	if h.Status.Inspection != nil {
@@ -606,7 +684,14 @@ func (r *HostReconciler) runInspection(ctx context.Context, h *v1alpha1.MeshiHos
 	known := target.KnownHostKey
 	res, err := r.Options.Inspect(ctx, target)
 	if err != nil {
-		return failed(err)
+		if mode == inspect.ModeAcquire && target.Password == "" && errors.Is(err, inspect.ErrKeyRefused) {
+			err = refusedKey(err, target.Signer, target.User)
+		}
+		// it may quote the server
+		return nil, &loginError{err: err, msg: oneLine(err.Error())}
+	}
+	if err := checkHardwareSize(&res.Hardware); err != nil {
+		return nil, err
 	}
 	now := r.now()
 	hw := res.Hardware.DeepCopy()
@@ -616,17 +701,20 @@ func (r *HostReconciler) runInspection(ctx context.Context, h *v1alpha1.MeshiHos
 	if hostKey == "" {
 		hostKey = known
 	}
-	summary := hardwareSummary(hw)
-	return outcome{
-		message: "inspected: " + summary,
-		arch:    hw.Arch,
-		mutate: func(h *v1alpha1.MeshiHost) {
-			h.Status.Hardware = hw.DeepCopy()
-			h.Status.Inspection = &v1alpha1.InspectionStatus{HostKey: hostKey, LastInspected: ptrTime(now)}
-			setCondition(&h.Status.Conditions, v1alpha1.ConditionInspected, metav1.ConditionTrue, ReasonInspected,
-				summary, h.Generation, now)
-		},
+	return &login{hw: hw, readings: res.Readings, hostKey: hostKey, summary: oneLine(hardwareSummary(hw)), at: now}, nil
+}
+
+// checkHardwareSize refuses hardware that is larger than a host keeps
+// (MaxHardware). Its error is meshi's own words and a number.
+func checkHardwareSize(hw *v1alpha1.HostHardware) error {
+	raw, err := json.Marshal(hw)
+	if err != nil {
+		return fmt.Errorf("the server's answer cannot be recorded: %w", err)
 	}
+	if len(raw) > MaxHardware {
+		return fmt.Errorf("the server's answer describes more hardware than meshi keeps of a host (%d bytes, at most %d)", len(raw), MaxHardware)
+	}
+	return nil
 }
 
 // notCredentials refuses an inspection password Secret that an account
@@ -754,8 +842,16 @@ func (r *HostReconciler) wait(ctx context.Context, h *v1alpha1.MeshiHost, opReq 
 }
 
 // finish records how an operation went, applies what it found, and
-// removes the request.
+// removes the request. Once an acquire meshi asked for itself ended, the
+// queue asks for the next one.
 func (r *HostReconciler) finish(ctx context.Context, h *v1alpha1.MeshiHost, value string, opReq *v1alpha1.OperationRequest, started *metav1.Time, out outcome) (ctrl.Result, error) {
+	enabled := false
+	if opReq.Action == v1alpha1.ActionAcquire {
+		var err error
+		if enabled, err = r.acquisitionEnabled(ctx, h); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	now := metav1.NewTime(r.now())
 	state, msg := v1alpha1.OperationSucceeded, out.message
 	if out.err != nil {
@@ -765,11 +861,15 @@ func (r *HostReconciler) finish(ctx context.Context, h *v1alpha1.MeshiHost, valu
 	var change phaseChange
 	var ended *v1alpha1.OperationStatus
 	recorded := false
+	key := client.ObjectKeyFromObject(h)
 	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
 		if out.mutate != nil {
 			out.mutate(h)
 		}
 		h.Status.LastOperation = operationStatus(opReq, state, msg, started, &now)
+		if opReq.Action == v1alpha1.ActionAcquire && (started != nil || acquiredReason(h) == v1alpha1.AcquiredInProgress) {
+			endAcquisition(h, h.Status.LastOperation, out.checks, enabled, now.Time)
+		}
 		seedHistory(h)
 		recorded = recordOperation(h, opReq, state, msg, now.Time)
 		change = setPhase(h, now.Time)
@@ -778,6 +878,7 @@ func (r *HostReconciler) finish(ctx context.Context, h *v1alpha1.MeshiHost, valu
 	})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
+			r.admitNext(ctx, key, opReq.ID, opReq.Action, opReq.RequestedBy)
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
@@ -794,7 +895,11 @@ func (r *HostReconciler) finish(ctx context.Context, h *v1alpha1.MeshiHost, valu
 	if recorded {
 		r.auditOperation(ctx, h, ended, "")
 	}
-	return ctrl.Result{}, removeOperation(ctx, r.Client, h, value)
+	if err := removeOperation(ctx, r.Client, h, value); err != nil {
+		return ctrl.Result{}, err
+	}
+	r.admitNext(ctx, key, opReq.ID, opReq.Action, opReq.RequestedBy)
+	return ctrl.Result{}, nil
 }
 
 // operationStatus is the status of an operation request, with the

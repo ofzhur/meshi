@@ -18,6 +18,7 @@ import { HostPage } from './pages/host/HostPage';
 import { HostsPage } from './pages/hosts/HostsPage';
 import { HostsRedirect } from './pages/HostsRedirect';
 import { NotFoundPage } from './pages/NotFoundPage';
+import { ProfilesPage } from './pages/profiles/ProfilesPage';
 
 export const routes: RouteObject[] = [
   {
@@ -27,6 +28,7 @@ export const routes: RouteObject[] = [
       { path: 'hosts', element: <HostsRedirect /> },
       { path: 'hosts/:namespace/:name', element: <HostPage /> },
       { path: 'accounts', element: <AccountsPage /> },
+      { path: 'profiles', element: <ProfilesPage /> },
       { path: 'archive', element: <ArchivePage /> },
       {
         // Users, role bindings, sessions, identity providers, roles and

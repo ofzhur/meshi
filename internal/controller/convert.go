@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -268,11 +269,27 @@ func setCondition(conds *[]metav1.Condition, typ string, status metav1.Condition
 	})
 }
 
+// oneLine is text of a server as meshi's messages hold it: control
+// characters and line breaks become spaces. People print the messages in a
+// terminal, where a server could otherwise write lines that look like
+// meshi's own, or send escape sequences. The facts stay as the server
+// gave them: inspect looks for the account's password in those.
+func oneLine(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+// truncate cuts s to at most n bytes without splitting a character, and
+// ends what it cut with "...".
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n-3] + "..."
+	return cutBytes(s, n-3) + "..."
 }
 
 // newOperationID returns a new random operation ID.
@@ -304,12 +321,13 @@ func lastInspectionFailure(h *v1alpha1.MeshiHost) time.Time {
 // details were read, no inspection read its hardware yet, it has no
 // operation requested or under way (v1alpha1.OperationActive: a cleanup
 // too), it is not claimed (a cluster's machine need not take meshi's
-// key) nor archived, and its last inspection did not fail within
-// InspectionRetry.
+// key) nor archived, it does not wait for its acquisition (which logs in
+// and reads the hardware itself), and its last inspection did not fail
+// within InspectionRetry.
 func inspectionDue(h *v1alpha1.MeshiHost, now time.Time) bool {
 	switch {
 	case h.Status.Power != v1alpha1.PowerOn, h.Status.Addresses.IPv4 == "", h.Status.DetailsUpdated == nil,
-		h.Spec.ConsumerRef != nil, isArchived(h), v1alpha1.OperationActive(h),
+		h.Spec.ConsumerRef != nil, isArchived(h), v1alpha1.AwaitsAcquisition(h), v1alpha1.OperationActive(h),
 		h.Status.Hardware != nil && h.Status.Hardware.Source == v1alpha1.HardwareSourceSSH,
 		meta.IsStatusConditionFalse(h.Status.Conditions, v1alpha1.ConditionListed):
 		return false

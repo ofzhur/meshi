@@ -1,0 +1,248 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package v1alpha1
+
+import (
+	"errors"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// AcquisitionSpec says whether meshi examines an account's hosts before
+// they are Available.
+type AcquisitionSpec struct {
+	// Enabled has meshi log in to each host of the account over SSH, with
+	// the settings of Inspection, read its hardware and the health of its
+	// disks (read-only commands) and compare it with what the provider
+	// says, before the host is Available. Hosts that are Available when
+	// it is turned on stay Available; the others wait. Off: a host is
+	// Available once its details were read.
+	// +optional
+	Enabled bool `json:"enabled,omitempty"`
+}
+
+// AccountAcquisitionStatus is where an account's acquisition is.
+type AccountAcquisitionStatus struct {
+	// EnabledSince is when a sync first found acquisition on and brought
+	// every listed host in line with it; from then on a host without an
+	// acquisition waits for one. Absent while acquisition is off.
+	// +optional
+	EnabledSince *metav1.Time `json:"enabledSince,omitempty"`
+}
+
+// Reasons of the Acquired condition of a MeshiHost. With the first four
+// it is True: acquisition does not keep the host from being Available.
+// With the others it is False, and the host stays Pending.
+const (
+	// AcquiredNotRequired: the account's acquisition is off.
+	AcquiredNotRequired = "NotRequired"
+	// AcquiredGrandfathered: the host was Available when the account's
+	// acquisition was turned on.
+	AcquiredGrandfathered = "Grandfathered"
+	// AcquiredAcquired: an acquisition went through and no check failed.
+	AcquiredAcquired = "Acquired"
+	// AcquiredOverridden: a person accepted the host as it is.
+	AcquiredOverridden = "Overridden"
+
+	// AcquiredWaiting: no acquisition has ended yet.
+	AcquiredWaiting = "Waiting"
+	// AcquiredInProgress: an acquisition runs.
+	AcquiredInProgress = "InProgress"
+	// AcquiredFailed: the last acquisition ended before it could say
+	// anything of the host.
+	AcquiredFailed = "Failed"
+	// AcquiredRuledOut: the last acquisition found something wrong with
+	// the host.
+	AcquiredRuledOut = "RuledOut"
+)
+
+// Results of an acquisition (HostAcquisition.Result).
+const (
+	AcquisitionAcquired = "Acquired"
+	AcquisitionRuledOut = "RuledOut"
+	AcquisitionFailed   = "Failed"
+)
+
+// The checks of an acquisition (AcquisitionCheck.Name).
+const (
+	// CheckDiskHealth: no disk's own health check says it fails.
+	CheckDiskHealth = "diskHealth"
+	// CheckDiskCount: the server has the disks the provider names.
+	CheckDiskCount = "diskCount"
+	// CheckMemory: the server has the memory the provider names.
+	CheckMemory = "memory"
+)
+
+// Results of a check (AcquisitionCheck.Result).
+const (
+	CheckPassed     = "passed"
+	CheckFailed     = "failed"
+	CheckNotChecked = "notChecked"
+)
+
+// MaxAcquisitionNote is the longest note of an accept, in bytes.
+const MaxAcquisitionNote = 256
+
+// HostAcquisition is the record of a host's acquisitions: what the
+// provider says the server has, how the last acquisition ended, and who
+// accepted the host without one. It stays when the account's acquisition
+// is turned off; the Acquired condition says what holds now.
+type HostAcquisition struct {
+	// Expected is the hardware the provider names: its memory and its
+	// disks, as the provider's catalog or API has them, never mixed with
+	// what an inspection found. Every refresh writes it.
+	// +optional
+	Expected *HostHardware `json:"expected,omitempty"`
+
+	// Result is how the last acquisition that ended went: Acquired,
+	// RuledOut or Failed.
+	// +kubebuilder:validation:Enum=Acquired;RuledOut;Failed
+	// +optional
+	Result string `json:"result,omitempty"`
+	// Message says why.
+	// +kubebuilder:validation:MaxLength=1024
+	// +optional
+	Message string `json:"message,omitempty"`
+	// OperationID is the operation request's ID of that acquisition.
+	// +kubebuilder:validation:MaxLength=64
+	// +optional
+	OperationID string `json:"operationID,omitempty"`
+	// By is who asked for it; meshi for its own.
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	By string `json:"by,omitempty"`
+	// At is when it ended.
+	// +optional
+	At *metav1.Time `json:"at,omitempty"`
+
+	// Checks are the checks of the last acquisition that logged in.
+	// +kubebuilder:validation:MaxItems=32
+	// +listType=map
+	// +listMapKey=name
+	// +optional
+	Checks []AcquisitionCheck `json:"checks,omitempty"`
+
+	// AcquiredAt is when an acquisition last found the host in order.
+	// +optional
+	AcquiredAt *metav1.Time `json:"acquiredAt,omitempty"`
+	// FailedAt is when an acquisition last failed; meshi tries again by
+	// itself an hour later.
+	// +optional
+	FailedAt *metav1.Time `json:"failedAt,omitempty"`
+	// GrandfatheredAt is when the host stayed Available as the account's
+	// acquisition was turned on.
+	// +optional
+	GrandfatheredAt *metav1.Time `json:"grandfatheredAt,omitempty"`
+	// Override is who last accepted the host as it is, and why.
+	// +optional
+	Override *AcquisitionOverride `json:"override,omitempty"`
+}
+
+// AcquisitionCheck is one check of an acquisition. A host is ruled out
+// only by a check that failed.
+type AcquisitionCheck struct {
+	// Name is what was checked: diskHealth, diskCount or memory; later
+	// releases may add checks.
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:Pattern=`^[a-z][A-Za-z0-9]*$`
+	Name string `json:"name"`
+	// Result is passed, failed, or notChecked when the server or the
+	// provider did not say enough.
+	// +kubebuilder:validation:Enum=passed;failed;notChecked
+	Result string `json:"result"`
+	// Message names what was found and what was expected.
+	// +kubebuilder:validation:MaxLength=1024
+	// +optional
+	Message string `json:"message,omitempty"`
+}
+
+// AcquisitionOverride is a person's decision to take a host as it is.
+type AcquisitionOverride struct {
+	// By is who accepted the host.
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	By string `json:"by,omitempty"`
+	// At is when.
+	At metav1.Time `json:"at"`
+	// Note says why.
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	Note string `json:"note,omitempty"`
+}
+
+// AcquisitionEnabled says whether an account's hosts are examined before
+// they are Available.
+func AcquisitionEnabled(a *MeshiAccount) bool {
+	return a.Spec.Acquisition != nil && a.Spec.Acquisition.Enabled
+}
+
+// AcquiredCondition is a host's Acquired condition; nil without one (a
+// host no sync has seen since meshi has acquisitions).
+func AcquiredCondition(h *MeshiHost) *metav1.Condition {
+	return meta.FindStatusCondition(h.Status.Conditions, ConditionAcquired)
+}
+
+// AwaitsAcquisition says whether acquisition keeps a host from being
+// Available: its Acquired condition is there and False.
+func AwaitsAcquisition(h *MeshiHost) bool {
+	c := AcquiredCondition(h)
+	return c != nil && c.Status == metav1.ConditionFalse
+}
+
+// Acceptable says whether an accept changes anything for a host: its
+// Acquired condition is Waiting, Failed or RuledOut.
+func Acceptable(h *MeshiHost) bool {
+	if !AwaitsAcquisition(h) {
+		return false
+	}
+	switch AcquiredCondition(h).Reason {
+	case AcquiredWaiting, AcquiredFailed, AcquiredRuledOut:
+		return true
+	}
+	return false
+}
+
+// AcquisitionState says in a few words where a host's acquisition is,
+// for messages.
+func AcquisitionState(h *MeshiHost) string {
+	c := AcquiredCondition(h)
+	if c == nil {
+		return "its account's acquisition is off"
+	}
+	switch c.Reason {
+	case AcquiredNotRequired:
+		return "its account's acquisition is off"
+	case AcquiredGrandfathered:
+		return "it was Available when acquisition was turned on"
+	case AcquiredAcquired:
+		return "it is acquired"
+	case AcquiredOverridden:
+		return "it is accepted already"
+	case AcquiredWaiting:
+		return "it waits for its acquisition"
+	case AcquiredInProgress:
+		return "an acquisition runs"
+	case AcquiredFailed:
+		return "its acquisition failed"
+	case AcquiredRuledOut:
+		return "it is ruled out"
+	}
+	return "its acquisition is " + c.Reason
+}
+
+// CheckAcquisitionNote checks the note of an accept and returns it
+// trimmed: text of 1 to MaxAcquisitionNote bytes.
+func CheckAcquisitionNote(v string) (string, error) {
+	note := strings.TrimSpace(v)
+	switch {
+	case note == "":
+		return "", errors.New("say why the host is accepted")
+	case len(note) > MaxAcquisitionNote:
+		return "", errors.New("is longer than 256 bytes")
+	}
+	return note, nil
+}

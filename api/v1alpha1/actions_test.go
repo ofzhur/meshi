@@ -43,7 +43,11 @@ func TestActionTable(t *testing.T) {
 	if again, _ := LookupAction(ActionSetRDNS); again.Params[0].Name != ParamIP {
 		t.Error("LookupAction hands out the table's parameters")
 	}
-	for _, a := range []string{ActionRefresh, ActionInspect, ActionReboot} {
+	if info, _ := LookupAction(ActionAccept); info.Permission != PermissionHostsUpdate || info.Capability != "" ||
+		!reflect.DeepEqual(info.ParamNames(), []string{ParamNote}) {
+		t.Errorf("accept: %+v", info)
+	}
+	for _, a := range []string{ActionRefresh, ActionInspect, ActionAcquire, ActionReboot} {
 		if info, _ := LookupAction(a); len(info.Params) != 0 || info.Permission != PermissionHostsOperate {
 			t.Errorf("%s: %+v", a, info)
 		}
@@ -52,8 +56,9 @@ func TestActionTable(t *testing.T) {
 
 // TestActionSteps checks the steps of the table: today's actions have one
 // step named after themselves with the limit an operation had before
-// steps (10 minutes; inspect the 60 seconds of an inspection), no
-// deadline and no cleanup steps, and pass Check.
+// steps (10 minutes; inspect the 60 seconds of an inspection, acquire the
+// 3 minutes of an acquisition, accept a minute), no deadline and no
+// cleanup steps, and pass Check. Only acquire is in meshi's queue.
 func TestActionSteps(t *testing.T) {
 	for _, a := range Actions {
 		info, _ := LookupAction(a)
@@ -65,8 +70,16 @@ func TestActionSteps(t *testing.T) {
 			continue
 		}
 		want := 10 * time.Minute
-		if a == ActionInspect {
+		switch a {
+		case ActionInspect:
 			want = 60 * time.Second
+		case ActionAcquire:
+			want = 3 * time.Minute
+		case ActionAccept:
+			want = time.Minute
+		}
+		if info.Queued != (a == ActionAcquire) {
+			t.Errorf("%s: queued %v", a, info.Queued)
 		}
 		if len(info.Steps) != 1 || info.Steps[0].Name != a || info.Steps[0].Timeout() != want || info.Deadline != 0 || len(info.CleanupSteps) != 0 {
 			t.Errorf("%s: steps %+v, deadline %s, cleanup steps %+v", a, info.Steps, info.Deadline, info.CleanupSteps)
@@ -210,6 +223,18 @@ func TestCheckParams(t *testing.T) {
 			errs: []string{"params.ip"}},
 		{name: "both wrong", action: ActionSetRDNS, params: map[string]string{"ip": "x", "name": "x"},
 			errs: []string{"params.ip", "params.name"}},
+		{name: "a note, trimmed", action: ActionAccept, params: map[string]string{"note": "  checked by hand "},
+			want: map[string]string{"note": "checked by hand"}},
+		{name: "the longest note", action: ActionAccept, params: map[string]string{"note": long[1:]},
+			want: map[string]string{"note": long[1:]}},
+		{name: "a note too long", action: ActionAccept, params: map[string]string{"note": long},
+			errs: []string{"params.note"}, texts: []string{"longer than 256 bytes"}},
+		{name: "a blank note", action: ActionAccept, params: map[string]string{"note": " "},
+			errs: []string{"params.note"}, texts: []string{"say why the host is accepted"}},
+		{name: "no note", action: ActionAccept,
+			errs: []string{"params.note"}, texts: []string{"is required"}},
+		{name: "parameters of acquire", action: ActionAcquire, params: map[string]string{"note": "x"},
+			errs: []string{"params"}, texts: []string{"acquire takes no parameters"}},
 	} {
 		got, problems := CheckParams(tt.action, tt.params)
 		var fields []string

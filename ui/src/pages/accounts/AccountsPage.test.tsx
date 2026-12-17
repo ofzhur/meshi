@@ -107,6 +107,7 @@ describe('accounts page', () => {
           credentials: { token: 'example-cloud-token' },
           // SSH on, with a key meshi makes: no key in the request.
           inspection: { user: 'root', port: 22, auto: false },
+          acquisition: { enabled: true },
         },
       },
     ]);
@@ -199,6 +200,7 @@ describe('accounts page', () => {
       type: 'hetzner-robot',
       existingSecret: 'robot-two-secret',
       inspection: { user: 'root', port: 2222, auto: true, sshPrivateKey: `${EXAMPLE_KEY}\n` },
+      acquisition: { enabled: true },
     });
   });
 
@@ -235,6 +237,7 @@ describe('accounts page', () => {
       credentials: { token: 'example-token' },
       // as typed, spaces included; null: no key of meshi's either
       inspection: { user: 'root', port: 22, auto: false, sshPrivateKey: null, password: ' pw example 1 ', passwordToNewHostKey: true },
+      acquisition: { enabled: true },
     });
     const acct = state.accounts.find((a) => a.name === 'cloud-pw');
     expect(acct?.inspection).toEqual({ sshKeySecret: '', passwordSet: true, passwordToNewHostKey: true, user: 'root', port: 22, auto: false });

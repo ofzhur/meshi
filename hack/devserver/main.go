@@ -5,8 +5,9 @@
 // Command devserver runs meshi on a developer's machine with nothing
 // else: a Kubernetes API server and etcd from envtest (no cluster, no
 // kubelet), the fake Hetzner Robot and Cloud APIs of internal/fakehetzner
-// with their made-up fleets, and meshi's controllers, API and UI against
-// them. It is `make dev`, and the stack the UI's Playwright tests run
+// with their made-up fleets, a small copy of ump's storage of OS profiles
+// (internal/osprofile/osprofiletest), and meshi's controllers, API and UI
+// against them. It is `make dev`, and the stack the UI's Playwright tests run
 // against.
 //
 //	go run ./hack/devserver [--port 8080] [--token T] [--viewer-token T] [--ui-dir ui/dist]
@@ -23,8 +24,8 @@
 //
 // It needs envtest's kube-apiserver and etcd: KUBEBUILDER_ASSETS, else
 // bin/k8s/<version> of the checkout (make envtest downloads them there).
-// Nothing reaches a real ISP or identity provider: accounts added in the
-// UI talk to the fakes.
+// Nothing reaches a real ISP, identity provider or storage: accounts added
+// in the UI talk to the fakes.
 package main
 
 import (
@@ -57,6 +58,7 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/local/totp"
 	"github.com/ofzhur/meshi/internal/fakehetzner"
 	"github.com/ofzhur/meshi/internal/manager"
+	"github.com/ofzhur/meshi/internal/osprofile/osprofiletest"
 	"github.com/ofzhur/meshi/internal/version"
 )
 
@@ -242,6 +244,12 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 		return fmt.Errorf("starting the fake Cloud API: %w", err)
 	}
 	defer stopCloud()
+	// The storage of the published OS profiles.
+	storageURL, stopStorage, err := serveFake(osprofiletest.New())
+	if err != nil {
+		return fmt.Errorf("starting the fake storage of OS profiles: %w", err)
+	}
+	defer stopStorage()
 
 	// The Kubernetes API server.
 	scheme, err := manager.NewScheme()
@@ -302,7 +310,7 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 	defer cancel()
 	go collectOrphans(runCtx, c, log.WithName("gc"))
 	if cfg.noMeshi {
-		printStackBanner(stdout, kubeconfig, robotURL, cloudURL, tmp)
+		printStackBanner(stdout, kubeconfig, robotURL, cloudURL, storageURL, tmp)
 		<-ctx.Done()
 		fmt.Fprintln(stderr, "devserver: stopping")
 		return nil
@@ -316,6 +324,7 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 	mopts.DefaultNamespace = namespace
 	mopts.MultiNamespace = cfg.multiNamespace
 	mopts.DefaultSyncInterval = syncInterval
+	mopts.UmpStorage = storageURL
 	mopts.UIDir = cfg.uiDir
 	mopts.Logger = ctrl.Log.WithName("meshi")
 	mopts.AuditLog = auditLog
@@ -359,7 +368,7 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 		r.publicURL, r.idps, r.boot = cfg.publicURL, idps, boot
 		authBanner = func(w io.Writer) { printAuthBanner(w, cfg, boot, idps, authFile, kubeconfig) }
 	}
-	printBanner(stdout, base, cfg, kubeconfig, robotURL, cloudURL, tmp, auditPath, authBanner)
+	printBanner(stdout, base, cfg, kubeconfig, robotURL, cloudURL, storageURL, tmp, auditPath, authBanner)
 	if cfg.ready != nil {
 		cfg.ready(r)
 	}
@@ -580,7 +589,7 @@ func waitHealthy(ctx context.Context, url string, done <-chan error) error {
 	}
 }
 
-func printBanner(w io.Writer, base string, cfg config, kubeconfig, robotURL, cloudURL, tmp, auditLog string, auth func(io.Writer)) {
+func printBanner(w io.Writer, base string, cfg config, kubeconfig, robotURL, cloudURL, storageURL, tmp, auditLog string, auth func(io.Writer)) {
 	fmt.Fprintf(w, `
 meshi (version %s) is running against envtest and fake Hetzner APIs.
 
@@ -599,37 +608,39 @@ meshi (version %s) is running against envtest and fake Hetzner APIs.
 		fmt.Fprintf(w, "  admin token   %s\n  viewer token  %s\n", cfg.token, viewer)
 	}
 	fmt.Fprintf(w, `
-  kubectl       kubectl --kubeconfig %s get macct,mhost
+  kubectl       kubectl --kubeconfig %s get macct,mhost,mosp
   fake Robot    %s  (login %s, password %s)
   fake Cloud    %s  (token %s)
+  OS profiles   %s  (a small copy of ump's storage)
   audit log     %s
 
 Accounts robot-demo and cloud-demo sync every %s. Accounts you add talk to
 the fakes: a Hetzner Cloud account with the token above lists the fake
 project's servers, a Robot account with the login and password above the
 fake dedicated servers. Nothing reaches a real ISP.
-`, kubeconfig, robotURL, RobotLogin, RobotPassword, cloudURL, CloudToken, auditLog, syncInterval)
+`, kubeconfig, robotURL, RobotLogin, RobotPassword, cloudURL, CloudToken, storageURL, auditLog, syncInterval)
 	if auth != nil {
 		auth(w)
 	}
 	fmt.Fprintf(w, "\nCtrl-C stops the dev server and removes %s.\n", tmp)
 }
 
-func printStackBanner(w io.Writer, kubeconfig, robotURL, cloudURL, tmp string) {
+func printStackBanner(w io.Writer, kubeconfig, robotURL, cloudURL, storageURL, tmp string) {
 	fmt.Fprintf(w, `
 The dev stack is running without meshi (--no-meshi).
 
   kubeconfig    %s
   fake Robot    %s  (login %s, password %s)
   fake Cloud    %s  (token %s)
+  OS profiles   %s  (a small copy of ump's storage)
 
 Run meshi against it, for instance:
 
-  go run ./cmd/meshi --kubeconfig %s --auth-mode none
+  go run ./cmd/meshi --kubeconfig %s --auth-mode none --ump-storage %s
 
 Accounts robot-demo and cloud-demo name the fakes in their Secrets.
 Ctrl-C stops the stack and removes %s.
-`, kubeconfig, robotURL, RobotLogin, RobotPassword, cloudURL, CloudToken, kubeconfig, tmp)
+`, kubeconfig, robotURL, RobotLogin, RobotPassword, cloudURL, CloudToken, storageURL, kubeconfig, storageURL, tmp)
 }
 
 // check checks the flags against each other and fills in publicURL and

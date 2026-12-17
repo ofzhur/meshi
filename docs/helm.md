@@ -18,7 +18,7 @@ README](../charts/meshi/README.md) describes every value, and
 
 | Object | Name (release `meshi`) | When |
 |---|---|---|
-| CustomResourceDefinition | `meshiaccounts.infrastructure.cluster.x-k8s.io`, `meshihosts.infrastructure.cluster.x-k8s.io`, and of sign-in `meshiusers.auth.meshi.zhurko.de`, `meshirolebindings.auth.meshi.zhurko.de`, `meshisessions.auth.meshi.zhurko.de` | `crds.install` (default) |
+| CustomResourceDefinition | `meshiaccounts.infrastructure.cluster.x-k8s.io`, `meshihosts.infrastructure.cluster.x-k8s.io`, `meshiosprofiles.infrastructure.cluster.x-k8s.io`, and of sign-in `meshiusers.auth.meshi.zhurko.de`, `meshirolebindings.auth.meshi.zhurko.de`, `meshisessions.auth.meshi.zhurko.de` | `crds.install` (default) |
 | ServiceAccount | `meshi` | `serviceAccount.create` (default); with `create: false`, `serviceAccount.name` names yours |
 | ClusterRole and ClusterRoleBinding | `meshi-manager` | `rbac.create`, without `watchNamespaces` (or `rbac.scope: cluster`) |
 | Role and RoleBinding in each watched namespace | `meshi-manager` | `rbac.create` with `watchNamespaces` (or `rbac.scope: namespaced`) |
@@ -60,6 +60,11 @@ flags of [the design](design.md#flags-meshi):
 --multi-namespace                    multiNamespace, when true
 --default-sync-interval=15m          defaultSyncInterval
 --max-concurrent-operations=4        maxConcurrentOperations: host operation steps that run at once
+--max-automatic-operations-per-account=2  maxAutomaticOperationsPerAccount: hosts of an account meshi
+                                     acquires by itself at once
+--acquisition-for-new-accounts=true  acquisition.enabledForNewAccounts: accounts added in the UI or through
+                                     the API have their hosts acquired unless they say otherwise
+--ump-storage=https://...            ump.storage, when set: where the published OS profiles are read
 --auth-mode=token                    api.auth.mode
 --tokens-dir=/etc/meshi/tokens       the tokens Secret, mounted read-only (token mode)
 --tokens-dir=                        no shared tokens (api.auth.tokens.enabled false)
@@ -91,15 +96,16 @@ from `config/crd/bases` by `make generate`; CI checks the two agree):
 
 - `helm upgrade` applies the new CRDs with the new meshi;
 - `helm.sh/resource-policy: keep` (`crds.keep`, default on) keeps them
-  when the release is uninstalled, and with them every account and host
-  (deleting a CRD deletes all its objects);
+  when the release is uninstalled, and with them every account, host and
+  OS profile (deleting a CRD deletes all its objects);
 - a later `helm install` of the same release name and namespace takes
   the kept CRDs over again;
 - `crds.install: false` leaves them to you, for clusters where CRDs are
   managed apart: apply `files/crds/*.yaml` of the chart's version before
   installing or upgrading it. With older CRDs, meshi runs, but its API
-  refuses what they do not know, such as a host's own price and date
-  ([upgrade](install.md#upgrade)).
+  refuses what they do not know, such as a host's own price and date;
+  without the CRD of a kind it needs, `MeshiOSProfile` for example, it
+  does not stay up ([upgrade](install.md#crds-and-new-fields)).
 - `helm rollback` puts the earlier release's CRDs back
   ([upgrade](install.md#upgrade) says what that drops).
 
@@ -239,13 +245,15 @@ Role:
 
 | API group | Resources | Verbs |
 |---|---|---|
-| `infrastructure.cluster.x-k8s.io` | `meshiaccounts`, `meshihosts` | get, list, watch, create, update, patch, delete |
-| `infrastructure.cluster.x-k8s.io` | `meshiaccounts/status`, `meshihosts/status` | get, update, patch |
+| `infrastructure.cluster.x-k8s.io` | `meshiaccounts`, `meshihosts`, `meshiosprofiles` | get, list, watch, create, update, patch, delete |
+| `infrastructure.cluster.x-k8s.io` | `meshiaccounts/status`, `meshihosts/status`, `meshiosprofiles/status` | get, update, patch |
 | `infrastructure.cluster.x-k8s.io` | `meshiaccounts/finalizers` | update |
 | `""` | `secrets` | get, create, update, patch, delete |
 | `""`, `events.k8s.io` | `events` | create, patch |
 
-plus `rbac.extraRules`. meshi reads the Secrets accounts name by name,
+plus `rbac.extraRules`. With `rbac.create: false` you grant them
+yourself, those a new release adds before you upgrade to it
+([upgrade](install.md#crds-and-new-fields)). meshi reads the Secrets accounts name by name,
 past its cache, and never lists or watches Secrets. In the release's
 namespace, `meshi-leader-election` grants the Lease (`coordination.k8s.io`
 `leases`: get, list, watch, create, update, patch, delete) and events.
@@ -310,18 +318,20 @@ accounts:
       user: root
       port: 22
       auto: false
+    acquisition:                # optional: look at each server before its host is Available
+      enabled: true
     keep: false
 ```
 
 Things to know:
 
-- **Inspection takes a key, a password or both.** `existingSecret`
-  names the key Secret, `existingPasswordSecret` the password Secret;
-  the chart refuses an `inspection` with neither. With both, meshi tries
-  the key first. A password goes only to a server whose host key an
-  inspection has recorded, unless `passwordToNewHostKey: true`, which
-  hands it to whoever answers first; a key recorded by a first login
-  with the key is only as good as that login ([SSH
+- **Inspection takes a key, a password or both.** `existingSecret` names
+  the key Secret, `existingPasswordSecret` the password Secret; the
+  chart refuses an `inspection` with neither. With both, meshi tries the
+  key first. A password goes only to a server whose host key meshi has
+  recorded, unless `passwordToNewHostKey: true`, which hands it to
+  whoever answers first; a key recorded by a first login with the key is
+  only as good as that login ([SSH
   inspection](accounts.md#a-password-instead-of-a-key-or-as-well)).
   meshi refuses a password Secret that an account names as its
   credentials.
@@ -335,7 +345,11 @@ Things to know:
   own named `<name>-ssh` (as `robot-main-ssh` above); for any other name
   it points `sshKeyRef` at `<name>-ssh`, and the next upgrade points it
   back. Change the key in your Secret instead.
-
+- **Acquisition is off unless an account says so.**
+  `acquisition.enabledForNewAccounts` is for accounts added in the UI or
+  through the API only; an account from values has its hosts acquired
+  only with its own `acquisition: {enabled: true}`
+  ([acquisition](accounts.md#acquisition)).
 - **They come with the second render.** Helm checks every object of a
   release against the cluster's APIs before it creates any, so it
   cannot create a `MeshiAccount` in the release that installs the
@@ -386,7 +400,12 @@ your servers' networks and the ISP APIs' addresses, and set
 NetworkPolicies match addresses, not host names. With identity
 providers, meshi must reach each one on port 443: keep their addresses
 inside `egress.to`, or add them in `egress.extraRules`, or the provider
-stays not ready.
+stays not ready. The storage of the published OS profiles
+(`ump.zhurko.de`, or yours in `ump.storage`) is reached the same way; a
+storage over plain `http` or on another port than 443 needs a rule in
+`egress.extraRules`. Where meshi cannot reach it, the list of published
+profiles shows the error and all else works
+([OS profiles](profiles.md#the-storage)).
 
 ## GitOps
 
@@ -483,7 +502,8 @@ with its type and default; `make chart-docs` writes it from
 | `nameOverride`, `fullnameOverride`, `commonLabels` | the objects' names and labels: [What it renders](#what-it-renders) |
 | `image.repository`, `image.tag`, `image.digest`, `image.pullPolicy`, `imagePullSecrets` | [The Deployment](#the-deployment) |
 | `replicaCount`, `leaderElection.enabled` | [The Deployment](#the-deployment); the API and the UI run in every replica, the sync worker and the operations in the leader only |
-| `watchNamespaces`, `defaultNamespace`, `multiNamespace`, `defaultSyncInterval`, `maxConcurrentOperations`, `extraArgs`, `extraEnv` | [The Deployment](#the-deployment) and [Flags](reference.md#flags); `multiNamespace`: [One namespace or several](install.md#one-namespace-or-several) |
+| `watchNamespaces`, `defaultNamespace`, `multiNamespace`, `defaultSyncInterval`, `maxConcurrentOperations`, `maxAutomaticOperationsPerAccount`, `acquisition.enabledForNewAccounts`, `extraArgs`, `extraEnv` | [The Deployment](#the-deployment) and [Flags](reference.md#flags); acquisition: [ISP accounts](accounts.md#acquisition); `multiNamespace`: [One namespace or several](install.md#one-namespace-or-several) |
+| `ump.storage` | `--ump-storage`: [The storage](profiles.md#the-storage) of the published OS profiles |
 | `api.auth.mode`, `api.auth.existingSecret`, `api.auth.allowUnrestrictedNone`, `api.auth.proxyUserHeader`, `api.auth.tokens.enabled`, `api.auth.tokens.uiSignIn` | [The API tokens](#the-api-tokens) and [Sign-in methods](authentication.md#sign-in-methods) |
 | `api.allowedHosts`, `api.trustedProxies` | `--allowed-hosts` and `--trusted-proxies`: [The Host check](security.md#the-host-check), [Turning sign-in on](authentication.md#turning-sign-in-on) |
 | `api.auth.publicURL`, `api.auth.existingConfigMap` | [Sign-in](#sign-in) |

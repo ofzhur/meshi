@@ -309,9 +309,9 @@ export function InspectionFields({
                   >
                     <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
                     <span>
-                      Off, meshi sends the password only to a server whose SSH host key an inspection has recorded. On, it also
-                      trusts the first host key a new server presents: someone between meshi and the server at that first
-                      connection gets the password.
+                      Off, meshi sends the password only to a server whose SSH host key an inspection or acquisition has
+                      recorded. On, it also trusts the first host key a new server presents: someone between meshi and the
+                      server at that first connection gets the password.
                     </span>
                   </p>
                 </div>

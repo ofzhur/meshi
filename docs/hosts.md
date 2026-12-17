@@ -6,14 +6,14 @@ SPDX-License-Identifier: Apache-2.0
 
 # Hosts
 
-Every server of your ISP accounts is a `MeshiHost` (short name
-`mhost`), created and kept current by meshi's sync worker. This page is
-about working with them: reading the inventory, finding hosts, putting
-them in maintenance, describing and labeling them, giving them your
-price and date, running operations, getting hardware facts, dealing
-with hosts that went missing, and archiving servers you gave up. How
-meshi thinks about hosts is in [concepts](concepts.md); every field is
-in the [resource reference](reference.md).
+Every server of your ISP accounts is a `MeshiHost` (short name `mhost`),
+created and kept current by meshi's sync worker. This page is about
+working with them: reading the inventory, finding hosts, putting them in
+maintenance, describing and labeling them, giving them your price and
+date, running operations, getting hardware facts, getting hosts
+acquired, dealing with hosts that went missing, and archiving servers
+you gave up. How meshi thinks about hosts is in [concepts](concepts.md);
+every field is in the [resource reference](reference.md).
 
 The examples use the accounts `robot-main` (`hetzner-robot`) and
 `cloud-main` (`hetzner-cloud`) in the namespace `default`. Add `-n
@@ -67,10 +67,12 @@ robot-main-2345682   legacy-01   robot-main   192.0.2.21     EX44        hel1-dc
 | TYPE | `status.provider.type` | with `-o wide` only: `hetzner-robot` or `hetzner-cloud` |
 | AGE | `metadata.creationTimestamp` | since the sync worker created the host |
 
-CORES and MEMORY have no value until meshi knows the hardware: a
-`Pending` host's details have not been read yet, and a Robot server
-whose product is not in Robot's catalog has no hardware until it is
-inspected ([hardware facts](#hardware-facts)).
+CORES and MEMORY have no value until meshi knows the hardware: the
+details of a new `Pending` host have not been read yet, and a Robot
+server whose product is not in Robot's catalog has no hardware until
+it is inspected or acquired ([hardware facts](#hardware-facts)). On an
+account whose acquisition is on, a host with its hardware known can
+still be `Pending`: it is not acquired yet ([acquisition](#acquisition)).
 
 `-o wide` adds the provider type:
 
@@ -86,8 +88,8 @@ Other ways to list:
 
 - `kubectl get mhost -w` keeps the table open and prints hosts as they
   change.
-- `kubectl get meshi` lists accounts and hosts together; `kubectl get
-  cluster-api` lists them with every other Cluster API object.
+- `kubectl get meshi` lists accounts, hosts and OS profiles together;
+  `kubectl get cluster-api` lists them with every other Cluster API object.
 - `kubectl get mhost --show-labels` adds the labels.
 
 ### Host names and server names
@@ -194,8 +196,8 @@ $ kubectl get mhost -o json | jq -r '.items[] | select(.status.phase == "Missing
 $ kubectl get mhost -o json | jq -r '.items[] | select(.status.power == "off") | .metadata.name'
 ```
 
-or ask the API, which filters by phase, power, provider, location and
-account itself.
+or ask the API, which filters by phase, power, acquisition, provider,
+location and account itself.
 
 ### With the API
 
@@ -390,6 +392,8 @@ annotation ([concepts](concepts.md#operations)).
 |---|---|---|---|
 | `refresh` | reads the server's record from Robot (contract, addresses, features, power state and reset types, rescue system), its product's hardware from Robot's product catalog and the [reverse DNS](#reverse-dns) entries of its addresses | reads the server from the Cloud API (type, image, location, networks, traffic, protection, reverse DNS entries) and its server type's hardware | the provider's `describe` capability |
 | `inspect` | logs in over SSH and reads the hardware with read-only commands ([hardware facts](#hardware-facts)) | the same | inspection settings on the account |
+| `acquire` | logs in over SSH, reads the hardware and the health of the disks with read-only commands, and checks them against the hardware Robot's catalog names ([acquisition](#acquisition)); asks Robot for it only when no refresh has read it yet | the same, against the hardware the Cloud API names | inspection settings on the account |
+| `accept` | takes a host that is not acquired as it is, for the reason its `note` gives ([accepting a host](#accepting-a-host)); asks neither the server nor Robot anything | the same | a host that waits for its acquisition, failed it or is ruled out, the parameter `note`, and the permission `hosts.update` besides `hosts.operate` |
 | `power-on` | presses the power button; nothing when the server is on | the `poweron` action | the `power` capability |
 | `power-off` | presses the power button, which asks the operating system to shut down (ACPI); nothing when the server is off | the `shutdown` action (ACPI) | the `power` capability |
 | `power-off-hard` | holds the power button, which cuts the power; nothing when the server is off | the `poweroff` action, which cuts the power | the `power` capability |
@@ -409,7 +413,8 @@ time; on Hetzner Cloud meshi follows the action until Hetzner reports it
 finished. After a power action meshi reads the server's power again; if
 a Robot server has not changed yet, the next sync shows where it ended.
 
-`refresh` and `inspect` only read. Power actions act on the server
+`refresh`, `inspect` and `acquire` only read, and `accept` changes
+nothing but meshi's own record. Power actions act on the server
 whatever runs on it: `power-off-hard` and `reset` do not let the
 operating system shut down. `set-rdns` changes one entry at the ISP
 and nothing on the server.
@@ -420,16 +425,18 @@ The API refuses a request at once:
 
 | Answer | When |
 |---|---|
-| `403` | the caller lacks `hosts.operate` in the host's namespace, `hosts.update` for `set-rdns`, or `hosts.force` for a request with `force`; the answer names the permission and the namespace |
+| `403` | the caller lacks `hosts.operate` in the host's namespace, `hosts.update` for `set-rdns` and `accept`, or `hosts.force` for a request with `force`; the answer names the permission and the namespace |
 | `404` | the caller may not read the host's namespace: the host is not found, as if it did not exist |
 | `409` | the host has a request that is not done yet (its annotation is there) |
 | `409` | the host cleans up after an operation of several steps that was cancelled (its request is gone) (`... is cleaning up after <action>; wait for it`) |
 | `409` | a power action on a `Claimed` host without `force` |
 | `409` | the host's account is paused, or does not exist |
-| `422` | an action that is not one of the eight |
-| `422` | `params` the action does not take: any for an action other than `set-rdns`, or a name other than `ip` and `name`; a `set-rdns` without both |
+| `409` | `accept` on a host that neither waits for its acquisition, nor failed it, nor is ruled out (`... needs no accept: it is acquired`) |
+| `422` | an action that is not one of the ten |
+| `422` | `params` the action does not take: any for an action other than `set-rdns` and `accept`, or another name than theirs; a `set-rdns` without both `ip` and `name`, an `accept` without a `note` |
+| `422` | an `accept` whose `note` is longer than 256 bytes, or not one line of text |
 | `422` | a `set-rdns` whose `ip` is not one of the host's public addresses, or whose `name` is no host name |
-| `422` | `inspect` on a host whose account has no inspection settings |
+| `422` | `inspect` or `acquire` on a host whose account has no inspection settings |
 | `422` | an action whose capability the account's provider lacks (`describe` for `refresh`, `power` for the power actions, `rdns` for `set-rdns`); checked once the account has synced and reported its capabilities |
 
 A request written with kubectl skips these checks, and meshi's
@@ -439,11 +446,13 @@ request itself (the action, its parameters, the address, the
 capability), and a request it refuses ends as `Failed` with a message
 saying why. The exception is a paused account: there the request waits
 as `Pending`, with a message saying so, and runs once you resume the
-account. An `inspect` of a host without an IPv4 address passes the API
-and fails when it runs: meshi logs in at that address only.
+account. An `inspect` or `acquire` of a host without an IPv4 address
+passes the API and fails when it runs: meshi logs in at that address
+only.
 
 A `refresh`, power or `set-rdns` operation that the ISP refuses for its
-rate limit is not failed either: it goes back to `Pending` with a message such as
+rate limit, or an `acquire` that has to ask the provider for the
+hardware, is not failed either: it goes back to `Pending` with a message such as
 `reboot hit the provider's rate limit (...): the operation runs again
 in 5m0s`, and runs again 5 minutes later. Its annotation stays until
 then, so the API refuses other requests for the host meanwhile.
@@ -459,7 +468,9 @@ check the power before asking again`.
 ### From the UI or the API
 
 In the UI, the host's page has the operations, and the hosts table runs
-`refresh`, `power-on`, `power-off` and `reboot` on the selected hosts.
+`refresh`, `acquire`, `power-on`, `power-off` and `reboot` on the
+selected hosts. `acquire` and `accept` are in the page's
+**Acquisition** panel ([acquisition](#acquisition)).
 The reverse DNS entries are edited next to the addresses in the
 **Server** panel ([reverse DNS](#reverse-dns)); the hosts table does
 not set them.
@@ -506,11 +517,11 @@ Write the request yourself as the value of the annotation. Its fields:
 | Field | Required | Value |
 |---|---|---|
 | `id` | yes | a new ID for every request; the API uses 16 random hexadecimal digits |
-| `action` | yes | `refresh`, `inspect`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset` or `set-rdns` |
+| `action` | yes | `refresh`, `inspect`, `acquire`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset` or `set-rdns` |
 | `requestedBy` | no | who asked, free text; it shows in `status.lastOperation`. The API writes the principal's name here (`token:admin`, `user:alice`); a name of your own, such as `kubectl:alice`, keeps the two apart |
 | `requestedAt` | no, but give it | when, in RFC 3339 (`2026-12-12T10:01:00Z`); it shows in `status.lastOperation` |
 | `force` | no | `true` lets a power action through on a `Claimed` host |
-| `params` | for `set-rdns` | the action's parameters, an object of strings: `{"ip": "192.0.2.17", "name": "mail.example.com"}`; `name` `""` removes the entry. Other actions take none. Never put a secret here: anyone who reads the host reads them, and the API's audit log records those it gets |
+| `params` | for `set-rdns` and `accept` | the action's parameters, an object of strings: `{"ip": "192.0.2.17", "name": "mail.example.com"}`, where `name` `""` removes the entry; `{"note": "one drive is known to be missing"}`. Other actions take none. Never put a secret here: anyone who reads the host reads them, and the API's audit log records those it gets |
 
 Ready to paste; set the host, the action and your note in the first
 lines:
@@ -518,7 +529,7 @@ lines:
 ```sh
 ns=default
 host=robot-main-2345678
-action=reboot   # refresh, inspect, power-on, power-off, power-off-hard, reboot, reset or set-rdns (needs params, see below)
+action=reboot   # refresh, inspect, acquire, power-on, power-off, power-off-hard, reboot, reset; accept and set-rdns need params, see below
 by=kubectl      # free text for requestedBy
 id=$(openssl rand -hex 8)
 request=$(printf '{"id":"%s","action":"%s","requestedBy":"%s","requestedAt":"%s"}' \
@@ -529,7 +540,8 @@ kubectl -n "$ns" annotate mhost "$host" "meshi.zhurko.de/operation=$request"
 Without `openssl`, `id=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')`
 makes the same kind of ID. For a power action on a claimed host, add
 `,"force":true` before the closing brace of the format; for `set-rdns`,
-add `,"params":{"ip":"192.0.2.17","name":"mail.example.com"}`.
+add `,"params":{"ip":"192.0.2.17","name":"mail.example.com"}`, for
+`accept` `,"params":{"note":"one drive is known to be missing"}`.
 
 Do not use `--overwrite`. `kubectl annotate` refuses to replace an
 annotation that is there, and an annotation that is there is a request
@@ -541,9 +553,9 @@ removes the annotation and runs nothing.
 
 If meshi stops while an operation runs (an upgrade, a new leader, a
 crash), the annotation stays and the next leader takes the request up
-again. `refresh`, `inspect`, `power-on`, `power-off`,
-`power-off-hard` and `set-rdns` simply run again: a second run does
-what the first did. Every other action is not sent a second time,
+again. `refresh`, `inspect`, `acquire`, `accept`, `power-on`,
+`power-off`, `power-off-hard` and `set-rdns` simply run again: a second
+run does what the first did. Every other action is not sent a second time,
 since the first may have reached the ISP. A `reboot` or `reset` ends
 `Failed` with `interrupted: meshi stopped or lost its connection to
 the API server while the reboot ran, after it may have reached the
@@ -605,7 +617,9 @@ Other places to follow it:
 A `refresh` that went through sets condition `Described` and
 `status.detailsUpdated`; an `inspect` sets `Inspected` and
 `status.inspection.lastInspected`, or `status.inspection.lastError`
-when it failed. [Troubleshooting](troubleshooting.md#an-operation-failed)
+when it failed. An `acquire` sets the same and, with `accept`, the
+condition `Acquired` and `status.acquisition`
+([acquisition](#acquisition)). [Troubleshooting](troubleshooting.md#an-operation-failed)
 lists the usual failures.
 
 ### Events
@@ -676,7 +690,8 @@ Writing another request over the annotation (`kubectl annotate
 cleanup ended.
 
 Cancelling through the UI or the API needs `hosts.operate`, and
-`hosts.update` too for `set-rdns`: the action's own permission. It does
+`hosts.update` too for `set-rdns` and `accept`: the action's own
+permission. It does
 not need `hosts.force`, also for a request that had `force`. The
 `api.write` audit event has the operation's `id` and `action`. Removing
 the annotation with kubectl bypasses meshi's authorization: whoever may
@@ -705,15 +720,15 @@ with how many names it found, such as `reverse DNS: 2 names`.
 What the two ISPs keep:
 
 - **Hetzner Robot** keeps the entries for the whole account. meshi
-  reads the account's list once and keeps it; a `set-rdns` on any host
-  of the account makes it read the list again, and no other read of
-  the list runs while the change is sent. If the list read right after
-  the change does not show it, meshi drops the list it keeps, so that
-  the next refresh reads it again. An entry you change in
-  Robot's web interface shows in meshi once meshi builds the account's
-  provider again: after a change of the account or its Secret, or a
-  restart of meshi. An address of the IPv6 prefix, an additional IPv4
-  address or one of a subnet shows only once it has an entry.
+  reads the account's list and keeps it for 10 minutes; a `set-rdns` on
+  any host of the account makes it read the list again, and no other
+  read of the list runs while the change is sent. If the list read right
+  after the change does not show it, or cannot be read, meshi drops what
+  it keeps, so that the next refresh reads the list again. An entry you
+  change in Robot's web interface shows in meshi at the first refresh 10
+  minutes after meshi last read the list. An address of the IPv6 prefix,
+  an additional IPv4 address or one of a subnet shows only once it has
+  an entry.
 - **Hetzner Cloud** always has an entry for the IPv4 address: where
   none was set, its default name, such as
   `static.17.2.0.192.clients.your-server.de`. Removing the entry of
@@ -770,11 +785,11 @@ not.
 
 `status.hardware` is what meshi knows of the server's hardware, and
 `status.hardware.source` says where it comes from: `catalog` (Robot's
-product catalog), `api` (the Hetzner Cloud API) or `ssh` (an
-inspection). An inspection's facts rank above the API's, and the API's
-above the catalog's; a `refresh` never replaces facts of a higher
-source. [Concepts](concepts.md#hardware-facts) has what each source
-knows.
+product catalog), `api` (the Hetzner Cloud API) or `ssh` (an inspection
+or an [acquisition](#acquisition)). What a login found ranks above the
+API's facts, and the API's above the catalog's; a `refresh` never
+replaces facts of a higher source.
+[Concepts](concepts.md#hardware-facts) has what each source knows.
 
 A Robot host's hardware from the catalog:
 
@@ -825,8 +840,11 @@ inspection reads the server itself.
    inspection settings, and meshi inspects by itself every host that
    is listed, on, has an IPv4 address, has had its details read, has no
    facts from an inspection yet, is not archived, is not claimed, has
-   no request waiting and whose last inspection did not fail within the
-   hour; the account's syncs ask for these inspections.
+   no request waiting, is not kept `Pending` by its acquisition and
+   whose last inspection did not fail within the hour; the account's
+   syncs ask for these inspections. With the account's
+   [acquisition](#acquisition) on, meshi reads the same facts of each
+   new host by itself, and more, whatever `auto` says.
 3. The inspection logs in to the host's IPv4 address, runs one shell
    script of read-only commands ([what it
    runs](accounts.md#what-an-inspection-runs)) within 60 seconds, and
@@ -887,14 +905,15 @@ the board's maker, model and serial number, the BIOS's maker, version
 and date. Values a maker leaves as placeholders ("To Be Filled By
 O.E.M.", "Default string", "Not Specified") are left out: in the
 example, the maker filled in the board's fields and left the system's
-maker, model and serial number as placeholders. The serial
-numbers and the UUID need a login as root; logged in as another user,
-they are left out. `firmware` is `uefi` when the server booted by UEFI,
-`bios` otherwise. An inspection leaves a disk's `health` and the
-`bmc` empty: it runs no `smartctl`, `nvme` or `ipmitool`. A host
-inspected by an earlier meshi, which read no `dmi`, `firmware`, `wwn`
-or firmware revision, gets them at its next inspection; `auto` does
-not inspect it again, so request `inspect` where you want them.
+maker, model and serial number as placeholders. The serial numbers and
+the UUID need a login as root; logged in as another user, they are left
+out. `firmware` is `uefi` when the server booted by UEFI, `bios`
+otherwise. An inspection leaves a disk's `health` and the `bmc` empty:
+it runs no `smartctl`, `nvme` or `ipmitool`; an
+[acquisition](#what-an-acquisition-reads-and-checks) does. A host
+inspected by an earlier meshi, which read no `dmi`, `firmware`, `wwn` or
+firmware revision, gets them at its next inspection; `auto` does not
+inspect it again, so request `inspect` where you want them.
 
 The first inspection of a host records the SHA256 fingerprint of the
 server's SSH host key in `status.inspection.hostKey` (for a server that
@@ -905,6 +924,108 @@ message and `status.inspection.lastError`; meshi never accepts the new
 key by itself. After a reinstall, check the new key and
 clear the recorded one as [ISP accounts](accounts.md#host-keys) shows;
 [security](security.md#ssh-inspection) explains the trust model.
+
+## Acquisition
+
+With an account's [acquisition](accounts.md#acquisition) on, meshi
+looks at each of its servers before the host is `Available`: it logs in
+over SSH, reads the hardware and what the disks say of their health,
+and compares that with what the provider says the server has. Until
+then the host is `Pending`, and the condition `Acquired` says why
+([concepts](concepts.md#acquisition)). Nothing is written on the
+server, and nothing is switched.
+
+The hosts of an account that are not acquired, and why:
+
+```console
+$ kubectl get mhost -l meshi.zhurko.de/account=robot-main -o json | jq -r '.items[]
+    | .metadata.name as $name | .status.conditions[]?
+    | select(.type == "Acquired" and .status == "False") | "\($name) \(.reason): \(.message)"'
+robot-main-2345680 Waiting: the server is off: meshi acquires it once it is on
+robot-main-2345681 RuledOut: the server has 1 disk, the provider names 2
+$ curl -s -H "Authorization: Bearer $TOKEN" "$API/hosts?account=robot-main&acquisition=waiting,inProgress,failed,ruledOut" | jq -r '.items[].name'
+```
+
+In the UI, the phase of such a host says so next to `Pending`
+(`waiting for acquisition`, `acquiring`, `acquisition failed`, `ruled
+out`), and its page has an **Acquisition** panel with the checks.
+
+### What an acquisition reads and checks
+
+An acquisition reads what an [inspection](#getting-facts-over-ssh)
+reads and replaces the host's hardware with it. It also reads what each
+disk says of its health (`health` and `healthMessage` of a disk: `ok`,
+`failed` or `unknown`, and why) and whether the server has a BMC
+(`bmc`: its MAC and IP address). Both need a login as root, and
+`smartctl`, `nvme` or `ipmitool` on the server; meshi installs nothing.
+[What an acquisition runs](accounts.md#what-an-acquisition-runs) lists
+the commands. Then it checks:
+
+| Check | Fails when | Says nothing when |
+|---|---|---|
+| `diskHealth` | a disk's own health check says it fails, or an NVMe drive has a critical warning | the login is not root, or no disk says how it is (no `smartctl` or `nvme`, a disk in standby, a virtual disk) |
+| `diskCount` | the server has fewer disks than the provider names; more are fine | the provider names no disks, or the server's disks could not be read |
+| `memory` | the server has less than 95% of the memory the provider names, as `lsmem` counts it | the provider names no memory, or the server has no `lsmem` and `MemTotal` is below 95% |
+
+A check that says nothing is `notChecked` and rules nothing out. A
+server from the server auction, or one of a product no longer sold, is
+in no catalog: there only the disks' health is checked. The host is
+`RuledOut` when a check failed, and `Acquired` otherwise.
+
+What the provider names is in `status.acquisition.expected`, apart from
+the hardware a login found; every `refresh` writes it. How the last
+acquisition ended and what it checked are beside it:
+
+```console
+$ kubectl get mhost robot-main-2345681 -o jsonpath='{range .status.acquisition.checks[*]}{.name}: {.result}, {.message}{"\n"}{end}'
+diskHealth: passed, no disk fails its health check
+diskCount: failed, the server has 1 disk, the provider names 2
+memory: passed, the server has 64 GB of 64 GB of memory
+```
+
+### What to do with a host that is not acquired
+
+| `Acquired` | What to do |
+|---|---|
+| `Waiting` | Read the message. When nothing is in the way, it says that meshi logs in to the host by itself, at most 2 hosts of the account at a time: wait, or ask for `acquire` to have it at once. Otherwise it says what is missing ([hosts stay Pending](troubleshooting.md#hosts-stay-pending)). |
+| `InProgress` | Wait: an acquisition takes 3 minutes at most. When it has to ask the provider for the hardware and hits the rate limit, it waits 5 minutes first (the host's `lastOperation` says so). |
+| `Failed` | The login or the script failed; the message says how. Put it right and ask for `acquire`. meshi also tries again by itself after an hour. |
+| `RuledOut` | The message names what was found and what was expected. Have the drive or the memory replaced, or the server put right at the ISP, then ask for `acquire`. meshi does not try again by itself. When the host is fine as it is, [accept it](#accepting-a-host). |
+
+`acquire` works on any host but an archived one, also on one that is
+`Available`. If it finds something wrong there, the host is `RuledOut`
+and `Pending` until an acquisition goes through or somebody accepts it;
+if it fails, the host stays `Available`. With the account's acquisition
+off, `acquire` records the facts and the checks, and the phase does not
+change.
+
+A hardware RAID controller often shows its drives as one disk. The
+server then has fewer disks than the provider names and is ruled out,
+although nothing is missing: accept it.
+
+### Accepting a host
+
+Accepting takes a host as it is, without an acquisition or against what
+one found. It needs a note that says why, of 1 to 256 bytes, which goes
+into the host's history, its record (`status.acquisition.override`) and
+the audit log with who accepted it. So write no secret there. The host
+counts as acquired until an acquisition that someone asks for rules it
+out: it is `Available`, unless it is in maintenance, claimed or
+`Missing`, or its details were not read yet.
+
+In the UI, press **Accept…** in the host's Acquisition panel. With the
+API:
+
+```console
+$ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"action": "accept", "params": {"note": "hardware RAID, both drives are there"}}' \
+    "$API/hosts/default/robot-main-2345681/actions" | jq .operation.state
+"Pending"
+```
+
+It needs `hosts.operate` and `hosts.update` (`operator` has both). Only
+a host that waits, failed or is ruled out can be accepted. Accept one
+host at a time: there is no accept for a selection.
 
 ## Missing hosts
 
@@ -1027,10 +1148,12 @@ The API also records the host's price and date in the archive, and the
 Every host has a history in `status.history`: when it was discovered,
 its phase changes, when it went missing and was listed again, the
 operations people asked for (who, and how they ended), and when it was
-archived and restored. meshi's own successful refreshes and inspections
-leave no entry, and its own failed ones only the first of a run of
-failures of the same action. It keeps the last 100 entries, and only meshi's
-controllers write it. The host's page shows it, newest first:
+archived and restored. An acquisition leaves an entry whoever asked for
+it. meshi's own successful refreshes and inspections leave none, and of
+meshi's own operations that fail only the first of a run of failures of
+the same action does. An accept's entry has its note. It keeps the last
+100 entries, and only meshi's controllers write it. The host's page
+shows it, newest first:
 
 ```sh
 kubectl get mhost robot-main-2345682 -o jsonpath='{range .status.history[*]}{.time} {.type} {.phase}{.action} {.by}{"\n"}{end}'
@@ -1057,12 +1180,22 @@ also for an archived host. To keep a record of a server you gave up,
 [archive](#archiving-a-host) its host instead.
 
 If the account still lists the server, the next sync creates the host
-again, as a new object: `Pending` until its details are read, and
-without what you had given it (labels, description, maintenance, your
-price and date), its last operation and its recorded SSH host key. meshi has no setting that
-leaves single servers of an account out of the inventory. To keep a
-server out of clusters, put its host in [maintenance](#maintenance)
-instead of deleting it.
+again, as a new object: `Pending` until its details are read and, where
+the account's [acquisition](#acquisition) is on, until it is acquired or
+accepted again. It comes without what you had given it (labels,
+description, maintenance, your price and date), its last operation, its
+acquisition record (an acceptance with it) and its recorded SSH host
+key. meshi has no setting that leaves single servers of an account out
+of the inventory. To keep a server out of clusters, put its host in
+[maintenance](#maintenance) instead of deleting it.
 
 Deleting an account deletes all of its hosts but the archived ones
 ([concepts](concepts.md#ownership-and-deletion)).
+
+## See also
+
+- [ISP accounts](accounts.md): credentials, syncs, SSH inspection.
+- [OS profiles](profiles.md): what a server is to become when its system
+  is installed. meshi installs none yet.
+- [Web UI](ui.md): the hosts page and a host's page.
+- [Troubleshooting](troubleshooting.md): hosts, operations, inspections.

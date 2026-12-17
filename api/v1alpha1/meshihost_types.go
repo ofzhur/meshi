@@ -19,9 +19,11 @@ import (
 type HostPhase string
 
 const (
-	// HostPending: listed by its account, its details not read yet.
+	// HostPending: listed by its account, its details not read yet, or
+	// waiting for its acquisition (the Acquired condition is False).
 	HostPending HostPhase = "Pending"
-	// HostAvailable: listed, described, free to be provisioned.
+	// HostAvailable: listed, described, acquired where its account asks
+	// for it, free to be provisioned.
 	HostAvailable HostPhase = "Available"
 	// HostMaintenance: taken out of provisioning by an operator.
 	HostMaintenance HostPhase = "Maintenance"
@@ -453,11 +455,18 @@ const (
 	// ActionSetRDNS sets or removes the reverse DNS entry of one of the
 	// host's public addresses (parameters ip and name).
 	ActionSetRDNS = "set-rdns"
+	// ActionAcquire logs in to the host over SSH, reads its hardware and
+	// the health of its disks and compares them with what the provider
+	// says.
+	ActionAcquire = "acquire"
+	// ActionAccept makes a host that waits for its acquisition, or that
+	// failed it, Available as it is (parameter note).
+	ActionAccept = "accept"
 )
 
 // Actions are every operation action, in display order. LookupAction
 // says what each needs and takes.
-var Actions = []string{ActionRefresh, ActionInspect, ActionPowerOn, ActionPowerOff, ActionPowerOffHard, ActionReboot, ActionReset, ActionSetRDNS}
+var Actions = []string{ActionRefresh, ActionInspect, ActionAcquire, ActionAccept, ActionPowerOn, ActionPowerOff, ActionPowerOffHard, ActionReboot, ActionReset, ActionSetRDNS}
 
 // PowerActions are the actions that change a host's power.
 var PowerActions = []string{ActionPowerOn, ActionPowerOff, ActionPowerOffHard, ActionReboot, ActionReset}
@@ -478,8 +487,8 @@ const (
 type OperationStatus struct {
 	// ID is the operation request's ID.
 	ID string `json:"id"`
-	// Action is one of refresh, inspect, power-on, power-off,
-	// power-off-hard, reboot, reset, set-rdns.
+	// Action is one of refresh, inspect, acquire, accept, power-on,
+	// power-off, power-off-hard, reboot, reset, set-rdns.
 	Action string `json:"action"`
 	// State is Pending, Running, Succeeded or Failed.
 	State OperationState `json:"state"`
@@ -610,7 +619,8 @@ const (
 	HistoryListed = "Listed"
 	// HistoryOperation: an operation ended, with its action, state, ID,
 	// who asked and its message. meshi's own successful refreshes and
-	// inspections are left out.
+	// inspections are left out, and its own acquisitions that it found no
+	// longer due.
 	HistoryOperation = "Operation"
 	// HistoryArchived: a person archived the host; By and Message are who
 	// and why.
@@ -653,7 +663,7 @@ type HistoryEntry struct {
 	// +kubebuilder:validation:MaxLength=256
 	// +optional
 	By string `json:"by,omitempty"`
-	// Message is the operation's outcome (its first 256 characters), the
+	// Message is the operation's outcome (its first 512 bytes), the
 	// reason the host was archived.
 	// +kubebuilder:validation:MaxLength=1024
 	// +optional
@@ -740,6 +750,11 @@ type MeshiHostStatus struct {
 	// +optional
 	Inspection *InspectionStatus `json:"inspection,omitempty"`
 
+	// Acquisition is the record of the host's acquisitions; the Acquired
+	// condition says whether the host waits for one.
+	// +optional
+	Acquisition *HostAcquisition `json:"acquisition,omitempty"`
+
 	// History is the host's life, oldest first, at most 100 entries (the
 	// oldest go; MaxHistory): when it was discovered, its phases, the
 	// operations, when its server went missing and came back, when it
@@ -750,7 +765,11 @@ type MeshiHostStatus struct {
 	History []HistoryEntry `json:"history,omitempty"`
 
 	// Conditions: Listed (the last listing had the server), Described
-	// (its details were read), Inspected (an inspection went through).
+	// (its details were read), Inspected (an inspection went through),
+	// Acquired (False while its account's acquisition keeps the host from
+	// being Available: it waits, is being acquired, failed or is ruled
+	// out; True when it was acquired, accepted by a person, Available
+	// before acquisition was turned on, or when acquisition is off).
 	// +listType=map
 	// +listMapKey=type
 	// +optional

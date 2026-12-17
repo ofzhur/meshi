@@ -4,7 +4,7 @@
 
 // Made-up test data: documentation address ranges, invented names and IDs.
 
-import type { Account, AccountSSH, HistoryEntry, HostDetail, Info, ProviderType } from '../api/types';
+import type { Account, AccountSSH, AcquisitionRecord, HistoryEntry, HostDetail, Info, ProviderType } from '../api/types';
 
 export const NOW = '2026-12-12T10:00:00Z';
 
@@ -41,6 +41,7 @@ export function info(role: 'admin' | 'viewer' = 'admin'): Info {
     defaultNamespace: 'default',
     namespaces: ['default', 'lab'],
     multiNamespace: true,
+    acquisitionDefault: true,
     readOnly: role === 'viewer',
   };
 }
@@ -77,6 +78,8 @@ const base = {
   detailsUpdated: '2026-12-12T09:00:00Z',
   removedAt: null,
   lastOperation: null,
+  acquisition: { state: '' as const, message: '' },
+  acquisitionRecord: null,
   archive: null,
   historyAt: null,
   createdAt: '2026-12-01T09:00:00Z',
@@ -91,6 +94,24 @@ const base = {
 /** A history entry with the fields it does not use empty. */
 export function historyEntry(e: Partial<HistoryEntry> & Pick<HistoryEntry, 'time' | 'type'>): HistoryEntry {
   return { phase: '', action: '', state: '', operationID: '', by: '', message: '', ...e };
+}
+
+/** The record of a host's acquisitions with the fields it does not use empty. */
+export function acquisitionRecord(r: Partial<AcquisitionRecord> = {}): AcquisitionRecord {
+  return {
+    expected: null,
+    result: '',
+    message: '',
+    operationID: '',
+    by: '',
+    at: null,
+    checks: [],
+    acquiredAt: null,
+    failedAt: null,
+    grandfatheredAt: null,
+    override: null,
+    ...r,
+  };
 }
 
 export function hosts(): HostDetail[] {
@@ -404,6 +425,7 @@ export function accounts(): Account[] {
     credentialsSecret: `${a.name}-credentials`,
     hostLabels: {},
     inspection: null,
+    acquisition: null,
     ssh: null,
     ready: true,
     synced: true,

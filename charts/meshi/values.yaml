@@ -39,22 +39,22 @@ leaderElection:
   # accounts and run operations.
   enabled: true
 
-# -- Namespaces meshi watches for accounts and hosts (`--watch-namespaces`);
-# empty: all of them. With namespaces here and `rbac.scope` `auto`, meshi's
+# -- Namespaces meshi watches for accounts, hosts and OS profiles
+# (`--watch-namespaces`); empty: all of them. With namespaces here and `rbac.scope` `auto`, meshi's
 # rights are granted with a Role in each of them instead of a ClusterRole.
 watchNamespaces: []
 
-# -- The namespace of meshi's accounts and hosts (`--default-namespace`):
-# the UI and the API put new accounts there, and so do the `accounts`
-# below that name none. Empty: the first of `watchNamespaces`, else
+# -- The namespace of meshi's accounts, hosts and OS profiles
+# (`--default-namespace`): the UI and the API put new accounts and
+# profiles there, and so do the `accounts` below that name none. Empty: the first of `watchNamespaces`, else
 # `default`.
 defaultNamespace: ""
 
-# -- Show namespaces in the UI even while every account and host is in
-# one (`--multi-namespace`): the namespace switcher, the add-account
-# dialog's namespace field and the namespace of each account and host.
-# Without it, the UI shows them once accounts or hosts are in several
-# namespaces, or `watchNamespaces` names several. It changes no
+# -- Show namespaces in the UI even while every account, host and OS
+# profile is in one (`--multi-namespace`): the namespace switcher, the
+# namespace field of the dialogs that add an account or a profile, and the
+# namespace of each account, host and profile. Without it, the UI shows
+# them once accounts, hosts or OS profiles are in several namespaces, or `watchNamespaces` names several. It changes no
 # permission and nothing meshi watches.
 multiNamespace: false
 
@@ -64,6 +64,23 @@ defaultSyncInterval: 15m
 
 # -- How many host operation steps run at once (`--max-concurrent-operations`): an operation of one step is one step; one of several takes a worker only while a step runs.
 maxConcurrentOperations: 4
+
+# -- How many hosts of an account meshi acquires by itself at once (`--max-automatic-operations-per-account`). All accounts together have one fewer than `maxConcurrentOperations` (at least 1), so that a person's request does not wait for them; with `maxConcurrentOperations: 1` it can.
+maxAutomaticOperationsPerAccount: 2
+
+acquisition:
+  # -- Whether meshi acquires the hosts of an account added in the UI or
+  # over the API that does not say so itself (`--acquisition-for-new-accounts`):
+  # it logs in to each host, checks its disks and memory, and makes it
+  # Available only then. It does not apply to the `accounts` below, which
+  # say it themselves, nor to accounts that exist.
+  enabledForNewAccounts: true
+
+ump:
+  # -- The storage of the published OS profiles (`--ump-storage`): the base
+  # URL, `http` or `https`, of ump's storage or of a mirror of it, readable
+  # without credentials. Empty: ump's own, `https://ump.zhurko.de/dl`.
+  storage: ""
 
 # -- Further arguments for meshi, such as `--zap-log-level=debug`.
 extraArgs: []
@@ -304,24 +321,27 @@ rbac:
   extraRules: []
 
 crds:
-  # -- Install and upgrade the CRDs with the release: `MeshiAccount` and
-  # `MeshiHost`, and `MeshiUser`, `MeshiRoleBinding` and `MeshiSession` of
-  # sign-in. They are templates, not in `crds/`, so `helm upgrade` updates
-  # them.
+  # -- Install and upgrade the CRDs with the release: `MeshiAccount`,
+  # `MeshiHost` and `MeshiOSProfile`, and `MeshiUser`, `MeshiRoleBinding`
+  # and `MeshiSession` of sign-in. They are templates, not in `crds/`, so
+  # `helm upgrade` updates them.
   install: true
   # -- Keep the CRDs when the release is uninstalled
   # (`helm.sh/resource-policy: keep`); deleting a CRD deletes every
-  # account and host, or every user, role binding and session.
+  # account, host and OS profile, or every user, role binding and session.
   keep: true
 
 # -- Accounts to create with the release, for GitOps. Each names a Secret
 # that exists in its namespace: `{name, namespace, type, existingSecret,
 # description, syncInterval, paused, hostLabels, inspection:
 # {existingSecret, existingPasswordSecret, passwordToNewHostKey, user,
-# port, auto}, keep}`. `type` is `hetzner-robot` or `hetzner-cloud`;
-# `namespace` defaults to the default namespace; `keep: true` leaves the
-# account (and its hosts) in place when it is removed from this list or
-# the release is uninstalled. `inspection` needs a key Secret
+# port, auto}, acquisition: {enabled}, keep}`. `type` is `hetzner-robot`
+# or `hetzner-cloud`; `namespace` defaults to the default namespace;
+# `keep: true` leaves the account (and its hosts) in place when it is
+# removed from this list or the release is uninstalled. `acquisition:
+# {enabled: true}` has meshi acquire the account's hosts before they are
+# Available; without `acquisition` it does not, whatever
+# `acquisition.enabledForNewAccounts` says. `inspection` needs a key Secret
 # (`existingSecret`, key `ssh-privatekey`), a password Secret
 # (`existingPasswordSecret`, key `password`) or both; with both meshi
 # tries the key first. `passwordToNewHostKey: true` lets the password go
@@ -343,6 +363,8 @@ accounts: []
 #     user: root
 #     port: 22
 #     auto: false
+#   acquisition:
+#     enabled: true
 # - name: cloud-main
 #   type: hetzner-cloud
 #   existingSecret: cloud-main-credentials
@@ -447,7 +469,8 @@ networkPolicy:
   metricsFrom: []
   egress:
     # -- Restrict meshi's outbound traffic too: DNS, the Kubernetes API,
-    # HTTPS (the ISP APIs) and SSH (inspection) to `to`, plus `extraRules`.
+    # HTTPS (the ISP APIs and the storage of the published OS profiles) and
+    # SSH (inspection) to `to`, plus `extraRules`.
     enabled: false
     # -- Where HTTPS and SSH may go. Everywhere but the link-local range by
     # default; narrow it to your servers' and the APIs' ranges.
@@ -474,7 +497,8 @@ networkPolicy:
     # -- SSH ports of the servers meshi inspects.
     sshPorts:
       - 22
-    # -- Further egress rules.
+    # -- Further egress rules: for an `ump.storage` over plain `http` or on
+    # a port other than 443, for example.
     extraRules: []
 
 tests:

@@ -122,8 +122,8 @@ func checkSince(p *problems, v string, now time.Time) {
 type actionRequest struct {
 	Action string `json:"action"`
 	Force  bool   `json:"force"`
-	// Params are the action's parameters (set-rdns: ip and name);
-	// v1alpha1.CheckParams says what each action takes.
+	// Params are the action's parameters (set-rdns: ip and name; accept:
+	// note); v1alpha1.CheckParams says what each action takes.
 	Params map[string]string `json:"params"`
 }
 
@@ -172,6 +172,7 @@ type hostFilter struct {
 	providers []string
 	locations []string
 	powers    []string
+	acquired  []string
 	q         string
 }
 
@@ -206,6 +207,9 @@ func (f *hostFilter) match(h *Host) bool {
 		return false
 	}
 	if len(f.powers) > 0 && !slices.Contains(f.powers, h.Power) {
+		return false
+	}
+	if len(f.acquired) > 0 && !slices.Contains(f.acquired, h.Acquisition.State) {
 		return false
 	}
 	if f.q != "" {
@@ -261,6 +265,7 @@ func (s *Server) handleListHosts(w http.ResponseWriter, r *http.Request) error {
 		providers: commaList(q.Get("provider")),
 		locations: commaList(q.Get("location")),
 		powers:    commaList(q.Get("power")),
+		acquired:  commaList(q.Get("acquisition")),
 		q:         strings.ToLower(strings.TrimSpace(q.Get("q"))),
 	}
 	var list v1alpha1.MeshiHostList
@@ -625,7 +630,8 @@ func actionCapability(action string) provider.Capability {
 
 // actionPermission is the permission an action needs besides the
 // route's hosts.operate: set-rdns changes the server's reverse DNS at
-// the ISP, as a change of the host needs hosts.update.
+// the ISP, and accept makes a host Available, as a change of the host
+// needs hosts.update.
 func actionPermission(action string) authz.Permission {
 	info, _ := lookupAction(action)
 	return authz.Permission(info.Permission)
@@ -655,6 +661,9 @@ func (s *Server) checkAction(ctx context.Context, h *v1alpha1.MeshiHost, in *act
 	}
 	if in.Action == v1alpha1.ActionInspect && acct.Spec.Inspection == nil {
 		return errInvalid("action: inspect needs inspection settings (a key or a password for SSH) on %s", accountRef(acct.Namespace, acct.Name))
+	}
+	if err := checkAcquisitionAction(h, &acct, in.Action); err != nil {
+		return err
 	}
 	if in.Action == v1alpha1.ActionSetRDNS {
 		// CheckParams made it an address.
@@ -695,9 +704,9 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
 		setAuditDetails(w, map[string]string{"params": string(b)})
 	}
 	// The route needs hosts.operate whatever the action; an action may
-	// need a permission of its own too (set-rdns: hosts.update), and
-	// force needs hosts.force, whatever the action and whether the host
-	// is claimed.
+	// need a permission of its own too (set-rdns and accept:
+	// hosts.update), and force needs hosts.force, whatever the action and
+	// whether the host is claimed.
 	if perm := actionPermission(in.Action); perm != authz.HostsOperate {
 		if err := s.require(r, perm, ns); err != nil {
 			return err

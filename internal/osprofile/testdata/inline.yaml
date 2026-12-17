@@ -1,0 +1,21 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# A profile with inline entries only: no named entry of the storage.
+description: Debian 13 for the web servers
+os: debian-13
+disks:
+  parts:
+    - {type: slice, target: [first], size: 1M, filesystem: bios}
+    - {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+    - {type: slice, target: [first], size: rest, filesystem: ext4, mountpoint: /}
+users:
+  - name: ops
+    sudo: true
+    keys: [ump]
+userdata:
+  - name: web
+    script: |
+      apt-get install -y --no-install-recommends nginx
+firewall: {policy: drop, allow: [icmp, ssh, tcp/443]}

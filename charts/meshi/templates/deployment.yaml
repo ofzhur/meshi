@@ -84,6 +84,18 @@ spec:
             {{- end }}
             - --default-sync-interval={{ .Values.defaultSyncInterval }}
             - --max-concurrent-operations={{ .Values.maxConcurrentOperations }}
+            {{- /* An upgrade with --reuse-values from a release before
+                   these values has neither: the flags' defaults hold. */}}
+            {{- with .Values.maxAutomaticOperationsPerAccount }}
+            - --max-automatic-operations-per-account={{ . }}
+            {{- end }}
+            {{- with .Values.acquisition }}
+            - --acquisition-for-new-accounts={{ .enabledForNewAccounts }}
+            {{- end }}
+            {{- /* helm upgrade --reuse-values keeps an older release's values, which have no ump */}}
+            {{- with (.Values.ump | default dict).storage }}
+            - --ump-storage={{ . }}
+            {{- end }}
             - --auth-mode={{ $auth.mode }}
             {{- if $tokens }}
             - --tokens-dir=/etc/meshi/tokens

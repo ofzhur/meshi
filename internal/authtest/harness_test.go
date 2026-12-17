@@ -344,6 +344,8 @@ func (in *installation) startReplica(name string, edit func(*manager.Options), p
 	opts.AllowedHosts = []string{"127.0.0.1"}
 	opts.SystemNamespace = in.ns
 	opts.DevelopmentProviderURLs = in.providerURLs
+	// nothing answers there: no test reads ump's storage
+	opts.UmpStorage = "http://127.0.0.1:9"
 	// Up to V(7): the leak checks read what meshi logs at V(1) (debug)
 	// and client-go up to its request headers. From V(8) on, client-go
 	// logs the bodies of requests and answers, Secrets included, as

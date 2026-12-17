@@ -1,0 +1,28 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# The profile for Arch Linux (rolling release): what a server becomes with
+# --profile archlinux. Every field is described in docs/profiles.md.
+name: archlinux
+description: Arch Linux (rolling, current packages from the mirrors) on every disk as one linear volume group; the sudo user ump with your keys, no root over SSH; ICMP and SSH open, nothing else.
+
+os: archlinux
+timezone: UTC
+
+kernel:
+  mitigations: false   # the CPU vulnerability mitigations (mitigations=off when false); they cost performance
+  ipv6: false          # IPv6 (ipv6.disable=1 when false); turn it on when the server needs it
+
+# a layout from layouts.yaml (lvm-linear, zfs), or an inline one
+disks: lvm-linear
+
+users: [ump]            # named users from users.yaml: ump is the administrator
+
+userdata: [archlinux]   # named entries from userdata.yaml, run in order as root in the new system
+
+firewall: default       # a firewall from firewalls.yaml (default, web), or an inline one
+
+network:
+  rename: true          # uniform interface names: ext01, ext02, ..., int01, ...
+  private: default      # a private network from networks.yaml; none for no address

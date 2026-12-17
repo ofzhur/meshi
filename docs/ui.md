@@ -7,10 +7,10 @@ SPDX-License-Identifier: Apache-2.0
 # Web UI
 
 meshi serves a web UI on the same port as its API: the inventory of
-hosts, their pages, the ISP accounts and, with sign-in sessions, the
-administration of who may sign in. The UI is a view of the same
-`MeshiHost` and `MeshiAccount` objects that kubectl and the
-[REST API](api.md) show: what you change in the UI, kubectl sees, and
+hosts, their pages, the ISP accounts, the OS profiles and, with sign-in
+sessions, the administration of who may sign in. The UI is a view of the
+same `MeshiHost`, `MeshiAccount` and `MeshiOSProfile` objects that
+kubectl and the [REST API](api.md) show: what you change in the UI, kubectl sees, and
 the other way round. This page is a tour of it. How to reach the UI
 (port-forward, Ingress, a proxy) is in [installation](install.md);
 what the hosts and accounts are, in [concepts](concepts.md); how
@@ -188,14 +188,14 @@ log.
 
 Every page has the same bar at the top:
 
-- **Hosts**, **Accounts** and **Archive**, the lists. The logo goes to
-  the hosts too. **Administration** follows for a user-admin
+- **Hosts**, **Accounts**, **OS profiles** and **Archive**, the lists.
+  The logo goes to the hosts too. **Administration** follows for a user-admin
   ([administration](#administration)).
 - **Namespace**, once you work with several
   ([one namespace](#one-namespace)): `All namespaces` or one of them.
   The list holds the namespaces you may read: with access to all of
   them, the manager's default namespace and every namespace that has
-  accounts or hosts. The choice is in the page's address
+  accounts, hosts or OS profiles. The choice is in the page's address
   (`?namespace=default`) and stays as you move between pages; choosing
   another namespace on a host's page goes back to the hosts list.
 - The live indicator: whether changes arrive as they happen
@@ -208,17 +208,17 @@ Every page has the same bar at the top:
 
 ### One namespace
 
-meshi keeps accounts and hosts in one namespace unless you want more
-([install](install.md#one-namespace-or-several)). While all the
-accounts and hosts you may read are in one namespace, the UI leaves
-namespaces out:
+meshi keeps accounts, hosts and OS profiles in one namespace unless you
+want more ([install](install.md#one-namespace-or-several)). While all
+those you may read are in one namespace, the UI leaves namespaces out:
 
 - the top bar has no **Namespace** list, and the pages ignore
   `?namespace=` in their address;
-- adding an account asks for no namespace: it goes into the default
-  one (or the one where you may add accounts, if that is another);
-- account cards, the hosts table, a host's page and its path above the
-  title show no namespace; the `read-only` badge names none, and your
+- adding an account or an OS profile asks for no namespace: it goes
+  into the default one (or the one where you may add accounts, if that is
+  another);
+- account cards, the hosts table, the list of your OS profiles, a
+  host's page and its path above the title show no namespace; the `read-only` badge names none, and your
   roles in the user menu leave out "in all namespaces" (a role in
   named namespaces keeps them: `operator in default`);
 - the **Role bindings** and **Roles** pages leave out their
@@ -228,8 +228,8 @@ namespaces out:
   added later ([authentication](authentication.md#bindings-when-meshi-has-one-namespace)).
 
 A host's page keeps its address, `/hosts/<namespace>/<name>`. The UI
-shows namespaces as soon as you may read accounts or hosts in a
-second namespace, or when meshi runs with `multiNamespace` on. The
+shows namespaces as soon as you may read accounts, hosts or OS profiles
+in a second namespace, or when meshi runs with `multiNamespace` on. The
 screenshots with sign-in sessions show several namespaces, `default`
 and `team-b`; the others show one.
 
@@ -294,7 +294,10 @@ there are, or how many match the filters (`Matching: 7 hosts`).
   bar and a count per phase. The phases are buttons: choose one to
   filter the table by it, again to stop. Several can be on at once.
   Archived hosts are not counted; `2 archived` after the phases leads
-  to the [archive](#the-archive).
+  to the [archive](#the-archive). `3 not acquired` counts the hosts
+  their account's [acquisition](hosts.md#acquisition) keeps from being
+  `Available`, and leads to them. `Missing` hosts are not counted, but
+  the list shows them too, with their phase.
 - **Capacity**: cores, threads, memory and disk of the hosts that are
   neither archived nor `Missing`.
 - **Monthly cost**: the prices of the hosts that are neither archived
@@ -323,7 +326,7 @@ columns:
 
 | Column | Shows |
 |---|---|
-| Phase | `Pending`, `Available`, `Maintenance`, `Claimed` or `Missing`; archived hosts are on the [archive](#the-archive) |
+| Phase | `Pending`, `Available`, `Maintenance`, `Claimed` or `Missing`; next to `Pending`, where its [acquisition](hosts.md#acquisition) is what keeps the host there: `waiting for acquisition`, `acquiring`, `acquisition failed` or `ruled out`, and why when you hover over it; archived hosts are on the [archive](#the-archive) |
 | Power | `on`, `off` or `unknown` |
 | Account | the host's account |
 | Provider | the ISP and its product, `Hetzner Robot` or `Hetzner Cloud`, after the ISP's mark: its initial in a plain badge, `H` for Hetzner |
@@ -355,11 +358,11 @@ The bar above the table narrows the list. Everything combines.
   the server's name or ID, its addresses, product, location, CPU model
   or description. Press `/` to jump into it (when no other field has the
   focus), Escape to clear it.
-- **Account**, **Provider**, **Location**, **Phase** and **Power**
-  each choose one value, or all. **Provider** offers every provider
-  meshi supports and any other its hosts have, by name (`Hetzner
-  Cloud`, `Hetzner Robot`); the page's address keeps the account type
-  (`provider=hetzner-robot`).
+- **Account**, **Provider**, **Location**, **Phase**, **Power** and
+  **Acquisition** each choose one value, or all. **Provider** offers
+  every provider meshi supports and any other its hosts have, by name
+  (`Hetzner Cloud`, `Hetzner Robot`); the page's address keeps the
+  account type (`provider=hetzner-robot`).
 - The label selector takes a Kubernetes label selector, such as
   `role=worker,env!=dev` or `meshi.zhurko.de/arch=arm64`, and applies
   it when you press Enter or leave the field. The [system
@@ -386,6 +389,7 @@ address. A link opens the same view, and the browser's Back, or
 | `location` | `location=fsn1-dc14,nbg1-dc3` | comma-separated for several |
 | `phase` | `phase=Pending,Missing` | comma-separated for several |
 | `power` | `power=off` | comma-separated for several |
+| `acquisition` | `acquisition=waiting,ruledOut` | comma-separated for several: `waiting`, `inProgress`, `failed`, `ruledOut`, `acquired`, `overridden`, `grandfathered`, `notRequired` |
 | `selector` | `selector=role%3Dworker` | a label selector, URL-encoded |
 | `sort` | `sort=-memory` | column IDs, `-` for descending, comma-separated: `account,-memory` |
 | `page` | `page=2` | from 1; none for the first page |
@@ -423,6 +427,7 @@ The bar runs each action on every selected host:
 |---|---|---|
 | **Maintenance on**, **Maintenance off** | switches [maintenance](hosts.md#maintenance) | no |
 | **Refresh** | the `refresh` operation | no |
+| **Acquire** | the `acquire` operation ([acquisition](hosts.md#acquisition)) | no |
 | **Labels → Add or set a label…** | sets one label to one value | a dialog with the key and value |
 | **Labels → Remove a label…** | removes one label | a dialog with the key |
 | **Power → Power on…**, **Power off…**, **Reboot…** | the power operations | yes, with the list of hosts |
@@ -443,12 +448,13 @@ The bar runs each action on every selected host:
   first failures and their reasons. The label dialogs keep the
   failures in the dialog instead.
 - An action runs only on the hosts whose namespace allows it: labels
-  and maintenance need `hosts.update`, refresh and power
+  and maintenance need `hosts.update`, refresh, acquire and power
   `hosts.operate`, and power on a claimed host also `hosts.force`. The
   others are left out, and the message says so: `2 hosts skipped: no
   permission hosts.update in namespace team-b`.
 - `inspect`, `power-off-hard` and `reset` are not offered for several
-  hosts at once; run them from a host's page.
+  hosts at once; run them from a host's page. Neither is accepting
+  hosts that are not acquired: each needs a reason of its own.
 
 [Security](security.md#operations-blast-radius-and-safety-rails) has
 the safety rails around operations.
@@ -464,14 +470,14 @@ archived host), followed by the host's namespace (with several) and its
 title.
 
 The header shows the host's title (the server's name, or the object's
-name where that is empty), its phase, power and the status the
-provider reports (`provider: running`). Under the title: the
-host's object name where it differs, the server's ID, the ISP and its
-product with the ISP's mark (`Hetzner Robot`), the account (a link to
-the account's hosts, or its name and `deleted` when the account is
-gone), product and location. Below it is the last
-operation. A server renamed at the ISP gets its new title at the next
-sync; the page's address stays.
+name where that is empty), its phase (with where its acquisition is, as
+in the table), power and the status the provider reports (`provider:
+running`). Under the title: the host's object name where it differs, the
+server's ID, the ISP and its product with the ISP's mark (`Hetzner
+Robot`), the account (a link to the account's hosts, or its name and
+`deleted` when the account is gone), product and location. Below it is
+the last operation. A server renamed at the ISP gets its new title at
+the next sync; the page's address stays.
 
 ### Operations
 
@@ -487,6 +493,9 @@ right ask meshi for an [operation](hosts.md#operations):
 | **Reboot** | always | yes |
 | **⋮ → Power off (hard)…** | always | yes, and you type the host's object name |
 | **⋮ → Reset…** | always | yes, and you type the host's object name |
+
+**Acquire** and **Accept…** are in the [Acquisition
+panel](#the-panels).
 
 ![The confirmation of a reset: it says what a reset does and wants the host's name typed](images/ui-confirm-reset.png)
 
@@ -522,20 +531,20 @@ several steps yet.
 | `Succeeded` | done; the message says what was found or done. |
 | `Failed` | did not go through; the message, in red, says why. |
 
-**Cancel…** on the last operation cancels it, for those who may ask
-for its action (`hosts.operate`, and `hosts.update` too for
-`set-rdns`). It is there for a request that waits (`Pending`), and for
-an operation of several steps that runs and does not clean up. The
-dialog says what happens: a waiting request is withdrawn and nothing
-happens at the provider; an operation of several steps stops after its
-current step and runs its cleanup, which cannot be cancelled. A
-running operation of one step has no **Cancel…**: it runs to its end.
-A refusal of the API shows in the dialog
-([cancelling an operation](hosts.md#cancelling-an-operation)).
+**Cancel…** on the last operation cancels it, for those who may ask for
+its action (`hosts.operate`, and `hosts.update` too for `set-rdns` and
+`accept`). It is there for a request that waits (`Pending`), and for an
+operation of several steps that runs and does not clean up. The dialog
+says what happens: a waiting request is withdrawn and nothing happens at
+the provider; an operation of several steps stops after its current step
+and runs its cleanup, which cannot be cancelled. A running operation of
+one step has no **Cancel…**: it runs to its end. A refusal of the API
+shows in the dialog ([cancelling an
+operation](hosts.md#cancelling-an-operation)).
 
 The page follows the operation as it runs, without a reload ([live
-updates](#live-updates)). A refresh or an inspection that finishes
-brings new provider details and hardware facts with it.
+updates](#live-updates)). A refresh, an inspection or an acquisition
+that finishes brings new provider details or hardware facts with it.
 
 ### The panels
 
@@ -554,6 +563,23 @@ brings new provider details and hardware facts with it.
   hardware, where it gives one. Facts that are not known are left out.
   A host without facts says `No hardware facts yet` and what reads
   them. [Hosts](hosts.md#hardware-facts) explains the sources.
+- **Acquisition**: where the host's
+  [acquisition](hosts.md#acquisition) is, why, and what helps. Below it,
+  how the last acquisition went, when and who asked for it; whether the
+  host was `Available` before the account's acquisition was turned on,
+  and who accepted it and why; the memory and the disks the provider
+  names next to those the server has; and the checks, each `passed`,
+  `failed` or `not checked`, with what it found. On an account whose
+  acquisition is off it says so. **Acquire** (with `hosts.operate`, for
+  an account with inspection settings) asks for an acquisition now; on
+  a host that is `Available`, the panel says that one that finds
+  something wrong takes the host out. **Accept…** (with
+  `hosts.operate` and `hosts.update`) is there for a host that waits,
+  failed or is ruled out: the host then counts as acquired as it is. It
+  asks for a **Note** that says why (at most 256 bytes), which the
+  host's history and the audit log keep. While an acquisition runs, the
+  panel says `Benihime is logged in over SSH, reads the hardware and
+  checks the disks. This takes up to three minutes.`
 - **Provider details**: what the provider reports beyond the listing,
   in its sections (for a Robot server its contract, features and reset
   types), with when it was read.
@@ -594,7 +620,7 @@ brings new provider details and hardware facts with it.
   and the **Description**, notes for the operators. Type and choose
   **Save description**, or **Cancel**.
 - **Labels**: see [below](#labels).
-- **SSH inspection**: when the host was last inspected, the
+- **SSH inspection**: when the host was last inspected or acquired, the
   fingerprint of its SSH host key, and the last error. While an
   inspection runs it says `Benihime is logged in over SSH and reads the
   hardware. This takes up to a minute.`
@@ -707,13 +733,16 @@ namespace. A card shows:
   (`Hetzner Robot`), the namespace (with several), and the
   description;
 - the last sync's error, when there is one;
-- **Hosts** (a link to the account's hosts), **Last sync**,
-  **Interval** and **Last attempt**;
+- **Hosts** (a link to the account's hosts; `3 not acquired` next to it
+  leads to those its [acquisition](accounts.md#acquisition) keeps from
+  being `Available`, counted as on the [summary
+  cards](#summary-cards)), **Last sync**, **Interval** and **Last attempt**;
 - **Can**: the provider's capabilities, such as `describe` and `power`;
 - **Labels**: the host labels the account puts on its hosts;
 - the Secret with the credentials, and the SSH inspection settings:
   the user, the port, how meshi logs in (`key`, `password` or `key and
-  password`) and whether it inspects by itself;
+  password`) and whether it inspects by itself, and whether the
+  account's acquisition is on;
 - with SSH inspection on, the [SSH key](#the-ssh-key).
 
 | State | Means |
@@ -803,6 +832,12 @@ Then **Next**, and fill in the account:
 - **Host labels**: labels put on every host of the account.
 - **Inspect hardware over SSH**: on, with a key meshi makes; see
   [inspection settings](#inspection-settings).
+- **Acquire hosts before they are Available**: on, unless the manager
+  says otherwise (`--acquisition-for-new-accounts`): meshi logs in to
+  each new host by itself, whatever **Inspect automatically** says, and
+  the host is `Available` only once it passes the checks
+  ([acquisition](accounts.md#acquisition)). Without inspection settings
+  the hosts wait until someone accepts them, and the dialog says so.
 
 **Add account** creates it. The account appears at once; its hosts
 follow with the first sync. A setting the API refuses is marked at its
@@ -830,6 +865,10 @@ and host labels (the list replaces the account's labels), and:
   (**No key (password only)**, a pasted key, an existing Secret, or
   **Remove**), the dialog says so: servers that hold it no longer let
   meshi in by key.
+- **Acquire hosts before they are Available**: turned on, the hosts that
+  are `Available` stay so and the others wait for their acquisition;
+  turned off, the hosts that waited, failed or were ruled out become
+  `Available` ([acquisition](accounts.md#acquisition)).
 
 Only what you changed is sent.
 
@@ -847,7 +886,8 @@ The SSH inspection part of both dialogs:
   settings get a new key from meshi with **New key…**, not here.
   The add dialog opens with the section on, **meshi makes a key**
   chosen and **Inspect automatically** off: meshi then inspects a host
-  only when someone asks.
+  only when someone asks (it still acquires each new host, with
+  acquisition on).
 - **SSH password**: optional, a second way to log in, or the only one
   with **No key (password only)** ([a password instead of a key, or as
   well](accounts.md#a-password-instead-of-a-key-or-as-well)). The field
@@ -862,7 +902,7 @@ The SSH inspection part of both dialogs:
   with neither a key nor a password.
 - **Send the password to a new host key**, shown with a password, off
   by default: meshi then also sends the password to a server whose
-  host key no inspection has recorded, trusting the first key it
+  host key meshi has not recorded, trusting the first key it
   presents. The warning beside it says the risk: someone between meshi
   and the server at that first connection gets the password. A host
   key that a first login with the key recorded counts as known, so
@@ -877,6 +917,59 @@ key meshi makes), or let them take the password; [ISP
 accounts](accounts.md#ssh-inspection) walks through it, and
 [security](security.md#ssh-inspection) explains what the key and the
 password can do.
+
+## OS profiles
+
+The page **OS profiles** (`/profiles`) lists what a server can become
+when its system is installed ([OS profiles](profiles.md)). meshi lists
+and checks profiles; it installs none yet.
+
+**Published** shows what ump's storage publishes: the name, the system,
+its family, the architectures and the description.
+
+- The profiles meshi offers come first. The others are under **Other
+  published profiles**, closed until you open it.
+- Above the list: the storage, and when meshi read it. When the storage
+  has no index, the page says that this is the built-in list. When it
+  cannot be read, the page shows the error, and the list read before if
+  there is one.
+- A profile that this meshi's ump cannot use says why under its
+  description.
+- **View** shows the file as it is in the storage, with its comments.
+  **New from this** starts a profile of your own from it.
+
+**Yours** shows your own profiles in the chosen namespace, each with
+what ump says of it:
+
+| Valid | Means |
+|---|---|
+| `checking…` | meshi has not checked what was saved last; the page looks again every 5 seconds |
+| `valid` | ump takes the profile |
+| `not valid` | ump does not; the message is below |
+| `unknown` | the named entries could not be checked: ump's storage could not be read, or is newer than this meshi; the message is below. meshi tries again every minute |
+
+**View** is there for everyone who may read the inventory. **Edit**,
+**Delete** (after a question) and **New profile** need `accounts.write`
+in the namespace.
+
+### Writing a profile
+
+**New profile** asks for a name and for what to **Start from**: a
+published profile, the first one meshi offers unless you choose another,
+or an empty one. The text is the published file with its comments, which
+say what each field does; only its name is left out. Above the text
+stands a short help with the fields that matter and a link to [ump's
+description](https://ump.zhurko.de/docs/profiles/) of every field.
+
+**Check** asks ump what it thinks of the text, and stores nothing: that
+it takes the profile, or what is wrong, in ump's words. **Create
+profile** (or **Save**) stores it. A text that is plainly wrong is
+refused with the reason at its field. One that names an entry the
+storage lacks, or that could not be checked because the storage does not
+answer, is stored, and the list says so.
+
+Choosing another start keeps a text you changed; **Replace it with ...**
+takes the new one. Closing the dialog with a text you changed asks first.
 
 ## Administration
 
@@ -1063,6 +1156,10 @@ buffers or cuts long requests keeps the UI on `Polling`;
 [troubleshooting](troubleshooting.md#the-ui-does-not-update-live)
 shows how to check.
 
+The stream carries hosts and accounts, not OS profiles: their page reads
+its lists again after you change one, while a check is awaited, and with
+**Reload**.
+
 The stream carries the changes of the namespaces you may read. meshi
 caps the streams: 10 per session and 50 per shared token, so the
 eleventh tab of one session stays on `Polling` and tries again after
@@ -1079,9 +1176,10 @@ everyone is `admin`.
 | | `viewer` | `operator` | `admin` | `user-admin` |
 |---|---|---|---|---|
 | Hosts page | search, filters, sorting; no checkboxes | selection and bulk actions | the same | no hosts (no inventory permission) |
-| A host's page | everything shown, nothing to change | operations, reverse DNS, maintenance, description, labels, price and date, archive and restore | also **Force it** and delete | none |
+| A host's page | everything shown, nothing to change | operations, acquiring and accepting, reverse DNS, maintenance, description, labels, price and date, archive and restore | also **Force it** and delete | none |
 | Archive | the archived hosts | **Restore** | the same | none |
 | Accounts | the cards, with when each account was created | **Sync now** | also add, pause, resume, edit, delete | no accounts |
+| OS profiles | both lists, and every profile's text | the same | also **New profile**, edit, delete | none |
 | Administration | no | no | no | everything |
 
 A user-admin who also runs hosts holds a second binding, such as
@@ -1104,6 +1202,8 @@ namespace of the host or account:
   **Pause**, **Resume**, **Edit**, **Delete**, **New key…** and **Add
   account** need `accounts.write`. Everyone who may read the account
   sees its public key.
+- On the OS profiles page, **New profile**, **New from this**, **Edit**
+  and **Delete** need `accounts.write`.
 - The **Namespace** list holds only the namespaces you may read. The
   page of a host in another namespace says `Host not found`, as if it
   did not exist.
@@ -1169,6 +1269,7 @@ and the contrast ratios.
   in depth, with kubectl and the API.
 - [ISP accounts](accounts.md): credentials per provider, settings,
   rotating, SSH inspection.
+- [OS profiles](profiles.md): the published ones, the storage, your own.
 - [Security](security.md): tokens, sessions, roles, the proxy mode,
   the safety rails of operations.
 - [REST API](api.md): what the UI calls.

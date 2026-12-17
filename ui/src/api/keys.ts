@@ -6,7 +6,7 @@ import type { HostFilters } from './types';
 
 /** Query keys; the *All keys are prefixes matching every query of a kind. */
 export const qk = {
-  /** The API's info, by credential (auth/AuthProvider): its namespaces come from the accounts and hosts. */
+  /** The API's info, by credential (auth/AuthProvider): its namespaces come from the accounts, hosts and OS profiles. */
   infoAll: ['info'] as const,
   /**
    * The info of one sign-in: the token (null with a session cookie or in
@@ -30,4 +30,10 @@ export const qk = {
   host: (namespace: string, name: string) => ['host', namespace, name] as const,
   accountsAll: ['accounts'] as const,
   accounts: (namespace: string) => ['accounts', namespace] as const,
+  /** The OS profiles of your own. */
+  osProfilesAll: ['osprofiles'] as const,
+  osProfiles: (namespace: string) => ['osprofiles', namespace] as const,
+  /** The list of the published OS profiles, and the file of each. */
+  osProfileCatalogue: ['osprofile-catalogue'] as const,
+  publishedProfile: (name: string) => ['osprofile-file', name] as const,
 };

@@ -399,17 +399,24 @@ func TestPrepareAuth(t *testing.T) {
 func TestPrintBanner(t *testing.T) {
 	var b bytes.Buffer
 	cfg, _ := parseFlags(nil, &b)
-	printBanner(&b, "http://127.0.0.1:8080", cfg, "/k", "http://r", "http://c", "/tmp/x", "/tmp/x/audit.log", nil)
+	printBanner(&b, "http://127.0.0.1:8080", cfg, "/k", "http://r", "http://c", "http://s", "/tmp/x", "/tmp/x/audit.log", nil)
 	if s := b.String(); !strings.Contains(s, "admin token   "+cfg.token) || !strings.Contains(s, "audit log     /tmp/x/audit.log") ||
+		!strings.Contains(s, "OS profiles   http://s ") ||
 		strings.Contains(s, "Sign-in sessions") || !strings.HasSuffix(s, "Ctrl-C stops the dev server and removes /tmp/x.\n") {
 		t.Errorf("token mode:\n%s", s)
 	}
 	b.Reset()
 	cfg, _ = parseFlags([]string{"--auth=none", "--proxy-user-header=X-Forwarded-User"}, &b)
-	printBanner(&b, "http://127.0.0.1:8080", cfg, "/k", "http://r", "http://c", "/tmp/x", "stderr", func(w io.Writer) { fmt.Fprintln(w, "EXTRA") })
+	printBanner(&b, "http://127.0.0.1:8080", cfg, "/k", "http://r", "http://c", "http://s", "/tmp/x", "stderr", func(w io.Writer) { fmt.Fprintln(w, "EXTRA") })
 	if s := b.String(); strings.Contains(s, "admin token") || !strings.Contains(s, "auth mode     none") ||
 		!strings.Contains(s, "the header X-Forwarded-User of a request from 127.0.0.1/32,::1/128") || !strings.Contains(s, "EXTRA\n\nCtrl-C") {
 		t.Errorf("auth mode none:\n%s", s)
+	}
+	b.Reset()
+	printStackBanner(&b, "/k", "http://r", "http://c", "http://s", "/tmp/x")
+	if s := b.String(); !strings.Contains(s, "OS profiles   http://s ") ||
+		!strings.Contains(s, "go run ./cmd/meshi --kubeconfig /k --auth-mode none --ump-storage http://s\n") || !strings.HasSuffix(s, "removes /tmp/x.\n") {
+		t.Errorf("--no-meshi:\n%s", s)
 	}
 }
 

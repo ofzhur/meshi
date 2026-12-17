@@ -434,6 +434,9 @@ func TestRunRefusals(t *testing.T) {
 			if !errors.Is(err, ErrLoginRefused) {
 				t.Fatalf("error %v, want a refused login", err)
 			}
+			if got, want := errors.Is(err, ErrKeyRefused), strings.Contains(tt.attempts, inspecttest.MethodPublicKey); got != want {
+				t.Errorf("error %v: the key refused %v, want %v", err, got, want)
+			}
 			for _, w := range tt.want {
 				if !strings.Contains(err.Error(), w) {
 					t.Errorf("error %q lacks %q", err, w)

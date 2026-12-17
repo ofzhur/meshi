@@ -1,0 +1,9 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# Named private networks for the profiles' network.private field.
+networks:
+  default:
+    description: the private network of every server ump installs
+    cidr: 10.0.0.0/24

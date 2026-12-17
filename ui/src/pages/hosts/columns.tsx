@@ -155,7 +155,7 @@ export function buildHostColumns({ selectable, multi = true }: { selectable: boo
     col.accessor('phase', {
       header: 'Phase',
       sortingFn: (a, b) => phaseOrder(a.original.phase) - phaseOrder(b.original.phase),
-      cell: ({ getValue }) => <PhaseBadge phase={getValue()} />,
+      cell: ({ row }) => <PhaseBadge phase={row.original.phase} acquisition={row.original.acquisition} />,
     }) as ColumnDef<Host, unknown>,
     col.accessor('power', {
       header: 'Power',

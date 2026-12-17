@@ -6,6 +6,7 @@
 // fails the views poll while it reconnects with backoff.
 
 import type { QueryClient } from '@tanstack/react-query';
+import { countsNotAcquired } from '../lib/acquisition';
 import { ApiError, isAuthUnavailable, isUnauthorized, retryAfterMs, type ApiClient } from './client';
 import { qk } from './keys';
 import type { LiveMode } from './live-context';
@@ -75,6 +76,24 @@ export function applyHostEvent(qc: QueryClient, ev: WatchEvent<Host>): void {
   }
 }
 
+/**
+ * Whether a host event may change how many of its account's hosts their
+ * acquisition keeps from being Available: accounts carry that count, and
+ * a host's change sends no account event. To be asked before the event is
+ * applied; a host no cache has may have changed.
+ */
+export function changesNotAcquired(qc: QueryClient, ev: WatchEvent<Host>): boolean {
+  const { namespace, name } = ev.object;
+  const before =
+    qc.getQueryData<HostDetail>(qk.host(namespace, name)) ??
+    qc
+      .getQueriesData<HostList>({ queryKey: qk.hostsAll })
+      .flatMap(([, list]) => list?.items ?? [])
+      .find((h) => sameObject(h, ev.object));
+  if (!before) return true;
+  return countsNotAcquired(before) !== (ev.type !== 'DELETED' && countsNotAcquired(ev.object));
+}
+
 /** Applies an account event to the cached account lists. */
 export function applyAccountEvent(qc: QueryClient, ev: WatchEvent<Account>): void {
   const acct = ev.object;
@@ -125,6 +144,7 @@ export class LiveConnection {
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   private refreshFirst = 0;
   private accountsDirty = false;
+  private countsDirty = false;
   private mode: LiveMode = 'connecting';
 
   constructor(opts: LiveConnectionOptions) {
@@ -222,6 +242,7 @@ export class LiveConnection {
       case 'host': {
         const ev = parse<WatchEvent<Host>>(m.data);
         if (!ev) return;
+        this.countsDirty ||= changesNotAcquired(qc, ev);
         applyHostEvent(qc, ev);
         this.scheduleRefresh(false);
         break;
@@ -252,14 +273,15 @@ export class LiveConnection {
       const qc = this.opts.queryClient;
       void qc.invalidateQueries({ queryKey: qk.hostsAll });
       void qc.invalidateQueries({ queryKey: qk.summaryAll });
+      if (this.accountsDirty || this.countsDirty) void qc.invalidateQueries({ queryKey: qk.accountsAll });
       if (this.accountsDirty) {
         // An account added or deleted elsewhere: its namespace may be new or
         // gone, and its hosts' details say whether it exists.
-        void qc.invalidateQueries({ queryKey: qk.accountsAll });
         void invalidateAccountOfHosts(qc);
         void invalidateNamespaces(qc);
       }
       this.accountsDirty = false;
+      this.countsDirty = false;
     }, wait);
   }
 }

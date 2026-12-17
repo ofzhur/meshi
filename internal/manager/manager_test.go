@@ -5,6 +5,7 @@
 package manager
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,15 +22,22 @@ import (
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/apiserver"
 	"github.com/ofzhur/meshi/internal/fakehetzner"
+	"github.com/ofzhur/meshi/internal/osprofile/osprofiletest"
 	"github.com/ofzhur/meshi/internal/testenv"
 )
+
+// noStorage is a URL where no storage answers, for --ump-storage: no test
+// reads ump's own.
+const noStorage = "http://127.0.0.1:9"
 
 // startEnv starts a store with meshi's CRDs (internal/testenv): a
 // kube-apiserver and etcd, or the database.
@@ -111,6 +119,32 @@ func get(url, token string) (int, string, error) {
 	return resp.StatusCode, string(b), err
 }
 
+// send writes to the API of a meshi without authentication: body as JSON,
+// nil for none.
+func send(method, url string, body any) (int, string, error) {
+	var r io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return 0, "", err
+		}
+		r = bytes.NewReader(data)
+	}
+	req, err := http.NewRequest(method, url, r)
+	if err != nil {
+		return 0, "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(apiserver.CSRFHeader, "1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, "", err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b), err
+}
+
 func createNamespace(t *testing.T, c client.Client, name string) {
 	t.Helper()
 	if err := testenv.CreateNamespace(context.Background(), c, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil {
@@ -175,6 +209,7 @@ func TestRun(t *testing.T) {
 	opts.LeaderElectionNamespace = "meshi-system"
 	opts.WatchNamespaces = []string{"team-a"}
 	opts.TokensDir = tokens
+	opts.UmpStorage = noStorage
 	opts.UIDir = uiDir
 	opts.AuditLog = io.Discard
 	opts.skipNameValidation = true
@@ -292,6 +327,7 @@ func TestRunDevelopmentProviderURLs(t *testing.T) {
 	opts.HealthProbeBindAddress = "0"
 	opts.MetricsBindAddress = "0"
 	opts.AuthMode = "none"
+	opts.UmpStorage = noStorage
 	opts.DevelopmentProviderURLs = map[v1alpha1.ProviderType]string{v1alpha1.ProviderHetznerCloud: fake.URL}
 	opts.AuditLog = io.Discard
 	opts.skipNameValidation = true
@@ -335,6 +371,106 @@ func TestRunDevelopmentProviderURLs(t *testing.T) {
 		}
 		return err
 	})
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("Run: %v", err)
+	}
+}
+
+// TestRunOSProfiles: --ump-storage is the storage of the published
+// profiles the API lists and of the named entries the controller checks
+// profiles with.
+func TestRunOSProfiles(t *testing.T) {
+	cfg, c := startEnv(t)
+	storage := osprofiletest.New()
+	fake := httptest.NewServer(storage)
+	defer fake.Close()
+
+	opts := DefaultOptions()
+	opts.APIBindAddress = freeAddr(t)
+	opts.HealthProbeBindAddress = "0"
+	opts.MetricsBindAddress = "0"
+	opts.AuthMode = "none"
+	opts.UmpStorage = fake.URL + "/"
+	opts.AuditLog = io.Discard
+	opts.skipNameValidation = true
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, cfg, opts) }()
+
+	var catalogue struct {
+		Storage  string
+		Profiles []struct{ Name string }
+	}
+	waitFor(t, "the API", time.Minute, func() error {
+		if n := storage.Total(); n != 0 {
+			return fmt.Errorf("meshi read the storage %d times at start", n)
+		}
+		_, _, err := get("http://"+opts.APIBindAddress+"/api/v1/info", "")
+		return err
+	})
+	code, body, err := get("http://"+opts.APIBindAddress+"/api/v1/osprofile-catalogue", "")
+	if err != nil || code != http.StatusOK {
+		t.Fatalf("the catalogue: %d %s (%v)", code, body, err)
+	}
+	if err := json.Unmarshal([]byte(body), &catalogue); err != nil || catalogue.Storage != fake.URL || len(catalogue.Profiles) != 3 {
+		t.Errorf("the catalogue: %s (%v)", body, err)
+	}
+
+	p := &v1alpha1.MeshiOSProfile{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "web"},
+		Spec:       v1alpha1.MeshiOSProfileSpec{YAML: "os: ubuntu-24.04\ndisks: lvm-linear\nusers: [ump]\n"},
+	}
+	if err := c.Create(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the profile's check", time.Minute, func() error {
+		if err := c.Get(ctx, client.ObjectKeyFromObject(p), p); err != nil {
+			return err
+		}
+		if !meta.IsStatusConditionTrue(p.Status.Conditions, v1alpha1.ConditionValid) {
+			return fmt.Errorf("status %+v", p.Status)
+		}
+		return nil
+	})
+
+	// Changes one right after the other, the second one undoing the first:
+	// each is stored, though meshi's cache may not have the one before.
+	at := "http://" + opts.APIBindAddress + "/api/v1/osprofiles"
+	first := p.Spec.YAML
+	second := strings.Replace(first, "lvm-linear", "lvm-raid1", 1)
+	for i := range 10 {
+		for _, yaml := range []string{second, first} {
+			if code, body, err := send(http.MethodPatch, at+"/default/web", map[string]string{"yaml": yaml}); err != nil || code != http.StatusOK {
+				t.Fatalf("change %d: %d %s (%v)", i+1, code, body, err)
+			}
+		}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(p), p); err != nil {
+			t.Fatal(err)
+		}
+		if p.Spec.YAML != first {
+			t.Fatalf("change %d is answered 200, and stored is %q", i+1, p.Spec.YAML)
+		}
+		// and a profile lives as long as its requests say
+		for _, r := range []struct {
+			method, url string
+			body        any
+			want        int
+		}{
+			{http.MethodPost, at, map[string]string{"name": "short", "yaml": first}, http.StatusCreated},
+			{http.MethodPatch, at + "/default/short", map[string]string{"yaml": second}, http.StatusOK},
+			{http.MethodDelete, at + "/default/short", nil, http.StatusNoContent},
+		} {
+			if code, body, err := send(r.method, r.url, r.body); err != nil || code != r.want {
+				t.Fatalf("round %d: %s %s: %d %s (%v), want %d", i+1, r.method, r.url, code, body, err, r.want)
+			}
+		}
+	}
+
+	if n := storage.Requests(osprofiletest.Index); n != 1 {
+		t.Errorf("the API and the controller read the index %d times, want once", n)
+	}
 	cancel()
 	if err := <-done; err != nil {
 		t.Errorf("Run: %v", err)

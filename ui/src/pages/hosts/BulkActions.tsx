@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useQueryClient } from '@tanstack/react-query';
-import { CircleAlert, Power, PowerOff, RefreshCw, RotateCcw, Tag, TagsIcon, Wrench, X } from 'lucide-react';
+import { CircleAlert, Power, PowerOff, RefreshCw, RotateCcw, ShieldCheck, Tag, TagsIcon, Wrench, X } from 'lucide-react';
 import { useId, useState } from 'react';
 import { errorMessage } from '../../api/client';
 import { invalidateHosts, recordOperation } from '../../api/queries';
@@ -127,6 +127,10 @@ export function BulkActions({
     return answer;
   };
   const refreshAll = () => run(ACTION_LABEL.refresh, operate.allowed, operateNotes, (h) => act(h, 'refresh', false));
+  // Accept is not offered here: it takes one host as it is, for a reason
+  // of its own. A host whose account has no SSH settings is refused, and
+  // the toast says so.
+  const acquireAll = () => run(ACTION_LABEL.acquire, operate.allowed, operateNotes, (h) => act(h, 'acquire', false));
   // Force goes only where hosts.force is held: elsewhere the API refuses it.
   const powerAll = (action: HostAction, force: boolean) =>
     run(ACTION_LABEL[action], powerHosts, powerNotes, (h) => act(h, action, force && can('hosts.force', h.namespace)));
@@ -163,6 +167,17 @@ export function BulkActions({
       {operate.allowed.length > 0 && (
         <Button size="sm" icon={<RefreshCw className="size-3.5" />} disabled={busy} onClick={() => void refreshAll()}>
           Refresh
+        </Button>
+      )}
+      {operate.allowed.length > 0 && (
+        <Button
+          size="sm"
+          icon={<ShieldCheck className="size-3.5" />}
+          disabled={busy}
+          title={ACTION_HELP.acquire}
+          onClick={() => void acquireAll()}
+        >
+          {ACTION_LABEL.acquire}
         </Button>
       )}
       {update.allowed.length > 0 && (

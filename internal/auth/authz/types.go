@@ -74,16 +74,18 @@ func ProxyName(name string) string { return "proxy:" + name }
 type Permission string
 
 const (
-	// InventoryRead reads accounts, hosts, the summary and the event
-	// stream of a namespace.
+	// InventoryRead reads accounts, hosts, OS profiles (whole, their
+	// userdata included), the summary and the event stream of a
+	// namespace.
 	InventoryRead Permission = "inventory.read"
 	// HostsOperate runs host actions without force: refresh, inspect,
-	// power-on, power-off, power-off-hard, reboot, reset; every action
-	// needs it.
+	// acquire, power-on, power-off, power-off-hard, reboot, reset; every
+	// action needs it.
 	HostsOperate Permission = "hosts.operate"
 	// HostsUpdate changes a host: labels, settings, its price and date;
 	// it also archives and restores hosts, and, with hosts.operate, sets
-	// their reverse DNS (the action set-rdns).
+	// their reverse DNS (the action set-rdns) and accepts hosts that are
+	// not acquired (the action accept).
 	HostsUpdate Permission = "hosts.update"
 	// AccountsSync asks for an account's sync.
 	AccountsSync Permission = "accounts.sync"
@@ -91,8 +93,8 @@ const (
 	HostsForce Permission = "hosts.force"
 	// HostsDelete deletes hosts, archived ones included.
 	HostsDelete Permission = "hosts.delete"
-	// AccountsWrite creates, changes and deletes accounts, and stores or
-	// replaces their credentials.
+	// AccountsWrite creates, changes and deletes accounts and OS
+	// profiles, and stores or replaces the accounts' credentials.
 	AccountsWrite Permission = "accounts.write"
 	// AccessRead lists users, bindings, sessions, identity providers and
 	// the settings.

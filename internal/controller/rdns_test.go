@@ -28,7 +28,7 @@ func TestRepeatable(t *testing.T) {
 	// action added later is not repeatable unless someone decides it is
 	// safe to run twice and puts it on both lists.
 	for _, action := range v1alpha1.Actions {
-		want := slices.Contains([]string{"refresh", "inspect", "power-on", "power-off", "power-off-hard", "set-rdns"}, action)
+		want := slices.Contains([]string{"refresh", "inspect", "acquire", "accept", "power-on", "power-off", "power-off-hard", "set-rdns"}, action)
 		if got := repeatable(action); got != want {
 			t.Errorf("repeatable(%s) = %v, want %v", action, got, want)
 		}
@@ -206,9 +206,11 @@ func TestRobotReverseDNS(t *testing.T) {
 		t.Errorf("a refused request changed the entry to %q", got)
 	}
 
-	// reading the entries fails: the set-rdns succeeds and says so, the
-	// refresh keeps the entries read before
-	robot.Fail(fakehetzner.Failure{Method: http.MethodGet, Path: "/rdns", Status: http.StatusInternalServerError, Code: "INTERNAL_ERROR", Message: "rdns list broken"})
+	// reading the entries fails: the set-rdns succeeds and says so, and a
+	// refresh reads them at once when that works again, although ump's
+	// provider keeps such a failure for a minute
+	broken := fakehetzner.Failure{Method: http.MethodGet, Path: "/rdns", Status: http.StatusInternalServerError, Code: "INTERNAL_ERROR", Message: "rdns list broken"}
+	robot.Fail(broken)
 	req = s.requestOperationWith(t, ns, name, v1alpha1.ActionSetRDNS, map[string]string{"ip": v4, "name": "w1.example.com"})
 	h = s.waitOperation(t, ns, name, req)
 	if op := h.Status.LastOperation; op.State != v1alpha1.OperationSucceeded || !strings.Contains(op.Message, "reading the entries again failed") || !strings.Contains(op.Message, "rdns list broken") {
@@ -217,19 +219,30 @@ func TestRobotReverseDNS(t *testing.T) {
 	if got, _ := robot.PTR(v4); got != "w1.example.com" {
 		t.Errorf("the fake's entry %q", got)
 	}
-	req = s.requestOperation(t, ns, name, v1alpha1.ActionRefresh, false)
-	h = s.waitOperation(t, ns, name, req)
-	if op := h.Status.LastOperation; op.State != v1alpha1.OperationSucceeded || !strings.Contains(op.Message, "reading the reverse DNS failed, the entries read before stay") {
-		t.Errorf("refresh without the entries: %+v", op)
-	}
-	if got, _ := ptrOf(h, v4); got != "W1.Example.com" {
-		t.Errorf("the entries read before were dropped: %+v", h.Status.ReverseDNS)
-	}
 	robot.ClearFailures()
 	req = s.requestOperation(t, ns, name, v1alpha1.ActionRefresh, false)
 	h = s.waitOperation(t, ns, name, req)
 	if got, _ := ptrOf(h, v4); got != "w1.example.com" {
 		t.Errorf("reverse DNS after the failure ended %+v", h.Status.ReverseDNS)
+	}
+	// it fails for the refresh too: the entries read before stay
+	robot.Fail(broken)
+	req = s.requestOperationWith(t, ns, name, v1alpha1.ActionSetRDNS, map[string]string{"ip": v4, "name": "w1b.example.com"})
+	s.waitOperation(t, ns, name, req)
+	req = s.requestOperation(t, ns, name, v1alpha1.ActionRefresh, false)
+	h = s.waitOperation(t, ns, name, req)
+	if op := h.Status.LastOperation; op.State != v1alpha1.OperationSucceeded || !strings.Contains(op.Message, "reading the reverse DNS failed, the entries read before stay") {
+		t.Errorf("refresh without the entries: %+v", op)
+	}
+	if got, _ := ptrOf(h, v4); got != "w1.example.com" {
+		t.Errorf("the entries read before were dropped: %+v", h.Status.ReverseDNS)
+	}
+	// a set-rdns drops the failure the provider keeps
+	robot.ClearFailures()
+	req = s.requestOperationWith(t, ns, name, v1alpha1.ActionSetRDNS, map[string]string{"ip": v4, "name": "w1c.example.com"})
+	h = s.waitOperation(t, ns, name, req)
+	if got, _ := ptrOf(h, v4); got != "w1c.example.com" {
+		t.Errorf("reverse DNS after the failures %+v, operation %+v", h.Status.ReverseDNS, h.Status.LastOperation)
 	}
 
 	// a set-rdns that was Running when meshi stopped runs again

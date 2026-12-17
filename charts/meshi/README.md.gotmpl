@@ -14,9 +14,9 @@ Generated from README.md.gotmpl and values.yaml by `make chart-docs`
 {{ template "chart.versionBadge" . }}{{ template "chart.typeBadge" . }}{{ template "chart.appVersionBadge" . }}
 
 The chart installs meshi (the controllers, the inventory API and the web
-UI, one binary), its CRDs `MeshiAccount` and `MeshiHost` and the sign-in
-CRDs `MeshiUser`, `MeshiRoleBinding` and `MeshiSession`, RBAC, a Service
-and the Secret with the API tokens. Step 1 of CAPSHI is the inventory;
+UI, one binary), its CRDs `MeshiAccount`, `MeshiHost` and
+`MeshiOSProfile` and the sign-in CRDs `MeshiUser`, `MeshiRoleBinding`
+and `MeshiSession`, RBAC, a Service and the Secret with the API tokens. Step 1 of CAPSHI is the inventory;
 provisioning hosts into clusters comes with step 2.
 
 {{ template "chart.requirementsSection" . }}
@@ -46,8 +46,8 @@ exposing the UI and clusterctl.
 
 - **CRDs are templates**, not in `crds/`, so `helm upgrade` updates them.
   They are kept when the release is uninstalled (`crds.keep`): deleting
-  them deletes every account and host. `crds.install: false` leaves them
-  to you (`files/crds/`).
+  them deletes every account, host and OS profile of your own.
+  `crds.install: false` leaves them to you (`files/crds/`).
 - **API tokens.** The chart creates `<fullname>-api-tokens` with a random
   token for the roles `admin` and `viewer`, and keeps it exactly as it is
   across upgrades: rotated tokens stay, and a role turned off by emptying
@@ -97,12 +97,16 @@ exposing the UI and clusterctl.
   (`inspection.existingSecret`), a password Secret
   (`inspection.existingPasswordSecret`) or both; a password goes to a
   server whose host key meshi has not recorded only with
-  `inspection.passwordToNewHostKey: true`. Helm cannot create objects
-  of a CRD it installs in the same release, so they are rendered once
-  the cluster serves the CRDs: on a first install that also installs
-  the CRDs, run `helm upgrade` once more (NOTES says so). Deleting an
-  account deletes its hosts but the archived ones; `keep: true` leaves
-  it in place when it leaves the values.
+  `inspection.passwordToNewHostKey: true`. `acquisition.enabled: true`
+  has meshi look at each server of the account before its host is
+  `Available`; without it an account from values does not,
+  `acquisition.enabledForNewAccounts` being for accounts added in the UI
+  or through the API. Helm cannot create objects of a CRD it installs in
+  the same release, so they are rendered once the cluster serves the
+  CRDs: on a first install that also installs the CRDs, run `helm
+  upgrade` once more (NOTES says so). Deleting an account deletes its
+  hosts but the archived ones; `keep: true` leaves it in place when it
+  leaves the values.
 - **`helm test`** checks that meshi answers `/healthz` through its
   Service.
 - Every object is labeled `cluster.x-k8s.io/provider:

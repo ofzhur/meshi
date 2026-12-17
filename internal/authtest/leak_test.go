@@ -371,6 +371,8 @@ func TestLeakSSHPassword(t *testing.T) {
 	expect(t, in.bearer(a, in.adminToken, http.MethodPost, "/api/v1/accounts", map[string]any{
 		"namespace": inv, "name": "ssh-cloud", "type": "hetzner-cloud", "credentials": map[string]string{"token": token},
 		"inspection": map[string]any{"sshPrivateKey": nil, "password": wrong, "passwordToNewHostKey": true, "port": sshd.Port},
+		// the hosts are Available without a login
+		"acquisition": map[string]any{"enabled": false},
 	}), http.StatusCreated)
 	eventually(t, "the host refreshed, with its address", 30*time.Second, func() error {
 		var h struct{ Phase, IPv4 string }
@@ -546,6 +548,8 @@ func TestLeakGeneratedKey(t *testing.T) {
 	created := expect(t, in.bearer(a, in.adminToken, http.MethodPost, "/api/v1/accounts", map[string]any{
 		"namespace": inv, "name": "key-cloud", "type": "hetzner-cloud", "credentials": map[string]string{"token": token},
 		"inspection": map[string]any{"port": sshd.Port},
+		// the host is Available without a login
+		"acquisition": map[string]any{"enabled": false},
 	}), http.StatusCreated)
 	pub := plant("generated private key")
 	if got := shown(created); got != line(pub) {
@@ -606,4 +610,100 @@ func TestLeakGeneratedKey(t *testing.T) {
 			return e.Event == audit.APIWrite && e.Details["sshKey"] == change && e.Actor.Name == "token:admin" && named
 		})
 	}
+}
+
+// TestLeakAcquisition has meshi log in by itself, with a password only,
+// to the new hosts of an account: with a wrong password, with the right
+// one, and to a server whose script fails and whose error output echoes
+// the password. The installation's leak check then searches the logs, the
+// audit logs, the API's answers, the events, the account and the hosts
+// (their conditions, history and acquisition records) for both passwords.
+func TestLeakAcquisition(t *testing.T) {
+	needEnv(t)
+	t.Parallel()
+	in := newInstallation(t, "leak-acquire")
+	inv := in.inv[0]
+
+	right := in.sentinel("SSH password", "ssh-password")
+	wrong := in.sentinel("wrong SSH password", "ssh-wrong")
+	token := in.sentinel("cloud token", "cloud-token")
+	sshd, err := inspecttest.Start(inspecttest.AcquireCloudVM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sshd.Close() })
+	sshd.SetPassword(right)
+	sshd.SetMethods(inspecttest.MethodPassword, inspecttest.MethodKeyboardInteractive)
+	cloud := fakehetzner.NewCloud(token, nil)
+	in.fakeCloudWith(cloud)
+	a := in.startReplica("a", nil)
+	account := "/api/v1/accounts/" + inv + "/acquire-cloud"
+
+	type hostAnswer struct {
+		Phase         string
+		IPv4          string
+		Acquisition   struct{ State, Message string }
+		LastOperation struct{ Action, State, RequestedBy string }
+	}
+	// acquired adds a server to the account and waits until meshi acquired
+	// it, or failed to, by itself; it returns what its host says.
+	acquired := func(id int64, state string) hostAnswer {
+		t.Helper()
+		cloud.AddServer(fakehetzner.CloudServer{
+			ID: id, Name: fmt.Sprintf("acquire-%d", id), Type: "cx22", Location: "nbg1", IPv4: sshd.Host, Image: "debian-12",
+		})
+		host := "/api/v1/hosts/" + inv + "/" + v1alpha1.HostName("acquire-cloud", fmt.Sprint(id))
+		var h hostAnswer
+		// one sync finds the server, one after its first refresh has it
+		// acquired
+		eventually(t, "the acquisition of server "+fmt.Sprint(id), time.Minute, func() error {
+			got := in.bearer(a, in.adminToken, http.MethodGet, host, nil)
+			h = hostAnswer{}
+			if got.code == http.StatusOK {
+				got.decode(t, &h)
+			}
+			if h.Acquisition.State == state && h.LastOperation.Action == "acquire" {
+				return nil
+			}
+			if got.code != http.StatusOK || h.Acquisition.State == "waiting" {
+				expect(t, in.bearer(a, in.adminToken, http.MethodPost, account+"/sync", nil), http.StatusAccepted)
+			}
+			return fmt.Errorf("%d: phase %q, acquisition %s, last operation %+v", got.code, h.Phase, in.mask(fmt.Sprint(h.Acquisition)), h.LastOperation)
+		})
+		if h.LastOperation.RequestedBy != "meshi" {
+			t.Errorf("server %d: last operation %+v, want one of meshi's own", id, h.LastOperation)
+		}
+		return h
+	}
+
+	t.Log("a wrong password, allowed to the first host key")
+	expect(t, in.bearer(a, in.adminToken, http.MethodPost, "/api/v1/accounts", map[string]any{
+		"namespace": inv, "name": "acquire-cloud", "type": "hetzner-cloud", "credentials": map[string]string{"token": token},
+		"inspection":  map[string]any{"sshPrivateKey": nil, "password": wrong, "passwordToNewHostKey": true, "port": sshd.Port},
+		"acquisition": map[string]any{"enabled": true},
+	}), http.StatusCreated)
+	if h := acquired(52000051, "failed"); h.Phase != "Pending" || !strings.Contains(h.Acquisition.Message, "the server refused the password") {
+		t.Errorf("a wrong password: phase %s, %s", h.Phase, in.mask(h.Acquisition.Message))
+	}
+
+	t.Log("the right password")
+	expect(t, in.bearer(a, in.adminToken, http.MethodPatch, account, map[string]any{
+		"inspection": map[string]any{"password": right, "passwordToNewHostKey": true, "port": sshd.Port},
+	}), http.StatusOK)
+	if h := acquired(52000052, "acquired"); h.Phase != "Available" {
+		t.Errorf("the right password: phase %s, %s", h.Phase, in.mask(h.Acquisition.Message))
+	}
+
+	t.Log("a script that fails, on a server that says the password")
+	sshd.SetOutput("password: "+right+"\n", 3)
+	sshd.SetStderr("sh: " + right + ": not found\n")
+	if h := acquired(52000053, "failed"); h.Phase != "Pending" {
+		t.Errorf("a failing script: phase %s, %s", h.Phase, in.mask(h.Acquisition.Message))
+	}
+	for _, path := range []string{account, "/api/v1/accounts", "/api/v1/hosts", "/api/v1/summary"} {
+		expect(t, in.bearer(a, in.adminToken, http.MethodGet, path, nil), http.StatusOK)
+	}
+	in.waitEvent("operation.failed of an acquire", func(e audit.Event) bool {
+		return e.Event == audit.OperationFailed && e.Details["action"] == "acquire"
+	})
 }

@@ -31,6 +31,8 @@ test('a Hetzner Cloud account is added with a token, synced, and deleted', async
     await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
     // The dev server's fake Cloud API takes this token, so the account syncs.
     await token.fill(CLOUD_TOKEN);
+    // The fake's servers answer no SSH: meshi need not try to acquire them.
+    await dialog.getByRole('checkbox', { name: 'Acquire hosts before they are Available' }).uncheck();
     await dialog.getByRole('button', { name: 'Add account' }).click();
 
     await expect(page.getByText('Account added')).toBeVisible();
@@ -98,6 +100,81 @@ test('a Hetzner Cloud account is added with a token, synced, and deleted', async
     expect([204, 404]).toContain(account.status());
     const gone = await request.delete(keptApi, { headers });
     expect([204, 404]).toContain(gone.status());
+  }
+});
+
+// A new account has acquisition on. Without SSH settings meshi logs in to
+// nothing: the hosts wait until someone accepts them, or the account's
+// acquisition is turned off.
+test('the hosts of a new account wait for their acquisition: one is accepted, the rest when it is turned off', async ({ page, request }) => {
+  await signIn(page, undefined, '/accounts');
+  const name = `e2e-acq-${Date.now().toString(36)}`;
+  const api = `/api/v1/accounts/default/${name}`;
+  const count = async (query: string) =>
+    ((await (await request.get(`/api/v1/hosts?account=${name}&${query}`, { headers })).json()) as { total: number }).total;
+
+  try {
+    await page.getByRole('button', { name: 'Add account' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('radio', { name: /Hetzner Cloud/ }).check();
+    await dialog.getByRole('button', { name: 'Next' }).click();
+    await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
+    await dialog.getByLabel('API token').fill(CLOUD_TOKEN);
+    await expect(dialog.getByRole('checkbox', { name: 'Acquire hosts before they are Available' })).toBeChecked();
+    await dialog.getByRole('checkbox', { name: /Inspect hardware over SSH/ }).uncheck();
+    await expect(dialog.getByText(/Hosts wait until someone accepts them/)).toBeVisible();
+    await dialog.getByRole('button', { name: 'Add account' }).click();
+    await expect(page.getByText('Account added')).toBeVisible();
+    await expect(dialog).toBeHidden();
+
+    // Its first sync lists the fake project's servers, and all of them wait.
+    const card = page.getByRole('region', { name: `Account ${name}` });
+    await expect(card.getByTestId('account-state')).toHaveText('Synced', { timeout: 30_000 });
+    await expect(card.getByTestId('account-acquisition')).toHaveText('Acquisition: on');
+    await expect(card.getByTestId('not-acquired')).toHaveText('8 not acquired', { timeout: 30_000 });
+    await card.getByTestId('not-acquired').click();
+    await settled(page);
+    await expect(page.getByTestId('host-row')).toHaveCount(8);
+    await expect(page.getByTestId('phase-badge').filter({ hasText: 'Pending waiting for acquisition' })).toHaveCount(8);
+    await expect.poll(() => count('phase=Available'), { timeout: 30_000 }).toBe(0);
+
+    // One is accepted, with a note.
+    const host = `${name}-51000001`;
+    await hostLink(page, { namespace: 'default', name: host }).click();
+    const panel = page.getByTestId('acquisition-panel');
+    await expect(panel.getByTestId('acquisition-message')).toContainText('the account has no SSH settings');
+    await expect(panel.getByRole('button', { name: 'Acquire' })).toHaveCount(0);
+    // Its first refresh may still run: the buttons are off then.
+    await panel.getByRole('button', { name: 'Accept…' }).click({ timeout: 30_000 });
+    const accept = page.getByRole('dialog', { name: /^Accept / });
+    await accept.getByRole('button', { name: 'Accept' }).click();
+    await expect(accept.getByText('say why the host is accepted')).toBeVisible();
+    await accept.getByRole('textbox', { name: 'Note' }).fill('e2e: good enough');
+    await accept.getByRole('button', { name: 'Accept' }).click();
+    await expect(accept).toBeHidden();
+    await expect(page.getByTestId('phase-badge')).toHaveText('Available', { timeout: 30_000 });
+    await expect(panel.getByTestId('acquisition-state')).toHaveText('accepted');
+    await expect(panel.getByTestId('acquisition-override')).toContainText('e2e: good enough');
+    await expect(page.getByTestId('history-entry').filter({ hasText: 'accepted: e2e: good enough' })).toHaveCount(1, { timeout: 30_000 });
+    expect(await count('acquisition=waiting')).toBe(7);
+
+    // Turned off, the others become Available; the record of the accept stays.
+    await page.goto('/accounts');
+    await card.getByRole('button', { name: 'Edit' }).click();
+    const edit = page.getByRole('dialog', { name: `Edit ${name}` });
+    await edit.getByRole('checkbox', { name: 'Acquire hosts before they are Available' }).uncheck();
+    await expect(edit.getByText(/the hosts that wait become Available/)).toBeVisible();
+    await edit.getByRole('button', { name: 'Save' }).click();
+    await expect(edit).toBeHidden();
+    await expect.poll(() => count('phase=Available'), { timeout: 30_000 }).toBe(8);
+    await expect(card.getByTestId('not-acquired')).toHaveCount(0, { timeout: 30_000 });
+    const detail = (await (await request.get(`/api/v1/hosts/default/${host}`, { headers })).json()) as object;
+    expect(detail).toMatchObject({ acquisition: { state: 'notRequired' }, acquisitionRecord: { override: { note: 'e2e: good enough' } } });
+  } finally {
+    const account = await request.delete(api, { headers });
+    expect([204, 404]).toContain(account.status());
+    // Its hosts go with it: the next tests count the seeded ones.
+    await expect.poll(() => count(''), { timeout: 30_000 }).toBe(0);
   }
 });
 

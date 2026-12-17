@@ -285,6 +285,7 @@ func startAuthMeshi(t *testing.T, cfg *rest.Config, body string, edit func(*Opti
 	opts.TokensDir = tokens
 	opts.AuthConfig = m.config
 	opts.SystemNamespace = authSystemNS
+	opts.UmpStorage = noStorage
 	opts.Logger = ctrlzap.New(ctrlzap.WriteTo(m.logs))
 	opts.AuditLog = m.audit
 	opts.skipNameValidation = true
@@ -796,6 +797,7 @@ func TestAuthModeNone(t *testing.T) {
 	fake := httptest.NewServer(fakehetzner.NewDefaultCloud("t"))
 	defer fake.Close()
 	opts.DevelopmentProviderURLs = map[v1alpha1.ProviderType]string{v1alpha1.ProviderHetznerCloud: fake.URL}
+	opts.UmpStorage = noStorage
 	auditLog := &syncBuffer{}
 	opts.AuditLog = auditLog
 	opts.skipNameValidation = true

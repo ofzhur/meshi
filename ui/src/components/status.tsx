@@ -4,6 +4,7 @@
 
 import { Plug, PlugZap, Power, Server } from 'lucide-react';
 import type { HardwareSource, Host, HostPhase, Operation, PowerState } from '../api/types';
+import { ACQUISITION_LABEL, ACQUISITION_TONE, isNotAcquired } from '../lib/acquisition';
 import { priceHelp, sinceHelp } from '../lib/price';
 import { providerInfo } from '../lib/providers';
 import { ACTION_LABEL, OPERATION_TONE, PHASE_HELP, PHASE_TONE, POWER_TONE, isOperationActive } from '../lib/status';
@@ -12,10 +13,27 @@ import { Badge } from './ui/Badge';
 import { Spinner } from './ui/Spinner';
 import { TONE_DOT } from './ui/tones';
 
-export function PhaseBadge({ phase }: { phase: HostPhase }) {
+/**
+ * A host's phase. Next to Pending it says where the host's acquisition
+ * is when that is what keeps it from being Available, with why in its
+ * title.
+ */
+export function PhaseBadge({ phase, acquisition }: { phase: HostPhase; acquisition?: Host['acquisition'] }) {
+  const state = phase === 'Pending' && acquisition && isNotAcquired(acquisition.state) ? acquisition.state : null;
   return (
-    <Badge tone={PHASE_TONE[phase] ?? 'neutral'} dot title={PHASE_HELP[phase]} data-testid="phase-badge">
+    <Badge
+      tone={state ? ACQUISITION_TONE[state] : (PHASE_TONE[phase] ?? 'neutral')}
+      dot
+      title={(state && acquisition?.message) || PHASE_HELP[phase]}
+      data-testid="phase-badge"
+    >
       {phase}
+      {state && (
+        <>
+          {' '}
+          <span className="font-normal">{ACQUISITION_LABEL[state]}</span>
+        </>
+      )}
     </Badge>
   );
 }

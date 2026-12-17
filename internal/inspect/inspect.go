@@ -308,6 +308,12 @@ var ErrPasswordNeedsHostKey = errors.New("a password goes only to a recorded hos
 // were tried, never the password.
 var ErrLoginRefused = errors.New("the server refused the login")
 
+// ErrKeyRefused is the error (errors.Is) of an ErrLoginRefused login that
+// offered the target's key and had it refused: the server does not hold
+// it for that user. Not that of a server that takes no key logins, nor of
+// one that took the key and asks for more.
+var ErrKeyRefused = fmt.Errorf("%w: it does not take the key", ErrLoginRefused)
+
 // The SSH authentication methods (RFC 4252, RFC 4256).
 const (
 	methodPublicKey           = "publickey"
@@ -545,7 +551,7 @@ func run(ctx context.Context, t Target) (*Result, error) {
 			return nil, fmt.Errorf("inspecting %s: no SSH handshake in time (an %s may take %s)", addr, t.Mode.name(), limit)
 		}
 		if logins.started {
-			return nil, &refusedError{msg: fmt.Sprintf("inspecting %s: logging in as %s: %s", addr, user, logins.refusal(err))}
+			return nil, &refusedError{msg: fmt.Sprintf("inspecting %s: logging in as %s: %s", addr, user, logins.refusal(err)), key: logins.keyRefused}
 		}
 		return nil, logins.fail(addr, "logging in as "+user, err)
 	}
@@ -606,6 +612,8 @@ type logins struct {
 	offered []string
 	// keyTried, passwordSent: the key was offered, the password sent.
 	keyTried, passwordSent bool
+	// keyRefused: the server refused the key.
+	keyRefused bool
 	// rounds counts the keyboard-interactive rounds that asked
 	// something; moreAsked: the server asked again after the password
 	// (a second factor).
@@ -658,10 +666,12 @@ func (l *logins) answer(_, _ string, questions []string, _ []bool) ([]string, er
 }
 
 // observe is the client's AuthCallback: it records the methods the
-// server takes and leaves the choice to the order of methods().
+// server takes and whether it refused the key, and leaves the choice to
+// the order of methods().
 func (l *logins) observe(ctx *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
 	l.started = true
 	l.offered = ctx.AllowedMethods
+	l.keyRefused = slices.Contains(ctx.TriedMethods, methodPublicKey)
 	return nil, nil
 }
 
@@ -860,11 +870,21 @@ func (l *logins) refusal(err error) string {
 	return msg + l.note()
 }
 
-// refusedError is ErrLoginRefused with its message.
-type refusedError struct{ msg string }
+// refusedError is ErrLoginRefused with its message; key says that the
+// server refused the key (ErrKeyRefused).
+type refusedError struct {
+	msg string
+	key bool
+}
 
 func (e *refusedError) Error() string { return e.msg }
-func (e *refusedError) Unwrap() error { return ErrLoginRefused }
+
+func (e *refusedError) Unwrap() error {
+	if e.key {
+		return ErrKeyRefused
+	}
+	return ErrLoginRefused
+}
 
 // timedOut says whether err is the end of the inspection's time: its
 // context's, or the connection's deadline that is set to it.

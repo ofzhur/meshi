@@ -19,7 +19,18 @@ export type HardwareSource = 'catalog' | 'api' | 'ssh';
 export const OPERATION_STATES = ['Pending', 'Running', 'Succeeded', 'Failed'] as const;
 export type OperationState = (typeof OPERATION_STATES)[number];
 
-export const HOST_ACTIONS = ['refresh', 'inspect', 'power-on', 'power-off', 'power-off-hard', 'reboot', 'reset', 'set-rdns'] as const;
+export const HOST_ACTIONS = [
+  'refresh',
+  'inspect',
+  'acquire',
+  'accept',
+  'power-on',
+  'power-off',
+  'power-off-hard',
+  'reboot',
+  'reset',
+  'set-rdns',
+] as const;
 export type HostAction = (typeof HOST_ACTIONS)[number];
 
 /** Actions that change a host's power; refused on a claimed host without force. */
@@ -213,6 +224,58 @@ export interface HistoryEntry {
   message: string;
 }
 
+/** Where a host's acquisition is. Those in NOT_ACQUIRED keep it Pending, the others do not. */
+export const ACQUISITION_STATES = [
+  'waiting',
+  'inProgress',
+  'failed',
+  'ruledOut',
+  'acquired',
+  'overridden',
+  'grandfathered',
+  'notRequired',
+] as const;
+export type AcquisitionState = (typeof ACQUISITION_STATES)[number];
+
+/** The states that keep a host from being Available. */
+export const NOT_ACQUIRED = ['waiting', 'inProgress', 'failed', 'ruledOut'] as const satisfies readonly AcquisitionState[];
+export type NotAcquired = (typeof NOT_ACQUIRED)[number];
+
+export interface HostAcquisition {
+  /** "" for a host no sync has seen since meshi has acquisitions. */
+  state: AcquisitionState | '';
+  /** Why. */
+  message: string;
+}
+
+/** One check of an acquisition; a host is ruled out only by one that failed. */
+export interface AcquisitionCheck {
+  /** diskHealth, diskCount or memory; later releases may add checks. */
+  name: string;
+  result: 'passed' | 'failed' | 'notChecked';
+  message: string;
+}
+
+/** The record of a host's acquisitions; it stays when the account's acquisition is turned off. */
+export interface AcquisitionRecord {
+  /** The hardware the provider names (memory and disks); null before it was read. */
+  expected: Hardware | null;
+  /** How the last acquisition that ended went; "" without one. */
+  result: 'Acquired' | 'RuledOut' | 'Failed' | '';
+  message: string;
+  operationID: string;
+  by: string;
+  at: string | null;
+  /** The checks of the last acquisition that logged in. */
+  checks: AcquisitionCheck[];
+  acquiredAt: string | null;
+  failedAt: string | null;
+  /** When the host stayed Available as the account's acquisition was turned on. */
+  grandfatheredAt: string | null;
+  /** Who last accepted the host as it is; null when nobody did. */
+  override: { by: string; at: string | null; note: string } | null;
+}
+
 export interface Condition {
   type: string;
   status: 'True' | 'False' | 'Unknown';
@@ -255,6 +318,7 @@ export interface Host {
   removedAt: string | null;
   detailsUpdated: string | null;
   lastOperation: Operation | null;
+  acquisition: HostAcquisition;
   /** The archive; null when the host is not archived. */
   archive: HostArchive | null;
   /**
@@ -293,6 +357,8 @@ export interface PTRRecord {
 export interface HostDetail extends Host {
   details: DetailSection[];
   inspection: Inspection | null;
+  /** The record of its acquisitions; null without one. */
+  acquisitionRecord: AcquisitionRecord | null;
   /**
    * The reverse DNS entries the ISP has for the server's addresses, read at
    * every refresh where the account's provider has the rdns capability;
@@ -332,6 +398,14 @@ export interface AccountSSH {
   message: string;
 }
 
+export interface AccountAcquisition {
+  enabled: boolean;
+  /** When a sync first found it on and went through; null before that, and while it is off. */
+  enabledSince: string | null;
+  /** The account's hosts, neither archived nor Missing, that their acquisition keeps from being Available. */
+  notAcquired: number;
+}
+
 export interface Account {
   namespace: string;
   name: string;
@@ -343,6 +417,8 @@ export interface Account {
   credentialsSecret: string;
   hostLabels: Record<string, string>;
   inspection: AccountInspection | null;
+  /** Whether meshi examines the account's hosts before they are Available; null when the account does not say (off). */
+  acquisition: AccountAcquisition | null;
   /**
    * The public half of the account's SSH key and its fingerprints, or why
    * meshi cannot read the key; null while it has not read it yet, and
@@ -371,10 +447,12 @@ export interface Info {
   namespaces: string[];
   /**
    * The UI shows namespaces: meshi runs with --multi-namespace, watches
-   * several namespaces, or the accounts and hosts the principal reads are
-   * in several. False: all it sees is in one namespace.
+   * several namespaces, or the accounts, hosts and OS profiles the
+   * principal reads are in several. False: all it sees is in one namespace.
    */
   multiNamespace: boolean;
+  /** Whether a new account has acquisition on when its request does not say. */
+  acquisitionDefault: boolean;
   /** No permission that changes anything, in any namespace. */
   readOnly: boolean;
   /** Who asked; absent from servers without sign-in sessions. */
@@ -582,6 +660,8 @@ export interface Summary {
     archived: number;
     /** Archived hosts whose server the account still lists: the ISP may still bill them. */
     archivedListed: number;
+    /** Hosts neither archived nor Missing that their acquisition keeps from being Available, by its state. */
+    byAcquisition: Record<NotAcquired, number>;
   };
   capacity: { cores: number; threads: number; memoryBytes: number; diskBytes: number };
   monthlyCost: { currency: string; amount: number }[];
@@ -595,6 +675,85 @@ export interface HostList {
 
 export interface AccountList {
   items: Account[];
+}
+
+/** Where an OS profile comes from: ump's storage, or a MeshiOSProfile of your own. */
+export type ProfileSource = 'published' | 'own';
+
+/** What names an OS profile: its source and its name (an own one in the namespace of the host). */
+export interface ProfileRef {
+  profileSource: ProfileSource;
+  profile: string;
+}
+
+/** What meshi's last check said of a profile: the condition Valid. */
+export interface OSProfileValid {
+  status: 'True' | 'False' | 'Unknown';
+  /** Valid, Invalid or StorageUnavailable; "" before the first check. */
+  reason: string;
+  message: string;
+}
+
+/** An OS profile of your own (a MeshiOSProfile). */
+export interface OSProfile {
+  source: 'own';
+  namespace: string;
+  name: string;
+  yaml: string;
+  os: string;
+  family: string;
+  /** The architectures ump's storage has the OS for; [] when not known. */
+  archs: string[];
+  description: string;
+  valid: OSProfileValid;
+  /** The check was of this YAML. */
+  checked: boolean;
+}
+
+export interface OSProfileList {
+  items: OSProfile[];
+}
+
+export interface OSProfileCreate {
+  namespace?: string;
+  name: string;
+  yaml: string;
+}
+
+/** A profile ump's storage publishes, as its index lists it. */
+export interface PublishedProfile {
+  source: 'published';
+  name: string;
+  os: string;
+  family: string;
+  archs: string[];
+  description: string;
+  /** meshi offers it itself. */
+  offered: boolean;
+  /** Why this meshi's ump cannot install it, as far as the index tells; "" when nothing is known. */
+  problem: string;
+}
+
+/** GET /api/v1/osprofile-catalogue: the published profiles, the offered ones first. */
+export interface OSProfileCatalogue {
+  storage: string;
+  /** The storage has no index: this is the list meshi's ump was built with. */
+  builtin: boolean;
+  /** When the list was read; null when it never was. */
+  fetchedAt: string | null;
+  /** Why the last reading failed; profiles is then the list read before, or []. */
+  error: string;
+  profiles: PublishedProfile[];
+}
+
+/** GET /api/v1/osprofile-catalogue/{name}: a published profile's file as the storage has it. */
+export interface PublishedProfileFile {
+  source: 'published';
+  name: string;
+  /** "" when this meshi's ump cannot read it. */
+  yaml: string;
+  /** Why this meshi's ump cannot read or install it; "" when it can. */
+  problem: string;
 }
 
 export interface InspectionInput {
@@ -614,6 +773,11 @@ export interface InspectionInput {
   auto?: boolean;
 }
 
+/** The acquisition setting of a request. */
+export interface AcquisitionInput {
+  enabled: boolean;
+}
+
 export interface AccountCreate {
   namespace?: string;
   name: string;
@@ -625,6 +789,8 @@ export interface AccountCreate {
   credentials?: Record<string, string>;
   existingSecret?: string;
   inspection?: InspectionInput;
+  /** Left out, info's acquisitionDefault applies; null writes no setting (off). */
+  acquisition?: AcquisitionInput | null;
 }
 
 export interface AccountPatch {
@@ -638,6 +804,8 @@ export interface AccountPatch {
   credentials?: Record<string, string>;
   /** null removes inspection. */
   inspection?: InspectionInput | null;
+  /** null removes the setting (off). */
+  acquisition?: AcquisitionInput | null;
 }
 
 /** A price set by hand: all three fields; the amount at most 6 decimals. */
@@ -661,7 +829,7 @@ export interface HostPatch {
 export interface ActionRequest {
   action: HostAction;
   force?: boolean;
-  /** The action's parameters: set-rdns takes ip and name (empty removes the entry); the others none. */
+  /** The action's parameters: set-rdns takes ip and name (empty removes the entry), accept a note; the others none. */
   params?: Record<string, string>;
 }
 
@@ -746,6 +914,7 @@ export interface HostFilters {
   provider?: string[];
   location?: string[];
   power?: string[];
+  acquisition?: string[];
   q?: string;
   selector?: string;
 }

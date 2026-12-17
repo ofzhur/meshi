@@ -39,6 +39,8 @@ The fields that answer most questions:
 | MeshiHost | `status.lastOperation` | the last operation: action, state, message, who, when |
 | MeshiHost | `status.inspection` | the recorded host key, the last inspection, its error |
 | MeshiHost | `status.conditions` `Listed`, `Described`, `Inspected` | whether the last listing had the server, whether its details and its inspection went through |
+| MeshiHost | `status.conditions` `Acquired` and `status.acquisition` | why the host is or is not `Available` on an account with acquisition on, and what its last acquisition checked |
+| MeshiOSProfile | `status.conditions` `Valid` | whether ump takes the profile, and why not |
 
 ```console
 $ kubectl -n default get macct robot-main \
@@ -74,8 +76,8 @@ every replica: read all of them, or the audit log.
 
 The **audit log** is in the same output, one JSON line per event from
 the logger `audit`: sign-ins and their failures, changes to users,
-bindings and sessions, and every change to accounts and hosts, with who
-made it and the `requestID` that error pages show
+bindings and sessions, and every change to accounts, hosts and OS
+profiles, with who made it and the `requestID` that error pages show
 ([security](security.md#the-audit-log)):
 
 ```console
@@ -205,7 +207,8 @@ hetzner-cloud: rate limit exceeded (rate_limit_exceeded, HTTP 429)
 
 The ISP refused requests over its limit. meshi waits **5 minutes** and
 tries again; until a listing goes through, the hosts stay as they are.
-A `refresh`, power or `set-rdns` operation that hits the limit does
+A `refresh`, power or `set-rdns` operation that hits the limit, or an
+`acquire` that has to ask the provider for the hardware, does
 not fail either: it goes back to `Pending` (`... hit the provider's rate limit
 (...): the operation runs again in 5m0s`) and runs again 5 minutes
 later. If Hetzner Cloud accepted the action and only waiting for it
@@ -284,9 +287,18 @@ $ kubectl -n default get macct robot-main \
 
 ### Hosts stay Pending
 
-`Pending` means the host was listed but its details were never read:
-its first `refresh` has not gone through. Look at the host's
-`status.lastOperation` and its `Described` condition.
+`Pending` means one of two things: the host was listed but its details
+were never read, or its account's [acquisition](accounts.md#acquisition)
+is on and the host is not acquired. Its conditions say which:
+
+```console
+$ kubectl -n default get mhost robot-main-2345680 \
+    -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'
+```
+
+**The details were never read** (no `Described` condition, or
+`Described=False`): the first `refresh` has not gone through. Look at
+the host's `status.lastOperation`.
 
 | What you see | Cause | Fix |
 |---|---|---|
@@ -295,6 +307,31 @@ its first `refresh` has not gone through. Look at the host's
 | `lastOperation` is a `refresh` in state `Pending`, saying the account is paused | A paused account starts no operations. | Resume the account. |
 | The host's `meshi.zhurko.de/operation` annotation holds a `refresh`, and `lastOperation` does not show it yet or shows it `Running` for long | The host controller is busy with other operation steps (`--max-concurrent-operations`, 4 by default, steps at once, and at most 2 ISP calls per account at once), or it is not running. | Wait for the queue; check that meshi's leader runs ([an operation stays Pending](#an-operation-stays-pending)). |
 | No `lastOperation` and no operation annotation | No sync has requested a refresh yet. | Check that the account is `Synced`; check meshi's log. |
+
+**The host is not acquired** (`Acquired=False`): the reason and the
+message say what it waits for, or what went wrong
+([what to do](hosts.md#what-to-do-with-a-host-that-is-not-acquired)).
+
+| `Acquired` says | Cause | Fix |
+|---|---|---|
+| `Waiting`, `meshi logs in to it by itself, at most 2 hosts of the account at a time` | Nothing is in the way: the host is in the queue. Every sync asks for the next ones, and so does the end of each acquisition. | Wait. Ask for `acquire` to have the host at once. If no host of the account is `InProgress` for longer than a `syncInterval`: the account is paused, meshi's leader is not running, or the hosts of many accounts wait (the accounts take turns, and one fewer than `--max-concurrent-operations` run over all of them). |
+| `Waiting`, `the account has no SSH settings: give it a key or a password, or accept the host` | meshi has nothing to log in with. | [Set up SSH inspection](accounts.md#ssh-inspection); or [accept](hosts.md#accepting-a-host) the hosts, or turn the account's acquisition off. |
+| `Waiting`, `the server's details are not read yet` | The first refresh is under way. | See the table above. |
+| `Waiting`, `the server is off: meshi acquires it once it is on` | The provider says the server is off. meshi switches nothing on by itself. | Switch it on; the sync that sees it on asks for the acquisition. |
+| `Waiting`, `the power is unknown: ask for acquire` | The provider does not say whether the server is on, so meshi does not try by itself. | Ask for `acquire`: it logs in whatever the power says. |
+| `Waiting`, `no IPv4 address: accept the host` | meshi logs in at the IPv4 address only. | [Accept the host](hosts.md#accepting-a-host). |
+| `Waiting`, `a password goes only to a recorded host key: ...` | The account has a password only, and no login has recorded the server's host key yet. | Give the account a key, or set `inspection.passwordToNewHostKey: true`, knowing the risk ([host keys and passwords](security.md#ssh-inspection)). |
+| `Waiting`, the host is claimed, in maintenance, archived, or the account does not list it | Such a host is not `Pending`; it keeps its place and is acquired once it is released, out of maintenance, restored or listed again. | Nothing. |
+| `InProgress` | An acquisition runs. | Wait: it takes 3 minutes at most; when it has to ask the provider for the hardware and hits the rate limit, it waits 5 minutes first (the host's `lastOperation` says so). |
+| `Failed`, `the server does not hold the account's key SHA256:...: add the account's public key ...` | The server refused the key: it is not in the `authorized_keys` of the user the message names. A server that was ordered before the account's key existed does not have it. | Add the public key (the account's card, `status.ssh.publicKey`) to the server, then ask for `acquire`. |
+| `Failed`, another message | The login or the script failed, as an [inspection](#the-inspection-fails) can. | Fix the cause, then ask for `acquire`; meshi tries again by itself after an hour. |
+| `Failed`, `reading the hardware of server ... from the provider failed: ...` | The login went through, and the provider did not answer what hardware the server has. | Ask for `refresh`, then for `acquire`. |
+| `RuledOut` | A check failed: a disk that fails its health check, fewer disks or less memory than the provider names. | Have the server put right, then ask for `acquire`; or accept the host with the reason why it is fine. A hardware RAID controller that shows its drives as one disk is such a reason. |
+| `NotRequired`, and the host is still `Pending` | Not the acquisition: the details were never read. | See the table above. |
+
+After the account's SSH settings change, the hosts that wait are asked
+for with the sync the change starts; those that failed within the hour
+wait for the hour to pass, or for your `acquire`.
 
 ### Hosts are Missing
 
@@ -334,8 +371,9 @@ A claimed host cannot be archived, nor deleted through the API
 
 Deleting a host removes it from the inventory only. While its account
 lists the server, the next sync creates the host again (`Pending`, then
-`Available`). To keep a server away from provisioning, put its host in
-maintenance instead ([hosts](hosts.md#maintenance)).
+`Available`, once it is acquired where the account's acquisition is on).
+To keep a server away from provisioning, put its host in maintenance
+instead ([hosts](hosts.md#maintenance)).
 
 ### A price or date is not kept
 
@@ -406,10 +444,9 @@ no interval makes a whole listing fit, and some hosts keep showing
 
 ### A reverse DNS entry does not show
 
-- **Set in Robot's web interface.** meshi reads a Robot account's
-  entries once and keeps them until a `set-rdns` on a host of the
-  account, a change of the account or its Secret, or a restart of
-  meshi. Any of these makes the next refresh show the entry.
+- **Set in Robot's web interface.** meshi keeps a Robot account's
+  entries for 10 minutes after it read them. Refresh the host once they
+  have passed: the entry shows.
 - **Set with `set-rdns` on Hetzner Cloud, and the message ends with
   `the provider does not show it yet`, or for a removal with `the
   provider still shows <name> for it: a refresh reads the entries
@@ -425,7 +462,8 @@ no interval makes a whole listing fit, and some hosts keep showing
   entry in Robot if it is still the old one.
 - **The refresh's message says `reading the reverse DNS failed`.** The
   entries shown are those read before; the message has the ISP's
-  error. The next refresh tries again.
+  error. Refresh the host again: for a Robot account meshi asks Robot
+  again at the first refresh a minute after the failure.
 - **`PTR not read yet: refresh the host`.** The host was not refreshed
   since meshi reads reverse DNS (hosts that existed at the upgrade):
   refresh it. An archived host cannot be refreshed and shows no such
@@ -449,9 +487,10 @@ no interval makes a whole listing fit, and some hosts keep showing
 | `409` `conflict` on a cancel, `is running and runs to its end` | An operation of one step that runs cannot be stopped. | Wait for it; `lastOperation` shows how it went. |
 | `404` `not_found` on a cancel, `has no operation request <id>` | The operation ended meanwhile, or the ID is not the one in the host's annotation. | Read the host again; cancel the request it shows. |
 | `409` `conflict`, the account `is not there; nothing can run its operations` | The host's account does not exist (a host created by hand, or one whose account is being deleted). | Delete the host. |
-| `422` `invalid` for `inspect` | The account has no inspection settings. | [Set up SSH inspection](accounts.md#ssh-inspection). |
+| `422` `invalid` for `inspect` or `acquire` | The account has no inspection settings. | [Set up SSH inspection](accounts.md#ssh-inspection). |
+| `409` `conflict` for `accept`, `needs no accept: ...` | The host does not wait for an acquisition, and none failed or ruled it out; the message says why (the account's acquisition is off, it is acquired, somebody accepted it). | Nothing: the acquisition does not keep the host from being `Available`. |
 | `422` `invalid` for another action | The account's provider lacks the capability (`power` for the power actions, `describe` for `refresh`, `rdns` for `set-rdns`); `status.capabilities` of the account lists what it has. | None within meshi; the provider cannot do it. |
-| `422` `invalid` with `params...` | Parameters the action does not take or refuses, or a `set-rdns` `ip` that is not one of the host's public addresses. | Send the parameters the action takes ([setting an entry](hosts.md#setting-an-entry)). |
+| `422` `invalid` with `params...` | Parameters the action does not take or refuses, or a `set-rdns` `ip` that is not one of the host's public addresses; an `accept` without a `note`, or with one longer than 256 bytes. | Send the parameters the action takes ([setting an entry](hosts.md#setting-an-entry), [accepting a host](hosts.md#accepting-a-host)). |
 | `403` `forbidden` | The request was made with the viewer token. | Use the admin token. |
 
 ### An operation stays Pending
@@ -494,7 +533,7 @@ To withdraw a request that has not run yet, see
 
 | Message contains | Cause | Fix |
 |---|---|---|
-| `the operation request cannot be run: operation request: unknown action "restart" (known: refresh, inspect, power-on, power-off, power-off-hard, reboot, reset, set-rdns)` | An annotation written by hand with a wrong action, a missing `id` (`id is empty`) or JSON that does not parse. The annotation is removed. | Write the request again ([hosts](hosts.md#with-kubectl-annotate)). |
+| `the operation request cannot be run: operation request: unknown action "restart" (known: refresh, inspect, acquire, accept, power-on, power-off, power-off-hard, reboot, reset, set-rdns)` | An annotation written by hand with a wrong action, a missing `id` (`id is empty`) or JSON that does not parse. The annotation is removed. | Write the request again ([hosts](hosts.md#with-kubectl-annotate)). |
 | `the operation request cannot be run: operation request: params.name: ...` | A request by annotation with `params` the action does not take, without one it requires, or with a value it refuses (a name that is no host name). | Write the request again with the parameters [the action takes](hosts.md#setting-an-entry). |
 | `192.0.2.99 is not one of the host's public addresses (...)` | A `set-rdns` by annotation for an address of another server. | Use one of the addresses the message lists, or one of the host's IPv6 prefix. |
 | `setting the reverse DNS of ... failed: hetzner-cloud: insufficient permissions ...` | The Hetzner Cloud project token has Read permission only. | Use a Read & Write token ([accounts](accounts.md#create-an-api-token)), or set the entry in the Cloud Console. |
@@ -520,6 +559,9 @@ To withdraw a request that has not run yet, see
 | `meshiaccount default/robot-main does not exist` | The host names an account that is not there: a host created by hand, or one whose account is being deleted. | Delete the host. |
 | `the operation did not finish within 10m0s` | An operation of one step took longer than 10 minutes (an ISP that did not answer, an action that never completed). | Check the server at the ISP, then retry. |
 | An inspection error | See [inspections](#inspections). | |
+| `the server does not hold the account's key SHA256:...` | An `acquire` with a key the server refused. | [Hosts stay Pending](#hosts-stay-pending). |
+| `the host needs no accept: ...` | An `accept` by annotation on a host that does not wait for an acquisition. | Nothing. |
+| `skipped: ...` (the operation `Succeeded`) | meshi asked for an `acquire` by itself, and the host was claimed, put into maintenance or otherwise no longer due before it ran. meshi did not log in. | Nothing; ask for `acquire` if you want it all the same. |
 
 A refused request changes nothing at the server. A request meshi ran
 until a timeout, or an interrupted one, may have reached the ISP: look
@@ -607,9 +649,10 @@ key and clear the recorded one once.
 | `the server's error output is longer than meshi keeps, so meshi does not show it` | The script failed, and the server's error output after a password login passed the 4096 bytes meshi keeps. For an account with a password, meshi shows none of it then, as a password could be cut in two at the limit. | Look at the server: run the script ([what an inspection runs](accounts.md#what-an-inspection-runs)) yourself. |
 | `the server's answer holds the account's password; meshi records none of it` | What the server answered (a CPU or disk model, a serial, an interface name), in any letter case, holds the password, or the password is so short that it turns up in ordinary output. meshi records none of it. | As above. |
 | `no SSH handshake in time` | Something accepted the connection but did not speak SSH within 60 seconds. | Check what listens on the port. |
-| `the inspection script did not finish in time` | The commands took more than 60 seconds (a hung disk can stall `lsblk`). | Look at the server. |
+| `the inspection script did not finish in time` | The commands took more than 60 seconds (a hung disk can stall `lsblk`). `the acquisition script did not finish in time` is the same for an `acquire`, which has 3 minutes. | Look at the server. |
+| `the server's answer describes more hardware than meshi keeps of a host` | What the server says it has (disks, interfaces, models, serial numbers) is larger than the 256 KiB meshi records of one host. No real server says that much. meshi records none of it. | Find out why the server answers so: run the script ([what an inspection runs](accounts.md#what-an-inspection-runs)) yourself. |
 | `the host has no IPv4 address to inspect` | meshi logs in at the host's IPv4 address only; an IPv6-only server cannot be inspected. | None within meshi. |
-| `account robot-main has no inspection settings (spec.inspection)` | An `inspect` requested by annotation on an account without inspection (the API refuses such a request with `422`). | [Set up SSH inspection](accounts.md#ssh-inspection). |
+| `account robot-main has no inspection settings (spec.inspection)` | An `inspect` or `acquire` requested by annotation on an account without inspection (the API refuses such a request with `422`). | [Set up SSH inspection](accounts.md#ssh-inspection). |
 
 Problems with the key or the password Secret fail every inspection of
 the account:
@@ -670,10 +713,13 @@ was, and meshi's log says why.
 
 With `inspection.auto`, meshi inspects a host by itself only when it is
 listed, on, has an IPv4 address, has had its details read (it is not
-`Pending`), has no facts from an inspection yet, is not archived, is
-not claimed, has no operation request waiting, and its last inspection
-did not fail within the hour. The account's syncs ask for these inspections, so a host that
-meets the conditions is inspected after the next sync. A host without an IPv4 address (an IPv6-only Cloud
+`Pending`), has no facts from an inspection yet, is not archived, is not
+claimed, has no operation request waiting, does not wait for an
+[acquisition](accounts.md#acquisition) (its condition `Acquired` is not
+`False`; the acquisition reads the hardware too), and its last
+inspection did not fail within the hour. The account's syncs ask for
+these inspections, so a host that meets the conditions is inspected
+after the next sync. A host without an IPv4 address (an IPv6-only Cloud
 server) cannot be inspected at all. For a host whose last inspection
 failed, request an inspection by hand to see the error at once rather
 than in an hour.
@@ -690,6 +736,77 @@ the system UUID from `/sys/class/dmi/id`, whose files
 | `status.hardware.dmi` has the maker and model but no `systemSerial`, `systemUUID` or `boardSerial` | The login user (`inspection.user`) is not root. The rest is read as usual. | Nothing, if you keep the dedicated user ([security](security.md#ssh-inspection)); log in as root only where you want these. |
 | One field is missing, as root | The maker left a placeholder there (`To Be Filled By O.E.M.`, `Default string`, `Not Specified`, `System Serial Number`, `0123456789`, a UUID of zeros or Fs), which meshi leaves out. | Nothing: the firmware has no value for it. |
 | No `dmi` at all after a recent inspection (`firmware` is there) | The server's firmware has no SMBIOS tables (some virtual and ARM machines), or every value was a placeholder. | Nothing. |
+
+## OS profiles
+
+### The published profiles do not show
+
+The page **OS profiles** says above the list what went wrong, and so
+does `error` of `GET /api/v1/osprofile-catalogue`. meshi reads the list
+from ump's storage, `https://ump.zhurko.de/dl` unless `ump.storage` says
+otherwise. It asks again a minute after a failure at the earliest, when
+someone looks.
+
+| What you see | Cause | Fix |
+|---|---|---|
+| `no such host`, `connection refused`, `did not answer in time` | meshi's pod does not reach the storage: a NetworkPolicy, a firewall, no internet, a wrong name | Let meshi out to the storage ([network policy](helm.md#network-policy)); behind an outbound proxy give meshi's container `HTTPS_PROXY`; or set `ump.storage` to a mirror it reaches ([the storage](profiles.md#the-storage)) |
+| `certificate signed by unknown authority` | the storage, or a proxy in between, has a certificate meshi's image does not trust | Give the mirror a certificate of a public authority |
+| `HTTP 500`, or another status | the storage answers with an error | Open `<storage>/profiles/index.json` yourself |
+| an error that says the index is none, or too large | the address answers with something else, such as an HTML page | Set `ump.storage` to the folder that holds `profiles/` |
+| "this is the built-in list of this meshi's ump" | the storage has no `profiles/index.json` (`404` or `403`) | Nothing, if you expect it; a mirror needs the file for a list of its own |
+| The list is old | meshi keeps it for an hour | Wait, or restart meshi |
+| A profile says "this meshi's ump does not know ..." | the storage is newer than your meshi | Upgrade meshi ([what still works](profiles.md#a-storage-newer-than-meshi)) |
+| The profile you look for is not in the first list | meshi does not offer it itself | Open **Other published profiles** |
+
+meshi does not start with a `--ump-storage` that is no `http` or `https`
+URL, or that holds an `@` (a user or a password), a `?` or a `#`: the
+pod's log names the flag and what is wrong. It does not repeat a URL with
+an `@`.
+
+### A profile is not valid
+
+```console
+$ kubectl get mosp web -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'
+```
+
+| Reason | Cause | Fix |
+|---|---|---|
+| `Invalid` | ump does not take the profile; the message says what is wrong, often with the line: a field ump does not know, a key that is there twice, a layout it cannot build, an entry the storage does not have | Correct the text. **Check** in the UI says what ump thinks before you save |
+| `Invalid`, `... gave no key` | the keys of a user are only `local`, which means nothing in meshi | Use `ump`, the SSH key of the host's account, or a whole public key line ([keys of users](profiles.md#keys-of-users)) |
+| `Invalid`, with `meshi has no SSH agent`, `meshi reads no files` or `meshi has no named keys` | a key reference that works on ump's command line only | Write the whole public key line |
+| `Invalid`, with `is not the profile's name` | the text has a `name:` other than the object's | Leave `name:` out |
+| `Invalid`, with `takes no YAML aliases`, `at most 65536 bytes` or a word on the `target` of a disk layout | the profile is beyond what meshi reads, though ump's command line takes it | Write the entry out, or make it shorter ([limits](profiles.md#limits)) |
+| `StorageUnavailable` (`Valid` is `Unknown`), with the storage's error | the profile names entries of the storage, and the storage does not answer | As above; meshi tries again every minute. Or write the entries out in the profile |
+| `StorageUnavailable`, with `entries that this meshi's ump cannot read` | the storage is newer than your meshi: one of its files of named entries holds something meshi's ump does not know. On a mirror, the file may be broken as well, or beyond what meshi reads: 256 KiB, YAML aliases, a repeated key | Upgrade meshi; or write the entries out in the profile; or correct the mirror's file |
+| No condition, or the UI stays at `checking…` | the profile is in a namespace meshi does not watch, or no meshi is the leader | See `--watch-namespaces`, and the log of the leader |
+
+### meshi does not stay up after an upgrade
+
+The log ends with `failed to wait for meshiosprofile caches to sync`,
+two minutes after each start. meshi cannot read objects of the kind
+`MeshiOSProfile`, for one of two reasons:
+
+- **The CRD is missing.** With `crds.install: false`, the chart leaves
+  the CRDs to you. Apply `files/crds/*.yaml` of the chart's version
+  ([CRDs and new fields](install.md#crds-and-new-fields)). This fails
+  when it is missing:
+
+  ```console
+  $ kubectl get crd meshiosprofiles.infrastructure.cluster.x-k8s.io
+  ```
+- **meshi may not read them.** With `rbac.create: false`, or with Roles
+  of your own, the rights are yours to add
+  ([rights](helm.md#rights)). The log then has lines with `is
+  forbidden` before, and this says `no`:
+
+  ```console
+  $ kubectl auth can-i list meshiosprofiles.infrastructure.cluster.x-k8s.io \
+      --all-namespaces --as=system:serviceaccount:meshi-system:meshi
+  ```
+
+  The user after `--as` is the ServiceAccount of meshi's pod. With
+  `watchNamespaces`, ask for each of them (`--namespace infra`) instead of
+  `--all-namespaces`.
 
 ## API and UI
 
@@ -824,6 +941,7 @@ addresses: replace them with made-up ones. Report security problems as
 - [ISP accounts](accounts.md): credentials, rate limits, SSH
   inspection.
 - [Hosts](hosts.md): phases, operations, deleting hosts.
+- [OS profiles](profiles.md): the storage, keys, the check.
 - [Authentication](authentication.md#troubleshooting): every sign-in
   failure and API answer, and the [runbooks](authentication.md#runbooks).
 - [Security](security.md): tokens, sessions, the audit log, RBAC, host

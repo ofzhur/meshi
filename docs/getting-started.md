@@ -57,7 +57,9 @@ needs no Kubernetes is
 
   To keep it, without a cluster at hand, one small machine with
   [k3s](https://docs.k3s.io/quick-start) does. The cluster needs outbound HTTPS to Hetzner's APIs
-  (`robot-ws.your-server.de` for Robot, `api.hetzner.cloud` for Cloud).
+  (`robot-ws.your-server.de` for Robot, `api.hetzner.cloud` for Cloud),
+  and to ump's storage (`ump.zhurko.de`) for the published [OS
+  profiles](profiles.md).
 - **Helm 3.8 or later**, which installs charts from OCI registries.
 - **At least one Hetzner account with servers**: a Hetzner Cloud
   project, a Hetzner Robot account, or both. You create credentials for
@@ -88,12 +90,12 @@ $ cd meshi
 $ helm install meshi charts/meshi --namespace meshi-system --create-namespace
 ```
 
-The chart installs the CRDs `MeshiAccount` and `MeshiHost` (and the
-three CRDs of sign-in, which stay unused until you turn sign-in on),
-meshi's Deployment with its ServiceAccount and RBAC, the Service `meshi`
-(port 80 to the container's 8080), and the Secret `meshi-api-tokens`
-with a random token for each of the API's two roles, `admin` and
-`viewer`. [Installation](install.md) covers the chart's values,
+The chart installs the CRDs `MeshiAccount`, `MeshiHost` and
+`MeshiOSProfile` (and the three CRDs of sign-in, which stay unused until
+you turn sign-in on), meshi's Deployment with its ServiceAccount and
+RBAC, the Service `meshi` (port 80 to the container's 8080), and the
+Secret `meshi-api-tokens` with a random token for each of the API's two
+roles, `admin` and `viewer`. [Installation](install.md) covers the chart's values,
 upgrades, uninstalling and clusterctl.
 
 Wait until meshi runs:
@@ -101,10 +103,14 @@ Wait until meshi runs:
 ```console
 $ kubectl -n meshi-system rollout status deploy/meshi
 deployment "meshi" successfully rolled out
-$ kubectl get crd meshiaccounts.infrastructure.cluster.x-k8s.io meshihosts.infrastructure.cluster.x-k8s.io
-NAME                                            CREATED AT
-meshiaccounts.infrastructure.cluster.x-k8s.io   2026-12-12T10:00:00Z
-meshihosts.infrastructure.cluster.x-k8s.io      2026-12-12T10:00:00Z
+$ kubectl get crd -l cluster.x-k8s.io/provider=infrastructure-meshi
+NAME                                              CREATED AT
+meshiaccounts.infrastructure.cluster.x-k8s.io     2026-12-12T10:00:00Z
+meshihosts.infrastructure.cluster.x-k8s.io        2026-12-12T10:00:00Z
+meshiosprofiles.infrastructure.cluster.x-k8s.io   2026-12-12T10:00:00Z
+meshirolebindings.auth.meshi.zhurko.de            2026-12-12T10:00:00Z
+meshisessions.auth.meshi.zhurko.de                2026-12-12T10:00:00Z
+meshiusers.auth.meshi.zhurko.de                   2026-12-12T10:00:00Z
 ```
 
 The inventory is empty for now: `kubectl get macct,mhost -A` finds no
@@ -162,7 +168,12 @@ credential is an API token of that project.
    first part of every host name.
 4. Under **Credentials**, keep **Enter them** and paste the token into
    **API token**.
-5. Leave the other settings (description, sync interval, host labels,
+5. Untick **Acquire hosts before they are Available**. With it, meshi
+   logs in to each server and checks it before its host is `Available`,
+   and the hosts wait until the account's key is on the servers. This
+   tutorial does without; turn it on later in the account's edit dialog
+   ([acquisition](accounts.md#acquisition)).
+6. Leave the other settings (description, sync interval, host labels,
    SSH inspection) as they are, and choose **Add account**. SSH
    inspection is on with a key meshi makes, and inspects nothing until
    you ask: the account's card shows the key's public half for the
@@ -222,7 +233,9 @@ What happened:
    hardware (for a Cloud server, its server type's vCPUs, memory and
    disk). Once it went through, the host is `Available`: listed,
    described, and free to be given to a cluster when provisioning
-   arrives in step 2.
+   arrives in step 2. (With the account's acquisition on, it waits for
+   that first: [from a new account to Available
+   hosts](accounts.md#from-a-new-account-to-available-hosts).)
 
 From now on meshi lists the project every 15 minutes. A server you
 create appears as `Pending` and becomes `Available`; a server you
@@ -332,7 +345,8 @@ robot-main-2345679   db-01       robot-main   192.0.2.18     AX102       nbg1-dc
 ```
 
 `mhost` is the short name of `meshihosts`, `macct` of `meshiaccounts`;
-`kubectl get meshi` lists both kinds together.
+`kubectl get meshi` lists both kinds together, and the [OS
+profiles](profiles.md) of your own.
 
 Every host carries **system labels** that say what the server is, so
 label selectors find hosts by account, provider, server ID, kind,
@@ -430,7 +444,8 @@ the host `Available` again.
 ## 9. Run a refresh and follow it
 
 An operation is anything that reads more of a server than the listing
-does, or changes it: `refresh`, `inspect`, and the power actions.
+does, or changes it: `refresh`, `inspect`, `acquire`, the power
+actions and a few more ([all of them](hosts.md#what-each-action-does)).
 `refresh` reads the server's details and hardware from the provider
 again; it only reads. On a Robot account it costs about three of the
 hour's 200 requests.
@@ -550,9 +565,10 @@ If you only tried meshi:
   clusterctl, and how clusters will be made from these hosts.
 - [ISP accounts](accounts.md): credentials per provider, rate limits
   and sync intervals, pausing, rotating credentials, SSH inspection for
-  exact hardware facts, accounts in GitOps.
+  exact hardware facts, acquisition, accounts in GitOps.
 - [Hosts](hosts.md): the inventory in depth, finding hosts,
-  maintenance, every operation, missing hosts, removing hosts.
+  maintenance, every operation, hosts that are not acquired, missing
+  hosts, removing hosts.
 - [Installation](install.md): the chart's values, exposing the UI
   through an Ingress or an authenticating proxy, upgrades, clusterctl.
 - [Security](security.md): tokens and roles, Kubernetes RBAC, where the

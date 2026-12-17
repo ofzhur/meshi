@@ -50,8 +50,10 @@ what it renders and why.
   plus CRDs).
 - Helm 3.8 or later (OCI charts); Helm 4 works too.
 - Outbound HTTPS from meshi's pod to the ISP APIs
-  (`robot-ws.your-server.de`, `api.hetzner.cloud`), and SSH to your
-  servers if you use [hardware inspection](accounts.md).
+  (`robot-ws.your-server.de`, `api.hetzner.cloud`) and to ump's storage
+  (`ump.zhurko.de`, or what `ump.storage` names) for the published [OS
+  profiles](profiles.md), and SSH to your servers if you use [hardware
+  inspection](accounts.md).
 - Nodes for `linux/amd64` or `linux/arm64`.
 
 ## Install with Helm
@@ -120,11 +122,14 @@ identity provider or as local users with two-factor authentication, see
 |---|---|---|
 | `image.tag`, `image.digest` | the chart's appVersion | Pin the image (a digest for immutability). |
 | `replicaCount` | `1` | More replicas serve the API and the UI; the controllers run in the leader only (`leaderElection.enabled`, keep it on). Add `podDisruptionBudget.enabled` with more than one. |
-| `defaultNamespace` | first watched, else `default` | The namespace of meshi's accounts and hosts: the UI and the API put new accounts there ([below](#one-namespace-or-several)). |
-| `multiNamespace` | `false` | Show namespaces in the UI even while accounts and hosts are in one ([below](#one-namespace-or-several)). |
-| `watchNamespaces` | all | Namespaces meshi watches for accounts and hosts. With some, meshi's rights become Roles in them ([below](#restricting-meshi-to-namespaces)). |
+| `defaultNamespace` | first watched, else `default` | The namespace of meshi's accounts, hosts and OS profiles: the UI and the API put new accounts and profiles there ([below](#one-namespace-or-several)). |
+| `multiNamespace` | `false` | Show namespaces in the UI even while accounts, hosts and OS profiles are in one ([below](#one-namespace-or-several)). |
+| `watchNamespaces` | all | Namespaces meshi watches for accounts, hosts and OS profiles. With some, meshi's rights become Roles in them ([below](#restricting-meshi-to-namespaces)). |
 | `defaultSyncInterval` | `15m` | The sync interval of accounts that set none. Hetzner Robot allows 200 requests an hour per account; a listing costs one plus one per server. |
-| `maxConcurrentOperations` | `4` | Host operation steps that run at once: an operation of one step (refresh, inspect, power) is one step. |
+| `maxConcurrentOperations` | `4` | Host operation steps that run at once: an operation of one step (refresh, inspect, acquire, power) is one step. |
+| `acquisition.enabledForNewAccounts` | `true` | Accounts added in the UI or through the API have meshi log in to each server and check it before its host is `Available`, unless they say otherwise ([acquisition](accounts.md#acquisition)). |
+| `maxAutomaticOperationsPerAccount` | `2` | Hosts of an account meshi acquires by itself at once. |
+| `ump.storage` | ump's own, `https://ump.zhurko.de/dl` | Where meshi reads the published OS profiles: a mirror of ump's storage, for example ([OS profiles](profiles.md#the-storage)). |
 | `api.auth.mode` | `token` | `none` only behind an authenticating proxy ([below](#behind-an-authenticating-proxy)); the chart then wants `networkPolicy.apiFrom` or `api.auth.allowUnrestrictedNone`. |
 | `api.auth.existingSecret` | | Your own Secret with the keys `admin` and `viewer`, instead of the chart's. Needed where the chart is rendered without the cluster (`helm template`, Argo CD). |
 | `api.auth.publicURL` | | meshi's address in people's browsers; turns on sign-in sessions, identity providers and local users ([below](#production-sign-in-for-people)). |
@@ -354,26 +359,27 @@ open `https://meshi.example.com` and sign in. Then:
 
 ## One namespace or several
 
-meshi keeps its accounts and hosts in one namespace unless you want
-more: `defaultNamespace`, `default` unless you set it. The UI and the
-API put new accounts there, and a host is in its account's namespace.
-While everything is in that one namespace, the UI leaves namespaces
-out: no namespace switcher, no namespace field when you add an
-account, no namespace next to accounts and hosts. Host addresses keep
-it (`/hosts/<namespace>/<name>`).
+meshi keeps its accounts, hosts and OS profiles in one namespace unless
+you want more: `defaultNamespace`, `default` unless you set it. The UI
+and the API put new accounts and OS profiles there, and a host is in its
+account's namespace. While everything is in that one namespace, the UI
+leaves namespaces out: no namespace switcher, no namespace field when
+you add an account or a profile, no namespace next to their names and
+the hosts'. Host addresses keep it (`/hosts/<namespace>/<name>`).
 
 The UI shows namespaces once you want several:
 
 - with `multiNamespace: true` (the flag `--multi-namespace`), from the
   start;
 - when `watchNamespaces` names more than one namespace;
-- as soon as accounts or hosts are in more than one namespace, for
-  example after you created an account in another namespace with
-  kubectl. meshi logs it once when it notices, naming the namespaces.
+- as soon as accounts, hosts or OS profiles are in more than one
+  namespace, for example after you created an account in another
+  namespace with kubectl. meshi logs it once when it notices, naming the
+  namespaces.
 
 meshi decides this for each person: what counts are the namespaces
-whose accounts or hosts they may read, so that nobody learns of
-namespaces they may not read. Being allowed to read a namespace with
+whose accounts, hosts or OS profiles they may read, so that nobody
+learns of namespaces they may not read. Being allowed to read a namespace with
 nothing in it does not count. `GET /api/v1/info` says what it decided
 (`multiNamespace`).
 
@@ -407,9 +413,9 @@ defaultNamespace: infra
 watchNamespaces: [infra]
 ```
 
-The chart then grants meshi's rules for accounts, hosts and their
-Secrets with a Role in `infra` alone, so meshi cannot read or change
-accounts and hosts anywhere else. With sign-in sessions it also keeps
+The chart then grants meshi's rules for accounts, hosts, OS profiles
+and Secrets with a Role in `infra` alone, so meshi cannot read or change
+them anywhere else. With sign-in sessions it also keeps
 its own Secrets (the keyring, local users' credentials) in its release
 namespace. The UI shows no namespaces, and an account created in
 another namespace with kubectl is not served.
@@ -427,10 +433,11 @@ or with your values file instead of `--reuse-values`. An upgrade:
 - keeps the API tokens as the Secret holds them (rotated tokens and
   roles turned off included);
 - restarts meshi; the API is back as soon as the new pod is ready. A
-  refresh, inspection, power on or power off, or reverse DNS change
-  that was running when the leader stopped runs again; a reboot or
-  reset is not sent twice: it ends Failed with `interrupted: ...`, and
-  you ask again if it is still needed ([operations](hosts.md#operations)).
+  refresh, inspection, acquisition, power on or power off, or reverse
+  DNS change that was running when the leader stopped runs again; a
+  reboot or reset is not sent twice: it ends Failed with `interrupted:
+  ...`, and you ask again if it is still needed
+  ([operations](hosts.md#operations)).
 
 Upgrading to the release with [reverse DNS](hosts.md#reverse-dns): the
 hosts that exist then show their reverse DNS after their next refresh;
@@ -439,6 +446,13 @@ Hosts page (select, **Refresh**). On a Hetzner Robot account each
 refresh costs about 3 of the 200 requests an hour
 ([accounts](accounts.md#rate-limit-and-sync-interval)): refresh a
 large account in batches.
+
+Upgrading to the release with [acquisition](accounts.md#acquisition):
+the accounts that exist have it off, and their hosts stay as they are,
+until somebody turns it on. Accounts added in the UI or through the API
+after the upgrade have it on; scripts that add accounts and want their
+hosts `Available` at once send `"acquisition": {"enabled": false}`, or
+set `acquisition.enabledForNewAccounts: false`.
 
 Read the release notes for changes to values. `helm rollback` returns to
 an earlier release, CRDs included; meshi's objects stay, except fields
@@ -458,7 +472,18 @@ of its own version:
   you upgrade the release ([the chart](helm.md#crds)). With older CRDs,
   meshi runs, but a change of a host's price or date, and archiving a
   host, answer `500` with a message that names the CRD; nothing is
-  lost.
+  lost. A whole CRD that is missing is different: the release with [OS
+  profiles](profiles.md) added the kind `MeshiOSProfile`, and without
+  its CRD meshi stops two minutes after each start, with `failed to wait
+  for meshiosprofile caches to sync` in its log. Apply it before you
+  upgrade.
+- **`rbac.create: false`**, or Roles of your own: give meshi the chart's
+  rules of the new version before you upgrade the release ([the
+  chart](helm.md#rights)). The release with OS profiles needs two more,
+  for `meshiosprofiles` and `meshiosprofiles/status`. Without them meshi
+  stops two minutes after each start too, with the same line in its log
+  ([which of the two it
+  is](troubleshooting.md#meshi-does-not-stay-up-after-an-upgrade)).
 - **`helm rollback`** to a release before those fields puts its older
   CRDs back, by design. Kubernetes then drops `spec.price` and
   `spec.since` from a host the next time anything writes it (a sync, a
@@ -499,6 +524,32 @@ of its own version:
   such accounts a key, or turn their inspection off, before you roll
   back. The Secrets `<account>-ssh-password` stay until their account
   goes.
+- **Acquisition and `helm rollback`**: the release with
+  [acquisition](accounts.md#acquisition) added `spec.acquisition` and
+  `status.acquisition` to MeshiAccount, `status.acquisition` and the
+  condition `Acquired` to MeshiHost, and the actions `acquire` and
+  `accept`. A release before it does not know the condition: hosts that
+  wait for their acquisition, failed it or are ruled out become
+  `Available`. Its older CRDs drop `spec.acquisition` and both
+  `status.acquisition` at the next write of an account or a host, the
+  records of the checks and of who accepted a host with them; the
+  history stays. Before you roll back, turn acquisition off where its
+  hosts may be `Available`, and put the hosts that must stay out in
+  maintenance:
+
+  ```console
+  $ kubectl get mhost -A -o json | jq -r '.items[]
+      | select(any(.status.conditions[]?; .type == "Acquired" and .status == "False"))
+      | "\(.metadata.namespace)/\(.metadata.name)"'
+  ```
+
+  After the next upgrade, turn acquisition on again for the accounts
+  that had it: the hosts that are `Available` then stay so.
+- **OS profiles and `helm rollback`**: a rollback to a release before
+  them takes nothing away. The CRD `MeshiOSProfile` is kept
+  (`crds.keep`), and so are your profiles; the older meshi does not look
+  at them, and the next upgrade finds them again. With `crds.keep:
+  false`, the rollback deletes the CRD and every profile with it.
 - **clusterctl**: `clusterctl upgrade apply` brings the CRDs of the new
   version with it ([clusterctl](#clusterctl)).
 
@@ -540,8 +591,9 @@ This removes meshi, its RBAC, its Service, the tokens Secret and the
 chart's ConfigMap `meshi-auth`. It **keeps**:
 
 - the CRDs (`crds.keep`), and so every `MeshiAccount` and `MeshiHost`
-  with the operators' labels, descriptions and maintenance flags, and
-  every `MeshiUser`, `MeshiRoleBinding` and `MeshiSession`: a later
+  with the operators' labels, descriptions and maintenance flags, every
+  `MeshiOSProfile`, and every `MeshiUser`, `MeshiRoleBinding` and
+  `MeshiSession`: a later
   install finds them again;
 - the sign-in Secrets meshi made in `meshi-system`: the keyring, the
   users' credentials, the bootstrap and reset passwords;
@@ -554,12 +606,13 @@ everything:
 
 ```console
 $ kubectl delete macct --all -A        # the hosts go with their accounts
-$ kubectl delete crd meshiaccounts.infrastructure.cluster.x-k8s.io meshihosts.infrastructure.cluster.x-k8s.io
+$ kubectl delete crd meshiaccounts.infrastructure.cluster.x-k8s.io meshihosts.infrastructure.cluster.x-k8s.io meshiosprofiles.infrastructure.cluster.x-k8s.io
 $ kubectl delete crd meshiusers.auth.meshi.zhurko.de meshirolebindings.auth.meshi.zhurko.de meshisessions.auth.meshi.zhurko.de
 $ kubectl delete namespace meshi-system
 ```
 
-Deleting the CRDs first deletes every account and host at once. Local
+Deleting the CRDs first deletes every account, host and OS profile at
+once. Local
 users carry the finalizer `auth.meshi.zhurko.de/credentials`, which
 meshi removes once it deleted their Secrets. Without meshi running,
 deleting them waits; delete the users before you uninstall, or remove
@@ -640,7 +693,14 @@ test`, `docker.io/curlimages/curl`) and the chart
 (`helm pull oci://ghcr.io/ofzhur/charts/meshi --version <version>`)
 into your registry, and set `image.repository`, `tests.image.repository`
 and `imagePullSecrets`. meshi itself needs to reach only the Kubernetes
-API, the ISP APIs and your servers.
+API, the ISP APIs, your servers and, for the published OS profiles,
+ump's storage or a mirror of it.
+
+The published [OS profiles](profiles.md) come from ump's storage. Set
+`ump.storage` to a mirror of it that meshi reaches, or leave it: without
+the storage, the list of published profiles is empty and says why, and
+a profile of your own can be checked as long as it names no entries of
+the storage.
 
 ## See also
 
@@ -651,6 +711,7 @@ API, the ISP APIs and your servers.
 - [Chart values](../charts/meshi/README.md): every value.
 - [Authentication](authentication.md): sign-in with identity
   providers and local users, roles and role bindings.
+- [OS profiles](profiles.md): the published ones, the storage, your own.
 - [Security](security.md): tokens, sessions, RBAC, network exposure.
 - [Troubleshooting](troubleshooting.md): a pod that does not start, an
   account that does not sync.
