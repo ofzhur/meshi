@@ -164,12 +164,12 @@ yet, or back
 changes adds the accounts again. meshi finds the servers again, but the
 labels, the notes, the prices and the history of the hosts stay behind.
 
-> **Which release?** The only one so far, v0.1.0-rc.1, runs on
-> Kubernetes only. The packages, the files for Docker Compose and the
-> binaries are in the [releases](https://github.com/ofzhur/meshi/releases)
-> from the next one on. Until then you build them from this repository,
-> with Go, Node.js and `make`
-> ([versions](docs/development.md#toolchain)); each way below says how.
+> **Which release?** v0.1.0-rc.2, a pre-release, is the first one with the
+> packages, the files for Docker Compose and the binaries
+> ([releases](https://github.com/ofzhur/meshi/releases)); v0.1.0-rc.1 runs
+> on Kubernetes only. Helm takes a pre-release only by its version: add
+> `--version 0.1.0-rc.2` to the command below. You can also
+> [build all of it yourself](docs/install.md#build-them-yourself).
 
 ### With Helm
 
@@ -230,9 +230,9 @@ installs, upgrades, and how clusters on meshi's hosts will work in step
 
 ### With a package
 
-Take the package for your machine from the release. Until the next
-release, `make packages` in a checkout builds them into `dist/`. On Debian
-12 and 13 and Ubuntu 24.04 and 26.04, install the deb:
+Take the package for your machine from the
+[release](https://github.com/ofzhur/meshi/releases). On Debian 12 and 13
+and Ubuntu 24.04 and 26.04, install the deb:
 
 ```console
 $ sudo apt install ./meshi_*_amd64.deb
@@ -267,10 +267,9 @@ backup and the update.
 
 ### With Docker Compose
 
-Put `compose.yaml` of the release into a directory of its own. Until the
-next release, take the directory `deploy/compose` of a checkout, after
-`make docker-build VERSION=dev` there has built the image that the file
-names. In that directory:
+Put `compose.yaml` of the
+[release](https://github.com/ofzhur/meshi/releases) into a directory of
+its own. In that directory:
 
 ```console
 $ docker compose up -d
@@ -286,7 +285,8 @@ backup and the update.
 
 ### With the binary
 
-For Linux and macOS. Unpack the archive for your machine, here a Mac with
+For Linux and macOS. Unpack the archive for your machine from the
+[release](https://github.com/ofzhur/meshi/releases), here for a Mac with
 an Apple chip, and start meshi with a database beside it:
 
 ```console
@@ -302,9 +302,8 @@ $ ./meshi token show admin --database "sqlite:$PWD/data/meshi.db"
 ```
 
 Browse to <http://127.0.0.1:8080> and paste it. Ctrl-C stops meshi, and
-the same line starts it again where it was. Until the next release,
-`make ui-deps ui-build build` in a checkout builds `bin/meshi` for your
-machine. To look at meshi without an ISP account, `make dev` runs it with
+the same line starts it again where it was. To look at meshi without an
+ISP account, `make dev` in a checkout runs it with
 [made-up servers](#development).
 
 ### Add accounts
