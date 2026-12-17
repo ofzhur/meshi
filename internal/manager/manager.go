@@ -31,6 +31,7 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/config"
 	"github.com/ofzhur/meshi/internal/controller"
 	"github.com/ofzhur/meshi/internal/ispclient"
+	"github.com/ofzhur/meshi/internal/osprofile"
 	"github.com/ofzhur/meshi/internal/version"
 	"github.com/ofzhur/meshi/ui"
 )
@@ -180,11 +181,15 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 		Logger:      log.WithName("ispclient"),
 		DefaultURLs: opts.DevelopmentProviderURLs,
 	})
+	// The API of every replica and the profile controller of the leader
+	// read ump's storage through it, when someone needs it.
+	profiles := osprofile.New(osprofile.Options{URL: opts.UmpStorage, Log: log.WithName("osprofile")})
 	if err := controller.Setup(mgr, controller.Options{
 		DefaultSyncInterval:     opts.DefaultSyncInterval,
 		MaxConcurrentOperations: opts.MaxConcurrentOperations,
 		Cache:                   isp,
 		Audit:                   rec,
+		Profiles:                profiles,
 	}); err != nil {
 		return nil, fmt.Errorf("setting up the controllers: %w", err)
 	}
@@ -215,6 +220,7 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 		WatchNamespaces:     opts.WatchNamespaces,
 		MultiNamespace:      opts.MultiNamespace,
 		DefaultSyncInterval: opts.DefaultSyncInterval,
+		Profiles:            profiles,
 		UI:                  uiFiles,
 		Version:             version.Version,
 		Log:                 log.WithName("api"),

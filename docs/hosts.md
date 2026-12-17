@@ -86,8 +86,8 @@ Other ways to list:
 
 - `kubectl get mhost -w` keeps the table open and prints hosts as they
   change.
-- `kubectl get meshi` lists accounts and hosts together; `kubectl get
-  cluster-api` lists them with every other Cluster API object.
+- `kubectl get meshi` lists accounts, hosts and OS profiles together;
+  `kubectl get cluster-api` lists them with every other Cluster API object.
 - `kubectl get mhost --show-labels` adds the labels.
 
 ### Host names and server names
@@ -705,15 +705,15 @@ with how many names it found, such as `reverse DNS: 2 names`.
 What the two ISPs keep:
 
 - **Hetzner Robot** keeps the entries for the whole account. meshi
-  reads the account's list once and keeps it; a `set-rdns` on any host
-  of the account makes it read the list again, and no other read of
-  the list runs while the change is sent. If the list read right after
-  the change does not show it, meshi drops the list it keeps, so that
-  the next refresh reads it again. An entry you change in
-  Robot's web interface shows in meshi once meshi builds the account's
-  provider again: after a change of the account or its Secret, or a
-  restart of meshi. An address of the IPv6 prefix, an additional IPv4
-  address or one of a subnet shows only once it has an entry.
+  reads the account's list and keeps it for 10 minutes; a `set-rdns` on
+  any host of the account makes it read the list again, and no other
+  read of the list runs while the change is sent. If the list read right
+  after the change does not show it, or cannot be read, meshi drops what
+  it keeps, so that the next refresh reads the list again. An entry you
+  change in Robot's web interface shows in meshi at the first refresh 10
+  minutes after meshi last read the list. An address of the IPv6 prefix,
+  an additional IPv4 address or one of a subnet shows only once it has
+  an entry.
 - **Hetzner Cloud** always has an entry for the IPv4 address: where
   none was set, its default name, such as
   `static.17.2.0.192.clients.your-server.de`. Removing the entry of
@@ -1066,3 +1066,11 @@ instead of deleting it.
 
 Deleting an account deletes all of its hosts but the archived ones
 ([concepts](concepts.md#ownership-and-deletion)).
+
+## See also
+
+- [ISP accounts](accounts.md): credentials, syncs, SSH inspection.
+- [OS profiles](profiles.md): what a server is to become when its system
+  is installed. meshi installs none yet.
+- [Web UI](ui.md): the hosts page and a host's page.
+- [Troubleshooting](troubleshooting.md): hosts, operations, inspections.

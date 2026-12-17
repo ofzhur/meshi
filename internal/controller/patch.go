@@ -94,6 +94,8 @@ func kindOf(obj client.Object) string {
 		return "meshihost"
 	case *v1alpha1.MeshiAccount:
 		return "meshiaccount"
+	case *v1alpha1.MeshiOSProfile:
+		return "meshiosprofile"
 	}
 	return fmt.Sprintf("%T", obj)
 }

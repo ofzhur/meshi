@@ -195,6 +195,8 @@ func notFoundAt(r *http.Request, ns string) *apiError {
 		return errNotFound("%s not found", hostRef(ns, name))
 	case name != "" && strings.HasPrefix(r.URL.Path, "/api/v1/accounts/"):
 		return errNotFound("%s not found", accountRef(ns, name))
+	case name != "" && strings.HasPrefix(r.URL.Path, "/api/v1/osprofiles/"):
+		return errNotFound("%s not found", osProfileRef(ns, name))
 	}
 	return errNotFound("namespace %s not found", ns)
 }
@@ -278,8 +280,8 @@ func (s *Server) recordCSRFDenied(r *http.Request, code string) {
 	})
 }
 
-// recordRequest records api.write for every write to accounts and hosts
-// by a principal, whatever its outcome, and, with auth.yaml's
+// recordRequest records api.write for every write to accounts, hosts and
+// OS profiles by a principal, whatever its outcome, and, with auth.yaml's
 // audit.reads, api.read for every read. reason is the reason a person
 // gave (an archive's); a failed request has its error's code instead.
 // details are what the handler adds to the event's own (a host action's
@@ -321,8 +323,8 @@ func (s *Server) recordRequest(r *http.Request, p *authz.Principal, start time.T
 }
 
 // targetOf is the object a request to the inventory API is about: the
-// account or host of its path (without a name for a new account); nil
-// for other paths.
+// account, host or OS profile of its path (without a name for a new
+// one); nil for other paths.
 func targetOf(r *http.Request) *audit.Target {
 	var kind string
 	switch p := r.URL.Path; {
@@ -330,6 +332,8 @@ func targetOf(r *http.Request) *audit.Target {
 		kind = "MeshiAccount"
 	case p == "/api/v1/hosts" || strings.HasPrefix(p, "/api/v1/hosts/"):
 		kind = "MeshiHost"
+	case p == "/api/v1/osprofiles" || strings.HasPrefix(p, "/api/v1/osprofiles/"):
+		kind = "MeshiOSProfile"
 	default:
 		return nil
 	}

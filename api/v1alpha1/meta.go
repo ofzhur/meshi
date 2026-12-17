@@ -95,6 +95,9 @@ const (
 	ConditionDescribed = "Described"
 	// ConditionInspected (MeshiHost): an SSH inspection went through.
 	ConditionInspected = "Inspected"
+	// ConditionValid (MeshiOSProfile): meshi's ump takes the profile;
+	// Unknown while the storage whose entries it names cannot be read.
+	ConditionValid = "Valid"
 )
 
 // Secret keys.

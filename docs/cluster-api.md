@@ -54,8 +54,8 @@ once step 2 is done.
   cluster](https://github.com/clastix/kamaji/blob/e3935ec425d6ecdba886ce5224c910591d30a4b0/docs/content/cluster-api/external-cluster.md#L9-L14)).
   Whether Cluster API's `clusterctl move` can move clusters on meshi
   hosts to another management cluster is still open: it moves the
-  objects that belong to a cluster, and meshi's accounts and hosts do
-  not
+  objects that belong to a cluster, and meshi's accounts, hosts and OS
+  profiles do not
   ([clusterctl](https://github.com/kubernetes-sigs/cluster-api/blob/12912d1e072dbe7197eb585ecf1308189e893988/docs/book/src/developer/providers/contracts/clusterctl.md#L490-L512),
   [roadmap](roadmap.md#open-questions)).
 - **clusterctl 1.11 or later.** meshi's release series v0.1 implements
@@ -65,7 +65,8 @@ once step 2 is done.
 - **Outbound HTTPS** from your machine to github.com (clusterctl
   downloads the providers' components), and from the management
   cluster to the ISP APIs (`robot-ws.your-server.de`,
-  `api.hetzner.cloud`) and the image registry (`ghcr.io`).
+  `api.hetzner.cloud`), ump's storage (`ump.zhurko.de`, for the published
+  [OS profiles](profiles.md)) and the image registry (`ghcr.io`).
 - **A Hetzner account with servers**: a Hetzner Cloud project, a
   Hetzner Robot account, or both.
 
@@ -294,8 +295,8 @@ $ clusterctl upgrade apply --infrastructure meshi-system/meshi:v0.2.0
 ```
 
 `clusterctl delete --infrastructure meshi` removes meshi's controllers
-and RBAC, and keeps its namespace and CRDs, so your accounts and hosts
-stay and come back with the next `clusterctl init --infrastructure
+and RBAC, and keeps its namespace and CRDs, so your accounts, hosts and
+OS profiles stay and come back with the next `clusterctl init --infrastructure
 meshi`. `--include-crd` deletes the CRDs and with them every account
 and host, and the sign-in CRDs with every user, role binding and
 session; `--include-namespace` deletes `meshi-system` and with it the

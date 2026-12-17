@@ -39,6 +39,7 @@ The fields that answer most questions:
 | MeshiHost | `status.lastOperation` | the last operation: action, state, message, who, when |
 | MeshiHost | `status.inspection` | the recorded host key, the last inspection, its error |
 | MeshiHost | `status.conditions` `Listed`, `Described`, `Inspected` | whether the last listing had the server, whether its details and its inspection went through |
+| MeshiOSProfile | `status.conditions` `Valid` | whether ump takes the profile, and why not |
 
 ```console
 $ kubectl -n default get macct robot-main \
@@ -74,8 +75,8 @@ every replica: read all of them, or the audit log.
 
 The **audit log** is in the same output, one JSON line per event from
 the logger `audit`: sign-ins and their failures, changes to users,
-bindings and sessions, and every change to accounts and hosts, with who
-made it and the `requestID` that error pages show
+bindings and sessions, and every change to accounts, hosts and OS
+profiles, with who made it and the `requestID` that error pages show
 ([security](security.md#the-audit-log)):
 
 ```console
@@ -406,10 +407,9 @@ no interval makes a whole listing fit, and some hosts keep showing
 
 ### A reverse DNS entry does not show
 
-- **Set in Robot's web interface.** meshi reads a Robot account's
-  entries once and keeps them until a `set-rdns` on a host of the
-  account, a change of the account or its Secret, or a restart of
-  meshi. Any of these makes the next refresh show the entry.
+- **Set in Robot's web interface.** meshi keeps a Robot account's
+  entries for 10 minutes after it read them. Refresh the host once they
+  have passed: the entry shows.
 - **Set with `set-rdns` on Hetzner Cloud, and the message ends with
   `the provider does not show it yet`, or for a removal with `the
   provider still shows <name> for it: a refresh reads the entries
@@ -425,7 +425,8 @@ no interval makes a whole listing fit, and some hosts keep showing
   entry in Robot if it is still the old one.
 - **The refresh's message says `reading the reverse DNS failed`.** The
   entries shown are those read before; the message has the ISP's
-  error. The next refresh tries again.
+  error. Refresh the host again: for a Robot account meshi asks Robot
+  again at the first refresh a minute after the failure.
 - **`PTR not read yet: refresh the host`.** The host was not refreshed
   since meshi reads reverse DNS (hosts that existed at the upgrade):
   refresh it. An archived host cannot be refreshed and shows no such
@@ -691,6 +692,77 @@ the system UUID from `/sys/class/dmi/id`, whose files
 | One field is missing, as root | The maker left a placeholder there (`To Be Filled By O.E.M.`, `Default string`, `Not Specified`, `System Serial Number`, `0123456789`, a UUID of zeros or Fs), which meshi leaves out. | Nothing: the firmware has no value for it. |
 | No `dmi` at all after a recent inspection (`firmware` is there) | The server's firmware has no SMBIOS tables (some virtual and ARM machines), or every value was a placeholder. | Nothing. |
 
+## OS profiles
+
+### The published profiles do not show
+
+The page **OS profiles** says above the list what went wrong, and so
+does `error` of `GET /api/v1/osprofile-catalogue`. meshi reads the list
+from ump's storage, `https://ump.zhurko.de/dl` unless `ump.storage` says
+otherwise. It asks again a minute after a failure at the earliest, when
+someone looks.
+
+| What you see | Cause | Fix |
+|---|---|---|
+| `no such host`, `connection refused`, `did not answer in time` | meshi's pod does not reach the storage: a NetworkPolicy, a firewall, no internet, a wrong name | Let meshi out to the storage ([network policy](helm.md#network-policy)); behind an outbound proxy give meshi's container `HTTPS_PROXY`; or set `ump.storage` to a mirror it reaches ([the storage](profiles.md#the-storage)) |
+| `certificate signed by unknown authority` | the storage, or a proxy in between, has a certificate meshi's image does not trust | Give the mirror a certificate of a public authority |
+| `HTTP 500`, or another status | the storage answers with an error | Open `<storage>/profiles/index.json` yourself |
+| an error that says the index is none, or too large | the address answers with something else, such as an HTML page | Set `ump.storage` to the folder that holds `profiles/` |
+| "this is the built-in list of this meshi's ump" | the storage has no `profiles/index.json` (`404` or `403`) | Nothing, if you expect it; a mirror needs the file for a list of its own |
+| The list is old | meshi keeps it for an hour | Wait, or restart meshi |
+| A profile says "this meshi's ump does not know ..." | the storage is newer than your meshi | Upgrade meshi ([what still works](profiles.md#a-storage-newer-than-meshi)) |
+| The profile you look for is not in the first list | meshi does not offer it itself | Open **Other published profiles** |
+
+meshi does not start with a `--ump-storage` that is no `http` or `https`
+URL, or that holds an `@` (a user or a password), a `?` or a `#`: the
+pod's log names the flag and what is wrong. It does not repeat a URL with
+an `@`.
+
+### A profile is not valid
+
+```console
+$ kubectl get mosp web -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'
+```
+
+| Reason | Cause | Fix |
+|---|---|---|
+| `Invalid` | ump does not take the profile; the message says what is wrong, often with the line: a field ump does not know, a key that is there twice, a layout it cannot build, an entry the storage does not have | Correct the text. **Check** in the UI says what ump thinks before you save |
+| `Invalid`, `... gave no key` | the keys of a user are only `local`, which means nothing in meshi | Use `ump`, the SSH key of the host's account, or a whole public key line ([keys of users](profiles.md#keys-of-users)) |
+| `Invalid`, with `meshi has no SSH agent`, `meshi reads no files` or `meshi has no named keys` | a key reference that works on ump's command line only | Write the whole public key line |
+| `Invalid`, with `is not the profile's name` | the text has a `name:` other than the object's | Leave `name:` out |
+| `Invalid`, with `takes no YAML aliases`, `at most 65536 bytes` or a word on the `target` of a disk layout | the profile is beyond what meshi reads, though ump's command line takes it | Write the entry out, or make it shorter ([limits](profiles.md#limits)) |
+| `StorageUnavailable` (`Valid` is `Unknown`), with the storage's error | the profile names entries of the storage, and the storage does not answer | As above; meshi tries again every minute. Or write the entries out in the profile |
+| `StorageUnavailable`, with `entries that this meshi's ump cannot read` | the storage is newer than your meshi: one of its files of named entries holds something meshi's ump does not know. On a mirror, the file may be broken as well, or beyond what meshi reads: 256 KiB, YAML aliases, a repeated key | Upgrade meshi; or write the entries out in the profile; or correct the mirror's file |
+| No condition, or the UI stays at `checking…` | the profile is in a namespace meshi does not watch, or no meshi is the leader | See `--watch-namespaces`, and the log of the leader |
+
+### meshi does not stay up after an upgrade
+
+The log ends with `failed to wait for meshiosprofile caches to sync`,
+two minutes after each start. meshi cannot read objects of the kind
+`MeshiOSProfile`, for one of two reasons:
+
+- **The CRD is missing.** With `crds.install: false`, the chart leaves
+  the CRDs to you. Apply `files/crds/*.yaml` of the chart's version
+  ([CRDs and new fields](install.md#crds-and-new-fields)). This fails
+  when it is missing:
+
+  ```console
+  $ kubectl get crd meshiosprofiles.infrastructure.cluster.x-k8s.io
+  ```
+- **meshi may not read them.** With `rbac.create: false`, or with Roles
+  of your own, the rights are yours to add
+  ([rights](helm.md#rights)). The log then has lines with `is
+  forbidden` before, and this says `no`:
+
+  ```console
+  $ kubectl auth can-i list meshiosprofiles.infrastructure.cluster.x-k8s.io \
+      --all-namespaces --as=system:serviceaccount:meshi-system:meshi
+  ```
+
+  The user after `--as` is the ServiceAccount of meshi's pod. With
+  `watchNamespaces`, ask for each of them (`--namespace infra`) instead of
+  `--all-namespaces`.
+
 ## API and UI
 
 ### The UI does not sign in
@@ -824,6 +896,7 @@ addresses: replace them with made-up ones. Report security problems as
 - [ISP accounts](accounts.md): credentials, rate limits, SSH
   inspection.
 - [Hosts](hosts.md): phases, operations, deleting hosts.
+- [OS profiles](profiles.md): the storage, keys, the check.
 - [Authentication](authentication.md#troubleshooting): every sign-in
   failure and API answer, and the [runbooks](authentication.md#runbooks).
 - [Security](security.md): tokens, sessions, the audit log, RBAC, host

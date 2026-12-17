@@ -440,14 +440,27 @@ func (s *Server) checkAccountSecret(ctx context.Context, p *problems, field, ns,
 	return nil
 }
 
-// checkSystemNamespace adds a problem when a new account would be in
+// checkNewNamespace checks the namespace of a new object (what: "the
+// account", "the profile"): a name, one that meshi watches, and not
+// meshi's own (checkSystemNamespace).
+func (s *Server) checkNewNamespace(p *problems, ns, what string) {
+	for _, msg := range validation.IsDNS1123Label(ns) {
+		p.add("namespace", "%q is not a namespace name: %s", ns, msg)
+	}
+	if w := s.opts.WatchNamespaces; len(w) > 0 && !slices.Contains(w, ns) {
+		p.add("namespace", "meshi does not watch namespace %q (it watches %s)", ns, strings.Join(w, ", "))
+	}
+	s.checkSystemNamespace(p, ns, what)
+}
+
+// checkSystemNamespace adds a problem when a new object would be in
 // meshi's own namespace while sign-in sessions are on: that namespace
 // holds the users' credentials and the session keyring, and whoever
 // writes accounts must not get near them. Accounts that are there already
 // keep working (meshi logs a warning that names them).
-func (s *Server) checkSystemNamespace(p *problems, ns string) {
+func (s *Server) checkSystemNamespace(p *problems, ns, what string) {
 	if sys := s.opts.SystemNamespace; sys != "" && ns == sys && s.site.Load().publicURL != "" {
-		p.add("namespace", "%q is meshi's own namespace, which holds its sign-in data while sign-in sessions are on (publicURL); create the account in another namespace", ns)
+		p.add("namespace", "%q is meshi's own namespace, which holds its sign-in data while sign-in sessions are on (publicURL); create %s in another namespace", ns, what)
 	}
 }
 
@@ -517,13 +530,7 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 		return err
 	}
 	var p problems
-	for _, msg := range validation.IsDNS1123Label(in.Namespace) {
-		p.add("namespace", "%q is not a namespace name: %s", in.Namespace, msg)
-	}
-	if w := s.opts.WatchNamespaces; len(w) > 0 && !slices.Contains(w, in.Namespace) {
-		p.add("namespace", "meshi does not watch namespace %q (it watches %s)", in.Namespace, strings.Join(w, ", "))
-	}
-	s.checkSystemNamespace(&p, in.Namespace)
+	s.checkNewNamespace(&p, in.Namespace, "the account")
 	switch {
 	case in.Name == "":
 		p.add("name", "is required")

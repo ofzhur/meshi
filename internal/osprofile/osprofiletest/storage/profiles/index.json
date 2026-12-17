@@ -1,0 +1,26 @@
+{
+  "profiles": [
+    {
+      "name": "freebsd-15.1",
+      "os": "freebsd-15.1",
+      "family": "freebsd",
+      "archs": ["amd64", "arm64"],
+      "description": "FreeBSD 15.1 on every disk as one ZFS pool; the sudo user ump with your keys, no root over SSH; ICMP and SSH open, nothing else."
+    },
+    {
+      "name": "archlinux",
+      "os": "archlinux",
+      "family": "image",
+      "archs": ["amd64"],
+      "description": "Arch Linux (rolling, current packages from the mirrors) on every disk as one linear volume group; the sudo user ump with your keys, no root over SSH; ICMP and SSH open, nothing else."
+    },
+    {
+      "name": "ubuntu-24.04",
+      "os": "ubuntu-24.04",
+      "family": "image",
+      "archs": ["amd64", "arm64"],
+      "description": "Ubuntu 24.04 on every disk as one linear volume group; the sudo user ump with your keys, no root over SSH; ICMP and SSH open, nothing else."
+    }
+  ],
+  "sets": ["layouts.yaml", "firewalls.yaml", "networks.yaml", "users.yaml", "userdata.yaml"]
+}

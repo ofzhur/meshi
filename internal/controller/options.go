@@ -28,6 +28,7 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/audit"
 	"github.com/ofzhur/meshi/internal/inspect"
 	"github.com/ofzhur/meshi/internal/ispclient"
+	"github.com/ofzhur/meshi/internal/osprofile"
 )
 
 // The RBAC the controllers need (config/rbac, via make generate).
@@ -37,6 +38,8 @@ import (
 // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshiaccounts/finalizers,verbs=update
 // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshihosts,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshihosts/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshiosprofiles,verbs=get;list;watch
+// +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshiosprofiles/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
@@ -135,8 +138,8 @@ type Options struct {
 	// DefaultMaxConcurrentSyncs when 0.
 	MaxConcurrentSyncs int
 	// Cache builds the accounts' ump providers; nil: one reading Secrets
-	// through the manager's API reader. Both reconcilers should share it
-	// (Setup does).
+	// through the manager's API reader. The sync worker and the host
+	// controller should share it (Setup does).
 	Cache *ispclient.Cache
 	// Clock tells the time; nil: the system's.
 	Clock Clock
@@ -146,6 +149,9 @@ type Options struct {
 	// events operation.succeeded, operation.failed and
 	// operation.cancelled); nil records nothing.
 	Audit audit.Recorder
+	// Profiles reads ump's storage for the checks of the OS profiles;
+	// nil: a cache on ump's own storage.
+	Profiles *osprofile.Cache
 }
 
 // withDefaults fills in what is unset; the Cache from mgr when nil.
@@ -168,20 +174,26 @@ func (o Options) withDefaults(mgr ctrl.Manager) Options {
 	if o.Audit == nil {
 		o.Audit = audit.NopRecorder{}
 	}
+	if o.Profiles == nil {
+		o.Profiles = osprofile.New(osprofile.Options{})
+	}
 	if o.Cache == nil && mgr != nil {
 		o.Cache = ispclient.New(mgr.GetAPIReader(), ispclient.Options{Logger: mgr.GetLogger().WithName("ispclient")})
 	}
 	return o
 }
 
-// Setup registers both reconcilers with the manager, sharing one
+// Setup registers the reconcilers with the manager, sharing one
 // ispclient.Cache (opts.Cache, or a new one).
 func Setup(mgr ctrl.Manager, opts Options) error {
 	opts = opts.withDefaults(mgr)
 	if err := (&AccountReconciler{}).SetupWithManager(mgr, opts); err != nil {
 		return err
 	}
-	return (&HostReconciler{}).SetupWithManager(mgr, opts)
+	if err := (&HostReconciler{}).SetupWithManager(mgr, opts); err != nil {
+		return err
+	}
+	return (&OSProfileReconciler{}).SetupWithManager(mgr, opts)
 }
 
 // indexHosts registers IndexHostAccount; a registration that is already

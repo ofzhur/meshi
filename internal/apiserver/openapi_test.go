@@ -282,7 +282,7 @@ func permissionNames() []string {
 
 func TestOpenAPISchemas(t *testing.T) {
 	doc, raw := loadOpenAPI(t)
-	for _, name := range []string{"Host", "HostDetail", "Hardware", "Disk", "HostDMI", "HostBMC", "Account", "AccountSSH", "AccountCreate", "AccountPatch", "HostPatch", "PriceInput", "Price", "HostArchive", "HistoryEntry", "ArchiveRequest", "Action", "SetRDNSParams", "PTRRecord", "Operation", "Summary", "HostCounts", "Info", "InfoAuth", "PrincipalInfo", "ProviderType", "Error"} {
+	for _, name := range []string{"Host", "HostDetail", "Hardware", "Disk", "HostDMI", "HostBMC", "Account", "AccountSSH", "AccountCreate", "AccountPatch", "HostPatch", "PriceInput", "Price", "HostArchive", "HistoryEntry", "ArchiveRequest", "Action", "SetRDNSParams", "PTRRecord", "OSProfile", "OSProfileValid", "OSProfileList", "OSProfileCreate", "OSProfilePatch", "OSProfileCatalogue", "PublishedProfile", "PublishedProfileFile", "Operation", "Summary", "HostCounts", "Info", "InfoAuth", "PrincipalInfo", "ProviderType", "Error"} {
 		if doc.Components.Schemas[name] == nil {
 			t.Errorf("schema %s is missing", name)
 		}
@@ -375,6 +375,19 @@ func TestOpenAPISchemas(t *testing.T) {
 	if props, got := schemaProperties(t, raw, "AccountSSH"), jsonFields(t, AccountSSH{}); !slices.Equal(sorted(props), sorted(got)) {
 		t.Errorf("schema AccountSSH names %v, the API sends %v", props, got)
 	}
+	// The OS profiles, field for field in both directions.
+	for name, v := range map[string]any{
+		"OSProfile":            OSProfile{},
+		"OSProfileValid":       OSProfileValid{},
+		"OSProfileList":        OSProfileList{},
+		"OSProfileCatalogue":   OSProfileCatalogue{},
+		"PublishedProfile":     PublishedProfile{},
+		"PublishedProfileFile": PublishedProfileFile{},
+	} {
+		if props, got := schemaProperties(t, raw, name), jsonFields(t, v); !slices.Equal(sorted(props), sorted(got)) {
+			t.Errorf("schema %s names %v, the API sends %v", name, props, got)
+		}
+	}
 	// The bodies the API reads, field for field in both directions: a
 	// field the document names and the API refuses is as wrong as one
 	// the API takes and the document leaves out.
@@ -386,6 +399,8 @@ func TestOpenAPISchemas(t *testing.T) {
 		"AccountCreate":   accountCreate{},
 		"AccountPatch":    accountPatch{},
 		"InspectionInput": inspectionInput{},
+		"OSProfileCreate": osProfileCreate{},
+		"OSProfilePatch":  osProfilePatch{},
 	} {
 		props := schemaProperties(t, raw, name)
 		got := jsonFields(t, v)

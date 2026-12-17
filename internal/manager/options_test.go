@@ -46,7 +46,7 @@ func TestFlagsAll(t *testing.T) {
 		"--api-bind-address=127.0.0.1:9080", "--health-probe-bind-address=:9081", "--metrics-bind-address=0",
 		"--leader-elect", "--leader-election-namespace=meshi-system", "--watch-namespaces= team-a,team-b,,team-a ",
 		"--default-namespace=team-b", "--multi-namespace", "--default-sync-interval=30m", "--max-concurrent-operations=8",
-		"--auth-mode=none", "--tokens-dir=/run/tokens", "--ui-dir=/srv/ui",
+		"--auth-mode=none", "--tokens-dir=/run/tokens", "--ui-dir=/srv/ui", "--ump-storage=https://mirror.example.com/dl",
 	).Complete()
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +55,7 @@ func TestFlagsAll(t *testing.T) {
 		APIBindAddress: "127.0.0.1:9080", HealthProbeBindAddress: ":9081", MetricsBindAddress: "0",
 		LeaderElect: true, LeaderElectionNamespace: "meshi-system", WatchNamespaces: []string{"team-a", "team-b"},
 		DefaultNamespace: "team-b", MultiNamespace: true, DefaultSyncInterval: 30 * time.Minute, MaxConcurrentOperations: 8,
-		AuthMode: "none", TokensDir: "/run/tokens", UIDir: "/srv/ui",
+		AuthMode: "none", TokensDir: "/run/tokens", UIDir: "/srv/ui", UmpStorage: "https://mirror.example.com/dl",
 	}
 	if !reflect.DeepEqual(o, want) {
 		t.Errorf("flags:\n got %+v\nwant %+v", o, want)
@@ -104,6 +104,45 @@ func TestOptionsRefused(t *testing.T) {
 	_, err := parse(t, "--auth-mode=x", "--max-concurrent-operations=-2").Complete()
 	if err == nil || !strings.Contains(err.Error(), "--auth-mode") || !strings.Contains(err.Error(), "--max-concurrent-operations") {
 		t.Errorf("two problems: %v", err)
+	}
+}
+
+// TestUmpStorage: the storage's URL has no credentials, and a refused one
+// shows none of them.
+func TestUmpStorage(t *testing.T) {
+	for _, ok := range []string{"", "https://mirror.example.com/dl", "http://192.0.2.10:8080"} {
+		o, err := parse(t, "--ump-storage="+ok).Complete()
+		if err != nil || o.UmpStorage != ok {
+			t.Errorf("%q: %q, %v", ok, o.UmpStorage, err)
+		}
+	}
+	const user, password = "mirror-user", "mirror-password"
+	for url, want := range map[string]string{
+		"mirror.example.com/dl":                                           "is not an http or https URL",
+		"ftp://mirror.example.com/dl":                                     "is not an http or https URL",
+		"https:///dl":                                                     "names no host",
+		"https://mirror.example.com/dl?token=" + password:                 "has a query or a fragment",
+		"https://mirror.example.com/dl#" + password:                       "has a query or a fragment",
+		"https://" + user + "@mirror.example.com/dl":                      "holds an @",
+		"https://" + user + ":" + password + "@mirror.example.com/dl":     "holds an @",
+		"https://" + user + ":" + password + "@mirror.example.com:abc/dl": "holds an @",
+		// a password that is not escaped moves into the port, the path,
+		// the query or the fragment
+		"https://" + user + ":" + password + "/x@mirror.example.com/dl":   "holds an @",
+		"https://" + user + ":" + password + "#x@mirror.example.com/dl":   "holds an @",
+		"https://" + user + ":" + password + "?x@mirror.example.com/dl":   "holds an @",
+		"https://" + user + ":12345/" + password + "@mirror.example.com/": "holds an @",
+		"https://" + user + ":12345#" + password + "@mirror.example.com/": "holds an @",
+		"https://mirror.example.com:" + password + "/dl":                  "not a URL",
+	} {
+		_, err := parse(t, "--ump-storage="+url).Complete()
+		if err == nil || !strings.Contains(err.Error(), "--ump-storage: ") || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", url, err, want)
+			continue
+		}
+		if strings.Contains(err.Error(), user) || strings.Contains(err.Error(), password) {
+			t.Errorf("%s: the message shows the credentials: %v", url, err)
+		}
 	}
 }
 

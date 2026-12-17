@@ -1,0 +1,22 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# Named disk layouts for the profiles' disks field.
+layouts:
+  lvm-linear:
+    description: every disk in one volume group, root as one linear volume over all of them; the first disk carries the boot partitions
+    parts:
+      - {type: slice, target: [first], size: 1M, filesystem: bios}
+      - {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+      - {type: slice, target: [first], size: 1G, filesystem: ext4, mountpoint: /boot}
+      - {type: slice, target: [".*"], size: rest, filesystem: lvm, vg: vg0}
+      - {type: lvm, vg: vg0, name: root, size: rest, filesystem: ext4, mountpoint: /}
+
+  zfs:
+    description: FreeBSD, every disk in one ZFS pool, striped; the first disk carries the boot partitions and swap
+    parts:
+      - {type: slice, target: [first], size: 512K, filesystem: bios}
+      - {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+      - {type: slice, target: [first], size: 2G, filesystem: swap}
+      - {type: zfs, target: [".*"], size: rest, name: zroot, mountpoint: /}

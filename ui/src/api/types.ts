@@ -371,8 +371,8 @@ export interface Info {
   namespaces: string[];
   /**
    * The UI shows namespaces: meshi runs with --multi-namespace, watches
-   * several namespaces, or the accounts and hosts the principal reads are
-   * in several. False: all it sees is in one namespace.
+   * several namespaces, or the accounts, hosts and OS profiles the
+   * principal reads are in several. False: all it sees is in one namespace.
    */
   multiNamespace: boolean;
   /** No permission that changes anything, in any namespace. */
@@ -595,6 +595,85 @@ export interface HostList {
 
 export interface AccountList {
   items: Account[];
+}
+
+/** Where an OS profile comes from: ump's storage, or a MeshiOSProfile of your own. */
+export type ProfileSource = 'published' | 'own';
+
+/** What names an OS profile: its source and its name (an own one in the namespace of the host). */
+export interface ProfileRef {
+  profileSource: ProfileSource;
+  profile: string;
+}
+
+/** What meshi's last check said of a profile: the condition Valid. */
+export interface OSProfileValid {
+  status: 'True' | 'False' | 'Unknown';
+  /** Valid, Invalid or StorageUnavailable; "" before the first check. */
+  reason: string;
+  message: string;
+}
+
+/** An OS profile of your own (a MeshiOSProfile). */
+export interface OSProfile {
+  source: 'own';
+  namespace: string;
+  name: string;
+  yaml: string;
+  os: string;
+  family: string;
+  /** The architectures ump's storage has the OS for; [] when not known. */
+  archs: string[];
+  description: string;
+  valid: OSProfileValid;
+  /** The check was of this YAML. */
+  checked: boolean;
+}
+
+export interface OSProfileList {
+  items: OSProfile[];
+}
+
+export interface OSProfileCreate {
+  namespace?: string;
+  name: string;
+  yaml: string;
+}
+
+/** A profile ump's storage publishes, as its index lists it. */
+export interface PublishedProfile {
+  source: 'published';
+  name: string;
+  os: string;
+  family: string;
+  archs: string[];
+  description: string;
+  /** meshi offers it itself. */
+  offered: boolean;
+  /** Why this meshi's ump cannot install it, as far as the index tells; "" when nothing is known. */
+  problem: string;
+}
+
+/** GET /api/v1/osprofile-catalogue: the published profiles, the offered ones first. */
+export interface OSProfileCatalogue {
+  storage: string;
+  /** The storage has no index: this is the list meshi's ump was built with. */
+  builtin: boolean;
+  /** When the list was read; null when it never was. */
+  fetchedAt: string | null;
+  /** Why the last reading failed; profiles is then the list read before, or []. */
+  error: string;
+  profiles: PublishedProfile[];
+}
+
+/** GET /api/v1/osprofile-catalogue/{name}: a published profile's file as the storage has it. */
+export interface PublishedProfileFile {
+  source: 'published';
+  name: string;
+  /** "" when this meshi's ump cannot read it. */
+  yaml: string;
+  /** Why this meshi's ump cannot read or install it; "" when it can. */
+  problem: string;
 }
 
 export interface InspectionInput {

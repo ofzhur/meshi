@@ -8,9 +8,10 @@ info:
   version: v1
   summary: The inventory of servers that ISP accounts hold, for CAPSHI (the Cluster API infrastructure provider meshi), and who may use it.
   description: |
-    A JSON view of the MeshiAccount and MeshiHost custom resources: anything
-    the inventory routes show is in them, anything they change is a change
-    to them. The routes under `/auth`, `/api/v1/auth`, `/api/v1/session`,
+    A JSON view of the MeshiAccount, MeshiHost and MeshiOSProfile custom
+    resources: anything the inventory routes show is in them (but the
+    published OS profiles, which meshi reads from ump's storage), anything
+    they change is a change to them. The routes under `/auth`, `/api/v1/auth`, `/api/v1/session`,
     `/api/v1/sessions`, `/api/v1/users`, `/api/v1/rolebindings`,
     `/api/v1/roles` and `/api/v1/identity-providers` sign people in and
     manage who may do what; they are served while auth.yaml sets
@@ -37,8 +38,8 @@ info:
     per namespace; `user-admin` holds `access.read` and `access.manage` in
     all namespaces only. A path with a namespace needs the permission
     there; other paths need it in some namespace, and the handler checks
-    the rest (`hosts.force` for a forced action, `accounts.write` in a new
-    account's namespace). Lists, the summary and the event stream hold only
+    the rest (`hosts.force` for a forced action, `accounts.write` in the
+    namespace of a new account or OS profile). Lists, the summary and the event stream hold only
     the namespaces where the principal holds `inventory.read`. An object in
     a namespace the principal cannot read answers 404, as if it did not
     exist; a change it may not make in a namespace it reads answers 403
@@ -74,6 +75,8 @@ tags:
     description: ISP accounts (MeshiAccount).
   - name: hosts
     description: Servers of the accounts (MeshiHost).
+  - name: osprofiles
+    description: OS profiles, ump's published ones and your own (MeshiOSProfile).
   - name: events
     description: Live changes.
   - name: sign-in
@@ -823,6 +826,227 @@ paths:
           $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/Internal"
+  /api/v1/osprofiles:
+    get:
+      operationId: listOSProfiles
+      tags: [osprofiles]
+      summary: The OS profiles of your own, sorted by namespace and name.
+      description: |
+        The MeshiOSProfiles of the namespaces where the caller holds
+        `inventory.read`, each whole: its YAML with its userdata.
+      x-meshi-permission: inventory.read
+      parameters:
+        - $ref: "#/components/parameters/NamespaceQuery"
+      responses:
+        "200":
+          description: The profiles.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OSProfileList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/Internal"
+    post:
+      operationId: createOSProfile
+      tags: [osprofiles]
+      summary: Add an OS profile of your own.
+      description: |
+        Needs `accounts.write` in the profile's namespace (404 when the
+        caller cannot read it, 403 when it reads it only). The YAML is
+        checked before it is stored, as far as that goes without ump's
+        storage: what ump's parser and its Validate refuse, YAML aliases,
+        repeated keys and targets of a disk layout that are long or repeat
+        a lot, a `name` in the YAML that is not the profile's, and a key of
+        one of its users that means nothing in meshi (`agent`, a file, a
+        named key) are 422, with the message of ump or meshi. Whether the
+        storage has the entries the profile names shows in `valid` once
+        meshi has checked it. 422 as well: a namespace meshi does not watch,
+        and, while sign-in sessions are on, meshi's own namespace.
+
+        With `dryRun=true` nothing is stored and no `api.write` audit event
+        is recorded: the answer is 200 with the profile as it would be,
+        checked with the storage's entries too, or the error the write
+        would get.
+      x-meshi-permission: accounts.write
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      parameters:
+        - $ref: "#/components/parameters/DryRun"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OSProfileCreate"
+      responses:
+        "200":
+          description: With `dryRun=true`, the checked profile; nothing was stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OSProfile"
+        "201":
+          description: The profile was created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OSProfile"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /api/v1/osprofiles/{namespace}/{name}:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Name"
+    get:
+      operationId: getOSProfile
+      tags: [osprofiles]
+      summary: One OS profile of your own.
+      x-meshi-permission: inventory.read
+      responses:
+        "200":
+          description: The profile.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OSProfile"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/Internal"
+    patch:
+      operationId: patchOSProfile
+      tags: [osprofiles]
+      summary: Replace the YAML of an OS profile of your own.
+      description: |
+        The YAML is checked as in create, and `dryRun=true` checks the
+        change without storing it. Of two changes at once the later one
+        stays; 409 when the profile keeps changing.
+      x-meshi-permission: accounts.write
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      parameters:
+        - $ref: "#/components/parameters/DryRun"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OSProfilePatch"
+      responses:
+        "200":
+          description: The changed profile; with `dryRun=true`, the checked one, and nothing was stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OSProfile"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        "500":
+          $ref: "#/components/responses/Internal"
+    delete:
+      operationId: deleteOSProfile
+      tags: [osprofiles]
+      summary: Delete an OS profile of your own.
+      x-meshi-permission: accounts.write
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      responses:
+        "204":
+          description: The profile was deleted.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /api/v1/osprofile-catalogue:
+    get:
+      operationId: getOSProfileCatalogue
+      tags: [osprofiles]
+      summary: The OS profiles ump's storage publishes.
+      description: |
+        The storage is `--ump-storage`. meshi keeps its list for an hour,
+        and after a failure asks again a minute later at the earliest. The
+        answer is 200 also when the storage cannot be read: `error` then
+        says why, and `profiles` is the list read before, or empty. The
+        profiles meshi offers come first, in its order.
+      x-meshi-permission: inventory.read
+      responses:
+        "200":
+          description: The published profiles.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OSProfileCatalogue"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/osprofile-catalogue/{name}:
+    parameters:
+      - $ref: "#/components/parameters/Name"
+    get:
+      operationId: getPublishedProfile
+      tags: [osprofiles]
+      summary: The file of a published OS profile.
+      description: |
+        As the storage has it, its comments included. 404 for a name the
+        catalogue does not list, or whose file the storage does not have;
+        503 (code unavailable) when the storage cannot be read.
+      x-meshi-permission: inventory.read
+      responses:
+        "200":
+          description: The profile's file.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublishedProfileFile"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StorageUnavailable"
   /api/v1/events:
     get:
       operationId: streamEvents
@@ -2010,6 +2234,16 @@ components:
       description: Only this namespace; all the caller reads when left out.
       schema:
         type: string
+    DryRun:
+      name: dryRun
+      in: query
+      description: |
+        `true` checks the write and stores nothing. Any other value than
+        `true` and `false` is 400.
+      schema:
+        type: string
+        enum: ["true", "false"]
+        default: "false"
     ObjectName:
       name: name
       in: path
@@ -2206,6 +2440,12 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
+    StorageUnavailable:
+      description: ump's storage cannot be read (code unavailable), with the storage's error.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
     SignInStep:
       description: The next step; with `done` the session cookie is set, otherwise the step cookie.
       headers:
@@ -2390,7 +2630,7 @@ components:
           type: array
           description: |
             The namespaces the caller reads, sorted: with inventory.read in
-            all namespaces, those with accounts or hosts and the default one;
+            all namespaces, those with accounts, hosts or OS profiles and the default one;
             else those it holds inventory.read in.
           items:
             type: string
@@ -2398,7 +2638,7 @@ components:
           type: boolean
           description: |
             The UI shows namespaces: meshi runs with --multi-namespace, watches
-            more than one namespace, or accounts or hosts are in more than one
+            more than one namespace, or accounts, hosts or OS profiles are in more than one
             of the namespaces the caller reads (inventory.read); the others do
             not count. False: everything the caller sees is in one namespace.
             It changes nothing the API takes or answers.
@@ -3873,6 +4113,156 @@ components:
           oneOf:
             - $ref: "#/components/schemas/InspectionInput"
             - type: "null"
+    OSProfile:
+      type: object
+      description: |
+        A MeshiOSProfile: an OS profile of your own. `os`, `family`, `archs`,
+        `description` and `valid` are what meshi's last check found, and
+        `checked` says that it was of this YAML. `source` and `name` name the
+        profile among the published ones and those of its namespace.
+      required: [source, namespace, name, yaml, os, family, archs, description, valid, checked]
+      properties:
+        source:
+          type: string
+          enum: [own]
+        namespace:
+          type: string
+        name:
+          type: string
+        yaml:
+          type: string
+          description: The profile as ump writes it.
+        os:
+          type: string
+          description: The operating system, such as `ubuntu-26.04`; "" before the first check.
+        family:
+          type: string
+          description: The kind of system, `image`, `nixos` or `freebsd`.
+        archs:
+          type: array
+          description: The architectures (`amd64`, `arm64`) the storage's catalogue names for the OS; [] when it names none or could not be read.
+          items:
+            type: string
+        description:
+          type: string
+          description: The first line of the profile's description.
+        valid:
+          $ref: "#/components/schemas/OSProfileValid"
+        checked:
+          type: boolean
+          description: meshi has checked this YAML; false for a moment after a write.
+    OSProfileValid:
+      type: object
+      description: |
+        Whether ump takes the profile. True (`Valid`); False (`Invalid`,
+        with the message of ump or meshi); Unknown while the entries it
+        names cannot be checked (`StorageUnavailable`: the storage does not
+        answer, or has entries this meshi's ump does not know), and without
+        a reason before the first check.
+      required: [status, reason, message]
+      properties:
+        status:
+          type: string
+          enum: ["True", "False", Unknown]
+        reason:
+          type: string
+          enum: [Valid, Invalid, StorageUnavailable, ""]
+        message:
+          type: string
+    OSProfileList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/OSProfile"
+    OSProfileCreate:
+      type: object
+      additionalProperties: false
+      required: [name, yaml]
+      properties:
+        namespace:
+          type: string
+          description: The default namespace when left out.
+        name:
+          type: string
+          description: A DNS-1123 subdomain, and not `layouts`, `firewalls`, `networks`, `users` or `userdata`.
+        yaml:
+          type: string
+          maxLength: 65536
+          description: The profile as ump writes it, at most 65536 bytes. Its `name` is left out or the profile's.
+    OSProfilePatch:
+      type: object
+      additionalProperties: false
+      required: [yaml]
+      properties:
+        yaml:
+          type: string
+          maxLength: 65536
+          description: The new YAML, as in create; it replaces the old one whole.
+    PublishedProfile:
+      type: object
+      description: A profile of the storage's catalogue.
+      required: [source, name, os, family, archs, description, offered, problem]
+      properties:
+        source:
+          type: string
+          enum: [published]
+        name:
+          type: string
+        os:
+          type: string
+        family:
+          type: string
+          description: The kind of system, `image`, `nixos` or `freebsd`; a newer storage may name another.
+        archs:
+          type: array
+          items:
+            type: string
+        description:
+          type: string
+        offered:
+          type: boolean
+          description: meshi offers the profile itself. The others are ump's, and may be used as well.
+        problem:
+          type: string
+          description: Why this meshi's ump cannot install it, as far as the catalogue tells; "" when nothing is known.
+    OSProfileCatalogue:
+      type: object
+      required: [storage, builtin, fetchedAt, error, profiles]
+      properties:
+        storage:
+          type: string
+          description: The base URL of ump's storage.
+          example: https://ump.zhurko.de/dl
+        builtin:
+          type: boolean
+          description: The storage has no index, and the list is the one meshi's ump was built with.
+        fetchedAt:
+          $ref: "#/components/schemas/NullableTime"
+        error:
+          type: string
+          description: Why the last reading of the storage failed; "" when it did not.
+        profiles:
+          type: array
+          items:
+            $ref: "#/components/schemas/PublishedProfile"
+    PublishedProfileFile:
+      type: object
+      required: [source, name, yaml, problem]
+      properties:
+        source:
+          type: string
+          enum: [published]
+        name:
+          type: string
+        yaml:
+          type: string
+          description: The file as the storage has it; "" when meshi's ump cannot read it, or when it is beyond what meshi reads (65536 bytes, no YAML aliases, no repeated keys).
+        problem:
+          type: string
+          description: Why meshi cannot read the profile or its ump cannot install it; "" when it can.
     ProviderField:
       type: object
       required: [key, label, help, secret, required, default, choices]

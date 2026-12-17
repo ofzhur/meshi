@@ -36,6 +36,8 @@ import (
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/auth/audit"
 	"github.com/ofzhur/meshi/internal/fakehetzner"
+	"github.com/ofzhur/meshi/internal/osprofile"
+	"github.com/ofzhur/meshi/internal/osprofile/osprofiletest"
 )
 
 // The envtest suite runs both reconcilers in a manager against a real
@@ -55,11 +57,13 @@ type testSuite struct {
 	done   chan error
 	// audit holds the audit events of the suite's manager.
 	audit *audit.MemoryRecorder
+	// storage is the fake ump storage the suite's manager reads.
+	storage *httptest.Server
 }
 
-// labelDirect marks the hosts the suite's manager does not see (its
-// cache leaves them out): a test drives a host controller of its own on
-// them, called directly (directHost).
+// labelDirect marks the hosts and OS profiles the suite's manager does
+// not see (its cache leaves them out): a test drives a controller of its
+// own on them, called directly (directHost, directProfiles).
 const labelDirect = "meshi-test/direct"
 
 func TestMain(m *testing.M) {
@@ -116,7 +120,7 @@ func startSuite() (*testSuite, error) {
 		_ = env.Stop()
 		return nil, err
 	}
-	if s.c, err = client.New(cfg, client.Options{Scheme: scheme}); err != nil {
+	if s.c, err = client.NewWithWatch(cfg, client.Options{Scheme: scheme}); err != nil {
 		return fail(err)
 	}
 	skip := true
@@ -130,7 +134,10 @@ func startSuite() (*testSuite, error) {
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: "0",
 		Controller:             config.Controller{SkipNameValidation: &skip},
-		Cache:                  cache.Options{ByObject: map[client.Object]cache.ByObject{&v1alpha1.MeshiHost{}: {Label: notDirect}}},
+		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
+			&v1alpha1.MeshiHost{}:      {Label: notDirect},
+			&v1alpha1.MeshiOSProfile{}: {Label: notDirect},
+		}},
 	})
 	if err != nil {
 		return fail(err)
@@ -138,7 +145,11 @@ func startSuite() (*testSuite, error) {
 	// set-rdns waits for Hetzner Cloud's change a short while only; set
 	// before the controllers run
 	ptrSettle, ptrPoll = 3*time.Second, 200*time.Millisecond
-	if err := Setup(mgr, Options{DefaultSyncInterval: time.Hour, MaxConcurrentOperations: 6, Audit: s.audit}); err != nil {
+	storage := httptest.NewServer(osprofiletest.New())
+	s.storage = storage
+	profiles := osprofile.New(osprofile.Options{URL: storage.URL})
+	if err := Setup(mgr, Options{DefaultSyncInterval: time.Hour, MaxConcurrentOperations: 6, Audit: s.audit, Profiles: profiles}); err != nil {
+		storage.Close()
 		return fail(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -157,6 +168,7 @@ func (s *testSuite) stop() {
 	case <-time.After(30 * time.Second):
 		fmt.Fprintln(os.Stderr, "the manager did not stop in time")
 	}
+	s.storage.Close()
 	if err := s.env.Stop(); err != nil {
 		fmt.Fprintln(os.Stderr, "stopping envtest:", err)
 	}

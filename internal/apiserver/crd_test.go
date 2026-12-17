@@ -22,6 +22,8 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/osprofile"
+	"github.com/ofzhur/meshi/internal/osprofile/osprofiletest"
 )
 
 // The API checks what it writes so that Kubernetes never refuses it: a
@@ -377,6 +379,91 @@ func TestChecksAgreeWithTheCRDs(t *testing.T) {
 				t.Errorf("%s: Kubernetes refuses it with %v", tt.name, err)
 			}
 		}
+	})
+
+	// A profile's YAML: the CRD counts characters, the API bytes, so the
+	// API takes nothing Kubernetes refuses. Its name is any object's, but
+	// for the names of ump's files of named entries.
+	t.Run("OS profiles", func(t *testing.T) {
+		const base = "os: debian-13\ndisks: lvm-linear\nusers: [ump]\n#"
+		for _, tt := range []struct {
+			what, name, yaml string
+			api, crd         bool
+		}{
+			{"a profile", "web", base, true, true},
+			{"a dotted name", "ubuntu-24.04", base, true, true},
+			{"65536 bytes", "web", base + strings.Repeat("x", v1alpha1.MaxOSProfileYAML-len(base)), true, true},
+			{"65537 bytes", "web", base + strings.Repeat("x", v1alpha1.MaxOSProfileYAML+1-len(base)), false, false},
+			{"65536 characters of more bytes", "web", base + strings.Repeat("é", v1alpha1.MaxOSProfileYAML-len(base)), false, true},
+			{"no YAML", "web", "", false, false},
+			{"a name with capitals", "Web", base, false, false},
+			{"a name with an underscore", "a_b", base, false, false},
+			{"a name of 253 characters", subdomain(253), base, true, true},
+			{"a name of 254 characters", subdomain(254), base, false, false},
+			{"a file of named entries", "users", base, false, true},
+		} {
+			var p problems
+			checkOSProfileYAML(&p, tt.name, tt.yaml)
+			apiOK := len(p) == 0 && osprofile.CheckName(tt.name) == nil
+			if apiOK != tt.api {
+				t.Errorf("%s: the API takes it: %v, want %v (%v)", tt.what, apiOK, tt.api, p)
+			}
+			err := c.Create(ctx, &v1alpha1.MeshiOSProfile{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: tt.name}, Spec: v1alpha1.MeshiOSProfileSpec{YAML: tt.yaml}}, client.DryRunAll)
+			if (err == nil) != tt.crd {
+				t.Errorf("%s: Kubernetes takes it: %v, want %v (%v)", tt.what, err == nil, tt.crd, err)
+			}
+		}
+	})
+
+	t.Run("OS profiles through the API", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "admin"), adminToken)
+		opts := Options{Client: c, TokensDir: dir, DefaultNamespace: namespace, Version: "v0.1.0-test"}
+		withStorage(t, osprofiletest.New())(&opts)
+		srv, err := New(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := &testEnv{t: t, srv: srv, client: c, handler: srv.Handler(), dir: dir}
+		at := "/api/v1/osprofiles/" + namespace + "/web"
+
+		// a check stores nothing
+		rec := e.admin(http.MethodPost, "/api/v1/osprofiles?dryRun=true", map[string]any{"name": "web", "yaml": webProfile})
+		expectStatus(t, rec, http.StatusOK)
+		if p := decode[OSProfile](t, rec); p.Valid.Status != "True" || !p.Checked {
+			t.Errorf("checked %+v", p)
+		}
+		expectStatus(t, e.admin(http.MethodGet, at, nil), http.StatusNotFound)
+
+		expectStatus(t, e.admin(http.MethodPost, "/api/v1/osprofiles", map[string]any{"name": "web", "yaml": webProfile}), http.StatusCreated)
+		expectError(t, e.admin(http.MethodPost, "/api/v1/osprofiles?dryRun=true", map[string]any{"name": "web", "yaml": webProfile}), http.StatusConflict, CodeConflict)
+		changed := strings.Replace(webProfile, "ubuntu-24.04", "archlinux", 1)
+		rec = e.admin(http.MethodPatch, at+"?dryRun=true", map[string]any{"yaml": changed})
+		expectStatus(t, rec, http.StatusOK)
+		if p := decode[OSProfile](t, rec); p.OS != "archlinux" || p.YAML != changed {
+			t.Errorf("checked change %+v", p)
+		}
+		if got := e.getOSProfile(namespace, "web"); got.Spec.YAML != webProfile || got.Generation != 1 {
+			t.Errorf("a check changed the profile: generation %d, %q", got.Generation, got.Spec.YAML)
+		}
+
+		// a checked profile is unchecked once its YAML changes
+		p := e.getOSProfile(namespace, "web")
+		p.Status.ObservedGeneration = p.Generation
+		p.Status.Conditions = []metav1.Condition{condition(v1alpha1.ConditionValid, metav1.ConditionTrue, osprofile.ReasonValid, "")}
+		if err := c.Status().Update(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+		if got := decode[OSProfile](t, e.admin(http.MethodGet, at, nil)); !got.Checked {
+			t.Errorf("not checked: %+v", got)
+		}
+		rec = e.admin(http.MethodPatch, at, map[string]any{"yaml": changed})
+		expectStatus(t, rec, http.StatusOK)
+		if got := decode[OSProfile](t, rec); got.Checked || got.YAML != changed {
+			t.Errorf("changed %+v", got)
+		}
+		expectStatus(t, e.admin(http.MethodDelete, at, nil), http.StatusNoContent)
+		expectStatus(t, e.admin(http.MethodGet, at, nil), http.StatusNotFound)
 	})
 }
 
