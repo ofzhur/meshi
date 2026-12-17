@@ -15,7 +15,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -116,14 +115,7 @@ func TestInspectionPassword(t *testing.T) {
 	s.waitAddress(t, ns, name)
 	setOptIn := func(on bool) {
 		t.Helper()
-		acct, err := s.getAccount(ns, "cloud-main")
-		if err != nil {
-			t.Fatal(err)
-		}
-		acct.Spec.Inspection.PasswordToNewHostKey = on
-		if err := s.c.Update(context.Background(), acct); err != nil {
-			t.Fatal(err)
-		}
+		s.changeAccount(t, ns, "cloud-main", func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection.PasswordToNewHostKey = on })
 	}
 
 	// No host key recorded: the password is not sent, nobody is dialed.
@@ -259,14 +251,7 @@ func TestInspectionKeyAndPassword(t *testing.T) {
 	}
 
 	// A key the server refuses: the password follows, to the recorded key.
-	acct, err := s.getAccount(ns, "cloud-main")
-	if err != nil {
-		t.Fatal(err)
-	}
-	acct.Spec.Inspection.SSHKeyRef.Name = "other-key"
-	if err := s.c.Update(context.Background(), acct); err != nil {
-		t.Fatal(err)
-	}
+	s.changeAccount(t, ns, "cloud-main", func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection.SSHKeyRef.Name = "other-key" })
 	n := len(sshd.Attempts())
 	req = s.requestOperation(t, ns, name, v1alpha1.ActionInspect, false)
 	h = s.waitOperation(t, ns, name, req)
@@ -308,14 +293,9 @@ func TestInspectionKeyAndPassword(t *testing.T) {
 
 	// A password Secret that meshi writes for itself is refused before
 	// any login, as a key Secret is.
-	var sec corev1.Secret
-	if err := s.c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: "inspection-password"}, &sec); err != nil {
-		t.Fatal(err)
-	}
-	sec.Labels = map[string]string{secrets.LabelSystemSecret: secrets.SystemSecretValue}
-	if err := s.c.Update(context.Background(), &sec); err != nil {
-		t.Fatal(err)
-	}
+	s.changeSecret(t, ns, "inspection-password", func(sec *corev1.Secret) {
+		sec.Labels = map[string]string{secrets.LabelSystemSecret: secrets.SystemSecretValue}
+	})
 	n = len(sshd.Attempts())
 	req = s.requestOperation(t, ns, name, v1alpha1.ActionInspect, false)
 	h = s.waitOperation(t, ns, name, req)
@@ -332,14 +312,9 @@ func TestInspectionKeyAndPassword(t *testing.T) {
 	// Nor does an account's ISP credentials Secret (a Robot user's holds
 	// a password): its value would go in clear to every server.
 	s.cloudAccount(t, ns, "cloud-other", []fakehetzner.CloudServer{}, nil)
-	acct, err = s.getAccount(ns, "cloud-main")
-	if err != nil {
-		t.Fatal(err)
-	}
-	acct.Spec.Inspection.PasswordRef.Name = "cloud-other-credentials"
-	if err := s.c.Update(context.Background(), acct); err != nil {
-		t.Fatal(err)
-	}
+	s.changeAccount(t, ns, "cloud-main", func(a *v1alpha1.MeshiAccount) {
+		a.Spec.Inspection.PasswordRef.Name = "cloud-other-credentials"
+	})
 	req = s.requestOperation(t, ns, name, v1alpha1.ActionInspect, false)
 	h = s.waitOperation(t, ns, name, req)
 	if op := h.Status.LastOperation; op.State != v1alpha1.OperationFailed || !strings.Contains(op.Message, "holds the ISP credentials of account cloud-other") {

@@ -57,10 +57,7 @@ func (s *testSuite) keySecret(t *testing.T, ns, name string, data map[string][]b
 		}
 		return
 	}
-	sec.Labels, sec.Data = labels, data
-	if err := s.c.Update(ctx, &sec); err != nil {
-		t.Fatalf("updating secret %s: %v", name, err)
-	}
+	s.changeSecret(t, ns, name, func(sec *corev1.Secret) { sec.Labels, sec.Data = labels, data })
 }
 
 // annotateKey sets the account's ssh-key annotation, as the API does
@@ -183,15 +180,10 @@ func TestAccountSSHStatus(t *testing.T) {
 		}
 	}
 	// Without a key Secret, no status.ssh.
-	acct, err = s.getAccount(ns, "robot-main")
-	if err != nil {
-		t.Fatal(err)
-	}
 	s.secret(t, ns, "robot-main-root-password", map[string]string{v1alpha1.SSHPassword: "pw-right-4Ht8Zr1Nm6Q"})
-	acct.Spec.Inspection = &v1alpha1.InspectionSpec{PasswordRef: &v1alpha1.SecretReference{Name: "robot-main-root-password"}}
-	if err := s.c.Update(context.Background(), acct); err != nil {
-		t.Fatal(err)
-	}
+	s.changeAccount(t, ns, "robot-main", func(a *v1alpha1.MeshiAccount) {
+		a.Spec.Inspection = &v1alpha1.InspectionSpec{PasswordRef: &v1alpha1.SecretReference{Name: "robot-main-root-password"}}
+	})
 	s.waitSSH(t, ns, "robot-main", nil)
 }
 
@@ -237,15 +229,8 @@ func TestAccountSSHStatusMessages(t *testing.T) {
 		{"passphrase-key", "the ssh-privatekey of secret passphrase-key is protected by a passphrase; meshi needs a key without one"},
 		{"meshi-keyring", "secret meshi-keyring is one meshi writes for itself (label meshi.zhurko.de/system-secret); an account cannot use it"},
 	} {
-		acct, err := s.getAccount(ns, "robot-main")
-		if err != nil {
-			t.Fatal(err)
-		}
-		acct.Spec.Inspection.SSHKeyRef.Name = tt.secret
-		if err := s.c.Update(context.Background(), acct); err != nil {
-			t.Fatal(err)
-		}
-		acct = s.waitSSH(t, ns, "robot-main", &v1alpha1.AccountSSH{Message: tt.message})
+		s.changeAccount(t, ns, "robot-main", func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection.SSHKeyRef.Name = tt.secret })
+		acct := s.waitSSH(t, ns, "robot-main", &v1alpha1.AccountSSH{Message: tt.message})
 		b, err := json.Marshal(acct)
 		if err != nil {
 			t.Fatal(err)
@@ -256,27 +241,13 @@ func TestAccountSSHStatusMessages(t *testing.T) {
 	}
 	// A Secret that comes later shows at the next reconcile: here, when
 	// the account is resumed.
-	acct, err := s.getAccount(ns, "robot-main")
-	if err != nil {
-		t.Fatal(err)
-	}
-	acct.Spec.Inspection.SSHKeyRef.Name = "later-key"
-	if err := s.c.Update(context.Background(), acct); err != nil {
-		t.Fatal(err)
-	}
+	s.changeAccount(t, ns, "robot-main", func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection.SSHKeyRef.Name = "later-key" })
 	s.waitSSH(t, ns, "robot-main", &v1alpha1.AccountSSH{Message: "secret later-key is not there"})
 	if robot.TotalRequests() != 0 {
 		t.Errorf("a paused account made %d requests", robot.TotalRequests())
 	}
 	s.keySecret(t, ns, "later-key", map[string][]byte{v1alpha1.SSHPrivateKey: priv}, nil)
-	acct, err = s.getAccount(ns, "robot-main")
-	if err != nil {
-		t.Fatal(err)
-	}
-	acct.Spec.Paused = false
-	if err := s.c.Update(context.Background(), acct); err != nil {
-		t.Fatal(err)
-	}
+	s.changeAccount(t, ns, "robot-main", func(a *v1alpha1.MeshiAccount) { a.Spec.Paused = false })
 	s.waitSSH(t, ns, "robot-main", sshOf(pub, ns, "robot-main", false))
 }
 
