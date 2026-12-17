@@ -230,8 +230,23 @@ type response struct {
 	status metav1.Status // when the body is one
 }
 
-// raw sends a request that the client would not.
+// raw sends a request that the client would not. Like the client it asks
+// again while the API server is not ready for a kind that it has just been
+// given (429).
 func (h *harness) raw(method, path, contentType, body string) response {
+	h.Helper()
+	r := h.rawOnce(method, path, contentType, body)
+	for range 30 {
+		if r.code != http.StatusTooManyRequests {
+			break
+		}
+		time.Sleep(time.Second)
+		r = h.rawOnce(method, path, contentType, body)
+	}
+	return r
+}
+
+func (h *harness) rawOnce(method, path, contentType, body string) response {
 	h.Helper()
 	hc, err := rest.HTTPClientFor(h.cfg)
 	h.must(err)
