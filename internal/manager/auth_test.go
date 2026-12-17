@@ -41,6 +41,7 @@ import (
 	"github.com/ofzhur/meshi/internal/fakehetzner"
 	"github.com/ofzhur/meshi/internal/secrets"
 	"github.com/ofzhur/meshi/internal/testenv"
+	"github.com/ofzhur/meshi/internal/testport"
 )
 
 // fakeSource is a ConfigSource the test sets.
@@ -272,9 +273,9 @@ func startAuthMeshi(t *testing.T, cfg *rest.Config, body string, edit func(*Opti
 	if err := os.WriteFile(filepath.Join(tokens, "admin"), []byte(authAdminToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	apiAddr := freeAddr(t)
+	apiAddr := testport.Addr(t)
 	m := &authMeshi{
-		t: t, api: "http://" + apiAddr, health: "http://" + freeAddr(t),
+		t: t, api: "http://" + apiAddr, health: "http://" + testport.Addr(t),
 		logs: &syncBuffer{}, audit: &syncBuffer{}, config: filepath.Join(t.TempDir(), "auth.yaml"),
 	}
 	m.writeConfig(body)
@@ -785,7 +786,7 @@ func TestAuthModeNone(t *testing.T) {
 	if err := os.WriteFile(authConfig, []byte("apiVersion: auth.meshi.zhurko.de/v1alpha1\nkind: AuthConfig\ntrustedProxies: [127.0.0.1]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	apiAddr, healthAddr := freeAddr(t), freeAddr(t)
+	apiAddr, healthAddr := testport.Addr(t), testport.Addr(t)
 	opts := DefaultOptions()
 	opts.APIBindAddress = apiAddr
 	opts.HealthProbeBindAddress = healthAddr

@@ -197,6 +197,7 @@ internal/authtest/      end-to-end tests of sign-in: the real manager on envtest
 internal/sqlstore/      meshi's objects in SQLite, behind the Kubernetes client (no setting uses it yet)
 internal/inprocess/     a Kubernetes client configuration whose requests a handler in this process answers
 internal/testenv/       the store of the tests: envtest or SQLite
+internal/testport/      ports for the programs that tests start
 ui/                     web UI (Vite, React, TypeScript), embedded with go:embed (ui/embed.go)
 hack/devserver/         local stack: envtest API server + fakes + meshi, for `make dev` and e2e
 hack/authconfig/        checks the auth.yaml the chart renders with meshi's own loader

@@ -17,7 +17,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -40,6 +39,7 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/local/password"
 	"github.com/ofzhur/meshi/internal/auth/local/totp"
 	"github.com/ofzhur/meshi/internal/manager"
+	"github.com/ofzhur/meshi/internal/testport"
 )
 
 func TestVersionLess(t *testing.T) {
@@ -649,15 +649,13 @@ func TestServeAuthAll(t *testing.T) {
 	if _, err := envtestAssets(repo); err != nil {
 		t.Skipf("no envtest binaries: %v", err)
 	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	_, port, err := net.SplitHostPort(testport.Addr(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	port := l.Addr().(*net.TCPAddr).Port
-	_ = l.Close()
 
 	var stdout, stderr syncBuffer
-	cfg, code := parseFlags([]string{"--auth=all", "--port", strconv.Itoa(port), "--auth-idle-timeout=45s"}, &stderr)
+	cfg, code := parseFlags([]string{"--auth=all", "--port", port, "--auth-idle-timeout=45s"}, &stderr)
 	if code != -1 {
 		t.Fatalf("flags: %d %s", code, stderr.String())
 	}

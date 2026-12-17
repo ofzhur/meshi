@@ -320,6 +320,11 @@ stores is there too: `CreateNamespace` (SQLite has none to create),
 with the reason. Use it only where the database has nothing to test:
 installing CRDs while meshi runs is the one case today.
 
+A test that starts meshi on a port of its own takes the address from
+`testport.Addr` (`internal/testport`). A port that the system chose for a
+listener and that was closed again can be another program's by the time
+meshi listens on it.
+
 After a change of the types or their markers, `TestObjectVersion` in
 `internal/sqlstore` fails until you have decided whether [the version of
 the objects](design.md#versions) goes up; its message says what to do.
