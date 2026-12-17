@@ -15,7 +15,7 @@ const ROBOT = '/hosts/default/robot-main-2345678';
 const ROBOT_API = '/api/v1/hosts/default/robot-main-2345678';
 const ID = '5555555555555555';
 
-/** An operation of several steps at its second step of five; no action has several steps yet, so the tests make one. */
+/** An operation at its second step of five, with made-up steps: what the strip shows does not depend on the action. */
 function steps(over: Partial<Operation> = {}): Operation {
   return {
     id: ID,

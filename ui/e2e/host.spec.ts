@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect, test } from '@playwright/test';
+import { ADMIN_TOKEN } from './env';
 import { filterHosts, hostLinks, monthlyEuros, openFirstHost, openHost, settled, signIn, unpriced } from './helpers';
 
 // Operations run against the fake Hetzner APIs in the background.
@@ -191,6 +192,40 @@ test('a reverse DNS entry is set, shown and removed', async ({ page }) => {
   await expect(op).toHaveAttribute('data-state', 'Succeeded', { timeout: OPERATION_TIMEOUT });
   await expect(ipv6).toHaveCount(0);
   await expect(ipv4).toContainText(original);
+});
+
+test('an acquisition through the rescue system asks for the typed name', async ({ page, request }) => {
+  // It is not asked for: nothing answers SSH at the dev server's hosts.
+  const host = { namespace: 'default', name: 'robot-demo-2345603' };
+  const account = '/api/v1/accounts/default/robot-demo';
+  const headers = { Authorization: `Bearer ${ADMIN_TOKEN}` };
+  const item = page.getByRole('menuitem', { name: /^Acquire through rescue…/ });
+
+  // The account has no SSH key: the item says so.
+  await openHost(page, host);
+  await page.getByTestId('danger-menu').click();
+  await expect(item).toBeDisabled();
+  await expect(item).toContainText('The account has no SSH key');
+
+  expect((await request.patch(account, { headers, data: { inspection: {} } })).ok()).toBe(true);
+  try {
+    await page.reload();
+    await page.getByTestId('danger-menu').click();
+    await expect(item).toBeEnabled();
+    await item.click();
+    const dialog = page.getByRole('dialog', { name: /^Acquire .* through the rescue system\?$/ });
+    await expect(dialog).toContainText('Whatever runs on the server stops');
+    const confirm = dialog.getByRole('button', { name: 'Acquire through rescue' });
+    await expect(confirm).toBeDisabled();
+    await dialog.getByRole('textbox').fill(host.name.slice(0, -1));
+    await expect(confirm).toBeDisabled();
+    await dialog.getByRole('textbox').fill(host.name);
+    await expect(confirm).toBeEnabled();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialog).toBeHidden();
+  } finally {
+    expect((await request.patch(account, { headers, data: { inspection: null } })).ok()).toBe(true);
+  }
 });
 
 test('a server left alone is Held: neither archived nor deleted, and only Release… ends it', async ({ page }) => {

@@ -23,6 +23,7 @@ export const HOST_ACTIONS = [
   'refresh',
   'inspect',
   'acquire',
+  'acquire-rescue',
   'accept',
   'power-on',
   'power-off',
@@ -285,6 +286,8 @@ export interface AcquisitionRecord {
   result: 'Acquired' | 'RuledOut' | 'Failed' | '';
   message: string;
   operationID: string;
+  /** Where it read the hardware: in the system the server runs, or in the ISP's rescue system; "" for a record that does not say. */
+  via: 'running' | 'rescue' | '';
   by: string;
   at: string | null;
   /** The checks of the last acquisition that logged in. */
@@ -401,7 +404,11 @@ export interface AccountInspection {
   sshKeySecret: string;
   /** Whether the account has a password to log in with; the password itself is never in an answer. */
   passwordSet: boolean;
-  /** Whether the password may go to a server whose host key no inspection has recorded yet. */
+  /**
+   * Whether the password may go to a server whose host key no inspection
+   * has recorded yet; and whether the first host key of a Hetzner Cloud
+   * rescue system is trusted.
+   */
   passwordToNewHostKey: boolean;
   user: string;
   port: number;
@@ -419,6 +426,17 @@ export interface AccountSSH {
   generated: boolean;
   /** Why meshi cannot use the key; "" when it can. */
   message: string;
+}
+
+/** A public key meshi registered at the ISP for a rescue system: its fingerprints, never the key. */
+export interface KeyAtISP {
+  /** The legacy MD5 form, "0f:d0:...", by which Hetzner knows the key. */
+  fingerprintMD5: string;
+  /** "SHA256:..."; "" when unknown. */
+  fingerprintSHA256: string;
+  /** The key's name there: meshi-<namespace>-<account>. */
+  name: string;
+  registeredAt: string | null;
 }
 
 export interface AccountAcquisition {
@@ -448,6 +466,8 @@ export interface Account {
    * without a key. Never the private half.
    */
   ssh: AccountSSH | null;
+  /** The keys meshi registered at the ISP, oldest first; they stay there after the account has another. */
+  keysAtISP: KeyAtISP[];
   ready: boolean;
   synced: boolean;
   message: string;
@@ -854,6 +874,8 @@ export interface HostPatch {
 export interface ActionRequest {
   action: HostAction;
   force?: boolean;
+  /** The host's object name, typed by whoever asks: acquire-rescue needs it. */
+  confirm?: string;
   /** The action's parameters: set-rdns takes ip and name (empty removes the entry), accept a note, hold one that may be left out; the others none. */
   params?: Record<string, string>;
 }

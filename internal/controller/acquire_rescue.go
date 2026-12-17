@@ -1,0 +1,273 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/ofzhur/ump/pkg/install"
+	"golang.org/x/crypto/ssh"
+
+	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/inspect"
+	"github.com/ofzhur/meshi/internal/sshkey"
+)
+
+// This file holds acquire-rescue (docs/design.md, "Acquisition through the
+// rescue system"): the acquisition of a host whose system does not let
+// meshi in, or that runs none. A person asks for it, never meshi. The way
+// into the rescue system and back is rescue.go's.
+
+// acquireRescueCode is acquire-rescue's code. enter-rescue and boot-back
+// resume from their own records: what may have gone out to the provider is
+// recorded before it does, and is not sent again unless the server shows
+// that it did nothing.
+var acquireRescueCode = actionCode{
+	steps: map[string]stepCode{
+		v1alpha1.StepCheck:       {resume: resumeRepeat, run: checkRescue},
+		v1alpha1.StepEnterRescue: {resume: resumeOwn, run: enterRescue},
+		v1alpha1.StepCollect:     {resume: resumeRepeat, run: collectInRescue},
+		v1alpha1.StepLeaveRescue: {resume: resumeRepeat, run: leaveRescue},
+		v1alpha1.StepBootBack:    {resume: resumeOwn, run: bootBack},
+	},
+	cleanupSteps: map[string]stepCode{
+		v1alpha1.StepLeaveRescue: {
+			resume: resumeRepeat, run: leaveRescue,
+			leaves: "the rescue system may still be armed, and the server may still run it",
+		},
+		v1alpha1.StepBootBack: {
+			resume: resumeOwn, run: bootBack,
+			leaves: "the server may still run the rescue system, or be on although it was off",
+		},
+	},
+	cleanup: func(op *v1alpha1.OperationStatus) []string {
+		cp, err := readRescueAcquisition(op.Checkpoint)
+		if err != nil {
+			// steps that cannot read it either say so
+			return []string{v1alpha1.StepLeaveRescue, v1alpha1.StepBootBack}
+		}
+		return cp.cleanup()
+	},
+}
+
+// checkpointReserve is how much of a checkpoint what the server says of
+// its hardware leaves free, for what the steps after it record.
+const checkpointReserve = 2 << 10
+
+// rescueAcquisition is acquire-rescue's checkpoint. It holds no secret.
+type rescueAcquisition struct {
+	// Key is the SHA256 fingerprint of the account's key as check read it:
+	// the rescue system is armed with that key, and no other logs in.
+	Key string `json:"key,omitempty"`
+	rescueRecord
+	// Expected is the hardware the provider names, where check asked for
+	// it (no refresh had written it to status.acquisition).
+	Expected *v1alpha1.HostHardware `json:"expected,omitempty"`
+	// Hardware and Readings are what collect read.
+	Hardware *v1alpha1.HostHardware `json:"hardware,omitempty"`
+	Readings *inspect.Readings      `json:"readings,omitempty"`
+}
+
+// readRescueAcquisition reads a checkpoint; "" is an empty one.
+func readRescueAcquisition(raw string) (*rescueAcquisition, error) {
+	cp := &rescueAcquisition{}
+	if raw == "" {
+		return cp, nil
+	}
+	if err := json.Unmarshal([]byte(raw), cp); err != nil {
+		return nil, fmt.Errorf("the operation's checkpoint cannot be read: %w", err)
+	}
+	return cp, nil
+}
+
+func (cp *rescueAcquisition) String() string {
+	raw, _ := json.Marshal(cp) // plain data, which always encodes
+	return string(raw)
+}
+
+// trip is the part of a step's run that is about the rescue system.
+func (cp *rescueAcquisition) trip(s *stepRun) *rescueTrip {
+	return &rescueTrip{s: s, rec: &cp.rescueRecord, checkpoint: cp.String}
+}
+
+// resumeRescue reads the checkpoint of a step after check.
+func resumeRescue(s *stepRun) (*rescueAcquisition, *rescueTrip, error) {
+	cp, err := readRescueAcquisition(s.checkpoint())
+	if err != nil {
+		return nil, nil, err
+	}
+	if cp.Rescue == nil {
+		return nil, nil, errors.New("the operation's checkpoint does not say how far it went")
+	}
+	return cp, cp.trip(s), nil
+}
+
+// errKeyChanged is why a step does not go on with another key than the
+// rescue system was armed with.
+var errKeyChanged = errors.New("the account's key changed during the operation")
+
+// key reads the account's key again, and refuses another than check read.
+func (cp *rescueAcquisition) key(ctx context.Context, s *stepRun) (ssh.Signer, sshkey.Public, error) {
+	signer, info, err := sshkey.Load(ctx, s.r.APIReader, s.account)
+	switch {
+	case err != nil:
+		return nil, sshkey.Public{}, err
+	case info.Public.SHA256 != cp.Key:
+		return nil, sshkey.Public{}, errKeyChanged
+	}
+	return signer, info.Public, nil
+}
+
+// checkRescue refuses what cannot work, as the API does before the
+// request, and reads what the later steps need: the account's key, the
+// server's power, and the hardware the provider names where no refresh
+// recorded it. Nothing is changed.
+func checkRescue(ctx context.Context, s *stepRun) stepOutcome {
+	h, acct := s.host, s.account
+	if v1alpha1.ComputePhase(h) == v1alpha1.HostMissing {
+		return stepFailed(fmt.Errorf("account %s does not list server %s", acct.Name, h.Spec.ServerID))
+	}
+	if problem := v1alpha1.RescueProblem(h, acct); problem != "" {
+		return stepFailed(errors.New(problem))
+	}
+	cp := &rescueAcquisition{}
+	signer, info, err := sshkey.Load(ctx, s.r.APIReader, acct)
+	if err != nil {
+		return stepFailed(err)
+	}
+	cp.Key = info.Public.SHA256
+	if err := cp.trip(s).begin(ctx, signer, info.Public); err != nil {
+		return stepFailed(err)
+	}
+	if rec := h.Status.Acquisition; rec == nil || rec.Expected == nil {
+		if cp.Expected, err = s.r.askExpected(ctx, h, acct); err != nil {
+			return stepFailed(err)
+		}
+	}
+	return stepNext(v1alpha1.StepEnterRescue).with(cp.String(), "the power is "+string(cp.Power)+"; arming the rescue system next")
+}
+
+func enterRescue(ctx context.Context, s *stepRun) stepOutcome {
+	cp, trip, err := resumeRescue(s)
+	if err != nil {
+		return stepFailed(err)
+	}
+	signer, pub, err := cp.key(ctx, s)
+	if err != nil {
+		return stepFailed(err)
+	}
+	if out, in := trip.enter(ctx, signer, pub); !in {
+		return out
+	}
+	return stepNext(v1alpha1.StepCollect).with(cp.String(), "")
+}
+
+// collectInRescue logs in to the rescue system as root, with the account's
+// key only and to the host key the entry pinned only, and reads the
+// hardware as acquire does on the running system.
+func collectInRescue(ctx context.Context, s *stepRun) stepOutcome {
+	cp, _, err := resumeRescue(s)
+	if err != nil {
+		return stepFailed(err)
+	}
+	signer, _, err := cp.key(ctx, s)
+	if err != nil {
+		return stepFailed(err)
+	}
+	target, err := cp.Rescue.RescueTarget(signer)
+	if err != nil {
+		return stepFailed(err)
+	}
+	target.Dial = s.r.Options.Dial
+	s.progress(ctx, "reading the hardware in the rescue system")
+	c, err := install.Dial(ctx, target)
+	if err != nil {
+		return stepFailed(fmt.Errorf("logging in to the rescue system: %w", quoting(err)))
+	}
+	defer c.Close()
+	res, err := inspect.Collect(ctx, c, inspect.ModeAcquire)
+	if err != nil {
+		return stepFailed(quoting(err))
+	}
+	hw := res.Hardware.DeepCopy()
+	hw.Source, hw.CollectedAt = v1alpha1.HardwareSourceSSH, ptrTime(s.r.now())
+	cp.Hardware, cp.Readings = hw, &res.Readings
+	checkpoint := cp.String()
+	if most := MaxCheckpoint - checkpointReserve; len(checkpoint) > most {
+		return stepFailed(fmt.Errorf("the server's answer describes more hardware than meshi keeps while an operation runs (%d bytes, at most %d)", len(checkpoint), most))
+	}
+	return stepNext(v1alpha1.StepLeaveRescue).with(checkpoint, "read the hardware: "+oneLine(hardwareSummary(hw)))
+}
+
+// quoting is an error that may quote the server, on one line.
+func quoting(err error) error {
+	return &loginError{err: err, msg: oneLine(err.Error())}
+}
+
+func leaveRescue(ctx context.Context, s *stepRun) stepOutcome {
+	cp, trip, err := resumeRescue(s)
+	if err != nil {
+		return stepFailed(err)
+	}
+	if err := trip.leave(ctx); err != nil {
+		return stepFailed(err)
+	}
+	if s.cleaning {
+		return stepDone(outcome{message: "the rescue system is not armed any more"}).with(cp.String(), "")
+	}
+	return stepNext(v1alpha1.StepBootBack).with(cp.String(), "")
+}
+
+// bootBack brings the server back; as the last forward step it ends the
+// operation with what collect read.
+func bootBack(ctx context.Context, s *stepRun) stepOutcome {
+	cp, trip, err := resumeRescue(s)
+	if err != nil {
+		return stepFailed(err)
+	}
+	out := trip.bootBack(ctx)
+	if out.done == nil || s.cleaning {
+		return out
+	}
+	if cp.Hardware == nil || cp.Readings == nil {
+		return stepFailed(errors.New("the operation's checkpoint holds no hardware"))
+	}
+	return stepDone(cp.acquired(s, *out.done))
+}
+
+// acquired is the outcome of an acquire-rescue that went through: what an
+// acquire records of the same readings, and how the server was brought
+// back. The host key recorded of the server's own system stays: the rescue
+// system has another, for that one boot.
+func (cp *rescueAcquisition) acquired(s *stepRun, back outcome) outcome {
+	facts := acquisitionFacts{hw: cp.Hardware, readings: *cp.Readings, expected: cp.Expected}
+	if rec := s.host.Status.Acquisition; rec != nil && rec.Expected != nil {
+		facts.expected = rec.Expected
+	}
+	summary := oneLine(hardwareSummary(cp.Hardware))
+	checks := checkAcquisition(facts)
+	msg := fmt.Sprintf("acquired through the rescue system: %s; %s", summary, back.message)
+	if ruledOut, why := verdict(checks); ruledOut {
+		msg = fmt.Sprintf("ruled out through the rescue system: %s (%s); %s", why, summary, back.message)
+	}
+	return outcome{
+		message: msg,
+		arch:    cp.Hardware.Arch,
+		checks:  checks,
+		mutate: func(h *v1alpha1.MeshiHost) {
+			if back.mutate != nil {
+				back.mutate(h)
+			}
+			in := login{hw: cp.Hardware, hostKey: recordedHostKey(h), summary: summary, at: cp.Hardware.CollectedAt.Time}
+			in.record(h)
+			if rec := acquisitionRecord(h); cp.Expected != nil && rec.Expected == nil {
+				rec.Expected = cp.Expected.DeepCopy()
+			}
+		},
+	}
+}

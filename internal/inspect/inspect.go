@@ -370,6 +370,8 @@ type Target struct {
 	// Mode is what the login runs: ModeInspect (the zero value) or
 	// ModeAcquire.
 	Mode Mode
+	// Dial opens the TCP connection; nil: a net.Dialer.
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // sendsPassword says whether the target's password may go to the server.
@@ -531,8 +533,11 @@ func run(ctx context.Context, t Target) (*Result, error) {
 		},
 	}
 
-	var dialer net.Dialer
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	dial := t.Dial
+	if dial == nil {
+		dial = new(net.Dialer).DialContext
+	}
+	conn, err := dial(ctx, "tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("inspecting %s: connecting: %w", addr, err)
 	}
@@ -563,19 +568,18 @@ func run(ctx context.Context, t Target) (*Result, error) {
 		return nil, logins.fail(addr, "opening a session", err)
 	}
 	defer session.Close()
-	stdout := &limitedBuffer{max: maxOutput}
-	stderr := &limitedBuffer{max: maxStderr}
-	session.Stdin = strings.NewReader(Script)
-	session.Stdout, session.Stderr = stdout, stderr
-	runErr := session.Run(t.Mode.command())
-	if timedOut(ctx, runErr) {
-		return nil, fmt.Errorf("inspecting %s: the %s script did not finish in time (an %s may take %s)", addr, t.Mode.name(), t.Mode.name(), limit)
+	said := ask(t.Mode, func(command string, stdin io.Reader, stdout, stderr io.Writer) error {
+		session.Stdin, session.Stdout, session.Stderr = stdin, stdout, stderr
+		return session.Run(command)
+	})
+	if timedOut(ctx, said.err) {
+		return nil, fmt.Errorf("inspecting %s: %w", addr, notInTime(t.Mode))
 	}
 
-	hw, readings, err := parse(stdout.String())
+	hw, readings, err := parse(said.stdout.String())
 	if err != nil {
-		if runErr != nil {
-			msg := fmt.Sprintf("inspecting %s: running the %s script: %s%s", addr, t.Mode.name(), logins.cause(runErr), logins.stderr(stderr))
+		if said.err != nil {
+			msg := fmt.Sprintf("inspecting %s: running the %s script: %s%s", addr, t.Mode.name(), logins.cause(said.err), logins.stderr(said.stderr))
 			return nil, errors.New(msg + logins.note())
 		}
 		if t.Password != "" {
@@ -593,10 +597,70 @@ func run(ctx context.Context, t Target) (*Result, error) {
 	}
 	// the answer as the parsers read it; Run checks the facts as they
 	// are recorded
-	if t.Password != "" && answerHolds(stdout.String(), t.Password) {
+	if t.Password != "" && answerHolds(said.stdout.String(), t.Password) {
 		return nil, fmt.Errorf("inspecting %s: %w", addr, ErrPasswordInAnswer)
 	}
 	return &Result{Hardware: *hw, HostKey: seen, Readings: readings}, nil
+}
+
+// Session runs commands on a server meshi is logged in to, each with its
+// exit status, as the Client of ump's library (pkg/install) does: a
+// status other than 0 is no error.
+type Session interface {
+	Run(ctx context.Context, command string, stdin io.Reader, stdout, stderr io.Writer) (int, error)
+}
+
+// Collect is the part of an inspection after its login: it runs the
+// commands of mode in a session somebody else logged in (the provider's
+// rescue system) and parses their output, within the mode's time
+// (Timeout, AcquireTimeout; or ctx's deadline when sooner). The result
+// has no host key. The session stays open, for further commands. An error
+// may quote the server.
+func Collect(ctx context.Context, s Session, mode Mode) (*Result, error) {
+	ctx, cancel := context.WithTimeout(ctx, mode.timeout())
+	defer cancel()
+	said := ask(mode, func(command string, stdin io.Reader, stdout, stderr io.Writer) error {
+		status, err := s.Run(ctx, command, stdin, stdout, stderr)
+		if err == nil && status != 0 {
+			err = fmt.Errorf("it ended with exit status %d", status)
+		}
+		return err
+	})
+	if timedOut(ctx, said.err) {
+		return nil, notInTime(mode)
+	}
+	hw, readings, err := parse(said.stdout.String())
+	switch {
+	case err != nil && said.err != nil:
+		msg := strings.TrimSpace(said.stderr.String())
+		if msg != "" {
+			msg = ": " + msg
+		}
+		return nil, fmt.Errorf("running the %s script: %w%s", mode.name(), said.err, msg)
+	case err != nil:
+		return nil, err
+	}
+	return &Result{Hardware: *hw, Readings: readings}, nil
+}
+
+// spoken is what the script wrote, within the limits, and why it did not
+// end well: its output may read all the same.
+type spoken struct {
+	stdout, stderr *limitedBuffer
+	err            error
+}
+
+// ask runs the script of mode with run, which runs a command with its
+// input and outputs.
+func ask(mode Mode, run func(command string, stdin io.Reader, stdout, stderr io.Writer) error) spoken {
+	s := spoken{stdout: &limitedBuffer{max: maxOutput}, stderr: &limitedBuffer{max: maxStderr}}
+	s.err = run(mode.command(), strings.NewReader(Script), s.stdout, s.stderr)
+	return s
+}
+
+// notInTime is the error of a script that ran out of its mode's time.
+func notInTime(mode Mode) error {
+	return fmt.Errorf("the %s script did not finish in time (an %s may take %s)", mode.name(), mode.name(), mode.timeout())
 }
 
 // logins are the ways a target logs in, in order: the key, then the

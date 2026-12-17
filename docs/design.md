@@ -50,7 +50,8 @@ how people sign in and what they may do.
 - **Nothing destructive by itself.** A server that disappears from a
   listing becomes `Missing`; meshi never deletes it, and only a person
   archives or deletes it. Power is never switched by a sync; an SSH
-  inspection only reads.
+  inspection only reads; a server boots into a rescue system only when a
+  person asked for that.
 
 ## Objects
 
@@ -84,7 +85,9 @@ False) and `Synced` (last listing went through), `observedGeneration`
 can do), `ssh` (the public half of the key `sshKeyRef` names, its
 fingerprints, whether meshi made it, or why meshi cannot use it; never
 the private half), `acquisition.enabledSince` (when a sync first brought
-every listed host in line with `spec.acquisition`). The annotation
+every listed host in line with `spec.acquisition`), `keysAtISP` (the
+public keys meshi registered at the ISP for a rescue boot, the last
+`MaxKeysAtISP` = 16; the host controller writes it). The annotation
 `meshi.zhurko.de/ssh-key` (`generated SHA256:...` or `given
 SHA256:...`), which the API writes with each key it puts into
 `<account>-ssh`, says who made that key. The condition reasons are
@@ -287,17 +290,22 @@ The actions are a table in `api/v1alpha1` (`LookupAction`): each
 action's permission of the API (`hosts.operate`, or `hosts.update` for
 one that changes a setting at the ISP, takes a host as it is or leaves a
 server alone, or `hosts.install` for one that frees a held host), its
-provider capability and the parameters it takes, each with a check that
-may normalize the value, and its steps (`Steps`, each with a name and a
-time limit), cleanup steps (`CleanupSteps`) and, for several steps, a
+provider capabilities and the parameters it takes, each with a check
+that may normalize the value, whether a request of the API must name the
+host (`Confirm`) and whether it never runs on a claimed host
+(`Unclaimed`), and its steps (`Steps`, each with a name and a time
+limit), cleanup steps (`CleanupSteps`) and, for several steps, a
 `Deadline`; `Queued` marks an action whose requests by meshi itself are
-counted ([the queue](#the-queue)), and `HostOnly` one that changes only
-the MeshiHost ([holds](#holds)). Every action today has one step named
-after it, with the limit of 10 minutes (`inspect`: 60 seconds,
-`acquire`: 3 minutes, `accept`, `hold` and `release`: 1 minute).
-`ActionInfo.Check` holds the rules: step names of `^[a-z][a-z0-9-]*$`,
-at most 32 steps and 16 cleanup steps, a deadline exactly when there are
-several steps, one step and no capability with `HostOnly`. An
+counted ([the queue](#the-queue)), `HostOnly` one that changes only the
+MeshiHost ([holds](#holds)), and `SparesHeld` one that never runs on a
+server that somebody left alone. `acquire-rescue` has [steps of its
+own](#acquisition-through-the-rescue-system). Every other action has one
+step named after it, with the limit of 10 minutes (`inspect`: 60
+seconds, `acquire`: 3 minutes, `accept`, `hold` and `release`: 1
+minute). `ActionInfo.Check` holds the rules: step names of
+`^[a-z][a-z0-9-]*$`, at most 32 steps and 16 cleanup steps, a deadline
+exactly when there are several steps, one step and no capability with
+`HostOnly`. An
 `OperationRequest` has `params`, a map of non-secret strings
 (`CheckParams`: at most `MaxParams` = 16, names
 `^[a-z][a-zA-Z0-9]{0,31}$`, values of at most 256 bytes of text, only
@@ -333,6 +341,8 @@ action's permissions.
   mode; `hardware`, `inspection` and the Inspected condition as
   `inspect` writes them, then the checks, the record and the Acquired
   condition ([acquisition](#acquisition)).
+- `acquire-rescue`: the same in the provider's rescue system
+  ([below](#acquisition-through-the-rescue-system)).
 - `accept` (param `note`): Acquired=True/Overridden and the record's
   `override`; asks neither the server nor the provider anything.
 - `power-on`, `power-off` (ACPI), `power-off-hard`, `reboot` (ACPI),
@@ -409,22 +419,28 @@ operation of one step that is running in this process runs to its
 end.
 
 Operations of several steps (an action whose table entry has more than
-one step; none yet, a test action `test-steps` registered only in the
-controller package's `TestMain` exercises them). The code of each step
-is in `internal/controller/steps.go` (`stepsTable`; a unit test checks
-it against the action table): its run, its resume rule, and for a
-cleanup step what it leaves when it cannot finish. `lookupAction` is a
-variable there, as in the API, so that tests can add actions.
+one step: `acquire-rescue`; a test action `test-steps` registered only
+in the controller package's `TestMain` exercises what it does not). The
+code of each step is in `internal/controller/steps.go` (`stepsTable`; a
+unit test checks it against the action table): its run, its resume rule,
+and for a cleanup step what it leaves when it cannot finish.
+`lookupAction` is a variable there, as in the API, so that tests can add
+actions.
 
 - **The record.** `startSteps` writes `Running`, `startedAt`, the first
-  `step`, `params` and `force` in one patch. Before a step does anything
-  that reaches the ISP, it calls `record`: a fresh read and a patch
-  locked to its resourceVersion that sets `stepStartedAt` once, appends
-  the step to `started`, and writes the `checkpoint` (at most 64 KiB)
-  and `progress` (at most 1024 characters). The record gives up when
-  the operation is no longer at that step, or (forward steps only) its
-  request was removed or replaced or the host archived meanwhile; the
-  step then does nothing.
+  `step`, `params` and `force` in one patch. Before a step does
+  something at the ISP that must not go out twice, it calls `record`: a
+  fresh read and a patch locked to its resourceVersion that sets
+  `stepStartedAt` once, appends the step to `started`, and writes the
+  `checkpoint` (at most 64 KiB) and `progress` (at most 1024
+  characters). A step that only reads, or may simply run again, need not,
+  and is then missing from `started`. A step that waits long writes a
+  progress line of its own in between (`progress`), which records
+  nothing. The record gives up when the operation is no longer at that
+  step, or (forward steps only) its request was removed or replaced or
+  the host archived meanwhile; the step then does nothing. When the API
+  server does not take the record, the step does nothing either and
+  fails, and the cleanup is chosen from the record that is there.
 - **The outcome.** A step answers next (the next step, with its
   checkpoint and progress), done (`Succeeded`), look again after a
   while (the step and its `stepStartedAt` stay, so its next run resumes
@@ -448,8 +464,10 @@ variable there, as in the API, so that tests can add actions.
 - **Cleanup.** A failure, a time-out, a cancel (the request removed, or
   replaced by another ID), an archived host or an interruption ends the
   forward steps: the action's `cleanup` chooses the cleanup steps from
-  `started`, and `lastOperation.cleanup` records the reason, the
-  message, the steps and `startedAt`. Each cleanup step runs as a
+  the record (`started` and the `checkpoint`), and
+  `lastOperation.cleanup` records the reason, the message (at most 3
+  KiB, so that how the cleanup went fits behind it), the steps and
+  `startedAt`. Each cleanup step runs as a
   forward step does; one that fails runs again each minute
   (`CleanupRetry`), until `CleanupTimeout` (30 minutes). The operation
   then ends `Failed` with the forward message and `; cleanup: done`, or
@@ -510,7 +528,10 @@ host is archived: ...`) without running.
 `spec.hold` keeps a host as it is. Whatever installs on a host or claims
 one has to ask `IsHeld` first; today that is the queue of acquisitions
 (`notDue`), `inspectionDue` and the start of an inspection meshi asked
-for before the hold, and the CRD's rules stop a claim. The host
+for before the hold, and the CRD's rules stop a claim. `acquire-rescue`
+restarts the server, so nobody runs it on one that is left alone
+(`SparesHeld`): the API and the controller ask `LeftAlone`, which is true
+for every reason but `Install`, where meshi knows what runs. The host
 controller writes it for the actions `hold` and `release`, only for
 a person's request (`internal/controller/hold.go`); meshi asks for
 neither by itself.
@@ -626,9 +647,10 @@ an upgrade changes no phase. The code is in
 `status.acquisition` is the record: `expected` (the provider's memory
 and disks, never merged with what a login found; every refresh that
 reads the provider's hardware writes it), the last acquisition's
-`result`, `message`, `operationID`, `by` and `at`, its `checks`,
-`acquiredAt`, `failedAt`, `grandfatheredAt` and `override`. The
-condition says what holds now, the record what was found: turning
+`result`, `message`, `operationID`, `by`, `via` (`rescue` through the
+rescue system, `running` through the server's own) and `at`, its
+`checks`, `acquiredAt`, `failedAt`, `grandfatheredAt` and `override`.
+The condition says what holds now, the record what was found: turning
 acquisition off changes the condition only.
 
 #### Who writes the condition
@@ -659,6 +681,10 @@ thing is not written again.
   would wait once acquisition is on again. Every end without success (an error, the time
   limit, an interruption, a cancel) writes `failedAt`, and Failed over a
   False condition.
+- **`acquire-rescue`**: as `acquire`, InProgress with its first step and
+  the rest when the whole operation ended, its cleanup included. A sync
+  in between leaves an InProgress of such an operation alone, whatever
+  the account's setting is by then.
 - **`accept`**: Overridden. `inspect` never changes the condition.
 
 #### The checks
@@ -725,6 +751,103 @@ Before it runs, meshi's own `acquire` checks on the host's fresh copy
 that it is still due; when it is not (claimed, held, in maintenance,
 acquisition off, its account paused), it ends Succeeded with `skipped:
 <why>`, without a login and without a history entry.
+
+### Acquisition through the rescue system
+
+`acquire-rescue` reads what `acquire` reads in the provider's rescue
+system ([hosts](hosts.md#acquiring-through-the-rescue-system)). A person
+asks for it: no queue, sync or controller writes such a request. The way
+into the rescue system and back is ump's `pkg/install` (`EnterRescue`,
+`LeaveRescue`). `internal/controller/rescue.go` is meshi's part of that
+way, for the steps of any action that takes it; `acquire_rescue.go` has
+the steps of this one.
+
+**The wrapper.** ump's library calls the provider itself.
+`rescueProvider` (`rescueprovider.go`) is the account's provider as the
+library sees it: each call takes one of the account's two slots
+(`ispclient.Account.Do`). Arming goes through `Change`, as it may
+register the account's key, and two arms of one account at once would
+both find it missing. It passes on what the library asks a provider
+about: whether it reports the rescue system's host keys, and whether its
+rescue system takes a key at all.
+
+| Step | Limit of a run | After a restart of meshi |
+|---|---|---|
+| `check` | 1 minute | runs again: it only reads |
+| `enter-rescue` | 4 minutes; it looks again every 10 seconds until 15 minutes after the reset | by ump's checkpoint: what may have gone out is not sent again |
+| `collect` | 3 minutes 15 seconds | runs again: it only reads |
+| `leave-rescue` | 1 minute | runs again: it disarms what is still armed |
+| `boot-back` | 2 minutes; it looks again every 10 seconds | by its own record |
+
+The whole operation has 30 minutes, its cleanup 30 more.
+
+**The checkpoint** (`rescueAcquisition`) holds the SHA256 fingerprint of
+the account's key, the power the server had, when the reset into the
+rescue system went out, ump's checkpoint (the arm, the keys it
+registered, both host keys), `boot-back`'s record, and what `collect`
+read. It holds no secret. Every step that logs in reads the key again
+and fails when it is another one: the rescue system lets only that key
+in that it was armed with. Hardware that leaves the checkpoint less than
+2 KiB fails `collect`.
+
+**The host key.** Robot reports the fingerprints of the rescue system's
+host keys when it arms it, and ump holds the login to them. Hetzner Cloud
+reports none; there the first key counts if the account's
+`passwordToNewHostKey` is on, and ump refuses the entry before the arm
+if it is off. A server that also shows the key in
+`status.inspection.hostKey` started from its disks, as it does when
+somebody disarmed the rescue system before the reset: meshi asks for one
+key of each type before it trusts the first one (`notDisks`), and fails
+the step. The rescue system's key is in the checkpoint as long as the
+operation runs. `status.inspection.hostKey` is the key of the system on
+the disks and stays.
+
+**Back to the disks.** `boot-back` finds out which system the server
+runs before it sends anything. It reads the host key the server shows,
+at the rescue system's port and at the account's, without logging in, and
+compares it with the rescue system's and the recorded one. The rescue
+system answers: it resets the server. The system on the disks answers,
+or nothing does 90 seconds after a reset the provider took: it is done.
+Nothing answers before it sent one: it resets the server 5 minutes after
+the reset into the rescue system. What it sends is recorded before it
+goes out. It is sent again only when the provider did not say that it
+took it and the server shows 90 seconds later that it did nothing, or,
+in a cleanup, when the rescue system still answers 5 minutes after the
+provider took it. Where the provider did not say so, and for 5 minutes
+the server answers nothing, or with a key meshi cannot place, the step
+fails: the rescue system may still run, and a second reset could hit the
+server's own system. Where no host key of the rescue system is known, as
+meshi never got in, nothing tells the two systems apart for certain: a
+reset the provider took is then the only one. Before it, a server that
+showed one key and then no other is looked at again: the recorded key may
+be one it did not show. The step does not wait for the server's own
+system, which may have none.
+
+A server that was off is switched off instead, by the power the provider
+tells. In the rescue system, which keeps nothing on the disks, its power
+is cut. A server that never let meshi in there, or shows its own system,
+may have started from its disks: it is asked to shut down, and its power
+is cut when it is still on 5 minutes later, also when the provider
+refused to ask it. A refusal for the rate limit does not count: the
+system is asked again. A server whose reset was never recorded is left
+as it is.
+
+**Cleanup.** The steps are chosen from the checkpoint: none while no arm
+of the operation may have gone out, so that somebody else's arm stays;
+`leave-rescue` after the arm; `leave-rescue` and `boot-back` once the
+reset may have gone out. An arm that was under way when meshi stopped
+ends the operation and is disarmed.
+
+**The key at the ISP.** After every run of `enter-rescue`, also one that
+failed or was stopped, the keys ump registered are added to the account's
+`status.keysAtISP`. meshi removes none. The API refuses to change the
+account's key while an `acquire-rescue` of one of its hosts is requested
+or under way (`checkKeyInUse`).
+
+**The connections.** Every SSH connection of the host controller goes
+through `Options.Dial` (nil: a `net.Dialer`): inspections, acquisitions,
+the rescue entry and the host key look-ups. Tests put servers of their
+own behind it.
 
 ### OS profiles
 
@@ -1219,6 +1342,12 @@ with `-ldflags -X`.
   objects for them.
 - Integration tests with the fake Hetzner APIs: an account syncs, hosts
   appear with hardware, a server that goes is Missing, operations run.
+- The rescue system: `installtest.Machine` of ump's library plays a
+  server with an SSH server in memory, its disks and its rescue system.
+  `fakehetzner` passes a server's arm, resets and power on to the Machine
+  a test gives it (`SetMachine`), `Options.Dial` the connections; ump's
+  real providers talk to the fake APIs in between. Without a Machine the
+  fakes keep what a server runs themselves (`Booted`).
 - UI: Vitest and Testing Library for components; Playwright end to end
   against `hack/devserver` (with `--auth=all`: fake providers and local
   users, in Chromium, Firefox and WebKit).

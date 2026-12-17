@@ -342,6 +342,10 @@ claimed, held or in maintenance.
 - `status.acquisition` keeps the record: what the provider says the
   server has, how the last acquisition ended and what it checked, and
   who accepted the host and why.
+- A server that does not let meshi in, or has no system yet, can be
+  acquired through the ISP's rescue system (`acquire-rescue`). That
+  restarts the server, so meshi never does it by itself: a person asks
+  for it.
 
 What an acquisition reads, its checks and what to do with a host that
 does not get through are in [hosts](hosts.md#acquisition); the setting
@@ -358,6 +362,7 @@ used (`accept`, `hold`, `release`):
 | `refresh` | reads the provider's details of the server, the hardware the provider states and the reverse DNS entries of its addresses |
 | `inspect` | logs in over SSH and reads the hardware (read-only commands) |
 | `acquire` | logs in over SSH, reads the hardware and the health of the disks (read-only commands), and checks them against what the provider says ([acquisition](#acquisition)) |
+| `acquire-rescue` | restarts the server into the ISP's rescue system, reads there what `acquire` reads, and starts it from its disks again ([hosts](hosts.md#acquiring-through-the-rescue-system)) |
 | `accept` | takes a host that is not acquired as it is; takes the parameter `note`, why; asks neither the server nor the provider anything |
 | `power-on` | switches the server on |
 | `power-off` | asks the operating system to shut down (ACPI) |
@@ -391,7 +396,8 @@ admin token, `user:alice` for a person who signed in, `proxy:<name>`
 behind an authenticating proxy; meshi's own requests say `meshi`. With
 `kubectl annotate` it is whatever you write. The host controller, which
 runs in the elected leader only, picks the request up, runs it through
-ump (or over SSH for `inspect` and `acquire`), records how it went in
+ump (or over SSH for `inspect` and `acquire`; `acquire-rescue` takes
+both), records how it went in
 the host's `status.lastOperation`, and removes the annotation.
 
 This keeps operations out of HTTP handlers: any replica of the API can
@@ -451,7 +457,10 @@ The rules:
   several steps records each step before it starts it, and resumes at
   that step: a step that is safe to repeat runs again, a step that can
   check whether it went through checks first, and a step that can do
-  neither ends the operation as interrupted and runs its cleanup.
+  neither ends the operation as interrupted and runs its cleanup. An `acquire-rescue`
+  records what it sends to the ISP before it goes out, and looks at the
+  server before it sends anything again: a restart of meshi does not arm
+  the rescue system a second time, nor repeat a reset that went through.
 - **Cancelling.** Cancel on the host page, the API's `DELETE
   /api/v1/hosts/{namespace}/{name}/actions/{id}`, or removing the
   annotation with kubectl cancels an operation. A request that has not
@@ -474,22 +483,27 @@ The rules:
   `release`; a power action on a `Claimed` host needs `force`;
   `inspect` and `acquire` need inspection settings on the account and an
   IPv4 address on the host; `accept` needs a host that waits for its
-  acquisition, failed it or is ruled out; `hold` needs a host that is
-  neither claimed nor held and has no other operation under way,
-  `release` a held one; `refresh` needs the provider's `describe`
-  capability, the power actions its `power` capability and `set-rdns`
-  its `rdns` capability and one of the host's addresses; parameters
-  must be those the action takes. The API refuses such a request at once
-  (all but the missing IPv4 address, which fails the login); a request
-  written with kubectl is checked by the host controller and ends as
-  `Failed` with a message. A `release` of a host that is not held is the
-  exception: asked for with kubectl, it ends `Succeeded` and changes
-  nothing.
+  acquisition, failed it or is ruled out; `acquire-rescue` needs a host
+  that is listed, not claimed and not left alone, whatever `force` says,
+  an IPv4 address, the account's SSH key, on Hetzner Cloud its
+  `passwordToNewHostKey`, and the host's name to confirm; `hold` needs a
+  host that is neither claimed nor held and has no other operation under
+  way, `release` a held one; `refresh` needs the provider's `describe`
+  capability, the power actions its `power` capability, `acquire-rescue`
+  its `rescue` and `power` capabilities and `set-rdns` its `rdns`
+  capability and one of the host's addresses; parameters must be those
+  the action takes. The API refuses such a request at once (all but the
+  missing IPv4 address of an `inspect` or `acquire`, which fails the
+  login); a request written with kubectl is checked by the host
+  controller, all but the name to confirm, and ends as `Failed` with a
+  message. A `release` of a host that is not held is the exception:
+  asked for with kubectl, it ends `Succeeded` and changes nothing.
 - **Permissions.** The API checks each action's permission:
   `hosts.operate` for every action, `hosts.update` too for `set-rdns`,
-  `accept` and `hold`, and `hosts.install` too for `release`. Cancelling
-  an operation needs `hosts.operate` and the action's own permission,
-  not `hosts.force`, also for a request that had `force`. A
+  `accept`, `acquire-rescue` and `hold`, and `hosts.install` too for
+  `release`. Cancelling an operation needs `hosts.operate` and the
+  action's own permission, not `hosts.force`, also for a request that
+  had `force`. A
   request written or removed with kubectl bypasses meshi's
   authorization: whoever may patch the host may ask for any action, and
   cancel any.
@@ -636,7 +650,8 @@ both: at every sync the account's value replaces the host's.
   collector when you delete the account. Neither does it archive or
   restore one: only people do.
 - **Switch power.** A sync only reads the power state. Power changes
-  only on an operation request that someone made.
+  only on an operation request that someone made: a power action, or an
+  `acquire-rescue`, which restarts the server twice.
 - **Leave a server alone, or release it.** Only people do, on an
   operation request or with kubectl. meshi neither inspects nor acquires
   a held host by itself.
@@ -649,17 +664,27 @@ both: at every sync the account's value replaces the host's.
   allows the first one. A recorded key is only as trustworthy as the
   first login that recorded it, one with the account's key included, and
   meshi sends the password to the address and key in the host's status
-  ([security](security.md#ssh-inspection)).
+  ([security](security.md#ssh-inspection)). An `acquire-rescue`
+  interrupts what runs on the server, and writes nothing on its disks
+  either.
 - **Change anything at the ISP unless asked.** A sync and a refresh
-  only read. meshi changes a setting at the ISP only on an operation
-  request someone made: the power actions, and `set-rdns`, which sets
-  or removes the reverse DNS entry of one of the host's addresses.
-  Renaming, rescue systems, reinstalling and cancelling it does not
-  do.
+  only read. meshi changes something at the ISP only on an operation
+  request someone made: the power actions; `set-rdns`, which sets or
+  removes the reverse DNS entry of one of the host's addresses; and
+  `acquire-rescue`, which registers the account's public key there if
+  the ISP does not have it, arms the rescue system, resets the server
+  into it, disarms it, and resets the server back or switches it off
+  again. The key stays at the ISP: meshi removes none
+  ([accounts](accounts.md#the-key-at-the-isp)). Renaming, reinstalling
+  and cancelling it does not do.
+- **Boot a server into a rescue system.** It does so only for an
+  `acquire-rescue` that someone asked for, on that host. No setting of
+  an account has it do so by itself, and it leaves a rescue system alone
+  that somebody else armed.
 - **Make or replace an SSH key.** meshi makes a key for an account only
   when someone turns SSH on for it through the API or the UI without a
   key of their own, and a new key only when someone asks for one. It
-  never puts a key on a server or takes one off
+  never puts a key on a server's disks or takes one off
   ([SSH inspection](accounts.md#1-generate-a-key)).
 - **Touch what is yours.** Your labels, descriptions and maintenance
   flags, and Secrets you created, are left as they are. The one
@@ -696,18 +721,21 @@ both: at every sync the account's value replaces the host's.
   of several steps that someone asked for fails, runs out of time, is
   cancelled, or its host is archived, meshi runs that action's cleanup
   without a new request, and only for the steps that started: it undoes
-  what they left behind. No action has several steps yet.
+  what they left behind. `acquire-rescue` is the one such action. Its
+  cleanup disarms the rescue system where the operation armed it, and
+  where the operation reset the server, resets it back to its disks, or
+  switches it off again when it was off.
 
 The three requests it makes by itself, and its reading of ump's storage,
 change nothing. The cleanup changes a server only after an operation
 that someone asked for, and only to undo what that operation started.
 
-Step 2 changes servers: it boots a host into a rescue system, writes a
-new operating system over its disks and restarts it. It is planned to do
-that only to a host that a `MeshiMachine` of one of your clusters has
-claimed, and a host that is held or in maintenance is never claimed.
-Nothing of this is to run while the cluster is paused, and a host whose
-machine has gone is not to be released by itself.
+Step 2 changes servers: it boots a host into a rescue system by itself,
+writes a new operating system over its disks and restarts it. It is
+planned to do that only to a host that a `MeshiMachine` of one of your
+clusters has claimed, and a host that is held or in maintenance is never
+claimed. Nothing of this is to run while the cluster is paused, and a
+host whose machine has gone is not to be released by itself.
 
 ## Step 2: hosts for clusters
 

@@ -14,6 +14,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/ispclient"
@@ -115,8 +116,9 @@ type actionCode struct {
 	cleanup func(op *v1alpha1.OperationStatus) []string
 }
 
-// stepsTable is the code of every action. No action of meshi has several
-// steps yet: each has its one step, named after it, which runs in one go.
+// stepsTable is the code of every action. acquire-rescue has several
+// steps; every other action has its one step, named after it, which runs
+// in one go.
 var stepsTable = map[string]actionCode{
 	v1alpha1.ActionRefresh:      oneStepCode(v1alpha1.ActionRefresh, resumeRepeat, (*HostReconciler).runRefresh),
 	v1alpha1.ActionInspect:      oneStepCode(v1alpha1.ActionInspect, resumeRepeat, (*HostReconciler).runInspect),
@@ -131,6 +133,8 @@ var stepsTable = map[string]actionCode{
 	v1alpha1.ActionSetRDNS: oneStepCode(v1alpha1.ActionSetRDNS, resumeRepeat, (*HostReconciler).runSetRDNS),
 	v1alpha1.ActionHold:    oneStepCode(v1alpha1.ActionHold, resumeRepeat, (*HostReconciler).runHold),
 	v1alpha1.ActionRelease: oneStepCode(v1alpha1.ActionRelease, resumeRepeat, (*HostReconciler).runRelease),
+
+	v1alpha1.ActionAcquireRescue: acquireRescueCode,
 }
 
 // oneStepCode is the code of an action of one step, named after it.
@@ -253,7 +257,10 @@ func (s *stepRun) record(ctx context.Context, checkpoint, progress string) error
 	s.host = fresh
 	now := metav1.NewTime(r.now())
 	gaveUp := false
-	err = patchStatus(ctx, r.patcher(), s.host, func(h *v1alpha1.MeshiHost) {
+	// The write is on a copy: one that fails changes it all the same, and
+	// what the cleanup undoes is read from the record the API server has.
+	written := fresh.DeepCopy()
+	err = patchStatus(ctx, r.patcher(), written, func(h *v1alpha1.MeshiHost) {
 		op := h.Status.LastOperation
 		gaveUp = !s.same(h)
 		if gaveUp {
@@ -275,10 +282,26 @@ func (s *stepRun) record(ctx context.Context, checkpoint, progress string) error
 		return fmt.Errorf("%w: the host is gone", errGaveUp)
 	case err != nil:
 		return fmt.Errorf("recording the start of %s: %w", s.step, err)
-	case gaveUp:
+	}
+	s.host = written
+	if gaveUp {
 		return errGaveUp
 	}
 	return nil
+}
+
+// progress writes the progress line while the step runs, so that a person
+// sees what a long step waits for. It records nothing and stops nothing:
+// a line that cannot be written is lost.
+func (s *stepRun) progress(ctx context.Context, line string) {
+	err := patchStatus(ctx, s.r.patcher(), s.host, func(h *v1alpha1.MeshiHost) {
+		if op := h.Status.LastOperation; sameStep(op, s.id, s.step, s.cleaning) {
+			op.Progress = cutProgress(line)
+		}
+	})
+	if err != nil && ctx.Err() == nil {
+		logf.FromContext(ctx).Info("writing the operation's progress failed", "error", err.Error())
+	}
 }
 
 // same says whether h still has this operation at this step, Running,

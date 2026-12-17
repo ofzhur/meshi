@@ -661,6 +661,15 @@ spec:
                     - RuledOut
                     - Failed
                     type: string
+                  via:
+                    description: |-
+                      Via is where that acquisition read the hardware, or was to: running
+                      (the system the server runs, acquire) or rescue (the provider's
+                      rescue system, acquire-rescue).
+                    enum:
+                    - running
+                    - rescue
+                    type: string
                 type: object
               addresses:
                 description: Addresses are the server's public addresses.
@@ -1085,8 +1094,9 @@ spec:
                 properties:
                   action:
                     description: |-
-                      Action is one of refresh, inspect, acquire, accept, power-on,
-                      power-off, power-off-hard, reboot, reset, set-rdns, hold, release.
+                      Action is one of refresh, inspect, acquire, acquire-rescue, accept,
+                      power-on, power-off, power-off-hard, reboot, reset, set-rdns, hold,
+                      release.
                     type: string
                   checkpoint:
                     description: |-

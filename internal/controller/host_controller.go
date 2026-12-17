@@ -47,12 +47,13 @@ const (
 
 // HostReconciler is the host controller: it runs the operations asked of
 // MeshiHosts through their operation annotation (refresh, inspect,
-// acquire, accept, the power actions, set-rdns, hold and release), one per
-// host at a time, records how they went in status.lastOperation and keeps
-// the hosts' phase current (docs/design.md, "Host controller"). An
-// operation of one step runs in one go; one of several steps runs a step
-// per reconcile, resumes after a restart at its recorded step and cleans
-// up when it does not succeed (stepper.go).
+// acquire, acquire-rescue, accept, the power actions, set-rdns, hold and
+// release), one per host at a time, records how they went in
+// status.lastOperation and keeps the hosts' phase current
+// (docs/design.md, "Host controller"). An operation of one step runs in
+// one go; one of several steps runs a step per reconcile, resumes after a
+// restart at its recorded step and cleans up when it does not succeed
+// (stepper.go).
 type HostReconciler struct {
 	client.Client
 	// APIReader reads from the API server, past the cache: the inspection
@@ -134,7 +135,8 @@ type outcome struct {
 	mutate func(h *v1alpha1.MeshiHost)
 	// arch is the CPU architecture the operation found.
 	arch string
-	// checks are what an acquire that went through checked.
+	// checks are what an acquire or acquire-rescue that went through
+	// checked.
 	checks []v1alpha1.AcquisitionCheck
 }
 
@@ -222,8 +224,8 @@ func isFinal(s v1alpha1.OperationState) bool {
 // setting a reverse DNS entry (setting it again sets the same), and
 // taking and ending a hold (a hold names its operation, and a host
 // without one is released). Not a reboot or reset, whose second run
-// reboots the server again, nor any action added later unless it is put
-// here.
+// reboots the server again, nor acquire-rescue, which resumes step by
+// step, nor any action added later unless it is put here.
 var repeatableActions = []string{
 	v1alpha1.ActionRefresh,
 	v1alpha1.ActionInspect,
@@ -374,12 +376,9 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 		}
 		return r.wait(ctx, h, opReq, fmt.Sprintf("account %s is paused: the operation waits until it is resumed", acct.Name), PausedRequeue)
 	}
-	if v1alpha1.IsPowerAction(opReq.Action) && h.Spec.ConsumerRef != nil && !opReq.Force {
-		c := h.Spec.ConsumerRef
-		return r.finish(ctx, h, value, opReq, nil, failed(fmt.Errorf(
-			"the host is claimed by %s %s/%s: a power action on it needs force", c.Kind, c.Namespace, c.Name)))
+	if err := hostRefuses(h, opReq, info, r.now()); err != nil {
+		return r.finish(ctx, h, value, opReq, nil, failed(err))
 	}
-
 	if info.MultiStep() {
 		return r.startSteps(ctx, h, value, opReq, info)
 	}
@@ -407,7 +406,7 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 			}
 		}
 		if opReq.Action == v1alpha1.ActionAcquire {
-			startAcquisition(h, started.Time)
+			startAcquisition(h, opReq.Action, started.Time)
 		}
 		h.Status.LastOperation = operationStatus(opReq, v1alpha1.OperationRunning, "", &started, nil)
 		change = setPhase(h, started.Time)
@@ -460,6 +459,25 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 		log.Info("the operation succeeded", "result", out.message)
 	}
 	return r.finish(ctx, h, value, opReq, &started, out)
+}
+
+// hostRefuses says why a claimed host, or one that somebody left alone,
+// refuses an operation: an action that never runs on such a host
+// (ActionInfo.Unclaimed, SparesHeld), whatever force says, or a power
+// action without force on a claimed one.
+func hostRefuses(h *v1alpha1.MeshiHost, opReq *v1alpha1.OperationRequest, info v1alpha1.ActionInfo, now time.Time) error {
+	c := h.Spec.ConsumerRef
+	switch {
+	case info.SparesHeld && v1alpha1.LeftAlone(h):
+		return errors.New(v1alpha1.HeldRefusal(h, now))
+	case c == nil:
+		return nil
+	case info.Unclaimed:
+		return fmt.Errorf("the host is claimed by %s %s/%s: %s never runs on a claimed host", c.Kind, c.Namespace, c.Name, opReq.Action)
+	case v1alpha1.IsPowerAction(opReq.Action) && !opReq.Force:
+		return fmt.Errorf("the host is claimed by %s %s/%s: a power action on it needs force", c.Kind, c.Namespace, c.Name)
+	}
+	return nil
 }
 
 // oneStepLimit is how long an operation of one step may run: its step's
@@ -675,7 +693,7 @@ func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct 
 	if spec.SSHKeyRef == nil && spec.PasswordRef == nil {
 		return nil, fmt.Errorf("account %s has neither a key nor a password for inspections (spec.inspection.sshKeyRef, spec.inspection.passwordRef)", acct.Name)
 	}
-	target := inspect.Target{Address: address, Port: int(spec.Port), User: spec.User, PasswordToNewHostKey: spec.PasswordToNewHostKey, Mode: mode}
+	target := inspect.Target{Address: address, Port: int(spec.Port), User: spec.User, PasswordToNewHostKey: spec.PasswordToNewHostKey, Mode: mode, Dial: r.Options.Dial}
 	if spec.SSHKeyRef != nil {
 		signer, _, err := sshkey.Load(ctx, r.APIReader, acct)
 		if err != nil {
@@ -697,9 +715,7 @@ func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct 
 			return nil, fmt.Errorf("the %s of secret %s is empty", v1alpha1.SSHPassword, key)
 		}
 	}
-	if h.Status.Inspection != nil {
-		target.KnownHostKey = h.Status.Inspection.HostKey
-	}
+	target.KnownHostKey = recordedHostKey(h)
 	known := target.KnownHostKey
 	res, err := r.Options.Inspect(ctx, target)
 	if err != nil {
@@ -823,16 +839,20 @@ func (r *HostReconciler) power(ctx context.Context, h *v1alpha1.MeshiHost, a *is
 	}
 	return outcome{
 		message: fmt.Sprintf("%s accepted by the provider; the power is %s", action, state),
-		mutate: func(h *v1alpha1.MeshiHost) {
-			h.Status.Power = v1alpha1.PowerState(state)
-			// keep the listing's status in line until the next sync
-			switch {
-			case state == provider.PowerOn && h.Status.Provider.Status == "off":
-				h.Status.Provider.Status = "running"
-			case state == provider.PowerOff && h.Status.Provider.Status == "running":
-				h.Status.Provider.Status = "off"
-			}
-		},
+		mutate:  func(h *v1alpha1.MeshiHost) { notePower(h, state) },
+	}
+}
+
+// notePower writes the power an operation read at the provider to a
+// host's status, and keeps the listing's status in line with it until the
+// next sync.
+func notePower(h *v1alpha1.MeshiHost, state provider.PowerState) {
+	h.Status.Power = v1alpha1.PowerState(state)
+	switch {
+	case state == provider.PowerOn && h.Status.Provider.Status == "off":
+		h.Status.Provider.Status = "running"
+	case state == provider.PowerOff && h.Status.Provider.Status == "running":
+		h.Status.Provider.Status = "off"
 	}
 }
 

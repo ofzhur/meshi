@@ -16,6 +16,7 @@ import { useToast } from '../../components/ui/toast-context';
 import { compactGoDuration, formatGoDuration } from '../../lib/format';
 import { useMultiNamespace } from '../../lib/namespace';
 import { providerLabel } from '../../lib/providers';
+import { rescueKeyUnreported } from '../../lib/rescue';
 import {
   checkInspection,
   checkInterval,
@@ -32,9 +33,11 @@ import { SSHKeyBlock } from './SSHKey';
 type InspectionMode = 'keep' | 'change' | 'remove';
 
 /** How the account logs in now, never the password: "root@:22 with the key in robot-main-ssh and a password". */
-function inspectionSummary(i: AccountInspection): string {
+function inspectionSummary(i: AccountInspection, provider: string): string {
   const ways = [i.sshKeySecret ? `the key in ${i.sshKeySecret}` : '', i.passwordSet ? 'a password' : ''].filter(Boolean);
-  const newKey = i.passwordSet && i.passwordToNewHostKey ? ', the password also to new host keys' : '';
+  let newKey = '';
+  if (i.passwordToNewHostKey && i.passwordSet) newKey = ', the password also to new host keys';
+  else if (i.passwordToNewHostKey && rescueKeyUnreported(provider)) newKey = ", a rescue system's first host key trusted";
   return `${i.user}@:${i.port} with ${ways.join(' and ') || 'no key or password'}${newKey}${i.auto ? ', automatic' : ''}`;
 }
 
@@ -103,7 +106,7 @@ function EditAccount({ account, onClose }: { account: Account; onClose: () => vo
     if (inspMode === 'remove') p.inspection = null;
     if (inspMode === 'change') {
       Object.assign(problems, checkInspection(insp));
-      p.inspection = inspectionInput(insp);
+      p.inspection = inspectionInput(insp, account.type);
     }
     if (acquire !== acquires) p.acquisition = { enabled: acquire };
     return { patch: p, problems };
@@ -220,7 +223,7 @@ function EditAccount({ account, onClose }: { account: Account; onClose: () => vo
         <section aria-label="SSH inspection" className="grid gap-3 rounded-lg border border-border p-3">
           <p className="text-sm font-medium">SSH inspection</p>
           <p className="-mt-2 text-xs text-muted" data-testid="inspection-now">
-            {account.inspection ? `Now: ${inspectionSummary(account.inspection)}.` : 'Not set up.'}
+            {account.inspection ? `Now: ${inspectionSummary(account.inspection, account.type)}.` : 'Not set up.'}
           </p>
           <SSHKeyBlock
             account={account}
@@ -242,7 +245,7 @@ function EditAccount({ account, onClose }: { account: Account; onClose: () => vo
             ]}
           />
           {inspMode === 'change' && (
-            <InspectionFields value={insp} onChange={setInsp} errors={errors} showToggle={false} />
+            <InspectionFields provider={account.type} value={insp} onChange={setInsp} errors={errors} showToggle={false} />
           )}
           {inspMode === 'remove' && (
             <p className="text-xs text-muted">

@@ -290,7 +290,7 @@ func TestQueueOfAPausedAccount(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		startAcquisition(h, g.clock.Now())
+		startAcquisition(h, v1alpha1.ActionAcquire, g.clock.Now())
 		h.Status.LastOperation = operationStatus(req, v1alpha1.OperationRunning, "", ptrTime(g.clock.Now()), nil)
 	})
 	g.ask(103, v1alpha1.ActionAcquire, nil)

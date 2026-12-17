@@ -12,11 +12,13 @@
 package manager
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"slices"
 	"strings"
@@ -162,6 +164,9 @@ type Options struct {
 	// passwordHash are the parameters of local users' password hashes;
 	// the tests make them cheap. The zero value is the default.
 	passwordHash password.Options
+	// dial opens the host controller's connections to the servers; the
+	// tests put servers of their own behind it. nil is a net.Dialer.
+	dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // DefaultOptions are the flags' defaults.

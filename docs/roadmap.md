@@ -27,7 +27,7 @@ wait for them:
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
-| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 8 of 13 [parts](#the-parts-in-order) done, the latest of them acquisition through the running system, the OS profiles, and leaving a server alone |
+| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 9 of 13 [parts](#the-parts-in-order) done, the latest of them the OS profiles, leaving a server alone, and acquisition through the rescue system, when a person asks for it |
 | [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: meshi runs on SQLite on one machine, built from source; commands, packages and PostgreSQL come next |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
@@ -265,7 +265,8 @@ Planned after the [inventory fixes](#first-inventory-fixes), before
 [secrets in Vault](#then-secrets-in-vault) and [step
 2](#step-2-provisioning). Reverse DNS, SSH with a password, the keys
 meshi generates ([a key meshi makes](#os-installs-without-a-cluster)),
-what an inspection records, acquisition through the running system
+what an inspection records, acquisition through the running system and,
+when a person asks for it, through the rescue system
 ([acquisition](#acquisition-before-available)), operations of several
 steps that survive restarts (below), OS profiles ([OS
 profiles](profiles.md)) and leaving a server alone ([the
@@ -273,11 +274,11 @@ hold](#os-installs-without-a-cluster)) are done; the rest is not built
 yet. Four changes to the inventory:
 
 - a host becomes `Available` only after meshi has examined the server
-  itself, its **acquisition**: over SSH on its running system (done:
-  [acquisition](#acquisition-before-available)), or through the ISP's
-  rescue system where a person asks for it or the account allows it. An
-  account can keep the way before that, where every host nobody holds is
-  `Available`;
+  itself, its **acquisition**: over SSH on its running system, or
+  through the ISP's rescue system where a person asks for it (both done:
+  [acquisition](#acquisition-before-available)) or the account allows it
+  (planned). An account can keep the way before that, where every host
+  nobody holds is `Available`;
 - SSH with a **user and a password**, besides a key, for that
   examination (done: [SSH with a password](#ssh-with-a-password));
 - **installing an operating system** on a host from the UI or the API,
@@ -290,7 +291,8 @@ installs with the same installation. Acquisition through a rescue
 system and installs also change what step 1 promises ([what meshi never
 does by itself](concepts.md#what-meshi-never-does-by-itself)): a rescue
 system means a restart of the server, and an installation erases its
-disks. Those promises are rewritten together with the code, not before.
+disks. Those promises are rewritten together with the code, not before;
+for a rescue system a person asks for, they are.
 
 ### The parts, in order
 
@@ -303,7 +305,7 @@ disks. Those promises are rewritten together with the code, not before.
 | Operations of several steps that survive restarts | done |
 | The acquisition gate, through the running system | done |
 | meshi's key on a server after a password login, where the account allows it | planned |
-| Acquisition through the rescue system, when a person asks for it | planned |
+| Acquisition through the rescue system, when a person asks for it | done |
 | Rescue boots by meshi itself for hosts that are off, where the account allows it | planned |
 | OS profiles: ump's published ones and your own | done |
 | Leaving a server alone: the hold, and its release | done |
@@ -316,7 +318,10 @@ published as version 2026.12.16.
 
 ### Acquisition before `Available`
 
-Done through the running system; the rescue system is still to come.
+Done: through the running system, and through the rescue system when a
+person asks for it. That meshi boots a rescue system by itself, where
+the account allows it, is still to come.
+
 Without acquisition, a host is `Available` once it is listed, not in
 maintenance, not held, not claimed, and one `refresh` has read its
 details from the ISP ([phases](concepts.md#phases)). The sync worker
@@ -351,26 +356,28 @@ What changes:
   restart, and reads the disks' health where the login is root. meshi
   asks for it by itself, for a few hosts of an account at a time. This
   is the usual way.
-- **Through the rescue system**, for servers meshi cannot log in to.
-  meshi arms the ISP's rescue system
-  with ump's `Rescue`, which Hetzner Robot and Cloud offer, restarts
-  the server, logs in over SSH, collects, disarms the rescue system and
-  boots the server back into its own system. ump's `EnableRescue` only
-  arms the rescue system; the restart is the caller's
-  ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/internal/provider/rescue.go#L70-L78)).
-  In a rescue system meshi is root. An inspection already reads most
-  of what the report of ump's own rescue image has
+- **Through the rescue system**, for servers meshi cannot log in to, or
+  that run no system yet. Done, when a person asks for it, with the
+  host's object name typed ([acquiring through the rescue
+  system](hosts.md#acquiring-through-the-rescue-system)). The
+  `acquire-rescue` operation arms the ISP's rescue system, which Hetzner
+  Robot and Cloud offer, with the account's key, restarts the server,
+  logs in over SSH, collects, disarms the rescue system and boots the
+  server back into its own system, or switches it off again when it was
+  off. ump's library brings the server in and disarms
+  (`install.EnterRescue`, `install.LeaveRescue`). In a rescue system
+  meshi is root. An inspection already reads most of what the report of
+  ump's own rescue image has
   ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/images/rescue/overlay/usr/local/sbin/ump-pxe#L125-L156)),
   without `dmidecode`: the DMI data (vendor, model, serial numbers and
   UUID) from `/sys/class/dmi/id`, the disks' WWNs (and their firmware
-  revisions, which the report lacks), and whether the server booted
-  by UEFI or BIOS ([what an inspection
+  revisions, which the report lacks), and whether the server booted by
+  UEFI or BIOS ([what an inspection
   runs](accounts.md#what-an-inspection-runs)); the serial numbers and
   the UUID need root. The report's product version, chassis serial
-  number and `efibootmgr` output are not read. The script's
-  acquisition mode adds the BMC (IPMI: its presence, MAC and IP
-  address, not the whole `ipmitool lan print`) and a health summary
-  per disk.
+  number and `efibootmgr` output are not read. The script's acquisition
+  mode adds the BMC (IPMI: its presence, MAC and IP address, not the
+  whole `ipmitool lan print`) and a health summary per disk.
 
 Design points and risks:
 
@@ -378,19 +385,21 @@ Design points and risks:
   and ump's own command does that with a hard reset
   ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/internal/cli/image.go#L482)):
   an outage of whatever runs on the server, and a new account's servers
-  are often in production. Today meshi switches power only on someone's
-  request and touches no rescue system ([what meshi never does by
+  are often in production. Today meshi switches power and boots a rescue
+  system only on someone's request ([what meshi never does by
   itself](concepts.md#what-meshi-never-does-by-itself), [safety
   rails](security.md#operations-blast-radius-and-safety-rails)). So
   acquisition boots a rescue system only when a person asks for it and
-  types the host's object name, as for `reset`. An account can let meshi
-  do it by itself, and then only for hosts that are off, not held and
-  not in maintenance.
+  types the host's object name, as for `reset` (done). An account will
+  be able to let meshi do it by itself, and then only for hosts that are
+  off, not held and not in maintenance (planned).
 - **Changes at the ISP.** When it arms a rescue system with a key, ump
   first registers the key in the Robot account or the Cloud project,
   and the ISP keeps it there
   ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/internal/provider/hetznerrobot/hetznerrobot.go#L281-L309),
   [keys](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/keys.md#L70-L74)).
+  The account's `status.keysAtISP` lists the keys meshi registered
+  ([the key at the ISP](accounts.md#the-key-at-the-isp)).
 - **Many steps, minutes long.** Done: the framework. An action may have
   several steps, each with its own time limit, and a deadline for the
   whole. The host's `status.lastOperation` records each step before it
@@ -399,19 +408,21 @@ Design points and risks:
   that can do neither ends the operation and its cleanup runs. An
   operation that fails, runs out of time, is cancelled or whose host is
   archived cleans up after the steps that started. Cancel is in the UI
-  and the API ([operation states](concepts.md#operation-states)). No
-  action has several steps yet: the first is acquisition through the
-  rescue system.
+  and the API ([operation states](concepts.md#operation-states)). The
+  first action with several steps is acquisition through the rescue
+  system.
 - **Rate limits.** Robot allows 200 requests an hour per account
   ([accounts](accounts.md#rate-limit-and-sync-interval)). One
   acquisition through the running system costs none, or one for the
-  product catalog. One through the rescue system will cost several
-  (keys, arming, the reset, power reads), so a large account is then
-  acquired over hours.
-- **Host keys.** A rescue system has a new host key at every boot.
-  Robot reports its fingerprints when it arms one, so meshi can check
+  product catalog. One through the rescue system costs about 10 to 14
+  (keys, arming, the resets, power reads), so a large account acquired
+  that way takes hours.
+- **Host keys.** Done. A rescue system has a new host key at every boot.
+  Robot reports its fingerprints when it arms one, and meshi checks
   them; Hetzner Cloud reports none, so that login trusts whatever key
-  answers first. The key recorded for the installed system stays apart.
+  answers first, and only where the account says so
+  (`passwordToNewHostKey`). The key recorded for the installed system
+  stays apart.
 - **Hosts that exist.** Done. An upgrade changes nothing: existing
   accounts keep the way before until someone turns acquisition on. Hosts
   that are `Available` at that moment stay so. Claimed, held, missing and
@@ -457,17 +468,16 @@ inspections and for acquisition through the running system:
 Left for later: meshi putting the key it generated for the account on a
 server after a password login (an opt-in per account, with `from=` and
 `restrict`) is still to come; it is for a key meshi generated only, not
-for one you give; rescue boots, which arm the rescue system with the account's key (given
-or generated) so that meshi needs no rescue password, come with
-acquisition through the rescue system.
-Many servers take no password logins, and the systems ump installs set
-no password at all
+for one you give. Rescue boots need no rescue password: meshi arms the
+rescue system with the account's key, given or generated, and never uses
+the password Hetzner returns. Many servers take no password logins, and
+the systems ump installs set no password at all
 ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/concepts.md#L115-L124)):
 a password is for getting in the first time.
 
 ### OS installs without a cluster
 
-Today meshi's twelve operations install nothing
+Today meshi's thirteen operations install nothing
 ([operations](hosts.md#operations)). ump installs with `ump server
 reinstall`: it brings the server into ump's rescue system, runs its
 installer with a profile (operating system, disk layout, users and
@@ -543,7 +553,8 @@ What changes:
 What ump adds for it: the installation library meshi can call, already
 on step 2's list. It is `pkg/install`
 ([ump](https://github.com/ofzhur/ump/blob/26d538b33e14ce1841291d57cf65607cb600aa86/docs/library.md#the-installation)),
-in the ump version meshi uses; meshi does not call it yet.
+in the ump version meshi uses; so far meshi calls only its way into the
+rescue system and back.
 The server must reach ump's storage for the installer and the image.
 
 ### Reverse DNS

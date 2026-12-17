@@ -93,9 +93,9 @@ Each route needs a permission. Roles hold permissions per namespace
   it in some namespace, and the handler checks the rest:
   `accounts.write` in the namespace of a new account or OS profile,
   `hosts.force` for a forced action, `hosts.update` for an action that
-  changes a setting at the ISP (`set-rdns`), takes a host as it is
-  (`accept`) or leaves a server alone (`hold`), `hosts.install` for one
-  that frees a held host (`release`).
+  changes a setting at the ISP (`set-rdns`, `acquire-rescue`), takes a
+  host as it is (`accept`) or leaves a server alone (`hold`),
+  `hosts.install` for one that frees a held host (`release`).
 - Lists, the summary and the event stream hold only the namespaces
   where the caller holds `inventory.read`. `?namespace=` of a namespace
   the caller cannot read finds nothing.
@@ -350,7 +350,7 @@ session routes); unknown JSON fields are `400`.
                  "disks": [{"name": "", "sizeBytes": 512000000000, "type": "nvme", "...": "..."}, {"...": "..."}],
                  "...": "..."},
     "result": "Acquired", "message": "every check passed",
-    "operationID": "c0a8012f5e6b7d90", "by": "meshi", "at": "2026-12-12T10:00:00Z",
+    "operationID": "c0a8012f5e6b7d90", "via": "running", "by": "meshi", "at": "2026-12-12T10:00:00Z",
     "checks": [
       {"name": "diskHealth", "result": "passed", "message": "no disk fails its health check"},
       {"name": "diskCount", "result": "passed", "message": "the server has 2 disks, the provider names 2"},
@@ -395,6 +395,11 @@ address without one. `accountExists` is
 `Missing`, `Listed`, `Operation`, `Archived` and `Restored`, and later
 releases add more.
 
+The record's `via` is where that acquisition read the hardware:
+`running`, the system the server runs, or `rescue`, the ISP's rescue
+system; `""` without one, and for a record from before meshi told the
+two apart.
+
 ### Account
 
 ```json
@@ -424,6 +429,11 @@ releases add more.
   "hosts": 12,
   "capabilities": ["inventory", "describe", "rename", "rdns", "power", "rescue", "hardware"],
   "acquisition": {"enabled": true, "enabledSince": "2026-12-01T09:00:02Z", "notAcquired": 3},
+  "keysAtISP": [
+    {"fingerprintMD5": "0f:d0:d5:3a:30:3c:ac:6a:46:03:3e:bd:d6:3d:ed:16",
+     "fingerprintSHA256": "SHA256:Go0Lc+ji1AhDLyaxkv1CW6wioG6Sn60JT7bz69XSoCE",
+     "name": "meshi-default-robot-main", "registeredAt": "2026-12-12T10:03:11Z"}
+  ],
   "conditions": [],
   "createdAt": "2026-12-01T09:00:00Z"
 }
@@ -454,6 +464,11 @@ releases add more.
   with it, `null` before that and while it is off. `notAcquired` counts
   the account's hosts that are `waiting`, `inProgress`, `failed` or
   `ruledOut`, archived and `Missing` ones left out.
+- `keysAtISP` are the public keys meshi registered at the ISP for an
+  `acquire-rescue`, oldest first, at most 16; `[]` before the first.
+  They stay at the ISP when the account gets another key
+  ([accounts](accounts.md#the-key-at-the-isp)); meshi does not look
+  whether they are still there.
 - `message` is the message of the first condition that is not True,
   else `""`.
 - Credentials, keys and passwords are never returned.
@@ -677,7 +692,9 @@ AccountCreate:
   into `<name>-ssh-password` (type `kubernetes.io/basic-auth`, key
   `password`, labeled and owned as above); a Secret of that name is
   `409`. `passwordToNewHostKey: true` lets the password go to servers
-  whose host key meshi has not recorded yet
+  whose host key meshi has not recorded yet; on a Hetzner Cloud account
+  it also lets an `acquire-rescue` trust the first host key the rescue
+  system shows
   ([accounts](accounts.md#a-password-instead-of-a-key-or-as-well)).
 - `acquisition` says whether meshi looks at each server before its host
   is `Available` ([acquisition](accounts.md#acquisition)). Left out, it
@@ -743,6 +760,12 @@ the account and answers `409` (`the SSH key of meshiaccount
 default/robot-main changed meanwhile; ask again`): the annotation names
 the key that went in last.
 
+A patch that changes the account's key, or takes it away (`inspection:
+null` too), is `409` while an `acquire-rescue` of one of the account's
+hosts is requested or under way (`meshiaccount default/robot-main has
+acquire-rescue under way on robot-main-2345678; wait for it or cancel
+it`): the rescue system is armed with the key.
+
 Deleting an account deletes its hosts but the archived ones, so it is
 `409` while one of them is claimed (`consumerRef`) or held
 (`spec.hold`), as deleting such a host itself is. Archived hosts stay:
@@ -769,7 +792,8 @@ Secret stays as it is. The answer is the Account with the new key's
   with advice; and when another key went into `<name>-ssh` before the
   account named the new one (`the SSH key of meshiaccount
   default/robot-main changed meanwhile; ask again`), which leaves the
-  account as it was.
+  account as it was; and while an `acquire-rescue` of one of the
+  account's hosts is requested or under way, as for a patch.
 - `403` without `accounts.write` in the namespace, `404` for an account
   that is not there or that the caller may not read.
 - The audit event `api.write` records `sshKey: rotated` when the key
@@ -864,8 +888,8 @@ unavailable` when the storage cannot be read.
 | `GET /api/v1/hosts/{namespace}/{name}` | `inventory.read` | | HostDetail |
 | `PATCH /api/v1/hosts/{namespace}/{name}` | `hosts.update` | HostPatch | HostDetail |
 | `DELETE /api/v1/hosts/{namespace}/{name}` | `hosts.delete` | | `204`; `409` when claimed or held, or while an operation of several steps is under way or requested |
-| `POST /api/v1/hosts/{namespace}/{name}/actions` | `hosts.operate`; `hosts.update` too for `set-rdns`, `accept` and `hold`; `hosts.install` too for `release`; `hosts.force` too with `force` | Action | `202` `{"operation": Operation}` |
-| `DELETE /api/v1/hosts/{namespace}/{name}/actions/{id}` | `hosts.operate`; and what the action needs besides (`hosts.update` for `set-rdns`, `accept` and `hold`, `hosts.install` for `release`) | | `202` `{"operation": Operation}`, as it stood; `404` when the host has no request of that ID; `409` for a cleanup, or a running operation of one step |
+| `POST /api/v1/hosts/{namespace}/{name}/actions` | `hosts.operate`; `hosts.update` too for `set-rdns`, `accept`, `acquire-rescue` and `hold`; `hosts.install` too for `release`; `hosts.force` too with `force` | Action | `202` `{"operation": Operation}` |
+| `DELETE /api/v1/hosts/{namespace}/{name}/actions/{id}` | `hosts.operate`; and what the action needs besides (`hosts.update` for `set-rdns`, `accept`, `acquire-rescue` and `hold`, `hosts.install` for `release`) | | `202` `{"operation": Operation}`, as it stood; `404` when the host has no request of that ID; `409` for a cleanup, or a running operation of one step |
 | `POST /api/v1/hosts/{namespace}/{name}/archive` | `hosts.update` | `{"reason": "..."}`, optional | HostDetail |
 | `DELETE /api/v1/hosts/{namespace}/{name}/archive` | `hosts.update` | | HostDetail |
 
@@ -966,12 +990,13 @@ Action:
 {"action": "reboot", "force": false}
 {"action": "set-rdns", "params": {"ip": "192.0.2.17", "name": "mail.example.com"}}
 {"action": "accept", "params": {"note": "hardware RAID, both drives are there"}}
+{"action": "acquire-rescue", "confirm": "robot-main-2345678"}
 {"action": "hold", "params": {"note": "runs the old shop"}}
 {"action": "release"}
 ```
 
-`action` is one of `refresh`, `inspect`, `acquire`, `accept`,
-`power-on`, `power-off`, `power-off-hard`, `reboot`, `reset`,
+`action` is one of `refresh`, `inspect`, `acquire`, `acquire-rescue`,
+`accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset`,
 `set-rdns`, `hold`, `release`
 ([what each does](hosts.md#what-each-action-does)). `params` are the
 action's parameters, strings by name; only `set-rdns`, `accept` and
@@ -996,6 +1021,11 @@ action's parameters, strings by name; only `set-rdns`, `accept` and
   A Hetzner Cloud token with Read permission cannot set entries: the
   operation fails with Hetzner's message.
 
+`confirm` is the host's name, for `acquire-rescue` only: it restarts the
+server into the ISP's rescue system and back, and whatever runs on it
+stops ([what it does](hosts.md#acquiring-through-the-rescue-system)).
+The other actions ignore it, and a request by annotation has none.
+
 `params` of `{}` or `null` are none. The API writes an
 `OperationRequest` (a new random ID, `requestedBy` the caller's
 principal name: `user:alice`, `token:admin`, `proxy:<name>` or
@@ -1007,21 +1037,28 @@ operation as `Pending`. Its `api.write` audit event has the `action`,
 not. A caller without `hosts.operate` is refused before the body is
 read: that event has only the method, path and status. It answers:
 
-- `403` for `set-rdns`, `accept` and `hold` when the caller lacks
-  `hosts.update` in the host's namespace, for `release` when it lacks
-  `hosts.install`, and with `force` when it lacks `hosts.force`,
+- `403` for `set-rdns`, `accept`, `acquire-rescue` and `hold` when the
+  caller lacks `hosts.update` in the host's namespace, for `release`
+  when it lacks `hosts.install`, and with `force` when it lacks
+  `hosts.force`,
+- `422` for an `acquire-rescue` whose `confirm` is missing or is not the
+  host's name (`confirm: type the host's name to confirm
+  (robot-main-2345678)`),
 - `422` for `params` the action does not take (any for an action other
   than `set-rdns`, `accept` and `hold`, or other names than theirs), a
   missing one, or one the action refuses (`params.name:
   "worker_1.example.com" is no host name: ...`), and for an `ip` that is
   not one of the host's public addresses,
-
 - `409` when the host has an operation request that is not done yet
   (the annotation is there),
 - `409` while the host cleans up after an operation of several steps
   (`... is cleaning up after <action>; wait for it`),
 - `409` when the host is archived,
-- `409` for a power action on a claimed host without `force`,
+- `409` for a power action on a claimed host without `force`, and for an
+  `acquire-rescue` on a claimed host or on a server somebody left alone
+  (`hold`), whatever `force` says,
+- `409` for `acquire-rescue` when the account does not list the host's
+  server (`Missing`),
 - `409` for `accept` unless the host's acquisition is `waiting`,
   `failed` or `ruledOut` (`... needs no accept: it is acquired`),
 - `409` for `hold` on a claimed host (`worker-07 is claimed by
@@ -1032,11 +1069,14 @@ read: that event has only the method, path and status. It answers:
   it on 12 Dec`),
 - `409` when the host's account does not exist (`... is not there;
   nothing can run its operations`),
+- `422` for `acquire-rescue` when the account has no SSH key, when it is
+  a Hetzner Cloud account whose `passwordToNewHostKey` is off, and when
+  the host has no IPv4 address,
 - `422` for `inspect` and `acquire` when the account has no inspection,
   or an action whose capability the account's provider lacks (`power`
-  for the power actions, `describe` for `refresh`, `rdns` for
-  `set-rdns`); an account that has not synced yet has no capabilities,
-  and then the host controller checks,
+  for the power actions, `describe` for `refresh`, `rescue` and `power`
+  for `acquire-rescue`, `rdns` for `set-rdns`); an account that has not
+  synced yet has no capabilities, and then the host controller checks,
 - `409` when the account is paused.
 
 `hold` and `release` change only the host. What is said above of the
@@ -1055,7 +1095,7 @@ Operation:
 ```
 
 `step`, `stepIndex`, `stepCount`, `progress` and `cleanup` are for an
-operation of several steps; no action has several steps yet. `step` is
+operation of several steps, which only `acquire-rescue` is. `step` is
 the step under way, forward or of its cleanup, or the one it ended at.
 While it runs, `stepIndex` is the step's place (from 1) among the
 action's steps, or among the cleanup's steps while `cleanup` is `true`,
@@ -1079,9 +1119,9 @@ request only once the controller takes it up. A `refresh`, power or
 `DELETE .../actions/{id}` cancels the operation of that ID: it removes
 the request from the annotation, with a patch locked to the host it
 read, after the action's own permission checks: `hosts.operate`, and
-`hosts.update` too for `set-rdns`, `accept` and `hold`, `hosts.install`
-for `release` (`403` otherwise). It does not need `hosts.force`, also
-for a request that had `force`. A request the controller holds `Pending`
+`hosts.update` too for `set-rdns`, `accept`, `acquire-rescue` and
+`hold`, `hosts.install` for `release` (`403` otherwise). It does not
+need `hosts.force`, also for a request that had `force`. A request the controller holds `Pending`
 ends `Failed` (`cancelled: ...`); one it never took up is gone, and
 `lastOperation` shows the operation before it again. An operation of
 several steps stops after the step under way and runs its cleanup, then

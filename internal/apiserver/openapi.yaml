@@ -307,7 +307,11 @@ paths:
         `passwordRef` names a Secret of its own (any name) is 409 as
         well: change the password in that Secret with kubectl. A key
         that another write replaced in `<name>-ssh` before the account
-        named it is 409 too, and the account stays as it was.
+        named it is 409 too, and the account stays as it was. So is a
+        request that changes the account's key, or takes it away, while an
+        `acquire-rescue` of one of its hosts is requested or under way
+        ('<account> has acquire-rescue under way on <host>; wait for it or
+        cancel it'): the rescue system is armed with the key.
 
         `acquisition` with `enabled` true has meshi acquire the account's
         hosts before they are `Available`: the next sync, which the change
@@ -432,7 +436,8 @@ paths:
         account without inspection settings (turn SSH on first); 409 when
         a Secret `<name>-ssh` is there that meshi does not manage, and when
         another key went into `<name>-ssh` before the account named the
-        new one (the account stays as it was).
+        new one (the account stays as it was), and while an `acquire-rescue`
+        of one of the account's hosts is requested or under way.
       x-meshi-permission: accounts.write
       security:
         - bearer: []
@@ -654,18 +659,30 @@ paths:
         has it (`Pending`) until the host controller takes it up, then as the
         controller records it; its `requestedBy` is the caller's principal
         (`user:alice`, `token:admin`). Needs `hosts.operate` for every
-        action, `set-rdns`, `accept` and `hold` also `hosts.update`,
-        `release` also `hosts.install`, and with `force`
-        also `hosts.force` (403 otherwise). Refused with 409 when the host has a
+        action, `set-rdns`, `accept`, `acquire-rescue` and `hold` also
+        `hosts.update`, `release` also `hosts.install`, and with `force`
+        also `hosts.force` (403 otherwise).
+
+        `acquire-rescue` restarts the server, hard, into the provider's
+        rescue system and from its disks again afterwards: the request must
+        name the host in `confirm`, else it is refused with 422. It never
+        runs on a claimed host or on one that somebody left alone, whatever
+        `force` says (409).
+
+        Refused with 409 when the host has a
         request that is not done yet, while it cleans up after an operation
         of several steps ('<host> is cleaning up after <action>; wait for
         it'), for a power action on a claimed host without `force`, on an
-        archived host, when the account is paused, and for `accept` unless
+        archived host, when the account is paused, for `accept` unless
         the host's acquisition is `waiting`, `failed` or `ruledOut` ('<host>
-        needs no accept: ...'); with 422 for `inspect` and `acquire` when the account has no inspection,
+        needs no accept: ...'), and for `acquire-rescue` of a host the
+        account does not list (`Missing`); with 422 for `inspect` and `acquire` when the account has no inspection,
+        for `acquire-rescue` when the account has no SSH key, when it is of
+        Hetzner Cloud and its `inspection.passwordToNewHostKey` is off, and
+        when the host has no IPv4 address,
         for an action whose capability the account's provider lacks
         (`power` for the power actions, `describe` for `refresh`, `rdns`
-        for `set-rdns`), for parameters the action does not take or lacks
+        for `set-rdns`, `rescue` and `power` for `acquire-rescue`), for parameters the action does not take or lacks
         (`params`), and for a `set-rdns` address that is not one of the
         host's public addresses. The `api.write` audit event records the
         action, `force` and the parameters that pass their checks, also
@@ -736,9 +753,9 @@ paths:
         (`cleanup` true) until the cleanup ended, then ends `Failed`.
 
         Needs `hosts.operate` and the action's own permission
-        (`set-rdns`, `accept` and `hold`: also `hosts.update`; `release`:
-        also `hosts.install`; 403 otherwise), not `hosts.force`, also for a
-        request that had `force`. 404
+        (`set-rdns`, `accept`, `acquire-rescue` and `hold`: also
+        `hosts.update`; `release`: also `hosts.install`; 403 otherwise),
+        not `hosts.force`, also for a request that had `force`. 404
         when the host has no request of that ID; 409 when that operation
         is cleaning up ('its cleanup cannot be cancelled') and when it is
         an operation of one step that is running ('<action> is running and
@@ -3523,7 +3540,7 @@ components:
           $ref: "#/components/schemas/Operation"
     ActionName:
       type: string
-      enum: [refresh, inspect, acquire, accept, power-on, power-off, power-off-hard, reboot, reset, set-rdns,
+      enum: [refresh, inspect, acquire, acquire-rescue, accept, power-on, power-off, power-off-hard, reboot, reset, set-rdns,
         hold, release]
     Action:
       type: object
@@ -3539,7 +3556,14 @@ components:
         force:
           type: boolean
           default: false
-          description: Lets a power action through on a claimed host.
+          description: Lets a power action through on a claimed host; not an `acquire-rescue`.
+        confirm:
+          type: string
+          description: |
+            The host's name (its object's, `robot-main-2345678`), for an
+            action that must be confirmed: `acquire-rescue`. Missing or
+            another name is refused with 422. The other actions ignore it.
+          example: robot-main-2345678
         params:
           description: |
             The action's parameters, strings by name; no secrets (anyone who
@@ -3796,7 +3820,7 @@ components:
           example: "the account has no SSH settings: give it a key or a password, or accept the host"
     AcquisitionRecord:
       type: object
-      required: [expected, result, message, operationID, by, at, checks, acquiredAt, failedAt, grandfatheredAt, override]
+      required: [expected, result, message, operationID, via, by, at, checks, acquiredAt, failedAt, grandfatheredAt, override]
       description: |
         What the host's acquisitions found (`status.acquisition`). It stays
         when the account's acquisition is turned off.
@@ -3818,6 +3842,14 @@ components:
           description: Why.
         operationID:
           type: string
+        via:
+          type: string
+          enum: [running, rescue, ""]
+          description: |
+            Where it read the hardware, or was to: in the system the server
+            runs (`running`, an `acquire`) or in the provider's rescue system
+            (`rescue`, an `acquire-rescue`). "" without one, and for one from
+            before meshi told the two apart.
         by:
           type: string
           description: Who asked for it; `meshi` for its own.
@@ -4110,7 +4142,12 @@ components:
           description: Whether the account has a password to log in with; the password itself is never in an answer.
         passwordToNewHostKey:
           type: boolean
-          description: Whether the password may go to a server whose host key no inspection has recorded yet (the first key it presents is trusted).
+          description: |
+            Whether the password may go to a server whose host key no
+            inspection has recorded yet (the first key it presents is
+            trusted). An `acquire-rescue` of a Hetzner Cloud server needs it:
+            it trusts the first host key the rescue system presents, and
+            sends no password.
         user:
           type: string
         port:
@@ -4143,7 +4180,7 @@ components:
       type: object
       required: [namespace, name, type, description, paused, syncInterval, credentialsSecret, hostLabels, inspection, ssh,
         ready, synced, message, lastSyncTime, lastSyncAttempt, lastSyncError, hosts, capabilities, conditions, createdAt,
-        acquisition]
+        acquisition, keysAtISP]
       properties:
         namespace:
           type: string
@@ -4211,6 +4248,43 @@ components:
           oneOf:
             - $ref: "#/components/schemas/AccountAcquisition"
             - type: "null"
+        keysAtISP:
+          type: array
+          maxItems: 16
+          description: |
+            The public keys meshi registered at the ISP (Robot's key
+            management, a Hetzner Cloud project's SSH keys), oldest first, the
+            last 16: an `acquire-rescue` registers the account's key where
+            the ISP does not have it. They stay there when the account gets
+            another key; whether one was removed at the ISP, meshi does not
+            look.
+          items:
+            $ref: "#/components/schemas/KeyAtISP"
+    KeyAtISP:
+      type: object
+      required: [fingerprintMD5, fingerprintSHA256, name, registeredAt]
+      properties:
+        fingerprintMD5:
+          type: string
+          description: The key's MD5 fingerprint, by which Hetzner knows it.
+          example: 0f:d0:d5:3a:30:3c:ac:6a:46:03:3e:bd:d6:3d:ed:16
+        fingerprintSHA256:
+          type: string
+          example: SHA256:Go0Lc+ji1AhDLyaxkv1CW6wioG6Sn60JT7bz69XSoCE
+        name:
+          type: string
+          description: |
+            The name meshi asked the ISP to give it,
+            `meshi-<namespace>-<account>`. Hetzner Cloud takes a name
+            once: there a further key of the account has the first 8
+            digits of its MD5 fingerprint after that, which this name does
+            not show.
+          example: meshi-default-robot-main
+        registeredAt:
+          description: When meshi recorded it.
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
     AccountAcquisition:
       type: object
       required: [enabled, enabledSince, notAcquired]
@@ -4277,6 +4351,8 @@ components:
             has recorded yet, trusting the first key it presents. Off, such a
             server gets no password (the key is still tried). Someone between
             meshi and the server at that first connection gets the password.
+            On Hetzner Cloud it also lets an `acquire-rescue` trust the first
+            host key the rescue system presents; no password goes there.
         user:
           type: string
           default: root

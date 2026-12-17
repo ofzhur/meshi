@@ -376,7 +376,11 @@ describe('hosts page', () => {
     const { user } = renderApp({ state });
     await waitForRows(5);
     await user.click(screen.getByRole('checkbox', { name: 'Select worker-07 (robot-main-2345678)' }));
-    await user.click(within(screen.getByRole('toolbar', { name: 'Bulk actions' })).getByRole('button', { name: 'Power' }));
+    const bar = screen.getByRole('toolbar', { name: 'Bulk actions' });
+    await user.click(within(bar).getByRole('button', { name: 'Power' }));
+    // Nor is an acquisition through the rescue system offered for several hosts.
+    expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Power on…', 'Power off…', 'Reboot…']);
+    expect(within(bar).queryByText(/rescue/i)).not.toBeInTheDocument();
     await user.click(screen.getByRole('menuitem', { name: 'Power off…' }));
     const dialog = screen.getByRole('dialog', { name: 'Power off 1 host?' });
     // The hosts by title, with the object's name where it differs.

@@ -237,6 +237,8 @@ type Cloud struct {
 	failNext       map[int64][2]string
 	keys           []cloudKey
 	nextKey        int64
+	boots          map[int64]*boots
+	passwords      []string
 	now            func() time.Time
 }
 
@@ -247,7 +249,7 @@ func NewCloud(token string, servers []CloudServer) *Cloud {
 	c := &Cloud{
 		token: token, servers: map[int64]*CloudServer{}, actions: map[int64]*cloudAction{},
 		nextAction: 9000001, nextKey: 7000001, actionDuration: time.Second,
-		failNext: map[int64][2]string{}, now: time.Now,
+		failNext: map[int64][2]string{}, boots: map[int64]*boots{}, now: time.Now,
 	}
 	for _, s := range servers {
 		s := normalizeCloud(s)
@@ -295,6 +297,7 @@ func (c *Cloud) AddServer(s CloudServer) {
 	defer c.mu.Unlock()
 	s = normalizeCloud(s)
 	c.servers[s.ID] = &s
+	delete(c.boots, s.ID)
 }
 
 // RemoveServer removes a server; false when there is none of that ID.
@@ -303,6 +306,7 @@ func (c *Cloud) RemoveServer(id int64) bool {
 	defer c.mu.Unlock()
 	_, ok := c.servers[id]
 	delete(c.servers, id)
+	delete(c.boots, id)
 	return ok
 }
 
@@ -315,6 +319,7 @@ func (c *Cloud) Server(id int64) (CloudServer, bool) {
 	if !ok {
 		return CloudServer{}, false
 	}
+	c.settle(s)
 	return normalizeCloud(*s), true
 }
 
@@ -325,12 +330,13 @@ func (c *Cloud) Servers() []CloudServer {
 	c.sweep()
 	out := make([]CloudServer, 0, len(c.servers))
 	for _, id := range c.ids() {
+		c.settle(c.servers[id])
 		out = append(out, normalizeCloud(*c.servers[id]))
 	}
 	return out
 }
 
-// SetPower switches a server on (running) or off.
+// SetPower switches a server on (running) or off; one that was off boots.
 func (c *Cloud) SetPower(id int64, on bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -338,7 +344,8 @@ func (c *Cloud) SetPower(id int64, on bool) error {
 	if !ok {
 		return fmt.Errorf("fake cloud: no server %d", id)
 	}
-	s.Status = map[bool]string{true: "running", false: "off"}[on]
+	c.settle(s)
+	c.setPower(s, on, s.Status != "off")
 	return nil
 }
 
@@ -547,6 +554,7 @@ func (c *Cloud) serverType(s *CloudServer) CloudServerType {
 }
 
 func (c *Cloud) serverJSON(s *CloudServer) map[string]any {
+	c.settle(s)
 	t := c.serverType(s)
 	prices := []any{}
 	locations := make([]string, 0, len(t.PricesNet))
@@ -806,7 +814,9 @@ var actionCommands = map[string]string{
 
 // serverAction serves POST /servers/{id}/actions/{action}: the action
 // starts running and takes effect when it succeeds (actionDuration later);
-// meanwhile a server being started or stopped says so in its status.
+// meanwhile a server being started or stopped says so in its status. A
+// server that boots starts its rescue system once when it is armed, else
+// its disks.
 func (c *Cloud) serverAction(w http.ResponseWriter, req *http.Request, id, name string) {
 	command, known := actionCommands[name]
 	if !known {
@@ -825,7 +835,8 @@ func (c *Cloud) serverAction(w http.ResponseWriter, req *http.Request, id, name 
 		cloudError(w, http.StatusLocked, "locked", "server is locked")
 		return
 	}
-	now := c.now()
+	c.settle(s)
+	now, was := c.now(), s.Status != "off"
 	a := &cloudAction{ID: c.nextAction, Command: command, Status: "running", Started: now, ServerID: s.ID, due: now.Add(c.actionDuration)}
 	extra := map[string]any{}
 	transitional := "" // the server's status while the action runs
@@ -834,16 +845,20 @@ func (c *Cloud) serverAction(w http.ResponseWriter, req *http.Request, id, name 
 		if s.Status == "off" {
 			transitional = "starting"
 		}
-		a.done = func() { s.Status = "running" }
+		a.done = func() { c.setPower(s, true, was) }
 	case "poweroff", "shutdown":
 		if s.Status == "running" {
 			transitional = "stopping"
 		}
-		a.done = func() { s.Status = "off" }
+		a.done = func() { c.setPower(s, false, was) }
 	case "reboot":
-		a.done = func() {}
+		a.done = func() {
+			if was {
+				c.restart(s)
+			}
+		}
 	case "reset":
-		a.done = func() { s.Status = "running" }
+		a.done = func() { c.restart(s) }
 	case "enable_rescue":
 		var body struct {
 			Type    string  `json:"type"`
@@ -863,10 +878,12 @@ func (c *Cloud) serverAction(w http.ResponseWriter, req *http.Request, id, name 
 				return
 			}
 		}
-		extra["root_password"] = randomHex(8)
-		a.done = func() { s.RescueEnabled = true }
+		password := randomHex(8)
+		c.passwords = append(c.passwords, password)
+		extra["root_password"] = password
+		a.done = func() { c.setRescue(s, true, body.SSHKeys) }
 	case "disable_rescue":
-		a.done = func() { s.RescueEnabled = false }
+		a.done = func() { c.setRescue(s, false, nil) }
 	case "change_dns_ptr":
 		var body struct {
 			IP     string  `json:"ip"`

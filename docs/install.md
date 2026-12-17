@@ -571,6 +571,27 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
 
   After the next upgrade, turn acquisition on again for the accounts
   that had it: the hosts that are `Available` then stay so.
+- **Acquisition through the rescue system and `helm rollback`**: the
+  release with [it](hosts.md#acquiring-through-the-rescue-system) added
+  the action `acquire-rescue`, `status.keysAtISP` to MeshiAccount and
+  `via` to the record of a host's acquisition. A release before it does
+  not know the action. An `acquire-rescue` that is under way when you
+  roll back ends `Failed` without its cleanup: the rescue system may
+  stay armed, and the server may stay in it or stay on
+  ([what to do then](troubleshooting.md#a-host-left-in-the-rescue-system)).
+  So let such operations end, or cancel them and wait for their cleanup,
+  before you roll back. This lists them:
+
+  ```console
+  $ kubectl get mhost -A -o json | jq -r '.items[]
+      | select(.status.lastOperation.action == "acquire-rescue" and .status.lastOperation.state == "Running")
+      | "\(.metadata.namespace)/\(.metadata.name)"'
+  ```
+
+  The older CRDs drop the two fields at the next write of an account or
+  a host. The keys stay at the ISP ([accounts](accounts.md#the-key-at-the-isp)):
+  note `status.keysAtISP` before you roll back if you want to remove
+  them there.
 - **OS profiles and `helm rollback`**: a rollback to a release before
   them takes nothing away. The CRD `MeshiOSProfile` is kept
   (`crds.keep`), and so are your profiles; the older meshi does not look

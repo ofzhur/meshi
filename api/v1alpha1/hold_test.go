@@ -67,6 +67,14 @@ func TestHeldText(t *testing.T) {
 	if got := HeldText(host(nil), now); got != "" || IsHeld(host(nil)) {
 		t.Errorf("a host nobody holds: %q", got)
 	}
+	for reason, want := range map[string]bool{HoldInUse: true, HoldInstall: false, "Audit": true} {
+		if got := LeftAlone(host(&HostHold{Reason: reason})); got != want {
+			t.Errorf("a server held for the reason %s is left alone: %v, want %v", reason, got, want)
+		}
+	}
+	if LeftAlone(host(nil)) {
+		t.Error("a host nobody holds is left alone")
+	}
 	if got := HoldProblem(host(nil), now); got != "" {
 		t.Errorf("HoldProblem of a free host: %q", got)
 	}

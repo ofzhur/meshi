@@ -368,13 +368,21 @@ export function useHostAction() {
       host,
       action,
       force,
+      confirm,
       params,
     }: {
       host: HostRef;
       action: HostAction;
       force?: boolean;
+      confirm?: string;
       params?: Record<string, string>;
-    }) => api.hostAction(host.namespace, host.name, { action, ...(force ? { force } : {}), ...(params ? { params } : {}) }),
+    }) =>
+      api.hostAction(host.namespace, host.name, {
+        action,
+        ...(force ? { force } : {}),
+        ...(confirm ? { confirm } : {}),
+        ...(params ? { params } : {}),
+      }),
     onSuccess: (answer, { host }) => {
       recordOperation(qc, host, answer.operation);
       void qc.invalidateQueries({ queryKey: qk.host(host.namespace, host.name) });

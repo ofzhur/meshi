@@ -276,7 +276,9 @@ somebody releases it:
   [step 2](concepts.md#step-2-hosts-for-clusters) claims it. meshi itself
   installs no operating system yet; the hold is there for what comes.
 - meshi neither inspects nor acquires it by itself. You still can: both
-  only read.
+  only read. An [acquisition through the rescue
+  system](#acquiring-through-the-rescue-system) is refused, whatever
+  `force` says, as it restarts the server: release the host first.
 - It stays in the inventory. Its account's syncs go on, and it counts in
   the capacity and the monthly cost.
 - Power actions stay allowed, without `force`. In the UI their dialogs
@@ -489,6 +491,7 @@ annotation ([concepts](concepts.md#operations)).
 | `refresh` | reads the server's record from Robot (contract, addresses, features, power state and reset types, rescue system), its product's hardware from Robot's product catalog and the [reverse DNS](#reverse-dns) entries of its addresses | reads the server from the Cloud API (type, image, location, networks, traffic, protection, reverse DNS entries) and its server type's hardware | the provider's `describe` capability |
 | `inspect` | logs in over SSH and reads the hardware with read-only commands ([hardware facts](#hardware-facts)) | the same | inspection settings on the account |
 | `acquire` | logs in over SSH, reads the hardware and the health of the disks with read-only commands, and checks them against the hardware Robot's catalog names ([acquisition](#acquisition)); asks Robot for it only when no refresh has read it yet | the same, against the hardware the Cloud API names | inspection settings on the account |
+| `acquire-rescue` | arms Robot's rescue system with the account's SSH key, restarts the server into it, reads there what `acquire` reads, and starts the server from its disks again ([acquiring through the rescue system](#acquiring-through-the-rescue-system)) | the same with Hetzner Cloud's rescue system | the `rescue` and `power` capabilities, an SSH key on the account (not a password only), on Hetzner Cloud its `passwordToNewHostKey` too, an IPv4 address, a host that is listed and not claimed, the host's name to confirm, and the permission `hosts.update` besides `hosts.operate` |
 | `accept` | takes a host that is not acquired as it is, for the reason its `note` gives ([accepting a host](#accepting-a-host)); asks neither the server nor Robot anything | the same | a host that waits for its acquisition, failed it or is ruled out, the parameter `note`, and the permission `hosts.update` besides `hosts.operate` |
 | `power-on` | presses the power button; nothing when the server is on | the `poweron` action | the `power` capability |
 | `power-off` | presses the power button, which asks the operating system to shut down (ACPI); nothing when the server is off | the `shutdown` action (ACPI) | the `power` capability |
@@ -499,12 +502,13 @@ annotation ([concepts](concepts.md#operations)).
 | `release` | ends the hold of a held host; the server and its disks stay as they are ([releasing a host](#releasing-a-host)); asks neither the server nor Robot anything | the same | a held host, and the permission `hosts.install` besides `hosts.operate` |
 | `set-rdns` | sets, changes or removes the reverse DNS entry of one address with Robot's `/rdns` API, then reads the account's entries again | the `change_dns_ptr` action; removing the entry of an IPv4 address gives it Hetzner Cloud's default name again | the `rdns` capability, the parameters `ip` and `name`, and the permission `hosts.update` besides `hosts.operate` ([reverse DNS](#reverse-dns)) |
 
-Both Hetzner providers have the `describe`, `power` and `rdns`
-capabilities (see the account's `status.capabilities`). A [Hetzner
-Cloud token](accounts.md#create-an-api-token) needs Read & Write
-permission for the power actions and `set-rdns`; with a Read token the
-account lists and refreshes, and power actions and `set-rdns` fail
-with Hetzner's message.
+Both Hetzner providers have the `describe`, `power`, `rescue` and
+`rdns` capabilities (see the account's `status.capabilities`). A
+[Hetzner Cloud token](accounts.md#create-an-api-token) needs Read &
+Write permission for the power actions, `acquire-rescue` and
+`set-rdns`; with a Read token the account lists and refreshes, power
+actions and `set-rdns` fail with Hetzner's message, and
+`acquire-rescue` fails with one of meshi's that says so.
 
 Robot accepts a power action and returns, and the server then takes its
 time; on Hetzner Cloud meshi follows the action until Hetzner reports it
@@ -514,8 +518,9 @@ a Robot server has not changed yet, the next sync shows where it ended.
 `refresh`, `inspect` and `acquire` only read, and `accept`, `hold` and
 `release` change nothing but meshi's own record. Power actions act on
 the server whatever runs on it: `power-off-hard` and `reset` do not let
-the operating system shut down. `set-rdns` changes one entry at the ISP
-and nothing on the server.
+the operating system shut down. `acquire-rescue` resets the server twice
+and writes nothing on its disks. `set-rdns` changes one entry at the
+ISP and nothing on the server.
 
 ### When an operation is refused
 
@@ -523,40 +528,48 @@ The API refuses a request at once:
 
 | Answer | When |
 |---|---|
-| `403` | the caller lacks `hosts.operate` in the host's namespace, `hosts.update` for `set-rdns`, `accept` and `hold`, `hosts.install` for `release`, or `hosts.force` for a request with `force`; the answer names the permission and the namespace |
+| `403` | the caller lacks `hosts.operate` in the host's namespace, `hosts.update` for `set-rdns`, `accept`, `acquire-rescue` and `hold`, `hosts.install` for `release`, or `hosts.force` for a request with `force`; the answer names the permission and the namespace |
 | `404` | the caller may not read the host's namespace: the host is not found, as if it did not exist |
 | `409` | the host has a request that is not done yet (its annotation is there) |
 | `409` | the host cleans up after an operation of several steps that was cancelled (its request is gone) (`... is cleaning up after <action>; wait for it`) |
-| `409` | a power action on a `Claimed` host without `force` |
+| `409` | a power action on a `Claimed` host without `force`; `acquire-rescue` on a `Claimed` host, with `force` too |
+| `409` | `acquire-rescue` on a `Missing` host |
 | `409` | the host's account is paused, or does not exist; not for `hold` and `release` |
 | `409` | `accept` on a host that neither waits for its acquisition, nor failed it, nor is ruled out (`... needs no accept: it is acquired`) |
 | `409` | `hold` on a claimed host (`... is claimed by ...: what is on it is the cluster's`) or one that is held already (`bob left worker-07 alone on 17 Dec: it is in use`) |
+| `409` | `acquire-rescue` on a host that somebody left alone (`bob left worker-07 alone on 17 Dec: it is in use. Release it first`), with `force` too |
 | `409` | `release` on a host that is not held (`... is not held`, and who released it last) |
 | `409` | `hold` or `release` while an operation is requested or under way (`an operation is under way on worker-07: cancel it or wait for it`, and which, asked for by whom) |
-| `422` | an action that is not one of the twelve |
+| `422` | an action that is not one of the thirteen |
+| `422` | `acquire-rescue` without the host's name in `confirm` (`confirm: type the host's name to confirm (robot-main-2345678)`) |
 | `422` | `params` the action does not take: any for an action other than `set-rdns`, `accept` and `hold`, or another name than theirs; a `set-rdns` without both `ip` and `name`, an `accept` without a `note` |
 | `422` | an `accept` or a `hold` whose `note` is longer than 256 bytes, or has control characters |
 | `422` | a `set-rdns` whose `ip` is not one of the host's public addresses, or whose `name` is no host name |
 | `422` | `inspect` or `acquire` on a host whose account has no inspection settings |
-| `422` | an action whose capability the account's provider lacks (`describe` for `refresh`, `power` for the power actions, `rdns` for `set-rdns`); checked once the account has synced and reported its capabilities |
+| `422` | `acquire-rescue` on a host without an IPv4 address, of an account without an SSH key, or of a Hetzner Cloud account without `passwordToNewHostKey` |
+| `422` | an action whose capability the account's provider lacks (`describe` for `refresh`, `power` for the power actions, `rescue` and `power` for `acquire-rescue`, `rdns` for `set-rdns`); checked once the account has synced and reported its capabilities |
 
 A request written with kubectl skips these checks, and meshi's
 permissions too: whoever may patch the host in Kubernetes may ask for
-any action, `set-rdns` included. The host controller checks the request
-itself (the action, its parameters, the address, the capability), and a
-request it refuses ends as `Failed` with a message saying why. The
-exception is a paused account: there the request waits as `Pending`,
-with a message saying so, and runs once you resume the account; a `hold`
-or a `release` runs at once. An `inspect` or `acquire` of a host without
-an IPv4 address passes the API and fails when it runs: meshi logs in at
-that address only.
+any action, `set-rdns` and `acquire-rescue` included, the latter without
+the name to confirm. The host controller checks the request itself (the
+action, its parameters, the address, the capability, for
+`acquire-rescue` also that nobody claimed the host or left it alone, and
+what its account needs), and a request it refuses ends as `Failed` with
+a message saying why. The exception is a paused account: there the
+request waits as `Pending`, with a message saying so, and runs once you
+resume the account; a `hold` or a `release` runs at once. An `inspect`
+or `acquire` of a host without an IPv4 address passes the API and fails
+when it runs: meshi logs in at that address only.
 
 A `refresh`, power or `set-rdns` operation that the ISP refuses for its
 rate limit, or an `acquire` that has to ask the provider for the
 hardware, is not failed either: it goes back to `Pending` with a message such as
 `reboot hit the provider's rate limit (...): the operation runs again
 in 5m0s`, and runs again 5 minutes later. Its annotation stays until
-then, so the API refuses other requests for the host meanwhile.
+then, so the API refuses other requests for the host meanwhile. An
+`acquire-rescue` stays `Running` at its step, which runs again 5 minutes
+later.
 
 The one exception is an action the ISP accepted where only checking on
 it hit the limit (Hetzner Cloud runs reboot, reset and power actions
@@ -573,8 +586,9 @@ In the UI, the host's page has the operations, and the hosts table runs
 the selected hosts. `acquire` and `accept` are in the page's
 **Acquisition** panel ([acquisition](#acquisition)), `hold` in the menu
 behind the three dots, and `release` next to who holds the host ([held
-hosts](#held-hosts-and-release)). The reverse DNS entries are edited
-next to the addresses in the **Server** panel ([reverse
+hosts](#held-hosts-and-release)). `acquire-rescue` is in the same menu
+as `hold`, and asks for the host's name. The reverse DNS entries are
+edited next to the addresses in the **Server** panel ([reverse
 DNS](#reverse-dns)); the hosts table does not set them. When the API
 refuses a power action, its dialog stays open with the reason; on a
 claimed host, tick **Force it** there and confirm again. With the API:
@@ -618,7 +632,7 @@ Write the request yourself as the value of the annotation. Its fields:
 | Field | Required | Value |
 |---|---|---|
 | `id` | yes | a new ID for every request; the API uses 16 random hexadecimal digits |
-| `action` | yes | `refresh`, `inspect`, `acquire`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset`, `set-rdns`, `hold` or `release` |
+| `action` | yes | `refresh`, `inspect`, `acquire`, `acquire-rescue`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset`, `set-rdns`, `hold` or `release` |
 | `requestedBy` | no | who asked, free text; it shows in `status.lastOperation`. The API writes the principal's name here (`token:admin`, `user:alice`); a name of your own, such as `kubectl:alice`, keeps the two apart |
 | `requestedAt` | no, but give it | when, in RFC 3339 (`2026-12-12T10:01:00Z`); it shows in `status.lastOperation` |
 | `force` | no | `true` lets a power action through on a `Claimed` host |
@@ -630,7 +644,7 @@ lines:
 ```sh
 ns=default
 host=robot-main-2345678
-action=reboot   # refresh, inspect, acquire, power-on, power-off, power-off-hard, reboot, reset, hold, release; accept and set-rdns need params, see below
+action=reboot   # refresh, inspect, acquire, acquire-rescue, power-on, power-off, power-off-hard, reboot, reset, hold, release; accept and set-rdns need params, see below
 by=kubectl      # free text for requestedBy
 id=$(openssl rand -hex 8)
 request=$(printf '{"id":"%s","action":"%s","requestedBy":"%s","requestedAt":"%s"}' \
@@ -662,7 +676,12 @@ not sent a second time, since the first may have reached the ISP. A
 `reboot` or `reset` ends `Failed` with `interrupted: meshi stopped or
 lost its connection to the API server while the reboot ran, after it may
 have reached the provider; check the server and ask again if it is still
-needed`.
+needed`. An
+`acquire-rescue` goes on at the step it was at and looks at the server
+first. It never arms the rescue system or resets the server into it a
+second time where the first may have gone out. The reset back to the
+disks is sent again only when the server shows that the first did
+nothing.
 
 To annotate hosts you need `patch` on `meshihosts` in their namespace;
 [security](security.md#what-rights-on-meshis-objects-mean) has the RBAC.
@@ -682,11 +701,11 @@ To annotate hosts you need `patch` on `meshihosts` in their namespace;
 | `progress` | for an operation of several steps, while it runs: its last progress line, such as how far a copy got, or why a step waits |
 | `cleanup` | while an operation of several steps cleans up: why (`Failed`, `TimedOut`, `Cancelled`, `Archived`, `Interrupted`), how its forward steps ended, and the cleanup's steps |
 
-No action has several steps yet; the fields are there for those to
-come. An operation of several steps stays `Running` from its first step
+`acquire-rescue` is the action with several steps; every other has
+one. An operation of several steps stays `Running` from its first step
 to its end, through its cleanup. The API adds `stepIndex` and
-`stepCount`, and the UI shows where it is (`step 2 of 5: copy`,
-`cleaning up, 1 of 2: disarm`) and its progress.
+`stepCount`, and the UI shows where it is (`step 2 of 5: enter-rescue`,
+`cleaning up, 1 of 2: leave-rescue`) and its progress.
 
 Watch it change:
 
@@ -720,8 +739,8 @@ Other places to follow it:
 A `refresh` that went through sets condition `Described` and
 `status.detailsUpdated`; an `inspect` sets `Inspected` and
 `status.inspection.lastInspected`, or `status.inspection.lastError`
-when it failed. An `acquire` sets the same and, with `accept`, the
-condition `Acquired` and `status.acquisition`
+when it failed. An `acquire` sets the same and, like `acquire-rescue`
+and `accept`, the condition `Acquired` and `status.acquisition`
 ([acquisition](#acquisition)). [Troubleshooting](troubleshooting.md#an-operation-failed)
 lists the usual failures.
 
@@ -793,12 +812,12 @@ Writing another request over the annotation (`kubectl annotate
 cleanup ended.
 
 Cancelling through the UI or the API needs `hosts.operate`, and the
-action's own permission: `hosts.update` for `set-rdns`, `accept` and
-`hold`, `hosts.install` for `release`. It does not need `hosts.force`,
-also for a request that had `force`. The `api.write` audit event has the
-operation's `id` and `action`. Removing the annotation with kubectl
-bypasses meshi's authorization: whoever may patch the host may cancel
-any operation on it.
+action's own permission: `hosts.update` for `set-rdns`, `accept`,
+`acquire-rescue` and `hold`, `hosts.install` for `release`. It does not
+need `hosts.force`, also for a request that had `force`. The `api.write`
+audit event has the operation's `id` and `action`. Removing the
+annotation with kubectl bypasses meshi's authorization: whoever may
+patch the host may cancel any operation on it.
 
 ## Reverse DNS
 
@@ -1092,8 +1111,8 @@ memory: passed, the server has 64 GB of 64 GB of memory
 | `Acquired` | What to do |
 |---|---|
 | `Waiting` | Read the message. When nothing is in the way, it says that meshi logs in to the host by itself, at most 2 hosts of the account at a time: wait, or ask for `acquire` to have it at once. Otherwise it says what is missing ([hosts stay Pending](troubleshooting.md#hosts-stay-pending)). |
-| `InProgress` | Wait: an acquisition takes 3 minutes at most. When it has to ask the provider for the hardware and hits the rate limit, it waits 5 minutes first (the host's `lastOperation` says so). |
-| `Failed` | The login or the script failed; the message says how. Put it right and ask for `acquire`. meshi also tries again by itself after an hour. |
+| `InProgress` | Wait: an acquisition takes 3 minutes at most, one through the rescue system longer. When it has to ask the provider for the hardware and hits the rate limit, it waits 5 minutes first (the host's `lastOperation` says so). |
+| `Failed` | The login or the script failed; the message says how. Put it right and ask for `acquire`. meshi also tries again by itself after an hour. Where meshi cannot log in to the server's system, ask for [`acquire-rescue`](#acquiring-through-the-rescue-system). |
 | `RuledOut` | The message names what was found and what was expected. Have the drive or the memory replaced, or the server put right at the ISP, then ask for `acquire`. meshi does not try again by itself. When the host is fine as it is, [accept it](#accepting-a-host). |
 
 `acquire` works on any host but an archived one, also on one that is
@@ -1106,6 +1125,86 @@ change.
 A hardware RAID controller often shows its drives as one disk. The
 server then has fewer disks than the provider names and is ruled out,
 although nothing is missing: accept it.
+
+### Acquiring through the rescue system
+
+`acquire` logs in to the system the server runs. A new dedicated server
+may run none, or one that does not let meshi in. `acquire-rescue` reads
+the same in the ISP's rescue system, which both Hetzner Robot and
+Hetzner Cloud have: a small Linux that the server loads from the
+network, for one boot, and that lets the account's SSH key in. **It
+restarts the server twice, and whatever runs on it stops.** meshi never
+does this by itself: somebody asks for it, for one host, with the host's
+name.
+
+In the UI, open the menu next to the host's buttons, choose **Acquire
+through rescue…** and type the host's object name. With the API, give
+the name as `confirm`:
+
+```console
+$ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"action": "acquire-rescue", "confirm": "robot-main-2345678"}' \
+    "$API/hosts/default/robot-main-2345678/actions" | jq .operation.state
+"Pending"
+```
+
+It needs `hosts.operate` and `hosts.update` (`operator` has both). It
+does not run on a claimed host or on a server [somebody left
+alone](#held-hosts-and-release), whatever `force` says, nor on one the
+account does not list. The account needs an SSH key, as the rescue
+system is armed with it. A Hetzner Cloud account also needs
+`passwordToNewHostKey`: Hetzner Cloud does not say which host key its
+rescue system has, and the setting has meshi trust the first one it
+shows ([accounts](accounts.md#a-password-instead-of-a-key-or-as-well)).
+
+Its steps:
+
+| Step | What it does |
+|---|---|
+| `check` | reads the account's key and the server's power. It refuses what cannot work before anything is changed |
+| `enter-rescue` | [registers the account's public key at the ISP](accounts.md#the-key-at-the-isp) where it is not there yet, arms the rescue system with it, resets the server, a hard reset (a server that is off is switched on), and waits until the rescue system lets meshi in, at most 15 minutes |
+| `collect` | logs in as `root` on port 22 and runs what an [acquisition](#what-an-acquisition-reads-and-checks) runs, within 3 minutes |
+| `leave-rescue` | disarms the rescue system where it is still armed |
+| `boot-back` | resets the server back to its disks. A server that was off before is switched off again instead. Where that server may have started from its disks and not the rescue system, meshi asks it to shut down first, and cuts its power when it is still on 5 minutes later |
+
+All of it takes a few minutes, on dedicated hardware longer than on a
+cloud server; after 30 minutes meshi gives up and cleans up. The
+operation ends once the rescue system is gone. meshi
+does not wait for the server's own system, which may have none. The
+operation's message says what it found and how the server was left:
+
+```console
+$ kubectl get mhost robot-main-2345678 -o jsonpath='{.status.lastOperation.message}{"\n"}'
+acquired through the rescue system: AMD Ryzen 5 3600 6-Core Processor, 6 cores, 64 GB RAM, 2 disks; the server starts from its disks
+```
+
+The host is then `Acquired` or `RuledOut` as after an `acquire`, its
+hardware is what was found, and `status.acquisition.via` is `rescue`
+(`running` after an `acquire`). The SSH host key meshi recorded of the
+server's own system stays as it was: the rescue system has a key of its
+own, new at each boot, which meshi keeps for the operation only.
+
+**A rescue system that is armed already is left alone.** Somebody else
+armed it, and the next restart of the server is theirs. The operation
+fails with `a rescue system is armed already; meshi leaves it: disarm it
+at the ISP or wait for whoever armed it`, and the server is not
+restarted.
+
+**When a step fails**, when you [cancel](#cancelling-an-operation) the
+operation or [archive](#archiving-a-host) the host with kubectl, meshi
+cleans up before the operation ends: it disarms the rescue system where
+it armed it, and where it reset the server, it resets it back to its
+disks or switches it off again. The operation then ends `Failed` with a
+message that says which step failed and why, and how the cleanup went,
+such as `collect of acquire-rescue failed: ...; cleanup: done`. A host
+that was `Available` stays `Available`. When the cleanup itself could
+not finish, the message says what may be left, and [a host left in the
+rescue system](troubleshooting.md#a-host-left-in-the-rescue-system) says
+what to do.
+
+While an `acquire-rescue` is requested or runs, the account's SSH key
+cannot be changed through the API or the UI (`409`): the rescue system
+lets only the key in that it was armed with.
 
 ### Accepting a host
 

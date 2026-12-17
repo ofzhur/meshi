@@ -35,11 +35,15 @@ type AcquisitionRecord struct {
 	Expected *Hardware `json:"expected"`
 	// Result is how the last acquisition that ended went: Acquired,
 	// RuledOut or Failed; "" without one.
-	Result      string     `json:"result"`
-	Message     string     `json:"message"`
-	OperationID string     `json:"operationID"`
-	By          string     `json:"by"`
-	At          *time.Time `json:"at"`
+	Result      string `json:"result"`
+	Message     string `json:"message"`
+	OperationID string `json:"operationID"`
+	// Via is where it read the hardware, or was to: running (the system
+	// the server runs) or rescue (the provider's rescue system); "" for a
+	// record from before meshi told the two apart.
+	Via string     `json:"via"`
+	By  string     `json:"by"`
+	At  *time.Time `json:"at"`
 	// Checks are those of the last acquisition that logged in.
 	Checks          []AcquisitionCheck `json:"checks"`
 	AcquiredAt      *time.Time         `json:"acquiredAt"`
@@ -142,6 +146,7 @@ func newAcquisitionRecord(a *v1alpha1.HostAcquisition) *AcquisitionRecord {
 		Result:          a.Result,
 		Message:         a.Message,
 		OperationID:     a.OperationID,
+		Via:             a.Via,
 		By:              a.By,
 		At:              timePtr(a.At),
 		Checks:          make([]AcquisitionCheck, 0, len(a.Checks)),
@@ -211,12 +216,38 @@ func (s *Server) accountAnswer(ctx context.Context, a *v1alpha1.MeshiAccount) (A
 	return out, nil
 }
 
+// checkKeyInUse refuses a change of an account's SSH key while an
+// acquire-rescue of one of its hosts is requested or under way: the
+// rescue system is armed with that key, and no other gets in. The hosts
+// are read from the cache; a request written at this moment slips
+// through, and its operation then fails and cleans up.
+func (s *Server) checkKeyInUse(ctx context.Context, acct *v1alpha1.MeshiAccount) error {
+	var hosts v1alpha1.MeshiHostList
+	if err := s.opts.Client.List(ctx, &hosts, client.InNamespace(acct.Namespace), client.UnsafeDisableDeepCopy); err != nil {
+		return fmt.Errorf("listing the meshihosts of %s: %w", accountRef(acct.Namespace, acct.Name), err)
+	}
+	for i := range hosts.Items {
+		if h := &hosts.Items[i]; h.Spec.AccountRef.Name == acct.Name && stepsUnderWay(h) == v1alpha1.ActionAcquireRescue {
+			return errConflict("%s has acquire-rescue under way on %s; wait for it or cancel it", accountRef(acct.Namespace, acct.Name), h.Name)
+		}
+	}
+	return nil
+}
+
 // checkAcquisitionAction refuses an acquire of a host whose account has
-// nothing to log in with, and an accept of a host that needs none.
+// nothing to log in with, an acquire-rescue of a server the ISP does not
+// list or whose rescue system meshi could not get into, and an accept of a
+// host that needs none.
 func checkAcquisitionAction(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, action string) error {
 	switch {
 	case action == v1alpha1.ActionAcquire && acct.Spec.Inspection == nil:
 		return errInvalid("action: acquire needs inspection settings (a key or a password for SSH) on %s", accountRef(acct.Namespace, acct.Name))
+	case action == v1alpha1.ActionAcquireRescue && v1alpha1.ComputePhase(h) == v1alpha1.HostMissing:
+		return errConflict("%s does not list the server of %s; acquire-rescue needs it listed", accountRef(acct.Namespace, acct.Name), hostRef(h.Namespace, h.Name))
+	case action == v1alpha1.ActionAcquireRescue:
+		if problem := v1alpha1.RescueProblem(h, acct); problem != "" {
+			return errInvalid("action: %s", problem)
+		}
 	case action == v1alpha1.ActionAccept && !v1alpha1.Acceptable(h):
 		return errConflict("%s needs no accept: %s", hostRef(h.Namespace, h.Name), v1alpha1.AcquisitionState(h))
 	}
