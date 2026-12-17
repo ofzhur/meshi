@@ -3,13 +3,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useQueryClient } from '@tanstack/react-query';
-import { CircleAlert, Power, PowerOff, RefreshCw, RotateCcw, ShieldCheck, Tag, TagsIcon, Wrench, X } from 'lucide-react';
+import { CircleAlert, Hand, Power, PowerOff, RefreshCw, RotateCcw, ShieldCheck, Tag, TagsIcon, Wrench, X } from 'lucide-react';
 import { useId, useState } from 'react';
 import { errorMessage } from '../../api/client';
 import { invalidateHosts, recordOperation } from '../../api/queries';
 import type { Host, HostAction, HostPatch } from '../../api/types';
 import { useAuth } from '../../auth/auth-context';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { HoldNoteDialog } from '../../components/HoldNoteDialog';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
 import { fieldAria } from '../../components/ui/field';
@@ -17,6 +18,7 @@ import { Checkbox, Field, Input } from '../../components/ui/form';
 import { Menu, MenuItem } from '../../components/ui/Menu';
 import { useToast } from '../../components/ui/toast-context';
 import { plural } from '../../lib/format';
+import { heldText } from '../../lib/hold';
 import { hostLabel, hostTitle, showsObjectName } from '../../lib/host';
 import { isSystemLabel, validateLabelKey, validateLabelValue } from '../../lib/labels';
 import { useMultiNamespace } from '../../lib/namespace';
@@ -26,6 +28,7 @@ import { skippedNote, splitByNamespace } from './permissions';
 
 type Pending =
   | { kind: 'power'; action: HostAction }
+  | { kind: 'hold' }
   | { kind: 'add-label' }
   | { kind: 'remove-label' }
   | null;
@@ -60,24 +63,38 @@ export function BulkActions({
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<Pending>(null);
-  // Failures of the label dialog's run, shown in it: a modal dialog makes
-  // the rest of the page, toasts included, inert.
-  const [labelError, setLabelError] = useState<string | null>(null);
+  // Failures of the run of the label dialog or the one that leaves
+  // servers alone, shown in it: a modal dialog makes the rest of the page,
+  // toasts included, inert.
+  const [dialogError, setDialogError] = useState<string | null>(null);
 
   const n = selected.length;
 
   // Labels and maintenance change hosts (hosts.update); refresh and power
   // run operations (hosts.operate); power on a claimed host needs force
-  // (hosts.force).
+  // (hosts.force). Leaving a server alone is an operation that changes the
+  // host: it needs both, on a host that is neither claimed nor held.
   const update = splitByNamespace(selected, (ns) => can('hosts.update', ns));
   const operate = splitByNamespace(selected, (ns) => can('hosts.operate', ns));
   const claimed = splitByNamespace(operate.allowed.filter(isClaimed), (ns) => can('hosts.force', ns));
   const powerHosts = operate.allowed.filter((h) => !claimed.skipped.includes(h));
+  const both = splitByNamespace(operate.allowed, (ns) => can('hosts.update', ns));
+  const holdHosts = both.allowed.filter((h) => !isClaimed(h) && !h.hold);
   const updateNotes = notes(skippedNote(update.skipped.length, 'hosts.update', where(update)));
   const operateNotes = notes(skippedNote(operate.skipped.length, 'hosts.operate', where(operate)));
   const powerNotes = [
     ...operateNotes,
     ...notes(skippedNote(claimed.skipped.length, 'hosts.force', where(claimed), 'claimed host')),
+  ];
+  const claimedCount = both.allowed.filter(isClaimed).length;
+  const heldCount = both.allowed.filter((h) => !isClaimed(h) && h.hold).length;
+  const holdNotes = [
+    ...operateNotes,
+    ...notes(
+      skippedNote(both.skipped.length, 'hosts.update', where(both)),
+      heldCount > 0 ? `${plural(heldCount, 'host')} skipped: held already` : null,
+      claimedCount > 0 ? `${plural(claimedCount, 'host')} skipped: claimed by a cluster` : null,
+    ),
   ];
 
   /**
@@ -117,12 +134,12 @@ export function BulkActions({
 
   const patchAll = (what: string, patch: HostPatch, onFailed?: (message: string) => void) =>
     run(what, update.allowed, updateNotes, (h) => api.patchHost(h.namespace, h.name, patch), onFailed);
-  const openLabelDialog = (kind: 'add-label' | 'remove-label') => {
-    setLabelError(null);
+  const openDialog = (kind: 'add-label' | 'remove-label' | 'hold') => {
+    setDialogError(null);
     setPending({ kind });
   };
-  const act = async (h: Host, action: HostAction, force: boolean) => {
-    const answer = await api.hostAction(h.namespace, h.name, force ? { action, force } : { action });
+  const act = async (h: Host, action: HostAction, force: boolean, params?: Record<string, string>) => {
+    const answer = await api.hostAction(h.namespace, h.name, { action, ...(force ? { force } : {}), ...(params ? { params } : {}) });
     recordOperation(qc, h, answer.operation);
     return answer;
   };
@@ -131,6 +148,11 @@ export function BulkActions({
   // of its own. A host whose account has no SSH settings is refused, and
   // the toast says so.
   const acquireAll = () => run(ACTION_LABEL.acquire, operate.allowed, operateNotes, (h) => act(h, 'acquire', false));
+  // A release is not offered here: it frees a host for what may erase its
+  // disks, so each is decided on its own page. The answer to a hold is
+  // that it was taken up: no host is held yet, and it can still fail.
+  const holdAll = (note: string) =>
+    run('Asked to leave alone', holdHosts, holdNotes, (h) => act(h, 'hold', false, note ? { note } : undefined), setDialogError);
   // Force goes only where hosts.force is held: elsewhere the API refuses it.
   const powerAll = (action: HostAction, force: boolean) =>
     run(ACTION_LABEL[action], powerHosts, powerNotes, (h) => act(h, action, force && can('hosts.force', h.namespace)));
@@ -180,12 +202,23 @@ export function BulkActions({
           {ACTION_LABEL.acquire}
         </Button>
       )}
+      {both.allowed.length > 0 && (
+        <Button
+          size="sm"
+          icon={<Hand className="size-3.5" />}
+          disabled={busy || holdHosts.length === 0}
+          title={holdHosts.length === 0 ? holdNotes.join('\n') : ACTION_HELP.hold}
+          onClick={() => openDialog('hold')}
+        >
+          Leave alone…
+        </Button>
+      )}
       {update.allowed.length > 0 && (
         <Menu label="Labels" size="sm" icon={<TagsIcon className="size-3.5" />} disabled={busy}>
-          <MenuItem icon={<Tag className="size-3.5" />} onSelect={() => openLabelDialog('add-label')}>
+          <MenuItem icon={<Tag className="size-3.5" />} onSelect={() => openDialog('add-label')}>
             Add or set a label…
           </MenuItem>
-          <MenuItem icon={<X className="size-3.5" />} onSelect={() => openLabelDialog('remove-label')}>
+          <MenuItem icon={<X className="size-3.5" />} onSelect={() => openDialog('remove-label')}>
             Remove a label…
           </MenuItem>
         </Menu>
@@ -220,18 +253,35 @@ export function BulkActions({
           }}
         />
       )}
+      {pending?.kind === 'hold' && (
+        <HoldNoteDialog
+          title={`Leave ${plural(holdHosts.length, 'server')} alone?`}
+          description="Nothing is installed on them, whatever else is asked, until someone releases them, each on its page. They stay in the inventory, and you can still look at them and restart them."
+          confirmLabel={holdHosts.length === 1 ? 'Leave it alone' : 'Leave them alone'}
+          busy={busy}
+          error={dialogError}
+          onClose={() => setPending(null)}
+          onHold={(note) => {
+            setDialogError(null);
+            void holdAll(note).then((ok) => ok && setPending(null));
+          }}
+        >
+          <HostNames hosts={holdHosts} />
+          <SkippedNotes notes={holdNotes} />
+        </HoldNoteDialog>
+      )}
       {pending?.kind === 'add-label' && (
         <LabelDialog
           mode="add"
           count={update.allowed.length}
           notes={updateNotes}
           busy={busy}
-          error={labelError}
+          error={dialogError}
           suggestions={userLabelKeys}
           onClose={() => setPending(null)}
           onApply={(key, value) => {
-            setLabelError(null);
-            void patchAll(`Label ${key}=${value}`, { labels: { [key]: value } }, setLabelError).then((ok) => ok && setPending(null));
+            setDialogError(null);
+            void patchAll(`Label ${key}=${value}`, { labels: { [key]: value } }, setDialogError).then((ok) => ok && setPending(null));
           }}
         />
       )}
@@ -241,12 +291,12 @@ export function BulkActions({
           count={update.allowed.length}
           notes={updateNotes}
           busy={busy}
-          error={labelError}
+          error={dialogError}
           suggestions={userLabelKeys}
           onClose={() => setPending(null)}
           onApply={(key) => {
-            setLabelError(null);
-            void patchAll(`Removed label ${key}`, { labels: { [key]: null } }, setLabelError).then((ok) => ok && setPending(null));
+            setDialogError(null);
+            void patchAll(`Removed label ${key}`, { labels: { [key]: null } }, setDialogError).then((ok) => ok && setPending(null));
           }}
         />
       )}
@@ -262,6 +312,39 @@ function SkippedNotes({ notes }: { notes: string[] }) {
       {notes.map((t) => (
         <li key={t}>{t}</li>
       ))}
+    </ul>
+  );
+}
+
+/** The hosts an action runs on: the first few, and how many more. */
+function HostNames({ hosts }: { hosts: Host[] }) {
+  const shown = hosts.slice(0, 8);
+  return (
+    <ul aria-label="Hosts" className="max-h-40 overflow-y-auto rounded-md border border-border bg-surface-2/50 px-3 py-2 font-mono text-xs">
+      {shown.map((h) => (
+        <li key={`${h.namespace}/${h.name}`}>
+          {hostTitle(h)}
+          {showsObjectName(h) && <span className="text-muted"> ({h.name})</span>}
+        </li>
+      ))}
+      {hosts.length > shown.length && <li className="text-muted">… and {hosts.length - shown.length} more</li>}
+    </ul>
+  );
+}
+
+/** Who holds which of the hosts an action runs on, and why: whoever switches their power reads it first. */
+function HeldSentences({ hosts }: { hosts: Host[] }) {
+  const held = hosts.filter((h) => h.hold);
+  if (held.length === 0) return null;
+  const shown = held.slice(0, 8);
+  return (
+    <ul aria-label="Held hosts" className="space-y-0.5 font-medium">
+      {shown.map((h) => (
+        <li key={`${h.namespace}/${h.name}`} className="break-words">
+          {heldText(h)}.{h.hold?.note && <span className="font-normal"> “{h.hold.note}”</span>}
+        </li>
+      ))}
+      {held.length > shown.length && <li>… and {held.length - shown.length} more are held.</li>}
     </ul>
   );
 }
@@ -287,7 +370,6 @@ function PowerConfirm({
 }) {
   const [force, setForce] = useState(false);
   const id = useId();
-  const shown = hosts.slice(0, 8);
   return (
     <ConfirmDialog
       open
@@ -298,16 +380,9 @@ function PowerConfirm({
       title={`${ACTION_LABEL[action]} ${plural(hosts.length, 'host')}?`}
       confirmLabel={ACTION_LABEL[action]}
     >
+      <HeldSentences hosts={hosts} />
       <p>{ACTION_HELP[action]}</p>
-      <ul aria-label="Hosts" className="max-h-40 overflow-y-auto rounded-md border border-border bg-surface-2/50 px-3 py-2 font-mono text-xs">
-        {shown.map((h) => (
-          <li key={`${h.namespace}/${h.name}`}>
-            {hostTitle(h)}
-            {showsObjectName(h) && <span className="text-muted"> ({h.name})</span>}
-          </li>
-        ))}
-        {hosts.length > shown.length && <li className="text-muted">… and {hosts.length - shown.length} more</li>}
-      </ul>
+      <HostNames hosts={hosts} />
       <SkippedNotes notes={notes} />
       {claimed > 0 && (
         <label htmlFor={id} className="flex items-start gap-2 rounded-md bg-amber-50 p-2 text-xs text-amber-900 dark:bg-amber-500/10 dark:text-amber-200">

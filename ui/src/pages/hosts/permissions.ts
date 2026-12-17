@@ -10,7 +10,7 @@ import { plural } from '../../lib/format';
 export const BULK_PERMISSIONS: readonly Permission[] = ['hosts.update', 'hosts.operate'];
 
 /** Anything a host's page or the hosts list lets one do to a host. */
-export const HOST_WRITE_PERMISSIONS: readonly Permission[] = ['hosts.operate', 'hosts.update', 'hosts.delete'];
+export const HOST_WRITE_PERMISSIONS: readonly Permission[] = ['hosts.operate', 'hosts.update', 'hosts.install', 'hosts.delete'];
 
 /** Anything the accounts page lets one do to an account. */
 export const ACCOUNT_WRITE_PERMISSIONS: readonly Permission[] = ['accounts.sync', 'accounts.write'];

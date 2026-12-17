@@ -26,7 +26,7 @@ once step 2 is done.
 |---|---|---|
 | `clusterctl init --infrastructure meshi`, `upgrade`, `delete` | yes | yes |
 | Accounts, hosts, the UI, the API, operations | yes | yes |
-| Labels and maintenance to prepare hosts for clusters | yes | used by host selectors |
+| Labels, maintenance and holds to prepare hosts for clusters | yes | used by host selectors |
 | `clusterctl generate cluster --infrastructure meshi` | no | yes |
 | A `Cluster` whose machines are inventory hosts | no | yes |
 
@@ -207,7 +207,7 @@ it on.
 ## 6. Get hosts ready for clusters
 
 In step 2, machines pick their hosts with label selectors, and never
-take a host in maintenance. What you do now carries over:
+take a held host or one in maintenance. What you do now carries over:
 
 - **Have the servers checked** before their hosts are `Available`: turn
   the accounts' [acquisition](accounts.md#acquisition) on. Only
@@ -228,14 +228,18 @@ take a host in maintenance. What you do now carries over:
   management cluster, has no control plane hosts: all its hosts are
   workers.
 
-- **Put servers that must never become machines in maintenance**: the
-  database server, anything you run by hand. In the UI, or:
+- **Leave the servers alone that must never become machines**: the
+  database server, anything you run by hand. Their hosts are `Held`
+  until somebody releases them
+  ([held hosts](hosts.md#held-hosts-and-release)). In the UI, or:
 
   ```console
-  $ kubectl patch mhost robot-main-2345678 --type merge -p '{"spec":{"maintenance":true}}'
+  $ kubectl patch mhost robot-main-2345678 --type merge \
+      -p '{"spec":{"hold":{"reason":"InUse","by":"kubectl:jane","note":"the database server"}}}'
   ```
 
-[Hosts](hosts.md) has selectors, maintenance and operations in depth.
+[Hosts](hosts.md) has selectors, held hosts, maintenance and operations
+in depth.
 
 ## Sign-in with clusterctl
 

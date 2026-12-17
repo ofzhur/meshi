@@ -748,10 +748,7 @@ func TestAcquisitionOnServer(t *testing.T) {
 	if acct.Status.Acquisition == nil || acct.Status.Acquisition.EnabledSince == nil {
 		t.Errorf("account status %+v", acct.Status.Acquisition)
 	}
-	acct.Spec.Acquisition = nil
-	if err := s.c.Update(context.Background(), acct); err != nil {
-		t.Fatal(err)
-	}
+	s.changeAccount(t, ns, "cloud-other", func(a *v1alpha1.MeshiAccount) { a.Spec.Acquisition = nil })
 	for _, name := range []string{accepted, left} {
 		s.waitHost(t, ns, name, "Available with acquisition off", func(h *v1alpha1.MeshiHost) error {
 			if h.Status.Phase != v1alpha1.HostAvailable || acquiredReason(h) != v1alpha1.AcquiredNotRequired {

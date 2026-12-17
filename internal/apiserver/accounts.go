@@ -1350,10 +1350,10 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) err
 		return err
 	}
 	// The account's hosts go with it (the garbage collector deletes what
-	// it owns), its archived hosts stay (they have no owner); a claimed
-	// host cannot be deleted, so neither can its account, nor an account
-	// one of whose hosts, archived ones included, has an operation of
-	// several steps under way or requested: its cleanup needs the
+	// it owns), its archived hosts stay (they have no owner); a claimed or
+	// held host cannot be deleted, so neither can its account, nor an
+	// account one of whose hosts, archived ones included, has an operation
+	// of several steps under way or requested: its cleanup needs the
 	// account's credentials. The hosts are read from the cache, so a
 	// request written at this moment can slip through.
 	var hosts v1alpha1.MeshiHostList
@@ -1368,6 +1368,9 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) err
 		}
 		if h.Spec.ConsumerRef != nil {
 			return errConflict("%s is claimed by %s; %s cannot be deleted while one of its hosts is claimed", hostRef(ns, h.Name), claimedBy(h), accountRef(ns, name))
+		}
+		if v1alpha1.IsHeld(h) {
+			return errConflict("%s cannot be deleted while one of its hosts is held: %s", accountRef(ns, name), v1alpha1.HeldRefusal(h, s.now()))
 		}
 		if action := stepsUnderWay(h); action != "" {
 			return stepsRefusal(h, action)

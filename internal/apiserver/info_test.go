@@ -109,8 +109,8 @@ func TestSummary(t *testing.T) {
 			break
 		}
 	}
-	if len(s.Hosts.ByPhase) != 5 {
-		t.Errorf("byPhase %v, want all 5 phases", s.Hosts.ByPhase)
+	if _, ok := s.Hosts.ByPhase["Held"]; !ok || len(s.Hosts.ByPhase) != 6 {
+		t.Errorf("byPhase %v, want all 6 phases", s.Hosts.ByPhase)
 	}
 	if s.Hosts.ByPower["on"] != 2 || s.Hosts.ByPower["off"] != 2 || s.Hosts.ByPower["unknown"] != 2 || len(s.Hosts.ByPower) != 3 {
 		t.Errorf("byPower %v", s.Hosts.ByPower)
@@ -161,7 +161,7 @@ func TestSummary(t *testing.T) {
 	if string(raw["monthlyCost"]) != "[]" {
 		t.Errorf("monthlyCost %s, want []", raw["monthlyCost"])
 	}
-	if !strings.Contains(rec.Body.String(), `"byPhase":{"Available":0,"Claimed":0,"Maintenance":0,"Missing":0,"Pending":0}`) ||
+	if !strings.Contains(rec.Body.String(), `"byPhase":{"Available":0,"Claimed":0,"Held":0,"Maintenance":0,"Missing":0,"Pending":0}`) ||
 		!strings.Contains(rec.Body.String(), `"byPower":{"off":0,"on":0,"unknown":0}`) ||
 		!strings.Contains(rec.Body.String(), `"byProvider":{}`) || !strings.Contains(rec.Body.String(), `"unpriced":0`) {
 		t.Errorf("empty summary %s", rec.Body.String())

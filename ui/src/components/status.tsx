@@ -5,6 +5,7 @@
 import { Plug, PlugZap, Power, Server } from 'lucide-react';
 import type { HardwareSource, Host, HostPhase, Operation, PowerState } from '../api/types';
 import { ACQUISITION_LABEL, ACQUISITION_TONE, isNotAcquired } from '../lib/acquisition';
+import { holdLine } from '../lib/hold';
 import { priceHelp, sinceHelp } from '../lib/price';
 import { providerInfo } from '../lib/providers';
 import { ACTION_LABEL, OPERATION_TONE, PHASE_HELP, PHASE_TONE, POWER_TONE, isOperationActive } from '../lib/status';
@@ -16,15 +17,26 @@ import { TONE_DOT } from './ui/tones';
 /**
  * A host's phase. Next to Pending it says where the host's acquisition
  * is when that is what keeps it from being Available, with why in its
- * title.
+ * title. A held host's title says who holds it and why; one that is
+ * Missing as well is held still, and the badge says so.
  */
-export function PhaseBadge({ phase, acquisition }: { phase: HostPhase; acquisition?: Host['acquisition'] }) {
+export function PhaseBadge({
+  phase,
+  acquisition,
+  hold,
+}: {
+  phase: HostPhase;
+  acquisition?: Host['acquisition'];
+  hold?: Host['hold'];
+}) {
   const state = phase === 'Pending' && acquisition && isNotAcquired(acquisition.state) ? acquisition.state : null;
+  const held = hold ? holdLine(hold) + (hold.note && `\n${hold.note}`) : '';
+  const title = phase !== 'Held' && held ? `${PHASE_HELP[phase]}\nHeld: ${held}` : held;
   return (
     <Badge
       tone={state ? ACQUISITION_TONE[state] : (PHASE_TONE[phase] ?? 'neutral')}
       dot
-      title={(state && acquisition?.message) || PHASE_HELP[phase]}
+      title={(state && acquisition?.message) || title || PHASE_HELP[phase]}
       data-testid="phase-badge"
     >
       {phase}
@@ -32,6 +44,12 @@ export function PhaseBadge({ phase, acquisition }: { phase: HostPhase; acquisiti
         <>
           {' '}
           <span className="font-normal">{ACQUISITION_LABEL[state]}</span>
+        </>
+      )}
+      {held && phase !== 'Held' && (
+        <>
+          {' '}
+          <span className="font-normal">held</span>
         </>
       )}
     </Badge>

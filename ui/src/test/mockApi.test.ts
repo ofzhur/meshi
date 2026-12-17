@@ -33,7 +33,7 @@ describe('the mock API', () => {
       ]),
     ).toEqual({
       '*': ['access.read', 'access.manage'],
-      lab: ['inventory.read', 'hosts.operate', 'hosts.update', 'accounts.sync'],
+      lab: ['inventory.read', 'hosts.operate', 'hosts.update', 'accounts.sync', 'hosts.install'],
       default: ['inventory.read'],
     });
   });

@@ -2,7 +2,7 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-export type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger' | 'info' | 'violet';
+export type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger' | 'info' | 'violet' | 'fuchsia';
 
 export const TONE_BADGE: Record<Tone, string> = {
   neutral: 'bg-surface-2 text-muted ring-border',
@@ -14,6 +14,8 @@ export const TONE_BADGE: Record<Tone, string> = {
   info: 'bg-sky-50 text-sky-700 ring-sky-600/20 dark:bg-sky-500/10 dark:text-sky-300 dark:ring-sky-400/20',
   violet:
     'bg-violet-50 text-violet-700 ring-violet-600/20 dark:bg-violet-500/10 dark:text-violet-300 dark:ring-violet-400/20',
+  fuchsia:
+    'bg-fuchsia-50 text-fuchsia-700 ring-fuchsia-600/20 dark:bg-fuchsia-500/10 dark:text-fuchsia-300 dark:ring-fuchsia-400/20',
 };
 
 export const TONE_DOT: Record<Tone, string> = {
@@ -24,6 +26,7 @@ export const TONE_DOT: Record<Tone, string> = {
   danger: 'bg-rose-500',
   info: 'bg-sky-500',
   violet: 'bg-violet-500',
+  fuchsia: 'bg-fuchsia-500',
 };
 
 export const TONE_TEXT: Record<Tone, string> = {
@@ -34,4 +37,5 @@ export const TONE_TEXT: Record<Tone, string> = {
   danger: 'text-rose-600 dark:text-rose-400',
   info: 'text-sky-600 dark:text-sky-400',
   violet: 'text-violet-600 dark:text-violet-400',
+  fuchsia: 'text-fuchsia-600 dark:text-fuchsia-400',
 };

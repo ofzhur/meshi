@@ -240,8 +240,8 @@ What happened:
 From now on meshi lists the project every 15 minutes. A server you
 create appears as `Pending` and becomes `Available`; a server you
 delete becomes `Missing`, and meshi keeps its host until you archive or
-remove it. The six phases (`Pending`, `Available`, `Maintenance`,
-`Claimed`, `Missing`, `Archived`) are explained in
+remove it. The seven phases (`Pending`, `Available`, `Maintenance`,
+`Held`, `Claimed`, `Missing`, `Archived`) are explained in
 [concepts](concepts.md#phases).
 
 ## 5. Add a Hetzner Robot account with YAML
@@ -416,8 +416,7 @@ sees, and the other way round. [Web UI](ui.md) is a tour of all of it.
 
 Maintenance takes a host out of provisioning: in step 2, machines will
 not claim a host in maintenance. It does not switch the server off,
-stop its syncs or refuse operations. Use it while you work on a server,
-or to keep a server that has other uses out of clusters.
+stop its syncs or refuse operations. Use it while you work on a server.
 
 On the page of `db-01` (`robot-main-2345679`), switch **Maintenance**
 on. Or with kubectl:
@@ -435,11 +434,17 @@ Note why, for the next person, in the host's description. Type it into
 
 ```console
 $ kubectl patch mhost robot-main-2345679 --type merge \
-    -p '{"spec":{"description":"runs the old billing database, keep out of clusters"}}'
+    -p '{"spec":{"description":"new memory on Friday"}}'
 ```
 
 Switching maintenance off, or `{"spec":{"maintenance":false}}`, makes
 the host `Available` again.
+
+A server that is in use, such as an old database nobody may touch, is
+better left alone: choose **Leave this server alone…** in the menu behind
+the three dots on its page, and say why. Its host is then `Held` until
+somebody releases it, with who, when and why on its page
+([held hosts](hosts.md#held-hosts-and-release)).
 
 ## 9. Run a refresh and follow it
 
@@ -567,8 +572,8 @@ If you only tried meshi:
   and sync intervals, pausing, rotating credentials, SSH inspection for
   exact hardware facts, acquisition, accounts in GitOps.
 - [Hosts](hosts.md): the inventory in depth, finding hosts,
-  maintenance, every operation, hosts that are not acquired, missing
-  hosts, removing hosts.
+  maintenance, held hosts, every operation, hosts that are not acquired,
+  missing hosts, removing hosts.
 - [Installation](install.md): the chart's values, exposing the UI
   through an Ingress or an authenticating proxy, upgrades, clusterctl.
 - [Security](security.md): tokens and roles, Kubernetes RBAC, where the

@@ -571,8 +571,11 @@ func (r *AccountReconciler) updateHost(ctx context.Context, acct *v1alpha1.Meshi
 		return err
 	}
 	recordPhaseEvent(r.Recorder, h, change)
-	if acct.Spec.Inspection != nil && acct.Spec.Inspection.Auto && inspectionDue(h, now) {
-		if _, err := requestOperation(ctx, r.patcher(), h, operationRequest(v1alpha1.ActionInspect, now)); err != nil {
+	if acct.Spec.Inspection != nil && acct.Spec.Inspection.Auto {
+		// Due on the copy the request is written to: somebody may have left
+		// the server alone since the status above was written.
+		due := func(h *v1alpha1.MeshiHost) bool { return inspectionDue(h, now) }
+		if _, err := requestWhile(ctx, r.patcher(), h, operationRequest(v1alpha1.ActionInspect, now), due); err != nil {
 			return err
 		}
 	}

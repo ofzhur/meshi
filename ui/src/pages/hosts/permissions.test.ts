@@ -17,7 +17,7 @@ function authOf(perms: PermissionMap) {
 
 // An operator in lab who is a viewer in default.
 const OPERATOR_IN_LAB: PermissionMap = {
-  lab: ['inventory.read', 'hosts.operate', 'hosts.update', 'accounts.sync'],
+  lab: ['inventory.read', 'hosts.operate', 'hosts.update', 'accounts.sync', 'hosts.install'],
   default: ['inventory.read'],
 };
 

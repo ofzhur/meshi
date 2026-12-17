@@ -14,7 +14,8 @@ SPDX-License-Identifier: Apache-2.0
    Benihime's ginger as the accent in the light theme; the control room at
    night (blue-black, ginger, console cyan) in the dark theme. Text on the
    accent is dark: white on ginger is too faint. Status colors use
-   Tailwind's palette directly (emerald, sky, amber, violet, rose). */
+   Tailwind's palette directly (emerald, sky, amber, fuchsia, violet,
+   rose). */
 :root {
   --c-bg: #f7f4ef;
   --c-surface: #fffdf9;

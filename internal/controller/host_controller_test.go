@@ -212,14 +212,7 @@ func TestWithdrawnBeforeRunning(t *testing.T) {
 	if got, err := s.getHost(ns, h.Name); err != nil || got.Status.LastOperation == nil || got.Status.LastOperation.State != v1alpha1.OperationPending {
 		t.Fatalf("paused: %+v (%v)", got.Status.LastOperation, err)
 	}
-	acct, err := s.getAccount(ns, "race")
-	if err != nil {
-		t.Fatal(err)
-	}
-	acct.Spec.Paused = false
-	if err := s.c.Update(ctx, acct); err != nil {
-		t.Fatal(err)
-	}
+	s.changeAccount(t, ns, "race", func(a *v1alpha1.MeshiAccount) { a.Spec.Paused = false })
 
 	// The cancel lands between the controller's read and its Running
 	// write, which is locked to the host as read.
