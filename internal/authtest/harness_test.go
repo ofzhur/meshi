@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -39,6 +38,7 @@ import (
 	"github.com/ofzhur/meshi/internal/fakehetzner"
 	"github.com/ofzhur/meshi/internal/manager"
 	"github.com/ofzhur/meshi/internal/testenv"
+	"github.com/ofzhur/meshi/internal/testport"
 )
 
 // pollEvery is how often eventually checks.
@@ -65,17 +65,6 @@ func eventuallyEvery(t testing.TB, what string, timeout, interval time.Duration,
 		}
 		time.Sleep(interval)
 	}
-}
-
-// freeAddr is an address of 127.0.0.1 that nothing listens on.
-func freeAddr(t testing.TB) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	return l.Addr().String()
 }
 
 // randomString is n random lower-case letters and digits.
@@ -163,7 +152,7 @@ func newInstallationOn(t *testing.T, cfg *rest.Config, c client.Client, ns strin
 	}
 	in := &installation{
 		t: t, cfg: cfg, client: c, ns: ns, inv: inv,
-		publicURL:  "http://" + freeAddr(t),
+		publicURL:  "http://" + testport.Addr(t),
 		configPath: filepath.Join(t.TempDir(), "auth.yaml"),
 		tokensDir:  t.TempDir(),
 	}
@@ -325,7 +314,7 @@ func (in *installation) startReplica(name string, edit func(*manager.Options), p
 	t.Helper()
 	r := &replica{
 		in: in, name: name,
-		api: "http://" + freeAddr(t), health: "http://" + freeAddr(t),
+		api: "http://" + testport.Addr(t), health: "http://" + testport.Addr(t),
 		logs: &syncBuffer{}, audit: &syncBuffer{}, wire: &wire{},
 	}
 	opts := manager.DefaultOptions()
@@ -333,7 +322,7 @@ func (in *installation) startReplica(name string, edit func(*manager.Options), p
 	opts.HealthProbeBindAddress = strings.TrimPrefix(r.health, "http://")
 	opts.MetricsBindAddress = "0"
 	if in.metrics {
-		r.metrics = "http://" + freeAddr(t)
+		r.metrics = "http://" + testport.Addr(t)
 		opts.MetricsBindAddress = strings.TrimPrefix(r.metrics, "http://")
 	}
 	opts.LeaderElect = true
@@ -373,8 +362,12 @@ func (in *installation) startReplica(name string, edit func(*manager.Options), p
 		cancel()
 		t.Fatalf("replica %s: %v", name, err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- mgr.Start(ctx) }()
+	done := make(chan struct{})
+	var stopped error // once done is closed
+	go func() {
+		stopped = mgr.Start(ctx)
+		close(done)
+	}()
 	var once sync.Once
 	r.stop = func() {
 		once.Do(func() {
@@ -383,9 +376,9 @@ func (in *installation) startReplica(name string, edit func(*manager.Options), p
 			r.wire.secretsDown.Store(false)
 			cancel()
 			select {
-			case err := <-done:
-				if err != nil {
-					t.Errorf("replica %s stopped with %v", name, err)
+			case <-done:
+				if stopped != nil {
+					t.Errorf("replica %s stopped with %v", name, stopped)
 				}
 			case <-time.After(30 * time.Second):
 				t.Errorf("replica %s did not stop within 30s", name)
@@ -402,6 +395,11 @@ func (in *installation) startReplica(name string, edit func(*manager.Options), p
 	in.replicas = append(in.replicas, r)
 	in.mu.Unlock()
 	eventually(t, "replica "+name+" ready", time.Minute, func() error {
+		select {
+		case <-done:
+			t.Fatalf("replica %s stopped before it was ready: %v", name, stopped)
+		default:
+		}
 		code, body, err := plainGet(r.health + "/readyz")
 		if err != nil {
 			return err
