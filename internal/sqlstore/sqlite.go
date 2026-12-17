@@ -251,19 +251,33 @@ func tighten(file string, log logr.Logger) error {
 // however it ends; the empty file stays.
 type fileLock struct{ f *os.File }
 
-// lockDatabase locks the database in file.
+// ErrInUse says that another process has the database open: a meshi, or
+// for a moment a command of meshi's.
+var ErrInUse = errors.New("only one process can use it at a time")
+
+func inUse(file string) error {
+	return fmt.Errorf("another meshi has the database %s open: %w. Stop that one, or name another file", file, ErrInUse)
+}
+
+// lockDatabase locks the database in file. It follows no symbolic link in
+// the place of the lock file, and takes the rights of others away on the
+// file that it has opened, not on whatever has the name by then: root may
+// run this in a directory where another user can change the names.
 func lockDatabase(file string) (*fileLock, error) {
-	name := file + ".lock"
-	f, err := os.OpenFile(name, os.O_CREATE|os.O_RDWR, 0o600)
+	name := file + lockSuffix
+	f, err := os.OpenFile(name, os.O_CREATE|os.O_RDWR|noFollow, 0o600)
+	if st, statErr := os.Lstat(name); err != nil && statErr == nil && st.Mode().Type() == fs.ModeSymlink {
+		return nil, fmt.Errorf("the lock of the database, %s, is a symbolic link: remove it, meshi makes the file anew", name)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("the lock of the database: %w", err)
 	}
-	if err := tighten(name, logr.Discard()); err != nil { // the file is empty: nobody has read anything
+	if err := makeOwn(f); err != nil {
 		return nil, errors.Join(fmt.Errorf("the lock of the database: %w", err), f.Close())
 	}
 	if err := lockFile(f); err != nil {
 		if errors.Is(err, errLockHeld) {
-			err = fmt.Errorf("another meshi has the database %s open: only one process can use it at a time. Stop that one, or name another file", file)
+			err = inUse(file)
 		} else {
 			err = fmt.Errorf("locking the database %s: %w", file, err)
 		}
@@ -273,3 +287,15 @@ func lockDatabase(file string) (*fileLock, error) {
 }
 
 func (l *fileLock) release() error { return l.f.Close() }
+
+// lockSuffix comes after the database's name in that of its lock file.
+const lockSuffix = ".lock"
+
+// makeOwn takes the rights of other users on the empty file f away.
+func makeOwn(f *os.File) error {
+	st, err := f.Stat()
+	if err != nil || st.Mode().Perm()&0o077 == 0 {
+		return err
+	}
+	return f.Chmod(0o600)
+}

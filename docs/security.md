@@ -103,7 +103,11 @@ Without Kubernetes, meshi makes both tokens at its first start, 64 random
 hexadecimal digits each, in the files `admin` and `viewer` of the
 directory `tokens` beside the database, which only the user who runs
 meshi can read ([the files](install.md#the-files)). The log says where
-they are, never what is in them.
+they are, never what is in them. That user reads one with:
+
+```console
+$ meshi token show admin
+```
 
 A token of your own must have at least 32 characters (`openssl rand
 -hex 32` makes one of 64). A shorter one turns its role off, and meshi
@@ -138,8 +142,16 @@ change of a token file is recorded as `auth.tokens.changed`, with the
 first 8 hex digits of the token's SHA-256 (none for a token that is
 refused).
 
-Without Kubernetes, write the new token into its file; the rest is the
-same.
+Without Kubernetes a command makes a new random token and puts it into
+the file of the role, and records that as `auth.token.rotated` with who
+ran it; the rest is the same, without the wait for a mounted file:
+
+```console
+$ meshi token rotate admin
+$ meshi token show admin
+```
+
+A token of your own you write into the file yourself.
 
 Rotate when someone who knew the token leaves, and when a token may
 have been exposed (pasted into a ticket, a terminal recording, a log).
@@ -154,6 +166,9 @@ off the viewer role, empty its key or remove it:
 $ kubectl -n meshi-system patch secret meshi-api-tokens --type merge -p '{"stringData": {"viewer": ""}}'
 $ kubectl -n meshi-system patch secret meshi-api-tokens --type json -p '[{"op": "remove", "path": "/data/viewer"}]'
 ```
+
+Without Kubernetes, empty the file `tokens/viewer` or remove it. `meshi
+token rotate viewer` turns the role on again.
 
 A chart upgrade keeps the Secret exactly as it is, so a role turned off
 either way stays off ([the chart](helm.md#the-api-tokens)).
@@ -275,7 +290,8 @@ such change as `auth.external-change`, with the actor
 The admin token is a break-glass for the inventory, not for access: it
 cannot list, create or change users, bindings or sessions, and cannot
 sign anyone out. When nobody can manage access any more, the way back is
-a configuration binding in the values or a reset through Kubernetes
+a configuration binding, in the values or in `auth.yaml`, or a reset
+through Kubernetes or with `meshi user reset-password`
 ([Nobody can manage access](authentication.md#nobody-can-manage-access)).
 
 ## Sessions
@@ -490,7 +506,8 @@ turns the check off.
   like any IPv6 address, so its IPv4 clients can share a throttle.
 - A lockout does not end running sessions, and the count goes back to
   0 only after a complete sign-in. A user-admin unlocks early (with a
-  reason), and so does a reset through Kubernetes.
+  reason), and so does a reset through Kubernetes or with `meshi user
+  reset-password`.
 - Throttled addresses are recorded as `auth.throttled`, lockouts as
   `auth.lockout`, and both are counted (`meshi_auth_throttled_total`
   with `kind` `address`, `user` or `provider_start`,
@@ -516,7 +533,8 @@ hash of unknown names in the audit log.
   retired key end (`key_retired`); with the defaults, no session lives
   that long.
 - **After a leak.** Delete the Secret, and the sessions: every replica
-  makes or reads a new keyring and everyone is signed out
+  makes or reads a new keyring and everyone is signed out. Without
+  Kubernetes, `meshi keyring rotate` does both
   ([Rotating the keyring](authentication.md#rotating-the-keyring)).
 - **When the store does not answer**, the keyring stays in memory and
   nobody is signed out. A replica that never read one answers `503
@@ -538,8 +556,8 @@ named `audit`, always, in auth mode `none` too, and whatever
 Every event has `time` (UTC), `event`, `outcome`, `actor` (name, kind,
 method, provider, session), `source` (the client address), the
 `requestID` that error pages show, and where it applies `target` (kind,
-namespace, name), `reason` (a code, or the reason a person gave) and
-`details`. Events that meshi's controllers record (`operation.*`) have
+namespace, name), `reason` (a code, the reason a person gave, or a command's name)
+and `details`. Events that meshi's controllers record (`operation.*`) have
 no `source` and no `requestID`: no request of a client made them.
 Collect the lines with your log pipeline (`logger` is `audit`) and keep
 them where meshi's administrators cannot change them.
@@ -555,6 +573,7 @@ them where meshi's administrators cannot change them.
 | `auth.lockout`, `auth.unlock` | a local user locked and unlocked |
 | `auth.token.failure`, `auth.session.failure` | a bearer token or session cookie that failed: the first 10 per address and minute one by one, the rest with their count |
 | `auth.tokens.changed` | a token file appeared, changed, went away or was refused |
+| `auth.token.rotated` | `meshi token rotate` made a new shared token, with the role |
 | `auth.token.session` | a token exchanged for a UI session |
 | `auth.throttled` | the first refusal of an address per window, then the count |
 | `auth.unavailable` | the keyring or a user's Secret could not be read, once a minute while it lasts |
@@ -565,12 +584,28 @@ them where meshi's administrators cannot change them.
 | `session.created`, `session.ended`, `session.mac_invalid` | sessions, with the reason they ended |
 | `user.created`, `user.updated`, `user.deleted`, `user.disabled`, `user.enabled`, `user.deactivated`, `user.reactivated` | users |
 | `binding.created`, `binding.updated`, `binding.deleted` | role bindings, before and after |
-| `keyring.created`, `keyring.rotated` | the keyring, with key IDs only |
+| `keyring.created`, `keyring.rotated`, `keyring.replaced` | the keyring, with key IDs only; `keyring.replaced` is `meshi keyring rotate`, which ends every session |
+| `secret.set` | `meshi secret set` wrote a value into a Secret of meshi's namespace: the Secret and the key, never the value |
+| `host.key.forgotten` | `meshi host forget-key` removed a server's recorded SSH host key, with its fingerprint |
+| `database.key.rotated`, `database.restored` | a new key for [meshi's database](#meshis-database), with key IDs only; a backup put in its place, with where the database until then is kept |
 | `bootstrap.created`, `bootstrap.used`, `bootstrap.expired` | the first administrator's password |
 | `access.denied` | every `403`, and every `404` for a namespace the person cannot read |
 | `api.write` | every change to accounts, hosts and OS profiles, done or not (an allowed check of a profile, `?dryRun=true`, changes nothing and leaves none, and a profile's event does not hold its YAML); for a host action, its `action`, `force` and `params` in `details`; for a cancel, the operation's `id` and `action`; for an account, what it did to the inspection's key and password (`sshKey`: `set`, `generated`, `replaced`, `rotated`, `removed`; `password`: `set`, `replaced`, `removed`; never a value) and whether it turned its acquisition `on` or `off` (`acquisition`), and `account` when it is created with inspection settings |
 | `api.read` | every read, with `api.auth.audit.reads: true` only |
 | `operation.succeeded`, `operation.failed`, `operation.cancelled` | an operation on a host ended (`cancelled`: it was cancelled, or a waiting request was withdrawn), recorded by the host controller with the actor `meshi:host-controller` (kind `System`), never the requester, as a kubectl request's `requestedBy` is not checked. `details` has `action`, `operationID`, `requestedBy`, `force`, `params` as JSON, the `message` cut to 256 characters and, for an operation of several steps, the `step` it ended at and the `cleanup`'s result. Recorded exactly when the host's history gets the entry: not for meshi's own `refresh` and `inspect` that went through, nor for its own `acquire` that was no longer due, and once for automatic failures that repeat. |
+
+[meshi's commands](reference.md#commands) record what they change with
+the actor `os:<user>` (kind `OSUser`), the operating system's user who ran
+them. A running meshi has that name from the system, on Linux and macOS,
+and not from the command. With `sudo -u meshi` that user is `meshi`, and
+`sudoUser` in the actor has the person's name. sudo tells it to the
+command, and whoever may run commands could write another one there: what
+counts is sudo's own log. The `reason` is what `--reason` gives, else the
+command's name. They share the events of the API where it has the
+same change: `auth.password.reset`, `auth.mfa.reset`, `user.enabled`,
+`user.reactivated`, and one `session.ended` for each session that ends
+with the keyring. While meshi is stopped the lines are on the standard
+error of the command.
 
 ### What is never recorded
 
@@ -892,6 +927,7 @@ one machine take their place:
 | `meshi.db.key` | can open every secret in a copy of the database | can make the secrets unreadable |
 | `tokens/admin`, `tokens/viewer` | has the role | gives the role to whom they like |
 | `auth.yaml` | learns the settings of sign-in, no secret | is an administrator of meshi |
+| `meshi.db.sock`, while meshi runs | can run every [command](install.md#commands), and so is an administrator of meshi and reads its secrets | the same |
 
 - **Modes.** meshi makes its files with mode `0600` and the directory
   `tokens` with `0700`, whatever the umask is. If other users have rights
@@ -908,6 +944,16 @@ one machine take their place:
   may write in it, or own it. It does not look at the directories above,
   nor at that of `auth.yaml`. Keep the files in a directory of meshi's
   user alone, and run meshi as a user of its own, not as `root`.
+- **The commands** give nobody more than these files do. meshi listens on
+  a Unix socket beside the database for them, which is not on the network.
+  It has the mode `0600` from its first moment, and meshi also asks the
+  operating system who is on the other side, and answers only the user it
+  runs as and `root` (on Linux and macOS). What the commands read from the
+  database, the tokens and one-time passwords included, goes to the
+  terminal or the pipe of who runs them, never to meshi's log: there is
+  only a line with the command's name and the user. A secret that a
+  command takes comes from the standard input, as everybody on a machine
+  can see the arguments of a program.
 - **What the key protects.** The secrets are encrypted with AES-256-GCM
   before they are written: ISP credentials, SSH keys and passwords, the
   keyring, password hashes, TOTP seeds, one-time passwords and client
@@ -925,6 +971,11 @@ one machine take their place:
 - **Keep the key apart from the database** in your backups, and make one:
   without it the secrets are lost ([back up and
   restore](install.md#back-up-and-restore)).
+- **After a leak of the key**, `meshi database rotate-key` encrypts every
+  secret with a new one ([how](install.md#give-the-database-a-new-key)).
+  It does not help for a copy of the database that somebody has with the
+  old key: change the ISP credentials, the SSH keys and the client secrets
+  then, and make a new keyring.
 
 meshi listens on `127.0.0.1` there, for every user and program of the
 machine. They still need a token or a session, except with `--auth-mode
@@ -1047,7 +1098,8 @@ fingerprint with the server's keys (`ssh-keygen -lf
 a channel you trust). When a server is reinstalled, its key changes;
 clear the recorded one only after you checked the new key
 ([how](accounts.md#host-keys)). Who may patch `meshihosts/status` may
-clear or set it, and with the host's address, point the next
+clear or set it (without Kubernetes, who may run meshi's commands may
+clear it), and with the host's address, point the next
 inspection at a server of their own, which receives the account's
 password; keep that right with meshi's administrators.
 

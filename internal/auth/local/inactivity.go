@@ -9,7 +9,6 @@ import (
 	"errors"
 	"time"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	authv1alpha1 "github.com/ofzhur/meshi/api/auth/v1alpha1"
@@ -170,23 +169,9 @@ func (s *Service) Reactivate(ctx context.Context, in ReactivateInput) (*authv1al
 	if err != nil {
 		return nil, err
 	}
-	set := s.Settings()
-	now := s.now()
-	at := metav1.NewTime(now)
-	done, err := s.writeStatus(ctx, u, func(n *authv1alpha1.MeshiUser) error {
-		if !Inactive(n, set.InactiveAfter, now) && n.Status.State != authv1alpha1.UserInactive {
-			return errNoChange
-		}
-		n.Status.ReactivatedAt = &at
-		return nil
-	})
-	switch {
-	case errors.Is(err, errNoChange):
-		return done, nil
-	case errors.Is(err, errUserChanged):
-		return nil, errNoUser(in.Name)
-	case err != nil:
-		return nil, err
+	done, was, err := s.reactivate(ctx, u)
+	if err != nil || !was {
+		return done, err
 	}
 	s.record(ctx, audit.Event{
 		Event:     audit.UserReactivated,

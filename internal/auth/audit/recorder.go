@@ -128,6 +128,7 @@ func (a actorField) MarshalLogObject(enc zapcore.ObjectEncoder) error {
 	addOptional(enc, "method", a.Method)
 	addOptional(enc, "provider", a.Provider)
 	addOptional(enc, "session", a.SessionID)
+	addOptional(enc, "sudoUser", a.SudoUser)
 	return nil
 }
 

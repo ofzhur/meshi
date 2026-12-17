@@ -38,8 +38,10 @@ func (r *record) setRevision(rev int64) {
 }
 
 // bound names the object for Keys.seal.
-func (r *record) bound() []byte {
-	return []byte(strings.Join([]string{r.kind.id(), r.namespace, r.name, r.uid}, "\x00"))
+func (r *record) bound() []byte { return bound(r.kind.id(), r.namespace, r.name, r.uid) }
+
+func bound(kind, namespace, name, uid string) []byte {
+	return []byte(strings.Join([]string{kind, namespace, name, uid}, "\x00"))
 }
 
 // String names the object in errors.
@@ -76,7 +78,7 @@ func (s *Store) encode(r *record) (data string, sealed []byte, err error) {
 			if err != nil {
 				return "", nil, err
 			}
-			if sealed, err = s.keys.seal(plain, r.bound()); err != nil {
+			if sealed, err = s.keys.Load().seal(plain, r.bound()); err != nil {
 				return "", nil, err
 			}
 		}
@@ -94,7 +96,7 @@ func (s *Store) decode(r *record, data, sealed []byte) error {
 		return &damagedError{object: r.String(), cause: err}
 	}
 	if sealed != nil {
-		plain, err := s.keys.open(sealed, r.bound())
+		plain, err := s.keys.Load().open(sealed, r.bound())
 		if err != nil {
 			return &damagedError{object: r.String(), cause: err}
 		}

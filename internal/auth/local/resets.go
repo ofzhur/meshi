@@ -309,33 +309,39 @@ func (s *Service) ResetPassword(ctx context.Context, in ResetInput) (*TemporaryP
 	if err := s.checkReset(in.Caller, u); err != nil {
 		return nil, err
 	}
-	temp, err := s.temporaryCredentials(ctx, set, u, in.ResetMFA)
+	return s.giveTemporary(ctx, set, u, in.ResetMFA, reason, audit.ActorOf(in.Caller), in.Origin)
+}
+
+// giveTemporary gives u a temporary password, and with mfa takes the TOTP
+// authenticator and the recovery codes away. actor is who asked for it,
+// and may.
+func (s *Service) giveTemporary(ctx context.Context, set Settings, u *authv1alpha1.MeshiUser, mfa bool, reason string, actor audit.Actor, origin token.Origin) (*TemporaryPassword, error) {
+	temp, err := s.temporaryCredentials(ctx, set, u, mfa)
 	if err != nil {
-		return nil, s.credentialError(ctx, err, u, in.Origin)
+		return nil, s.credentialError(ctx, err, u, origin)
 	}
 	now := s.now()
 	done, err := s.writeStatus(ctx, u, func(n *authv1alpha1.MeshiUser) error {
-		temporaryStatus(n, now, set.TemporaryLifetime, in.ResetMFA)
+		temporaryStatus(n, now, set.TemporaryLifetime, mfa)
 		return nil
 	})
 	switch {
 	case errors.Is(err, errUserChanged):
-		return nil, errNoUser(in.Name)
+		return nil, errNoUser(u.Name)
 	case err != nil:
 		s.log.Error(err, "the temporary password of a local user is set, but not its status; reset it again", "user", u.Name)
 		return nil, errWriteFailed
 	}
 	s.dropResetSecret(ctx, done)
-	details := map[string]string{"mfa": strconv.FormatBool(in.ResetMFA)}
 	s.record(ctx, audit.Event{
-		Event: audit.PasswordReset, Outcome: audit.Success, Actor: audit.ActorOf(in.Caller),
-		Source: in.Origin.Source(), RequestID: in.Origin.RequestID, Target: s.userTarget(done.Name),
-		Reason: reason, Details: details,
+		Event: audit.PasswordReset, Outcome: audit.Success, Actor: actor,
+		Source: origin.Source(), RequestID: origin.RequestID, Target: s.userTarget(done.Name),
+		Reason: reason, Details: map[string]string{"mfa": strconv.FormatBool(mfa)},
 	})
-	if in.ResetMFA {
+	if mfa {
 		s.record(ctx, audit.Event{
-			Event: audit.MFAReset, Outcome: audit.Success, Actor: audit.ActorOf(in.Caller),
-			Source: in.Origin.Source(), RequestID: in.Origin.RequestID, Target: s.userTarget(done.Name),
+			Event: audit.MFAReset, Outcome: audit.Success, Actor: actor,
+			Source: origin.Source(), RequestID: origin.RequestID, Target: s.userTarget(done.Name),
 			Reason: reason,
 		})
 	}

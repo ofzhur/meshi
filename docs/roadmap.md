@@ -28,7 +28,7 @@ wait for them:
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
 | [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 9 of 13 [parts](#the-parts-in-order) done, the latest of them the OS profiles, leaving a server alone, and acquisition through the rescue system, when a person asks for it |
-| [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: meshi runs on SQLite on one machine, built from source; commands, packages and PostgreSQL come next |
+| [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: meshi runs on SQLite on one machine, built from source, with commands for what needs `kubectl` elsewhere; packages and PostgreSQL come next |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
 | [Clusters in the UI](#clusters-in-the-ui) | creating and managing clusters in meshi's UI, once step 2 provisions | planned |
@@ -673,14 +673,18 @@ no connection to any cluster. No release has it yet; built from source
 it runs, and [installation](install.md#without-kubernetes) says how, and
 what is missing.
 
+**Built: the commands.** What needs `kubectl` on Kubernetes, the program
+does itself on a database: the shared tokens, the first administrator's
+password, resets, the client secrets of identity providers, a server's
+recorded host key, the session keys, and for the database a backup while
+meshi runs, restore, a check and a new key for the credentials
+([commands](install.md#commands)).
+
 What follows, in this order:
 
-1. **Commands** for what needs `kubectl` today, such as the first
-   administrator's password and the client secrets of identity
-   providers, with backup and restore and a new key for the credentials.
-2. **Packages**, and the choice between Kubernetes and a database at the
+1. **Packages**, and the choice between Kubernetes and a database at the
    installation.
-3. **PostgreSQL**, where several replicas run, and the chart without
+2. **PostgreSQL**, where several replicas run, and the chart without
    access to the Kubernetes API.
 
 Still open: how data moves from one store to the other. The same storage

@@ -241,7 +241,7 @@ func TestSharedKeyFile(t *testing.T) {
 						t.Error(err)
 						return
 					}
-					got[i] = s.keys
+					got[i] = *s.keys.Load()
 					closeTest(t, s)
 				})
 			}
@@ -310,7 +310,7 @@ func TestWrongKeyFile(t *testing.T) {
 	opts := testOptions(t)
 	s := openTest(t, opts)
 	must(t, newClient(t, s).Create(t.Context(), newSecret("x", planted)))
-	id := s.keys[0].id
+	id := (*s.keys.Load())[0].id
 	closeTest(t, s)
 	right := readText(t, opts.KeyFile)
 	for content, want := range map[string]string{
@@ -348,7 +348,7 @@ func TestReseal(t *testing.T) {
 	for _, o := range []client.Object{newSecret("a", planted), newSecret("b", planted+"b"), empty, newHost("robot-main-1")} {
 		must(t, c.Create(t.Context(), o))
 	}
-	oldID, old := s.keys[0].id, sealedData(t, s)
+	oldID, old := (*s.keys.Load())[0].id, sealedData(t, s)
 	closeTest(t, s)
 
 	first := readText(t, opts.KeyFile)

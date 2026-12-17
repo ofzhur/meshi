@@ -171,11 +171,7 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 
 	// The audit log is always on (docs/design.md, "Audit"): in auth mode
 	// none too, where it names the person of --proxy-user-header.
-	auditLog := opts.AuditLog
-	if auditLog == nil {
-		auditLog = os.Stderr
-	}
-	rec := audit.NewRecorder(auditLog, audit.RecorderOptions{})
+	rec := audit.NewRecorder(opts.auditLog(), audit.RecorderOptions{})
 	if err := mgr.Add(rec); err != nil {
 		return nil, fmt.Errorf("adding the audit log to the manager: %w", err)
 	}
@@ -269,7 +265,7 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 		}
 	}
 	if opts.database != nil {
-		if err := addDatabase(mgr, opts, srv, stack, log); err != nil {
+		if err := addDatabase(mgr, opts, srv, stack, rec, log); err != nil {
 			return nil, err
 		}
 	}
