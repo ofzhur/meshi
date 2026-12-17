@@ -6,7 +6,6 @@
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 IMG ?= ghcr.io/ofzhur/meshi:$(VERSION)
-LDFLAGS := -s -w -X github.com/ofzhur/meshi/internal/version.Version=$(VERSION)
 
 CONTROLLER_GEN_VERSION ?= v0.23.0
 ENVTEST_K8S_VERSION ?= 1.34.1
@@ -33,6 +32,16 @@ UMP_DIR ?= ../ump
 # kind and the image make kind-test builds and installs.
 KIND ?= kind
 KIND_IMG ?= meshi:kind-test
+# make dist and make packages: the architectures, nfpm, which builds the
+# packages, and FORCE=1 for a version that ends with -dirty.
+DIST_ARCHS ?= amd64,arm64
+NFPM_VERSION ?= v2.48.0
+FORCE ?=
+PACKAGING = go run ./packaging -version '$(VERSION)' -arch '$(DIST_ARCHS)' -nfpm-version '$(NFPM_VERSION)' $(if $(filter 1,$(FORCE)),-dirty)
+# The images that make package-test installs the packages in, and those that
+# it also runs the service in, with systemd.
+PACKAGE_TEST_IMAGES ?= debian:12 debian:13 ubuntu:24.04 ubuntu:26.04 fedora:43 rockylinux/rockylinux:9 rockylinux/rockylinux:10
+SERVICE_TEST_IMAGES ?= debian:13
 # The sign-in of make dev: token (the shared tokens and two demo
 # accounts), all (sign-in sessions with local users and fake identity
 # providers, as make dev-auth) or none. DEV_FLAGS are further flags of
@@ -111,7 +120,7 @@ ui-e2e: ui-build $(DEV_STORE_NEEDS) ## Run the UI's Playwright tests against the
 
 .PHONY: build
 build: ## Build bin/meshi (with whatever ui/dist holds).
-	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)/meshi ./cmd/meshi
+	VERSION='$(VERSION)' hack/build.sh $(BIN)/meshi
 
 .PHONY: dev
 dev: $(DEV_STORE_NEEDS) ## Run meshi locally against fake Hetzner APIs (DEV_AUTH=token|all|none, DEV_STORE=sqlite|kubernetes).
@@ -135,6 +144,31 @@ docker-build: ## Build the container image (from a go.mod that does not replace 
 docker-build-dev: ## Build the container image with the ump checkout in UMP_DIR (while go.mod replaces ump).
 	@test -f $(UMP_DIR)/go.mod || { echo "docker-build-dev: no ump checkout in UMP_DIR=$(UMP_DIR)" >&2; exit 1; }
 	docker build --build-context ump=$(UMP_DIR) --build-arg VERSION=$(VERSION) -t $(IMG) .
+
+##@ Packages and Docker Compose
+
+# The UI as it is now, with the packages that its lock file names.
+ui/node_modules/.package-lock.json: ui/package-lock.json
+	$(MAKE) ui-deps
+.PHONY: ui-now
+ui-now: ui/node_modules/.package-lock.json
+	$(MAKE) ui-build
+
+.PHONY: dist
+dist: ui-now ## Build a release's archives, packages and Docker Compose files into dist/ (FORCE=1 for uncommitted changes).
+	$(PACKAGING)
+
+.PHONY: packages
+packages: ui-now ## Build the deb and rpm packages into dist/ (FORCE=1 for uncommitted changes).
+	$(PACKAGING) -packages
+
+.PHONY: package-test
+package-test: ui-now ## Install, upgrade, run and remove the packages in containers (PACKAGE_TEST_IMAGES, SERVICE_TEST_IMAGES).
+	PACKAGE_TEST_IMAGES='$(PACKAGE_TEST_IMAGES)' SERVICE_TEST_IMAGES='$(SERVICE_TEST_IMAGES)' NFPM_VERSION='$(NFPM_VERSION)' packaging/test.sh
+
+.PHONY: compose-test
+compose-test: ## Build the image and run the Docker Compose files with it (deploy/compose/test.sh).
+	BUILD=$(if $(UMP_REPLACED),docker-build-dev,docker-build) deploy/compose/test.sh
 
 ##@ Helm and releases
 

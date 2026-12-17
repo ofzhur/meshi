@@ -1,0 +1,7 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# The user of the service, whom its database belongs to. The packages make
+# the same one before they unpack meshi (packaging/scripts/preinstall.sh).
+u meshi - "meshi" /var/lib/meshi

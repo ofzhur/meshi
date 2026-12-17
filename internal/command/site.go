@@ -28,6 +28,13 @@ type Site struct {
 	// Files are the ones that the flags name. Those of a running meshi win:
 	// it may have other flags.
 	Files Files
+	// Settings is the file that named the database when neither a flag nor
+	// a variable did: the settings of meshi's service. Else it is empty.
+	Settings string
+	// Expected says that the settings or a variable named the database, and
+	// nobody typed it: where it is not there yet, a meshi that starts for
+	// the first time may be about to make it.
+	Expected bool
 	// Open opens the database, whose lock file has, while meshi is stopped.
 	// close closes it again.
 	Open func(ctx context.Context, file *sqlstore.File, files Files) (env *Env, close func() error, err error)
@@ -41,7 +48,8 @@ type Site struct {
 
 // waitTime is how long a command waits for a meshi that has the database
 // open and takes no commands: it may have just been started, or be about
-// to end, as another command may.
+// to end, as another command may. It waits as long for what a first start
+// makes (Site.Expected).
 const waitTime = 5 * time.Second
 
 // way carries out a Call: in the running meshi, or here.
@@ -50,11 +58,11 @@ type way struct {
 	close func() error
 }
 
-// reach finds the way for cmd.
-func (s *Site) reach(ctx context.Context, cmd *Command) (*way, error) {
+// reach finds the way for cmd, which is called with args.
+func (s *Site) reach(ctx context.Context, cmd *Command, args []string) (*way, error) {
 	owner, mine := s.owner()
 	if !mine && os.Geteuid() != 0 {
-		return nil, s.notMine(owner)
+		return nil, s.notMine(owner, os.Geteuid())
 	}
 	database, err := sqlstore.Path(s.Database)
 	if err != nil {
@@ -93,8 +101,20 @@ func (s *Site) reach(ctx context.Context, cmd *Command) (*way, error) {
 			return s.here(ctx, cmd, file, hello.Files)
 		case !mine:
 			// What root makes beside the database, the user who runs meshi
-			// could not use.
-			return nil, s.notMine(owner)
+			// could not use. And that user decides what the names there lead
+			// to: root would write where it must not.
+			return nil, s.notMine(owner, os.Geteuid())
+		case os.Geteuid() == 0:
+			if err := s.safeForRoot(cmd, args); err != nil {
+				return nil, err
+			}
+		}
+		if s.Expected && !s.made(database, cmd, args) && time.Now().Before(end) {
+			// Without OpenFile, whose lock a meshi that starts could meet.
+			if err := pause(ctx); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		file, err := sqlstore.OpenFile(database, cmd.needs == needsStopped)
 		if err != nil {
@@ -110,12 +130,37 @@ func (s *Site) reach(ctx context.Context, cmd *Command) (*way, error) {
 			return nil, fmt.Errorf("another process has the database %s open and takes no commands: a meshi that starts or stops, or another command. "+
 				"Try again. If that does not help, the log of meshi says at its start why it has no socket, and you have to stop it first", database)
 		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(100 * time.Millisecond):
+		if err := pause(ctx); err != nil {
+			return nil, err
 		}
 	}
+}
+
+// pause is the time between two looks, unless ctx ends before.
+func pause(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(100 * time.Millisecond):
+		return nil
+	}
+}
+
+// made says whether the first start of a meshi has made what cmd needs, or
+// cmd does not need it.
+func (s *Site) made(database string, cmd *Command, args []string) bool {
+	if cmd.needs == needsStopped {
+		return true // it makes the database itself
+	}
+	if _, err := os.Lstat(database); errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	if cmd.file == nil {
+		return true
+	}
+	file := cmd.file(s.Files, args)
+	_, err := os.Lstat(file)
+	return file == "" || !errors.Is(err, fs.ErrNotExist)
 }
 
 // here is the way in this process.
@@ -143,6 +188,13 @@ func (s *Site) owner() (uid int, mine bool) {
 	if err != nil {
 		return me, true
 	}
+	if link, err := os.Lstat(name); me == 0 && err == nil {
+		// A link of another user is that user's, also when it leads to a
+		// file of root's.
+		if uid, ok := sqlstore.Owner(link); ok && uid != me {
+			return uid, false
+		}
+	}
 	st, err := os.Stat(name)
 	if errors.Is(err, fs.ErrNotExist) && me == 0 {
 		// root can make files everywhere, and the user of the directory is
@@ -163,10 +215,90 @@ func (s *Site) owner() (uid int, mine bool) {
 	return uid, uid == me
 }
 
-func (s *Site) notMine(owner int) error {
+// safeForRoot refuses a command of root's when another user can put
+// something else in the place of the database, or of the token that cmd
+// deals with: root can write everywhere, and would do it where that user
+// wants. The key file needs no such look: one without a key of the database
+// is refused before anything is written.
+func (s *Site) safeForRoot(cmd *Command, args []string) error {
+	if why := inOtherHands(s.Database, 0); why != nil {
+		return fmt.Errorf("root does not open the database %s while meshi is stopped: %w", s.Database, why)
+	}
+	if cmd.needs != needsTokens || s.Files.TokensDir == "" {
+		return nil
+	}
+	file := tokenFile(s.Files, args)
+	if why := inOtherHands(file, 0); why != nil {
+		return fmt.Errorf("root does not use the token in %s while meshi is stopped: %w", file, why)
+	}
+	return nil
+}
+
+// maxLinks is how many symbolic links inOtherHands follows: as many as
+// filepath.EvalSymlinks, which finds the files.
+const maxLinks = 255
+
+// inOtherHands says how another user than me and root can put something
+// else in the place of file: a directory or a symbolic link on the way to it
+// is theirs, or they may write in such a directory. In a sticky one, as /tmp
+// is, they can only add names. That is enough where a name on the way is
+// missing, and beside file, where other files of meshi's go. Where the way
+// ends, using file fails with its own message.
+func inOtherHands(file string, me int) error {
+	name, err := filepath.Abs(file)
+	if err != nil {
+		return nil
+	}
+	at, rest := "/", strings.Split(name, "/")
+	var sticky error // what there is to say of the directory before at, if it is sticky
+	for links := 0; ; {
+		st, err := os.Lstat(at)
+		if err != nil {
+			return sticky
+		}
+		sticky = nil
+		// Whom file itself belongs to does not matter: the place is the directory's.
+		if uid, ok := sqlstore.Owner(st); ok && uid != me && uid != 0 && !st.Mode().IsRegular() {
+			return fmt.Errorf("%s belongs to %s, who can put another file in its place. Give both to one user, and run meshi and its commands as that one",
+				at, userText(uid))
+		}
+		if mode := st.Mode(); mode.IsDir() && mode.Perm()&0o022 != 0 {
+			why := fmt.Errorf("%s has the mode %#o, so other users can put another file in its place. Take that right away (chmod go-w), or give both to one user, and run meshi and its commands as that one",
+				at, mode.Perm())
+			if mode&fs.ModeSticky == 0 || len(rest) == 1 {
+				return why
+			}
+			sticky = why
+		}
+		if st.Mode()&fs.ModeSymlink != 0 {
+			target, err := os.Readlink(at)
+			if links++; err != nil || links > maxLinks {
+				return nil
+			}
+			at, rest = filepath.Dir(at), append(strings.Split(target, "/"), rest...)
+			if filepath.IsAbs(target) {
+				at = "/"
+			}
+		}
+		if len(rest) == 0 {
+			return nil
+		}
+		at, rest = filepath.Join(at, rest[0]), rest[1:]
+	}
+}
+
+// notMine tells the user me what to do about a database of owner's.
+func (s *Site) notMine(owner, me int) error {
+	text := fmt.Sprintf("the database %s belongs to %s", s.Database, userText(owner))
+	if s.Settings != "" {
+		// A meshi with a socket would have answered root.
+		if me == 0 {
+			return fmt.Errorf("%s, and no meshi takes commands there: start it, or run this command as that user, with sudo -u %s. If it runs, its log says at its start why it has no socket", text, sudoName(owner))
+		}
+		return fmt.Errorf("%s: run this command with sudo, or as that user, with sudo -u %s, while meshi is stopped", text, sudoName(owner))
+	}
 	// sudo keeps $MESHI_DATABASE from the command.
-	return fmt.Errorf("the database %s belongs to %s: run this command as that user, such as with sudo -u %s, and name the database there with --database, as sudo does not pass $MESHI_DATABASE on",
-		s.Database, userText(owner), sudoName(owner))
+	return fmt.Errorf("%s: run this command as that user, such as with sudo -u %s, and name the database there with --database, as sudo does not pass $MESHI_DATABASE on", text, sudoName(owner))
 }
 
 // userName is the name of a user of the operating system, or the number

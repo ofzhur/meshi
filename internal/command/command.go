@@ -185,6 +185,12 @@ type Command struct {
 	// input says that it reads its standard input, and what from there.
 	input string
 	needs need
+	// file is the one that it shows and the first start of meshi makes;
+	// empty when meshi has none.
+	file func(files Files, args []string) string
+	// signIn says that it needs the sign-in as auth.yaml sets it, which a
+	// meshi has some moments after its start (Server.SignIn).
+	signIn bool
 	// check looks at the arguments, in the order of Args.
 	check func(args []string) error
 	run   func(ctx context.Context, e *Env, c Call, a *Answer) error
@@ -273,7 +279,7 @@ var Commands = []*Command{
 		Name: "version", Summary: "print the version, as meshi --version",
 	},
 	{
-		Name: "token show", Args: []string{roleArg}, needs: needsTokens, check: checkRole, run: tokenShow,
+		Name: "token show", Args: []string{roleArg}, needs: needsTokens, check: checkRole, run: tokenShow, file: tokenFile,
 		Summary:    "print the shared token of a role",
 		Kubernetes: `kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.ROLE}' | base64 -d`,
 	},
@@ -285,17 +291,18 @@ var Commands = []*Command{
 			`"{\"stringData\": {\"ROLE\": \"$(openssl rand -hex 32)\"}}"`,
 	},
 	{
-		Name: "user list", needs: needsObjects, run: userList,
+		Name: "user list", needs: needsObjects, run: userList, signIn: true,
 		Summary:    "list the users with their states and roles",
 		Kubernetes: `kubectl -n meshi-system get meshiusers`,
 	},
 	{
-		Name: "user initial-password", needs: needsObjects, run: userInitialPassword,
+		Name: "user initial-password", needs: needsObjects, run: userInitialPassword, signIn: true,
 		Summary:    "print the first administrator's one-time password while it is valid",
 		Kubernetes: `kubectl -n meshi-system get secret meshi-auth-bootstrap -o jsonpath='{.data.password}' | base64 -d`,
 	},
 	{
-		Name: "user reset-password", Args: []string{"NAME"}, needs: needsObjects, run: userResetPassword, yes: true, resetMFA: true, reason: true, needsReason: true,
+		Name: "user reset-password", Args: []string{"NAME"}, needs: needsObjects, run: userResetPassword, signIn: true,
+		yes: true, resetMFA: true, reason: true, needsReason: true,
 		Summary: "give a local user a new one-time password and print it",
 		Details: "The user's sessions end, and a lockout too. Check that the person who asks is the user: meshi cannot.",
 		Kubernetes: `kubectl -n meshi-system annotate meshiuser NAME ` +
@@ -304,7 +311,7 @@ var Commands = []*Command{
 			`-o jsonpath='{.data.password}' | base64 -d`,
 	},
 	{
-		Name: "user enable", Args: []string{"NAME"}, needs: needsObjects, run: userEnable, reason: true,
+		Name: "user enable", Args: []string{"NAME"}, needs: needsObjects, run: userEnable, signIn: true, reason: true,
 		Summary:    "let a disabled or inactive user sign in again",
 		Kubernetes: `kubectl -n meshi-system patch meshiuser NAME --type merge -p '{"spec":{"disabled":false}}'`,
 	},

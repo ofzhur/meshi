@@ -693,7 +693,17 @@ expose it without TLS:
   the cluster).
 - **Without Kubernetes** meshi listens on `127.0.0.1` only. Reach it
   from another machine through an SSH tunnel, or through a web server
-  with TLS in front of it on the same machine.
+  with TLS in front of it on the same machine. With Docker Compose,
+  `compose.https.yaml` has that web server
+  ([how](install.md#docker-compose-with-https)). meshi has no port on the
+  machine there, so nobody reaches it from the network but through the web
+  server. This takes Docker Engine 28 or later: with an older one, a
+  machine in the same network can reach the container itself ([what to
+  do](install.md#with-docker-compose)). Every program of the machine can
+  with any version: it finds the container at its address, without TLS.
+  meshi believes the web server alone when it names the address of a
+  client, so such a program has the machine's own address in the audit log
+  and for the limits on failed sign-ins.
 - Inside the cluster, from the Ingress controller to meshi, traffic is
   plain HTTP. Use your service mesh's mutual TLS if your policy asks
   for encryption there too.
@@ -951,7 +961,11 @@ one machine take their place:
   a Unix socket beside the database for them, which is not on the network.
   It has the mode `0600` from its first moment, and meshi also asks the
   operating system who is on the other side, and answers only the user it
-  runs as and `root` (on Linux and macOS). What the commands read from the
+  runs as and `root` (on Linux and macOS). While meshi is stopped, `root`
+  opens no database, and uses no token, that another user can put a file in
+  the place of: that user could have `root` write to any file. So every
+  directory on the way to the database and to the tokens has to be
+  `root`'s, and nobody else may write in it. What the commands read from the
   database, the tokens and one-time passwords included, goes to the
   terminal or the pipe of who runs them, never to meshi's log: there is
   only a line with the command's name and the user. A secret that a
@@ -980,12 +994,46 @@ one machine take their place:
   old key: change the ISP credentials, the SSH keys and the client secrets
   then, and make a new keyring.
 
-meshi listens on `127.0.0.1` there, for every user and program of the
-machine. They still need a token or a session, except with `--auth-mode
-none`: then each of them is `admin`, and so is a web page in a browser on
-that machine that gets past the [Host check](#the-host-check), which is off
-until `--allowed-hosts` names the hosts. Use that mode only [behind a
-proxy](#behind-an-authenticating-proxy).
+### The service
+
+The deb and rpm packages run meshi as a service of systemd, with little to
+gain for who finds a hole in it:
+
+- **The user `meshi`**, whom the package makes, has no password and no
+  shell, and no file but the database's. The package is not installed where
+  somebody can sign in as a user of that name already: whoever did would
+  have the database, its key and the tokens. `/var/lib/meshi` has the mode
+  `0700`: no other user of the machine looks into it, and `root` is
+  `root`.
+- **`/etc/meshi/meshi.env`** belongs to `root` and has the mode `0640`:
+  the service can read it, and not change it. Put no secret into it. It
+  needs none: ISP credentials and client secrets go into the database, and
+  the key is in a file of its own. Who may write this file, or `auth.yaml`,
+  is an administrator of meshi.
+- **The unit takes away what meshi does not need.** It has no capability
+  and cannot get one. It sees the file system read-only except
+  `/var/lib/meshi`, no home directories, no devices and no processes of
+  others. Memory cannot be writable and executable, and of the system's
+  calls only the usual ones for a service are left. `systemd-analyze
+  security meshi` says 1.1, where 0 is the best and 10 the worst: what is
+  left is the network, which meshi is for.
+- **The settings are yours to change.** What you allow with `systemctl edit
+  meshi` is allowed. A database in another directory needs
+  `ReadWritePaths=` there.
+
+The container of `compose.yaml` is confined in the same way: a user
+without a name and a number of its own, 65532, a read-only root file
+system, no capability, and no way to gain rights. Who may use Docker on
+the machine is `root` there, and so an administrator of meshi.
+
+### Who reaches it
+
+Without Kubernetes meshi listens on `127.0.0.1`, for every user and
+program of the machine. They still need a token or a session, except with
+`--auth-mode none`: then each of them is `admin`, and so is a web page in a
+browser on that machine that gets past the [Host check](#the-host-check),
+which is off until `--allowed-hosts` names the hosts. Use that mode only
+[behind a proxy](#behind-an-authenticating-proxy).
 
 ## The `url` setting and outbound requests
 
@@ -1478,7 +1526,9 @@ files hold no inventory data. While sign-in sessions are off, the
 sign-in and administration routes answer `404`.
 
 Without Kubernetes, all three listen on `127.0.0.1` until the flags say
-otherwise.
+otherwise. With Docker Compose the first one listens in the container and
+is published on `127.0.0.1` of the machine only, and the others are not
+published.
 
 meshi connects out to the Kubernetes API (never with `--database`), to
 each account's ISP API (HTTPS), to ump's storage (HTTPS) for OS

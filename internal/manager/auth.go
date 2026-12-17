@@ -273,6 +273,20 @@ func (a *authStack) ready(*http.Request) error {
 	return nil
 }
 
+// started is a check that passes once people can sign in as auth.yaml says,
+// or it is clear that they cannot. That is ready, and that the first
+// administrator has been looked for: the one-time password takes a moment
+// to make.
+func (a *authStack) started(req *http.Request) error {
+	if err := a.ready(req); err != nil {
+		return err
+	}
+	if a.gate.isOpen() && !a.local.BootstrapChecked() {
+		return errors.New("the first administrator is not there yet")
+	}
+	return nil
+}
+
 // NeedLeaderElection is false: every replica serves sign-ins.
 func (a *authStack) NeedLeaderElection() bool { return false }
 

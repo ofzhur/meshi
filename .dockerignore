@@ -13,6 +13,8 @@ out/
 dist/
 docs/
 charts/
+deploy/
+packaging/
 *.test
 *.out
 cover.html

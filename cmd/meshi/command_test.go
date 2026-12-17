@@ -477,6 +477,23 @@ func TestCommandBesideStart(t *testing.T) {
 	})
 	s.must("", "token", "show", "admin")
 	m.stop()
+	// Once the database is there, the command may have it open first. meshi
+	// waits for it then.
+	for range 5 {
+		m := start(t, []string{"HOME=" + s.home}, s.args()...)
+		s.must("", "user", "list")
+		waitFor(t, "a later start", func() error {
+			text := m.log.String()
+			if strings.HasPrefix(text, "meshi: ") {
+				t.Fatalf("meshi has ended: %s", text)
+			}
+			if !strings.Contains(text, "meshi is ready: ") {
+				return errors.New("meshi is not ready")
+			}
+			return nil
+		})
+		m.stop()
+	}
 	// With flags in place of the variable, and the ones of the server
 	// first: that is refused.
 	cmd := s.commandLine("--database=sqlite:"+s.file("meshi.db"), "token", "show", "admin")

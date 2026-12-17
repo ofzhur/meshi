@@ -24,6 +24,10 @@ const (
 	exitUsage  = 2
 )
 
+// SettingsFile has the environment of meshi's service where a package has
+// installed it (packaging/meshi.env), and with it the name of the database.
+const SettingsFile = "/etc/meshi/meshi.env"
+
 // Main is meshi as a person types it with a command.
 type Main struct {
 	In       io.Reader
@@ -104,7 +108,7 @@ func (m *Main) Run(ctx context.Context, args []string) int {
 		return m.fail(exitUsage, cmd, "%v", err)
 	}
 	if where == nil {
-		return m.fail(exitUsage, cmd, "it is for a meshi with a database of its own, and neither --database nor $MESHI_DATABASE names one. On Kubernetes, do the same with:\n  %s", cmd.onKubernetes(call.Args))
+		return m.fail(exitUsage, cmd, "it is for a meshi with a database of its own, and neither --database nor $MESHI_DATABASE nor %s names one. On Kubernetes, do the same with:\n  %s", SettingsFile, cmd.onKubernetes(call.Args))
 	}
 	if err := cmd.checkReason(call); err != nil {
 		return m.fail(exitUsage, cmd, "%v", err)
@@ -143,7 +147,7 @@ func (m *Main) bind(fs *flag.FlagSet, cmd *Command, call *Call) func() (*Site, e
 
 // carryOut runs cmd on where, and asks back when it has to.
 func (m *Main) carryOut(ctx context.Context, cmd *Command, where *Site, call Call) (code int) {
-	w, err := where.reach(ctx, cmd)
+	w, err := where.reach(ctx, cmd, call.Args)
 	if err != nil {
 		return m.fail(exitFailed, cmd, "%v", oneLine(err))
 	}
@@ -292,8 +296,10 @@ func (m *Main) help(args []string) int {
 
 // about is the help's paragraph on the commands.
 const about = `The commands are for a meshi with a database of its own, which --database or
-$MESHI_DATABASE names, and work whether it runs or not. Run them as the user
-who runs meshi. Where meshi runs on Kubernetes, kubectl does the same.
+$MESHI_DATABASE names, and work whether it runs or not. Without both they
+take the database of meshi's service, from ` + SettingsFile + `.
+Run them as the user who runs meshi, or as root while it runs. Where meshi
+runs on Kubernetes, kubectl does the same.
 `
 
 func (m *Main) list(w io.Writer, cmds []*Command) {

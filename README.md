@@ -15,15 +15,18 @@ $ clusterctl init --infrastructure meshi
 ```
 
 meshi finds the servers in your ISP accounts, learns what hardware they
-have, keeps them in an inventory in your management cluster, and lets
-you see and operate them from a web UI, a REST API or `kubectl`. Talking
-to the ISPs is [ump](https://github.com/ofzhur/ump)'s job: meshi uses
-ump's provider layer as a library, so every provider ump supports can
-become a meshi provider.
+have, keeps them in an inventory, in your management cluster or in a
+database of its own, and lets you see and operate them from a web UI, a
+REST API or `kubectl`. Talking to the ISPs is
+[ump](https://github.com/ofzhur/ump)'s job: meshi uses ump's provider
+layer as a library, so every provider ump supports can become a meshi
+provider.
 
-You do not need Cluster API to use meshi. The inventory, the web UI and
-the operations work in any Kubernetes cluster, also for servers that
-will never join one: see the [quick start](#quick-start).
+You do not need Cluster API to use meshi, and no Kubernetes either. The
+inventory, the web UI and the operations work in any Kubernetes cluster,
+also for servers that will never join one, and on one machine without any
+cluster: as a package with a service, or with Docker Compose. The [quick
+start](#quick-start) begins with the choice.
 
 > **Status: step 1, the inventory.** meshi keeps the inventory and
 > operates hosts (refresh, hardware inspection, power, reverse DNS). Provisioning
@@ -61,10 +64,14 @@ will never join one: see the [quick start](#quick-start).
   reboot, reset and set the reverse DNS of a server's addresses, from
   the UI, the API or a `kubectl annotate`. Every operation is recorded
   on the host with who asked, when, and how it went.
-- **Is Kubernetes-native.** Accounts, hosts and your own OS profiles are
-  custom resources: `kubectl get mhost` is the inventory table, labels
-  select hosts, GitOps creates accounts, RBAC and audit logs apply. There
-  is no other database to run.
+- **Is Kubernetes-native, where there is Kubernetes.** Accounts, hosts
+  and your own OS profiles are custom resources: `kubectl get mhost` is
+  the inventory table, labels select hosts, GitOps creates accounts, RBAC
+  and audit logs apply. There is no other database to run.
+- **Runs without Kubernetes as well.** Then meshi is one program that
+  keeps everything in one SQLite file, with the credentials encrypted.
+  Commands of its own do what `kubectl` does elsewhere: show a token,
+  reset a password, back the database up.
 - **Has a UI.** A fast, simple web UI to search, filter and sort hosts,
   see their hardware and provider details, label them, put them in
   maintenance and run operations; light and dark.
@@ -76,7 +83,9 @@ will never join one: see the [quick start](#quick-start).
   bindings give them `viewer`, `operator` or `admin` per namespace, and
   an audit log records who did what. See
   [authentication](docs/authentication.md).
-- **Installs with Helm** (or clusterctl), as one small deployment.
+- **Installs the way you work**: with Helm or clusterctl, as one small
+  deployment; as a deb or rpm package with a service; or with Docker
+  Compose.
 
 | Provider | Type | Servers | Hardware facts |
 |---|---|---|---|
@@ -95,7 +104,7 @@ The screenshots are of `make dev`: the fake Hetzner APIs' made-up servers.
 
 ```mermaid
 flowchart LR
-  subgraph mgmt["Management cluster"]
+  subgraph mgmt["Management cluster, or one machine with a database"]
     direction TB
     acct["MeshiAccount<br/>(ISP account + Secret)"]
     host["MeshiHost<br/>(one per server)"]
@@ -122,38 +131,50 @@ flowchart LR
 
 The sync worker lists each account's servers through ump and keeps the
 `MeshiHost` objects current. Changes to a server (power, inspection,
-reverse DNS) are requested by annotating its host; the host controller runs them
-through ump and records the outcome. The API and the UI are a view of
-these objects. It is all one binary, one Deployment: the controllers
-run in the leader, the API and the UI in every replica.
-[Design](docs/design.md) has the details, [the REST API](docs/api.md)
-the contract the UI and your scripts use.
+reverse DNS) are requested by annotating its host; the host controller
+runs them through ump and records the outcome. The API and the UI are a
+view of these objects. It is all one binary. On Kubernetes it is one
+Deployment: the controllers run in the leader, the API and the UI in every
+replica. Without Kubernetes it is one process, with the same objects in
+its database, and the UI and the API take the place of `kubectl`.
+[Design](docs/design.md) has the details, [the REST API](docs/api.md) the
+contract the UI and your scripts use.
 
 ## Quick start
 
-First the choice: what is meshi for?
+First the choice: where is meshi to run?
 
-| | A fleet to see and operate | Servers for Cluster API |
-|---|---|---|
-| For | anyone with rented servers who wants one place to see them, search them and switch them on and off | a management cluster whose clusters are to run on these servers |
-| Where it runs | any Kubernetes cluster, 1.31 or later; one machine with [k3s](https://k3s.io/) is enough | your Cluster API management cluster |
-| Needs Cluster API | no | yes, clusterctl 1.11 or later |
-| Install | [with Helm](#with-helm) | [with clusterctl](#with-clusterctl), or with Helm |
-| Works today | the inventory and the operations | the same; creating clusters on the hosts is [step 2](docs/roadmap.md#step-2-provisioning) |
+| You have | Take | You get | You do without |
+|---|---|---|---|
+| a Kubernetes cluster, 1.31 or later | [Helm](#with-helm), or [clusterctl](#with-clusterctl) in a Cluster API management cluster | `kubectl`, GitOps and Kubernetes' own rights for all that meshi keeps; several replicas; Cluster API in [step 2](docs/roadmap.md#step-2-provisioning) | nothing, but the cluster is yours to run |
+| one Linux machine | [the package](#with-a-package), deb or rpm | one program, one file with everything in it, and a service | `kubectl`, GitOps, Cluster API, a second replica |
+| Docker | [Docker Compose](#with-docker-compose) | one container and one volume with everything in it; HTTPS with a second file | the same |
+| a laptop, to look at it | [the binary](#with-the-binary), or [`make dev`](#development) with made-up servers | meshi in a terminal, gone when you delete its directory | the same, and a service that starts it |
 
-It is the same meshi both ways, with the same inventory, UI and API, so
-the choice is not final: Cluster API can come into the cluster later
-([how](docs/cluster-api.md#helm-instead-of-clusterctl)).
+It is the same meshi every way, with the same inventory, UI and API. For
+a fleet without Cluster API, the package or Docker Compose is the
+simpler choice: there is no cluster to run for it. Take Kubernetes when
+you have a cluster anyway, when you want your accounts in git, or when
+the servers are for Cluster API: creating clusters on them, in step 2,
+needs it.
 
-No Kubernetes at all, or no access to its API for meshi? That is
-planned: meshi [on a database of its
-own](docs/roadmap.md#soon-a-database-instead-of-kubernetes). If you build
-meshi from source, you can run it on one machine [without
-Kubernetes](docs/install.md#without-kubernetes) today.
+Think of later, too. Nothing moves a meshi from a database into Kubernetes
+yet, or back
+([roadmap](docs/roadmap.md#soon-a-database-instead-of-kubernetes)). Who
+changes adds the accounts again. meshi finds the servers again, but the
+labels, the notes, the prices and the history of the hosts stay behind.
+
+> **Which release?** The only one so far, v0.1.0-rc.1, runs on
+> Kubernetes only. The packages, the files for Docker Compose and the
+> binaries are in the [releases](https://github.com/ofzhur/meshi/releases)
+> from the next one on. Until then you build them from this repository,
+> with Go, Node.js and `make`
+> ([versions](docs/development.md#toolchain)); each way below says how.
 
 ### With Helm
 
-Install the chart:
+Any cluster will do, and one machine with [k3s](https://k3s.io/) is one.
+meshi needs nothing of Cluster API. Install the chart:
 
 ```console
 $ helm install meshi oci://ghcr.io/ofzhur/charts/meshi \
@@ -166,9 +187,23 @@ or from a checkout of this repository:
 $ helm install meshi charts/meshi --namespace meshi-system --create-namespace
 ```
 
+Get the admin token and open the UI:
+
+```console
+$ kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d; echo
+$ kubectl -n meshi-system port-forward svc/meshi 8080:80
+```
+
+Browse to <http://localhost:8080>, paste the token, and [add an
+account](#add-accounts). Cluster API can come into the cluster later
+([how](docs/cluster-api.md#helm-instead-of-clusterctl)).
+
 ### With clusterctl
 
-Add meshi to clusterctl's configuration, `~/.cluster-api/clusterctl.yaml`:
+This is for a Cluster API management cluster, with clusterctl 1.11 or
+later. meshi does the same there as with Helm today; creating clusters on
+its hosts is [step 2](docs/roadmap.md#step-2-provisioning). Add meshi to
+clusterctl's configuration, `~/.cluster-api/clusterctl.yaml`:
 
 ```yaml
 providers:
@@ -188,21 +223,94 @@ $ kubectl -n meshi-system create secret generic meshi-api-tokens \
     --from-literal=viewer="$(openssl rand -hex 32)"
 ```
 
-[Cluster API](docs/cluster-api.md) walks through it: clusterctl 1.11
-or later, what `init` installs, upgrades, and how clusters on meshi's
-hosts will work in step 2.
+Sign in as [with Helm](#with-helm), with the same two commands.
+[Cluster API](docs/cluster-api.md) walks through it: what `init`
+installs, upgrades, and how clusters on meshi's hosts will work in step
+2.
 
-### Sign in and add accounts
+### With a package
 
-Get the admin token and open the UI:
+Take the package for your machine from the release. Until the next
+release, `make packages` in a checkout builds them into `dist/`. On Debian
+12 and 13 and Ubuntu 24.04 and 26.04, install the deb:
 
 ```console
-$ kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d; echo
-$ kubectl -n meshi-system port-forward svc/meshi 8080:80
+$ sudo apt install ./meshi_*_amd64.deb
 ```
 
-Browse to <http://localhost:8080>, paste the token, and add an account
-under **Accounts → Add account**. Or declare it, a Secret with the
+On Fedora, and on Rocky Linux or RHEL 9 and 10, the rpm:
+
+```console
+$ sudo dnf install ./meshi-*.x86_64.rpm
+```
+
+On arm64 the names end with `_arm64.deb` and `.aarch64.rpm`.
+
+Start the service, now and at every boot, and print the admin token:
+
+```console
+$ sudo systemctl enable --now meshi
+$ sudo meshi token show admin
+```
+
+Browse to <http://127.0.0.1:8080> on that machine, paste the token, and
+[add an account](#add-accounts). meshi listens on that machine only. From
+another one, open a tunnel first, and then the same address there:
+
+```console
+$ ssh -L 8080:127.0.0.1:8080 <machine>
+```
+
+Everything is in `/var/lib/meshi`, and no removal deletes it.
+[Installation](docs/install.md#with-a-package) has the settings, the
+backup and the update.
+
+### With Docker Compose
+
+Put `compose.yaml` of the release into a directory of its own. Until the
+next release, take the directory `deploy/compose` of a checkout, after
+`make docker-build VERSION=dev` there has built the image that the file
+names. In that directory:
+
+```console
+$ docker compose up -d
+$ docker compose exec meshi /meshi token show admin
+```
+
+Browse to <http://127.0.0.1:8080> on that machine, paste the token, and
+[add an account](#add-accounts). Everything is in the volume
+`meshi_data`. For several people and a name of your own,
+`compose.https.yaml` puts a proxy with a certificate in front.
+[Installation](docs/install.md#with-docker-compose) has both, with the
+backup and the update.
+
+### With the binary
+
+For Linux and macOS. Unpack the archive for your machine, here a Mac with
+an Apple chip, and start meshi with a database beside it:
+
+```console
+$ tar -xzf meshi_*_darwin_arm64.tar.gz && cd meshi_*_darwin_arm64/
+$ mkdir -m 700 data
+$ ./meshi --database "sqlite:$PWD/data/meshi.db"
+```
+
+In another terminal, in the same directory, print the admin token:
+
+```console
+$ ./meshi token show admin --database "sqlite:$PWD/data/meshi.db"
+```
+
+Browse to <http://127.0.0.1:8080> and paste it. Ctrl-C stops meshi, and
+the same line starts it again where it was. Until the next release,
+`make ui-deps ui-build build` in a checkout builds `bin/meshi` for your
+machine. To look at meshi without an ISP account, `make dev` runs it with
+[made-up servers](#development).
+
+### Add accounts
+
+Every way of running meshi has the UI for it: **Accounts → Add account**.
+On Kubernetes you can declare an account instead, with a Secret for the
 credentials and the account that names it. A Hetzner Cloud project
 (its API token):
 
@@ -270,9 +378,9 @@ see the [other ways](docs/accounts.md#from-a-new-account-to-available-hosts).
 [Getting started](docs/getting-started.md) walks through this step by
 step; [Cluster API](docs/cluster-api.md) does the same with clusterctl
 and says what Cluster API can do with meshi today;
-[installation](docs/install.md) covers the chart's options, exposing
-the UI and upgrades; [the chart](docs/helm.md) explains what it
-installs and how it fits GitOps.
+[installation](docs/install.md) covers every way above, with exposing the
+UI, sign-in for people, backups and upgrades; [the
+chart](docs/helm.md) explains what it installs and how it fits GitOps.
 
 ## Documentation
 
@@ -281,7 +389,7 @@ installs and how it fits GitOps.
 | [Getting started](docs/getting-started.md) | install, first account, first hosts |
 | [Concepts](docs/concepts.md) | accounts, hosts, phases, syncs, operations, hardware sources |
 | [Cluster API](docs/cluster-api.md) | a management cluster with `clusterctl init --infrastructure meshi`, what works today, clusters from the inventory (step 2) |
-| [Installation](docs/install.md) | Helm, upgrades, clusterctl, exposing the UI, sign-in for people in production, without Kubernetes (from source) |
+| [Installation](docs/install.md) | the ways to run meshi; Helm, upgrades, clusterctl, exposing the UI, sign-in for people in production; without Kubernetes: the package, Docker Compose, the binary, backup and update |
 | [Authentication](docs/authentication.md) | tokens, sign-in sessions, roles per namespace, role bindings, local users, identity providers |
 | [The Helm chart](docs/helm.md) | what the chart installs, CRDs and tokens across upgrades, accounts from values, GitOps ([values](charts/meshi/README.md)) |
 | [ISP accounts](docs/accounts.md) | Hetzner Robot and Cloud credentials, sync intervals, rate limits, SSH inspection, acquisition |
@@ -293,7 +401,7 @@ installs and how it fits GitOps.
 | [Security](docs/security.md) | tokens, sessions, roles, the audit log, RBAC, secrets, SSH host keys |
 | [Troubleshooting](docs/troubleshooting.md) | accounts that do not sync, missing hosts, failed operations, sign-in |
 | [Design](docs/design.md) | architecture and decisions |
-| [Development](docs/development.md) | building, testing, the local dev stack, releasing |
+| [Development](docs/development.md) | building, testing, the local dev stack, packages, releasing |
 | [Roadmap](docs/roadmap.md) | what comes after the inventory |
 
 All of it is indexed in [docs/](docs/README.md).
@@ -307,6 +415,8 @@ cmd/meshi/           the binary: controllers, API, UI
 internal/            controllers, ump adapter, SSH inspection, API server, sign-in
 ui/                  the web UI (React, TypeScript), embedded into the binary
 charts/meshi/        the Helm chart
+packaging/           the deb and rpm packages, the service, a release's archives
+deploy/compose/      the files for Docker Compose
 config/              generated CRDs and RBAC
 hack/                development tools: the local dev stack, chart checks, release scripts
 docs/                documentation

@@ -16,14 +16,16 @@ How to build meshi, run it on your machine, test it and release it.
 |---|---|---|
 | Go | the one `go.mod` names (`GOTOOLCHAIN=auto` fetches it) | meshi, its tests, the dev stack |
 | Node.js and npm | 22.12 or later | the web UI |
-| Docker with Buildx | 23 or later | the image, `make kind-test` |
+| Docker with Buildx | 23 or later | the image, `make kind-test`, `make package-test` |
+| Docker Compose | 2.24.4 or later | `make compose-test` |
 | Helm | 3.8 or later, or 4 | the chart; `make` builds one into `bin/` if none is on `PATH` |
 | kubeconform, helm-docs | | chart checks and docs; `make` builds them into `bin/` likewise |
 | kind | 0.30 or later | `make kind-test` only |
 
 Everything `make` downloads goes into `bin/` (ignored by git):
 envtest's `kube-apiserver` and `etcd` under `bin/k8s/`, and the chart
-tools.
+tools. nfpm, which builds the deb and rpm packages, is the exception: `make
+packages` builds the version in `NFPM_VERSION` in a temporary directory.
 
 ### ump next to meshi
 
@@ -75,6 +77,10 @@ A release needs a released ump ([releasing](#releasing)).
 | `make dev-auth` | the dev stack with sign-in sessions: local users with TOTP, fake identity providers, role bindings (`make dev DEV_AUTH=all`) |
 | `make docker-build` | the image `IMG` (default `ghcr.io/ofzhur/meshi:<git describe>`), from a `go.mod` without the ump replace |
 | `make docker-build-dev` | the image, with the ump checkout in `UMP_DIR` (`../ump`) as the build context `ump` |
+| `make packages` | the deb and rpm packages into `dist/`, for amd64 and arm64, with the UI as it is now |
+| `make dist` | all that a release has for a meshi without Kubernetes, into `dist/`: the packages, the archives with the binary for Linux and macOS, the files for Docker Compose, `SHA256SUMS` |
+| `make package-test` | build two versions of the packages, and install, upgrade, run and remove them in containers ([the packages](#the-packages)) |
+| `make compose-test` | build the image, and run the files in `deploy/compose` with it |
 | `make chart-check` | lint the chart, validate what it renders, check the refusals and that its CRDs are current |
 | `make chart-docs` | write `charts/meshi/README.md` from `values.yaml` and `README.md.gotmpl` |
 | `make kind-test` | build the image, install the chart into kind, `helm test`, upgrade, uninstall |
@@ -82,9 +88,13 @@ A release needs a released ump ([releasing](#releasing)).
 | `make release-manifests` | clusterctl's `infrastructure-components.yaml` and `metadata.yaml` into `out/` |
 
 Variables: `VERSION` (default `git describe`) is stamped into the
-binary and the image; `IMG` names the image; `HELM`, `KUBECONFORM`,
-`HELM_DOCS`, `KIND` override the tools; `KUBERNETES_VERSION` is the
-version manifests are validated against. `DEV_AUTH` (`token`, `all` or
+binary and the image, and names the packages and archives; `IMG` names the
+image; `HELM`, `KUBECONFORM`, `HELM_DOCS`, `KIND` override the tools;
+`KUBERNETES_VERSION` is the version manifests are validated against.
+`DIST_ARCHS` (`amd64,arm64`) are the architectures of `make packages` and
+`make dist`, and `FORCE=1` lets them build from a tree with changes that
+are not committed. `PACKAGE_TEST_IMAGES` and `SERVICE_TEST_IMAGES` are the
+images that `make package-test` uses. `DEV_AUTH` (`token`, `all` or
 `none`) is the dev stack's sign-in, `DEV_STORE` (`sqlite` or
 `kubernetes`) where its meshi keeps everything, for `make ui-e2e` too,
 and `DEV_FLAGS` passes more flags to it, such as `DEV_FLAGS="--port 8081
@@ -327,6 +337,25 @@ $ cd ui && npm run dev
   chart's sign-in is checked by `make chart-check` and
   `internal/authtest`.
 
+- **The packages** (`make package-test`, `packaging/test.sh`): a
+  pre-release and its release of this tree, in containers of Debian 12 and
+  13, Ubuntu 24.04 and 26.04, Fedora 43 and Rocky Linux 9 and 10
+  (`PACKAGE_TEST_IMAGES`): the files with their modes and owners, an
+  upgrade with data in the database, removal and purge
+  (`packaging/test/files.sh`). In containers that run systemd
+  (`SERVICE_TEST_IMAGES`, by default Debian 13 only) the service too: the
+  first start and the token right after it, a backup and its restore, an
+  upgrade of a meshi that runs and of one that is stopped, a crash, a wrong
+  flag, sign-in for people, removal (`packaging/test/service.sh`). The
+  containers have no network.
+- **Docker Compose** (`make compose-test`, `deploy/compose/test.sh`):
+  `compose.yaml` and `compose.https.yaml` with the image of this tree, on
+  free ports, from the first start to a restored backup, and the sign-in
+  of the first administrator over HTTPS with Caddy's own certificate.
+
+Both use the commands of [the installation](install.md#without-kubernetes),
+and remove the containers, volumes and images that they make.
+
 ### Two stores
 
 meshi keeps its objects in Kubernetes, or with `--database` in [a store
@@ -397,20 +426,51 @@ to build (a release image builds against a published ump); `make
 docker-build-dev` passes `--build-context ump=../ump`, which fills the
 Dockerfile's otherwise empty stage `ump`.
 
+For [Docker Compose](install.md#with-docker-compose) it has an empty
+directory `/var/lib/meshi` of mode `0700` that belongs to that user: a new
+volume takes both from it. On Kubernetes nothing uses the directory.
+
 The base images (`node:22-alpine`, `golang:1.26`,
 `gcr.io/distroless/static:nonroot`) are pinned by the digest of their
 multi-arch index, so a build uses the same images until the `Dockerfile`
-changes. Dependabot (`.github/dependabot.yml`) opens monthly pull
-requests with new digests, and with updates of the actions, the Go
-modules and the UI's npm packages. A new Go or Node.js version is
-updated by hand. Dependabot cannot resolve the Go modules while `go.mod`
-replaces ump with `../ump`.
+changes. Dependabot (`.github/dependabot.yml`) opens monthly pull requests
+with new digests, and with updates of the proxy in `deploy/compose`, the
+actions, the Go modules and the UI's npm packages. A new Go or Node.js
+version is updated by hand, and so is the `toolchain` line of `go.mod`
+after a new digest of `golang` ([before tagging](#releasing)). Dependabot
+cannot resolve the Go modules while `go.mod` replaces ump with `../ump`.
+
+## The packages
+
+`hack/build.sh` builds the binary for all: `make build`, the image, the
+packages and the archives have the same flags (`CGO_ENABLED=0`,
+`-trimpath`, the version). `packaging/main.go` makes the rest, which `make
+packages` and `make dist` run:
+
+- `packaging/nfpm.yaml` says what is in the deb and the rpm package, and
+  `packaging/scripts` what happens before and after;
+  `packaging/meshi.service` is the service and `packaging/meshi.env` its
+  settings ([why they are so](design.md#the-service)).
+- **The UI has to be in the binary.** Both targets build it first, and
+  the program refuses a `ui/dist` without it.
+- **The version** is a tag, or a build after one as `git describe` names
+  it. The packages sort as they should: `v0.2.0-rc.1` is `0.2.0~rc.1` in
+  them, which comes before `0.2.0`, and 3 commits after `v0.2.0` are
+  `0.2.0+3.g<commit>`, which come after it. The names of the files have
+  `0.2.0-rc.1`, as GitHub does not keep a `~`. A tree with changes that
+  are not committed is refused without `FORCE=1`.
+- **Two builds of one commit give the same files**, as they take their
+  time from the commit.
+- `THIRD_PARTY_LICENSES` is written with each build: the licences of the
+  Go modules and the npm packages that are in the binary.
+- The files for Docker Compose are those of `deploy/compose` with the
+  image of the version in the place of `ghcr.io/ofzhur/meshi:dev`.
 
 ## CI
 
 CI is kept small, because every run costs minutes.
 
-`.github/workflows/ci.yml` runs on pull requests, in one job, Check:
+`.github/workflows/ci.yml` runs on pull requests, in two jobs. Check:
 gofmt, `go vet`, the generated files (`make generate` must change
 nothing: run it after you change the types or their markers, and commit
 what it writes), the Go tests on envtest and on SQLite (`make
@@ -420,7 +480,8 @@ lint, type-check, tests, build), `make build`, and the
 chart with Helm 4 (`make chart-check`, the chart's README up to date,
 `make release-manifests` validated with kubeconform). Each group of
 checks runs even when an earlier one failed, so one run reports every
-failure. It does not run:
+failure. The second job, Packages, builds the deb and rpm packages and
+tests them on Debian 13, with the service. The workflow does not run:
 
 - for a draft pull request; it runs once the draft is marked ready, so
   open one as a draft while you still push to it;
@@ -432,16 +493,18 @@ failure. It does not run:
   together; the next pull request's Check, or the full checks run on
   `main` after a series of merges, shows it.
 
-`.github/workflows/full.yml`, the full checks, runs that job and the
+`.github/workflows/full.yml`, the full checks, runs the first job and the
 rest:
 
 | Job | What |
 |---|---|
-| CI | the job above |
+| CI | the job Check above |
 | Helm (v3.22.2) | `make chart-check` and the clusterctl components with Helm 3 |
 | Fuzz | each fuzz target for 30 seconds; failing inputs kept |
 | Install into kind | `make kind-test` |
 | Image | the image for linux/amd64 and linux/arm64, not pushed; left out in a release, which builds it right after |
+| Packages | `make package-test` on every distribution, with the service on Rocky Linux 9, Debian 13 and Ubuntu 26.04 |
+| Docker Compose | `make compose-test` |
 | UI end to end | the inventory suite in Chromium, with meshi on SQLite and on Kubernetes (`DEV_STORE`), the report kept on failure |
 | UI sign-in end to end | `E2E_SUITE=auth make ui-e2e`, once each in Chromium, Firefox and WebKit with meshi on SQLite, and in Chromium with meshi on Kubernetes |
 
@@ -453,18 +516,19 @@ $ gh workflow run full.yml --ref <branch>
 ```
 
 Run them on a pull request that changes the UI's flows, sign-in, the
-chart's installation, the `Dockerfile`, or the workflows and the actions
-they use (Dependabot's updates of the actions included), before it
-merges. A release runs them before it publishes anything
-([releasing](#releasing)); the actions only a release uses run only
-there, so a pre-release tag (`vX.Y.Z-rc.N`) tries them first.
+chart's installation, the `Dockerfile`, the packages, the files for Docker
+Compose, or the workflows and the actions they use (Dependabot's updates
+of the actions included), before it merges. A release runs them before it
+publishes anything ([releasing](#releasing)); the actions only a release
+uses run only there, so a pre-release tag (`vX.Y.Z-rc.N`) tries them
+first.
 
 The caches of Go modules and builds and of npm packages that a run on
 `main` saves serve every pull request; those a pull request saves serve
 only that pull request. Running the full checks on `main` now and then,
 after a dependency update for example, keeps CI's job fast.
 
-Every job has a timeout (5 to 30 minutes), so that a job that hangs does
+Every job has a timeout (5 to 45 minutes), so that a job that hangs does
 not run for GitHub's default of six hours. Actions are pinned to commit
 SHAs. The workflows' token may only read the repository (`permissions:
 contents: read`; the release jobs that publish may also write packages
@@ -483,10 +547,23 @@ A release is a tag `vX.Y.Z` (or `vX.Y.Z-rc.N`, a pre-release) on
    and an SBOM;
 3. packages the chart with version and appVersion `X.Y.Z` and pushes it
    to `oci://ghcr.io/ofzhur/charts/meshi`;
-4. renders clusterctl's `infrastructure-components.yaml` and copies
+4. builds what runs meshi without Kubernetes (`make dist`);
+5. renders clusterctl's `infrastructure-components.yaml` and copies
    `metadata.yaml` (`make release-manifests`);
-5. creates the GitHub release with those two files and the chart's
-   package, and notes generated from the pull requests.
+6. creates the GitHub release with the files below, and notes generated
+   from the pull requests.
+
+| File of a release | What |
+|---|---|
+| `infrastructure-components.yaml`, `metadata.yaml` | for clusterctl |
+| `meshi-<version>.tgz` | the chart's package |
+| `meshi_<version>_linux_<arch>.tar.gz`, `meshi_<version>_darwin_<arch>.tar.gz` | the binary with the UI in it, the licence and the notices; for Linux also the service and its settings |
+| `meshi_<version>_<arch>.deb`, `meshi-<version>-1.<arch>.rpm` | the packages |
+| `compose.yaml`, `compose.https.yaml`, `Caddyfile` | Docker Compose, with the image of this release |
+| `SHA256SUMS` | the checksums of the archives, the packages and the files for Docker Compose |
+
+`<arch>` is `amd64` or `arm64`, and for rpm `x86_64` or `aarch64`. There
+are none for Windows, which is no server that meshi supports.
 
 Before tagging:
 
@@ -506,8 +583,32 @@ Before tagging:
 - **The chart's `version` and `appVersion`** in `Chart.yaml` may stay as
   they are: the workflow sets both from the tag. Bump them in the
   repository after a release so that `main` renders the next version.
+- **Go is as new as in the image.** The packages and the archives are
+  built with the Go of the line `toolchain` in `go.mod`, and the image
+  with that of the `golang` digest in the `Dockerfile`, which Dependabot
+  renews. This says which one that is:
+
+  ```console
+  $ docker run --rm "$(awk '/ AS build$/ {print $3}' Dockerfile)" go version
+  ```
+
+  When it is newer than the line, set the line to it, here to 1.26.12, or
+  the packages lack the security fixes that the image has:
+
+  ```console
+  $ go mod edit -toolchain=go1.26.12 && go mod tidy
+  ```
+
 - **Generated files are current**: `make generate chart-docs` changes
   nothing.
+- **The documents speak of this release.** Before the first one with the
+  packages, take out that v0.1.0-rc.1 is the only release and that people
+  build the files until the next one: in [README.md](../README.md#quick-start)
+  ("Which release?", and in the package, Docker Compose and binary
+  sections), in [install.md](install.md) ("What is in a release", and the
+  first sentence of "Build them yourself"), and in
+  [roadmap.md](roadmap.md) (the table, and "Soon: a database instead of
+  Kubernetes").
 
 Then:
 
@@ -518,7 +619,7 @@ $ git push origin v0.1.0
 
 To try the release steps locally: `make chart-package release-manifests
 VERSION=v0.1.0` writes the chart package and the clusterctl files into
-`out/`.
+`out/`, and `make dist VERSION=v0.1.0` the other files into `dist/`.
 
 ### clusterctl's local repository
 

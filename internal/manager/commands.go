@@ -34,13 +34,15 @@ import (
 
 // commandFlags are the flags of meshi that its commands take too, and what
 // they mean there.
-var commandFlags = []struct{ name, usage string }{
-	{"database", "the database of meshi: sqlite:<file> (default: $" + DatabaseVariable + "). A running meshi is found with it, and knows its own other files"},
+var commandFlags = []commandFlag{
+	{"database", "the database of meshi: sqlite:<file> (default: $" + DatabaseVariable + ", then that of meshi's service in " + command.SettingsFile + "). A running meshi is found with it, and knows its own other files"},
 	{"database-key-file", "the key file of the database (default: the database's file with .key after it)"},
 	{"tokens-dir", "directory of the token files admin and viewer (default: " + tokensName + ", beside the database)"},
 	{"auth-config", "path of the auth.yaml that meshi is started with, if it is"},
 	{"system-namespace", "meshi's own namespace (default: " + DatabaseSystemNamespace + ")"},
 }
+
+type commandFlag struct{ name, usage string }
 
 // BindCommandFlags registers the flags on fs that meshi's commands share
 // with the server.
@@ -68,10 +70,10 @@ func CommandSite(opts Options) (*command.Site, error) {
 		return nil, err
 	}
 	files := opts.commandFiles(file)
-	files.DefaultTokensDir = opts.defaultTokens
+	files.DefaultTokensDir = opts.defaultTokens && opts.settingsFile == ""
 	rec := audit.NewRecorder(opts.auditLog(), audit.RecorderOptions{})
 	return &command.Site{
-		Database: file, Files: files, Audit: rec, Now: time.Now,
+		Database: file, Files: files, Settings: opts.settingsFile, Expected: opts.databaseFrom != "", Audit: rec, Now: time.Now,
 		Open: func(ctx context.Context, f *sqlstore.File, files command.Files) (*command.Env, func() error, error) {
 			return openForCommand(ctx, f, files, opts, rec)
 		},
@@ -124,7 +126,7 @@ func openForCommand(ctx context.Context, f *sqlstore.File, files command.Files, 
 			return nil, err
 		}
 		env.Files, env.Database, env.Store = files, f.Name(), store
-		env.NoAuthConfig = settings == nil
+		env.NoAuthConfig = settings == nil && opts.settingsFile == ""
 		return env, env.Local.SetConfig(settings)
 	}()
 	if err != nil {
@@ -163,10 +165,12 @@ func (d *Database) commands(mgr ctrl.Manager, opts Options, stack *authStack, re
 	if err != nil {
 		return nil, err
 	}
+	srv := &command.Server{Env: env, Version: version.Version, Log: log}
 	if stack != nil {
 		env.Local, env.Keyring, env.Sessions = stack.local, stack.ring, stack.sessions
+		srv.SignIn = stack.started
 	}
 	env.Files, env.Database, env.Store = opts.commandFiles(d.path), d.path, d.store
 	env.KeyFile = d.keyFile
-	return &command.Server{Env: env, Version: version.Version, Log: log}, nil
+	return srv, nil
 }
