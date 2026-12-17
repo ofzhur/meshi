@@ -24,6 +24,12 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/config"
 )
 
+// Where meshi keeps its objects, as Info names it.
+const (
+	StorageKubernetes = "kubernetes"
+	StorageSQLite     = "sqlite"
+)
+
 // Info is the answer of GET /api/v1/info: the server, and who asked.
 type Info struct {
 	Version string `json:"version"`
@@ -47,6 +53,9 @@ type Info struct {
 	// ReadOnly says that the principal holds no permission that changes
 	// anything, in any namespace.
 	ReadOnly bool `json:"readOnly"`
+	// Storage is where meshi keeps its objects: StorageKubernetes or
+	// StorageSQLite.
+	Storage string `json:"storage"`
 	// AcquisitionDefault says whether an account created here without an
 	// acquisition setting has its hosts acquired before they are
 	// Available (--acquisition-for-new-accounts).
@@ -101,6 +110,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) error {
 		Namespaces:       names,
 		MultiNamespace:   s.multiNamespace(p, inUse),
 		ReadOnly:         readOnly,
+		Storage:          s.opts.Storage,
 		Principal:        principalInfoOf(p),
 		Auth:             s.infoAuth(r, p),
 

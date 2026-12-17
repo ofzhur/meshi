@@ -1885,13 +1885,20 @@ it ([a user that cannot be deleted](authentication.md#a-user-that-cannot-be-dele
 The `meshi` binary's command line. The chart sets most of them from its
 values ([the chart](helm.md#the-deployment)); `extraArgs` adds more.
 
+`--database` runs meshi [without Kubernetes](install.md#without-kubernetes).
+It changes some defaults, as the table says, and refuses three flags that
+mean nothing there: `--kubeconfig`, `--leader-elect` and
+`--leader-election-namespace`. Every other flag works the same on both.
+
 | Flag | Default | What it does |
 |---|---|---|
-| `--api-bind-address` | `:8080` | the address of the API and the UI |
-| `--health-probe-bind-address` | `:8081` | the address of `/healthz` and `/readyz`; `0` turns them off |
-| `--metrics-bind-address` | `:8082` | the address of the Prometheus metrics; `0` turns them off |
-| `--leader-elect` | `false` | elect a leader among the replicas; only the leader runs the controllers (the chart turns it on) |
-| `--leader-election-namespace` | the pod's namespace | the namespace of the leader election Lease |
+| `--database` | `$MESHI_DATABASE`, else none | `sqlite:<file>`: keep everything in this SQLite database, and reach no Kubernetes. The file is made when it does not exist, its directory is not. None: meshi keeps everything in Kubernetes. The flag with an empty value is refused; an empty variable counts as none |
+| `--database-key-file` | the database's name with `.key` after it | the file with the key that encrypts the secrets in the database; made when it does not exist. Refused without `--database`, and with an empty value |
+| `--api-bind-address` | `:8080`; with `--database` `127.0.0.1:8080` | the address of the API and the UI |
+| `--health-probe-bind-address` | `:8081`; with `--database` `127.0.0.1:8081` | the address of `/healthz` and `/readyz`; `0` turns them off |
+| `--metrics-bind-address` | `:8082`; with `--database` `127.0.0.1:8082` | the address of the Prometheus metrics; `0` turns them off |
+| `--leader-elect` | `false` | elect a leader among the replicas; only the leader runs the controllers (the chart turns it on). Refused with `--database`: only one meshi at a time has a database open |
+| `--leader-election-namespace` | the pod's namespace | the namespace of the leader election Lease. Refused with `--database` |
 | `--watch-namespaces` | all | comma-separated namespaces to watch for accounts, hosts and OS profiles |
 | `--default-namespace` | `default`, or the first of `--watch-namespaces` | the namespace of meshi's accounts, hosts and OS profiles: new accounts and profiles that name none go there |
 | `--multi-namespace` | `false` | show namespaces in the UI even while accounts, hosts and OS profiles are in one. Without it, the UI shows them once `--watch-namespaces` names several, or once the accounts, hosts and OS profiles a person may read are in several namespaces. `GET /api/v1/info` reports the result per person as `multiNamespace`. Changes no permission |
@@ -1901,14 +1908,14 @@ values ([the chart](helm.md#the-deployment)); `extraArgs` adds more.
 | `--acquisition-for-new-accounts` | `true` | accounts created through the API or in the UI that do not say have their hosts acquired before they are `Available` |
 | `--ump-storage` | `https://ump.zhurko.de/dl` | the base URL of ump's storage, where meshi reads the published [OS profiles](profiles.md#the-storage) and the entries profiles name: `http` or `https`, with a host, and without an `@` (a user or a password), `?` or `#`. meshi starts without it; it is read at the first use: a look at the published profiles, or the check of a profile of your own |
 | `--auth-mode` | `token` | `token`, or `none` (every request is an admin's; only behind an authenticating proxy) |
-| `--tokens-dir` | `/etc/meshi/tokens` | the directory of the shared token files `admin` and `viewer` (auth mode `token`); empty with `--auth-config`: no shared tokens |
+| `--tokens-dir` | `/etc/meshi/tokens`; with `--database` the directory `tokens` beside the database | the directory of the shared token files `admin` and `viewer` (auth mode `token`); empty with `--auth-config`: no shared tokens. With `--database` the first start makes both files, unless this flag, `--auth-config` or `--auth-mode none` is given |
 | `--auth-config` | none | the path of [`auth.yaml`](#authyaml); none: shared tokens only. A directory is refused; a missing file means shared tokens only until it appears |
 | `--allowed-hosts` | none | comma-separated host names and addresses the API answers for; others get `421`. None: the check is off (the chart always sets it) |
 | `--trusted-proxies` | none | comma-separated CIDRs or addresses of proxies whose `X-Forwarded-For` names the client's address |
 | `--proxy-user-header` | none | auth mode `none` only: the header in which a trusted proxy names the person, for the audit log and `requestedBy`; it gives no role. Needs `--trusted-proxies` or `trustedProxies` in `auth.yaml` |
-| `--system-namespace` | the pod's namespace | meshi's own namespace: users, role bindings, sessions and sign-in Secrets. Outside a pod, `--auth-config` needs it |
+| `--system-namespace` | the pod's namespace; with `--database` `meshi` | meshi's own namespace: users, role bindings, sessions and sign-in Secrets. Outside a pod and without `--database`, `--auth-config` needs it |
 | `--ui-dir` | the embedded build | serve the UI from this directory (development) |
-| `--kubeconfig` | `$KUBECONFIG`, else the pod's service account | the cluster to work in, outside a pod |
+| `--kubeconfig` | `$KUBECONFIG`, else the pod's service account | the cluster to work in, outside a pod. With `--database` meshi looks at none of these, and refuses the flag |
 | `--zap-log-level` | `info` | `debug`, `info`, `error`, or a number for more detail |
 | `--zap-devel` | `false` | development logging: console lines, debug level |
 | `--zap-encoder` | `json` | `json` or `console` |
@@ -1917,11 +1924,13 @@ values ([the chart](helm.md#the-deployment)); `extraArgs` adds more.
 | `--version` | | print the version and exit |
 
 `meshi -h` prints them. A flag meshi cannot use stops it at start with
-exit code 2 and a message that names the flag. Accounts sync two at
-once; there is no flag for it.
+exit code 2 and a message that names the flag. A database it cannot open
+stops it with exit code 1 and one line that says why and what to do.
+Accounts sync two at once; there is no flag for it.
 
 `--zap-log-level` 8 and above make client-go log the bodies of its
-requests to the Kubernetes API and their answers, Secrets included.
+requests to the Kubernetes API and their answers, Secrets included; with
+`--database` too, where the requests stay in the process.
 Keep production at `info` or `debug`; the audit log is written whatever
 the level.
 
@@ -2028,11 +2037,22 @@ own.
 | `meshi_auth_provider_ready` | gauge | `provider` | 1 when an identity provider is ready, 0 while its button shows Unavailable |
 | `meshi_auth_provider_client_secret_expiry_timestamp_seconds` | gauge | `provider` | when the client secret expires (`clientSecretExpires`, the end of that day in UTC); absent when not set |
 
+With `--database` there are these too:
+
+| Metric | Type | Labels | What it says |
+|---|---|---|---|
+| `meshi_database_size_bytes` | gauge | `file` (`database`, `log`) | the size of the database's file, and of its write-ahead log |
+| `meshi_database_request_duration_seconds` | histogram | `type` (`read`, `write`) | how long the database took for meshi's requests; the streams of changes do not count |
+| `meshi_database_errors_total` | counter | `type` | requests that the database itself failed, as with a full or broken disk, or did not answer in time, and readiness checks that could not read it; meshi's log has the causes. A request that meshi refuses, such as a conflict, does not count |
+| `meshi_database_last_write_timestamp_seconds` | gauge | | when the last write succeeded; absent until the first one since the start |
+
 Good alerts: `meshi_audit_write_errors_total` increasing,
 `meshi_auth_keyring_stale_seconds > 300`, `meshi_auth_config_valid ==
 0`, `meshi_auth_provider_ready == 0`, a client secret that expires
 within 14 days, and any use of the admin token where people sign in as
-themselves.
+themselves. With a database also `meshi_database_errors_total`
+increasing, and a last write that is older than a few times the shortest
+sync interval: every sync writes the account's status.
 
 ## Error codes
 
@@ -2065,7 +2085,7 @@ Every error of the API is `{"error": {"code", "message"}}`, with
 | `too_many_failures` | 429 | the throttle of the client address or of the user name; `Retry-After` |
 | `too_many_streams` | 429 | an event stream cap (10 per session, 50 per token role or address, 500 per replica); `Retry-After: 30` |
 | `internal` | 500 | anything else; meshi's log has the details under the request's ID |
-| `unavailable` | 503 | the event stream is not served on this server; ump's storage could not be read for a published OS profile |
+| `unavailable` | 503 | the event stream is not served on this server; ump's storage could not be read for a published OS profile; with `--database`, the database does not answer or cannot store anything, such as with a full disk |
 | `auth_unavailable` | 503 | the keyring or the secret store cannot be read for now, or a session made a moment ago on another replica cannot be read yet, or more password checks run at once than the replica takes (`Retry-After: 2`); `Retry-After`. The session stays |
 
 ### Session end reasons

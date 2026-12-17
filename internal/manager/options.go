@@ -7,7 +7,8 @@
 // inventory API and the web UI (in every replica), the audit log, health
 // probes and metrics, and, with --auth-config in auth mode token, the
 // sign-in (auth.go). cmd/meshi turns its flags into Options and calls
-// Run; hack/devserver runs it against envtest and fake Hetzner APIs.
+// Run, or with --database OpenDatabase and Database.Run (database.go);
+// hack/devserver runs it on either store and against fake Hetzner APIs.
 package manager
 
 import (
@@ -26,6 +27,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/ofzhur/ump/pkg/profile"
 	"k8s.io/apimachinery/pkg/util/validation"
+	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/apiserver"
@@ -46,7 +48,7 @@ const (
 	DefaultTokensDir              = "/etc/meshi/tokens"
 )
 
-// Options configure Run. The exported fields up to SystemNamespace are
+// Options configure Run. The exported fields up to DatabaseKeyFile are
 // meshi's flags (BindFlags); the rest are for programs that embed the
 // manager.
 type Options struct {
@@ -117,8 +119,15 @@ type Options struct {
 	ProxyUserHeader string
 	// SystemNamespace is meshi's own namespace, which holds the users,
 	// role bindings, sessions and sign-in Secrets. Empty: the pod's
-	// namespace, when AuthConfig is set in auth mode token.
+	// namespace, when AuthConfig is set in auth mode token; with Database
+	// DatabaseSystemNamespace.
 	SystemNamespace string
+	// Database is where meshi keeps everything when it is not Kubernetes:
+	// sqlite:<file> (OpenDatabase). Empty: Kubernetes.
+	Database string
+	// DatabaseKeyFile holds the key that the Secrets in Database are
+	// encrypted with; empty: <file>.key.
+	DatabaseKeyFile string
 
 	// Logger is the manager's logger; the zero value: controller-runtime's
 	// (ctrl.Log, set with ctrl.SetLogger).
@@ -136,6 +145,13 @@ type Options struct {
 	// seconds. meshi's flags never set it. Zero keeps auth.yaml's.
 	DevelopmentIdleTimeout time.Duration
 
+	// database is the open database, when meshi runs on one.
+	database *Database
+	// databaseFrom is what named Database, for the messages; empty: the
+	// flag --database.
+	databaseFrom string
+	// makeTokens has OpenDatabase make the token files in TokensDir.
+	makeTokens bool
 	// skipNameValidation lets the tests run several managers in one
 	// process (controller names are unique per process).
 	skipNameValidation bool
@@ -192,7 +208,9 @@ func (o *Options) BindFlags(fs *flag.FlagSet) {
 	fs.Var((*listFlag)(&o.AllowedHosts), "allowed-hosts", "comma-separated host names and addresses the API answers for; others get 421 (default: none, the check is off)")
 	fs.Var((*listFlag)(&o.TrustedProxies), "trusted-proxies", "comma-separated CIDRs of proxies whose X-Forwarded-For names the client's address")
 	fs.StringVar(&o.ProxyUserHeader, "proxy-user-header", o.ProxyUserHeader, "auth mode none: the header in which a trusted proxy names the person, for the audit log (it gives no role)")
-	fs.StringVar(&o.SystemNamespace, "system-namespace", o.SystemNamespace, "meshi's own namespace, with its users, role bindings, sessions and sign-in Secrets (default: the pod's namespace)")
+	fs.StringVar(&o.SystemNamespace, "system-namespace", o.SystemNamespace, "meshi's own namespace, with its users, role bindings, sessions and sign-in Secrets (default: the pod's namespace; with --database: "+DatabaseSystemNamespace+")")
+	fs.StringVar(&o.Database, "database", o.Database, "keep everything in a database of meshi's own instead of in Kubernetes: sqlite:<file> (default: $"+DatabaseVariable+", else none: Kubernetes)")
+	fs.StringVar(&o.DatabaseKeyFile, "database-key-file", o.DatabaseKeyFile, "file with the key that the credentials in --database are encrypted with; made at the first start (default: the database's file with .key after it)")
 }
 
 // listFlag is a flag of comma-separated values: blanks trimmed, empty
@@ -216,9 +234,18 @@ func (l *listFlag) Set(v string) error {
 	return nil
 }
 
+// logger is Logger, or controller-runtime's.
+func (o Options) logger() logr.Logger {
+	if o.Logger.GetSink() == nil {
+		return ctrl.Log.WithName("meshi")
+	}
+	return o.Logger
+}
+
 // Complete fills in what is unset (the default namespace from
 // WatchNamespaces, the controllers' defaults, the system namespace from
-// the pod's when sign-in sessions may be on) and checks the options.
+// the pod's when sign-in sessions may be on, or meshi's own with a
+// database) and checks the options.
 func (o Options) Complete() (Options, error) {
 	if o.DefaultNamespace == "" {
 		o.DefaultNamespace = apiserver.DefaultNamespace
@@ -237,6 +264,9 @@ func (o Options) Complete() (Options, error) {
 	}
 	if o.AuthMode == "" {
 		o.AuthMode = apiserver.AuthModeToken
+	}
+	if o.SystemNamespace == "" && o.Database != "" {
+		o.SystemNamespace = DatabaseSystemNamespace
 	}
 	var errs []error
 	if o.SystemNamespace == "" && o.signInPossible() {
@@ -341,7 +371,7 @@ func (o Options) validate() error {
 			errs = append(errs, fmt.Errorf("--system-namespace: %q is not a namespace name: %s", o.SystemNamespace, strings.Join(msgs, "; ")))
 		}
 	}
-	return errors.Join(errs...)
+	return errors.Join(append(errs, o.validateDatabase()...)...)
 }
 
 // headerName says whether s is an HTTP header name (RFC 9110's token).

@@ -9,6 +9,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // objectVersion is the version of the objects' format. A meshi that knows
@@ -77,6 +80,9 @@ func createTables(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
+// errForeign says that the database is another program's.
+var errForeign = errors.New("it is an SQLite database, but not one of meshi's")
+
 // versions are what a database says about itself.
 type versions struct{ tables, objects int }
 
@@ -123,8 +129,14 @@ func readVersions(ctx context.Context, tx *sql.Tx) (versions, error) {
 	if meta > 0 {
 		err = tx.QueryRowContext(ctx, `SELECT schema_version, object_version FROM meta WHERE id = 1`).Scan(&v.tables, &v.objects)
 	}
+	// SQLITE_ERROR says that the statement does not fit the table. Every other
+	// code is about the file or the disk, and the database may well be meshi's.
+	var e *sqlite.Error
+	if err != nil && (ctx.Err() != nil || errors.As(err, &e) && e.Code()&0xff != sqlite3.SQLITE_ERROR) {
+		return versions{}, err
+	}
 	if meta == 0 || err != nil || v.tables < 1 {
-		return versions{}, errors.Join(errors.New("it is an SQLite database, but not one of meshi's"), err)
+		return versions{}, errors.Join(errForeign, err)
 	}
 	return v, nil
 }

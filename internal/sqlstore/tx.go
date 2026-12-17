@@ -80,6 +80,9 @@ func (s *Store) write(ctx context.Context, dryRun bool, fn func(tx *writeTx) err
 	for k := range tx.changed {
 		s.changes.wake(k)
 	}
+	if len(tx.changed) > 0 {
+		s.metrics.wrote()
+	}
 	if tx.secretsFreed {
 		s.cleanLog(context.WithoutCancel(ctx))
 	}

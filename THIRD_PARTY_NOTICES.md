@@ -84,8 +84,8 @@ SOFTWARE.
 The store in `internal/sqlstore` uses SQLite through the Go module
 `modernc.org/sqlite` (v1.64.0), which is SQLite's C code translated to
 Go, with `modernc.org/libc`, `modernc.org/mathutil` and
-`modernc.org/memory`. Only meshi's tests use that store so far; the
-`meshi` binary does not contain it.
+`modernc.org/memory`. The `meshi` binary contains them, and uses them
+with `--database`.
 Sources: <https://sqlite.org/>, <https://gitlab.com/cznic/sqlite>.
 
 SQLite itself is in the public domain: "All of the code and

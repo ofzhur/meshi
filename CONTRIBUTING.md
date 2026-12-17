@@ -54,7 +54,7 @@ make ui-deps       # install the UI's dependencies (npm ci)
 make ui-build      # build the UI into ui/dist, which the binary embeds
 make ui-test       # lint, type-check and unit-test the UI
 make ui-e2e        # the UI's Playwright tests against the dev server
-make dev           # meshi on your machine against a local API server and fake Hetzner APIs
+make dev           # meshi on your machine against fake Hetzner APIs, on SQLite (DEV_STORE=kubernetes: envtest)
 make docker-build  # the container image
 ```
 
@@ -71,8 +71,10 @@ make docker-build  # the container image
   the Vitest and Testing Library tests; `make ui-e2e` builds meshi and
   runs the Playwright tests against the local dev stack. Run `make
   ui-deps` once first. [UI development](ui/README.md) has the details.
-- **The local dev stack.** `make dev` runs meshi with a Kubernetes API
-  server and fake Hetzner APIs on your machine, no cluster needed.
+- **The local dev stack.** `make dev` runs meshi with a new SQLite
+  database and fake Hetzner APIs on your machine. It needs no cluster
+  and no envtest; `make dev DEV_STORE=kubernetes` runs it with a
+  Kubernetes API server from envtest instead.
 - **The UI in the binary.** `make build` embeds whatever `ui/dist`
   holds; run `make ui-deps ui-build` first for a binary that serves the
   UI.

@@ -494,6 +494,8 @@ export interface Info {
    * principal reads are in several. False: all it sees is in one namespace.
    */
   multiNamespace: boolean;
+  /** Where meshi keeps its objects: in Kubernetes, or in a database of its own (--database). */
+  storage: 'kubernetes' | 'sqlite';
   /** Whether a new account has acquisition on when its request does not say. */
   acquisitionDefault: boolean;
   /** No permission that changes anything, in any namespace. */

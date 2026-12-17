@@ -40,6 +40,7 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/local/password"
 	"github.com/ofzhur/meshi/internal/auth/local/totp"
 	"github.com/ofzhur/meshi/internal/manager"
+	"github.com/ofzhur/meshi/internal/testenv"
 	"github.com/ofzhur/meshi/internal/testport"
 )
 
@@ -141,6 +142,7 @@ func TestRunFlags(t *testing.T) {
 	}{
 		{[]string{"--token="}, "--token is empty"},
 		{[]string{"extra"}, "unexpected arguments"},
+		{[]string{"--store=postgres"}, `--store "postgres": use sqlite or kubernetes`},
 		{[]string{"--auth=oidc"}, `--auth "oidc": use token, all or none`},
 		{[]string{"--public-url=http://localhost:5173"}, "--public-url needs --auth=all"},
 		{[]string{"--auth-idle-timeout=30s"}, "--auth-idle-timeout needs --auth=all"},
@@ -154,6 +156,9 @@ func TestRunFlags(t *testing.T) {
 		if code := run(tc.args, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), tc.want) {
 			t.Errorf("%v: %d %s, want %q", tc.args, code, errOut.String(), tc.want)
 		}
+	}
+	if cfg, code := parseFlags(nil, &errOut); code != -1 || cfg.store != storeSQLite {
+		t.Errorf("without flags: %d, store %q", code, cfg.store)
 	}
 	// The token is not checked in auth mode none.
 	if cfg, code := parseFlags([]string{"--auth=none", "--token="}, &errOut); code != -1 || cfg.auth != authNone {
@@ -399,25 +404,38 @@ func TestPrepareAuth(t *testing.T) {
 
 func TestPrintBanner(t *testing.T) {
 	var b bytes.Buffer
+	kube, db := &store{kubeconfig: "/k"}, &store{database: "/d/meshi.db"}
 	cfg, _ := parseFlags(nil, &b)
-	printBanner(&b, "http://127.0.0.1:8080", cfg, "/k", "http://r", "http://c", "http://s", "/tmp/x", "/tmp/x/audit.log", nil)
+	printBanner(&b, "http://127.0.0.1:8080", cfg, kube, "http://r", "http://c", "http://s", "/tmp/x", "/tmp/x/audit.log", nil)
 	if s := b.String(); !strings.Contains(s, "admin token   "+cfg.token) || !strings.Contains(s, "audit log     /tmp/x/audit.log") ||
-		!strings.Contains(s, "OS profiles   http://s ") ||
+		!strings.Contains(s, "OS profiles   http://s ") || !strings.Contains(s, "kubectl --kubeconfig /k get macct,mhost,mosp\n") ||
 		strings.Contains(s, "Sign-in sessions") || !strings.HasSuffix(s, "Ctrl-C stops the dev server and removes /tmp/x.\n") {
 		t.Errorf("token mode:\n%s", s)
 	}
 	b.Reset()
+	printBanner(&b, "http://127.0.0.1:8080", cfg, db, "http://r", "http://c", "http://s", "/tmp/x", "/tmp/x/audit.log", nil)
+	if s := b.String(); !strings.Contains(s, "database      /d/meshi.db ") || strings.Contains(s, "kubeconfig") ||
+		!strings.Contains(s, "curl -s -H 'Authorization: Bearer "+cfg.token+"' http://127.0.0.1:8080/api/v1/hosts ") {
+		t.Errorf("token mode on a database:\n%s", s)
+	}
+	b.Reset()
 	cfg, _ = parseFlags([]string{"--auth=none", "--proxy-user-header=X-Forwarded-User"}, &b)
-	printBanner(&b, "http://127.0.0.1:8080", cfg, "/k", "http://r", "http://c", "http://s", "/tmp/x", "stderr", func(w io.Writer) { fmt.Fprintln(w, "EXTRA") })
-	if s := b.String(); strings.Contains(s, "admin token") || !strings.Contains(s, "auth mode     none") ||
+	printBanner(&b, "http://127.0.0.1:8080", cfg, db, "http://r", "http://c", "http://s", "/tmp/x", "stderr", func(w io.Writer) { fmt.Fprintln(w, "EXTRA") })
+	if s := b.String(); strings.Contains(s, "admin token") || !strings.Contains(s, "curl -s http://127.0.0.1:8080/api/v1/hosts ") || !strings.Contains(s, "auth mode     none") ||
 		!strings.Contains(s, "the header X-Forwarded-User of a request from 127.0.0.1/32,::1/128") || !strings.Contains(s, "EXTRA\n\nCtrl-C") {
 		t.Errorf("auth mode none:\n%s", s)
 	}
 	b.Reset()
-	printStackBanner(&b, "/k", "http://r", "http://c", "http://s", "/tmp/x")
+	printStackBanner(&b, kube, "http://r", "http://c", "http://s", "/tmp/x")
 	if s := b.String(); !strings.Contains(s, "OS profiles   http://s ") ||
 		!strings.Contains(s, "go run ./cmd/meshi --kubeconfig /k --auth-mode none --ump-storage http://s\n") || !strings.HasSuffix(s, "removes /tmp/x.\n") {
 		t.Errorf("--no-meshi:\n%s", s)
+	}
+	b.Reset()
+	printStackBanner(&b, db, "http://r", "http://c", "http://s", "/tmp/x")
+	if s := b.String(); !strings.Contains(s, "database      /d/meshi.db\n") ||
+		!strings.Contains(s, "go run ./cmd/meshi --database sqlite:/d/meshi.db --auth-mode none --ump-storage http://s\n") {
+		t.Errorf("--no-meshi on a database:\n%s", s)
 	}
 }
 
@@ -564,7 +582,9 @@ func newBrowser(t *testing.T, base string) *browser {
 		t.Fatal(err)
 	}
 	return &browser{t: t, base: base, c: &http.Client{
-		Jar: jar, Timeout: 30 * time.Second,
+		// Hashing ten recovery codes takes over 10 seconds with the race
+		// detector on a busy machine.
+		Jar: jar, Timeout: 2 * time.Minute,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 }
@@ -674,22 +694,81 @@ func (b *browser) providerSignIn(ctx context.Context, p *fakeIDP, person string)
 	return loc
 }
 
-// TestServeAuthAll runs the dev server with --auth=all against envtest
-// and signs in with each kind of method: a local user with the code of
+// TestServeNoMeshi: with --no-meshi the demo accounts are in a database
+// that a meshi of one's own can open.
+func TestServeNoMeshi(t *testing.T) {
+	var stdout, stderr syncBuffer
+	cfg, code := parseFlags([]string{"--no-meshi"}, &stderr)
+	if code != -1 {
+		t.Fatalf("flags: %d %s", code, stderr.String())
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, cfg, &stdout, &stderr) }()
+	var database string
+	waitFor(t, "the banner", time.Minute, func() error {
+		_, after, ok := strings.Cut(stdout.String(), "--database ")
+		if !ok || !strings.Contains(after, "Ctrl-C") {
+			return fmt.Errorf("the output is %q, and on stderr %q", stdout.String(), stderr.String())
+		}
+		database, _, _ = strings.Cut(after, " ")
+		return nil
+	})
+	opts := manager.DefaultOptions()
+	opts.Database = database
+	db, err := manager.OpenDatabase(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scheme, err := manager.NewScheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := client.New(db.Config(), client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var accounts v1alpha1.MeshiAccountList
+	if err := c.List(ctx, &accounts); err != nil || len(accounts.Items) != 2 {
+		t.Errorf("%d demo accounts (%v)", len(accounts.Items), err)
+	}
+	if err := db.Close(); err != nil {
+		t.Error(err)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("the dev server stopped with %v", err)
+	}
+	if _, err := os.Stat(strings.TrimPrefix(database, "sqlite:")); !os.IsNotExist(err) {
+		t.Errorf("the database is still there: %v", err)
+	}
+}
+
+// TestServeAuthAll runs the dev server with --auth=all on the store that
+// MESHI_TEST_STORE selects and signs in with each kind of method: a local user with the code of
 // its TOTP seed, a first sign-in of a user with a temporary password,
 // the bootstrap user, GitHub and Keycloak people, a person without a
 // binding, an operator in one namespace, and the shared token. No
 // password, seed, code, token or cookie is in meshi's log or audit log.
 func TestServeAuthAll(t *testing.T) {
 	if testing.Short() {
-		t.Skip("starts envtest and meshi")
+		t.Skip("starts a store and meshi")
 	}
-	repo, err := repoRoot()
+	selected, err := testenv.Selected()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := envtestAssets(repo); err != nil {
-		t.Skipf("no envtest binaries: %v", err)
+	on := storeSQLite
+	if selected == testenv.Kubernetes {
+		on = storeKubernetes
+		repo, err := repoRoot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := envtestAssets(repo); err != nil {
+			t.Skipf("no envtest binaries: %v", err)
+		}
 	}
 	_, port, err := net.SplitHostPort(testport.Addr(t))
 	if err != nil {
@@ -697,7 +776,7 @@ func TestServeAuthAll(t *testing.T) {
 	}
 
 	var stdout, stderr syncBuffer
-	cfg, code := parseFlags([]string{"--auth=all", "--port", port, "--auth-idle-timeout=45s"}, &stderr)
+	cfg, code := parseFlags([]string{"--store", on, "--auth=all", "--port", port, "--auth-idle-timeout=45s"}, &stderr)
 	if code != -1 {
 		t.Fatalf("flags: %d %s", code, stderr.String())
 	}

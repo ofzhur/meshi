@@ -93,7 +93,8 @@
 //
 //   - sqlite.go opens the file, with its pragmas and its lock, and wal.go
 //     empties the write-ahead log.
-//   - failureOf knows the errors, and readVersions reads sqlite_master.
+//   - failureOf, adviceFor and readVersions know the errors, and
+//     readVersions reads sqlite_master.
 //   - The placeholders are question marks.
 //   - sealed is a BLOB. usedKeys and sealedWithOtherKeys read the key's id
 //     from it with CAST(... AS TEXT), which gives something else for a

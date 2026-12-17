@@ -25,11 +25,14 @@ the API group `infrastructure.cluster.x-k8s.io`, version `v1alpha1`:
 | `MeshiHost` | `mhost` | server of an account | meshi's sync worker | what the provider says of the server, its hardware, its phase, its last operation; your labels, maintenance flag, description, price and date |
 | `MeshiOSProfile` | `mosp` | OS profile of your own | you: the UI, the API, kubectl or GitOps | what a server becomes when its system is installed, as one ump profile in YAML; whether ump takes it |
 
-Kubernetes is the database; there is no other store yet ([one is
-planned](roadmap.md#soon-a-database-instead-of-kubernetes)). `kubectl
-get mhost` is the inventory, the UI and the [REST API](api.md) show and
-change the same objects, and Kubernetes RBAC and audit logging apply to
-all of it.
+meshi keeps them in Kubernetes or in a database of its own. On
+Kubernetes, `kubectl get mhost` is the inventory, the UI and the [REST
+API](api.md) show and change the same objects, and Kubernetes RBAC and
+audit logging apply to all of it. [Without
+Kubernetes](install.md#without-kubernetes) the same objects are in an
+SQLite file, and the UI and the API are the way to them: what this page
+says of kubectl, Secrets and Kubernetes' rights does not apply there,
+and everything else does. That way is in no release yet.
 
 The OS profiles ump publishes are no objects: meshi reads them from
 ump's storage ([OS profiles](profiles.md)). meshi lists and checks

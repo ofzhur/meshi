@@ -3,14 +3,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Command devserver runs meshi on a developer's machine with nothing
-// else: a Kubernetes API server and etcd from envtest (no cluster, no
-// kubelet), the fake Hetzner Robot and Cloud APIs of internal/fakehetzner
-// with their made-up fleets, a small copy of ump's storage of OS profiles
-// (internal/osprofile/osprofiletest), and meshi's controllers, API and UI
-// against them. It is `make dev`, and the stack the UI's Playwright tests run
-// against.
+// else: a store, the fake Hetzner Robot and Cloud APIs of
+// internal/fakehetzner with their made-up fleets, a small copy of ump's
+// storage of OS profiles (internal/osprofile/osprofiletest), and meshi's
+// controllers, API and UI against them. It is `make dev`, and the stack the
+// UI's Playwright tests run against.
 //
 //	go run ./hack/devserver [--port 8080] [--token T] [--viewer-token T] [--ui-dir ui/dist]
+//	go run ./hack/devserver --store=kubernetes
 //	go run ./hack/devserver --auth=all [--public-url URL] [--auth-idle-timeout 30s]
 //	go run ./hack/devserver totp <user>
 //
@@ -22,8 +22,12 @@
 // browser. --auth=none runs auth mode none, for a proxy in front that
 // names the person. The banner says how to sign in.
 //
-// It needs envtest's kube-apiserver and etcd: KUBEBUILDER_ASSETS, else
+// --store=sqlite (the default) keeps everything in a database in the
+// temporary directory, as meshi's --database does, and needs nothing.
+// --store=kubernetes is a Kubernetes API server and etcd from envtest (no
+// cluster, no kubelet), for kubectl: KUBEBUILDER_ASSETS, else
 // bin/k8s/<version> of the checkout (make envtest downloads them there).
+//
 // Nothing reaches a real ISP, identity provider or storage: accounts added
 // in the UI talk to the fakes.
 package main
@@ -86,6 +90,8 @@ const syncInterval = time.Minute
 const modulePath = "module github.com/ofzhur/meshi"
 
 type config struct {
+	// store is storeSQLite or storeKubernetes.
+	store       string
 	address     string
 	port        int
 	token       string
@@ -153,6 +159,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 func parseFlags(args []string, stderr io.Writer) (cfg config, code int) {
 	fs := flag.NewFlagSet("devserver", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.StringVar(&cfg.store, "store", storeSQLite, "where meshi keeps everything: sqlite (a new database in the temporary directory) or kubernetes (envtest's kube-apiserver and etcd, for kubectl)")
 	fs.StringVar(&cfg.address, "address", "127.0.0.1", "address meshi's API and UI listen on")
 	fs.IntVar(&cfg.port, "port", 8080, "port of meshi's API and UI")
 	fs.StringVar(&cfg.token, "token", "dev-admin-token-for-local-development-only", "the API's admin token")
@@ -160,7 +167,7 @@ func parseFlags(args []string, stderr io.Writer) (cfg config, code int) {
 	fs.StringVar(&cfg.uiDir, "ui-dir", "", "serve the UI from this directory (a build, ui/dist) instead of the one embedded at compile time")
 	fs.BoolVar(&cfg.verbose, "v", false, "log the controllers' and the providers' details")
 	fs.BoolVar(&cfg.multiNamespace, "multi-namespace", false, "meshi's --multi-namespace: the UI shows namespaces although the demo accounts are in one (--auth=all adds team-b, which shows them anyway)")
-	fs.BoolVar(&cfg.noMeshi, "no-meshi", false, "run the stack without meshi (the API server, the fakes, the demo accounts), to run meshi yourself against its kubeconfig")
+	fs.BoolVar(&cfg.noMeshi, "no-meshi", false, "run the stack without meshi (the store, the fakes, the demo accounts), to run meshi yourself on it")
 	fs.StringVar(&cfg.auth, "auth", authToken, "sign-in: token (the shared tokens, as in a quick start), all (sign-in sessions: fake identity providers, local users and role bindings, with the shared tokens) or none (auth mode none, behind a proxy that names the person)")
 	fs.StringVar(&cfg.publicURL, "public-url", "", "--auth=all: meshi's publicURL, where sign-in sessions are (default http://127.0.0.1:<port>; http://localhost:5173 through the UI's Vite dev server)")
 	fs.DurationVar(&cfg.idleTimeout, "auth-idle-timeout", 0, "--auth=all: the sessions' idle limit, also below auth.yaml's minimum of 1m, so that a test sees the sign-out soon (default: auth.yaml's 15m)")
@@ -169,7 +176,7 @@ func parseFlags(args []string, stderr io.Writer) (cfg config, code int) {
 	fs.StringVar(&cfg.trustedProxies, "trusted-proxies", "", "--auth=none: comma-separated CIDRs of the proxy in front (default with --proxy-user-header: 127.0.0.1/32,::1/128)")
 	fs.Usage = func() {
 		fmt.Fprintf(stderr, "Usage: devserver [flags]\n       devserver totp <user or base32 seed>\n\n"+
-			"Runs meshi against an envtest API server and fake Hetzner APIs (make dev); with --auth=all,\n"+
+			"Runs meshi against fake Hetzner APIs, on a database or an envtest API server (make dev); with --auth=all,\n"+
 			"also fake identity providers and local users (make dev-auth). totp prints the current TOTP\n"+
 			"code of a local user of --auth=all, or of a seed.\n\nFlags:\n")
 		fs.PrintDefaults()
@@ -206,14 +213,6 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 		if err := portFree(apiAddr); err != nil {
 			return err
 		}
-	}
-	repo, err := repoRoot()
-	if err != nil {
-		return err
-	}
-	assets, err := envtestAssets(repo)
-	if err != nil {
-		return err
 	}
 	tmp, err := os.MkdirTemp("", "meshi-dev-")
 	if err != nil {
@@ -252,34 +251,19 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 	}
 	defer stopStorage()
 
-	// The Kubernetes API server.
+	// The store.
 	scheme, err := manager.NewScheme()
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stderr, "devserver: starting kube-apiserver and etcd from %s\n", assets)
-	env := &envtest.Environment{
-		BinaryAssetsDirectory: assets,
-		CRDDirectoryPaths:     []string{filepath.Join(repo, "config", "crd", "bases")},
-		ErrorIfCRDPathMissing: true,
-		Scheme:                scheme,
-	}
-	restCfg, err := env.Start()
-	if err != nil {
-		return fmt.Errorf("starting envtest (kube-apiserver and etcd from %s): %w", assets, err)
-	}
-	defer func() {
-		if serr := env.Stop(); serr != nil {
-			err = errors.Join(err, fmt.Errorf("stopping envtest: %w", serr))
-		}
-	}()
-	kubeconfig, err := writeKubeconfig(env, tmp)
+	st, err := openStore(ctx, cfg, tmp, scheme, stderr)
 	if err != nil {
 		return err
 	}
-	c, err := client.New(restCfg, client.Options{Scheme: scheme})
+	defer func() { err = errors.Join(err, st.close()) }()
+	c, err := client.New(st.cfg, client.Options{Scheme: scheme})
 	if err != nil {
-		return fmt.Errorf("creating a client of the envtest API server: %w", err)
+		return fmt.Errorf("creating a client of the store: %w", err)
 	}
 	if err := seed(ctx, c, robotURL, cloudURL); err != nil {
 		return err
@@ -309,9 +293,17 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	go collectOrphans(runCtx, c, log.WithName("gc"))
+	if st.kubeconfig != "" {
+		go collectOrphans(runCtx, c, log.WithName("gc"))
+	}
 	if cfg.noMeshi {
-		printStackBanner(stdout, kubeconfig, robotURL, cloudURL, storageURL, tmp)
+		if st.database != "" {
+			// Only one process at a time has a database open.
+			if err := st.close(); err != nil {
+				return err
+			}
+		}
+		printStackBanner(stdout, st, robotURL, cloudURL, storageURL, tmp)
 		<-ctx.Done()
 		fmt.Fprintln(stderr, "devserver: stopping")
 		return nil
@@ -351,7 +343,7 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 		mopts.DevelopmentIdleTimeout = cfg.idleTimeout
 	}
 	done := make(chan error, 1)
-	go func() { done <- manager.Run(runCtx, restCfg, mopts) }()
+	go func() { done <- st.run(runCtx, mopts) }()
 
 	base := "http://" + apiAddr
 	if err := waitHealthy(ctx, base+"/healthz", done); err != nil {
@@ -371,9 +363,9 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 			return err
 		}
 		r.publicURL, r.idps, r.boot = cfg.publicURL, idps, boot
-		authBanner = func(w io.Writer) { printAuthBanner(w, cfg, boot, idps, authFile, kubeconfig) }
+		authBanner = func(w io.Writer) { printAuthBanner(w, cfg, boot, idps, authFile, st) }
 	}
-	printBanner(stdout, base, cfg, kubeconfig, robotURL, cloudURL, storageURL, tmp, auditPath, authBanner)
+	printBanner(stdout, base, cfg, st, robotURL, cloudURL, storageURL, tmp, auditPath, authBanner)
 	if cfg.ready != nil {
 		cfg.ready(r)
 	}
@@ -517,9 +509,8 @@ func writeTokens(dir, admin, viewer string) error {
 // seed creates the namespace and the two demo accounts with their
 // Secrets, pointing at the fakes.
 func seed(ctx context.Context, c client.Client, robotURL, cloudURL string) error {
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}
-	if err := c.Create(ctx, ns); err != nil && !apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("creating namespace %s: %w", namespace, err)
+	if err := createNamespace(ctx, c, namespace); err != nil {
+		return err
 	}
 	interval := &metav1.Duration{Duration: syncInterval}
 	accounts := []struct {
@@ -632,12 +623,12 @@ func waitHealthy(ctx context.Context, url string, done <-chan error) error {
 	}
 }
 
-func printBanner(w io.Writer, base string, cfg config, kubeconfig, robotURL, cloudURL, storageURL, tmp, auditLog string, auth func(io.Writer)) {
+func printBanner(w io.Writer, base string, cfg config, st *store, robotURL, cloudURL, storageURL, tmp, auditLog string, auth func(io.Writer)) {
 	fmt.Fprintf(w, `
-meshi (version %s) is running against envtest and fake Hetzner APIs.
+meshi (version %s) is running, with %s and fake Hetzner APIs.
 
   UI and API    %s
-`, version.Version, base)
+`, version.Version, st.title(), base)
 	if cfg.auth == authNone {
 		fmt.Fprintln(w, "  auth mode     none: meshi takes every request as admin; put an authenticating proxy in front")
 		if cfg.proxyUserHeader != "" {
@@ -650,9 +641,13 @@ meshi (version %s) is running against envtest and fake Hetzner APIs.
 		}
 		fmt.Fprintf(w, "  admin token   %s\n  viewer token  %s\n", cfg.token, viewer)
 	}
-	fmt.Fprintf(w, `
-  kubectl       kubectl --kubeconfig %s get macct,mhost,mosp
-  fake Robot    %s  (login %s, password %s)
+	token := cfg.token
+	if cfg.auth == authNone {
+		token = ""
+	}
+	fmt.Fprintln(w)
+	st.printObjects(w, base, token)
+	fmt.Fprintf(w, `  fake Robot    %s  (login %s, password %s)
   fake Cloud    %s  (token %s)
   OS profiles   %s  (a small copy of ump's storage)
   audit log     %s
@@ -662,34 +657,43 @@ Held: somebody left the server alone. Accounts you add talk to
 the fakes: a Hetzner Cloud account with the token above lists the fake
 project's servers, a Robot account with the login and password above the
 fake dedicated servers. Nothing reaches a real ISP.
-`, kubeconfig, robotURL, RobotLogin, RobotPassword, cloudURL, CloudToken, storageURL, auditLog, syncInterval)
+`, robotURL, RobotLogin, RobotPassword, cloudURL, CloudToken, storageURL, auditLog, syncInterval)
 	if auth != nil {
 		auth(w)
 	}
 	fmt.Fprintf(w, "\nCtrl-C stops the dev server and removes %s.\n", tmp)
 }
 
-func printStackBanner(w io.Writer, kubeconfig, robotURL, cloudURL, storageURL, tmp string) {
+func printStackBanner(w io.Writer, st *store, robotURL, cloudURL, storageURL, tmp string) {
+	what, where := "database", st.database
+	if st.kubeconfig != "" {
+		what, where = "kubeconfig", st.kubeconfig
+	}
 	fmt.Fprintf(w, `
 The dev stack is running without meshi (--no-meshi).
 
-  kubeconfig    %s
+  %-13s %s
   fake Robot    %s  (login %s, password %s)
   fake Cloud    %s  (token %s)
   OS profiles   %s  (a small copy of ump's storage)
 
 Run meshi against it, for instance:
 
-  go run ./cmd/meshi --kubeconfig %s --auth-mode none --ump-storage %s
+  go run ./cmd/meshi %s --auth-mode none --ump-storage %s
 
 Accounts robot-demo and cloud-demo name the fakes in their Secrets.
 Ctrl-C stops the stack and removes %s.
-`, kubeconfig, robotURL, RobotLogin, RobotPassword, cloudURL, CloudToken, storageURL, kubeconfig, storageURL, tmp)
+`, what, where, robotURL, RobotLogin, RobotPassword, cloudURL, CloudToken, storageURL, st.meshiFlags(), storageURL, tmp)
 }
 
 // check checks the flags against each other and fills in publicURL and
 // the trusted proxies.
 func (c *config) check() error {
+	switch c.store {
+	case storeSQLite, storeKubernetes:
+	default:
+		return fmt.Errorf("--store %q: use %s or %s", c.store, storeSQLite, storeKubernetes)
+	}
 	switch c.auth {
 	case authToken, authAll, authNone:
 	default:

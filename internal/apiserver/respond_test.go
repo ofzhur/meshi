@@ -5,18 +5,23 @@
 package apiserver
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/client-go/rest"
 
 	"github.com/ofzhur/meshi/internal/auth/authz"
+	"github.com/ofzhur/meshi/internal/inprocess"
 )
 
 func TestAsAPIError(t *testing.T) {
@@ -50,6 +55,37 @@ func TestAsAPIError(t *testing.T) {
 	}
 	if got := asAPIError(apierrors.NewNotFound(gr, "x")).Message; got != `meshihosts.infrastructure.cluster.x-k8s.io "x" not found` {
 		t.Errorf("message %q", got)
+	}
+}
+
+// TestDatabaseErrors: what the database failed is a 503 with a general
+// text, also when the time of a request was over before it answered. The
+// error then names the address of the store, which nobody can use.
+func TestDatabaseErrors(t *testing.T) {
+	release := make(chan struct{})
+	srv := inprocess.NewServer(logr.Discard())
+	defer srv.Close()
+	defer close(release)
+	cfg := srv.Config(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	c, err := rest.HTTPClientFor(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, cfg.Host+"/apis/x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, late := c.Do(req)
+	if late == nil || !strings.Contains(late.Error(), cfg.Host) {
+		t.Fatalf("the late request: %v", late)
+	}
+	for _, err := range []error{late, inprocess.Failure(http.StatusServiceUnavailable, "the disk is full"), inprocess.Failure(http.StatusInternalServerError, "x is damaged")} {
+		got := asAPIError(fmt.Errorf("changing meshiosprofile default/web: %w", err))
+		if got.Status != http.StatusServiceUnavailable || got.Code != CodeUnavailable || got.Message != inprocess.UnavailableMessage {
+			t.Errorf("asAPIError(%v) = %+v", err, got)
+		}
 	}
 }
 

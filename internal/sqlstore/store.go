@@ -50,6 +50,9 @@ type Store struct {
 	writer, readers *sql.DB
 	server          *inprocess.Server
 	changes         hub
+	metrics         *storeMetrics
+	// unreadable says that the last Ping failed.
+	unreadable atomic.Bool
 	// logWaits says that the write-ahead log may hold deleted Secrets, and
 	// that keepLogClean has yet to empty it.
 	logWaits atomic.Bool
@@ -70,9 +73,9 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the kinds of the database: %w", err)
 	}
-	s := &Store{log: opts.Log, kinds: ks, server: inprocess.NewServer(opts.Log), stop: func() {}}
+	s := &Store{log: opts.Log, kinds: ks, server: inprocess.NewServer(opts.Log), metrics: newStoreMetrics(), stop: func() {}}
 	if err := s.open(ctx, opts); err != nil {
-		return nil, errors.Join(err, s.Close())
+		return nil, errors.Join(advise(err), s.Close())
 	}
 	background, stop := context.WithCancel(context.Background())
 	s.stop = stop
@@ -90,15 +93,19 @@ func (s *Store) open(ctx context.Context, opts Options) error {
 	if s.lock, err = lockDatabase(file); err != nil {
 		return err
 	}
+	if err := checkRights(file); err != nil {
+		return fmt.Errorf("opening the database %s: %w", file, err)
+	}
 	if err := checkForeign(ctx, file); err != nil {
 		return fmt.Errorf("opening the database %s: %w", file, err)
 	}
-	if err := makePrivate(file); err != nil {
+	if err := makePrivate(file, s.log); err != nil {
 		return err
 	}
 	if s.writer, s.readers, err = connect(file); err != nil {
 		return err
 	}
+	s.metrics.file = file
 	if err := migrate(ctx, s.writer, migrations, objectVersion); err != nil {
 		return fmt.Errorf("opening the database %s: %w", file, err)
 	}
@@ -126,6 +133,38 @@ func (s *Store) open(ctx context.Context, opts Options) error {
 // name no field manager themselves.
 func (s *Store) RESTConfig(fieldManager string) *rest.Config {
 	return s.server.Config(&endpoint{store: s, fieldManager: fieldManager})
+}
+
+// pingTimeout bounds Ping.
+const pingTimeout = 2 * time.Second
+
+// Ping reads a little from the database, and fails when that is not
+// possible. It says nothing about writes: with a full disk, reads go on.
+//
+// A failure counts in the metrics like that of any read, and its cause
+// goes to the log here: the readiness check that asks shows it to nobody.
+// It asks every few seconds, so the log has the first failure only, and a
+// word when it is over.
+func (s *Store) Ping(ctx context.Context) error {
+	limited, cancel := context.WithTimeout(ctx, pingTimeout)
+	defer cancel()
+	err := s.read(limited, func(tx *sql.Tx) error {
+		_, err := revision(limited, tx)
+		return err
+	})
+	switch {
+	case err == nil:
+		if s.unreadable.Swap(false) {
+			s.log.Info("the database can be read again")
+		}
+	case ctx.Err() != nil: // who asked is gone, which says nothing about the database
+	default:
+		s.metrics.failed(accessRead)
+		if !s.unreadable.Swap(true) {
+			s.log.Error(err, "the database cannot be read; meshi is not ready until it can")
+		}
+	}
+	return err
 }
 
 // Close ends the running requests, the watches among them, and closes the
@@ -192,6 +231,7 @@ func (s *Store) compactRegularly(ctx context.Context) {
 	for {
 		now := time.Now()
 		if err := s.compact(ctx, now.Add(-tombstoneTTL), now.Add(-eventTTL)); err != nil && ctx.Err() == nil {
+			s.metrics.failed(accessWrite)
 			s.log.Error(err, "removing old deletions and events from the database; trying again later")
 		}
 		select {

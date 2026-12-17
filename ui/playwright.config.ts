@@ -2,10 +2,12 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-// End-to-end tests against hack/devserver: a kube-apiserver from envtest,
-// fake Hetzner APIs and meshi serving the UI embedded from dist/ (build it
-// first: `make ui-build ui-e2e`; the make target sets KUBEBUILDER_ASSETS).
-// The browsers come from PLAYWRIGHT_BROWSERS_PATH.
+// End-to-end tests against hack/devserver: fake Hetzner APIs and meshi
+// serving the UI embedded from dist/ (build it first: `make ui-build
+// ui-e2e`). meshi keeps everything in a new SQLite database, or with
+// DEV_STORE=kubernetes in a kube-apiserver from envtest, for which the make
+// target sets KUBEBUILDER_ASSETS. The browsers come from
+// PLAYWRIGHT_BROWSERS_PATH.
 //
 // Two suites, picked with E2E_SUITE:
 //
@@ -22,6 +24,7 @@
 //   make ui-e2e                                              # token
 //   E2E_SUITE=auth make ui-e2e                               # auth, Chromium
 //   E2E_SUITE=auth E2E_BROWSERS=chromium,firefox,webkit make ui-e2e
+//   make ui-e2e DEV_STORE=kubernetes
 
 import { defineConfig, devices, type PlaywrightTestConfig, type Project } from '@playwright/test';
 import {
@@ -70,15 +73,18 @@ browsers.forEach((b, i) => {
 // The sign-in specs; auth.spec.ts is the token suite's.
 const AUTH_SPECS = /[/\\]auth-[^/\\]+\.spec\.ts$/;
 
-// SIGTERM lets the dev server stop meshi, envtest's kube-apiserver and
-// etcd, and remove its temporary directory.
+// Where the dev servers' meshi keeps everything.
+const STORE = process.env.DEV_STORE || 'sqlite';
+
+// SIGTERM lets the dev server stop meshi and its store, and remove its
+// temporary directory.
 const gracefulShutdown = { signal: 'SIGTERM', timeout: 30_000 } as const;
 
 // One web server of the config.
 type WebServer = Extract<NonNullable<PlaywrightTestConfig['webServer']>, { command: string }>;
 
 const tokenServer: WebServer = {
-  command: `go run ../hack/devserver --port ${PORT} --token ${ADMIN_TOKEN} --viewer-token ${VIEWER_TOKEN}`,
+  command: `go run ../hack/devserver --store ${STORE} --port ${PORT} --token ${ADMIN_TOKEN} --viewer-token ${VIEWER_TOKEN}`,
   url: `${baseURL}/healthz`,
   reuseExistingServer: false,
   timeout: 180_000,
@@ -93,7 +99,7 @@ const tokenServer: WebServer = {
 // server, the others find it in Go's build cache.
 const devserver = (name: string, args: string): WebServer => ({
   name,
-  command: `mkdir -p test-results/servers && exec go run ../hack/devserver ${args}`,
+  command: `mkdir -p test-results/servers && exec go run ../hack/devserver --store ${STORE} ${args}`,
   reuseExistingServer: false,
   timeout: 300_000,
   gracefulShutdown,

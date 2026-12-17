@@ -20,6 +20,7 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/local"
 	"github.com/ofzhur/meshi/internal/auth/local/password"
 	"github.com/ofzhur/meshi/internal/auth/ratelimit"
+	"github.com/ofzhur/meshi/internal/inprocess"
 )
 
 // Route is an endpoint of the package for the API server to mount, with
@@ -96,9 +97,10 @@ const maxBodyBytes = 64 << 10
 
 // Error codes this package answers besides authz's.
 const (
-	codeBadRequest = "bad_request"
-	codeNotFound   = "not_found"
-	codeInternal   = "internal"
+	codeBadRequest  = "bad_request"
+	codeNotFound    = "not_found"
+	codeInternal    = "internal"
+	codeUnavailable = "unavailable"
 	// codeConflict is a 409: a name in use, a stale resourceVersion, a
 	// binding of the configuration.
 	codeConflict = "conflict"
@@ -159,7 +161,7 @@ var errSessionsOff = &httpError{
 // *local.PolicyError as 422 with its rules, keyring.ErrUnavailable as
 // 503 with Retry-After, this package's errors with theirs, and anything
 // else as a 500 whose message names the request's ID, not the error
-// (which goes to the log).
+// (which goes to the log); when meshi's own database failed it is a 503.
 func (s *Service) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	var (
 		pe  *local.PolicyError
@@ -201,6 +203,10 @@ func (s *Service) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		o := s.origin(r)
 		s.log.Error(err, "a request failed", "method", r.Method, "path", r.URL.Path, "requestID", o.RequestID)
 		out = errorDetail{Code: codeInternal, Message: "the request failed; the log has the details" + refSuffix(o.RequestID)}
+		if inprocess.IsFailure(err) {
+			status = http.StatusServiceUnavailable
+			out = errorDetail{Code: codeUnavailable, Message: inprocess.UnavailableMessage + refSuffix(o.RequestID)}
+		}
 	}
 	if out.Message == "" {
 		out.Message = http.StatusText(status)

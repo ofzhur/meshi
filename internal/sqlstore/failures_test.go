@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/inprocess"
 )
 
 // checkFailure checks an error that the database is the cause of: its
@@ -37,6 +38,9 @@ func checkFailure(t *testing.T, err error, opts Options, log *logLines, code int
 	st, ok := err.(apierrors.APIStatus)
 	if !ok || st.Status().Code != code {
 		t.Fatalf("error %v, want a status with the code %d", err, code)
+	}
+	if !inprocess.IsFailure(err) {
+		t.Errorf("the error %v does not say that the store failed", err)
 	}
 	wantText(t, err.Error(), want)
 	for _, word := range []string{filepath.Dir(opts.File), "meshi.db", "SQL", "UPDATE", "INSERT", "objects", "constraint"} {
@@ -412,6 +416,44 @@ func TestCancelledTransaction(t *testing.T) {
 	}
 }
 
+// TestLateWrite: a write whose time is over while it waits for those
+// before it has failed because of the database, and the log and the
+// metrics say so. A client that goes away meanwhile is no failure.
+func TestLateWrite(t *testing.T) {
+	log := &logLines{}
+	opts := testOptions(t)
+	opts.Log = log.logger()
+	s := openTest(t, opts)
+	c := newClient(t, s)
+	log.lines = nil // the word about the new key
+	// The one writer is busy.
+	before, err := s.writer.BeginTx(t.Context(), nil)
+	must(t, err)
+
+	gone, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(20*time.Millisecond, cancel)
+	if err := c.Create(gone, newHost("robot-main-1")); !errors.Is(err, context.Canceled) || inprocess.IsFailure(err) {
+		t.Errorf("a write that was given up: %v", err)
+	}
+	late, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if err := c.Create(late, newHost("robot-main-2")); !inprocess.IsFailure(err) {
+		t.Errorf("a write whose time was over: %v", err)
+	}
+	// The client has not waited for the store's own answer.
+	for deadline := time.Now().Add(10 * time.Second); log.String() == "" && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	must(t, before.Rollback())
+	closeTest(t, s) // ends what still runs
+	if text := log.String(); strings.Count(text, "the database did not answer in time") != 1 || strings.Contains(text, "\n") {
+		t.Errorf("the log has %s", text)
+	}
+	if got := gathered(t, s)["meshi_database_errors_total write"]; got != 1 {
+		t.Errorf("the metrics count %v failed writes", got)
+	}
+}
+
 // TestCancelledWrites: clients that give up in the middle of their writes
 // are no failure of the database.
 func TestCancelledWrites(t *testing.T) {
@@ -424,7 +466,8 @@ func TestCancelledWrites(t *testing.T) {
 	for i := range 8 {
 		wg.Go(func() {
 			for n := range 100 {
-				ctx, cancel := context.WithTimeout(t.Context(), rand.N(3*time.Millisecond))
+				ctx, cancel := context.WithCancel(t.Context())
+				time.AfterFunc(rand.N(3*time.Millisecond), cancel)
 				name := fmt.Sprintf("host-%d-%d", i, n)
 				k := s.kinds.find(v1alpha1.GroupVersion, "meshihosts")
 				o, err := runtime.DefaultUnstructuredConverter.ToUnstructured(newHost(name))
@@ -432,7 +475,7 @@ func TestCancelledWrites(t *testing.T) {
 					t.Error(err)
 				}
 				_, err = s.create(ctx, k, &unstructured.Unstructured{Object: o}, writeOptions{manager: "test"})
-				if err != nil && s.status(err).Code != http.StatusServiceUnavailable {
+				if err != nil && s.status(accessWrite, err).Code != http.StatusServiceUnavailable {
 					t.Errorf("a write that was given up: %v", err)
 				}
 				cancel()
@@ -674,16 +717,24 @@ func TestSlowWatcher(t *testing.T) {
 // TestUnknownErrors: what is no error of SQLite says nothing either.
 func TestUnknownErrors(t *testing.T) {
 	log := &logLines{}
-	s := &Store{log: log.logger()}
-	st := s.status(fmt.Errorf("reading /secret/path: %w", context.Canceled))
+	s := &Store{log: log.logger(), metrics: newStoreMetrics()}
+	st := s.status(accessRead, fmt.Errorf("reading /secret/path: %w", context.Canceled))
 	if st.Code != http.StatusServiceUnavailable || strings.Contains(st.Message, "path") {
 		t.Errorf("a cancelled request: %+v", st)
 	}
 	known := apierrors.NewNotFound(schema.GroupResource{Resource: "secrets"}, "x")
-	if st := s.status(fmt.Errorf("with a word around it: %w", known)); st.Message != known.Error() {
+	if st := s.status(accessRead, fmt.Errorf("with a word around it: %w", known)); st.Message != known.Error() {
 		t.Errorf("a known error: %+v", st)
 	}
-	if log.String() != "" {
-		t.Errorf("the log has %s", log)
+	if n := gathered(t, s)["meshi_database_errors_total read"]; log.String() != "" || n != 0 {
+		t.Errorf("the metrics count %v errors, and the log has %s", n, log)
+	}
+	st = s.status(accessRead, fmt.Errorf("reading /secret/path: %w", context.DeadlineExceeded))
+	if st.Code != http.StatusServiceUnavailable || strings.Contains(st.Message, "path") || !inprocess.IsFailure(&apierrors.StatusError{ErrStatus: st}) {
+		t.Errorf("a request whose time was over: %+v", st)
+	}
+	wantText(t, log.String(), "the database did not answer in time", "/secret/path")
+	if n := gathered(t, s)["meshi_database_errors_total read"]; n != 1 {
+		t.Errorf("the metrics count %v errors, want 1", n)
 	}
 }

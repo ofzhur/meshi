@@ -53,10 +53,22 @@ type request struct {
 }
 
 func (e *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a := accessWrite
+	if r.Method == http.MethodGet {
+		a = accessRead
+	}
+	if !isWatch(r) { // which lasts as long as its client likes
+		defer e.store.metrics.observe(a, time.Now())
+	}
 	if err := e.serve(w, r); err != nil {
-		st := e.store.status(err)
+		st := e.store.status(a, err)
 		writeJSON(w, int(st.Code), &st)
 	}
+}
+
+// isWatch says whether r asks for a watch.
+func isWatch(r *http.Request) bool {
+	return r.Method == http.MethodGet && isTrue(r.URL.Query().Get("watch"))
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -82,7 +94,7 @@ func (e *endpoint) serve(w http.ResponseWriter, r *http.Request) error {
 	switch {
 	case r.Method == http.MethodGet && req.name != "":
 		return e.get(w, req)
-	case r.Method == http.MethodGet && isTrue(req.query.Get("watch")):
+	case isWatch(r):
 		return e.watch(w, req)
 	case r.Method == http.MethodGet:
 		return e.list(w, req)

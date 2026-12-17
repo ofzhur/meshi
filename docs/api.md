@@ -146,7 +146,12 @@ A `401` carries `WWW-Authenticate: Bearer realm="meshi"`; a `429` and a
 | 422 | `invalid` (validation: the message names the field), `unknown_user`, `password_policy` |
 | 429 | `too_many_failures`, `too_many_streams` |
 | 500 | `internal` |
-| 503 | `unavailable` (this server has no event stream; ump's storage cannot be read), `auth_unavailable` |
+| 503 | `unavailable` (this server has no event stream; ump's storage cannot be read; meshi's own database cannot be read or written), `auth_unavailable` |
+
+With a [database of its own](install.md#without-kubernetes), meshi
+answers a request that the database failed with `503 unavailable` and a
+general message; the cause is in meshi's log only. While the disk is
+full, reads go on and writes are answered so, until there is room again.
 
 [Error codes](reference.md#error-codes) says what each code means, and
 lists the reasons a session ends and the rules of a password.
@@ -534,7 +539,7 @@ Any principal.
 ```json
 {"version": "v0.1.0", "role": "admin", "authMode": "token",
  "defaultNamespace": "default", "namespaces": ["default"], "multiNamespace": false,
- "readOnly": false, "acquisitionDefault": true,
+ "readOnly": false, "storage": "kubernetes", "acquisitionDefault": true,
  "principal": {"name": "token:admin", "kind": "Token", "method": "token", "mfa": false},
  "auth": {"sessions": false, "methods": ["token"]}}
 ```
@@ -554,6 +559,9 @@ Any principal.
   allows ([one namespace or several](install.md#one-namespace-or-several)).
 - `readOnly` is true when the caller holds no permission that changes
   anything, in any namespace (a viewer).
+- `storage` is where meshi keeps its objects: `kubernetes`, or `sqlite`
+  for a database of its own ([without
+  Kubernetes](install.md#without-kubernetes)).
 - `acquisitionDefault` is whether an account created without
   `acquisition` has it on (`--acquisition-for-new-accounts`).
 - `principal` is who the caller is:

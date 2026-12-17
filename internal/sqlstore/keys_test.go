@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
@@ -215,7 +216,7 @@ func TestKeyFile(t *testing.T) {
 func TestSharedKeyFile(t *testing.T) {
 	check := func(t *testing.T, file string, got []Keys, made int) {
 		t.Helper()
-		want, err := readKeys(file)
+		want, err := readKeys(file, logr.Discard())
 		must(t, err)
 		for _, keys := range got {
 			if len(keys) != 1 || keys[0].id != want[0].id {

@@ -73,6 +73,9 @@ type Options struct {
 	AuthMode string
 	// TokensDir holds the files admin and viewer, when Tokens is nil.
 	TokensDir string
+	// TokenFiles, when set, reads the files of TokensDir in place of
+	// token.Files.
+	TokenFiles token.Source
 	// Tokens authenticates the shared bearer tokens. Nil: New makes one
 	// on TokensDir (no shared tokens when TokensDir is empty), with
 	// Throttle, Recorder and Log, and Start runs it.
@@ -149,6 +152,9 @@ type Options struct {
 	// Profiles reads the OS profiles ump's storage publishes; nil: a
 	// cache on ump's own storage.
 	Profiles *osprofile.Cache
+	// Storage is where meshi keeps its objects, for GET /api/v1/info;
+	// empty: StorageKubernetes.
+	Storage string
 	// UI holds the web UI's build (index.html, assets/); nil serves a
 	// page saying the UI was not built.
 	UI fs.FS
@@ -361,6 +367,9 @@ func New(opts Options) (*Server, error) {
 	if opts.Profiles == nil {
 		opts.Profiles = osprofile.New(osprofile.Options{})
 	}
+	if opts.Storage == "" {
+		opts.Storage = StorageKubernetes
+	}
 	if opts.Version == "" {
 		opts.Version = "dev"
 	}
@@ -419,8 +428,8 @@ func New(opts Options) (*Server, error) {
 	}
 	s.tokens = opts.Tokens
 	if s.tokens == nil {
-		var src token.Source
-		if opts.TokensDir != "" {
+		src := opts.TokenFiles
+		if src == nil && opts.TokensDir != "" {
 			src = token.Files{Dir: opts.TokensDir}
 		}
 		store := token.NewStore(token.Options{Source: src, Now: clock, Log: authLog, Recorder: s.recorder})

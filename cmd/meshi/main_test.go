@@ -13,6 +13,10 @@ import (
 )
 
 func TestRunFlags(t *testing.T) {
+	// Should meshi take a flag here that it must refuse, it does not go on
+	// to the tester's own cluster or database.
+	t.Setenv("KUBECONFIG", "/dev/null")
+	t.Setenv("MESHI_DATABASE", "")
 	for _, tc := range []struct {
 		name     string
 		args     []string
@@ -34,6 +38,14 @@ func TestRunFlags(t *testing.T) {
 		{"help names the proxy user header", []string{"-h"}, 0, "", "-proxy-user-header"},
 		{"help names the system namespace", []string{"-h"}, 0, "", "-system-namespace"},
 		{"help explains sign-in", []string{"-h"}, 0, "", "when it sets\npublicURL, people also sign in"},
+		{"help names the database", []string{"-h"}, 0, "", "-database-key-file"},
+		{"help explains the database", []string{"-h"}, 0, "", "With --database sqlite:<file> it needs no Kubernetes"},
+		{"a database of another kind", []string{"--database=postgres://db.example.com/meshi"}, 2, "", "--database must be sqlite:<file>"},
+		{"an empty database", []string{"--database="}, 2, "", "--database is empty"},
+		{"a database without a file", []string{"--database=sqlite:"}, 2, "", "--database names no file"},
+		{"a database and a kubeconfig", []string{"--database=sqlite:meshi.db", "--kubeconfig=/dev/null"}, 2, "", "--kubeconfig does not go with --database"},
+		{"a database and leader election", []string{"--database=sqlite:meshi.db", "--leader-elect"}, 2, "", "--leader-elect does not go with --database"},
+		{"a key file without a database", []string{"--database-key-file=meshi.db.key"}, 2, "", "--database-key-file"},
 		{"bad allowed host", []string{"--allowed-hosts=https://meshi.example.com"}, 2, "", "--allowed-hosts: allowed host"},
 		{"bad trusted proxy", []string{"--trusted-proxies=10.0.0.0/40"}, 2, "", "--trusted-proxies: trusted proxy"},
 		{"proxy user header in auth mode token", []string{"--proxy-user-header=X-Forwarded-User"}, 2, "", "needs --auth-mode none"},

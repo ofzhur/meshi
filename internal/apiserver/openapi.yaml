@@ -55,7 +55,9 @@ info:
     a request with failed credentials 429 `too_many_failures` with
     `Retry-After` once its address failed too often. A 503
     `auth_unavailable` (with `Retry-After`) means the session keyring or
-    the secret store cannot be read for now; the session stays.
+    the secret store cannot be read for now; the session stays. A meshi with
+    a database of its own (`--database`) answers 503 `unavailable` when the
+    database cannot be read or written; its log has the cause.
 
     Request bodies are JSON (`Content-Type: application/json`), at most
     1 MiB (64 KiB on the sign-in and session routes), and unknown fields
@@ -2662,7 +2664,7 @@ components:
             $ref: "#/components/schemas/BelowFloor"
     Info:
       type: object
-      required: [version, role, authMode, defaultNamespace, namespaces, multiNamespace, readOnly, acquisitionDefault, principal, auth]
+      required: [version, role, authMode, defaultNamespace, namespaces, multiNamespace, readOnly, storage, acquisitionDefault, principal, auth]
       properties:
         version:
           type: string
@@ -2694,6 +2696,10 @@ components:
         readOnly:
           type: boolean
           description: The caller holds no permission that changes anything, in any namespace.
+        storage:
+          type: string
+          description: Where meshi keeps its objects, in Kubernetes or in an SQLite database of its own (--database).
+          enum: [kubernetes, sqlite]
         acquisitionDefault:
           type: boolean
           description: |

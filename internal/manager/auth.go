@@ -138,12 +138,8 @@ func newAuthStack(mgr ctrl.Manager, opts Options, rec audit.Recorder, log logr.L
 	}
 	store := secrets.NewRouter(map[secrets.Backend]secrets.Store{secrets.Kubernetes: ks})
 
-	var src token.Source
-	if opts.TokensDir != "" {
-		src = token.Files{Dir: opts.TokensDir}
-	}
 	tokenLog := log.WithName("tokens")
-	a.tokenStore = token.NewStore(token.Options{Source: src, Log: tokenLog, Recorder: rec})
+	a.tokenStore = token.NewStore(token.Options{Source: opts.tokenSource(), Log: tokenLog, Recorder: rec})
 	a.throttle = token.NewThrottle(token.ThrottleOptions{Recorder: rec, Log: tokenLog})
 	a.tokens = token.NewAuthenticator(token.AuthenticatorOptions{
 		Store: a.tokenStore, Throttle: a.throttle, Origin: apiserver.RequestOrigin, Recorder: rec, Log: tokenLog,
@@ -527,6 +523,14 @@ func (g *configGate) publicURL() string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.current.File.PublicURL
+}
+
+// tokenSignIn says whether people may type a shared token into the UI's
+// sign-in page.
+func (g *configGate) tokenSignIn() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.current.UISignIn()
 }
 
 // publish calls the subscribers with the view; the caller holds mu.

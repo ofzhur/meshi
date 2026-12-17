@@ -41,6 +41,7 @@ export function info(role: 'admin' | 'viewer' = 'admin'): Info {
     defaultNamespace: 'default',
     namespaces: ['default', 'lab'],
     multiNamespace: true,
+    storage: 'kubernetes',
     acquisitionDefault: true,
     readOnly: role === 'viewer',
   };
