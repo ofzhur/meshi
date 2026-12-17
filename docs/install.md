@@ -124,7 +124,9 @@ identity provider or as local users with two-factor authentication, see
 | `multiNamespace` | `false` | Show namespaces in the UI even while accounts and hosts are in one ([below](#one-namespace-or-several)). |
 | `watchNamespaces` | all | Namespaces meshi watches for accounts and hosts. With some, meshi's rights become Roles in them ([below](#restricting-meshi-to-namespaces)). |
 | `defaultSyncInterval` | `15m` | The sync interval of accounts that set none. Hetzner Robot allows 200 requests an hour per account; a listing costs one plus one per server. |
-| `maxConcurrentOperations` | `4` | Host operation steps that run at once: an operation of one step (refresh, inspect, power) is one step. |
+| `maxConcurrentOperations` | `4` | Host operation steps that run at once: an operation of one step (refresh, inspect, acquire, power) is one step. |
+| `acquisition.enabledForNewAccounts` | `true` | Accounts added in the UI or through the API have meshi log in to each server and check it before its host is `Available`, unless they say otherwise ([acquisition](accounts.md#acquisition)). |
+| `maxAutomaticOperationsPerAccount` | `2` | Hosts of an account meshi acquires by itself at once. |
 | `api.auth.mode` | `token` | `none` only behind an authenticating proxy ([below](#behind-an-authenticating-proxy)); the chart then wants `networkPolicy.apiFrom` or `api.auth.allowUnrestrictedNone`. |
 | `api.auth.existingSecret` | | Your own Secret with the keys `admin` and `viewer`, instead of the chart's. Needed where the chart is rendered without the cluster (`helm template`, Argo CD). |
 | `api.auth.publicURL` | | meshi's address in people's browsers; turns on sign-in sessions, identity providers and local users ([below](#production-sign-in-for-people)). |
@@ -427,10 +429,11 @@ or with your values file instead of `--reuse-values`. An upgrade:
 - keeps the API tokens as the Secret holds them (rotated tokens and
   roles turned off included);
 - restarts meshi; the API is back as soon as the new pod is ready. A
-  refresh, inspection, power on or power off, or reverse DNS change
-  that was running when the leader stopped runs again; a reboot or
-  reset is not sent twice: it ends Failed with `interrupted: ...`, and
-  you ask again if it is still needed ([operations](hosts.md#operations)).
+  refresh, inspection, acquisition, power on or power off, or reverse
+  DNS change that was running when the leader stopped runs again; a
+  reboot or reset is not sent twice: it ends Failed with `interrupted:
+  ...`, and you ask again if it is still needed
+  ([operations](hosts.md#operations)).
 
 Upgrading to the release with [reverse DNS](hosts.md#reverse-dns): the
 hosts that exist then show their reverse DNS after their next refresh;
@@ -439,6 +442,13 @@ Hosts page (select, **Refresh**). On a Hetzner Robot account each
 refresh costs about 3 of the 200 requests an hour
 ([accounts](accounts.md#rate-limit-and-sync-interval)): refresh a
 large account in batches.
+
+Upgrading to the release with [acquisition](accounts.md#acquisition):
+the accounts that exist have it off, and their hosts stay as they are,
+until somebody turns it on. Accounts added in the UI or through the API
+after the upgrade have it on; scripts that add accounts and want their
+hosts `Available` at once send `"acquisition": {"enabled": false}`, or
+set `acquisition.enabledForNewAccounts: false`.
 
 Read the release notes for changes to values. `helm rollback` returns to
 an earlier release, CRDs included; meshi's objects stay, except fields
@@ -499,6 +509,27 @@ of its own version:
   such accounts a key, or turn their inspection off, before you roll
   back. The Secrets `<account>-ssh-password` stay until their account
   goes.
+- **Acquisition and `helm rollback`**: the release with
+  [acquisition](accounts.md#acquisition) added `spec.acquisition` and
+  `status.acquisition` to MeshiAccount, `status.acquisition` and the
+  condition `Acquired` to MeshiHost, and the actions `acquire` and
+  `accept`. A release before it does not know the condition: hosts that
+  wait for their acquisition, failed it or are ruled out become
+  `Available`. Its older CRDs drop `spec.acquisition` and both
+  `status.acquisition` at the next write of an account or a host, the
+  records of the checks and of who accepted a host with them; the
+  history stays. Before you roll back, turn acquisition off where its
+  hosts may be `Available`, and put the hosts that must stay out in
+  maintenance:
+
+  ```console
+  $ kubectl get mhost -A -o json | jq -r '.items[]
+      | select(any(.status.conditions[]?; .type == "Acquired" and .status == "False"))
+      | "\(.metadata.namespace)/\(.metadata.name)"'
+  ```
+
+  After the next upgrade, turn acquisition on again for the accounts
+  that had it: the hosts that are `Available` then stay so.
 - **clusterctl**: `clusterctl upgrade apply` brings the CRDs of the new
   version with it ([clusterctl](#clusterctl)).
 

@@ -294,7 +294,10 @@ there are, or how many match the filters (`Matching: 7 hosts`).
   bar and a count per phase. The phases are buttons: choose one to
   filter the table by it, again to stop. Several can be on at once.
   Archived hosts are not counted; `2 archived` after the phases leads
-  to the [archive](#the-archive).
+  to the [archive](#the-archive). `3 not acquired` counts the hosts
+  their account's [acquisition](hosts.md#acquisition) keeps from being
+  `Available`, and leads to them. `Missing` hosts are not counted, but
+  the list shows them too, with their phase.
 - **Capacity**: cores, threads, memory and disk of the hosts that are
   neither archived nor `Missing`.
 - **Monthly cost**: the prices of the hosts that are neither archived
@@ -323,7 +326,7 @@ columns:
 
 | Column | Shows |
 |---|---|
-| Phase | `Pending`, `Available`, `Maintenance`, `Claimed` or `Missing`; archived hosts are on the [archive](#the-archive) |
+| Phase | `Pending`, `Available`, `Maintenance`, `Claimed` or `Missing`; next to `Pending`, where its [acquisition](hosts.md#acquisition) is what keeps the host there: `waiting for acquisition`, `acquiring`, `acquisition failed` or `ruled out`, and why when you hover over it; archived hosts are on the [archive](#the-archive) |
 | Power | `on`, `off` or `unknown` |
 | Account | the host's account |
 | Provider | the ISP and its product, `Hetzner Robot` or `Hetzner Cloud`, after the ISP's mark: its initial in a plain badge, `H` for Hetzner |
@@ -355,11 +358,11 @@ The bar above the table narrows the list. Everything combines.
   the server's name or ID, its addresses, product, location, CPU model
   or description. Press `/` to jump into it (when no other field has the
   focus), Escape to clear it.
-- **Account**, **Provider**, **Location**, **Phase** and **Power**
-  each choose one value, or all. **Provider** offers every provider
-  meshi supports and any other its hosts have, by name (`Hetzner
-  Cloud`, `Hetzner Robot`); the page's address keeps the account type
-  (`provider=hetzner-robot`).
+- **Account**, **Provider**, **Location**, **Phase**, **Power** and
+  **Acquisition** each choose one value, or all. **Provider** offers
+  every provider meshi supports and any other its hosts have, by name
+  (`Hetzner Cloud`, `Hetzner Robot`); the page's address keeps the
+  account type (`provider=hetzner-robot`).
 - The label selector takes a Kubernetes label selector, such as
   `role=worker,env!=dev` or `meshi.zhurko.de/arch=arm64`, and applies
   it when you press Enter or leave the field. The [system
@@ -386,6 +389,7 @@ address. A link opens the same view, and the browser's Back, or
 | `location` | `location=fsn1-dc14,nbg1-dc3` | comma-separated for several |
 | `phase` | `phase=Pending,Missing` | comma-separated for several |
 | `power` | `power=off` | comma-separated for several |
+| `acquisition` | `acquisition=waiting,ruledOut` | comma-separated for several: `waiting`, `inProgress`, `failed`, `ruledOut`, `acquired`, `overridden`, `grandfathered`, `notRequired` |
 | `selector` | `selector=role%3Dworker` | a label selector, URL-encoded |
 | `sort` | `sort=-memory` | column IDs, `-` for descending, comma-separated: `account,-memory` |
 | `page` | `page=2` | from 1; none for the first page |
@@ -423,6 +427,7 @@ The bar runs each action on every selected host:
 |---|---|---|
 | **Maintenance on**, **Maintenance off** | switches [maintenance](hosts.md#maintenance) | no |
 | **Refresh** | the `refresh` operation | no |
+| **Acquire** | the `acquire` operation ([acquisition](hosts.md#acquisition)) | no |
 | **Labels → Add or set a label…** | sets one label to one value | a dialog with the key and value |
 | **Labels → Remove a label…** | removes one label | a dialog with the key |
 | **Power → Power on…**, **Power off…**, **Reboot…** | the power operations | yes, with the list of hosts |
@@ -443,12 +448,13 @@ The bar runs each action on every selected host:
   first failures and their reasons. The label dialogs keep the
   failures in the dialog instead.
 - An action runs only on the hosts whose namespace allows it: labels
-  and maintenance need `hosts.update`, refresh and power
+  and maintenance need `hosts.update`, refresh, acquire and power
   `hosts.operate`, and power on a claimed host also `hosts.force`. The
   others are left out, and the message says so: `2 hosts skipped: no
   permission hosts.update in namespace team-b`.
 - `inspect`, `power-off-hard` and `reset` are not offered for several
-  hosts at once; run them from a host's page.
+  hosts at once; run them from a host's page. Neither is accepting
+  hosts that are not acquired: each needs a reason of its own.
 
 [Security](security.md#operations-blast-radius-and-safety-rails) has
 the safety rails around operations.
@@ -464,14 +470,14 @@ archived host), followed by the host's namespace (with several) and its
 title.
 
 The header shows the host's title (the server's name, or the object's
-name where that is empty), its phase, power and the status the
-provider reports (`provider: running`). Under the title: the
-host's object name where it differs, the server's ID, the ISP and its
-product with the ISP's mark (`Hetzner Robot`), the account (a link to
-the account's hosts, or its name and `deleted` when the account is
-gone), product and location. Below it is the last
-operation. A server renamed at the ISP gets its new title at the next
-sync; the page's address stays.
+name where that is empty), its phase (with where its acquisition is, as
+in the table), power and the status the provider reports (`provider:
+running`). Under the title: the host's object name where it differs, the
+server's ID, the ISP and its product with the ISP's mark (`Hetzner
+Robot`), the account (a link to the account's hosts, or its name and
+`deleted` when the account is gone), product and location. Below it is
+the last operation. A server renamed at the ISP gets its new title at
+the next sync; the page's address stays.
 
 ### Operations
 
@@ -487,6 +493,9 @@ right ask meshi for an [operation](hosts.md#operations):
 | **Reboot** | always | yes |
 | **⋮ → Power off (hard)…** | always | yes, and you type the host's object name |
 | **⋮ → Reset…** | always | yes, and you type the host's object name |
+
+**Acquire** and **Accept…** are in the [Acquisition
+panel](#the-panels).
 
 ![The confirmation of a reset: it says what a reset does and wants the host's name typed](images/ui-confirm-reset.png)
 
@@ -522,20 +531,20 @@ several steps yet.
 | `Succeeded` | done; the message says what was found or done. |
 | `Failed` | did not go through; the message, in red, says why. |
 
-**Cancel…** on the last operation cancels it, for those who may ask
-for its action (`hosts.operate`, and `hosts.update` too for
-`set-rdns`). It is there for a request that waits (`Pending`), and for
-an operation of several steps that runs and does not clean up. The
-dialog says what happens: a waiting request is withdrawn and nothing
-happens at the provider; an operation of several steps stops after its
-current step and runs its cleanup, which cannot be cancelled. A
-running operation of one step has no **Cancel…**: it runs to its end.
-A refusal of the API shows in the dialog
-([cancelling an operation](hosts.md#cancelling-an-operation)).
+**Cancel…** on the last operation cancels it, for those who may ask for
+its action (`hosts.operate`, and `hosts.update` too for `set-rdns` and
+`accept`). It is there for a request that waits (`Pending`), and for an
+operation of several steps that runs and does not clean up. The dialog
+says what happens: a waiting request is withdrawn and nothing happens at
+the provider; an operation of several steps stops after its current step
+and runs its cleanup, which cannot be cancelled. A running operation of
+one step has no **Cancel…**: it runs to its end. A refusal of the API
+shows in the dialog ([cancelling an
+operation](hosts.md#cancelling-an-operation)).
 
 The page follows the operation as it runs, without a reload ([live
-updates](#live-updates)). A refresh or an inspection that finishes
-brings new provider details and hardware facts with it.
+updates](#live-updates)). A refresh, an inspection or an acquisition
+that finishes brings new provider details or hardware facts with it.
 
 ### The panels
 
@@ -554,6 +563,23 @@ brings new provider details and hardware facts with it.
   hardware, where it gives one. Facts that are not known are left out.
   A host without facts says `No hardware facts yet` and what reads
   them. [Hosts](hosts.md#hardware-facts) explains the sources.
+- **Acquisition**: where the host's
+  [acquisition](hosts.md#acquisition) is, why, and what helps. Below it,
+  how the last acquisition went, when and who asked for it; whether the
+  host was `Available` before the account's acquisition was turned on,
+  and who accepted it and why; the memory and the disks the provider
+  names next to those the server has; and the checks, each `passed`,
+  `failed` or `not checked`, with what it found. On an account whose
+  acquisition is off it says so. **Acquire** (with `hosts.operate`, for
+  an account with inspection settings) asks for an acquisition now; on
+  a host that is `Available`, the panel says that one that finds
+  something wrong takes the host out. **Accept…** (with
+  `hosts.operate` and `hosts.update`) is there for a host that waits,
+  failed or is ruled out: the host then counts as acquired as it is. It
+  asks for a **Note** that says why (at most 256 bytes), which the
+  host's history and the audit log keep. While an acquisition runs, the
+  panel says `Benihime is logged in over SSH, reads the hardware and
+  checks the disks. This takes up to three minutes.`
 - **Provider details**: what the provider reports beyond the listing,
   in its sections (for a Robot server its contract, features and reset
   types), with when it was read.
@@ -594,7 +620,7 @@ brings new provider details and hardware facts with it.
   and the **Description**, notes for the operators. Type and choose
   **Save description**, or **Cancel**.
 - **Labels**: see [below](#labels).
-- **SSH inspection**: when the host was last inspected, the
+- **SSH inspection**: when the host was last inspected or acquired, the
   fingerprint of its SSH host key, and the last error. While an
   inspection runs it says `Benihime is logged in over SSH and reads the
   hardware. This takes up to a minute.`
@@ -707,13 +733,16 @@ namespace. A card shows:
   (`Hetzner Robot`), the namespace (with several), and the
   description;
 - the last sync's error, when there is one;
-- **Hosts** (a link to the account's hosts), **Last sync**,
-  **Interval** and **Last attempt**;
+- **Hosts** (a link to the account's hosts; `3 not acquired` next to it
+  leads to those its [acquisition](accounts.md#acquisition) keeps from
+  being `Available`, counted as on the [summary
+  cards](#summary-cards)), **Last sync**, **Interval** and **Last attempt**;
 - **Can**: the provider's capabilities, such as `describe` and `power`;
 - **Labels**: the host labels the account puts on its hosts;
 - the Secret with the credentials, and the SSH inspection settings:
   the user, the port, how meshi logs in (`key`, `password` or `key and
-  password`) and whether it inspects by itself;
+  password`) and whether it inspects by itself, and whether the
+  account's acquisition is on;
 - with SSH inspection on, the [SSH key](#the-ssh-key).
 
 | State | Means |
@@ -803,6 +832,12 @@ Then **Next**, and fill in the account:
 - **Host labels**: labels put on every host of the account.
 - **Inspect hardware over SSH**: on, with a key meshi makes; see
   [inspection settings](#inspection-settings).
+- **Acquire hosts before they are Available**: on, unless the manager
+  says otherwise (`--acquisition-for-new-accounts`): meshi logs in to
+  each new host by itself, whatever **Inspect automatically** says, and
+  the host is `Available` only once it passes the checks
+  ([acquisition](accounts.md#acquisition)). Without inspection settings
+  the hosts wait until someone accepts them, and the dialog says so.
 
 **Add account** creates it. The account appears at once; its hosts
 follow with the first sync. A setting the API refuses is marked at its
@@ -830,6 +865,10 @@ and host labels (the list replaces the account's labels), and:
   (**No key (password only)**, a pasted key, an existing Secret, or
   **Remove**), the dialog says so: servers that hold it no longer let
   meshi in by key.
+- **Acquire hosts before they are Available**: turned on, the hosts that
+  are `Available` stay so and the others wait for their acquisition;
+  turned off, the hosts that waited, failed or were ruled out become
+  `Available` ([acquisition](accounts.md#acquisition)).
 
 Only what you changed is sent.
 
@@ -847,7 +886,8 @@ The SSH inspection part of both dialogs:
   settings get a new key from meshi with **New key…**, not here.
   The add dialog opens with the section on, **meshi makes a key**
   chosen and **Inspect automatically** off: meshi then inspects a host
-  only when someone asks.
+  only when someone asks (it still acquires each new host, with
+  acquisition on).
 - **SSH password**: optional, a second way to log in, or the only one
   with **No key (password only)** ([a password instead of a key, or as
   well](accounts.md#a-password-instead-of-a-key-or-as-well)). The field
@@ -862,7 +902,7 @@ The SSH inspection part of both dialogs:
   with neither a key nor a password.
 - **Send the password to a new host key**, shown with a password, off
   by default: meshi then also sends the password to a server whose
-  host key no inspection has recorded, trusting the first key it
+  host key meshi has not recorded, trusting the first key it
   presents. The warning beside it says the risk: someone between meshi
   and the server at that first connection gets the password. A host
   key that a first login with the key recorded counts as known, so
@@ -1079,7 +1119,7 @@ everyone is `admin`.
 | | `viewer` | `operator` | `admin` | `user-admin` |
 |---|---|---|---|---|
 | Hosts page | search, filters, sorting; no checkboxes | selection and bulk actions | the same | no hosts (no inventory permission) |
-| A host's page | everything shown, nothing to change | operations, reverse DNS, maintenance, description, labels, price and date, archive and restore | also **Force it** and delete | none |
+| A host's page | everything shown, nothing to change | operations, acquiring and accepting, reverse DNS, maintenance, description, labels, price and date, archive and restore | also **Force it** and delete | none |
 | Archive | the archived hosts | **Restore** | the same | none |
 | Accounts | the cards, with when each account was created | **Sync now** | also add, pause, resume, edit, delete | no accounts |
 | Administration | no | no | no | everything |

@@ -78,12 +78,13 @@ const (
 	// stream of a namespace.
 	InventoryRead Permission = "inventory.read"
 	// HostsOperate runs host actions without force: refresh, inspect,
-	// power-on, power-off, power-off-hard, reboot, reset; every action
-	// needs it.
+	// acquire, power-on, power-off, power-off-hard, reboot, reset; every
+	// action needs it.
 	HostsOperate Permission = "hosts.operate"
 	// HostsUpdate changes a host: labels, settings, its price and date;
 	// it also archives and restores hosts, and, with hosts.operate, sets
-	// their reverse DNS (the action set-rdns).
+	// their reverse DNS (the action set-rdns) and accepts hosts that are
+	// not acquired (the action accept).
 	HostsUpdate Permission = "hosts.update"
 	// AccountsSync asks for an account's sync.
 	AccountsSync Permission = "accounts.sync"

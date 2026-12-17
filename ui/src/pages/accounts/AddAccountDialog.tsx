@@ -31,10 +31,11 @@ import {
   writableNamespaces,
   type AddForm,
 } from './accountForm';
+import { AcquisitionField } from './AcquisitionField';
 import { CredentialFields, InspectionFields, RadioRow } from './fields';
 
 /** The API's field names this form shows errors on. */
-const FORM_FIELDS = /^(name|namespace|description|credentials(\..+)?|existingSecret|syncInterval|hostLabels|inspection(\..+)?)$/;
+const FORM_FIELDS = /^(name|namespace|description|credentials(\..+)?|existingSecret|syncInterval|hostLabels|inspection(\..+)?|acquisition(\..+)?)$/;
 
 export function AddAccountDialog({ open, onClose, namespace }: { open: boolean; onClose: () => void; namespace: string }) {
   if (!open) return null;
@@ -52,7 +53,7 @@ function AddAccountWizard({ onClose, namespace }: { onClose: () => void; namespa
   const types = useProviderTypes();
   const create = useCreateAccount();
   const [step, setStep] = useState<'type' | 'details'>('type');
-  const [form, setForm] = useState<AddForm>(() => newAddForm(undefined, startNamespace(namespace, grant, info)));
+  const [form, setForm] = useState<AddForm>(() => newAddForm(undefined, startNamespace(namespace, grant, info), info.acquisitionDefault));
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [general, setGeneral] = useState<string | null>(null);
 
@@ -277,6 +278,15 @@ function AddAccountWizard({ onClose, namespace }: { onClose: () => void; namespa
 
           <section aria-label="SSH inspection" className="rounded-lg border border-border p-3">
             <InspectionFields value={form.inspection} onChange={(inspection) => set({ inspection })} errors={errors} />
+          </section>
+
+          <section aria-label="Acquisition" className="rounded-lg border border-border p-3">
+            <AcquisitionField
+              checked={form.acquisition}
+              onChange={(acquisition) => set({ acquisition })}
+              hasSSH={form.inspection.enabled}
+              error={errors['acquisition.enabled'] ?? errors.acquisition}
+            />
           </section>
         </div>
       )}

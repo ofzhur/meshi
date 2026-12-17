@@ -23,11 +23,12 @@ import type {
   ProviderType,
   Summary,
 } from '../api/types';
-import { POWER_ACTIONS } from '../api/types';
+import { NOT_ACQUIRED, POWER_ACTIONS } from '../api/types';
+import { checkAcceptNote, countsNotAcquired, isAcceptable, isNotAcquired } from '../lib/acquisition';
 import { compareHosts } from '../lib/host';
 import { checkPTRName } from '../lib/rdns';
 import { ACTION_PERMISSION, stepsActive } from '../lib/status';
-import { accounts, FAKE_KEYS, fakeSSH, hosts, info, ONE_STEP, providerTypes } from './fixtures';
+import { accounts, acquisitionRecord, FAKE_KEYS, fakeSSH, hosts, info, ONE_STEP, providerTypes } from './fixtures';
 import {
   apiError,
   authenticate,
@@ -101,6 +102,14 @@ export function takeUpOperation(
     startedAt: now,
     finishedAt: opState === 'Succeeded' || opState === 'Failed' ? now : null,
   };
+  if (opState === 'Succeeded' && req.action === 'accept') {
+    const by = req.requestedBy;
+    const note = opNotes.get(req) ?? '';
+    op.message = `accepted: ${note}`;
+    h.acquisitionRecord = { ...(h.acquisitionRecord ?? acquisitionRecord()), override: { by, at: now, note } };
+    h.acquisition = { state: 'overridden', message: `accepted by ${by}: ${note}` };
+    h.phase = phaseOf(h);
+  }
   const set = opState === 'Succeeded' ? opParams.get(req) : undefined;
   if (set) {
     // As set-rdns: the entry changes, and the entries are read again.
@@ -121,9 +130,19 @@ export function takeUpOperation(
 /** The parameters of the set-rdns requests waiting, by request. */
 const opParams = new WeakMap<Operation, { ip: string; name: string }>();
 
+/** The notes of the accept requests waiting, by request. */
+const opNotes = new WeakMap<Operation, string>();
+
 /** As v1alpha1.CheckParams: the problems of an action's parameters, "field: problem". */
 function paramProblems(action: Operation['action'], params: Record<string, string>): string[] {
   const keys = Object.keys(params).sort();
+  if (action === 'accept') {
+    const problem = 'note' in params ? checkAcceptNote(params.note ?? '') : 'is required';
+    return [
+      ...keys.filter((k) => k !== 'note').map((k) => `params.${k}: accept takes no parameter ${k} (it takes note)`),
+      ...(problem ? [`params.note: ${problem}`] : []),
+    ];
+  }
   if (action !== 'set-rdns') return keys.length ? [`params: ${action} takes no parameters`] : [];
   const out: string[] = [];
   for (const k of keys) if (k !== 'ip' && k !== 'name') out.push(`params.${k}: set-rdns takes no parameter ${k} (it takes ip and name)`);
@@ -184,7 +203,16 @@ export function mutations(state: MockState): RecordedRequest[] {
 const API = '*/api/v1';
 
 function toHost(h: HostDetail) {
-  const { details: _d, inspection: _i, accountCapabilities: _c, inspectionConfigured: _ic, accountExists: _ae, history: _h, ...rest } = h;
+  const {
+    details: _d,
+    inspection: _i,
+    acquisitionRecord: _ar,
+    accountCapabilities: _c,
+    inspectionConfigured: _ic,
+    accountExists: _ae,
+    history: _h,
+    ...rest
+  } = h;
   return rest;
 }
 
@@ -194,8 +222,39 @@ function phaseOf(h: HostDetail): HostDetail['phase'] {
   if (h.conditions.some((c) => c.type === 'Listed' && c.status === 'False')) return 'Missing';
   if (h.consumer) return 'Claimed';
   if (h.maintenance) return 'Maintenance';
-  if (!h.detailsUpdated) return 'Pending';
+  if (!h.detailsUpdated || isNotAcquired(h.acquisition.state)) return 'Pending';
   return 'Available';
+}
+
+/** An account as the API shows it: with its hosts that their acquisition keeps from being Available. */
+function shownAccount(state: MockState, a: Account): Account {
+  if (!a.acquisition) return structuredClone(a);
+  const own = state.hosts.filter((h) => h.namespace === a.namespace && h.account === a.name);
+  return structuredClone({ ...a, acquisition: { ...a.acquisition, notAcquired: own.filter(countsNotAcquired).length } });
+}
+
+/**
+ * Does what the account controller's sync does with the hosts of an
+ * account whose acquisition was turned on or off: those Available stay
+ * so, the others wait; off, no host waits for one, and the records stay.
+ */
+export function syncAcquisition(state: MockState, namespace: string, name: string): void {
+  const a = state.accounts.find((x) => x.namespace === namespace && x.name === name);
+  if (!a) return;
+  const on = a.acquisition?.enabled === true;
+  for (const h of state.hosts) {
+    if (h.namespace !== namespace || h.account !== name) continue;
+    const { state: was } = h.acquisition;
+    if (!on) h.acquisition = { state: 'notRequired', message: "the account's acquisition is off" };
+    else if (was === '' || was === 'notRequired') {
+      h.acquisition =
+        phaseOf(h) === 'Available' && !a.acquisition?.enabledSince
+          ? { state: 'grandfathered', message: "the host was Available when the account's acquisition was turned on" }
+          : { state: 'waiting', message: 'the account has no SSH settings: give it a key or a password, or accept the host' };
+    }
+    h.phase = phaseOf(h);
+  }
+  if (a.acquisition) a.acquisition.enabledSince = on ? (a.acquisition.enabledSince ?? new Date().toISOString()) : null;
 }
 
 /** A small label selector: key=value, key!=value, key, !key; comma means AND. */
@@ -240,6 +299,7 @@ function summary(state: MockState, ns: string | null, readable: (ns: string) => 
       unpriced: 0,
       archived: 0,
       archivedListed: 0,
+      byAcquisition: { waiting: 0, inProgress: 0, failed: 0, ruledOut: 0 },
     },
     capacity: { cores: 0, threads: 0, memoryBytes: 0, diskBytes: 0 },
     monthlyCost: [],
@@ -260,6 +320,7 @@ function summary(state: MockState, ns: string | null, readable: (ns: string) => 
     s.hosts.byLocation[h.location] = (s.hosts.byLocation[h.location] ?? 0) + 1;
     s.hosts.byPower[h.power]++;
     if (h.phase === 'Missing') continue;
+    for (const st of NOT_ACQUIRED) if (h.acquisition.state === st) s.hosts.byAcquisition[st]++;
     if (h.hardware) {
       s.capacity.cores += h.hardware.cpu.cores;
       s.capacity.threads += h.hardware.cpu.threads || h.hardware.cpu.cores;
@@ -471,6 +532,7 @@ export function handlers(state: MockState) {
       const provider = list('provider');
       const location = list('location');
       const power = list('power');
+      const acquisition = list('acquisition');
       const q = (p.get('q') ?? '').toLowerCase();
       const selector = p.get('selector') ?? '';
       const items = [];
@@ -483,6 +545,7 @@ export function handlers(state: MockState) {
         if (provider && !provider.includes(h.provider)) continue;
         if (location && !location.includes(h.location)) continue;
         if (power && !power.includes(h.power)) continue;
+        if (acquisition && !acquisition.includes(h.acquisition.state)) continue;
         if (q) {
           const hay = [h.name, h.serverName, h.serverID, h.ipv4, h.ipv6, h.product, h.location, h.hardware?.cpu.model ?? '', h.description]
             .join('\n')
@@ -634,11 +697,11 @@ export function handlers(state: MockState) {
       const body = raw as { action: Operation['action']; force?: boolean; params?: Record<string, string> | null };
       const h = findHost(String(params.ns), String(params.name));
       if (!h || !reads(caller)(h.namespace)) return apiError(404, 'not_found', 'not found');
-      // As the API: the route needs hosts.operate, set-rdns hosts.update
-      // too, and force hosts.force.
+      // As the API: the route needs hosts.operate, set-rdns and accept
+      // hosts.update too, and force hosts.force.
       const no =
         need(caller, 'hosts.operate', h.namespace) ??
-        (body.action === 'set-rdns' ? need(caller, 'hosts.update', h.namespace) : null) ??
+        (body.action === 'set-rdns' || body.action === 'accept' ? need(caller, 'hosts.update', h.namespace) : null) ??
         (body.force ? need(caller, 'hosts.force', h.namespace) : null);
       if (no) return no;
       const problems = paramProblems(body.action, body.params ?? {});
@@ -658,8 +721,11 @@ export function handlers(state: MockState) {
       if (h.consumer && !body.force && POWER_ACTIONS.includes(body.action)) {
         return apiError(409, 'conflict', `meshihost ${key} is claimed by ${h.consumer.kind} ${h.consumer.namespace}/${h.consumer.name}; ${body.action} needs force`);
       }
-      if (body.action === 'inspect' && !h.inspectionConfigured) {
-        return apiError(422, 'invalid', `action: inspect needs inspection settings (a key or a password for SSH) on ${h.account}`);
+      if ((body.action === 'inspect' || body.action === 'acquire') && !h.inspectionConfigured) {
+        return apiError(422, 'invalid', `action: ${body.action} needs inspection settings (a key or a password for SSH) on ${h.account}`);
+      }
+      if (body.action === 'accept' && !isAcceptable(h.acquisition.state)) {
+        return apiError(409, 'conflict', `meshihost ${key} needs no accept: its acquisition is ${h.acquisition.state || 'off'}`);
       }
       if (body.action === 'set-rdns') {
         const ip = body.params?.ip ?? '';
@@ -681,6 +747,7 @@ export function handlers(state: MockState) {
         const checked = checkPTRName(body.params.name ?? '');
         opParams.set(op, { ip: body.params.ip ?? '', name: 'name' in checked ? checked.name : '' });
       }
+      if (body.action === 'accept') opNotes.set(op, (body.params?.note ?? '').trim());
       state.operationRequests[key] = op;
       return HttpResponse.json({ operation: op }, { status: 202 });
     }),
@@ -722,7 +789,7 @@ export function handlers(state: MockState) {
       if (denied) return denied;
       const readable = reads(caller);
       const ns = new URL(request.url).searchParams.get('namespace');
-      const items = state.accounts.filter((a) => readable(a.namespace) && (!ns || a.namespace === ns));
+      const items = state.accounts.filter((a) => readable(a.namespace) && (!ns || a.namespace === ns)).map((a) => shownAccount(state, a));
       return HttpResponse.json({ items });
     }),
 
@@ -764,6 +831,11 @@ export function handlers(state: MockState) {
         credentialsSecret: body.existingSecret || `${body.name}-credentials`,
         hostLabels: body.hostLabels ?? {},
         inspection: inspection && typeof inspection !== 'string' ? inspection.inspection : null,
+        // As the API: left out, the server's default; null writes no setting.
+        acquisition:
+          body.acquisition === null
+            ? null
+            : { enabled: body.acquisition?.enabled ?? info().acquisitionDefault, enabledSince: null, notAcquired: 0 },
         ssh: inspection && typeof inspection !== 'string' ? inspection.ssh : null,
         ready: false,
         synced: false,
@@ -800,7 +872,13 @@ export function handlers(state: MockState) {
         a.inspection = inspection?.inspection ?? null;
         a.ssh = inspection?.ssh ?? null;
       }
-      return HttpResponse.json(structuredClone(a));
+      if (body.acquisition !== undefined) {
+        const since = a.acquisition?.enabled ? a.acquisition.enabledSince : null;
+        a.acquisition = body.acquisition
+          ? { enabled: body.acquisition.enabled, enabledSince: body.acquisition.enabled ? since : null, notAcquired: 0 }
+          : null;
+      }
+      return HttpResponse.json(shownAccount(state, a));
     }),
 
     http.delete(`${API}/accounts/:ns/:name`, async ({ request, params }) => {
@@ -845,7 +923,7 @@ export function handlers(state: MockState) {
       const second = a.ssh?.publicKey.startsWith(FAKE_KEYS.second.key) ?? false;
       a.inspection = { ...a.inspection, sshKeySecret: `${a.name}-ssh` };
       a.ssh = fakeSSH(second ? 'first' : 'second', a.namespace, a.name, true);
-      return HttpResponse.json(structuredClone(a));
+      return HttpResponse.json(shownAccount(state, a));
     }),
 
     http.post(`${API}/accounts/:ns/:name/sync`, async ({ request, params }) => {
@@ -855,7 +933,7 @@ export function handlers(state: MockState) {
       if (!a || !reads(caller)(a.namespace)) return apiError(404, 'not_found', 'not found');
       const no = need(caller, 'accounts.sync', a.namespace);
       if (no) return no;
-      return HttpResponse.json(a, { status: 202 });
+      return HttpResponse.json(shownAccount(state, a), { status: 202 });
     }),
   ];
 }

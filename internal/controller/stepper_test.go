@@ -287,7 +287,7 @@ func (d *directHost) expectEnd(h *v1alpha1.MeshiHost, req v1alpha1.OperationRequ
 		d.t.Errorf("the request is still there: %v", h.Annotations)
 	}
 	e := h.Status.History[len(h.Status.History)-1]
-	if e.Type != v1alpha1.HistoryOperation || e.Action != actionTestSteps || e.State != string(state) || e.OperationID != req.ID || e.By != "admin" || e.Message != truncate(msg, 256) {
+	if e.Type != v1alpha1.HistoryOperation || e.Action != actionTestSteps || e.State != string(state) || e.OperationID != req.ID || e.By != "admin" || e.Message != truncate(msg, maxHistoryMessage) {
 		d.t.Errorf("history entry %+v", e)
 	}
 	reason := EventOperationFailed

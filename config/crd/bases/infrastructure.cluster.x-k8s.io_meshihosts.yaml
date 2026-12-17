@@ -279,6 +279,338 @@ spec:
           status:
             description: MeshiHostStatus is what meshi observed of the host.
             properties:
+              acquisition:
+                description: |-
+                  Acquisition is the record of the host's acquisitions; the Acquired
+                  condition says whether the host waits for one.
+                properties:
+                  acquiredAt:
+                    description: AcquiredAt is when an acquisition last found the
+                      host in order.
+                    format: date-time
+                    type: string
+                  at:
+                    description: At is when it ended.
+                    format: date-time
+                    type: string
+                  by:
+                    description: By is who asked for it; meshi for its own.
+                    maxLength: 256
+                    type: string
+                  checks:
+                    description: Checks are the checks of the last acquisition that
+                      logged in.
+                    items:
+                      description: |-
+                        AcquisitionCheck is one check of an acquisition. A host is ruled out
+                        only by a check that failed.
+                      properties:
+                        message:
+                          description: Message names what was found and what was expected.
+                          maxLength: 1024
+                          type: string
+                        name:
+                          description: |-
+                            Name is what was checked: diskHealth, diskCount or memory; later
+                            releases may add checks.
+                          maxLength: 32
+                          pattern: ^[a-z][A-Za-z0-9]*$
+                          type: string
+                        result:
+                          description: |-
+                            Result is passed, failed, or notChecked when the server or the
+                            provider did not say enough.
+                          enum:
+                          - passed
+                          - failed
+                          - notChecked
+                          type: string
+                      required:
+                      - name
+                      - result
+                      type: object
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  expected:
+                    description: |-
+                      Expected is the hardware the provider names: its memory and its
+                      disks, as the provider's catalog or API has them, never mixed with
+                      what an inspection found. Every refresh writes it.
+                    properties:
+                      arch:
+                        description: 'Arch is the CPU architecture: amd64, arm64.'
+                        type: string
+                      bmc:
+                        description: |-
+                          BMC is the machine's baseboard management controller (IPMI), as
+                          an acquisition found it; empty after an inspection, which runs no
+                          ipmitool.
+                        properties:
+                          ipv4:
+                            description: |-
+                              IPv4 is the controller's own IPv4 address, as ipmitool lan print
+                              says it.
+                            maxLength: 15
+                            type: string
+                          mac:
+                            description: |-
+                              MAC is the controller's own network address, in lower case, as
+                              ipmitool lan print says it.
+                            maxLength: 17
+                            type: string
+                          present:
+                            description: |-
+                              Present is yes when the firmware lists an IPMI controller or the
+                              kernel has an IPMI device, no when it lists none and there is no
+                              device, unknown when that could not be told.
+                            enum:
+                            - "yes"
+                            - "no"
+                            - unknown
+                            type: string
+                        required:
+                        - present
+                        type: object
+                      collectedAt:
+                        description: CollectedAt is when the facts were read.
+                        format: date-time
+                        type: string
+                      cpu:
+                        description: CPU is the processor.
+                        properties:
+                          cores:
+                            description: Cores is the number of physical cores; for
+                              a cloud server its vCPUs.
+                            format: int32
+                            type: integer
+                          model:
+                            description: Model, e.g. "AMD Ryzen 7 3700X".
+                            type: string
+                          threads:
+                            description: Threads is the number of hardware threads.
+                            format: int32
+                            type: integer
+                          type:
+                            description: Type is shared or dedicated for cloud vCPUs.
+                            type: string
+                        type: object
+                      description:
+                        description: Description is the provider's text the facts
+                          were read from.
+                        items:
+                          type: string
+                        type: array
+                      disks:
+                        description: Disks are the local disks.
+                        items:
+                          description: HostDisk is one local disk.
+                          properties:
+                            firmwareRevision:
+                              description: |-
+                                FirmwareRevision is the disk's firmware revision when inspected
+                                (lsblk's REV).
+                              type: string
+                            health:
+                              description: |-
+                                Health is what the disk's own health check said at an
+                                acquisition (smartctl, or nvme smart-log): ok, failed or unknown;
+                                empty when not checked (an inspection checks none).
+                              enum:
+                              - ok
+                              - failed
+                              - unknown
+                              type: string
+                            healthMessage:
+                              description: |-
+                                HealthMessage says why: what the check answered, or why there is
+                                no answer.
+                              maxLength: 256
+                              type: string
+                            model:
+                              description: Model is the disk's model when inspected.
+                              type: string
+                            name:
+                              description: Name is the kernel's name (nvme0n1, sda)
+                                when inspected.
+                              type: string
+                            serial:
+                              description: Serial is the disk's serial number when
+                                inspected.
+                              type: string
+                            size:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              description: Size is the capacity.
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            type:
+                              description: Type is nvme, ssd or hdd where known.
+                              type: string
+                            wwn:
+                              description: WWN is the disk's World Wide Name when
+                                inspected (lsblk's WWN).
+                              type: string
+                          required:
+                          - size
+                          type: object
+                        type: array
+                      dmi:
+                        description: |-
+                          DMI is what the firmware says of the machine (SMBIOS, from
+                          /sys/class/dmi/id): its maker, model, serial number and UUID, the
+                          board's and the BIOS's. From an inspection; the serials and the
+                          UUID need a login as root.
+                        properties:
+                          biosDate:
+                            description: |-
+                              BIOSDate is the firmware's release date as the firmware writes
+                              it, e.g. 03/14/2024 (bios_date).
+                            maxLength: 256
+                            type: string
+                          biosVendor:
+                            description: BIOSVendor is the firmware's maker (bios_vendor).
+                            maxLength: 256
+                            type: string
+                          biosVersion:
+                            description: BIOSVersion is the firmware's version (bios_version).
+                            maxLength: 256
+                            type: string
+                          boardProduct:
+                            description: BoardProduct is the mainboard's model (board_name).
+                            maxLength: 256
+                            type: string
+                          boardSerial:
+                            description: |-
+                              BoardSerial is the mainboard's serial number (board_serial;
+                              readable by root only).
+                            maxLength: 256
+                            type: string
+                          boardVendor:
+                            description: BoardVendor is the mainboard's maker (board_vendor).
+                            maxLength: 256
+                            type: string
+                          systemProduct:
+                            description: SystemProduct is the machine's model (product_name).
+                            maxLength: 256
+                            type: string
+                          systemSerial:
+                            description: |-
+                              SystemSerial is the machine's serial number (product_serial;
+                              readable by root only).
+                            maxLength: 256
+                            type: string
+                          systemUUID:
+                            description: |-
+                              SystemUUID is the machine's UUID, in lower case (product_uuid;
+                              readable by root only).
+                            maxLength: 256
+                            type: string
+                          systemVendor:
+                            description: SystemVendor is the machine's maker (sys_vendor).
+                            maxLength: 256
+                            type: string
+                        type: object
+                      firmware:
+                        description: |-
+                          Firmware is how the machine booted: uefi or bios; empty when
+                          unknown (from an inspection).
+                        enum:
+                        - uefi
+                        - bios
+                        type: string
+                      memory:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: Memory is the RAM.
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      nics:
+                        description: NICs are the network interfaces (from an inspection).
+                        items:
+                          description: HostNIC is one network interface.
+                          properties:
+                            mac:
+                              description: MAC is the hardware address.
+                              type: string
+                            name:
+                              description: Name is the interface's name.
+                              type: string
+                            speedMbps:
+                              description: SpeedMbps is the link speed where the kernel
+                                says.
+                              format: int32
+                              type: integer
+                          required:
+                          - name
+                          type: object
+                        type: array
+                      source:
+                        description: |-
+                          Source is where the facts come from: catalog (the provider's
+                          product catalog), api (the provider's API) or ssh (an inspection).
+                        enum:
+                        - catalog
+                        - api
+                        - ssh
+                        type: string
+                    required:
+                    - source
+                    type: object
+                  failedAt:
+                    description: |-
+                      FailedAt is when an acquisition last failed; meshi tries again by
+                      itself an hour later.
+                    format: date-time
+                    type: string
+                  grandfatheredAt:
+                    description: |-
+                      GrandfatheredAt is when the host stayed Available as the account's
+                      acquisition was turned on.
+                    format: date-time
+                    type: string
+                  message:
+                    description: Message says why.
+                    maxLength: 1024
+                    type: string
+                  operationID:
+                    description: OperationID is the operation request's ID of that
+                      acquisition.
+                    maxLength: 64
+                    type: string
+                  override:
+                    description: Override is who last accepted the host as it is,
+                      and why.
+                    properties:
+                      at:
+                        description: At is when.
+                        format: date-time
+                        type: string
+                      by:
+                        description: By is who accepted the host.
+                        maxLength: 256
+                        type: string
+                      note:
+                        description: Note says why.
+                        maxLength: 256
+                        type: string
+                    required:
+                    - at
+                    type: object
+                  result:
+                    description: |-
+                      Result is how the last acquisition that ended went: Acquired,
+                      RuledOut or Failed.
+                    enum:
+                    - Acquired
+                    - RuledOut
+                    - Failed
+                    type: string
+                type: object
               addresses:
                 description: Addresses are the server's public addresses.
                 properties:
@@ -292,7 +624,11 @@ spec:
               conditions:
                 description: |-
                   Conditions: Listed (the last listing had the server), Described
-                  (its details were read), Inspected (an inspection went through).
+                  (its details were read), Inspected (an inspection went through),
+                  Acquired (False while its account's acquisition keeps the host from
+                  being Available: it waits, is being acquired, failed or is ruled
+                  out; True when it was acquired, accepted by a person, Available
+                  before acquisition was turned on, or when acquisition is off).
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -634,7 +970,7 @@ spec:
                       type: string
                     message:
                       description: |-
-                        Message is the operation's outcome (its first 256 characters), the
+                        Message is the operation's outcome (its first 512 bytes), the
                         reason the host was archived.
                       maxLength: 1024
                       type: string
@@ -698,8 +1034,8 @@ spec:
                 properties:
                   action:
                     description: |-
-                      Action is one of refresh, inspect, power-on, power-off,
-                      power-off-hard, reboot, reset, set-rdns.
+                      Action is one of refresh, inspect, acquire, accept, power-on,
+                      power-off, power-off-hard, reboot, reset, set-rdns.
                     type: string
                   checkpoint:
                     description: |-

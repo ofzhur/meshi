@@ -25,6 +25,7 @@ import {
   rowsFromMap,
   type InspectionForm,
 } from './accountForm';
+import { AcquisitionField } from './AcquisitionField';
 import { CredentialFields, InspectionFields, RadioRow } from './fields';
 import { SSHKeyBlock } from './SSHKey';
 
@@ -70,6 +71,8 @@ function EditAccount({ account, onClose }: { account: Account; onClose: () => vo
   const [credentials, setCredentials] = useState<Record<string, string>>({});
   const [inspMode, setInspMode] = useState<InspectionMode>('keep');
   const [insp, setInsp] = useState<InspectionForm>(() => inspectionFormOf(account.inspection));
+  const acquires = account.acquisition?.enabled ?? false;
+  const [acquire, setAcquire] = useState(acquires);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [general, setGeneral] = useState<string | null>(null);
 
@@ -102,6 +105,7 @@ function EditAccount({ account, onClose }: { account: Account; onClose: () => vo
       Object.assign(problems, checkInspection(insp));
       p.inspection = inspectionInput(insp);
     }
+    if (acquire !== acquires) p.acquisition = { enabled: acquire };
     return { patch: p, problems };
   };
 
@@ -256,6 +260,16 @@ function EditAccount({ account, onClose }: { account: Account; onClose: () => vo
               </span>
             </p>
           )}
+        </section>
+
+        <section aria-label="Acquisition" className="rounded-lg border border-border p-3">
+          <AcquisitionField
+            checked={acquire}
+            onChange={setAcquire}
+            hasSSH={inspMode === 'change' || (inspMode === 'keep' && account.inspection !== null)}
+            wasOn={acquires}
+            error={errors['acquisition.enabled'] ?? errors.acquisition}
+          />
         </section>
       </div>
     </Dialog>

@@ -166,6 +166,7 @@ export function hostsQuery(filters: HostFilters): string {
   list('provider', filters.provider);
   list('location', filters.location);
   list('power', filters.power);
+  list('acquisition', filters.acquisition);
   one('q', filters.q);
   one('selector', filters.selector);
   const s = p.toString();

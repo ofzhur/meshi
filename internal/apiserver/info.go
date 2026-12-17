@@ -47,6 +47,10 @@ type Info struct {
 	// ReadOnly says that the principal holds no permission that changes
 	// anything, in any namespace.
 	ReadOnly bool `json:"readOnly"`
+	// AcquisitionDefault says whether an account created here without an
+	// acquisition setting has its hosts acquired before they are
+	// Available (--acquisition-for-new-accounts).
+	AcquisitionDefault bool `json:"acquisitionDefault"`
 	// Principal is who asked.
 	Principal PrincipalInfo `json:"principal"`
 	// Auth says how people sign in here.
@@ -99,6 +103,8 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) error {
 		ReadOnly:         readOnly,
 		Principal:        principalInfoOf(p),
 		Auth:             s.infoAuth(r, p),
+
+		AcquisitionDefault: s.opts.AcquisitionForNewAccounts,
 	})
 	return nil
 }
@@ -330,6 +336,10 @@ type HostCounts struct {
 	ByProvider map[string]int `json:"byProvider"`
 	ByLocation map[string]int `json:"byLocation"`
 	ByPower    map[string]int `json:"byPower"`
+	// ByAcquisition counts the hosts acquisition keeps from being
+	// Available, neither archived nor Missing: waiting, inProgress, failed
+	// and ruledOut.
+	ByAcquisition map[string]int `json:"byAcquisition"`
 	// Unpriced counts the hosts that count in the monthly cost (those
 	// that are neither archived nor Missing) but have no price: neither
 	// one set by hand nor the provider's. Robot states none.
@@ -400,6 +410,7 @@ func summarize(hosts []v1alpha1.MeshiHost, accounts []v1alpha1.MeshiAccount) Sum
 	sum := Summary{
 		Hosts: HostCounts{
 			ByPhase: map[string]int{}, ByProvider: map[string]int{}, ByLocation: map[string]int{}, ByPower: map[string]int{},
+			ByAcquisition: map[string]int{},
 		},
 		MonthlyCost: []Cost{},
 	}
@@ -408,6 +419,9 @@ func summarize(hosts []v1alpha1.MeshiHost, accounts []v1alpha1.MeshiAccount) Sum
 	}
 	for _, p := range powerStates {
 		sum.Hosts.ByPower[string(p)] = 0
+	}
+	for _, s := range notAcquiredStates {
+		sum.Hosts.ByAcquisition[s] = 0
 	}
 	// An archived host's Listed condition says what the listing said
 	// while its account was there: once the account is gone, nothing
@@ -439,6 +453,9 @@ func summarize(hosts []v1alpha1.MeshiHost, accounts []v1alpha1.MeshiAccount) Sum
 		}
 		if dto.Phase == string(v1alpha1.HostMissing) {
 			continue
+		}
+		if countsNotAcquired(h) {
+			sum.Hosts.ByAcquisition[dto.Acquisition.State]++
 		}
 		if hw := dto.Hardware; hw != nil {
 			sum.Capacity.Cores += int64(hw.CPU.Cores)

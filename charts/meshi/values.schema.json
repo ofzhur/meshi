@@ -324,6 +324,14 @@
     "multiNamespace": { "type": "boolean" },
     "defaultSyncInterval": { "$ref": "#/definitions/duration" },
     "maxConcurrentOperations": { "type": "integer", "minimum": 1 },
+    "maxAutomaticOperationsPerAccount": { "type": "integer", "minimum": 1 },
+    "acquisition": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabledForNewAccounts": { "type": "boolean" }
+      }
+    },
     "extraArgs": { "type": "array", "items": { "type": "string" } },
     "extraEnv": { "$ref": "#/definitions/objectList" },
     "api": {
@@ -565,6 +573,14 @@
               { "required": ["existingSecret"] },
               { "required": ["existingPasswordSecret"] }
             ]
+          },
+          "acquisition": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "enabled": { "type": "boolean" }
+            },
+            "required": ["enabled"]
           },
           "keep": { "type": "boolean" }
         },

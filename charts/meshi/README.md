@@ -99,12 +99,16 @@ exposing the UI and clusterctl.
   (`inspection.existingSecret`), a password Secret
   (`inspection.existingPasswordSecret`) or both; a password goes to a
   server whose host key meshi has not recorded only with
-  `inspection.passwordToNewHostKey: true`. Helm cannot create objects
-  of a CRD it installs in the same release, so they are rendered once
-  the cluster serves the CRDs: on a first install that also installs
-  the CRDs, run `helm upgrade` once more (NOTES says so). Deleting an
-  account deletes its hosts but the archived ones; `keep: true` leaves
-  it in place when it leaves the values.
+  `inspection.passwordToNewHostKey: true`. `acquisition.enabled: true`
+  has meshi look at each server of the account before its host is
+  `Available`; without it an account from values does not,
+  `acquisition.enabledForNewAccounts` being for accounts added in the UI
+  or through the API. Helm cannot create objects of a CRD it installs in
+  the same release, so they are rendered once the cluster serves the
+  CRDs: on a first install that also installs the CRDs, run `helm
+  upgrade` once more (NOTES says so). Deleting an account deletes its
+  hosts but the archived ones; `keep: true` leaves it in place when it
+  leaves the values.
 - **`helm test`** checks that meshi answers `/healthz` through its
   Service.
 - Every object is labeled `cluster.x-k8s.io/provider:
@@ -239,6 +243,8 @@ bindings in the UI.
 | multiNamespace | bool | `false` | Show namespaces in the UI even while every account and host is in one (`--multi-namespace`): the namespace switcher, the add-account dialog's namespace field and the namespace of each account and host. Without it, the UI shows them once accounts or hosts are in several namespaces, or `watchNamespaces` names several. It changes no permission and nothing meshi watches. |
 | defaultSyncInterval | string | `"15m"` | The sync interval of an account that sets none (`--default-sync-interval`), a Go duration of at least 1m. |
 | maxConcurrentOperations | int | `4` | How many host operation steps run at once (`--max-concurrent-operations`): an operation of one step is one step; one of several takes a worker only while a step runs. |
+| maxAutomaticOperationsPerAccount | int | `2` | How many hosts of an account meshi acquires by itself at once (`--max-automatic-operations-per-account`). All accounts together have one fewer than `maxConcurrentOperations` (at least 1), so that a person's request does not wait for them; with `maxConcurrentOperations: 1` it can. |
+| acquisition.enabledForNewAccounts | bool | `true` | Whether meshi acquires the hosts of an account added in the UI or over the API that does not say so itself (`--acquisition-for-new-accounts`): it logs in to each host, checks its disks and memory, and makes it Available only then. It does not apply to the `accounts` below, which say it themselves, nor to accounts that exist. |
 | extraArgs | list | `[]` | Further arguments for meshi, such as `--zap-log-level=debug`. |
 | extraEnv | list | `[]` | Further environment variables of meshi's container. |
 | api.allowedHosts | list | `[]` | Host names the API answers (`--allowed-hosts`), besides the ones the chart adds: the Service's names, `localhost`, `127.0.0.1`, `::1`, the Ingress hosts and the host of `api.auth.publicURL`. A request for another host gets `421`. Host names and IP addresses, without scheme, port or path. |
@@ -297,7 +303,7 @@ bindings in the UI.
 | rbac.extraRules | list | `[]` | Further rules for meshi's (Cluster)Role. |
 | crds.install | bool | `true` | Install and upgrade the CRDs with the release: `MeshiAccount` and `MeshiHost`, and `MeshiUser`, `MeshiRoleBinding` and `MeshiSession` of sign-in. They are templates, not in `crds/`, so `helm upgrade` updates them. |
 | crds.keep | bool | `true` | Keep the CRDs when the release is uninstalled (`helm.sh/resource-policy: keep`); deleting a CRD deletes every account and host, or every user, role binding and session. |
-| accounts | list | `[]` | Accounts to create with the release, for GitOps. Each names a Secret that exists in its namespace: `{name, namespace, type, existingSecret, description, syncInterval, paused, hostLabels, inspection: {existingSecret, existingPasswordSecret, passwordToNewHostKey, user, port, auto}, keep}`. `type` is `hetzner-robot` or `hetzner-cloud`; `namespace` defaults to the default namespace; `keep: true` leaves the account (and its hosts) in place when it is removed from this list or the release is uninstalled. `inspection` needs a key Secret (`existingSecret`, key `ssh-privatekey`), a password Secret (`existingPasswordSecret`, key `password`) or both; with both meshi tries the key first. `passwordToNewHostKey: true` lets the password go to a server whose host key no inspection has recorded yet: someone between meshi and the server at that first connection gets the password (docs/security.md). Accounts are rendered once the cluster serves the CRDs: on a first install that also installs them, run `helm upgrade` once more (NOTES says so). |
+| accounts | list | `[]` | Accounts to create with the release, for GitOps. Each names a Secret that exists in its namespace: `{name, namespace, type, existingSecret, description, syncInterval, paused, hostLabels, inspection: {existingSecret, existingPasswordSecret, passwordToNewHostKey, user, port, auto}, acquisition: {enabled}, keep}`. `type` is `hetzner-robot` or `hetzner-cloud`; `namespace` defaults to the default namespace; `keep: true` leaves the account (and its hosts) in place when it is removed from this list or the release is uninstalled. `acquisition: {enabled: true}` has meshi acquire the account's hosts before they are Available; without `acquisition` it does not, whatever `acquisition.enabledForNewAccounts` says. `inspection` needs a key Secret (`existingSecret`, key `ssh-privatekey`), a password Secret (`existingPasswordSecret`, key `password`) or both; with both meshi tries the key first. `passwordToNewHostKey: true` lets the password go to a server whose host key no inspection has recorded yet: someone between meshi and the server at that first connection gets the password (docs/security.md). Accounts are rendered once the cluster serves the CRDs: on a first install that also installs them, run `helm upgrade` once more (NOTES says so). |
 | createNamespace | bool | `false` | Make the release's namespace as an object of the chart. Off for `helm install --create-namespace`; on for static manifests (hack/release-manifests.sh). |
 | resources | object | `{"limits":{"memory":"384Mi"},"requests":{"cpu":"50m","memory":"96Mi"}}` | Resources of meshi's container. |
 | podSecurityContext | object | `{"fsGroup":65532,"runAsGroup":65532,"runAsNonRoot":true,"runAsUser":65532,"seccompProfile":{"type":"RuntimeDefault"}}` | The pod's security context. |

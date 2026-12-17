@@ -371,14 +371,19 @@ type streamEvent struct {
 
 // encodeEvent renders an event as a server-sent event; ok is false for
 // an object of no known kind.
-func (s *Server) encodeEvent(e Event) ([]byte, bool) {
+func (s *Server) encodeEvent(ctx context.Context, e Event) ([]byte, bool) {
 	var name string
 	var obj any
 	switch o := e.Object.(type) {
 	case *v1alpha1.MeshiHost:
 		name, obj = "host", NewHost(o)
 	case *v1alpha1.MeshiAccount:
-		name, obj = "account", NewAccount(o, s.opts.DefaultSyncInterval)
+		a, err := s.accountAnswer(ctx, o)
+		if err != nil {
+			s.opts.Log.Error(err, "encoding an event", "type", e.Type, "object", client.ObjectKeyFromObject(o).String())
+			return nil, false
+		}
+		name, obj = "account", a
 	default:
 		return nil, false
 	}
@@ -471,7 +476,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) error {
 			if !g.Can(authz.InventoryRead, e.Object.GetNamespace()) {
 				continue
 			}
-			b, ok := s.encodeEvent(e)
+			b, ok := s.encodeEvent(ctx, e)
 			if !ok {
 				continue
 			}

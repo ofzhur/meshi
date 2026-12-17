@@ -118,6 +118,8 @@ type actionCode struct {
 var stepsTable = map[string]actionCode{
 	v1alpha1.ActionRefresh:      oneStepCode(v1alpha1.ActionRefresh, resumeRepeat, (*HostReconciler).runRefresh),
 	v1alpha1.ActionInspect:      oneStepCode(v1alpha1.ActionInspect, resumeRepeat, (*HostReconciler).runInspect),
+	v1alpha1.ActionAcquire:      oneStepCode(v1alpha1.ActionAcquire, resumeRepeat, (*HostReconciler).runAcquire),
+	v1alpha1.ActionAccept:       oneStepCode(v1alpha1.ActionAccept, resumeRepeat, (*HostReconciler).runAccept),
 	v1alpha1.ActionPowerOn:      oneStepCode(v1alpha1.ActionPowerOn, resumeRepeat, (*HostReconciler).runPower),
 	v1alpha1.ActionPowerOff:     oneStepCode(v1alpha1.ActionPowerOff, resumeRepeat, (*HostReconciler).runPower),
 	v1alpha1.ActionPowerOffHard: oneStepCode(v1alpha1.ActionPowerOffHard, resumeRepeat, (*HostReconciler).runPower),
@@ -152,7 +154,7 @@ func (r *HostReconciler) withProvider(ctx context.Context, acct *v1alpha1.MeshiA
 }
 
 func (r *HostReconciler) runRefresh(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, _ *v1alpha1.OperationRequest) outcome {
-	return r.withProvider(ctx, acct, func(a *ispclient.Account) outcome { return r.refresh(ctx, h, a) })
+	return r.withProvider(ctx, acct, func(a *ispclient.Account) outcome { return r.refresh(ctx, h, acct, a) })
 }
 
 func (r *HostReconciler) runInspect(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, _ *v1alpha1.OperationRequest) outcome {

@@ -84,6 +84,14 @@ spec:
             {{- end }}
             - --default-sync-interval={{ .Values.defaultSyncInterval }}
             - --max-concurrent-operations={{ .Values.maxConcurrentOperations }}
+            {{- /* An upgrade with --reuse-values from a release before
+                   these values has neither: the flags' defaults hold. */}}
+            {{- with .Values.maxAutomaticOperationsPerAccount }}
+            - --max-automatic-operations-per-account={{ . }}
+            {{- end }}
+            {{- with .Values.acquisition }}
+            - --acquisition-for-new-accounts={{ .enabledForNewAccounts }}
+            {{- end }}
             - --auth-mode={{ $auth.mode }}
             {{- if $tokens }}
             - --tokens-dir=/etc/meshi/tokens

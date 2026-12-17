@@ -74,6 +74,14 @@ type Options struct {
 	// once: an operation of one step is one step; operations of several
 	// steps may be under way between their steps in any number.
 	MaxConcurrentOperations int
+	// MaxAutomaticOperationsPerAccount is how many hosts of an account
+	// meshi acquires by itself at once.
+	MaxAutomaticOperationsPerAccount int
+	// AcquisitionForNewAccounts says whether an account created over the
+	// API or in the UI without saying so has meshi examine its hosts
+	// before they are Available. Accounts created with kubectl or the
+	// chart say it themselves.
+	AcquisitionForNewAccounts bool
 	// AuthMode is the API's authentication: "token" or "none".
 	AuthMode string
 	// TokensDir holds the token files admin and viewer (auth mode token).
@@ -144,6 +152,9 @@ func DefaultOptions() Options {
 		MaxConcurrentOperations: controller.DefaultMaxConcurrentOperations,
 		AuthMode:                apiserver.AuthModeToken,
 		TokensDir:               DefaultTokensDir,
+
+		MaxAutomaticOperationsPerAccount: controller.DefaultMaxAutomaticOperationsPerAccount,
+		AcquisitionForNewAccounts:        true,
 	}
 }
 
@@ -160,6 +171,8 @@ func (o *Options) BindFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&o.MultiNamespace, "multi-namespace", o.MultiNamespace, "show namespaces in the UI even while accounts and hosts are in one (default: only once they are in several)")
 	fs.DurationVar(&o.DefaultSyncInterval, "default-sync-interval", o.DefaultSyncInterval, "sync interval of accounts that set none (at least 1m)")
 	fs.IntVar(&o.MaxConcurrentOperations, "max-concurrent-operations", o.MaxConcurrentOperations, "host operation steps that run at once")
+	fs.IntVar(&o.MaxAutomaticOperationsPerAccount, "max-automatic-operations-per-account", o.MaxAutomaticOperationsPerAccount, "hosts of an account meshi acquires by itself at once")
+	fs.BoolVar(&o.AcquisitionForNewAccounts, "acquisition-for-new-accounts", o.AcquisitionForNewAccounts, "accounts created over the API or in the UI that do not say have their hosts acquired before they are Available")
 	fs.StringVar(&o.AuthMode, "auth-mode", o.AuthMode, "API authentication: token, or none (only behind an authenticating proxy)")
 	fs.StringVar(&o.TokensDir, "tokens-dir", o.TokensDir, "directory of the API token files admin and viewer (auth mode token); may be empty with --auth-config: no shared tokens")
 	fs.StringVar(&o.UIDir, "ui-dir", o.UIDir, "serve the UI from this directory instead of the embedded build (development)")
@@ -206,6 +219,9 @@ func (o Options) Complete() (Options, error) {
 	}
 	if o.MaxConcurrentOperations == 0 {
 		o.MaxConcurrentOperations = controller.DefaultMaxConcurrentOperations
+	}
+	if o.MaxAutomaticOperationsPerAccount == 0 {
+		o.MaxAutomaticOperationsPerAccount = controller.DefaultMaxAutomaticOperationsPerAccount
 	}
 	if o.AuthMode == "" {
 		o.AuthMode = apiserver.AuthModeToken
@@ -257,6 +273,9 @@ func (o Options) validate() error {
 	}
 	if o.MaxConcurrentOperations < 1 {
 		errs = append(errs, fmt.Errorf("--max-concurrent-operations %d: at least 1 operation must run at once", o.MaxConcurrentOperations))
+	}
+	if o.MaxAutomaticOperationsPerAccount < 1 {
+		errs = append(errs, fmt.Errorf("--max-automatic-operations-per-account %d: at least 1 (to acquire no hosts, turn the account's acquisition off)", o.MaxAutomaticOperationsPerAccount))
 	}
 	switch o.AuthMode {
 	case apiserver.AuthModeToken:

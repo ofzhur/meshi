@@ -15,7 +15,7 @@ export const PHASE_TONE: Record<HostPhase, Tone> = {
 };
 
 export const PHASE_HELP: Record<HostPhase, string> = {
-  Pending: 'Listed; its details were not read yet',
+  Pending: 'Listed; its details were not read yet, or its acquisition keeps it from being Available',
   Available: 'Ready to be claimed by a cluster',
   Maintenance: 'Held back by an operator',
   Claimed: 'In use by a Cluster API machine',
@@ -35,6 +35,8 @@ export const OPERATION_TONE: Record<OperationState, Tone> = {
 export const ACTION_LABEL: Record<HostAction, string> = {
   refresh: 'Refresh',
   inspect: 'Inspect',
+  acquire: 'Acquire',
+  accept: 'Accept',
   'power-on': 'Power on',
   'power-off': 'Power off',
   'power-off-hard': 'Power off (hard)',
@@ -47,6 +49,9 @@ export const ACTION_LABEL: Record<HostAction, string> = {
 export const ACTION_HELP: Record<HostAction, string> = {
   refresh: "Reads the provider's details and hardware of the host again.",
   inspect: 'Logs in over SSH and reads the hardware with read-only commands.',
+  acquire:
+    "Logs in over SSH, reads the hardware and the disks' health with read-only commands and checks them against what the provider says. Where the account's acquisition is on, a host it finds something wrong with, also an Available one, is Pending until an acquisition finds it in order or someone accepts it.",
+  accept: 'Takes the host as it is: it counts as acquired without an acquisition that went through.',
   'power-on': 'Switches the server on.',
   'power-off': 'Asks the operating system to shut down (ACPI).',
   'power-off-hard': 'Cuts the power at once, as pulling the plug. Unsaved data is lost.',
@@ -63,6 +68,8 @@ export function isOperationActive(state: OperationState | undefined): boolean {
 export const ACTION_PERMISSION: Record<HostAction, Permission | null> = {
   refresh: null,
   inspect: null,
+  acquire: null,
+  accept: 'hosts.update',
   'power-on': null,
   'power-off': null,
   'power-off-hard': null,

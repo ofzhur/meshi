@@ -57,9 +57,9 @@ type testSuite struct {
 	audit *audit.MemoryRecorder
 }
 
-// labelDirect marks the hosts the suite's manager does not see (its
-// cache leaves them out): a test drives a host controller of its own on
-// them, called directly (directHost).
+// labelDirect marks the hosts and the accounts the suite's manager does
+// not see (its cache leaves them out): a test drives a host controller of
+// its own on them, called directly (directHost), or a manager of its own.
 const labelDirect = "meshi-test/direct"
 
 func TestMain(m *testing.M) {
@@ -130,7 +130,9 @@ func startSuite() (*testSuite, error) {
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: "0",
 		Controller:             config.Controller{SkipNameValidation: &skip},
-		Cache:                  cache.Options{ByObject: map[client.Object]cache.ByObject{&v1alpha1.MeshiHost{}: {Label: notDirect}}},
+		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
+			&v1alpha1.MeshiHost{}: {Label: notDirect}, &v1alpha1.MeshiAccount{}: {Label: notDirect},
+		}},
 	})
 	if err != nil {
 		return fail(err)

@@ -204,9 +204,12 @@ export interface AddForm {
   paused: boolean;
   hostLabels: KeyValueRow[];
   inspection: InspectionForm;
+  /** Examine the account's hosts before they are Available. */
+  acquisition: boolean;
 }
 
-export function newAddForm(type: ProviderType | undefined, namespace: string): AddForm {
+/** An empty form; acquisition is how it starts (info's acquisitionDefault). */
+export function newAddForm(type: ProviderType | undefined, namespace: string, acquisition = false): AddForm {
   return {
     type: type?.name ?? '',
     name: '',
@@ -219,6 +222,7 @@ export function newAddForm(type: ProviderType | undefined, namespace: string): A
     paused: false,
     hostLabels: [],
     inspection: emptyInspection(),
+    acquisition,
   };
 }
 
@@ -284,5 +288,7 @@ export function addFormBody(f: AddForm, type: ProviderType | undefined): Account
     body.existingSecret = f.existingSecret.trim();
   }
   if (f.inspection.enabled) body.inspection = inspectionInput(f.inspection);
+  // Always as the form shows it: the server's default may change meanwhile.
+  body.acquisition = { enabled: f.acquisition };
   return body;
 }

@@ -174,6 +174,7 @@ export function toHost(d: HostDetail): Host {
   const {
     details: _details,
     inspection: _inspection,
+    acquisitionRecord: _acquisition,
     accountCapabilities: _caps,
     inspectionConfigured: _ic,
     accountExists: _ae,

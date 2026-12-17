@@ -6,8 +6,8 @@
 // (AccountReconciler), which lists each MeshiAccount's servers through ump
 // and keeps a MeshiHost per server, and the host controller
 // (HostReconciler), which runs the operations asked of hosts (refresh,
-// inspect, power, reverse DNS) and records their outcome. Both run in the
-// leader only.
+// inspect, acquire, accept, power, reverse DNS) and records their
+// outcome. Both run in the leader only.
 //
 // The two write different fields of a host's status, each with a merge
 // patch of only what it changed, locked to the resourceVersion it read
@@ -46,6 +46,8 @@ const (
 	DefaultSyncInterval            = 15 * time.Minute
 	DefaultMaxConcurrentOperations = 4
 	DefaultMaxConcurrentSyncs      = 2
+
+	DefaultMaxAutomaticOperationsPerAccount = 2
 )
 
 const (
@@ -65,6 +67,11 @@ const (
 	CleanupTimeout = 30 * time.Minute
 	// CleanupRetry is how long after a cleanup step failed it runs again.
 	CleanupRetry = time.Minute
+	// MaxHardware is the most, in bytes of JSON, of what a login says of a
+	// server's hardware that a host keeps: the server writes it, and one
+	// whose answer does not fit in a Kubernetes object would never have
+	// its operation recorded as ended.
+	MaxHardware = 256 << 10
 	// MaxCheckpoint is the largest checkpoint, in bytes, an operation of
 	// several steps keeps (status.lastOperation.checkpoint).
 	MaxCheckpoint = 64 << 10
@@ -73,10 +80,10 @@ const (
 	stepRequeue = time.Second
 	// maxProgress is the longest progress line, in bytes.
 	maxProgress = 1024
-	// inspectSecretsAllowance is how much longer than its step's limit an
-	// inspection's context lasts, for reading the account's Secrets: the
-	// inspection's own limit (inspect.Timeout) ends it first, with its
-	// own message.
+	// inspectSecretsAllowance is how much longer than its step's limit the
+	// context of an inspection or an acquisition lasts, for reading the
+	// account's Secrets: its own limit (inspect.Timeout, AcquireTimeout)
+	// ends it first, with its own message.
 	inspectSecretsAllowance = 15 * time.Second
 	// PausedRequeue is how often an operation of a paused account's host
 	// checks whether the account was resumed.
@@ -84,6 +91,9 @@ const (
 	// InspectionRetry is how long after a failed inspection the sync
 	// worker asks for no automatic one.
 	InspectionRetry = time.Hour
+	// AcquisitionRetry is how long after a failed acquisition meshi asks
+	// for another by itself (from status.acquisition.failedAt).
+	AcquisitionRetry = time.Hour
 	// failureBackoffBase is the first wait after a failed sync; it
 	// doubles with every further failure, up to the sync interval.
 	failureBackoffBase = 10 * time.Second
@@ -134,6 +144,13 @@ type Options struct {
 	// MaxConcurrentSyncs is how many accounts sync at once;
 	// DefaultMaxConcurrentSyncs when 0.
 	MaxConcurrentSyncs int
+	// MaxAutomaticOperationsPerAccount is how many hosts of an account may
+	// have an operation of meshi's queue (its own acquisitions) requested
+	// or under way at once; DefaultMaxAutomaticOperationsPerAccount when
+	// 0. All accounts together have one fewer than
+	// MaxConcurrentOperations, so that a person's request finds a worker,
+	// but at least one.
+	MaxAutomaticOperationsPerAccount int
 	// Cache builds the accounts' ump providers; nil: one reading Secrets
 	// through the manager's API reader. Both reconcilers should share it
 	// (Setup does).
@@ -146,6 +163,10 @@ type Options struct {
 	// events operation.succeeded, operation.failed and
 	// operation.cancelled); nil records nothing.
 	Audit audit.Recorder
+
+	// queue admits the acquisitions meshi asks for by itself; nil: a new
+	// one. Both reconcilers must share it (Setup has them do so).
+	queue *acquisitionQueue
 }
 
 // withDefaults fills in what is unset; the Cache from mgr when nil.
@@ -159,6 +180,9 @@ func (o Options) withDefaults(mgr ctrl.Manager) Options {
 	if o.MaxConcurrentSyncs <= 0 {
 		o.MaxConcurrentSyncs = DefaultMaxConcurrentSyncs
 	}
+	if o.MaxAutomaticOperationsPerAccount <= 0 {
+		o.MaxAutomaticOperationsPerAccount = DefaultMaxAutomaticOperationsPerAccount
+	}
 	if o.Clock == nil {
 		o.Clock = systemClock{}
 	}
@@ -168,6 +192,9 @@ func (o Options) withDefaults(mgr ctrl.Manager) Options {
 	if o.Audit == nil {
 		o.Audit = audit.NopRecorder{}
 	}
+	if o.queue == nil {
+		o.queue = &acquisitionQueue{}
+	}
 	if o.Cache == nil && mgr != nil {
 		o.Cache = ispclient.New(mgr.GetAPIReader(), ispclient.Options{Logger: mgr.GetLogger().WithName("ispclient")})
 	}
@@ -175,7 +202,8 @@ func (o Options) withDefaults(mgr ctrl.Manager) Options {
 }
 
 // Setup registers both reconcilers with the manager, sharing one
-// ispclient.Cache (opts.Cache, or a new one).
+// ispclient.Cache (opts.Cache, or a new one) and one queue of
+// acquisitions.
 func Setup(mgr ctrl.Manager, opts Options) error {
 	opts = opts.withDefaults(mgr)
 	if err := (&AccountReconciler{}).SetupWithManager(mgr, opts); err != nil {

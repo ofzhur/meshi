@@ -35,6 +35,7 @@ func TestFlagsDefaults(t *testing.T) {
 		APIBindAddress: ":8080", HealthProbeBindAddress: ":8081", MetricsBindAddress: ":8082",
 		DefaultNamespace: "default", DefaultSyncInterval: 15 * time.Minute, MaxConcurrentOperations: 4,
 		AuthMode: "token", TokensDir: "/etc/meshi/tokens",
+		MaxAutomaticOperationsPerAccount: 2, AcquisitionForNewAccounts: true,
 	}
 	if !reflect.DeepEqual(o, want) {
 		t.Errorf("defaults:\n got %+v\nwant %+v", o, want)
@@ -46,6 +47,7 @@ func TestFlagsAll(t *testing.T) {
 		"--api-bind-address=127.0.0.1:9080", "--health-probe-bind-address=:9081", "--metrics-bind-address=0",
 		"--leader-elect", "--leader-election-namespace=meshi-system", "--watch-namespaces= team-a,team-b,,team-a ",
 		"--default-namespace=team-b", "--multi-namespace", "--default-sync-interval=30m", "--max-concurrent-operations=8",
+		"--max-automatic-operations-per-account=5", "--acquisition-for-new-accounts=false",
 		"--auth-mode=none", "--tokens-dir=/run/tokens", "--ui-dir=/srv/ui",
 	).Complete()
 	if err != nil {
@@ -56,6 +58,7 @@ func TestFlagsAll(t *testing.T) {
 		LeaderElect: true, LeaderElectionNamespace: "meshi-system", WatchNamespaces: []string{"team-a", "team-b"},
 		DefaultNamespace: "team-b", MultiNamespace: true, DefaultSyncInterval: 30 * time.Minute, MaxConcurrentOperations: 8,
 		AuthMode: "none", TokensDir: "/run/tokens", UIDir: "/srv/ui",
+		MaxAutomaticOperationsPerAccount: 5,
 	}
 	if !reflect.DeepEqual(o, want) {
 		t.Errorf("flags:\n got %+v\nwant %+v", o, want)
@@ -75,7 +78,7 @@ func TestDefaultNamespaceFromWatchNamespaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.DefaultNamespace != "default" || o.DefaultSyncInterval != 15*time.Minute || o.MaxConcurrentOperations != 4 || o.AuthMode != "token" {
+	if o.DefaultNamespace != "default" || o.DefaultSyncInterval != 15*time.Minute || o.MaxConcurrentOperations != 4 || o.MaxAutomaticOperationsPerAccount != 2 || o.AuthMode != "token" {
 		t.Errorf("zero values: %+v", o)
 	}
 }
@@ -90,6 +93,7 @@ func TestOptionsRefused(t *testing.T) {
 		{[]string{"--api-bind-address=0"}, "--api-bind-address is empty"},
 		{[]string{"--default-sync-interval=30s"}, "--default-sync-interval 30s is shorter than 1m0s"},
 		{[]string{"--max-concurrent-operations=-1"}, "--max-concurrent-operations -1"},
+		{[]string{"--max-automatic-operations-per-account=-1"}, "--max-automatic-operations-per-account -1"},
 		{[]string{"--watch-namespaces=Team_A"}, `--watch-namespaces: "Team_A" is not a namespace name`},
 		{[]string{"--default-namespace=a.b"}, `--default-namespace: "a.b" is not a namespace name`},
 		{[]string{"--leader-election-namespace=-x"}, `--leader-election-namespace: "-x" is not a namespace name`},

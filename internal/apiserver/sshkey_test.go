@@ -455,7 +455,7 @@ func (e *keyEnv) shown(want *AccountSSH) {
 		t.Fatalf("list %+v", list.Items)
 	}
 	checkSSH(t, list.Items[0].SSH, want)
-	data, ok := e.srv.encodeEvent(Event{Type: EventModified, Object: e.getAccount("default", "robot-main")})
+	data, ok := e.srv.encodeEvent(t.Context(), Event{Type: EventModified, Object: e.getAccount("default", "robot-main")})
 	e.answers = append(e.answers, string(data))
 	_, body, found := strings.Cut(string(data), "\ndata: ")
 	var ev struct{ Object Account }

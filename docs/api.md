@@ -91,7 +91,7 @@ Each route needs a permission. Roles hold permissions per namespace
   it in some namespace, and the handler checks the rest:
   `accounts.write` in a new account's namespace, `hosts.force` for a
   forced action, `hosts.update` for an action that changes a setting
-  at the ISP (`set-rdns`).
+  at the ISP (`set-rdns`) or takes a host as it is (`accept`).
 - Lists, the summary and the event stream hold only the namespaces
   where the caller holds `inventory.read`. `?namespace=` of a namespace
   the caller cannot read finds nothing.
@@ -175,19 +175,23 @@ session routes); unknown JSON fields are `400`.
   "description": "",
   "labels": {"meshi.zhurko.de/account": "robot-main", "role": "worker"},
   "hardware": {
-    "source": "catalog",
+    "source": "ssh",
     "arch": "amd64",
-    "cpu": {"model": "AMD Ryzen 5 3600", "cores": 6, "threads": 0, "type": ""},
+    "cpu": {"model": "AMD Ryzen 5 3600 6-Core Processor", "cores": 6, "threads": 12, "type": ""},
     "memoryBytes": 68719476736,
-    "disks": [{"name": "", "sizeBytes": 512000000000, "type": "nvme", "model": "", "serial": "",
-               "wwn": "", "firmwareRevision": "", "health": "", "healthMessage": ""},
-              {"name": "", "sizeBytes": 512000000000, "type": "nvme", "model": "", "serial": "",
-               "wwn": "", "firmwareRevision": "", "health": "", "healthMessage": ""}],
-    "nics": [],
-    "description": ["AMD Ryzen 5 3600 Hexa-Core", "64 GB DDR4 RAM", "2 x 512 GB NVMe SSD"],
-    "dmi": null,
-    "firmware": "",
-    "bmc": null,
+    "disks": [{"name": "nvme0n1", "sizeBytes": 512110190592, "type": "nvme",
+               "model": "SAMSUNG MZVL2512HCJQ-00B00", "serial": "S675NX0T100001",
+               "wwn": "eui.002538b111b00001", "firmwareRevision": "GXA7801Q",
+               "health": "ok", "healthMessage": "smartctl: PASSED"},
+              {"name": "nvme1n1", "sizeBytes": 512110190592, "type": "nvme",
+               "model": "SAMSUNG MZVL2512HCJQ-00B00", "serial": "S675NX0T100002",
+               "wwn": "eui.002538b111b00002", "firmwareRevision": "GXA7801Q",
+               "health": "ok", "healthMessage": "smartctl: PASSED"}],
+    "nics": [{"name": "enp35s0", "mac": "00:00:5e:00:53:11", "speedMbps": 1000}],
+    "description": [],
+    "dmi": {"...": "..."},
+    "firmware": "uefi",
+    "bmc": {"present": "yes", "mac": "00:00:5e:00:53:1a", "ipv4": "192.0.2.41"},
     "collectedAt": "2026-12-12T10:00:00Z"
   },
   "price": {"amount": 39, "currency": "EUR", "period": "month", "source": "manual"},
@@ -214,6 +218,7 @@ session routes); unknown JSON fields are `400`.
     "progress": "",
     "cleanup": false
   },
+  "acquisition": {"state": "acquired", "message": "every check passed"},
   "archive": null,
   "historyAt": "2026-12-12T10:01:04Z",
   "conditions": [
@@ -272,6 +277,14 @@ session routes); unknown JSON fields are `400`.
   shows that operation, not a request written meanwhile.
 - `phase`: `Archived`, `Missing`, `Claimed`, `Maintenance`, `Pending`,
   `Available` ([phase](reference.md#phase)).
+- `acquisition` is the host's condition `Acquired`
+  ([acquisition](concepts.md#acquisition)), `message` why. With the
+  `state` `waiting`, `inProgress`, `failed` or `ruledOut` the host stays
+  `Pending` (unless another phase comes first); with `acquired`,
+  `overridden` (a person accepted the host), `grandfathered` (it was
+  `Available` when the account's acquisition was turned on),
+  `notRequired` (the account's acquisition is off) or `""` (no sync has
+  seen the host since meshi has acquisitions) it does not.
 - `power`: `on`, `off`, `unknown`.
 - `hardware.source`: `catalog`, `api`, `ssh`.
 - `hardware.memoryBytes` is 1024-based as RAM is sold (64 GB = 64 × 2^30);
@@ -307,6 +320,19 @@ session routes); unknown JSON fields are `400`.
     {"name": "Contract", "fields": [{"key": "paid_until", "label": "Paid until", "value": "2027-01-01"}]}
   ],
   "inspection": {"hostKey": "SHA256:...", "lastInspected": "2026-12-12T10:00:00Z", "lastError": ""},
+  "acquisitionRecord": {
+    "expected": {"source": "catalog", "memoryBytes": 68719476736,
+                 "disks": [{"name": "", "sizeBytes": 512000000000, "type": "nvme", "...": "..."}, {"...": "..."}],
+                 "...": "..."},
+    "result": "Acquired", "message": "every check passed",
+    "operationID": "c0a8012f5e6b7d90", "by": "meshi", "at": "2026-12-12T10:00:00Z",
+    "checks": [
+      {"name": "diskHealth", "result": "passed", "message": "no disk fails its health check"},
+      {"name": "diskCount", "result": "passed", "message": "the server has 2 disks, the provider names 2"},
+      {"name": "memory", "result": "passed", "message": "the server has 64 GB of 64 GB of memory"}
+    ],
+    "acquiredAt": "2026-12-12T10:00:00Z", "failedAt": null, "grandfatheredAt": null, "override": null
+  },
   "reverseDNS": [
     {"address": "192.0.2.17", "name": "worker-07.example.com"},
     {"address": "2001:db8:10:7::25", "name": "mail.example.com"}
@@ -317,13 +343,22 @@ session routes); unknown JSON fields are `400`.
   "history": [
     {"time": "2026-12-01T09:00:00Z", "type": "Discovered", "phase": "", "action": "", "state": "",
      "operationID": "", "by": "", "message": ""},
+    {"time": "2026-12-12T10:00:00Z", "type": "Operation", "phase": "", "action": "acquire", "state": "Succeeded",
+     "operationID": "c0a8012f5e6b7d90", "by": "meshi",
+     "message": "acquired: AMD Ryzen 5 3600 6-Core Processor, 6 cores, 64 GB RAM, 2 disks; every check passed"},
     {"time": "2026-12-12T10:01:04Z", "type": "Operation", "phase": "", "action": "reboot", "state": "Succeeded",
      "operationID": "6f1c0f3e9b2a4d1e", "by": "token:admin", "message": ""}
   ]
 }
 ```
 
-`inspection` is `null` before the first inspection. `reverseDNS` is
+`inspection` is `null` before the first inspection or acquisition.
+`acquisitionRecord` is `status.acquisition`
+([HostAcquisition](reference.md#hostacquisition)): what the provider
+says the server has, the last acquisition and its checks, and who
+accepted the host (`override`: `{"by", "at", "note"}`); `null` before
+there is any of it. It stays when acquisition is turned off:
+`acquisition.state` says what holds now. `reverseDNS` is
 `status.reverseDNS`: the reverse DNS (PTR) entries the ISP has for the
 server's addresses, the primary IPv4 first, as the last `refresh` or
 `set-rdns` read them; `[]` before the first read and where the
@@ -363,6 +398,7 @@ releases add more.
   "lastSyncError": "",
   "hosts": 12,
   "capabilities": ["inventory", "describe", "rename", "rdns", "power", "rescue", "hardware"],
+  "acquisition": {"enabled": true, "enabledSince": "2026-12-01T09:00:02Z", "notAcquired": 3},
   "conditions": [],
   "createdAt": "2026-12-01T09:00:00Z"
 }
@@ -387,6 +423,12 @@ releases add more.
   other answers (`GET`, the list, the event stream) have `null` until the
   account controller has read the account's key again, not the old key
   `status.ssh` still holds. There is no way to get the private half.
+- `acquisition` is the account's [acquisition](accounts.md#acquisition)
+  setting; `null` when the account has none, which is off.
+  `enabledSince` is when a sync first brought every listed host in line
+  with it, `null` before that and while it is off. `notAcquired` counts
+  the account's hosts that are `waiting`, `inProgress`, `failed` or
+  `ruledOut`, archived and `Missing` ones left out.
 - `message` is the message of the first condition that is not True,
   else `""`.
 - Credentials, keys and passwords are never returned.
@@ -400,7 +442,7 @@ Any principal.
 ```json
 {"version": "v0.1.0", "role": "admin", "authMode": "token",
  "defaultNamespace": "default", "namespaces": ["default"], "multiNamespace": false,
- "readOnly": false,
+ "readOnly": false, "acquisitionDefault": true,
  "principal": {"name": "token:admin", "kind": "Token", "method": "token", "mfa": false},
  "auth": {"sessions": false, "methods": ["token"]}}
 ```
@@ -420,6 +462,8 @@ Any principal.
   allows ([one namespace or several](install.md#one-namespace-or-several)).
 - `readOnly` is true when the caller holds no permission that changes
   anything, in any namespace (a viewer).
+- `acquisitionDefault` is whether an account created without
+  `acquisition` has it on (`--acquisition-for-new-accounts`).
 - `principal` is who the caller is:
   - `name`: `user:<name>`, `token:<role>`, `proxy:<name>` or
     `anonymous`. Operations record it as `requestedBy`, and the audit
@@ -457,7 +501,8 @@ Any principal.
 {
   "hosts": {"total": 20, "byPhase": {"Available": 15, "Pending": 1, "Maintenance": 2, "Claimed": 0, "Missing": 2},
             "byProvider": {"hetzner-robot": 12, "hetzner-cloud": 8},
-            "byLocation": {"fsn1-dc14": 5}, "byPower": {"on": 18, "off": 2, "unknown": 0}, "unpriced": 3,
+            "byLocation": {"fsn1-dc14": 5}, "byPower": {"on": 18, "off": 2, "unknown": 0},
+            "byAcquisition": {"waiting": 1, "inProgress": 0, "failed": 0, "ruledOut": 0}, "unpriced": 3,
             "archived": 4, "archivedListed": 1},
   "capacity": {"cores": 248, "threads": 456, "memoryBytes": 1236950581248, "diskBytes": 30786325577728},
   "monthlyCost": [{"currency": "EUR", "amount": 812.4}],
@@ -466,18 +511,21 @@ Any principal.
 ```
 
 Archived hosts count in `hosts.archived` only: not in `total`,
-`byPhase`, `byProvider`, `byLocation`, `byPower`, `capacity` or
-`monthlyCost`. `hosts.archivedListed` is how many of them the ISP
-still lists (a cancelled Robot server until its term ends): the ISP may
-still bill them. Those of a deleted account do not count: nothing lists
-them any more. `capacity` and `monthlyCost` count the hosts that are
-neither archived nor `Missing`. `monthlyCost` sums each host's price
+`byPhase`, `byProvider`, `byLocation`, `byPower`, `byAcquisition`,
+`capacity` or `monthlyCost`. `hosts.byAcquisition` counts the hosts,
+neither archived nor `Missing`, that their account's acquisition keeps
+from being `Available`. `hosts.archivedListed` is how many of them the
+ISP still lists (a cancelled Robot server until its term ends): the ISP
+may still bill them. Those of a deleted account do not count: nothing
+lists them any more. `capacity` and `monthlyCost` count the hosts that
+are neither archived nor `Missing`. `monthlyCost` sums each host's price
 per currency, the one set by hand where there is one, else the
 provider's; hourly prices count as 730 hours. `hosts.unpriced` is the
 number of those hosts with no price at all (Robot states none). Every
-phase but `Archived` and every power key is present (zero when none). Needs `inventory.read`, and
-counts the namespaces where the caller holds it (with `namespace`, that
-one; one the caller cannot read counts nothing).
+phase but `Archived`, every power key and the four keys of
+`byAcquisition` are present (zero when none). Needs `inventory.read`,
+and counts the namespaces where the caller holds it (with `namespace`,
+that one; one the caller cannot read counts nothing).
 
 ### Accounts
 
@@ -504,7 +552,8 @@ AccountCreate:
   "hostLabels": {"env": "prod"},
   "credentials": {"login": "#ws+example", "password": "..."},
   "existingSecret": "",
-  "inspection": {"sshPrivateKey": "-----BEGIN OPENSSH PRIVATE KEY-----...", "existingSecret": "", "password": "...", "passwordToNewHostKey": false, "user": "root", "port": 22, "auto": false}
+  "inspection": {"sshPrivateKey": "-----BEGIN OPENSSH PRIVATE KEY-----...", "existingSecret": "", "password": "...", "passwordToNewHostKey": false, "user": "root", "port": 22, "auto": false},
+  "acquisition": {"enabled": true}
 }
 ```
 
@@ -543,8 +592,13 @@ AccountCreate:
   into `<name>-ssh-password` (type `kubernetes.io/basic-auth`, key
   `password`, labeled and owned as above); a Secret of that name is
   `409`. `passwordToNewHostKey: true` lets the password go to servers
-  whose host key no inspection has recorded yet
+  whose host key meshi has not recorded yet
   ([accounts](accounts.md#a-password-instead-of-a-key-or-as-well)).
+- `acquisition` says whether meshi looks at each server before its host
+  is `Available` ([acquisition](accounts.md#acquisition)). Left out, it
+  is the server's default (`acquisitionDefault` of `GET /api/v1/info`);
+  `null` writes no setting, which is off; `{}` is `422`
+  (`acquisition.enabled: must be true or false`).
 - An `existingSecret` or `inspection.existingSecret` that names one of
   meshi's own Secrets (label `meshi.zhurko.de/system-secret`: the
   keyring, the bootstrap password, users' credentials) is `422`. While
@@ -571,9 +625,13 @@ as in create; a `url` set in the Secret with kubectl stays; for an
 account on an existing Secret `409`), `inspection` (as in create, or
 `null` to remove it; the SSH Secrets the API made, `<name>-ssh` and
 `<name>-ssh-password`, are deleted with it, a Secret named with
-`existingSecret` or by kubectl never). An `inspection` for an account
-that has none yet takes the key as in create: left out, meshi makes
-one.
+`existingSecret` or by kubectl never), `acquisition` (`{"enabled":
+true}` or `{"enabled": false}`; `null` removes the setting, which turns
+it off). An `inspection` for an account that has none yet takes the key
+as in create: left out, meshi makes one.
+
+A create, and a patch that names `acquisition`, record `acquisition:
+on` or `acquisition: off` in the `api.write` audit event.
 
 In a patch's `inspection` for an account that has inspection already, a
 key or a password left out (or `""`) is kept (meshi makes no key then:
@@ -641,23 +699,25 @@ in by key: meshi removes nothing from them
 
 | Method and path | Permission | Body | Answer |
 |---|---|---|---|
-| `GET /api/v1/hosts?namespace=&account=&phase=&provider=&location=&power=&q=&selector=` | `inventory.read` | | `{"items": [Host], "total": n}` |
+| `GET /api/v1/hosts?namespace=&account=&phase=&provider=&location=&power=&acquisition=&q=&selector=` | `inventory.read` | | `{"items": [Host], "total": n}` |
 | `GET /api/v1/hosts/{namespace}/{name}` | `inventory.read` | | HostDetail |
 | `PATCH /api/v1/hosts/{namespace}/{name}` | `hosts.update` | HostPatch | HostDetail |
 | `DELETE /api/v1/hosts/{namespace}/{name}` | `hosts.delete` | | `204`; `409` when claimed, or while an operation of several steps is under way or requested |
-| `POST /api/v1/hosts/{namespace}/{name}/actions` | `hosts.operate`; `hosts.update` too for `set-rdns`; `hosts.force` too with `force` | Action | `202` `{"operation": Operation}` |
-| `DELETE /api/v1/hosts/{namespace}/{name}/actions/{id}` | `hosts.operate`; and what the action needs besides (`hosts.update` for `set-rdns`) | | `202` `{"operation": Operation}`, as it stood; `404` when the host has no request of that ID; `409` for a cleanup, or a running operation of one step |
+| `POST /api/v1/hosts/{namespace}/{name}/actions` | `hosts.operate`; `hosts.update` too for `set-rdns` and `accept`; `hosts.force` too with `force` | Action | `202` `{"operation": Operation}` |
+| `DELETE /api/v1/hosts/{namespace}/{name}/actions/{id}` | `hosts.operate`; and what the action needs besides (`hosts.update` for `set-rdns` and `accept`) | | `202` `{"operation": Operation}`, as it stood; `404` when the host has no request of that ID; `409` for a cleanup, or a running operation of one step |
 | `POST /api/v1/hosts/{namespace}/{name}/archive` | `hosts.update` | `{"reason": "..."}`, optional | HostDetail |
 | `DELETE /api/v1/hosts/{namespace}/{name}/archive` | `hosts.update` | | HostDetail |
 
 Filters are exact matches and combine (AND); `phase`, `provider`,
-`location` and `power` take comma-separated lists. The list leaves
-archived hosts out unless `phase` names `Archived`:
-`?phase=Archived` lists the archive. `q` matches,
+`location`, `power` and `acquisition` take comma-separated lists;
+`acquisition` takes the states of a Host's `acquisition.state`
+(`?acquisition=waiting,inProgress,failed,ruledOut` lists the hosts that
+are not acquired). The list leaves archived hosts out unless `phase`
+names `Archived`: `?phase=Archived` lists the archive. `q` matches,
 case-insensitively, a substring of the name, server name, server ID,
-IPv4, IPv6, product, location, CPU model or description. `selector` is
-a Kubernetes label selector (`role=worker,env!=dev`); a bad one is
-`400`. `total` is the number of items.
+IPv4, IPv6, product, location, CPU model or description. `selector` is a
+Kubernetes label selector (`role=worker,env!=dev`); a bad one is `400`.
+`total` is the number of items.
 
 Items come in the UI's order: by namespace, then by server name,
 ignoring case, then by object name (`name`), so two servers of one name
@@ -742,11 +802,19 @@ Action:
 ```json
 {"action": "reboot", "force": false}
 {"action": "set-rdns", "params": {"ip": "192.0.2.17", "name": "mail.example.com"}}
+{"action": "accept", "params": {"note": "hardware RAID, both drives are there"}}
 ```
 
-`action` is one of `refresh`, `inspect`, `power-on`, `power-off`,
-`power-off-hard`, `reboot`, `reset`, `set-rdns`. `params` are the
-action's parameters, strings by name; only `set-rdns` takes any:
+`action` is one of `refresh`, `inspect`, `acquire`, `accept`,
+`power-on`, `power-off`, `power-off-hard`, `reboot`, `reset`,
+`set-rdns` ([what each does](hosts.md#what-each-action-does)). `params`
+are the action's parameters, strings by name; only `set-rdns` and
+`accept` take any. `accept` takes:
+
+- `note`: why the host is taken as it is, one line of 1 to 256 bytes;
+  spaces around it are dropped.
+
+`set-rdns` takes:
 
 - `ip`: one of the host's public addresses: its IPv4, an address of
   its IPv6 prefix, or another address its `reverseDNS` lists. The API
@@ -768,13 +836,14 @@ operation as `Pending`. Its `api.write` audit event has the `action`,
 not. A caller without `hosts.operate` is refused before the body is
 read: that event has only the method, path and status. It answers:
 
-- `403` for `set-rdns` when the caller lacks `hosts.update` in the
-  host's namespace, and with `force` when it lacks `hosts.force`,
+- `403` for `set-rdns` and `accept` when the caller lacks
+  `hosts.update` in the host's namespace, and with `force` when it lacks
+  `hosts.force`,
 - `422` for `params` the action does not take (any for an action other
-  than `set-rdns`, or other names than `ip` and `name`), a missing
+  than `set-rdns` and `accept`, or other names than theirs), a missing
   one, or one the action refuses (`params.name: "worker_1.example.com"
-  is no host name: ...`), and for an `ip` that is not one of the
-  host's public addresses,
+  is no host name: ...`), and for an `ip` that is not one of the host's
+  public addresses,
 
 - `409` when the host has an operation request that is not done yet
   (the annotation is there),
@@ -782,12 +851,15 @@ read: that event has only the method, path and status. It answers:
   (`... is cleaning up after <action>; wait for it`),
 - `409` when the host is archived,
 - `409` for a power action on a claimed host without `force`,
+- `409` for `accept` unless the host's acquisition is `waiting`,
+  `failed` or `ruledOut` (`... needs no accept: it is acquired`),
 - `409` when the host's account does not exist (`... is not there;
   nothing can run its operations`),
-- `422` for `inspect` when the account has no inspection, or an action
-  whose capability the account's provider lacks (`power` for the power
-  actions, `describe` for `refresh`, `rdns` for `set-rdns`); an account that has not synced
-  yet has no capabilities, and then the host controller checks,
+- `422` for `inspect` and `acquire` when the account has no inspection,
+  or an action whose capability the account's provider lacks (`power`
+  for the power actions, `describe` for `refresh`, `rdns` for
+  `set-rdns`); an account that has not synced yet has no capabilities,
+  and then the host controller checks,
 - `409` when the account is paused.
 
 Operation:
@@ -815,25 +887,26 @@ takes it up, then as the controller records it (`Running`, then
 too; one that is no valid request shows once the controller records
 it as `Failed`. The host's `status.lastOperation` in Kubernetes has a
 request only once the controller takes it up. A `refresh`, power or
-`set-rdns` operation that hits the provider's rate limit goes back to `Pending`
-and runs again 5 minutes later. An operation of several steps stays
+`set-rdns` operation that hits the provider's rate limit, or an
+`acquire` that has to ask the provider for the hardware, goes back to
+`Pending` and runs again 5 minutes later. An operation of several steps stays
 `Running` from its first step to its end, through its cleanup.
 
 `DELETE .../actions/{id}` cancels the operation of that ID: it removes
 the request from the annotation, with a patch locked to the host it
 read, after the action's own permission checks: `hosts.operate`, and
-`hosts.update` too for `set-rdns` (`403` otherwise). It does not need
-`hosts.force`, also for a request that had `force`. A request the controller holds `Pending` ends `Failed`
-(`cancelled: ...`); one it never took up is gone, and `lastOperation`
-shows the operation before it again. An operation of several steps
-stops after the step under way and runs its cleanup, then ends
-`Failed`. It answers `202` with the operation as it stood; `404` when
-the host has no request of that ID; `409` when that operation is
-cleaning up (`... its cleanup cannot be cancelled`), or is an operation
-of one step that runs (`<action> is running and runs to its end`). Its
-`api.write` audit event has the `id` and the `action`. Removing the
-annotation with kubectl does the same without meshi's permission
-checks.
+`hosts.update` too for `set-rdns` and `accept` (`403` otherwise). It
+does not need `hosts.force`, also for a request that had `force`. A
+request the controller holds `Pending` ends `Failed` (`cancelled: ...`);
+one it never took up is gone, and `lastOperation` shows the operation
+before it again. An operation of several steps stops after the step
+under way and runs its cleanup, then ends `Failed`. It answers `202`
+with the operation as it stood; `404` when the host has no request of
+that ID; `409` when that operation is cleaning up (`... its cleanup
+cannot be cancelled`), or is an operation of one step that runs
+(`<action> is running and runs to its end`). Its `api.write` audit event
+has the `id` and the `action`. Removing the annotation with kubectl does
+the same without meshi's permission checks.
 
 Deleting a host, or its account, is `409` while an operation of
 several steps is under way on the host, or requested of it, its
@@ -863,6 +936,11 @@ data: {"type": "DELETED", "object": Account}
 no-store` and `X-Accel-Buffering: no` (nginx passes it on unbuffered). The first event after connecting is
 `event: ready` with `data: {}`; clients refetch their lists then, so
 nothing between their last fetch and the stream is lost.
+
+An `account` event comes when the account changes, not when one of its
+hosts does: `acquisition.notAcquired` is the count at that moment, so a
+client that shows it reads the account again when a host's
+`acquisition.state` changes.
 
 A stream carries the events of the namespaces where the caller holds
 `inventory.read`. The credentials and the permissions are checked again

@@ -1,0 +1,224 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package apiserver
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/ofzhur/meshi/api/v1alpha1"
+)
+
+// HostAcquisition says whether acquisition keeps a host from being
+// Available (its Acquired condition).
+type HostAcquisition struct {
+	// State is notRequired, grandfathered, acquired or overridden for a
+	// host it does not keep; waiting, inProgress, failed or ruledOut for
+	// one it keeps Pending; "" for a host no sync has seen since meshi
+	// has acquisitions.
+	State string `json:"state"`
+	// Message says why.
+	Message string `json:"message"`
+}
+
+// AcquisitionRecord is the record of a host's acquisitions
+// (status.acquisition).
+type AcquisitionRecord struct {
+	// Expected is the hardware the provider names (memory and disks);
+	// null before a refresh or an acquisition read it.
+	Expected *Hardware `json:"expected"`
+	// Result is how the last acquisition that ended went: Acquired,
+	// RuledOut or Failed; "" without one.
+	Result      string     `json:"result"`
+	Message     string     `json:"message"`
+	OperationID string     `json:"operationID"`
+	By          string     `json:"by"`
+	At          *time.Time `json:"at"`
+	// Checks are those of the last acquisition that logged in.
+	Checks          []AcquisitionCheck `json:"checks"`
+	AcquiredAt      *time.Time         `json:"acquiredAt"`
+	FailedAt        *time.Time         `json:"failedAt"`
+	GrandfatheredAt *time.Time         `json:"grandfatheredAt"`
+	// Override is who last accepted the host as it is; null when nobody
+	// did.
+	Override *AcquisitionOverride `json:"override"`
+}
+
+// AcquisitionCheck is one check of an acquisition.
+type AcquisitionCheck struct {
+	// Name is diskHealth, diskCount or memory.
+	Name string `json:"name"`
+	// Result is passed, failed or notChecked.
+	Result  string `json:"result"`
+	Message string `json:"message"`
+}
+
+// AcquisitionOverride is a person's decision to take a host as it is.
+type AcquisitionOverride struct {
+	By   string     `json:"by"`
+	At   *time.Time `json:"at"`
+	Note string     `json:"note"`
+}
+
+// AccountAcquisition is an account's acquisition setting and how many of
+// its hosts it keeps from being Available.
+type AccountAcquisition struct {
+	Enabled bool `json:"enabled"`
+	// EnabledSince is when a sync first found it on and went through;
+	// null before that, and while it is off.
+	EnabledSince *time.Time `json:"enabledSince"`
+	// NotAcquired counts the account's hosts, neither archived nor
+	// Missing, that wait for an acquisition, are being acquired, failed
+	// it or are ruled out.
+	NotAcquired int `json:"notAcquired"`
+}
+
+// acquisitionInput is the acquisition setting in a request.
+type acquisitionInput struct {
+	Enabled *bool `json:"enabled"`
+}
+
+// checkAcquisition checks an acquisition setting a request gives.
+func checkAcquisition(p *problems, in Optional[acquisitionInput]) {
+	if in.HasValue() && in.Value.Enabled == nil {
+		p.add("acquisition.enabled", "must be true or false")
+	}
+}
+
+// spec is the setting as spec.acquisition has it, for a value that
+// checkAcquisition passed (Enabled is set); the callers handle null.
+func (in *acquisitionInput) spec() *v1alpha1.AcquisitionSpec {
+	return &v1alpha1.AcquisitionSpec{Enabled: *in.Enabled}
+}
+
+// onOff is an acquisition setting in the audit log.
+func onOff(spec *v1alpha1.AcquisitionSpec) string {
+	if spec != nil && spec.Enabled {
+		return "on"
+	}
+	return "off"
+}
+
+// acquisitionStates are the API's names of the Acquired condition's
+// reasons.
+var acquisitionStates = map[string]string{
+	v1alpha1.AcquiredNotRequired:   "notRequired",
+	v1alpha1.AcquiredGrandfathered: "grandfathered",
+	v1alpha1.AcquiredAcquired:      "acquired",
+	v1alpha1.AcquiredOverridden:    "overridden",
+	v1alpha1.AcquiredWaiting:       "waiting",
+	v1alpha1.AcquiredInProgress:    "inProgress",
+	v1alpha1.AcquiredFailed:        "failed",
+	v1alpha1.AcquiredRuledOut:      "ruledOut",
+}
+
+// notAcquiredStates are the states that keep a host Pending, as the
+// summary counts them.
+var notAcquiredStates = []string{"waiting", "inProgress", "failed", "ruledOut"}
+
+// newHostAcquisition converts a host's Acquired condition.
+func newHostAcquisition(h *v1alpha1.MeshiHost) HostAcquisition {
+	c := v1alpha1.AcquiredCondition(h)
+	if c == nil {
+		return HostAcquisition{}
+	}
+	return HostAcquisition{State: acquisitionStates[c.Reason], Message: c.Message}
+}
+
+// newAcquisitionRecord converts a host's status.acquisition; nil without
+// one.
+func newAcquisitionRecord(a *v1alpha1.HostAcquisition) *AcquisitionRecord {
+	if a == nil {
+		return nil
+	}
+	out := &AcquisitionRecord{
+		Expected:        newHardware(a.Expected),
+		Result:          a.Result,
+		Message:         a.Message,
+		OperationID:     a.OperationID,
+		By:              a.By,
+		At:              timePtr(a.At),
+		Checks:          make([]AcquisitionCheck, 0, len(a.Checks)),
+		AcquiredAt:      timePtr(a.AcquiredAt),
+		FailedAt:        timePtr(a.FailedAt),
+		GrandfatheredAt: timePtr(a.GrandfatheredAt),
+	}
+	for _, c := range a.Checks {
+		out.Checks = append(out.Checks, AcquisitionCheck{Name: c.Name, Result: c.Result, Message: c.Message})
+	}
+	if o := a.Override; o != nil {
+		out.Override = &AcquisitionOverride{By: o.By, At: timePtr(&o.At), Note: o.Note}
+	}
+	return out
+}
+
+// newAccountAcquisition converts an account's acquisition, without the
+// count of its hosts; nil when the account does not set it.
+func newAccountAcquisition(a *v1alpha1.MeshiAccount) *AccountAcquisition {
+	if a.Spec.Acquisition == nil {
+		return nil
+	}
+	out := &AccountAcquisition{Enabled: a.Spec.Acquisition.Enabled}
+	if st := a.Status.Acquisition; st != nil && out.Enabled {
+		out.EnabledSince = timePtr(st.EnabledSince)
+	}
+	return out
+}
+
+// countsNotAcquired says whether a host counts as one its acquisition
+// keeps from being Available: archived and Missing hosts are kept by
+// something else.
+func countsNotAcquired(h *v1alpha1.MeshiHost) bool {
+	if !v1alpha1.AwaitsAcquisition(h) {
+		return false
+	}
+	phase := v1alpha1.ComputePhase(h)
+	return phase != v1alpha1.HostArchived && phase != v1alpha1.HostMissing
+}
+
+// notAcquired counts the hosts their acquisition keeps from being
+// Available, by account.
+func notAcquired(hosts []v1alpha1.MeshiHost) map[types.NamespacedName]int {
+	out := map[types.NamespacedName]int{}
+	for i := range hosts {
+		if h := &hosts[i]; countsNotAcquired(h) {
+			out[types.NamespacedName{Namespace: h.Namespace, Name: h.Spec.AccountRef.Name}]++
+		}
+	}
+	return out
+}
+
+// accountAnswer is an account as the API answers it: NewAccount, with the
+// hosts its acquisition keeps from being Available counted from the
+// cache.
+func (s *Server) accountAnswer(ctx context.Context, a *v1alpha1.MeshiAccount) (Account, error) {
+	out := NewAccount(a, s.opts.DefaultSyncInterval)
+	if out.Acquisition == nil {
+		return out, nil
+	}
+	var hosts v1alpha1.MeshiHostList
+	// read only, and an account may have many hosts
+	if err := s.opts.Client.List(ctx, &hosts, client.InNamespace(a.Namespace), client.UnsafeDisableDeepCopy); err != nil {
+		return Account{}, fmt.Errorf("listing the meshihosts of %s: %w", accountRef(a.Namespace, a.Name), err)
+	}
+	out.Acquisition.NotAcquired = notAcquired(hosts.Items)[client.ObjectKeyFromObject(a)]
+	return out, nil
+}
+
+// checkAcquisitionAction refuses an acquire of a host whose account has
+// nothing to log in with, and an accept of a host that needs none.
+func checkAcquisitionAction(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, action string) error {
+	switch {
+	case action == v1alpha1.ActionAcquire && acct.Spec.Inspection == nil:
+		return errInvalid("action: acquire needs inspection settings (a key or a password for SSH) on %s", accountRef(acct.Namespace, acct.Name))
+	case action == v1alpha1.ActionAccept && !v1alpha1.Acceptable(h):
+		return errConflict("%s needs no accept: %s", hostRef(h.Namespace, h.Name), v1alpha1.AcquisitionState(h))
+	}
+	return nil
+}

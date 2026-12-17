@@ -140,6 +140,9 @@ type Options struct {
 	// DefaultSyncInterval is an account's sync interval when it sets
 	// none (15m).
 	DefaultSyncInterval time.Duration
+	// AcquisitionForNewAccounts is the acquisition setting of an account
+	// created without one.
+	AcquisitionForNewAccounts bool
 	// UI holds the web UI's build (index.html, assets/); nil serves a
 	// page saying the UI was not built.
 	UI fs.FS

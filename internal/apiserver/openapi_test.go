@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	authv1alpha1 "github.com/ofzhur/meshi/api/auth/v1alpha1"
+	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/auth/authz"
 	"github.com/ofzhur/meshi/internal/auth/config"
 	"github.com/ofzhur/meshi/internal/auth/httpauth"
@@ -282,7 +283,7 @@ func permissionNames() []string {
 
 func TestOpenAPISchemas(t *testing.T) {
 	doc, raw := loadOpenAPI(t)
-	for _, name := range []string{"Host", "HostDetail", "Hardware", "Disk", "HostDMI", "HostBMC", "Account", "AccountSSH", "AccountCreate", "AccountPatch", "HostPatch", "PriceInput", "Price", "HostArchive", "HistoryEntry", "ArchiveRequest", "Action", "SetRDNSParams", "PTRRecord", "Operation", "Summary", "HostCounts", "Info", "InfoAuth", "PrincipalInfo", "ProviderType", "Error"} {
+	for _, name := range []string{"Host", "HostDetail", "Hardware", "Disk", "HostDMI", "HostBMC", "Account", "AccountSSH", "AccountCreate", "AccountPatch", "HostPatch", "PriceInput", "Price", "HostArchive", "HistoryEntry", "ArchiveRequest", "Action", "SetRDNSParams", "AcceptParams", "HostAcquisition", "AcquisitionRecord", "AccountAcquisition", "AcquisitionInput", "PTRRecord", "Operation", "Summary", "HostCounts", "Info", "InfoAuth", "PrincipalInfo", "ProviderType", "Error"} {
 		if doc.Components.Schemas[name] == nil {
 			t.Errorf("schema %s is missing", name)
 		}
@@ -375,6 +376,29 @@ func TestOpenAPISchemas(t *testing.T) {
 	if props, got := schemaProperties(t, raw, "AccountSSH"), jsonFields(t, AccountSSH{}); !slices.Equal(sorted(props), sorted(got)) {
 		t.Errorf("schema AccountSSH names %v, the API sends %v", props, got)
 	}
+	// So are a host's and an account's acquisition.
+	for name, v := range map[string]any{
+		"HostAcquisition":     HostAcquisition{},
+		"AcquisitionRecord":   AcquisitionRecord{},
+		"AcquisitionCheck":    AcquisitionCheck{},
+		"AcquisitionOverride": AcquisitionOverride{},
+		"AccountAcquisition":  AccountAcquisition{},
+	} {
+		if props, got := schemaProperties(t, raw, name), jsonFields(t, v); !slices.Equal(sorted(props), sorted(got)) {
+			t.Errorf("schema %s names %v, the API sends %v", name, props, got)
+		}
+	}
+	// The document names the states, the actions and the checks' results.
+	states := []string{""}
+	for _, s := range acquisitionStates {
+		states = append(states, s)
+	}
+	if got := enumOf(t, raw, "components", "schemas", "HostAcquisition", "properties", "state"); !slices.Equal(sorted(got), sorted(states)) {
+		t.Errorf("openapi.yaml names the acquisition states %v, the API %v", got, states)
+	}
+	if got := enumOf(t, raw, "components", "schemas", "ActionName"); !slices.Equal(got, v1alpha1.Actions) {
+		t.Errorf("openapi.yaml names the actions %v, the API takes %v", got, v1alpha1.Actions)
+	}
 	// The bodies the API reads, field for field in both directions: a
 	// field the document names and the API refuses is as wrong as one
 	// the API takes and the document leaves out.
@@ -386,6 +410,8 @@ func TestOpenAPISchemas(t *testing.T) {
 		"AccountCreate":   accountCreate{},
 		"AccountPatch":    accountPatch{},
 		"InspectionInput": inspectionInput{},
+
+		"AcquisitionInput": acquisitionInput{},
 	} {
 		props := schemaProperties(t, raw, name)
 		got := jsonFields(t, v)

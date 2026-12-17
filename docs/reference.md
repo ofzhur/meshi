@@ -105,6 +105,8 @@ spec:
     user: root
     port: 22
     auto: false
+  acquisition:
+    enabled: true
 status:
   observedGeneration: 1
   lastSyncTime: "2026-12-12T10:00:03Z"
@@ -117,6 +119,8 @@ status:
     fingerprintSHA256: SHA256:Go0Lc+ji1AhDLyaxkv1CW6wioG6Sn60JT7bz69XSoCE
     fingerprintMD5: 0f:d0:d5:3a:30:3c:ac:6a:46:03:3e:bd:d6:3d:ed:16
     generated: true
+  acquisition:
+    enabledSince: "2026-12-10T08:30:04Z"
   # conditions: Ready and Synced, see below
 ```
 
@@ -131,6 +135,7 @@ status:
 | `description` | string | `""` | at most 1024 characters, in Kubernetes and the API; characters, not bytes (`é` is one) | Free text for the operators. |
 | `hostLabels` | map | | at most 64 entries. Kubernetes refuses keys under `meshi.zhurko.de` ([reserved keys](#reserved-keys)): `keys under meshi.zhurko.de are meshi's own`; keys that are no label keys (an optional lower-case DNS subdomain and `/`, then a name of at most 63 characters); and values longer than 63 characters. The API refuses all of these, more than 64 entries included, with a `422` naming the problem. A value with characters a label value may not hold (`has space`) passes kubectl, but the API refuses it and the sync worker does not apply it. | Labels the sync worker puts on every host of the account, for host selectors. A key removed from the map, or whose value is no longer a valid label value, is removed from the hosts at the next sync; a host's own label with the same key is overwritten. |
 | `inspection` | [InspectionSpec](#inspectionspec) | none: no SSH inspection | | Lets meshi log in to the account's servers over SSH with a key, a password or both and read their hardware with read-only commands. Hosts are inspected on request, and by themselves when `auto` is set. |
+| `acquisition` | [AcquisitionSpec](#acquisitionspec) | none: off | | Whether meshi looks at each server before its host is `Available` ([acquisition](accounts.md#acquisition)). |
 
 ### InspectionSpec
 
@@ -145,11 +150,23 @@ well](accounts.md#a-password-instead-of-a-key-or-as-well)).
 | Field | Type | Default | Validation | Description |
 |---|---|---|---|---|
 | `sshKeyRef` | [SecretReference](#secretreference) | none: no key | `sshKeyRef` or `passwordRef` required | A Secret in the account's namespace holding the private key under `ssh-privatekey` ([SSH key Secret](#ssh-key-secret)). |
-| `passwordRef` | [SecretReference](#secretreference) | none: no password | `sshKeyRef` or `passwordRef` required | A Secret in the account's namespace holding the login password under `password` ([SSH password Secret](#ssh-password-secret)). meshi sends it only to a server whose host key an inspection has recorded (`status.inspection.hostKey` of its host), unless `passwordToNewHostKey` is set. |
-| `passwordToNewHostKey` | boolean | `false` | | Send the password also to a server whose host key no inspection has recorded yet, trusting the first key it presents (and recording it). A risk: someone between meshi and the server at that first connection gets the password. Off, such a server gets no password: meshi tries the key alone, or, with a password only, does not connect (`HostKeyUnknown`). |
+| `passwordRef` | [SecretReference](#secretreference) | none: no password | `sshKeyRef` or `passwordRef` required | A Secret in the account's namespace holding the login password under `password` ([SSH password Secret](#ssh-password-secret)). meshi sends it only to a server whose host key an inspection or an acquisition has recorded (`status.inspection.hostKey` of its host), unless `passwordToNewHostKey` is set. |
+| `passwordToNewHostKey` | boolean | `false` | | Send the password also to a server whose host key meshi has not recorded yet, trusting the first key it presents (and recording it). A risk: someone between meshi and the server at that first connection gets the password. Off, such a server gets no password: meshi tries the key alone, or, with a password only, does not connect (`HostKeyUnknown`). |
 | `user` | string | `root` | the API takes at most 64 characters without spaces | The login name. |
 | `port` | integer | `22` | 1 to 65535 | The SSH port. |
-| `auto` | boolean | `false` | | Inspect, without being asked, every host of the account that is listed, on, has an IPv4 address, has had its details read, has no hardware from an inspection yet, is not archived, is not claimed and has no operation request. The account's syncs ask for these inspections. A host whose last inspection failed is tried again after an hour. |
+| `auto` | boolean | `false` | | Inspect, without being asked, every host of the account that is listed, on, has an IPv4 address, has had its details read, has no hardware from an inspection yet, is not archived, is not claimed, is not kept `Pending` by its acquisition and has no operation request. The account's syncs ask for these inspections. A host whose last inspection failed is tried again after an hour. Acquisitions do not depend on it. |
+
+### AcquisitionSpec
+
+`spec.acquisition` of a `MeshiAccount`. Accounts created through the
+API or in the UI get `enabled: true` unless the request says otherwise
+(`--acquisition-for-new-accounts`); an account written with kubectl, in
+git or in the chart's values has what it says, and without the field
+acquisition is off.
+
+| Field | Type | Default | Validation | Description |
+|---|---|---|---|---|
+| `enabled` | boolean | `false` | | Have meshi log in to each host of the account over SSH, with the settings of `spec.inspection`, read its hardware and the health of its disks (read-only commands) and compare it with what the provider says, before the host is `Available`. Hosts that are `Available` when it is turned on stay so; the others wait. Off: a host is `Available` once its details were read. |
 
 ### MeshiAccount status
 
@@ -164,6 +181,7 @@ well](accounts.md#a-password-instead-of-a-key-or-as-well)).
 | `hosts` | integer | The number of servers the last successful listing found. |
 | `capabilities` | list of strings | What ump says the account's provider can do: `inventory`, `describe`, `rename`, `rdns`, `power`, `rescue`, `hardware`. meshi checks `describe` before a `refresh`, `power` before a power action and `rdns` before a `set-rdns`, and reads the reverse DNS at a `refresh` only with `rdns`. |
 | `ssh` | [AccountSSH](#accountssh) | The public half of the key `spec.inspection.sshKeyRef` names, or why meshi cannot use it. Absent without `sshKeyRef`. |
+| `acquisition` | object | `enabledSince` (time): when a sync first found acquisition on and brought every listed host in line with it; from then on a host without an acquisition waits for one. Absent while acquisition is off, and until such a sync went through. |
 
 ### AccountSSH
 
@@ -318,6 +336,15 @@ status:
   firstSeen: "2026-12-01T09:00:02Z"
   lastSeen: "2026-12-12T10:00:02Z"
   detailsUpdated: "2026-12-01T09:00:07Z"
+  acquisition:
+    expected:
+      source: api
+      memory: 8Gi
+      disks:
+      - size: 160G
+        type: nvme
+      collectedAt: "2026-12-01T09:00:07Z"
+    grandfatheredAt: "2026-12-10T08:30:04Z"
   lastOperation:
     id: 6f1c0f3e9b2a4d1e
     action: reboot
@@ -334,7 +361,7 @@ status:
     message: account cloud-main lists server 100001
     lastTransitionTime: "2026-12-01T09:00:02Z"
     observedGeneration: 1
-  # ... and Described; see MeshiHost conditions
+  # ... Described and Acquired; see MeshiHost conditions
   observedGeneration: 1
 ```
 
@@ -378,10 +405,11 @@ rest is the operators' and, in step 2, the provisioning controller's.
 | `details` | list of [DetailSection](#detailsection) | The provider's facts of the server (ump's describe), by section, for display. Read by `refresh`. |
 | `firstSeen` | time | When a listing first had the server. Its date (UTC) is the host's "since" unless `spec.since` is set. |
 | `lastSeen` | time | When a listing last had the server. |
-| `detailsUpdated` | time | When `details` and the provider's hardware were last read. Unset until the first `refresh` succeeds; the host is `Pending` until then. |
+| `detailsUpdated` | time | When `details` and the provider's hardware were last read. Unset until the first `refresh` succeeds; the host is `Pending` until then, and longer when its account's acquisition is on. |
 | `lastOperation` | [OperationStatus](#operationstatus) | The last operation asked of the host and how it went. |
 | `inspection` | [InspectionStatus](#inspectionstatus) | The state of the SSH inspection; unset before the first one. |
-| `conditions` | list of [Condition](#conditions) | `Listed`, `Described`, `Inspected`; one per type. |
+| `acquisition` | [HostAcquisition](#hostacquisition) | The record of the host's acquisitions. The condition `Acquired` says what holds now. |
+| `conditions` | list of [Condition](#conditions) | `Listed`, `Described`, `Inspected`, `Acquired`; one per type. |
 | `history` | list of [HistoryEntry](#historyentry) | The host's life, oldest first: at most 100 entries; the oldest go first. Only meshi's controllers write it. |
 | `observedGeneration` | integer (int64) | The generation of the spec the status is about. |
 
@@ -480,9 +508,10 @@ The API keeps `price` and `since` in step when you correct
 One entry of `status.history`. The sync worker and the host controller
 append them; nobody else writes the history. meshi's own successful
 refreshes and inspections leave no entry, so that they do not crowd out
-the rest. Nor does a failure of meshi's own refresh or inspection
-right after a failure of the same action asked by meshi: a run of them
-keeps its first entry, even when the message changes;
+the rest, nor does an acquisition of its own that it found no longer
+due. Nor does a failure of meshi's own refresh, inspection or
+acquisition right after a failure of the same action asked by meshi: a
+run of them keeps its first entry, even when the message changes;
 `status.lastOperation` (and the condition and event) have the latest.
 
 | Field | Type | Description |
@@ -494,7 +523,7 @@ keeps its first entry, even when the message changes;
 | `state` | string | How the operation ended, `Succeeded` or `Failed`: `Operation` entries. At most 32 characters. |
 | `operationID` | string | The operation request's ID: `Operation` entries. At most 64 characters. |
 | `by` | string | Who asked for the operation, or who archived the host. At most 256 characters. |
-| `message` | string | The operation's message (its first 256 characters), or the reason the host was archived. At most 1024 characters. |
+| `message` | string | The operation's message (its first 512 bytes), or the reason the host was archived. At most 1024 characters. |
 
 | Type | Written by | When |
 |---|---|---|
@@ -515,15 +544,15 @@ the change.
 
 | Field | Type | Validation | Description |
 |---|---|---|---|
-| `source` | string | required; `catalog`, `api` or `ssh` | Where the facts come from: the provider's product catalog (Hetzner Robot), the provider's API (Hetzner Cloud) or an SSH inspection. `ssh` ranks over `api` over `catalog`: a `refresh` never replaces facts of a higher source, an inspection replaces any. |
+| `source` | string | required; `catalog`, `api` or `ssh` | Where the facts come from: the provider's product catalog (Hetzner Robot), the provider's API (Hetzner Cloud) or an SSH login (an inspection or an acquisition). `ssh` ranks over `api` over `catalog`: a `refresh` never replaces facts of a higher source, an inspection or an acquisition replaces any. |
 | `arch` | string | | `amd64` or `arm64`. |
 | `cpu` | [HostCPU](#hostcpu) | | The processor. |
 | `memory` | quantity | | The RAM, in 1024-based units: `64Gi`. |
 | `disks` | list of [HostDisk](#hostdisk) | | The local disks. |
-| `nics` | list of [HostNIC](#hostnic) | | The physical network interfaces; from an inspection only. |
+| `nics` | list of [HostNIC](#hostnic) | | The physical network interfaces; from an inspection or an acquisition only. |
 | `description` | list of strings | | The provider's text the facts were read from: the product's description lines (`64 GB DDR4 RAM`), the server type's description. |
-| `dmi` | [HostDMI](#hostdmi) | | What the firmware says of the machine; from an inspection only. |
-| `firmware` | string | `uefi` or `bios` | How the server booted: `uefi` when `/sys/firmware/efi` exists, else `bios`; from an inspection only. |
+| `dmi` | [HostDMI](#hostdmi) | | What the firmware says of the machine; from an inspection or an acquisition only. |
+| `firmware` | string | `uefi` or `bios` | How the server booted: `uefi` when `/sys/firmware/efi` exists, else `bios`; from an inspection or an acquisition only. |
 | `bmc` | [HostBMC](#hostbmc) | | The server's baseboard management controller (IPMI), as an acquisition found it. An inspection leaves it empty: it runs no `ipmitool`. |
 | `collectedAt` | time | | When the facts were read. |
 
@@ -619,8 +648,8 @@ A DetailField:
 | Field | Type | Validation | Description |
 |---|---|---|---|
 | `id` | string | required | The operation request's ID. |
-| `action` | string | required | `refresh`, `inspect`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset` or `set-rdns`. |
-| `state` | string | required; `Pending`, `Running`, `Succeeded` or `Failed` | Where the operation is. `Pending`: not started, or put back: it waits while the account is paused, and a `refresh`, power or `set-rdns` operation that hit the provider's rate limit runs again 5 minutes later; the message says which. `Running`: running; an operation of several steps stays `Running` from its first step to its end, between its steps, while a step waits (also for the rate limit) and through its cleanup. `Succeeded`, `Failed`: done; `Failed` also for a request that was cancelled (`cancelled: ...`) or interrupted (`interrupted: ...`, see [the operation annotation](#meshizhurkodeoperation)), and for an operation of several steps that cleaned up. |
+| `action` | string | required | `refresh`, `inspect`, `acquire`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset` or `set-rdns`. |
+| `state` | string | required; `Pending`, `Running`, `Succeeded` or `Failed` | Where the operation is. `Pending`: not started, or put back: it waits while the account is paused (but an `acquire` meshi asked for by itself ends, `skipped: the account is paused`), and a `refresh`, power or `set-rdns` operation that hit the provider's rate limit (or an `acquire` that had to ask the provider for the hardware) runs again 5 minutes later; the message says which. `Running`: running; an operation of several steps stays `Running` from its first step to its end, between its steps, while a step waits (also for the rate limit) and through its cleanup. `Succeeded`, `Failed`: done; `Failed` also for a request that was cancelled (`cancelled: ...`) or interrupted (`interrupted: ...`, see [the operation annotation](#meshizhurkodeoperation)), and for an operation of several steps that cleaned up. |
 | `message` | string | | What happened; the error when it failed. |
 | `requestedBy` | string | | Who asked: the name of the person or token that asked through the API (`user:alice`, `user:github-octocat`, `token:admin`, `proxy:alice@example.com` in auth mode `none` behind a proxy that names people, `anonymous` without one), `meshi` for the requests meshi makes by itself, or the note of a request written with kubectl. Hosts operated before this version show the role alone (`admin`). |
 | `requestedAt` | time | | When it was asked for. |
@@ -649,13 +678,44 @@ come.
 
 ### InspectionStatus
 
-`status.inspection`.
+`status.inspection`. An acquisition logs in as an inspection does, and
+writes it too.
 
 | Field | Type | Description |
 |---|---|---|
 | `hostKey` | string | The SHA256 fingerprint of the SSH host key the first inspection saw (`SHA256:...`; of a host certificate, the certificate's key, so a renewed certificate is the same server). Later inspections refuse a server that answers with another key. Hosts recorded before meshi pinned a certificate by its key get one `HostKeyMismatch`; clear the field once. |
-| `lastInspected` | time | When an inspection last went through. |
-| `lastError` | string | The error of the last inspection; empty when it went through. |
+| `lastInspected` | time | When an inspection or an acquisition's login last went through. |
+| `lastError` | string | The error of the last inspection or acquisition's login; empty when it went through. |
+
+### HostAcquisition
+
+`status.acquisition`: what the provider says the server has, how the
+last acquisition ended, and who accepted the host without one. It stays
+when the account's acquisition is turned off; the condition `Acquired`
+says what holds now. [Hosts](hosts.md#acquisition) has the checks and
+what to do.
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `expected` | [HostHardware](#hosthardware) | | What the provider's catalog or API says the server has: `source`, `memory`, `disks` and `collectedAt` only, never mixed with what a login found. Every `refresh` whose provider knows the hardware writes it. |
+| `result` | string | `Acquired`, `RuledOut` or `Failed` | How the last acquisition that ended went. |
+| `message` | string | at most 1024 characters | Why. |
+| `operationID` | string | at most 64 characters | The ID of its operation request. |
+| `by` | string | at most 256 characters | Who asked for it; `meshi` for meshi's own. |
+| `at` | time | | When it ended. |
+| `checks` | list of [AcquisitionCheck](#acquisitioncheck) | at most 32, one per name | The checks of the last acquisition that logged in. |
+| `acquiredAt` | time | | When an acquisition last found the host in order. |
+| `failedAt` | time | | When an acquisition last failed; meshi tries again by itself an hour later. |
+| `grandfatheredAt` | time | | When the host stayed `Available` as the account's acquisition was turned on. |
+| `override` | object | | Who last accepted the host as it is: `by`, `at` (time, required) and `note` (why, at most 256 characters). |
+
+#### AcquisitionCheck
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `name` | string | required; a lower-case letter, then letters and digits, at most 32 characters | What was checked: `diskHealth`, `diskCount` or `memory`. Later releases may add checks. |
+| `result` | string | required; `passed`, `failed` or `notChecked` | `notChecked` when the server or the provider did not say enough. A host is ruled out only by a check that failed. |
+| `message` | string | at most 1024 characters | What was found and what was expected: `the server has 1 disk, the provider names 2`. |
 
 ### MeshiHost conditions
 
@@ -665,15 +725,25 @@ come.
 | `Listed` | `False` | `NotListed` | it did not; the phase is `Missing` |
 | `Described` | `True` | `Described` | a `refresh` read the provider's details; the message says what it read |
 | `Described` | `False` | `DescribeFailed` | the refresh of a host that was never described failed; the message has the error. A later failed refresh leaves the condition `True` and shows only in `status.lastOperation`. |
-| `Inspected` | `True` | `Inspected` | an SSH inspection went through; the message sums up the hardware |
-| `Inspected` | `False` | `InspectionFailed` | an inspection failed; the message and `status.inspection.lastError` have the error |
+| `Inspected` | `True` | `Inspected` | an SSH inspection, or the login of an acquisition, went through; the message sums up the hardware |
+| `Inspected` | `False` | `InspectionFailed` | it failed; the message and `status.inspection.lastError` have the error |
 | `Inspected` | `False` | `HostKeyMismatch` | the server answered with another SSH host key than the recorded one; meshi offered it neither the key nor the password |
 | `Inspected` | `False` | `HostKeyUnknown` | the account has a password only, the host has no recorded host key, and the account's `inspection.passwordToNewHostKey` is off: meshi did not connect |
 | `Inspected` | `False` | `LoginRefused` | the server let meshi in by none of its ways: it refused the key, the password or both, or takes none of them; the message names the ways tried, never the password |
 | `Inspected` | `False` | `SecretNotAllowed` | the account's `inspection.sshKeyRef` or `inspection.passwordRef` names a Secret meshi writes for itself, or `inspection.passwordRef` names a Secret that an account of the namespace uses as its credentials (`credentialsRef`), whose password meshi does not send over SSH; it is not read |
+| `Acquired` | `True` | `NotRequired` | the account's acquisition is off |
+| `Acquired` | `True` | `Grandfathered` | the host was `Available` when the account's acquisition was turned on; the message adds `ruled out before: ...` when an earlier acquisition ruled it out |
+| `Acquired` | `True` | `Acquired` | an acquisition logged in and no check failed; the message says what could not be checked |
+| `Acquired` | `True` | `Overridden` | a person accepted the host (`accept`); the message has who and the note |
+| `Acquired` | `False` | `Waiting` | no acquisition has ended yet; the message says what the host waits for |
+| `Acquired` | `False` | `InProgress` | an `acquire` runs |
+| `Acquired` | `False` | `Failed` | the last `acquire` ended before it could say anything of the server: an error, its time limit, an interruption, a cancel. The message is the operation's |
+| `Acquired` | `False` | `RuledOut` | the last `acquire` found something wrong; the message names what was found and what was expected |
 
 A condition appears once it applies: a host that was never inspected
-has no `Inspected` condition.
+has no `Inspected` condition. `Acquired` appears with the first sync
+that lists the host; a host without it counts as one whose account's
+acquisition is off.
 
 ### Phase
 
@@ -686,7 +756,7 @@ that applies:
 | `Missing` | condition `Listed` is `False` |
 | `Claimed` | `spec.consumerRef` is set |
 | `Maintenance` | `spec.maintenance` is `true` |
-| `Pending` | `status.detailsUpdated` is unset: the details were never read |
+| `Pending` | `status.detailsUpdated` is unset: the details were never read; or condition `Acquired` is `False` |
 | `Available` | otherwise |
 
 meshi writes it whenever it updates the host's status and whenever the
@@ -1222,11 +1292,11 @@ Values are made fit for labels: characters a label value may not hold
 cut to 63 characters, and leading and trailing `-`, `_` and `.` are
 dropped. A label whose value is not known is left out.
 `meshi.zhurko.de/arch` comes from the listing where the provider states
-the architecture (Hetzner Cloud, Robot's RX line), else from the
-host's hardware facts: the host controller sets it when a refresh or an
-inspection finds the architecture and the host has none, so a Robot
-host gets it with its first refresh, or with its first inspection when
-its product is not in Robot's catalog.
+the architecture (Hetzner Cloud, Robot's RX line), else from the host's
+hardware facts: the host controller sets it when a refresh, an
+inspection or an acquisition finds the architecture and the host has
+none, so a Robot host gets it with its first refresh, or with its first
+inspection when its product is not in Robot's catalog.
 
 ### Labels of Secrets the API creates
 
@@ -1294,16 +1364,17 @@ request in JSON:
 ```json
 {"id": "6f1c0f3e9b2a4d1e", "action": "reboot", "requestedBy": "token:admin", "requestedAt": "2026-12-12T10:01:00Z", "force": false}
 {"id": "0a9e7c41d2b35f68", "action": "set-rdns", "requestedBy": "user:alice", "requestedAt": "2026-12-12T10:05:00Z", "params": {"ip": "192.0.2.17", "name": "mail.example.com"}}
+{"id": "5d2b8f60c3a94e17", "action": "accept", "requestedBy": "user:alice", "requestedAt": "2026-12-12T10:07:00Z", "params": {"note": "hardware RAID, both drives are there"}}
 ```
 
 | Field | Type | Validation | Description |
 |---|---|---|---|
 | `id` | string | required, not empty | Identifies the request; a new request needs a new ID. The API uses 16 random hexadecimal digits. |
-| `action` | string | required; `refresh`, `inspect`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset` or `set-rdns` | The operation. |
+| `action` | string | required; `refresh`, `inspect`, `acquire`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset` or `set-rdns` | The operation. |
 | `requestedBy` | string | | Who asked. |
 | `requestedAt` | time | RFC 3339 when given | When. |
 | `force` | boolean | | Lets a power action through on a `Claimed` host. |
-| `params` | map of strings | at most 16; names of a lower-case letter, then letters and digits, at most 32 characters; values of at most 256 bytes of text without control characters; only those the action takes | The action's parameters. Only `set-rdns` takes any: `ip`, one of the host's public addresses, and `name`, a fully qualified host name (one trailing dot is dropped), or `""` to remove the entry; both are required. Never a secret: anyone who reads the host reads them, and the API records them in its audit log and log. A meshi older than this field ignores it. |
+| `params` | map of strings | at most 16; names of a lower-case letter, then letters and digits, at most 32 characters; values of at most 256 bytes of text without control characters; only those the action takes | The action's parameters. `set-rdns` takes `ip`, one of the host's public addresses, and `name`, a fully qualified host name (one trailing dot is dropped), or `""` to remove the entry; both are required. `accept` takes `note`, required: why the host is taken as it is, 1 to 256 bytes, spaces around it dropped. No other action takes any. Never a secret: anyone who reads the host reads them, and the API records them in its audit log and log. A meshi older than this field ignores it. |
 
 The actions, what each needs and whether it runs again after an
 interruption:
@@ -1312,6 +1383,8 @@ interruption:
 |---|---|---|---|---|
 | `refresh` | `hosts.operate` | `describe` | | yes |
 | `inspect` | `hosts.operate` | | | yes |
+| `acquire` | `hosts.operate` | | | yes |
+| `accept` | `hosts.operate` and `hosts.update` | | `note` | yes |
 | `power-on`, `power-off`, `power-off-hard` | `hosts.operate` | `power` | | yes |
 | `reboot`, `reset` | `hosts.operate` | `power` | | no |
 | `set-rdns` | `hosts.operate` and `hosts.update` | `rdns` | `ip`, `name` | yes |
@@ -1319,7 +1392,8 @@ interruption:
 The permissions are the API's. A request written with kubectl bypasses
 meshi's authorization: whoever may patch the host in Kubernetes may
 ask for any action. The host controller checks the action, its
-parameters, the address of a `set-rdns` and the capability.
+parameters, the address of a `set-rdns`, whether an `accept` has
+anything to accept, and the capability.
 
 The host controller runs the request, records it in
 `status.lastOperation` and removes the annotation. Until the controller
@@ -1337,12 +1411,13 @@ While a request waits (`Pending`: a paused account, a rate limit) the
 annotation stays. If meshi stops while an operation runs (a rolling
 upgrade, a lost leader lease, a crash), or cannot record how it went,
 the annotation stays too, and the request is taken up again: `refresh`,
-`inspect`, `power-on`, `power-off`, `power-off-hard` and `set-rdns` run
-again; every other action is not sent again. A `reboot` or `reset`,
-which may already have reached the provider, ends `Failed` with `interrupted: meshi stopped or
-lost its connection to the API server while the reboot ran, after it
-may have reached the provider; check the server and ask again if it is
-still needed` (`startedAt` kept), and the annotation is removed.
+`inspect`, `acquire`, `accept`, `power-on`, `power-off`,
+`power-off-hard` and `set-rdns` run again; every other action is not
+sent again. A `reboot` or `reset`, which may already have reached the
+provider, ends `Failed` with `interrupted: meshi stopped or lost its
+connection to the API server while the reboot ran, after it may have
+reached the provider; check the server and ask again if it is still
+needed` (`startedAt` kept), and the annotation is removed.
 
 An operation of several steps keeps its annotation until it ends, and
 records each step in `status.lastOperation` before the step does
@@ -1673,7 +1748,9 @@ values ([the chart](helm.md#the-deployment)); `extraArgs` adds more.
 | `--default-namespace` | `default`, or the first of `--watch-namespaces` | the namespace of meshi's accounts and hosts: new accounts that name none go there |
 | `--multi-namespace` | `false` | show namespaces in the UI even while accounts and hosts are in one. Without it, the UI shows them once `--watch-namespaces` names several, or once the accounts and hosts a person may read are in several namespaces. `GET /api/v1/info` reports the result per person as `multiNamespace`. Changes no permission |
 | `--default-sync-interval` | `15m` | the sync interval of accounts that set none; at least `1m` |
-| `--max-concurrent-operations` | `4` | host operation steps that run at once |
+| `--max-concurrent-operations` | `4` | host operation steps that run at once. The acquisitions meshi asks for by itself take one fewer of them, all accounts together (at least 1), so that a person's request finds a worker |
+| `--max-automatic-operations-per-account` | `2` | hosts of an account meshi acquires by itself at once; at least `1` ([acquisition](accounts.md#acquisition)) |
+| `--acquisition-for-new-accounts` | `true` | accounts created through the API or in the UI that do not say have their hosts acquired before they are `Available` |
 | `--auth-mode` | `token` | `token`, or `none` (every request is an admin's; only behind an authenticating proxy) |
 | `--tokens-dir` | `/etc/meshi/tokens` | the directory of the shared token files `admin` and `viewer` (auth mode `token`); empty with `--auth-config`: no shared tokens |
 | `--auth-config` | none | the path of [`auth.yaml`](#authyaml); none: shared tokens only. A directory is refused; a missing file means shared tokens only until it appears |
@@ -1763,9 +1840,9 @@ and no `requestID`.
 | `bootstrap.used` | it was used |
 | `bootstrap.expired` | it expired unused |
 | `access.denied` | a `403`, and a `404` for a namespace the caller cannot read, with permission, namespace and path; CSRF refusals at most 10 per address and minute, then a count |
-| `api.write` | a write to accounts and hosts, done or not: method, path, target, status. An archive's `reason` is the reason the person gave; a refused one has the error code. For a host action, its `action`, `force` and `params` in `details`. For an account's inspection, `sshKey` (`set`, `generated`, `replaced`, `removed`) and `password` (`set`, `replaced`, `removed`) in `details`, never a value, and `account` (its namespace and name) when it is created with inspection settings. A new key (`POST .../ssh-key`) records `sshKey: rotated` when it replaced the key in `<name>-ssh`, else `sshKey: generated`. |
+| `api.write` | a write to accounts and hosts, done or not: method, path, target, status. An archive's `reason` is the reason the person gave; a refused one has the error code. For a host action, its `action`, `force` and `params` in `details`. For an account's inspection, `sshKey` (`set`, `generated`, `replaced`, `removed`) and `password` (`set`, `replaced`, `removed`) in `details`, never a value; for its acquisition, `acquisition` (`on`, `off`); and `account` (its namespace and name) when it is created with inspection settings. A new key (`POST .../ssh-key`) records `sshKey: rotated` when it replaced the key in `<name>-ssh`, else `sshKey: generated`. |
 | `api.read` | a read, with `audit.reads: true` only |
-| `operation.succeeded` | an operation on a host went through; recorded by the host controller (actor `meshi:host-controller`, kind `System`) when the host's history gets the entry, so not for meshi's own `refresh` and `inspect` |
+| `operation.succeeded` | an operation on a host went through; recorded by the host controller (actor `meshi:host-controller`, kind `System`) when the host's history gets the entry, so not for meshi's own `refresh` and `inspect`, nor for an `acquire` of its own that was no longer due |
 | `operation.failed` | an operation failed, was refused or was interrupted; for meshi's own requests, only the first of failures that repeat |
 | `operation.cancelled` | an operation was cancelled, or a waiting request withdrawn |
 

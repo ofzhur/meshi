@@ -217,6 +217,10 @@ paths:
         meshi writes for itself (label `meshi.zhurko.de/system-secret`),
         and, while sign-in sessions are on, an account in meshi's own
         namespace.
+
+        `acquisition` left out takes the server's default for new accounts
+        (`acquisitionDefault` of `/api/v1/info`). The audit event `api.write`
+        records `acquisition: on` or `acquisition: off`.
       x-meshi-permission: accounts.write
       security:
         - bearer: []
@@ -299,6 +303,13 @@ paths:
         well: change the password in that Secret with kubectl. A key
         that another write replaced in `<name>-ssh` before the account
         named it is 409 too, and the account stays as it was.
+
+        `acquisition` with `enabled` true has meshi acquire the account's
+        hosts before they are `Available`: the next sync, which the change
+        starts, leaves the hosts that are `Available` as they are and has
+        the others wait. `enabled` false or `null` turns it off, and no host
+        waits any more. The audit event `api.write` records `acquisition:
+        on` or `acquisition: off`.
       x-meshi-permission: accounts.write
       security:
         - bearer: []
@@ -449,7 +460,7 @@ paths:
       description: |
         The hosts of the namespaces where the caller holds `inventory.read`.
         Filters are exact matches and combine (AND); `phase`, `provider`,
-        `location` and `power` take comma-separated lists.
+        `location`, `power` and `acquisition` take comma-separated lists.
 
         The order is the UI's: by namespace, then by the server's name,
         ignoring case, then by the object's name. A host with an empty
@@ -488,6 +499,12 @@ paths:
           schema:
             type: string
           example: "on"
+        - name: acquisition
+          in: query
+          description: States of the hosts' acquisition (`acquisition.state`), comma-separated.
+          schema:
+            type: string
+          example: waiting,inProgress,failed,ruledOut
         - name: q
           in: query
           description: |
@@ -631,19 +648,21 @@ paths:
         has it (`Pending`) until the host controller takes it up, then as the
         controller records it; its `requestedBy` is the caller's principal
         (`user:alice`, `token:admin`). Needs `hosts.operate` for every
-        action, `set-rdns` also `hosts.update`, and with `force` also
-        `hosts.force` (403 otherwise). Refused with 409 when the host has a
+        action, `set-rdns` and `accept` also `hosts.update`, and with `force`
+        also `hosts.force` (403 otherwise). Refused with 409 when the host has a
         request that is not done yet, while it cleans up after an operation
         of several steps ('<host> is cleaning up after <action>; wait for
         it'), for a power action on a claimed host without `force`, on an
-        archived host, and when the account is paused; with 422 for `inspect` when the account has no inspection,
+        archived host, when the account is paused, and for `accept` unless
+        the host's acquisition is `waiting`, `failed` or `ruledOut` ('<host>
+        needs no accept: ...'); with 422 for `inspect` and `acquire` when the account has no inspection,
         for an action whose capability the account's provider lacks
         (`power` for the power actions, `describe` for `refresh`, `rdns`
         for `set-rdns`), for parameters the action does not take or lacks
         (`params`), and for a `set-rdns` address that is not one of the
         host's public addresses. The `api.write` audit event records the
         action, `force` and the parameters that pass their checks, also
-        when `set-rdns`'s or `force`'s permission refuses the request.
+        when `set-rdns`'s, `accept`'s or `force`'s permission refuses the request.
       x-meshi-permission: hosts.operate
       security:
         - bearer: []
@@ -700,7 +719,7 @@ paths:
         (`cleanup` true) until the cleanup ended, then ends `Failed`.
 
         Needs `hosts.operate` and the action's own permission
-        (`set-rdns`: also `hosts.update`; 403 otherwise), not
+        (`set-rdns` and `accept`: also `hosts.update`; 403 otherwise), not
         `hosts.force`, also for a request that had `force`. 404
         when the host has no request of that ID; 409 when that operation
         is cleaning up ('its cleanup cannot be cancelled') and when it is
@@ -2373,7 +2392,7 @@ components:
             $ref: "#/components/schemas/BelowFloor"
     Info:
       type: object
-      required: [version, role, authMode, defaultNamespace, namespaces, multiNamespace, readOnly, principal, auth]
+      required: [version, role, authMode, defaultNamespace, namespaces, multiNamespace, readOnly, acquisitionDefault, principal, auth]
       properties:
         version:
           type: string
@@ -2405,6 +2424,11 @@ components:
         readOnly:
           type: boolean
           description: The caller holds no permission that changes anything, in any namespace.
+        acquisitionDefault:
+          type: boolean
+          description: |
+            Whether an account created without `acquisition` has its hosts
+            acquired before they are `Available` (--acquisition-for-new-accounts).
         principal:
           $ref: "#/components/schemas/PrincipalInfo"
         auth:
@@ -3240,14 +3264,14 @@ components:
           $ref: "#/components/schemas/Operation"
     ActionName:
       type: string
-      enum: [refresh, inspect, power-on, power-off, power-off-hard, reboot, reset, set-rdns]
+      enum: [refresh, inspect, acquire, accept, power-on, power-off, power-off-hard, reboot, reset, set-rdns]
     Action:
       type: object
       required: [action]
       additionalProperties: false
       description: |
-        An action and, for `set-rdns`, its parameters. The other actions
-        take none: `params` must then be left out, `null` or `{}`.
+        An action and, for `set-rdns` and `accept`, its parameters. The other
+        actions take none: `params` must then be left out, `null` or `{}`.
       properties:
         action:
           $ref: "#/components/schemas/ActionName"
@@ -3265,6 +3289,7 @@ components:
             with 422.
           oneOf:
             - $ref: "#/components/schemas/SetRDNSParams"
+            - $ref: "#/components/schemas/AcceptParams"
             - type: object
               maxProperties: 0
             - type: "null"
@@ -3301,6 +3326,23 @@ components:
             Hetzner Cloud then gives an IPv4 address its default name again;
             an IPv6 entry is gone.
           example: web-1.example.com
+    AcceptParams:
+      type: object
+      required: [note]
+      additionalProperties: false
+      description: |
+        The parameter of `accept`, which makes a host that waits for its
+        acquisition, failed it or is ruled out `Available` as it is. Needs
+        `hosts.update`. It asks neither the server nor the ISP anything.
+      properties:
+        note:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: |
+            Why the host is accepted; the host's record, its history and the
+            audit log keep it. 1 to 256 bytes, spaces at its ends trimmed.
+          example: checked by hand
     PTRRecord:
       type: object
       required: [address, name]
@@ -3316,8 +3358,8 @@ components:
       type: object
       required: [namespace, name, account, provider, serverID, serverName, kind, product, location, providerStatus, arch,
         ipv4, ipv6, power, phase, maintenance, description, labels, hardware, price, providerPrice, consumer, since,
-        sinceSource, firstSeen, lastSeen, removedAt, detailsUpdated, lastOperation, archive, historyAt, conditions,
-        createdAt]
+        sinceSource, firstSeen, lastSeen, removedAt, detailsUpdated, lastOperation, acquisition, archive, historyAt,
+        conditions, createdAt]
       properties:
         namespace:
           type: string
@@ -3423,6 +3465,8 @@ components:
           oneOf:
             - $ref: "#/components/schemas/Operation"
             - type: "null"
+        acquisition:
+          $ref: "#/components/schemas/HostAcquisition"
         archive:
           description: The host's archive (`spec.archive`); null when it is not archived.
           oneOf:
@@ -3444,6 +3488,110 @@ components:
             $ref: "#/components/schemas/Condition"
         createdAt:
           $ref: "#/components/schemas/Time"
+    HostAcquisition:
+      type: object
+      required: [state, message]
+      description: |
+        Whether the account's acquisition keeps the host from being
+        `Available` (its `Acquired` condition).
+      properties:
+        state:
+          type: string
+          enum: [notRequired, grandfathered, acquired, overridden, waiting, inProgress, failed, ruledOut, ""]
+          description: |
+            `notRequired` (the account's acquisition is off), `grandfathered`
+            (the host was `Available` when it was turned on), `acquired` and
+            `overridden` (a person accepted the host) keep nothing. With
+            `waiting`, `inProgress`, `failed` and `ruledOut` the host stays
+            `Pending`. "" until a sync has seen the host since meshi has
+            acquisitions; it keeps nothing.
+        message:
+          type: string
+          description: Why; what a host that waits is waiting for.
+          example: "the account has no SSH settings: give it a key or a password, or accept the host"
+    AcquisitionRecord:
+      type: object
+      required: [expected, result, message, operationID, by, at, checks, acquiredAt, failedAt, grandfatheredAt, override]
+      description: |
+        What the host's acquisitions found (`status.acquisition`). It stays
+        when the account's acquisition is turned off.
+      properties:
+        expected:
+          description: |
+            The hardware the ISP names for the server, its memory and its
+            disks; what the server itself says is in the host's `hardware`.
+            null before a refresh or an acquisition read it.
+          oneOf:
+            - $ref: "#/components/schemas/Hardware"
+            - type: "null"
+        result:
+          type: string
+          enum: [Acquired, RuledOut, Failed, ""]
+          description: How the last acquisition that ended went; "" without one.
+        message:
+          type: string
+          description: Why.
+        operationID:
+          type: string
+        by:
+          type: string
+          description: Who asked for it; `meshi` for its own.
+        at:
+          description: When it ended.
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
+        checks:
+          type: array
+          description: The checks of the last acquisition that logged in.
+          items:
+            $ref: "#/components/schemas/AcquisitionCheck"
+        acquiredAt:
+          description: When an acquisition last found the host in order.
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
+        failedAt:
+          description: When an acquisition last failed; meshi tries again by itself an hour later.
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
+        grandfatheredAt:
+          description: When the host stayed `Available` as the account's acquisition was turned on.
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
+        override:
+          description: Who last accepted the host as it is; null when nobody did.
+          oneOf:
+            - $ref: "#/components/schemas/AcquisitionOverride"
+            - type: "null"
+    AcquisitionCheck:
+      type: object
+      required: [name, result, message]
+      properties:
+        name:
+          type: string
+          description: "`diskHealth`, `diskCount` or `memory`; later versions may add checks."
+          example: diskCount
+        result:
+          type: string
+          enum: [passed, failed, notChecked]
+          description: A host is ruled out only by a check that failed.
+        message:
+          type: string
+          example: the server has 1 disk, the provider names 2
+    AcquisitionOverride:
+      type: object
+      required: [by, at, note]
+      properties:
+        by:
+          type: string
+          description: The principal's name (`user:alice`, `token:admin`).
+        at:
+          $ref: "#/components/schemas/NullableTime"
+        note:
+          type: string
     HostArchive:
       type: object
       required: [reason, archivedBy, archivedAt, price, since, sinceSource]
@@ -3547,7 +3695,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/Host"
         - type: object
-          required: [details, reverseDNS, inspection, accountCapabilities, inspectionConfigured, accountExists, history]
+          required: [details, reverseDNS, inspection, accountCapabilities, inspectionConfigured, acquisitionRecord, accountExists, history]
           properties:
             details:
               type: array
@@ -3575,6 +3723,11 @@ components:
               example: [inventory, describe, power, rescue, rename, rdns, hardware]
             inspectionConfigured:
               type: boolean
+            acquisitionRecord:
+              description: The record of the host's acquisitions; null before there is one.
+              oneOf:
+                - $ref: "#/components/schemas/AcquisitionRecord"
+                - type: "null"
             accountExists:
               type: boolean
               description: False when the host's account is gone; an archived host outlives it.
@@ -3675,7 +3828,8 @@ components:
     Account:
       type: object
       required: [namespace, name, type, description, paused, syncInterval, credentialsSecret, hostLabels, inspection, ssh,
-        ready, synced, message, lastSyncTime, lastSyncAttempt, lastSyncError, hosts, capabilities, conditions, createdAt]
+        ready, synced, message, lastSyncTime, lastSyncAttempt, lastSyncError, hosts, capabilities, conditions, createdAt,
+        acquisition]
       properties:
         namespace:
           type: string
@@ -3738,6 +3892,36 @@ components:
             $ref: "#/components/schemas/Condition"
         createdAt:
           $ref: "#/components/schemas/Time"
+        acquisition:
+          description: null when the account does not set it (off).
+          oneOf:
+            - $ref: "#/components/schemas/AccountAcquisition"
+            - type: "null"
+    AccountAcquisition:
+      type: object
+      required: [enabled, enabledSince, notAcquired]
+      properties:
+        enabled:
+          type: boolean
+          description: meshi acquires the account's hosts before they are `Available`.
+        enabledSince:
+          description: When a sync first found it on and brought every host in line; null before that, and while it is off.
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
+        notAcquired:
+          type: integer
+          description: |
+            The account's hosts, neither archived nor `Missing`, whose
+            acquisition is `waiting`, `inProgress`, `failed` or `ruledOut`.
+    AcquisitionInput:
+      type: object
+      required: [enabled]
+      additionalProperties: false
+      properties:
+        enabled:
+          type: boolean
+          description: Have meshi acquire the account's hosts before they are `Available`.
     AccountList:
       type: object
       required: [items]
@@ -3833,6 +4017,11 @@ components:
           description: A Secret in the namespace holding the settings as data keys.
         inspection:
           $ref: "#/components/schemas/InspectionInput"
+        acquisition:
+          description: Left out, the server's default for new accounts; null writes no setting (off).
+          oneOf:
+            - $ref: "#/components/schemas/AcquisitionInput"
+            - type: "null"
       example:
         namespace: default
         name: robot-main
@@ -3872,6 +4061,11 @@ components:
           description: As in create (a key or the password left out is kept), or null to remove it (the key and password Secrets the API made are deleted with it).
           oneOf:
             - $ref: "#/components/schemas/InspectionInput"
+            - type: "null"
+        acquisition:
+          description: Turns the acquisition of the account's hosts on or off; null removes the setting (off).
+          oneOf:
+            - $ref: "#/components/schemas/AcquisitionInput"
             - type: "null"
     ProviderField:
       type: object
@@ -3914,7 +4108,7 @@ components:
         type: integer
     HostCounts:
       type: object
-      required: [total, byPhase, byProvider, byLocation, byPower, unpriced, archived, archivedListed]
+      required: [total, byPhase, byProvider, byLocation, byPower, byAcquisition, unpriced, archived, archivedListed]
       description: |
         Archived hosts count in `archived` only: in no other count, nor in the
         capacity or the monthly cost.
@@ -3929,6 +4123,13 @@ components:
           $ref: "#/components/schemas/Counts"
         byPower:
           $ref: "#/components/schemas/Counts"
+        byAcquisition:
+          description: |
+            The hosts, neither archived nor `Missing`, that their account's
+            acquisition keeps from being `Available`: `waiting`,
+            `inProgress`, `failed` and `ruledOut`.
+          allOf:
+            - $ref: "#/components/schemas/Counts"
         unpriced:
           type: integer
           description: The hosts that are neither archived nor Missing and have no price, neither one set by hand nor the ISP's.

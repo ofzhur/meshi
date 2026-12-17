@@ -197,10 +197,20 @@ the inventory:
 $ kubectl get macct,mhost
 ```
 
+The hosts of an account added in the UI stay `Pending` until meshi
+logged in to their servers and checked them ([from a new account to
+Available hosts](accounts.md#from-a-new-account-to-available-hosts)).
+An account you declare has that off unless its `spec.acquisition` turns
+it on.
+
 ## 6. Get hosts ready for clusters
 
 In step 2, machines pick their hosts with label selectors, and never
 take a host in maintenance. What you do now carries over:
+
+- **Have the servers checked** before their hosts are `Available`: turn
+  the accounts' [acquisition](accounts.md#acquisition) on. Only
+  `Available` hosts are for machines.
 
 - **Label hosts** the way you will select them. Every host already has
   meshi's labels (`meshi.zhurko.de/location`, `/product`, `/arch`,

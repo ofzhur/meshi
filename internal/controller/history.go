@@ -6,6 +6,7 @@ package controller
 
 import (
 	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -23,9 +24,11 @@ const (
 	EventRestored = "Restored"
 )
 
-// The longest values a history entry takes (the CRD's limits).
+// The longest values a history entry takes (the CRD's limits, but for an
+// operation's message: an entry has room for the whole note of an accept
+// and no more than it needs, as a host keeps a hundred).
 const (
-	maxHistoryMessage   = 256
+	maxHistoryMessage   = 512
 	maxHistoryBy        = 256
 	maxHistoryAction    = 32
 	maxHistoryOperation = 64
@@ -55,6 +58,7 @@ func (c phaseChange) restored() bool {
 // copy after a conflict: it decides from the host it is given only.
 func setPhase(h *v1alpha1.MeshiHost, now time.Time) phaseChange {
 	seedHistory(h)
+	endLostAcquisition(h, now)
 	from, to := h.Status.Phase, v1alpha1.ComputePhase(h)
 	h.Status.Phase = to
 	if from == to || from == "" {
@@ -127,18 +131,26 @@ func repeatsAutomaticFailure(hist []v1alpha1.HistoryEntry, e v1alpha1.HistoryEnt
 }
 
 // automaticFailure says whether e is the failure of an operation meshi
-// asked for itself, whatever its action (refresh and inspect today).
+// asked for itself, whatever its action (refresh, inspect and acquire
+// today).
 func automaticFailure(e v1alpha1.HistoryEntry) bool {
 	return e.By == RequestedBy && e.State == string(v1alpha1.OperationFailed)
 }
 
 // operationEntry is the history entry of an operation that ended; false
 // for the operations the history leaves out: meshi's own successful
-// refreshes and inspections, which would crowd out the rest.
+// refreshes and inspections, which would crowd out the rest, and its own
+// acquires that found they were no longer due (skipped).
 func operationEntry(opReq *v1alpha1.OperationRequest, state v1alpha1.OperationState, msg string, now time.Time) (v1alpha1.HistoryEntry, bool) {
-	if opReq.RequestedBy == RequestedBy && state == v1alpha1.OperationSucceeded &&
-		(opReq.Action == v1alpha1.ActionRefresh || opReq.Action == v1alpha1.ActionInspect) {
-		return v1alpha1.HistoryEntry{}, false
+	if opReq.RequestedBy == RequestedBy && state == v1alpha1.OperationSucceeded {
+		switch opReq.Action {
+		case v1alpha1.ActionRefresh, v1alpha1.ActionInspect:
+			return v1alpha1.HistoryEntry{}, false
+		case v1alpha1.ActionAcquire:
+			if strings.HasPrefix(msg, skipped) {
+				return v1alpha1.HistoryEntry{}, false
+			}
+		}
 	}
 	return v1alpha1.HistoryEntry{
 		Time:        metav1.NewTime(now),

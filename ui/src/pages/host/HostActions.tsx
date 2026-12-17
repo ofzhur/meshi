@@ -24,6 +24,9 @@ const CONFIRM: Record<HostAction, 'none' | 'dialog' | 'type'> = {
   reboot: 'dialog',
   'power-off-hard': 'type',
   reset: 'type',
+  // Asked for in the Acquisition panel, not here.
+  acquire: 'none',
+  accept: 'none',
   // Asked for in the Server panel's reverse DNS dialog, not here.
   'set-rdns': 'none',
 };

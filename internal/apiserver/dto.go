@@ -64,6 +64,9 @@ type Host struct {
 	RemovedAt      *time.Time `json:"removedAt"`
 	DetailsUpdated *time.Time `json:"detailsUpdated"`
 	LastOperation  *Operation `json:"lastOperation"`
+	// Acquisition says whether the account's acquisition keeps the host
+	// from being Available.
+	Acquisition HostAcquisition `json:"acquisition"`
 	// Archive is the host's archive; null when it is not archived.
 	Archive *HostArchive `json:"archive"`
 	// HistoryAt is the time of the last entry of the host's history
@@ -102,6 +105,9 @@ type HostDetail struct {
 	Inspection           *Inspection `json:"inspection"`
 	AccountCapabilities  []string    `json:"accountCapabilities"`
 	InspectionConfigured bool        `json:"inspectionConfigured"`
+	// AcquisitionRecord is the record of the host's acquisitions; null
+	// before there is one.
+	AcquisitionRecord *AcquisitionRecord `json:"acquisitionRecord"`
 	// AccountExists says whether the host's account is there: an
 	// archived host outlives it.
 	AccountExists bool `json:"accountExists"`
@@ -295,6 +301,8 @@ type Account struct {
 	Capabilities      []string           `json:"capabilities"`
 	Conditions        []Condition        `json:"conditions"`
 	CreatedAt         time.Time          `json:"createdAt"`
+	// Acquisition is null when the account does not set it (off).
+	Acquisition *AccountAcquisition `json:"acquisition"`
 }
 
 // AccountInspection is an account's inspection settings: the name of
@@ -358,6 +366,7 @@ func NewHost(h *v1alpha1.MeshiHost) Host {
 		LastSeen:       timePtr(st.LastSeen),
 		DetailsUpdated: timePtr(st.DetailsUpdated),
 		LastOperation:  hostOperation(h),
+		Acquisition:    newHostAcquisition(h),
 		Archive:        newArchive(h),
 		Conditions:     newConditions(st.Conditions),
 		CreatedAt:      h.CreationTimestamp.UTC(),
@@ -426,6 +435,7 @@ func NewHostDetail(h *v1alpha1.MeshiHost, account *v1alpha1.MeshiAccount) HostDe
 		Details:             []DetailSection{},
 		ReverseDNS:          []PTRRecord{},
 		AccountCapabilities: []string{},
+		AcquisitionRecord:   newAcquisitionRecord(h.Status.Acquisition),
 		AccountExists:       account != nil,
 		History:             newHistory(h),
 	}
@@ -450,7 +460,9 @@ func NewHostDetail(h *v1alpha1.MeshiHost, account *v1alpha1.MeshiAccount) HostDe
 }
 
 // NewAccount converts a MeshiAccount; defaultSyncInterval is the
-// manager's, for an account that sets none.
+// manager's, for an account that sets none. The count of the hosts its
+// acquisition keeps from being Available is the caller's to fill in
+// (Server.accountAnswer).
 func NewAccount(a *v1alpha1.MeshiAccount, defaultSyncInterval time.Duration) Account {
 	out := Account{
 		Namespace:         a.Namespace,
@@ -471,6 +483,7 @@ func NewAccount(a *v1alpha1.MeshiAccount, defaultSyncInterval time.Duration) Acc
 		Capabilities:      append([]string{}, a.Status.Capabilities...),
 		Conditions:        newConditions(a.Status.Conditions),
 		CreatedAt:         a.CreationTimestamp.UTC(),
+		Acquisition:       newAccountAcquisition(a),
 	}
 	if in := a.Spec.Inspection; in != nil {
 		out.Inspection = &AccountInspection{

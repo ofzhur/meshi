@@ -391,3 +391,28 @@ func TestMarkMissingConflict(t *testing.T) {
 		t.Errorf("history %s, phase %s; want Discovered,Missing and Missing", got, stored.Status.Phase)
 	}
 }
+
+// TestTruncate: text is cut to a number of bytes without splitting a
+// character, and text that is not UTF-8 is cut too.
+func TestTruncate(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		n    int
+		want string
+	}{
+		{"short", 5, "short"},
+		{"too long", 7, "too ..."},
+		{strings.Repeat("ü", 5), 10, strings.Repeat("ü", 5)},
+		{strings.Repeat("ü", 5), 9, "üüü..."},
+		{strings.Repeat("ü", 5), 8, "üü..."},
+		{"a" + strings.Repeat("😀", 3), 11, "a😀..."},
+		{"a\xff" + strings.Repeat("x", 9), 8, "a\xffxxx..."},
+	} {
+		if got := truncate(tc.in, tc.n); got != tc.want || len(got) > tc.n {
+			t.Errorf("truncate(%q, %d) = %q, want %q", tc.in, tc.n, got, tc.want)
+		}
+	}
+	if got := cutBytes(strings.Repeat("\x80", 20), 10); len(got) < 7 || len(got) > 10 {
+		t.Errorf("cutBytes of bytes that start no character kept %d of 10", len(got))
+	}
+}

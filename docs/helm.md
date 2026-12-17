@@ -60,6 +60,10 @@ flags of [the design](design.md#flags-meshi):
 --multi-namespace                    multiNamespace, when true
 --default-sync-interval=15m          defaultSyncInterval
 --max-concurrent-operations=4        maxConcurrentOperations: host operation steps that run at once
+--max-automatic-operations-per-account=2  maxAutomaticOperationsPerAccount: hosts of an account meshi
+                                     acquires by itself at once
+--acquisition-for-new-accounts=true  acquisition.enabledForNewAccounts: accounts added in the UI or through
+                                     the API have their hosts acquired unless they say otherwise
 --auth-mode=token                    api.auth.mode
 --tokens-dir=/etc/meshi/tokens       the tokens Secret, mounted read-only (token mode)
 --tokens-dir=                        no shared tokens (api.auth.tokens.enabled false)
@@ -310,18 +314,20 @@ accounts:
       user: root
       port: 22
       auto: false
+    acquisition:                # optional: look at each server before its host is Available
+      enabled: true
     keep: false
 ```
 
 Things to know:
 
-- **Inspection takes a key, a password or both.** `existingSecret`
-  names the key Secret, `existingPasswordSecret` the password Secret;
-  the chart refuses an `inspection` with neither. With both, meshi tries
-  the key first. A password goes only to a server whose host key an
-  inspection has recorded, unless `passwordToNewHostKey: true`, which
-  hands it to whoever answers first; a key recorded by a first login
-  with the key is only as good as that login ([SSH
+- **Inspection takes a key, a password or both.** `existingSecret` names
+  the key Secret, `existingPasswordSecret` the password Secret; the
+  chart refuses an `inspection` with neither. With both, meshi tries the
+  key first. A password goes only to a server whose host key meshi has
+  recorded, unless `passwordToNewHostKey: true`, which hands it to
+  whoever answers first; a key recorded by a first login with the key is
+  only as good as that login ([SSH
   inspection](accounts.md#a-password-instead-of-a-key-or-as-well)).
   meshi refuses a password Secret that an account names as its
   credentials.
@@ -335,7 +341,11 @@ Things to know:
   own named `<name>-ssh` (as `robot-main-ssh` above); for any other name
   it points `sshKeyRef` at `<name>-ssh`, and the next upgrade points it
   back. Change the key in your Secret instead.
-
+- **Acquisition is off unless an account says so.**
+  `acquisition.enabledForNewAccounts` is for accounts added in the UI or
+  through the API only; an account from values has its hosts acquired
+  only with its own `acquisition: {enabled: true}`
+  ([acquisition](accounts.md#acquisition)).
 - **They come with the second render.** Helm checks every object of a
   release against the cluster's APIs before it creates any, so it
   cannot create a `MeshiAccount` in the release that installs the
@@ -483,7 +493,7 @@ with its type and default; `make chart-docs` writes it from
 | `nameOverride`, `fullnameOverride`, `commonLabels` | the objects' names and labels: [What it renders](#what-it-renders) |
 | `image.repository`, `image.tag`, `image.digest`, `image.pullPolicy`, `imagePullSecrets` | [The Deployment](#the-deployment) |
 | `replicaCount`, `leaderElection.enabled` | [The Deployment](#the-deployment); the API and the UI run in every replica, the sync worker and the operations in the leader only |
-| `watchNamespaces`, `defaultNamespace`, `multiNamespace`, `defaultSyncInterval`, `maxConcurrentOperations`, `extraArgs`, `extraEnv` | [The Deployment](#the-deployment) and [Flags](reference.md#flags); `multiNamespace`: [One namespace or several](install.md#one-namespace-or-several) |
+| `watchNamespaces`, `defaultNamespace`, `multiNamespace`, `defaultSyncInterval`, `maxConcurrentOperations`, `maxAutomaticOperationsPerAccount`, `acquisition.enabledForNewAccounts`, `extraArgs`, `extraEnv` | [The Deployment](#the-deployment) and [Flags](reference.md#flags); acquisition: [ISP accounts](accounts.md#acquisition); `multiNamespace`: [One namespace or several](install.md#one-namespace-or-several) |
 | `api.auth.mode`, `api.auth.existingSecret`, `api.auth.allowUnrestrictedNone`, `api.auth.proxyUserHeader`, `api.auth.tokens.enabled`, `api.auth.tokens.uiSignIn` | [The API tokens](#the-api-tokens) and [Sign-in methods](authentication.md#sign-in-methods) |
 | `api.allowedHosts`, `api.trustedProxies` | `--allowed-hosts` and `--trusted-proxies`: [The Host check](security.md#the-host-check), [Turning sign-in on](authentication.md#turning-sign-in-on) |
 | `api.auth.publicURL`, `api.auth.existingConfigMap` | [Sign-in](#sign-in) |

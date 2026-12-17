@@ -12,6 +12,9 @@ image:
 imagePullSecrets:
   - name: regcred
 multiNamespace: true
+maxAutomaticOperationsPerAccount: 3
+acquisition:
+  enabledForNewAccounts: false
 extraArgs:
   - --zap-log-level=debug
 extraEnv:
@@ -104,6 +107,8 @@ accounts:
       user: root
       port: 22
       auto: true
+    acquisition:
+      enabled: true
     keep: true
   - name: cloud-main
     namespace: infra

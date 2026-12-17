@@ -2,13 +2,14 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { Archive, Cpu, HardDrive, MemoryStick, Wallet } from 'lucide-react';
+import { Archive, Cpu, HardDrive, MemoryStick, ShieldQuestionMark, Wallet } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 import { useSummary } from '../../api/queries';
-import { HOST_PHASES, type HostPhase, type Summary } from '../../api/types';
+import { HOST_PHASES, NOT_ACQUIRED, type HostPhase, type Summary } from '../../api/types';
 import { Card, Skeleton } from '../../components/ui/misc';
 import { TONE_DOT, TONE_TEXT } from '../../components/ui/tones';
+import { ACQUISITION_LABEL, notAcquiredQuery } from '../../lib/acquisition';
 import { formatDiskSize, formatMemory, formatMoney, formatNumber, plural } from '../../lib/format';
 import { withNamespace } from '../../lib/namespace';
 import { PHASE_HELP, PHASE_TONE } from '../../lib/status';
@@ -148,6 +149,8 @@ function HostsByPhase({
   onTogglePhase: (phase: HostPhase) => void;
 }) {
   const total = summary.hosts.total;
+  const { byAcquisition } = summary.hosts;
+  const notAcquired = NOT_ACQUIRED.reduce((n, s) => n + byAcquisition[s], 0);
   return (
     <div>
       <div className="flex items-baseline gap-2">
@@ -192,6 +195,19 @@ function HostsByPhase({
             </button>
           );
         })}
+        {notAcquired > 0 && (
+          <Link
+            to={notAcquiredQuery({ namespace })}
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted hover:bg-surface-2 hover:text-fg"
+            title={`Not Available before their acquisition: ${NOT_ACQUIRED.filter((s) => byAcquisition[s] > 0)
+              .map((s) => `${byAcquisition[s]} ${ACQUISITION_LABEL[s]}`)
+              .join(', ')}`}
+            data-testid="not-acquired-link"
+          >
+            <ShieldQuestionMark className="size-3" aria-hidden />
+            <span className="tabular">{formatNumber(notAcquired)}</span> not acquired
+          </Link>
+        )}
         {summary.hosts.archived > 0 && (
           <Link
             to={withNamespace('/archive', namespace)}

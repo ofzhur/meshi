@@ -5,11 +5,12 @@
 import { Columns3, FilterX, Search, Tags, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useAccounts, useProviderTypes, useSummary } from '../../api/queries';
-import { HOST_PHASES, POWER_STATES } from '../../api/types';
+import { ACQUISITION_STATES, HOST_PHASES, POWER_STATES } from '../../api/types';
 import { Button } from '../../components/ui/Button';
 import { Input, Select } from '../../components/ui/form';
 import { Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator } from '../../components/ui/Menu';
 import { Kbd } from '../../components/ui/misc';
+import { ACQUISITION_LABEL, acquisitionLabel } from '../../lib/acquisition';
 import { useDebounced, useHotkey } from '../../lib/hooks';
 import { activeFilterCount, type ListFilterKey, type PageFilters } from '../../lib/hostFilters';
 import { byProviderLabel, providerLabel } from '../../lib/providers';
@@ -90,6 +91,14 @@ export function HostsToolbar({
           multi={(filters.phase ?? []).length > 1 ? filters.phase : undefined}
         />
         <FilterSelect
+          id={`${id}-acquisition`}
+          label="Acquisition"
+          value={single(filters.acquisition)}
+          onChange={(v) => setList('acquisition', v)}
+          options={ACQUISITION_STATES.map((s) => ({ value: s, label: ACQUISITION_LABEL[s] }))}
+          multi={(filters.acquisition ?? []).length > 1 ? filters.acquisition?.map(acquisitionLabel) : undefined}
+        />
+        <FilterSelect
           id={`${id}-power`}
           label="Power"
           value={single(filters.power)}
@@ -132,8 +141,15 @@ const CHIP_LABELS: Record<string, string> = {
   provider: 'Provider',
   location: 'Location',
   power: 'Power',
+  acquisition: 'Acquisition',
   selector: 'Labels',
 };
+
+/** A value of a list filter as the chips name it. */
+function chipText(key: ListFilterKey, value: string): string {
+  if (key === 'provider') return providerLabel(value);
+  return key === 'acquisition' ? acquisitionLabel(value) : value;
+}
 
 /** The filters in use as removable chips. */
 function ActiveFilters({ filters, onChange }: { filters: PageFilters; onChange: (f: PageFilters) => void }) {
@@ -142,8 +158,8 @@ function ActiveFilters({ filters, onChange }: { filters: PageFilters; onChange: 
     const v = filters[key];
     if (v) chips.push({ key, value: v, text: v });
   }
-  for (const key of ['phase', 'provider', 'location', 'power'] as const) {
-    for (const v of filters[key] ?? []) chips.push({ key, value: v, text: key === 'provider' ? providerLabel(v) : v });
+  for (const key of ['phase', 'provider', 'location', 'power', 'acquisition'] as const) {
+    for (const v of filters[key] ?? []) chips.push({ key, value: v, text: chipText(key, v) });
   }
   const remove = (key: keyof PageFilters, value: string) => {
     const next = { ...filters };

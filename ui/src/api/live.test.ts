@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accounts, hosts, ONE_STEP } from '../test/fixtures';
 import { ApiClient } from './client';
 import { qk } from './keys';
-import { applyAccountEvent, applyHostEvent, backoffMs, LiveConnection } from './live';
+import { applyAccountEvent, applyHostEvent, backoffMs, changesNotAcquired, LiveConnection } from './live';
 import type { LiveMode } from './live-context';
 import { recordOperation, toHost } from './queries';
 import type { AccountList, Host, HostDetail, HostList, Operation } from './types';
@@ -164,6 +164,29 @@ describe('applyHostEvent', () => {
   });
 });
 
+describe('changesNotAcquired', () => {
+  const waiting = { state: 'waiting', message: 'the server is off' } as const;
+
+  it('says when an event changes whether its account counts the host', () => {
+    const { qc, detail } = setup();
+    const host = toHost(detail);
+    expect(changesNotAcquired(qc, { type: 'MODIFIED', object: { ...host, power: 'off' } })).toBe(false);
+    const pending: Host = { ...host, phase: 'Pending', acquisition: waiting };
+    expect(changesNotAcquired(qc, { type: 'MODIFIED', object: pending })).toBe(true);
+
+    applyHostEvent(qc, { type: 'MODIFIED', object: pending });
+    expect(changesNotAcquired(qc, { type: 'MODIFIED', object: { ...pending, acquisition: { state: 'inProgress', message: '' } } })).toBe(false);
+    // The listing no longer has it: kept by that, not by its acquisition.
+    expect(changesNotAcquired(qc, { type: 'MODIFIED', object: { ...pending, phase: 'Missing' } })).toBe(true);
+    expect(changesNotAcquired(qc, { type: 'DELETED', object: pending })).toBe(true);
+  });
+
+  it('cannot say of a host no list has: it may', () => {
+    const { qc, detail } = setup();
+    expect(changesNotAcquired(qc, { type: 'MODIFIED', object: { ...toHost(detail), name: 'robot-main-9' } })).toBe(true);
+  });
+});
+
 describe('applyAccountEvent', () => {
   it('replaces and removes accounts in the cached lists', () => {
     const qc = new QueryClient();
@@ -295,6 +318,43 @@ describe('LiveConnection', () => {
     // A deleted one does not: an archived host gets no event of its own.
     push(`event: account\ndata: ${JSON.stringify({ type: 'DELETED', object: account })}\n\n`);
     await vi.waitFor(() => expect(isInvalid(qc, key)).toBe(true));
+  });
+
+  it("reads the accounts again when a host's acquisition changes their count", async () => {
+    const { qc, detail } = setup();
+    const enc = new TextEncoder();
+    let push: (chunk: string) => void = () => {};
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        push = (chunk) => controller.enqueue(enc.encode(chunk));
+        push('event: ready\ndata: {}\n\n');
+      },
+    });
+    const fetchImpl = vi.fn<typeof fetch>(() =>
+      Promise.resolve(new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })),
+    );
+    const client = new ApiClient({ token: 'vitest-admin-token-for-the-mock-api-only', onUnauthorized: () => {}, fetchImpl });
+    const modes: LiveMode[] = [];
+    conn = new LiveConnection({ client, queryClient: qc, onMode: (m) => modes.push(m), onUnauthorized: () => {}, fetchImpl, refreshDelayMs: 10 });
+    conn.start();
+    await vi.waitFor(() => expect(modes).toContain('live'));
+    const list = qk.hosts({ namespace: '' });
+    const fresh = () => {
+      qc.setQueryData(qk.accounts(''), { items: accounts() });
+      qc.setQueryData(list, listOf(qc));
+    };
+
+    // Another change of the host leaves the accounts alone.
+    fresh();
+    const host = toHost(detail);
+    push(`event: host\ndata: ${JSON.stringify({ type: 'MODIFIED', object: { ...host, power: 'off' } })}\n\n`);
+    await vi.waitFor(() => expect(isInvalid(qc, list)).toBe(true));
+    expect(isInvalid(qc, qk.accounts(''))).toBe(false);
+
+    fresh();
+    const waiting: Host = { ...host, phase: 'Pending', acquisition: { state: 'waiting', message: '' } };
+    push(`event: host\ndata: ${JSON.stringify({ type: 'MODIFIED', object: waiting })}\n\n`);
+    await vi.waitFor(() => expect(isInvalid(qc, qk.accounts(''))).toBe(true));
   });
 
   it('signs out when the stream answers 401, with the reason', async () => {
