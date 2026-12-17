@@ -12,22 +12,22 @@ import type { Tone } from '../../components/ui/tones';
 
 /** What each role allows (design section 4.2). */
 export const ROLE_HELP: Record<Role, string> = {
-  viewer: 'Reads the inventory: accounts, hosts and the summary.',
+  viewer: 'Reads the inventory: accounts, hosts, OS profiles and the summary.',
   operator:
     'Everything a viewer does, plus host actions without force, accepting hosts, reverse DNS, host labels, settings, prices and dates, archiving and restoring hosts, and account syncs.',
-  admin: 'Everything an operator does, plus forced actions, deleting hosts, and adding, changing and deleting accounts.',
+  admin: 'Everything an operator does, plus forced actions, deleting hosts, and adding, changing and deleting accounts and OS profiles.',
   'user-admin': 'Manages users, role bindings and sessions, in all namespaces. Holds no inventory permission.',
 };
 
 /** What each permission allows (design section 4.1). */
 export const PERMISSION_HELP: Record<Permission, string> = {
-  'inventory.read': 'Read accounts, hosts, the summary and the live updates',
+  'inventory.read': 'Read accounts, hosts, OS profiles (whole, their userdata included), the summary and the live updates',
   'hosts.operate': 'Run host actions without force: refresh, inspect, acquire, power on and off, reboot, reset; accept and set reverse DNS with hosts.update',
   'hosts.update': 'Change host labels, maintenance, description, price and date; archive and restore hosts; with hosts.operate, accept hosts that are not acquired and set reverse DNS',
   'accounts.sync': 'Ask for an account sync',
   'hosts.force': 'Run host actions with force, on hosts a cluster claimed',
   'hosts.delete': 'Delete hosts from the inventory and the archive',
-  'accounts.write': 'Add, change and delete accounts, and store their credentials',
+  'accounts.write': 'Add, change and delete accounts, and store their credentials; add, change and delete OS profiles',
   'access.read': 'See users, role bindings, sessions, identity providers and settings',
   'access.manage': "Create and change users and role bindings, reset credentials, end other people's sessions, test sign-in",
 };

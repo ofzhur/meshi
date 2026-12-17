@@ -53,6 +53,7 @@ export function AppShell() {
               Hosts
             </TopLink>
             <TopLink to={withNamespace('/accounts', ns)}>Accounts</TopLink>
+            <TopLink to={withNamespace('/profiles', ns)}>OS profiles</TopLink>
             <TopLink to={withNamespace('/archive', ns)}>Archive</TopLink>
             {can('access.read', '*') && <TopLink to={withNamespace('/admin', ns)}>Administration</TopLink>}
           </nav>

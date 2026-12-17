@@ -5,9 +5,9 @@
 
 # Installs the Helm chart into a kind cluster with a locally built image
 # and checks the release as an operator would: the rollout, `helm test`,
-# the API with the admin token (and without one), an upgrade that keeps
-# the tokens and creates accounts from values, and an uninstall that keeps
-# the CRDs.
+# the API with the admin token (and without one), an OS profile of one's
+# own, an upgrade that keeps the tokens and creates accounts from values,
+# and an uninstall that keeps the CRDs.
 #
 #   make kind-test                            # builds the image first
 #   IMG=meshi:dev hack/kind-test.sh           # an image already built
@@ -17,7 +17,9 @@
 # and deleted at the end unless KEEP_CLUSTER=1. HELM, KIND and KUBECTL override the tools;
 # without kubectl the control plane's own is used. The test images (curl)
 # are pulled by the host's Docker and loaded into kind, so the cluster's
-# nodes need no registry access. Accounts are paused: no ISP API is called.
+# nodes need no registry access. Accounts are paused: no ISP API is called;
+# the storage of the published OS profiles is an address where nothing
+# answers.
 
 set -euo pipefail
 
@@ -94,19 +96,19 @@ install_args=(
 	--set "image.tag=$tag"
 	--set image.pullPolicy=Never
 	--set tests.image.pullPolicy=Never
+	--set ump.storage=http://127.0.0.1:9
 	--wait --timeout 5m
 )
 
-# api ARGS...: an HTTP request from inside the cluster (curl in a pod), its
-# status code on stdout (000 when curl got no answer). The pod runs to its
-# end and its log is read once: kubectl run -i falls back to the log when
-# it cannot attach, and then printed the code twice.
-api() {
+# curl_pod ARGS...: what curl with ARGS prints, run in a pod inside the
+# cluster. The pod runs to its end and its log is read once: kubectl run -i
+# falls back to the log when it cannot attach, and then printed it twice.
+curl_pod() {
 	local name=api-check-$RANDOM phase=
 	kubectl -n "$NS" run "$name" --restart=Never \
 		--image="$CURL_IMAGE" --image-pull-policy=Never \
 		--overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":65532,"seccompProfile":{"type":"RuntimeDefault"}}}}' \
-		--command -- curl -s -o /dev/null -w '%{http_code}' --retry 5 --retry-connrefused "$@" >/dev/null ||
+		--command -- curl -s --retry 5 --retry-connrefused "$@" >/dev/null ||
 		fail "kubectl run $name failed"
 	for _ in $(seq 120); do
 		phase=$(kubectl -n "$NS" get pod "$name" -o 'jsonpath={.status.phase}')
@@ -114,10 +116,16 @@ api() {
 		sleep 1
 	done
 	[[ $phase == Succeeded || $phase == Failed ]] || fail "the pod $name did not finish in 2 minutes (phase ${phase:-unknown})"
-	local out
-	out=$(kubectl -n "$NS" logs "$name") || fail "kubectl logs $name failed"
+	kubectl -n "$NS" logs "$name" || fail "kubectl logs $name failed"
 	kubectl -n "$NS" delete pod "$name" --wait=false >/dev/null || true
-	[[ $out =~ ^[0-9]{3}$ ]] || fail "the pod $name printed '$out', not a status code"
+}
+
+# api ARGS...: an HTTP request from inside the cluster, its status code on
+# stdout (000 when curl got no answer).
+api() {
+	local out
+	out=$(curl_pod -o /dev/null -w '%{http_code}' "$@") || exit 1
+	[[ $out =~ ^[0-9]{3}$ ]] || fail "curl $* printed '$out', not a status code"
 	printf '%s' "$out"
 }
 
@@ -127,7 +135,8 @@ token() {
 
 step "helm install"
 "$HELM" install "$RELEASE" "$CHART" --create-namespace "${install_args[@]}"
-kubectl get crd meshiaccounts.infrastructure.cluster.x-k8s.io meshihosts.infrastructure.cluster.x-k8s.io >/dev/null
+kubectl get crd meshiaccounts.infrastructure.cluster.x-k8s.io meshihosts.infrastructure.cluster.x-k8s.io \
+	meshiosprofiles.infrastructure.cluster.x-k8s.io >/dev/null
 kubectl -n "$NS" rollout status "deploy/$RELEASE" --timeout 120s
 
 step "helm test"
@@ -142,6 +151,20 @@ code=$(api -H "Authorization: Bearer $admin" "$url")
 [[ $code == 200 ]] || fail "GET /api/v1/info with the admin token: $code, want 200"
 code=$(api "$url")
 [[ $code == 401 ]] || fail "GET /api/v1/info without a token: $code, want 401"
+
+step "OS profiles: one of one's own is checked without ump's storage, and the list names the storage's error"
+kubectl -n default apply -f - <internal/controller/testdata/osprofile-inline.yaml >/dev/null
+kubectl -n default wait --for=condition=Valid meshiosprofile/inline --timeout=60s >/dev/null ||
+	fail "the OS profile inline is not valid: $(kubectl -n default get meshiosprofile inline -o 'jsonpath={.status.conditions}')"
+# answer PATH: the body of a GET of the API with the admin token and, on a
+# line of its own, the status code.
+answer() { curl_pod -w '\n%{http_code}' -H "Authorization: Bearer $admin" "http://$RELEASE.$NS.svc$1"; }
+out=$(answer /api/v1/osprofiles)
+[[ ${out##*$'\n'} == 200 && $out == *'"name":"inline"'* && $out == *'"status":"True"'* ]] ||
+	fail "GET /api/v1/osprofiles: want 200 and the valid profile inline, got $out"
+out=$(answer /api/v1/osprofile-catalogue)
+[[ ${out##*$'\n'} == 200 && $out == *'"storage":"http://127.0.0.1:9"'* && $out == *'"error":"'* && $out != *'"error":""'* ]] ||
+	fail "GET /api/v1/osprofile-catalogue: want 200 and the storage's error, got $out"
 
 step "helm upgrade with accounts: the tokens stay, a role turned off stays off, the accounts come"
 # Turn the viewer role off by removing its key: the upgrade must not
@@ -159,6 +182,8 @@ kubectl -n default get meshiaccount kind-test >/dev/null || fail "the account fr
 step "helm uninstall: the CRDs stay"
 "$HELM" uninstall "$RELEASE" --namespace "$NS" --wait
 kubectl get crd meshiaccounts.infrastructure.cluster.x-k8s.io >/dev/null || fail "uninstall deleted the CRDs"
+kubectl -n default get meshiosprofile inline >/dev/null || fail "uninstall deleted the OS profile"
+kubectl -n default delete meshiosprofile inline >/dev/null
 kubectl -n default delete secret kind-test-credentials >/dev/null
 
 echo "kind-test: ok"

@@ -5,7 +5,8 @@ SPDX-License-Identifier: Apache-2.0
 
 Who may reach meshi (the API and the UI, the probes, the metrics) and,
 with networkPolicy.egress.enabled, where meshi may go: DNS, the
-Kubernetes API, HTTPS to the ISP APIs and SSH to the servers it inspects.
+Kubernetes API, HTTPS to the ISP APIs and to the storage of the published
+OS profiles, and SSH to the servers it inspects.
 */}}
 {{- $np := .Values.networkPolicy }}
 {{- if $np.enabled }}
@@ -66,7 +67,8 @@ spec:
       to:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-    # The ISP APIs (HTTPS) and SSH inspections.
+    # The ISP APIs and the storage of OS profiles (HTTPS), and SSH
+    # inspections.
     - ports:
         - port: 443
           protocol: TCP

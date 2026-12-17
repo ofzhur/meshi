@@ -21,8 +21,8 @@ import (
 // After a set-rdns the host controller reads the entries again until
 // they show the change, for at most ptrSettle, every ptrPoll: Hetzner
 // Cloud changes an entry in an action that takes a moment after its
-// answer. Robot's entries show the change at once, and Robot's list is
-// read once (keepsPTRs), so it is read again once only.
+// answer. Robot's entries show the change at once, and the list read is
+// kept (keepsPTRs), so it is read again once only.
 var (
 	ptrSettle = 20 * time.Second
 	ptrPoll   = 2 * time.Second
@@ -101,8 +101,9 @@ func cloudDefaultPTR(ip netip.Addr, name string) bool {
 }
 
 // keepsPTRs says whether the account's provider keeps the entries it
-// read: Robot reads the account's whole list once, so reading the
-// entries again returns the same copy until a set-rdns or until the
+// read: Robot's reads the account's whole list and keeps it for 10
+// minutes, and a failure to read it for a minute, so reading the entries
+// again returns the same until then, until a set-rdns or until the
 // provider is built again.
 func keepsPTRs(a *ispclient.Account) bool {
 	return a.Type == v1alpha1.ProviderHetznerRobot
@@ -115,12 +116,12 @@ func reverseDNS(a *ispclient.Account) (provider.ReverseDNS, bool) {
 	return rd, ok && a.Has(provider.CapReverseDNS)
 }
 
-// ptrs reads the reverse DNS entries of a server. Robot reads the
-// account's whole list once and keeps it (until meshi builds the
-// provider again, or a set-rdns changes an entry); Hetzner Cloud reads
-// the server. It never runs while a set-rdns of the account changes an
-// entry (ispclient.Account.Read): Robot would otherwise keep a list
-// fetched before the change arrived.
+// ptrs reads the reverse DNS entries of a server: from the account's
+// whole list, which the provider keeps for a while, for Robot
+// (keepsPTRs), and from the server for Hetzner Cloud. It never runs
+// while a set-rdns of the account changes an entry
+// (ispclient.Account.Read), so that no list read before the change
+// arrived is taken for the one after it.
 func ptrs(ctx context.Context, a *ispclient.Account, rd provider.ReverseDNS, m provider.Machine) (ptrSet, error) {
 	var out []provider.PTR
 	err := a.Read(ctx, func(ctx context.Context) error {
@@ -204,6 +205,11 @@ func (r *HostReconciler) setRDNS(ctx context.Context, h *v1alpha1.MeshiHost, a *
 	for {
 		set, err := ptrs(ctx, a, rd, m)
 		if err != nil {
+			if keepsPTRs(a) {
+				// The provider keeps the failure for a while: build it
+				// again, so that a refresh reads the entries.
+				r.rebuildProvider(a)
+			}
 			return outcome{message: fmt.Sprintf("%s; reading the entries again failed: %v; a refresh reads them", msg, err)}
 		}
 		got, found := set.name(ip)
@@ -212,7 +218,7 @@ func (r *HostReconciler) setRDNS(ctx context.Context, h *v1alpha1.MeshiHost, a *
 			if !done && keepsPTRs(a) {
 				// The provider keeps what it read: build it again, so
 				// that the next read, a refresh's, fetches the entries.
-				r.Options.Cache.Rebuild(types.NamespacedName{Namespace: a.Namespace, Name: a.Name})
+				r.rebuildProvider(a)
 			}
 			switch {
 			case !done && name != "":
@@ -230,4 +236,10 @@ func (r *HostReconciler) setRDNS(ctx context.Context, h *v1alpha1.MeshiHost, a *
 		case <-time.After(ptrPoll):
 		}
 	}
+}
+
+// rebuildProvider makes the account's next provider call build its
+// provider again, with nothing kept.
+func (r *HostReconciler) rebuildProvider(a *ispclient.Account) {
+	r.Options.Cache.Rebuild(types.NamespacedName{Namespace: a.Namespace, Name: a.Name})
 }

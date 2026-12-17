@@ -7,7 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 # Concepts
 
 meshi keeps an inventory of the servers your ISP accounts hold. This
-page explains the model behind it: the two kinds of object, who changes
+page explains the model behind it: the kinds of object, who changes
 what, when meshi talks to an ISP, when a host is Available, how
 operations are asked for and recorded, where hardware facts come from,
 and what meshi never does by itself. The tasks are in [ISP
@@ -16,19 +16,24 @@ accounts](accounts.md) and [hosts](hosts.md); every field is in the
 
 ## Accounts and hosts
 
-meshi has two custom resources, both namespaced, in the API group
-`infrastructure.cluster.x-k8s.io`, version `v1alpha1`:
+meshi has three custom resources for the inventory, all namespaced, in
+the API group `infrastructure.cluster.x-k8s.io`, version `v1alpha1`:
 
 | Kind | Short name | One per | Created by | Holds |
 |---|---|---|---|---|
 | `MeshiAccount` | `macct` | ISP account | you: kubectl, GitOps, the UI or the API | the provider type, the credentials Secret's name, the sync interval, labels for its hosts, SSH inspection settings, whether its hosts are acquired before they are Available |
 | `MeshiHost` | `mhost` | server of an account | meshi's sync worker | what the provider says of the server, its hardware, its phase, its last operation; your labels, maintenance flag, description, price and date |
+| `MeshiOSProfile` | `mosp` | OS profile of your own | you: the UI, the API, kubectl or GitOps | what a server becomes when its system is installed, as one ump profile in YAML; whether ump takes it |
 
 Kubernetes is the database; there is no other store yet ([one is
 planned](roadmap.md#soon-a-database-instead-of-kubernetes)). `kubectl
 get mhost` is the inventory, the UI and the [REST API](api.md) show and
 change the same objects, and Kubernetes RBAC and audit logging apply to
 all of it.
+
+The OS profiles ump publishes are no objects: meshi reads them from
+ump's storage ([OS profiles](profiles.md)). meshi lists and checks
+profiles; it installs none yet.
 
 Who may do what through the UI and the API is meshi's own matter. By
 default two shared tokens give `admin` or `viewer` in every namespace.
@@ -649,15 +654,26 @@ both: at every sync the account's value replaces the host's.
   each host that is due, a few at a time. It logs in and only reads,
   and it makes the host `Available` or keeps it `Pending`
   ([acquisition](#acquisition)).
+- **Read ump's storage.** When someone lists the published OS profiles
+  or looks at one, and when meshi checks a profile of your own, it reads
+  the list, the named entries and the profile from ump's storage, over
+  HTTPS and without credentials. It keeps what it read, so a replica
+  reads each file at most once an hour, and at most once a minute after
+  a failure; a published profile's file sooner, when someone looked at 64
+  others since. A profile of your own is checked when it changes and
+  every hour. meshi sends nothing about your servers there. At its start
+  it reads the storage only to check the profiles of your own that
+  exist; without any, it reads nothing until someone looks
+  ([OS profiles](profiles.md#the-storage)).
 - **Clean up after an operation of several steps.** When an operation
   of several steps that someone asked for fails, runs out of time, is
   cancelled, or its host is archived, meshi runs that action's cleanup
   without a new request, and only for the steps that started: it undoes
   what they left behind. No action has several steps yet.
 
-The three requests it makes by itself only read. The cleanup changes a
-server only after an operation that someone asked for, and only to undo
-what that operation started.
+The three requests it makes by itself, and its reading of ump's storage,
+change nothing. The cleanup changes a server only after an operation
+that someone asked for, and only to undo what that operation started.
 
 Step 2 changes servers: it boots a host into a rescue system, writes a
 new operating system over its disks and restarts it. It is planned to

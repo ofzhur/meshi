@@ -63,7 +63,7 @@ src/api/         API client, types, query hooks, the event stream (SSE)
 src/auth/        sign-in: the token (in sessionStorage without sessions), providers, local
                  users with their steps, the idle limit, the user menu's dialogs
 src/components/  shell, status badges, dialogs and the ui/ primitives
-src/pages/       hosts list, host page, accounts, administration (admin/)
+src/pages/       hosts list, host page, accounts, OS profiles (profiles/), administration (admin/)
 src/lib/         formatting, labels, filters and the list's page in the URL, theme,
                  the ISPs and products by account type (providers.ts; every
                  supported type needs an entry, ui/providers_test.go checks),

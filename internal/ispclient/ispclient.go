@@ -158,9 +158,9 @@ func (a *Account) Do(ctx context.Context, fn func(ctx context.Context) error) er
 
 // Change runs fn like Do while no Read call of the account runs. fn
 // changes something the provider keeps a copy of after reading it
-// (Robot's list of reverse DNS entries, read once for the whole
-// account): a read that overlapped the change could fetch the list
-// before the change arrived and keep that old copy. The wait for the
+// (Robot's list of reverse DNS entries, read for the whole account and
+// kept for a while): a read that overlapped the change could fetch the
+// list before the change arrived and keep that old copy. The wait for the
 // other calls to end does not stop when ctx ends; each is one provider
 // call.
 func (a *Account) Change(ctx context.Context, fn func(ctx context.Context) error) error {

@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Everything on: an Ingress, a ServiceMonitor, a PodDisruptionBudget, a
-# NetworkPolicy with egress, accounts from values, namespaces in the UI. Render it with
+# NetworkPolicy with egress, accounts from values, namespaces in the UI, a
+# storage of OS profiles of one's own. Render it with
 # --api-versions infrastructure.cluster.x-k8s.io/v1alpha1/MeshiAccount
 # for the accounts to show (as a cluster that serves the CRDs would).
 replicaCount: 2
@@ -15,6 +16,8 @@ multiNamespace: true
 maxAutomaticOperationsPerAccount: 3
 acquisition:
   enabledForNewAccounts: false
+ump:
+  storage: https://storage.example.com/ump/dl
 extraArgs:
   - --zap-log-level=debug
 extraEnv:

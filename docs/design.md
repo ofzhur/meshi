@@ -22,8 +22,8 @@ how people sign in and what they may do.
 
 ## Principles
 
-- **Kubernetes is the database.** Accounts and hosts are custom
-  resources in the management cluster, as Cluster API providers keep
+- **Kubernetes is the database.** Accounts, hosts and OS profiles are
+  custom resources in the management cluster, as Cluster API providers keep
   theirs (CAPH's `HetznerBareMetalHost`, Metal3's `BareMetalHost`). The
   provisioning controller of step 2 claims hosts with the API server's
   optimistic concurrency and owner references; `kubectl get mhost` is
@@ -51,7 +51,7 @@ how people sign in and what they may do.
 
 ## Objects
 
-API group `infrastructure.cluster.x-k8s.io`, version `v1alpha1`, both
+API group `infrastructure.cluster.x-k8s.io`, version `v1alpha1`, all
 namespaced, labeled `cluster.x-k8s.io/provider: infrastructure-meshi`
 for clusterctl. Types: `api/v1alpha1`. Helpers every component shares
 (label and annotation keys, host names, the operation request, the
@@ -161,6 +161,19 @@ server type) > `catalog` (Robot product catalog). A refresh never
 replaces facts of a higher source; an inspection or an acquisition
 replaces any.
 
+### MeshiOSProfile (`mosp`)
+
+An OS profile of your own ([profiles.md](profiles.md)): `spec.yaml` is
+one ump profile as ump writes it, at most 65536 bytes, and the
+object's name is the profile's. The spec is the YAML, not its fields: the
+format is ump's, with comments people keep, and a field ump adds needs no
+new CRD. `status` has the condition `Valid`, the OS, its family and
+architectures and the first line of the description. The status is for
+display: whatever installs a profile has to load and resolve it again.
+A profile belongs to a namespace and is for the hosts there. The
+published profiles are not copied into objects; every replica reads them
+from ump's storage.
+
 ## Components
 
 ```
@@ -170,7 +183,8 @@ api/auth/v1alpha1/      MeshiUser, MeshiRoleBinding, MeshiSession (auth.meshi.zh
 internal/manager/       the manager: controllers, API server, audit log, the sign-in stack
 internal/version/       the version, stamped at build time
 internal/ispclient/     ump adapter: account + Secret -> ump provider (cached)
-internal/controller/    MeshiAccount (sync worker) and MeshiHost (operations) reconcilers
+internal/controller/    MeshiAccount (sync worker), MeshiHost (operations) and MeshiOSProfile (checks) reconcilers
+internal/osprofile/     OS profiles: ump's storage (cached), the profiles meshi offers, key references, checks
 internal/inspect/       SSH hardware inspection: run read-only commands, parse
 internal/sshkey/        account SSH keys: generate, describe (public line, fingerprints), load from the Secret
 internal/fakehetzner/   fake Hetzner Robot and Cloud APIs (tests, dev server)
@@ -651,6 +665,57 @@ that it is still due; when it is not (claimed, in maintenance,
 acquisition off, its account paused), it ends Succeeded with `skipped:
 <why>`, without a login and without a history entry.
 
+### OS profiles
+
+`internal/osprofile` is what the API and the profile controller share,
+on top of ump's `pkg/profile`. One `Cache` per process wraps the storage
+(`--ump-storage`, ump's own by default): the catalogue
+(`profiles/index.json`), the files of named entries and the published
+profiles, each fetched at its first use and kept for an hour; no start
+waits for it. One caller fetches and the others wait for it; the fetch has a
+context of its own, so a caller that goes away fails no one else. A
+failed fetch keeps the last good copy, reports the error and is not
+repeated for a minute. A storage without an index gives the catalogue
+ump was built with.
+
+ump's library gives a published profile only parsed. meshi shows the file
+with its comments, so the cache fetches the text itself, by ump's rules
+(a name the catalogue lists, at most 1 MiB, no credentials), and parses
+it with `profile.Parse` before anyone sees it. It reads the files of
+named entries the same way, which tells a storage that does not answer
+from one that is newer than this ump.
+
+ump reads the profiles of the person who runs it; meshi reads those of
+everyone who may write one, and the storage's, in one process for all. So
+every text has bounds before ump works on it (`limits.go`): its size; no
+YAML aliases, which multiply; no repeated keys, as the parser words an
+error for every two that are equal; and the size of the regular
+expressions of a layout's targets, whose repetitions are written out when
+they are compiled. The files of named entries have the same bounds, and
+may be longer. The cache keeps the files of the 64 profiles asked for
+last, and of one it refused the reason alone. Error texts are cut, the
+storage's included, and a private key is never part of one.
+
+`Offered` is the list of the profiles meshi offers, in order, in one
+place (`offered.go`). A catalogue entry of a family this ump does not
+know keeps its place in the list, with the reason: ump takes every OS it
+does not know for an image, and would unpack one that is none.
+
+`KeyResolver` says what the key references of a profile's users mean in
+meshi ([the table](profiles.md#keys-of-users)): key lines are themselves,
+`ump` is the account's key, which the caller passes in, `local` is
+nothing, and all others are refused, without reading a file. Checks use a
+stand-in key, made once per process, whose private half is dropped.
+`Resolve` fetches the named entries only for a profile that names one.
+
+The profile controller (leader only) checks each `MeshiOSProfile` when
+its generation changes, every hour, and every minute while the storage
+cannot be read, and patches the status only when something changed. The
+API checks what it can without the storage before it writes (`Parse`);
+with `?dryRun=true` it runs the whole check and stores nothing. A change
+reads the profile past the cache and holds only if nobody changed it
+meanwhile: a patch made from an older copy could lack the very change.
+
 ### SSH keys
 
 `internal/sshkey` holds what the API, the host controller and the
@@ -699,7 +764,8 @@ headers.
 A single-page app: hosts table (search, filters, sort, column choice,
 bulk actions), host page (hardware, addresses, provider details,
 labels, operations, conditions), accounts (add with the type's fields,
-sync now, pause, edit, delete), summary cards (hosts by phase, cores,
+sync now, pause, edit, delete), OS profiles (the published ones, your
+own with their checks, a YAML editor), summary cards (hosts by phase, cores,
 memory, monthly cost with the hosts without a price). Live through the API's event stream, falling
 back to polling. Light and dark theme.
 
@@ -858,12 +924,13 @@ for itself).
 | `--leader-elect` | false | leader election (the Helm chart turns it on) |
 | `--leader-election-namespace` | | where the lease is; in-cluster: the pod's namespace |
 | `--watch-namespaces` | all | comma-separated namespaces to watch |
-| `--default-namespace` | `default`, or the first of `--watch-namespaces` | the namespace of meshi's accounts and hosts: new accounts that name none go there |
-| `--multi-namespace` | false | the UI shows namespaces even while accounts and hosts are in one; without it, only once they are in several or `--watch-namespaces` names several |
+| `--default-namespace` | `default`, or the first of `--watch-namespaces` | the namespace of meshi's accounts, hosts and OS profiles: new accounts and profiles that name none go there |
+| `--multi-namespace` | false | the UI shows namespaces even while accounts, hosts and OS profiles are in one; without it, only once they are in several or `--watch-namespaces` names several |
 | `--default-sync-interval` | `15m` | an account's syncInterval when it sets none |
 | `--max-concurrent-operations` | `4` | host operation steps that run at once |
 | `--max-automatic-operations-per-account` | `2` | hosts of an account meshi acquires by itself at once, at least 1 ([the queue](#the-queue)) |
 | `--acquisition-for-new-accounts` | true | accounts created through the API or in the UI that do not say have `spec.acquisition.enabled`; not those of kubectl or the chart |
+| `--ump-storage` | `https://ump.zhurko.de/dl` | base URL of ump's storage, where the published OS profiles are read; `http` or `https`, without an `@` (a user or a password), `?` or `#` |
 | `--auth-mode` | `token` | `token` or `none` |
 | `--tokens-dir` | `/etc/meshi/tokens` | files `admin` and `viewer`; may be empty with `--auth-config`: no shared tokens |
 | `--auth-config` | | path of `auth.yaml` (publicURL, providers, local users, bindings); none: shared tokens only |

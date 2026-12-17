@@ -98,6 +98,9 @@ const (
 	// ConditionAcquired (MeshiHost): acquisition does not keep the host
 	// from being Available (the Acquired... reasons).
 	ConditionAcquired = "Acquired"
+	// ConditionValid (MeshiOSProfile): meshi's ump takes the profile;
+	// Unknown while the storage whose entries it names cannot be read.
+	ConditionValid = "Valid"
 )
 
 // Secret keys.

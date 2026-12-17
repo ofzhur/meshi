@@ -332,6 +332,13 @@
         "enabledForNewAccounts": { "type": "boolean" }
       }
     },
+    "ump": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "storage": { "type": "string", "pattern": "^(https?://[^/?#@\\s]+(/[^?#@\\s]*)?)?$" }
+      }
+    },
     "extraArgs": { "type": "array", "items": { "type": "string" } },
     "extraEnv": { "$ref": "#/definitions/objectList" },
     "api": {

@@ -28,9 +28,9 @@ tools.
 ### ump next to meshi
 
 meshi talks to ISPs through [ump](https://github.com/ofzhur/ump)'s
-provider layer (`github.com/ofzhur/ump/pkg/provider`). `go.mod` requires
-ump like any other module; until ump tags a release with that layer, the
-requirement is a pseudo-version of ump's `main`.
+provider layer (`github.com/ofzhur/ump/pkg/provider`) and reads OS
+profiles with its `pkg/profile`. `go.mod` requires a release of ump like
+any other module.
 
 To change both at once, check ump out next to meshi and replace the
 module with it for as long as you work on both:
@@ -96,17 +96,18 @@ $ make dev
 
 runs `hack/devserver`: a Kubernetes API server and etcd from envtest
 (no cluster, no kubelet), the fake Hetzner Robot and Cloud APIs of
-`internal/fakehetzner` with made-up servers, and meshi's controllers,
-API and UI against them, on <http://localhost:8080>. It seeds two
+`internal/fakehetzner` with made-up servers, a small copy of ump's
+storage of OS profiles (`internal/osprofile/osprofiletest`), and meshi's
+controllers, API and UI against them, on <http://localhost:8080>. It seeds two
 accounts in the namespace `default`, `robot-demo` and `cloud-demo`,
 syncing every minute, and prints the admin and viewer tokens
 (`dev-admin-token-for-local-development-only`,
 `dev-viewer-token-for-local-development-only`), a kubeconfig for
-`kubectl get macct,mhost`, and the fakes' URLs and credentials. Accounts
+`kubectl get macct,mhost,mosp`, and the fakes' URLs and credentials. Accounts
 you add in the UI talk to the fakes: a Hetzner Cloud account with the
 fake's token (`e2e-cloud-token`) lists the fake project's servers, one
 with any other token fails its sync as a wrong token does. Nothing
-reaches a real ISP.
+reaches a real ISP or ump's storage.
 
 `go run ./hack/devserver -h` lists its flags: `--port` (8080),
 `--address` (127.0.0.1), `--token`, `--viewer-token` (empty turns the
@@ -276,8 +277,9 @@ $ cd ui && npm run dev
 - **kind** (`make kind-test`, `hack/kind-test.sh`): the image installed
   with the chart into a kind cluster (Kubernetes 1.34 by default,
   `KIND_NODE_IMAGE`), `helm test`, the API with and without the admin
-  token, an upgrade that keeps the tokens and creates an account from
-  values, an uninstall that keeps the CRDs. `KEEP_CLUSTER=1` leaves the
+  token, an OS profile checked while ump's storage does not answer, an
+  upgrade that keeps the tokens and creates an account from values, an
+  uninstall that keeps the CRDs. `KEEP_CLUSTER=1` leaves the
   cluster for a look around. It does not test sign-in sessions yet: the
   chart's sign-in is checked by `make chart-check` and
   `internal/authtest`.

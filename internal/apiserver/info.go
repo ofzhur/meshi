@@ -34,15 +34,15 @@ type Info struct {
 	AuthMode         string `json:"authMode"`
 	DefaultNamespace string `json:"defaultNamespace"`
 	// Namespaces are those the principal reads, sorted. With
-	// inventory.read in all namespaces: those with accounts or hosts, and
-	// the default one. Else the namespaces it holds it in (those meshi
-	// watches).
+	// inventory.read in all namespaces: those with accounts, hosts or OS
+	// profiles, and the default one. Else the namespaces it holds it in
+	// (those meshi watches).
 	Namespaces []string `json:"namespaces"`
 	// MultiNamespace says that the UI shows namespaces: --multi-namespace
-	// is set, meshi watches more than one namespace, or accounts or hosts
-	// are in more than one of the namespaces the principal reads. Else
-	// everything the principal sees is in one namespace, and the UI
-	// leaves it out.
+	// is set, meshi watches more than one namespace, or accounts, hosts or
+	// OS profiles are in more than one of the namespaces the principal
+	// reads. Else everything the principal sees is in one namespace, and
+	// the UI leaves it out.
 	MultiNamespace bool `json:"multiNamespace"`
 	// ReadOnly says that the principal holds no permission that changes
 	// anything, in any namespace.
@@ -109,8 +109,8 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// namespacesInUse are the namespaces meshi watches that hold accounts
-// or hosts, sorted. Hosts count whatever their phase, archived ones
+// namespacesInUse are the namespaces meshi watches that hold accounts,
+// hosts or OS profiles, sorted. Hosts count whatever their phase, archived ones
 // too. It reads the manager's cache, and logs once when the namespaces
 // in use turn several, or one again, so that an operator sees why the
 // UI shows namespaces. Reading and logging are one step under inUseMu:
@@ -134,6 +134,13 @@ func (s *Server) namespacesInUse(ctx context.Context) ([]string, error) {
 	for i := range hosts.Items {
 		nss[hosts.Items[i].Namespace] = true
 	}
+	var profiles v1alpha1.MeshiOSProfileList
+	if err := s.opts.Client.List(ctx, &profiles); err != nil {
+		return nil, err
+	}
+	for i := range profiles.Items {
+		nss[profiles.Items[i].Namespace] = true
+	}
 	names := make([]string, 0, len(nss))
 	for ns := range nss {
 		if w := s.opts.WatchNamespaces; len(w) == 0 || slices.Contains(w, ns) {
@@ -145,10 +152,11 @@ func (s *Server) namespacesInUse(ctx context.Context) ([]string, error) {
 	return names, nil
 }
 
-// logNamespacesInUse logs, once per change, that accounts or hosts are
-// in several namespaces, or in one again: unless --multi-namespace or
-// several watched namespaces show namespaces anyway, the UI changes
-// with it for those who read them all. The caller holds inUseMu.
+// logNamespacesInUse logs, once per change, that accounts, hosts or OS
+// profiles are in several namespaces, or all in one again: unless
+// --multi-namespace or several watched namespaces show namespaces
+// anyway, the UI changes with it for those who read them all. The caller
+// holds inUseMu.
 func (s *Server) logNamespacesInUse(names []string) {
 	if s.opts.MultiNamespace || len(s.opts.WatchNamespaces) > 1 {
 		return
@@ -159,9 +167,9 @@ func (s *Server) logNamespacesInUse(names []string) {
 	switch several := len(names) > 1; {
 	case now == last:
 	case several:
-		s.opts.Log.Info("accounts and hosts are in several namespaces: the UI shows namespaces", "namespaces", names)
+		s.opts.Log.Info("accounts, hosts and OS profiles are in several namespaces: the UI shows namespaces", "namespaces", names)
 	case strings.Contains(last, ","):
-		s.opts.Log.Info("accounts and hosts are in one namespace again: the UI leaves namespaces out", "namespaces", names)
+		s.opts.Log.Info("accounts, hosts and OS profiles are in one namespace again: the UI leaves namespaces out", "namespaces", names)
 	}
 }
 
@@ -187,8 +195,8 @@ func (s *Server) infoNamespaces(p *authz.Principal, inUse []string) []string {
 }
 
 // multiNamespace is Info's multiNamespace for p: the flag, several
-// watched namespaces, or accounts and hosts in several namespaces that
-// p reads. The namespaces p may not read do not count, so that it learns
+// watched namespaces, or accounts, hosts and OS profiles in several
+// namespaces that p reads. The namespaces p may not read do not count, so that it learns
 // nothing of them; a user-admin without inventory.read counts none.
 func (s *Server) multiNamespace(p *authz.Principal, inUse []string) bool {
 	if s.opts.MultiNamespace || len(s.opts.WatchNamespaces) > 1 {

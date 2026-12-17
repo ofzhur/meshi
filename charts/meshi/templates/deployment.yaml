@@ -92,6 +92,10 @@ spec:
             {{- with .Values.acquisition }}
             - --acquisition-for-new-accounts={{ .enabledForNewAccounts }}
             {{- end }}
+            {{- /* helm upgrade --reuse-values keeps an older release's values, which have no ump */}}
+            {{- with (.Values.ump | default dict).storage }}
+            - --ump-storage={{ . }}
+            {{- end }}
             - --auth-mode={{ $auth.mode }}
             {{- if $tokens }}
             - --tokens-dir=/etc/meshi/tokens

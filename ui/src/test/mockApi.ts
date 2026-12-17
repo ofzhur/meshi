@@ -43,6 +43,7 @@ import {
   type MockAuth,
   type RecordedRequest,
 } from './mockAuth';
+import { createMockProfiles, profileHandlers, type MockProfiles } from './mockProfiles';
 
 export { ADMIN_TOKEN, VIEWER_TOKEN, type RecordedRequest } from './mockAuth';
 
@@ -60,23 +61,34 @@ export interface MockState {
    * Pending.
    */
   operationRequests: Record<string, Operation>;
+  /** The OS profiles: the storage's and those of your own (mockProfiles.ts). */
+  profiles: MockProfiles;
   /** meshi's --multi-namespace: info says multiNamespace whatever the namespaces in use. */
   multiNamespace?: boolean;
 }
 
 export function createMockState(): MockState {
-  return { hosts: hosts(), accounts: accounts(), providerTypes, requests: [], auth: createMockAuth(), operationRequests: {} };
+  return {
+    hosts: hosts(),
+    accounts: accounts(),
+    providerTypes,
+    requests: [],
+    auth: createMockAuth(),
+    operationRequests: {},
+    profiles: createMockProfiles(),
+  };
 }
 
 /**
- * A mock state with the accounts and hosts of the namespace default
- * only, as most installations have: info says multiNamespace false, and
+ * A mock state with the accounts, hosts and profiles of the namespace
+ * default only, as most installations have: info says multiNamespace false, and
  * the UI leaves namespaces out.
  */
 export function oneNamespaceState(): MockState {
   const state = createMockState();
   state.hosts = state.hosts.filter((h) => h.namespace === 'default');
   state.accounts = state.accounts.filter((a) => a.namespace === 'default');
+  state.profiles.own = state.profiles.own.filter((p) => p.namespace === 'default');
   return state;
 }
 
@@ -470,25 +482,24 @@ export function handlers(state: MockState) {
 
   return [
     ...authHandlers(state.auth, recordRequest),
+    ...profileHandlers(API, state.profiles, { accept, reads, need }),
 
     http.get(`${API}/info`, async ({ request }) => {
       const { denied, caller } = await accept(request);
       if (denied) return denied;
       // As the API: for a caller who reads all namespaces, the default
-      // namespace and those of the accounts and hosts; for others, the
-      // namespaces they were granted.
+      // namespace and those of the accounts, hosts and OS profiles; for
+      // others, the namespaces they were granted.
       const base = info();
       const granted = readableNamespaces(caller);
-      const namespaces = (
-        granted ?? [...new Set([base.defaultNamespace, ...state.accounts.map((a) => a.namespace), ...state.hosts.map((h) => h.namespace)])]
-      ).sort();
+      const inUse = new Set([...state.accounts, ...state.hosts, ...state.profiles.own].map((x) => x.namespace));
+      const namespaces = (granted ?? [...new Set([base.defaultNamespace, ...inUse])]).sort();
       const writes = (['hosts.operate', 'hosts.update', 'accounts.sync', 'hosts.force', 'hosts.delete', 'accounts.write', 'access.manage'] as const).some(
         (p) => namespaces.some((ns) => callerCan(caller, p, ns)) || callerCan(caller, p, '*'),
       );
       // As the API: namespaces are shown with the flag, or when the
-      // accounts and hosts the caller reads are in more than one
-      // namespace; those it may not read do not count.
-      const inUse = new Set([...state.accounts.map((a) => a.namespace), ...state.hosts.map((h) => h.namespace)]);
+      // accounts, hosts and OS profiles the caller reads are in more than
+      // one namespace; those it may not read do not count.
       const counted = granted === null ? [...inUse] : [...inUse].filter((ns) => granted.includes(ns));
       const methods = state.auth.methods;
       return HttpResponse.json({

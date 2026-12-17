@@ -7,8 +7,9 @@ SPDX-License-Identifier: Apache-2.0
 # Resource reference
 
 Every field of meshi's custom resources, with its type, default and
-validation: `MeshiAccount` and `MeshiHost` of the inventory, and
-`MeshiUser`, `MeshiRoleBinding` and `MeshiSession` of sign-in. Then the
+validation: `MeshiAccount` and `MeshiHost` of the inventory,
+`MeshiOSProfile` for OS profiles of your own, and `MeshiUser`,
+`MeshiRoleBinding` and `MeshiSession` of sign-in. Then the
 sign-in configuration file `auth.yaml`, the conditions, labels,
 annotations, events, Secrets, owner references and names, and at the
 end meshi's flags, its audit events, its metrics and the API's error
@@ -17,7 +18,8 @@ The inventory types are defined in `api/v1alpha1`, the sign-in types in
 `api/auth/v1alpha1`; the CRDs generated from them are in
 `config/crd/bases`. What the objects mean is in
 [concepts](concepts.md) and [authentication](authentication.md), how to
-work with them in [ISP accounts](accounts.md) and [hosts](hosts.md).
+work with them in [ISP accounts](accounts.md), [hosts](hosts.md) and
+[OS profiles](profiles.md).
 
 `kubectl explain` prints the same field descriptions from the
 installed CRDs:
@@ -30,16 +32,16 @@ $ kubectl explain meshiuser.status --recursive
 
 ## Overview
 
-| | `MeshiAccount` | `MeshiHost` |
-|---|---|---|
-| API version | `infrastructure.cluster.x-k8s.io/v1alpha1` | `infrastructure.cluster.x-k8s.io/v1alpha1` |
-| Plural | `meshiaccounts` | `meshihosts` |
-| Short name | `macct` | `mhost` |
-| Categories | `cluster-api`, `meshi` | `cluster-api`, `meshi` |
-| Scope | namespaced | namespaced |
-| Status subresource | yes | yes |
-| `spec` | required | required |
-| Created by | you | the sync worker |
+| | `MeshiAccount` | `MeshiHost` | `MeshiOSProfile` |
+|---|---|---|---|
+| API version | `infrastructure.cluster.x-k8s.io/v1alpha1` | `infrastructure.cluster.x-k8s.io/v1alpha1` | `infrastructure.cluster.x-k8s.io/v1alpha1` |
+| Plural | `meshiaccounts` | `meshihosts` | `meshiosprofiles` |
+| Short name | `macct` | `mhost` | `mosp` |
+| Categories | `cluster-api`, `meshi` | `cluster-api`, `meshi` | `cluster-api`, `meshi` |
+| Scope | namespaced | namespaced | namespaced |
+| Status subresource | yes | yes | yes |
+| `spec` | required | required | required |
+| Created by | you | the sync worker | you |
 
 The sign-in kinds live in meshi's own namespace (`--system-namespace`,
 the pod's namespace), and meshi reads and writes them only once
@@ -56,15 +58,15 @@ the pod's namespace), and meshi reads and writes them only once
 | `spec` | required | required | required, immutable |
 | Created by | a user-admin, meshi at a provider sign-in, you | a user-admin, you | meshi at sign-in |
 
-All five CRDs carry the label `cluster.x-k8s.io/provider:
+All six CRDs carry the label `cluster.x-k8s.io/provider:
 infrastructure-meshi`, which clusterctl uses to find a provider's
 objects. The categories let you list them together:
 
 ```console
-$ kubectl get meshi                # every MeshiAccount and MeshiHost of the namespace
+$ kubectl get meshi                # every MeshiAccount, MeshiHost and MeshiOSProfile of the namespace
 $ kubectl get meshi -A             # of all namespaces
 $ kubectl get cluster-api -A       # with every other Cluster API object
-$ kubectl get macct,mhost          # the same as kubectl get meshi
+$ kubectl get macct,mhost,mosp     # the same as kubectl get meshi
 $ kubectl -n meshi-system get meshi-auth   # every MeshiUser, MeshiRoleBinding and MeshiSession
 ```
 
@@ -446,10 +448,10 @@ account's provider has the `rdns` capability, and again after a
 `set-rdns`; reading them may fail without failing the refresh, and
 then the entries read before stay. They are kept apart from
 `addresses`, which every sync rewrites. Hetzner Robot's entries are
-read from the account's list, which meshi keeps until a `set-rdns` of
-the account or until it builds the account's provider again; Hetzner
-Cloud always has one for the IPv4 address (its default name where none
-was set). See [hosts](hosts.md#reverse-dns).
+read from the account's list, which meshi keeps for 10 minutes, or
+until a `set-rdns` of the account; Hetzner Cloud always has one for the
+IPv4 address (its default name where none was set). See
+[hosts](hosts.md#reverse-dns).
 
 | Field | Type | Validation | Description |
 |---|---|---|---|
@@ -807,6 +809,85 @@ Field selectors take a host's server name, besides `metadata.name` and
 The match is exact and case-sensitive, and a name may match several
 hosts: server names repeat across accounts. A field the table does not
 name is refused (`field label not supported`).
+
+## MeshiOSProfile
+
+An OS profile of your own: what a server becomes when its system is
+installed ([OS profiles](profiles.md)). meshi checks it and installs
+none yet. The object's name is the profile's name. The profiles ump
+publishes are not objects.
+
+```yaml
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+kind: MeshiOSProfile
+metadata:
+  name: web
+  namespace: default
+spec:
+  yaml: |
+    description: Debian 13 for the web servers
+    os: debian-13
+    disks: lvm-linear
+    users: [ump]
+    userdata: [debian]
+    firewall: {policy: drop, allow: [icmp, ssh, tcp/80, tcp/443]}
+status:
+  observedGeneration: 1
+  os: debian-13
+  family: image
+  archs: [amd64, arm64]
+  description: Debian 13 for the web servers
+  # conditions: Valid, see below
+```
+
+### MeshiOSProfile spec
+
+| Field | Type | Default | Validation | Description |
+|---|---|---|---|---|
+| `yaml` | string | | required; 1–65536 characters, and at most 65536 bytes (the API refuses more; stored with kubectl it is `Invalid`) | One ump profile, in [ump's format](https://ump.zhurko.de/docs/profiles/). Its own `name` is left out or equals the object's. No secrets: whoever reads the object reads it whole. |
+
+The CRD checks the length only. What ump makes of the text is in the
+condition `Valid`; the API refuses what is plainly wrong before it
+writes ([API](api.md#os-profiles)).
+
+### MeshiOSProfile status
+
+Written by the profile controller, for display only.
+
+| Field | Type | Description |
+|---|---|---|
+| `observedGeneration` | integer (int64) | The generation of the spec the last check read. |
+| `conditions` | list of [conditions](#conditions) | `Valid`, below. |
+| `os` | string | The profile's operating system, such as `debian-13`, at most 256 characters of it. |
+| `family` | string | The kind of system: `image`, `nixos` or `freebsd`. |
+| `archs` | list of strings | The architectures the storage's list names for the system (`amd64`, `arm64`), at most 16; none when it names none or could not be read. |
+| `description` | string | The first line of the profile's description, at most 256 characters. |
+
+### MeshiOSProfile conditions
+
+| Type | Status | Reason | When |
+|---|---|---|---|
+| `Valid` | `True` | `Valid` | ump takes the profile, with the named entries of the storage |
+| `Valid` | `False` | `Invalid` | ump does not take it: the text is no profile, a field or a value is wrong, the storage lacks an entry it names, a user has no key or a key reference that means nothing in meshi, the name cannot name a profile, or the text is beyond meshi's [limits](profiles.md#limits). The message is ump's or meshi's, at most 1024 characters |
+| `Valid` | `Unknown` | `StorageUnavailable` | the profile names entries of the storage, and the storage could not be read (the message has its error), or its files of named entries have something this meshi's ump does not know (the message names it) |
+
+meshi checks a profile when its spec changes and every hour, since the
+storage's entries may change; while `Valid` is `Unknown`, every minute.
+
+### MeshiOSProfile printer columns
+
+| Column | Field | Shown |
+|---|---|---|
+| NAME | `metadata.name` | always |
+| OS | `status.os` | always |
+| VALID | the status of condition `Valid` | always |
+| AGE | `metadata.creationTimestamp` | always |
+
+```console
+$ kubectl get mosp
+NAME   OS          VALID   AGE
+web    debian-13   True    3d
+```
 
 ## MeshiUser
 
@@ -1329,7 +1410,7 @@ the `system-secret` label is refused: `422` from the API, and
 |---|---|
 | `cluster.x-k8s.io/provider` | `infrastructure-meshi` |
 
-All five CRDs carry it; the sign-in CRDs also have the category
+All six CRDs carry it; the sign-in CRDs also have the category
 `meshi-auth`.
 
 ### Reserved keys
@@ -1685,8 +1766,10 @@ account is gone or being deleted. A host restored with kubectl
 that lists its server. An account you add again with the same name
 finds its archived host and leaves it archived.
 
-meshi puts no finalizers on accounts and hosts: deleting them is not
-held up by meshi. A local `MeshiUser` carries the finalizer
+A `MeshiOSProfile` has no owner, and nothing goes with it.
+
+meshi puts no finalizers on accounts, hosts and OS profiles: deleting
+them is not held up by meshi. A local `MeshiUser` carries the finalizer
 `auth.meshi.zhurko.de/credentials`: meshi deletes the user's
 credentials before the object goes. A user deleted while meshi does
 not run keeps the finalizer until meshi runs again or someone removes
@@ -1705,6 +1788,11 @@ it ([a user that cannot be deleted](authentication.md#a-user-that-cannot-be-dele
   characters is cut and ends in 8 hexadecimal digits of its hash.
   Hetzner's server IDs are numbers and appear as they are. The name
   never changes, also when the server is renamed at the ISP.
+- **OS profiles** of your own take any Kubernetes object name but
+  `layouts`, `users`, `userdata`, `firewalls` and `networks`, the names
+  of ump's files. The API refuses those; a profile made with kubectl
+  under such a name is `Invalid`. A published profile and one of your
+  own may have the same name: lists say which is which.
 - **Host titles.** The UI shows a host by its server's name,
   `status.provider.serverName`, with the object's name under it where
   the two differ, and the API sorts by it. Where the server's name is
@@ -1744,13 +1832,14 @@ values ([the chart](helm.md#the-deployment)); `extraArgs` adds more.
 | `--metrics-bind-address` | `:8082` | the address of the Prometheus metrics; `0` turns them off |
 | `--leader-elect` | `false` | elect a leader among the replicas; only the leader runs the controllers (the chart turns it on) |
 | `--leader-election-namespace` | the pod's namespace | the namespace of the leader election Lease |
-| `--watch-namespaces` | all | comma-separated namespaces to watch for accounts and hosts |
-| `--default-namespace` | `default`, or the first of `--watch-namespaces` | the namespace of meshi's accounts and hosts: new accounts that name none go there |
-| `--multi-namespace` | `false` | show namespaces in the UI even while accounts and hosts are in one. Without it, the UI shows them once `--watch-namespaces` names several, or once the accounts and hosts a person may read are in several namespaces. `GET /api/v1/info` reports the result per person as `multiNamespace`. Changes no permission |
+| `--watch-namespaces` | all | comma-separated namespaces to watch for accounts, hosts and OS profiles |
+| `--default-namespace` | `default`, or the first of `--watch-namespaces` | the namespace of meshi's accounts, hosts and OS profiles: new accounts and profiles that name none go there |
+| `--multi-namespace` | `false` | show namespaces in the UI even while accounts, hosts and OS profiles are in one. Without it, the UI shows them once `--watch-namespaces` names several, or once the accounts, hosts and OS profiles a person may read are in several namespaces. `GET /api/v1/info` reports the result per person as `multiNamespace`. Changes no permission |
 | `--default-sync-interval` | `15m` | the sync interval of accounts that set none; at least `1m` |
 | `--max-concurrent-operations` | `4` | host operation steps that run at once. The acquisitions meshi asks for by itself take one fewer of them, all accounts together (at least 1), so that a person's request finds a worker |
 | `--max-automatic-operations-per-account` | `2` | hosts of an account meshi acquires by itself at once; at least `1` ([acquisition](accounts.md#acquisition)) |
 | `--acquisition-for-new-accounts` | `true` | accounts created through the API or in the UI that do not say have their hosts acquired before they are `Available` |
+| `--ump-storage` | `https://ump.zhurko.de/dl` | the base URL of ump's storage, where meshi reads the published [OS profiles](profiles.md#the-storage) and the entries profiles name: `http` or `https`, with a host, and without an `@` (a user or a password), `?` or `#`. meshi starts without it; it is read at the first use: a look at the published profiles, or the check of a profile of your own |
 | `--auth-mode` | `token` | `token`, or `none` (every request is an admin's; only behind an authenticating proxy) |
 | `--tokens-dir` | `/etc/meshi/tokens` | the directory of the shared token files `admin` and `viewer` (auth mode `token`); empty with `--auth-config`: no shared tokens |
 | `--auth-config` | none | the path of [`auth.yaml`](#authyaml); none: shared tokens only. A directory is refused; a missing file means shared tokens only until it appears |
@@ -1790,7 +1879,7 @@ shows a line and says what is never recorded.
 | `actor` | `name` (the principal's name, `kubernetes:<field manager>` for a change made with kubectl, or `meshi:<component>`), `kind` (`User`, `Token`, `Proxy`, `Anonymous`, `Kubernetes` or `System`), `method`, `provider`, `session` |
 | `source` | `address`: the client's address, the peer or from `X-Forwarded-For` of a trusted proxy |
 | `requestID` | the request's ID, 16 hexadecimal digits; error pages show it as the reference |
-| `target` | `kind` (`MeshiUser`, `MeshiRoleBinding`, `MeshiSession`, `MeshiAccount`, `MeshiHost`, `Secret`, `Provider`), `namespace`, `name` |
+| `target` | `kind` (`MeshiUser`, `MeshiRoleBinding`, `MeshiSession`, `MeshiAccount`, `MeshiHost`, `MeshiOSProfile`, `Secret`, `Provider`), `namespace`, `name` |
 | `reason` | a code, or the reason a person gave |
 | `details` | more facts, never a secret: `method`, `provider`, `count`, a binding before and after; for `api.write`, a host action's `action`, `force` and `params`, a cancel's `id` and `action`, and an account's `sshKey` (`set`, `generated`, `replaced`, `rotated`, `removed`) and `password` (`set`, `replaced`, `removed`) and `account`; for `operation.*`, the operation's `action`, `operationID`, `requestedBy`, `force`, `params`, `message`, and `step` and `cleanup` for several steps |
 
@@ -1840,7 +1929,7 @@ and no `requestID`.
 | `bootstrap.used` | it was used |
 | `bootstrap.expired` | it expired unused |
 | `access.denied` | a `403`, and a `404` for a namespace the caller cannot read, with permission, namespace and path; CSRF refusals at most 10 per address and minute, then a count |
-| `api.write` | a write to accounts and hosts, done or not: method, path, target, status. An archive's `reason` is the reason the person gave; a refused one has the error code. For a host action, its `action`, `force` and `params` in `details`. For an account's inspection, `sshKey` (`set`, `generated`, `replaced`, `removed`) and `password` (`set`, `replaced`, `removed`) in `details`, never a value; for its acquisition, `acquisition` (`on`, `off`); and `account` (its namespace and name) when it is created with inspection settings. A new key (`POST .../ssh-key`) records `sshKey: rotated` when it replaced the key in `<name>-ssh`, else `sshKey: generated`. |
+| `api.write` | a write to accounts, hosts and OS profiles, done or not: method, path, target, status. An allowed check of a profile (`?dryRun=true`) writes nothing and leaves none, and a profile's event never holds its YAML. An archive's `reason` is the reason the person gave; a refused one has the error code. For a host action, its `action`, `force` and `params` in `details`. For an account's inspection, `sshKey` (`set`, `generated`, `replaced`, `removed`) and `password` (`set`, `replaced`, `removed`) in `details`, never a value; for its acquisition, `acquisition` (`on`, `off`); and `account` (its namespace and name) when it is created with inspection settings. A new key (`POST .../ssh-key`) records `sshKey: rotated` when it replaced the key in `<name>-ssh`, else `sshKey: generated`. |
 | `api.read` | a read, with `audit.reads: true` only |
 | `operation.succeeded` | an operation on a host went through; recorded by the host controller (actor `meshi:host-controller`, kind `System`) when the host's history gets the entry, so not for meshi's own `refresh` and `inspect`, nor for an `acquire` of its own that was no longer due |
 | `operation.failed` | an operation failed, was refused or was interrupted; for meshi's own requests, only the first of failures that repeat |
@@ -1916,7 +2005,7 @@ Every error of the API is `{"error": {"code", "message"}}`, with
 | `too_many_failures` | 429 | the throttle of the client address or of the user name; `Retry-After` |
 | `too_many_streams` | 429 | an event stream cap (10 per session, 50 per token role or address, 500 per replica); `Retry-After: 30` |
 | `internal` | 500 | anything else; meshi's log has the details under the request's ID |
-| `unavailable` | 503 | the event stream is not served on this server |
+| `unavailable` | 503 | the event stream is not served on this server; ump's storage could not be read for a published OS profile |
 | `auth_unavailable` | 503 | the keyring or the secret store cannot be read for now, or a session made a moment ago on another replica cannot be read yet, or more password checks run at once than the replica takes (`Retry-After: 2`); `Retry-After`. The session stays |
 
 ### Session end reasons

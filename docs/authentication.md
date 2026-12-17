@@ -322,13 +322,13 @@ namespace of the object it touches.
 
 | Permission | What it allows |
 |---|---|
-| `inventory.read` | read accounts, hosts, the summary and the event stream of a namespace |
+| `inventory.read` | read accounts, hosts, OS profiles (whole, their userdata included), the summary and the event stream of a namespace |
 | `hosts.operate` | host actions without `force`: refresh, inspect, acquire, power-on, power-off, power-off-hard, reboot, reset; set-rdns and accept with `hosts.update`; cancelling an operation, with the permissions its action needs |
 | `hosts.update` | change a host's labels, settings, price and date (`PATCH`); archive and restore a host; with `hosts.operate`, set the reverse DNS of its addresses (the action `set-rdns`) and accept a host that is not acquired (the action `accept`) |
 | `accounts.sync` | sync an account now |
 | `hosts.force` | host actions with `force` |
 | `hosts.delete` | delete a host, an archived one too |
-| `accounts.write` | create, change and delete accounts, and set or replace their credentials |
+| `accounts.write` | create, change and delete accounts and OS profiles, and set or replace the accounts' credentials |
 | `access.read` | list users, role bindings, sessions, identity providers and the settings |
 | `access.manage` | create and change users and bindings, reset credentials, end other people's sessions, run a test sign-in |
 
@@ -424,8 +424,9 @@ written for someone else, and the new user gets the name with
 
 ### Bindings when meshi has one namespace
 
-While meshi's accounts and hosts are in one namespace, the UI leaves
-namespaces out ([install](install.md#one-namespace-or-several)). The
+While meshi's accounts, hosts and OS profiles are in one namespace, the
+UI leaves namespaces out
+([install](install.md#one-namespace-or-several)). The
 binding dialog then offers no choice of namespaces: a binding made
 there is for every namespace (`namespaces: ["*"]`). Such a binding
 also covers namespaces added later: once accounts are in a second

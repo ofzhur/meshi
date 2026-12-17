@@ -14,9 +14,9 @@ CAPSHI, the Cluster API infrastructure provider meshi: an inventory of the serve
 ![Version: 0.1.0](https://img.shields.io/badge/Version-0.1.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 0.1.0](https://img.shields.io/badge/AppVersion-0.1.0-informational?style=flat-square)
 
 The chart installs meshi (the controllers, the inventory API and the web
-UI, one binary), its CRDs `MeshiAccount` and `MeshiHost` and the sign-in
-CRDs `MeshiUser`, `MeshiRoleBinding` and `MeshiSession`, RBAC, a Service
-and the Secret with the API tokens. Step 1 of CAPSHI is the inventory;
+UI, one binary), its CRDs `MeshiAccount`, `MeshiHost` and
+`MeshiOSProfile` and the sign-in CRDs `MeshiUser`, `MeshiRoleBinding`
+and `MeshiSession`, RBAC, a Service and the Secret with the API tokens. Step 1 of CAPSHI is the inventory;
 provisioning hosts into clusters comes with step 2.
 
 ## Requirements
@@ -48,8 +48,8 @@ exposing the UI and clusterctl.
 
 - **CRDs are templates**, not in `crds/`, so `helm upgrade` updates them.
   They are kept when the release is uninstalled (`crds.keep`): deleting
-  them deletes every account and host. `crds.install: false` leaves them
-  to you (`files/crds/`).
+  them deletes every account, host and OS profile of your own.
+  `crds.install: false` leaves them to you (`files/crds/`).
 - **API tokens.** The chart creates `<fullname>-api-tokens` with a random
   token for the roles `admin` and `viewer`, and keeps it exactly as it is
   across upgrades: rotated tokens stay, and a role turned off by emptying
@@ -238,13 +238,14 @@ bindings in the UI.
 | imagePullSecrets | list | `[]` | Secrets to pull the image with (`[{name: regcred}]`). |
 | replicaCount | int | `1` | Replicas of meshi. The API and the UI run in every replica; the sync worker and the host operations in the leader only. |
 | leaderElection.enabled | bool | `true` | Leader election (`--leader-elect`), with the Lease in the release's namespace. Keep it on: two replicas without it would both sync accounts and run operations. |
-| watchNamespaces | list | `[]` | Namespaces meshi watches for accounts and hosts (`--watch-namespaces`); empty: all of them. With namespaces here and `rbac.scope` `auto`, meshi's rights are granted with a Role in each of them instead of a ClusterRole. |
-| defaultNamespace | string | `""` | The namespace of meshi's accounts and hosts (`--default-namespace`): the UI and the API put new accounts there, and so do the `accounts` below that name none. Empty: the first of `watchNamespaces`, else `default`. |
-| multiNamespace | bool | `false` | Show namespaces in the UI even while every account and host is in one (`--multi-namespace`): the namespace switcher, the add-account dialog's namespace field and the namespace of each account and host. Without it, the UI shows them once accounts or hosts are in several namespaces, or `watchNamespaces` names several. It changes no permission and nothing meshi watches. |
+| watchNamespaces | list | `[]` | Namespaces meshi watches for accounts, hosts and OS profiles (`--watch-namespaces`); empty: all of them. With namespaces here and `rbac.scope` `auto`, meshi's rights are granted with a Role in each of them instead of a ClusterRole. |
+| defaultNamespace | string | `""` | The namespace of meshi's accounts, hosts and OS profiles (`--default-namespace`): the UI and the API put new accounts and profiles there, and so do the `accounts` below that name none. Empty: the first of `watchNamespaces`, else `default`. |
+| multiNamespace | bool | `false` | Show namespaces in the UI even while every account, host and OS profile is in one (`--multi-namespace`): the namespace switcher, the namespace field of the dialogs that add an account or a profile, and the namespace of each account, host and profile. Without it, the UI shows them once accounts, hosts or OS profiles are in several namespaces, or `watchNamespaces` names several. It changes no permission and nothing meshi watches. |
 | defaultSyncInterval | string | `"15m"` | The sync interval of an account that sets none (`--default-sync-interval`), a Go duration of at least 1m. |
 | maxConcurrentOperations | int | `4` | How many host operation steps run at once (`--max-concurrent-operations`): an operation of one step is one step; one of several takes a worker only while a step runs. |
 | maxAutomaticOperationsPerAccount | int | `2` | How many hosts of an account meshi acquires by itself at once (`--max-automatic-operations-per-account`). All accounts together have one fewer than `maxConcurrentOperations` (at least 1), so that a person's request does not wait for them; with `maxConcurrentOperations: 1` it can. |
 | acquisition.enabledForNewAccounts | bool | `true` | Whether meshi acquires the hosts of an account added in the UI or over the API that does not say so itself (`--acquisition-for-new-accounts`): it logs in to each host, checks its disks and memory, and makes it Available only then. It does not apply to the `accounts` below, which say it themselves, nor to accounts that exist. |
+| ump.storage | string | `""` | The storage of the published OS profiles (`--ump-storage`): the base URL, `http` or `https`, of ump's storage or of a mirror of it, readable without credentials. Empty: ump's own, `https://ump.zhurko.de/dl`. |
 | extraArgs | list | `[]` | Further arguments for meshi, such as `--zap-log-level=debug`. |
 | extraEnv | list | `[]` | Further environment variables of meshi's container. |
 | api.allowedHosts | list | `[]` | Host names the API answers (`--allowed-hosts`), besides the ones the chart adds: the Service's names, `localhost`, `127.0.0.1`, `::1`, the Ingress hosts and the host of `api.auth.publicURL`. A request for another host gets `421`. Host names and IP addresses, without scheme, port or path. |
@@ -301,8 +302,8 @@ bindings in the UI.
 | rbac.create | bool | `true` | Grant meshi's rights: its custom resources, Secrets and events where accounts are, Leases and events in the release's namespace. |
 | rbac.scope | string | `"auto"` | `auto`: a Role in each of `watchNamespaces` when it has any, else a ClusterRole. `cluster`: a ClusterRole always. `namespaced`: a Role in each of `watchNamespaces` (which must then have some). |
 | rbac.extraRules | list | `[]` | Further rules for meshi's (Cluster)Role. |
-| crds.install | bool | `true` | Install and upgrade the CRDs with the release: `MeshiAccount` and `MeshiHost`, and `MeshiUser`, `MeshiRoleBinding` and `MeshiSession` of sign-in. They are templates, not in `crds/`, so `helm upgrade` updates them. |
-| crds.keep | bool | `true` | Keep the CRDs when the release is uninstalled (`helm.sh/resource-policy: keep`); deleting a CRD deletes every account and host, or every user, role binding and session. |
+| crds.install | bool | `true` | Install and upgrade the CRDs with the release: `MeshiAccount`, `MeshiHost` and `MeshiOSProfile`, and `MeshiUser`, `MeshiRoleBinding` and `MeshiSession` of sign-in. They are templates, not in `crds/`, so `helm upgrade` updates them. |
+| crds.keep | bool | `true` | Keep the CRDs when the release is uninstalled (`helm.sh/resource-policy: keep`); deleting a CRD deletes every account, host and OS profile, or every user, role binding and session. |
 | accounts | list | `[]` | Accounts to create with the release, for GitOps. Each names a Secret that exists in its namespace: `{name, namespace, type, existingSecret, description, syncInterval, paused, hostLabels, inspection: {existingSecret, existingPasswordSecret, passwordToNewHostKey, user, port, auto}, acquisition: {enabled}, keep}`. `type` is `hetzner-robot` or `hetzner-cloud`; `namespace` defaults to the default namespace; `keep: true` leaves the account (and its hosts) in place when it is removed from this list or the release is uninstalled. `acquisition: {enabled: true}` has meshi acquire the account's hosts before they are Available; without `acquisition` it does not, whatever `acquisition.enabledForNewAccounts` says. `inspection` needs a key Secret (`existingSecret`, key `ssh-privatekey`), a password Secret (`existingPasswordSecret`, key `password`) or both; with both meshi tries the key first. `passwordToNewHostKey: true` lets the password go to a server whose host key no inspection has recorded yet: someone between meshi and the server at that first connection gets the password (docs/security.md). Accounts are rendered once the cluster serves the CRDs: on a first install that also installs them, run `helm upgrade` once more (NOTES says so). |
 | createNamespace | bool | `false` | Make the release's namespace as an object of the chart. Off for `helm install --create-namespace`; on for static manifests (hack/release-manifests.sh). |
 | resources | object | `{"limits":{"memory":"384Mi"},"requests":{"cpu":"50m","memory":"96Mi"}}` | Resources of meshi's container. |
@@ -326,12 +327,12 @@ bindings in the UI.
 | networkPolicy.enabled | bool | `false` | Make a NetworkPolicy for meshi's pods. |
 | networkPolicy.apiFrom | list | `[]` | Who may reach the API and the UI (port 8080): NetworkPolicy peers (`podSelector`, `namespaceSelector`, `ipBlock`). Empty: everyone. With `api.auth.mode` `none`, allow the authenticating proxy only. |
 | networkPolicy.metricsFrom | list | `[]` | Who may scrape the metrics (port 8082). Empty: everyone. |
-| networkPolicy.egress.enabled | bool | `false` | Restrict meshi's outbound traffic too: DNS, the Kubernetes API, HTTPS (the ISP APIs) and SSH (inspection) to `to`, plus `extraRules`. |
+| networkPolicy.egress.enabled | bool | `false` | Restrict meshi's outbound traffic too: DNS, the Kubernetes API, HTTPS (the ISP APIs and the storage of the published OS profiles) and SSH (inspection) to `to`, plus `extraRules`. |
 | networkPolicy.egress.to | list | `[{"ipBlock":{"cidr":"0.0.0.0/0","except":["169.254.0.0/16"]}},{"ipBlock":{"cidr":"::/0","except":["fe80::/10"]}}]` | Where HTTPS and SSH may go. Everywhere but the link-local range by default; narrow it to your servers' and the APIs' ranges. |
 | networkPolicy.egress.apiServerTo | list | `[]` | Where the Kubernetes API server is (peers). Empty: anywhere on `apiServerPorts`, which lets HTTPS go anywhere too; set it to the API server's addresses (`kubectl get endpointslices -l kubernetes.io/service-name=kubernetes`) to make `to` count. |
 | networkPolicy.egress.apiServerPorts | list | `[443,6443]` | Ports of the Kubernetes API server: the Service's 443 and the API server's own (6443 mostly), which NetworkPolicies see after the Service's translation. |
 | networkPolicy.egress.sshPorts | list | `[22]` | SSH ports of the servers meshi inspects. |
-| networkPolicy.egress.extraRules | list | `[]` | Further egress rules. |
+| networkPolicy.egress.extraRules | list | `[]` | Further egress rules: for an `ump.storage` over plain `http` or on a port other than 443, for example. |
 | tests.image.repository | string | `"docker.io/curlimages/curl"` | Image of the `helm test` pod (curl). |
 | tests.image.tag | string | `"8.17.0"` | Tag of the `helm test` image. |
 | tests.image.pullPolicy | string | `"IfNotPresent"` | Pull policy of the `helm test` image. |

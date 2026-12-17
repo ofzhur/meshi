@@ -9,9 +9,9 @@ import { AuthContext } from '../auth/auth-context';
 /**
  * Says whether the UI shows namespaces (the API's info.multiNamespace):
  * meshi runs with --multi-namespace, watches several namespaces, or the
- * accounts and hosts one reads are in several. Otherwise everything is
- * in one namespace and the UI leaves it out: no switcher, no namespace
- * field, no namespace next to names. Host URLs keep the namespace.
+ * accounts, hosts and OS profiles one reads are in several. Otherwise
+ * everything is in one namespace and the UI leaves it out: no switcher, no
+ * namespace field, no namespace next to names. Host URLs keep the namespace.
  * Outside the signed-in app, and from a server that does not say, it is
  * true: namespaces are shown as before.
  */

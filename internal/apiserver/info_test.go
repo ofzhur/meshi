@@ -266,8 +266,8 @@ func TestInfoPerPrincipal(t *testing.T) {
 }
 
 // Info's multiNamespace: the flag, several watched namespaces, or
-// accounts and hosts in several of the namespaces the caller reads. The
-// namespaces a caller may not read do not count, also for a user-admin
+// accounts, hosts and OS profiles in several of the namespaces the caller
+// reads. The namespaces a caller may not read do not count, also for a user-admin
 // without inventory.read; what the caller may read alone does not count
 // either.
 func TestInfoMultiNamespace(t *testing.T) {
@@ -283,6 +283,11 @@ func TestInfoMultiNamespace(t *testing.T) {
 	}
 	// A host whose account is gone keeps its namespace in use.
 	leftover := func() []client.Object { return append(one(), cloudHost("team-b", "cloud-gone", "4712")) }
+	// Profiles of one name in two namespaces: only the namespaces tell
+	// them apart.
+	profiles := func() []client.Object {
+		return append(one(), ownProfile("default", "web"), ownProfile("team-a", "web"))
+	}
 	callers := []string{"s-admin", "s-all", "s-a", "s-both", "s-access"}
 	for _, tt := range []struct {
 		name string
@@ -295,6 +300,7 @@ func TestInfoMultiNamespace(t *testing.T) {
 		{"one namespace", nil, one(), []bool{false, false, false, false, false}},
 		{"an account in team-a too", nil, two(), []bool{true, true, false, true, false}},
 		{"a host in team-b too", nil, leftover(), []bool{true, true, false, false, false}},
+		{"an OS profile in team-a too", nil, profiles(), []bool{true, true, false, true, false}},
 		{"--multi-namespace", func(o *Options) { o.MultiNamespace = true }, one(), []bool{true, true, true, true, true}},
 		{"two watched namespaces", func(o *Options) { o.WatchNamespaces = []string{"default", "team-a"} }, one(), []bool{true, true, true, true, true}},
 		// team-a is not watched: its account does not count.
@@ -321,7 +327,7 @@ func TestInfoMultiNamespace(t *testing.T) {
 	}
 }
 
-// Detection logs once when accounts and hosts turn to be in several
+// Detection logs once when what meshi keeps turns to be in several
 // namespaces, naming them, and once when they are in one again.
 func TestInfoLogsNamespacesInUse(t *testing.T) {
 	e := newEnv(t, robotAccount(), robotHost("2345678"))

@@ -4,7 +4,8 @@
 
 // Package v1alpha1 holds the API types of CAPSHI, the Cluster API
 // infrastructure provider "meshi": the inventory of servers that ISP
-// accounts hold (MeshiAccount, MeshiHost).
+// accounts hold (MeshiAccount, MeshiHost), and OS profiles of your own
+// (MeshiOSProfile).
 //
 // +kubebuilder:object:generate=true
 // +groupName=infrastructure.cluster.x-k8s.io

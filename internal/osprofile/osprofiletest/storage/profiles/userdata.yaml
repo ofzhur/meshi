@@ -1,0 +1,27 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+
+# Named userdata for the profiles' userdata field.
+userdata:
+  ubuntu:
+    description: what every Ubuntu gets; nothing yet
+    type: bash
+    script: |
+      #!/bin/bash
+      set -euo pipefail
+      echo "userdata ubuntu: nothing to do on $(hostname)"
+  archlinux:
+    description: what every Arch Linux gets; nothing yet
+    type: bash
+    script: |
+      #!/bin/bash
+      set -euo pipefail
+      echo "userdata archlinux: nothing to do on $(hostname)"
+  freebsd:
+    description: what every FreeBSD gets; nothing yet
+    type: bash
+    script: |
+      #!/usr/local/bin/bash
+      set -euo pipefail
+      echo "userdata freebsd: nothing to do on $(hostname)"

@@ -7,10 +7,10 @@ SPDX-License-Identifier: Apache-2.0
 # Web UI
 
 meshi serves a web UI on the same port as its API: the inventory of
-hosts, their pages, the ISP accounts and, with sign-in sessions, the
-administration of who may sign in. The UI is a view of the same
-`MeshiHost` and `MeshiAccount` objects that kubectl and the
-[REST API](api.md) show: what you change in the UI, kubectl sees, and
+hosts, their pages, the ISP accounts, the OS profiles and, with sign-in
+sessions, the administration of who may sign in. The UI is a view of the
+same `MeshiHost`, `MeshiAccount` and `MeshiOSProfile` objects that
+kubectl and the [REST API](api.md) show: what you change in the UI, kubectl sees, and
 the other way round. This page is a tour of it. How to reach the UI
 (port-forward, Ingress, a proxy) is in [installation](install.md);
 what the hosts and accounts are, in [concepts](concepts.md); how
@@ -188,14 +188,14 @@ log.
 
 Every page has the same bar at the top:
 
-- **Hosts**, **Accounts** and **Archive**, the lists. The logo goes to
-  the hosts too. **Administration** follows for a user-admin
+- **Hosts**, **Accounts**, **OS profiles** and **Archive**, the lists.
+  The logo goes to the hosts too. **Administration** follows for a user-admin
   ([administration](#administration)).
 - **Namespace**, once you work with several
   ([one namespace](#one-namespace)): `All namespaces` or one of them.
   The list holds the namespaces you may read: with access to all of
   them, the manager's default namespace and every namespace that has
-  accounts or hosts. The choice is in the page's address
+  accounts, hosts or OS profiles. The choice is in the page's address
   (`?namespace=default`) and stays as you move between pages; choosing
   another namespace on a host's page goes back to the hosts list.
 - The live indicator: whether changes arrive as they happen
@@ -208,17 +208,17 @@ Every page has the same bar at the top:
 
 ### One namespace
 
-meshi keeps accounts and hosts in one namespace unless you want more
-([install](install.md#one-namespace-or-several)). While all the
-accounts and hosts you may read are in one namespace, the UI leaves
-namespaces out:
+meshi keeps accounts, hosts and OS profiles in one namespace unless you
+want more ([install](install.md#one-namespace-or-several)). While all
+those you may read are in one namespace, the UI leaves namespaces out:
 
 - the top bar has no **Namespace** list, and the pages ignore
   `?namespace=` in their address;
-- adding an account asks for no namespace: it goes into the default
-  one (or the one where you may add accounts, if that is another);
-- account cards, the hosts table, a host's page and its path above the
-  title show no namespace; the `read-only` badge names none, and your
+- adding an account or an OS profile asks for no namespace: it goes
+  into the default one (or the one where you may add accounts, if that is
+  another);
+- account cards, the hosts table, the list of your OS profiles, a
+  host's page and its path above the title show no namespace; the `read-only` badge names none, and your
   roles in the user menu leave out "in all namespaces" (a role in
   named namespaces keeps them: `operator in default`);
 - the **Role bindings** and **Roles** pages leave out their
@@ -228,8 +228,8 @@ namespaces out:
   added later ([authentication](authentication.md#bindings-when-meshi-has-one-namespace)).
 
 A host's page keeps its address, `/hosts/<namespace>/<name>`. The UI
-shows namespaces as soon as you may read accounts or hosts in a
-second namespace, or when meshi runs with `multiNamespace` on. The
+shows namespaces as soon as you may read accounts, hosts or OS profiles
+in a second namespace, or when meshi runs with `multiNamespace` on. The
 screenshots with sign-in sessions show several namespaces, `default`
 and `team-b`; the others show one.
 
@@ -918,6 +918,59 @@ accounts](accounts.md#ssh-inspection) walks through it, and
 [security](security.md#ssh-inspection) explains what the key and the
 password can do.
 
+## OS profiles
+
+The page **OS profiles** (`/profiles`) lists what a server can become
+when its system is installed ([OS profiles](profiles.md)). meshi lists
+and checks profiles; it installs none yet.
+
+**Published** shows what ump's storage publishes: the name, the system,
+its family, the architectures and the description.
+
+- The profiles meshi offers come first. The others are under **Other
+  published profiles**, closed until you open it.
+- Above the list: the storage, and when meshi read it. When the storage
+  has no index, the page says that this is the built-in list. When it
+  cannot be read, the page shows the error, and the list read before if
+  there is one.
+- A profile that this meshi's ump cannot use says why under its
+  description.
+- **View** shows the file as it is in the storage, with its comments.
+  **New from this** starts a profile of your own from it.
+
+**Yours** shows your own profiles in the chosen namespace, each with
+what ump says of it:
+
+| Valid | Means |
+|---|---|
+| `checking…` | meshi has not checked what was saved last; the page looks again every 5 seconds |
+| `valid` | ump takes the profile |
+| `not valid` | ump does not; the message is below |
+| `unknown` | the named entries could not be checked: ump's storage could not be read, or is newer than this meshi; the message is below. meshi tries again every minute |
+
+**View** is there for everyone who may read the inventory. **Edit**,
+**Delete** (after a question) and **New profile** need `accounts.write`
+in the namespace.
+
+### Writing a profile
+
+**New profile** asks for a name and for what to **Start from**: a
+published profile, the first one meshi offers unless you choose another,
+or an empty one. The text is the published file with its comments, which
+say what each field does; only its name is left out. Above the text
+stands a short help with the fields that matter and a link to [ump's
+description](https://ump.zhurko.de/docs/profiles/) of every field.
+
+**Check** asks ump what it thinks of the text, and stores nothing: that
+it takes the profile, or what is wrong, in ump's words. **Create
+profile** (or **Save**) stores it. A text that is plainly wrong is
+refused with the reason at its field. One that names an entry the
+storage lacks, or that could not be checked because the storage does not
+answer, is stored, and the list says so.
+
+Choosing another start keeps a text you changed; **Replace it with ...**
+takes the new one. Closing the dialog with a text you changed asks first.
+
 ## Administration
 
 **Administration** (`/admin`) is in the top bar for a user-admin: a
@@ -1103,6 +1156,10 @@ buffers or cuts long requests keeps the UI on `Polling`;
 [troubleshooting](troubleshooting.md#the-ui-does-not-update-live)
 shows how to check.
 
+The stream carries hosts and accounts, not OS profiles: their page reads
+its lists again after you change one, while a check is awaited, and with
+**Reload**.
+
 The stream carries the changes of the namespaces you may read. meshi
 caps the streams: 10 per session and 50 per shared token, so the
 eleventh tab of one session stays on `Polling` and tries again after
@@ -1122,6 +1179,7 @@ everyone is `admin`.
 | A host's page | everything shown, nothing to change | operations, acquiring and accepting, reverse DNS, maintenance, description, labels, price and date, archive and restore | also **Force it** and delete | none |
 | Archive | the archived hosts | **Restore** | the same | none |
 | Accounts | the cards, with when each account was created | **Sync now** | also add, pause, resume, edit, delete | no accounts |
+| OS profiles | both lists, and every profile's text | the same | also **New profile**, edit, delete | none |
 | Administration | no | no | no | everything |
 
 A user-admin who also runs hosts holds a second binding, such as
@@ -1144,6 +1202,8 @@ namespace of the host or account:
   **Pause**, **Resume**, **Edit**, **Delete**, **New key…** and **Add
   account** need `accounts.write`. Everyone who may read the account
   sees its public key.
+- On the OS profiles page, **New profile**, **New from this**, **Edit**
+  and **Delete** need `accounts.write`.
 - The **Namespace** list holds only the namespaces you may read. The
   page of a host in another namespace says `Host not found`, as if it
   did not exist.
@@ -1209,6 +1269,7 @@ and the contrast ratios.
   in depth, with kubectl and the API.
 - [ISP accounts](accounts.md): credentials per provider, settings,
   rotating, SSH inspection.
+- [OS profiles](profiles.md): the published ones, the storage, your own.
 - [Security](security.md): tokens, sessions, roles, the proxy mode,
   the safety rails of operations.
 - [REST API](api.md): what the UI calls.
