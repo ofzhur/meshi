@@ -3,7 +3,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest';
-import { checkInspection, checkPassword, emptyInspection, inspectionFormOf, inspectionInput, startNamespace, writableNamespaces } from './accountForm';
+import {
+  checkInspection,
+  checkPassword,
+  emptyInspection,
+  inspectionFormOf,
+  inspectionInput,
+  mayTrustNewHostKey,
+  startNamespace,
+  writableNamespaces,
+} from './accountForm';
 
 const info = { defaultNamespace: 'default', namespaces: ['lab', 'default', 'team-b'] };
 
@@ -44,7 +53,7 @@ describe('the inspection form', () => {
       user: 'admin',
       port: '2222',
     });
-    expect(inspectionInput(f)).toEqual({ user: 'admin', port: 2222, auto: true });
+    expect(inspectionInput(f, 'hetzner-robot')).toEqual({ user: 'admin', port: 2222, auto: true });
     expect(inspectionFormOf({ ...saved, sshKeySecret: '' })).toMatchObject({ keyMode: 'none', keySaved: false });
     expect(inspectionFormOf(null)).toEqual(emptyInspection());
   });
@@ -53,18 +62,28 @@ describe('the inspection form', () => {
     const f = emptyInspection();
     expect(f).toMatchObject({ enabled: true, saved: false, keyMode: 'generate', passwordMode: 'set', auto: false });
     expect(checkInspection(f)).toEqual({});
-    expect(inspectionInput(f)).toEqual({ user: 'root', port: 22, auto: false });
+    expect(inspectionInput(f, 'hetzner-robot')).toEqual({ user: 'root', port: 22, auto: false });
   });
 
   it('sends null for a key or password taken away, and the opt-in only with a password', () => {
     const f = { ...inspectionFormOf(saved), keyMode: 'none' as const, passwordToNewHostKey: true };
-    expect(inspectionInput(f)).toEqual({ user: 'admin', port: 2222, auto: true, sshPrivateKey: null, passwordToNewHostKey: true });
-    expect(inspectionInput({ ...f, keyMode: 'keep', passwordMode: 'remove' })).toEqual({ user: 'admin', port: 2222, auto: true, password: null });
+    expect(inspectionInput(f, 'hetzner-robot')).toEqual({ user: 'admin', port: 2222, auto: true, sshPrivateKey: null, passwordToNewHostKey: true });
+    expect(inspectionInput({ ...f, keyMode: 'keep', passwordMode: 'remove' }, 'hetzner-robot')).toEqual({ user: 'admin', port: 2222, auto: true, password: null });
     // New settings without a key say so: left out, meshi would make one.
     const add = { ...emptyInspection(), keyMode: 'none' as const, password: 'pw', passwordToNewHostKey: true };
-    expect(inspectionInput(add)).toEqual({ user: 'root', port: 22, auto: false, sshPrivateKey: null, password: 'pw', passwordToNewHostKey: true });
+    expect(inspectionInput(add, 'hetzner-robot')).toEqual({ user: 'root', port: 22, auto: false, sshPrivateKey: null, password: 'pw', passwordToNewHostKey: true });
     // Saved settings without a key have none to take away.
-    expect(inspectionInput(inspectionFormOf({ ...saved, sshKeySecret: '' }))).toEqual({ user: 'admin', port: 2222, auto: true });
+    expect(inspectionInput(inspectionFormOf({ ...saved, sshKeySecret: '' }), 'hetzner-robot')).toEqual({ user: 'admin', port: 2222, auto: true });
+  });
+
+  it('sends the opt-in with a key only on Hetzner Cloud, whose rescue system it lets meshi into', () => {
+    const f = { ...inspectionFormOf({ ...saved, passwordSet: false }), passwordToNewHostKey: true };
+    expect(mayTrustNewHostKey(f, 'hetzner-cloud')).toBe(true);
+    expect(inspectionInput(f, 'hetzner-cloud')).toEqual({ user: 'admin', port: 2222, auto: true, passwordToNewHostKey: true });
+    expect(mayTrustNewHostKey(f, 'hetzner-robot')).toBe(false);
+    expect(inspectionInput(f, 'hetzner-robot')).toEqual({ user: 'admin', port: 2222, auto: true });
+    // Neither a key nor a password: nothing to trust a host key with.
+    expect(mayTrustNewHostKey({ ...f, keyMode: 'none' }, 'hetzner-cloud')).toBe(false);
   });
 
   it('needs a key or a password, and a new password where one replaces the saved one', () => {

@@ -229,6 +229,28 @@ function cleaningUp(h: HostDetail): Response | null {
   return apiError(409, 'conflict', `meshihost ${h.namespace}/${h.name} is cleaning up after ${op.action}; wait for it`);
 }
 
+/** As v1alpha1.RescueProblem: what a host or its account lacks for an acquire-rescue; '' for nothing. */
+function rescueRefusal(h: HostDetail, a: Account | undefined): string {
+  if (!a?.inspection?.sshKeySecret) {
+    return "acquire-rescue needs the account's SSH key: meshi arms the rescue system with it; a password does not open one";
+  }
+  if (a.type === 'hetzner-cloud' && !a.inspection.passwordToNewHostKey) {
+    return 'Hetzner Cloud reports no host key for its rescue system: set spec.inspection.passwordToNewHostKey to trust the first key it shows';
+  }
+  return h.ipv4 ? '' : 'acquire-rescue needs an IPv4 address to reach the rescue system at, and the server has none';
+}
+
+/** As the API: the account's key does not change while a host is in a rescue system armed with it, or on its way there. */
+function keyInUse(state: MockState, a: Account): Response | null {
+  const busy = state.hosts.find((h) => {
+    if (h.namespace !== a.namespace || h.account !== a.name) return false;
+    const op = h.lastOperation;
+    return state.operationRequests[`${h.namespace}/${h.name}`]?.action === 'acquire-rescue' || (op?.action === 'acquire-rescue' && stepsActive(op));
+  });
+  if (!busy) return null;
+  return apiError(409, 'conflict', `meshiaccount ${a.namespace}/${a.name} has acquire-rescue under way on ${busy.name}; wait for it or cancel it`);
+}
+
 /** As the API: why a host that is held already, claimed or not held at all takes no hold or release. */
 function holdRefusal(h: HostDetail, action: Operation['action'], waiting: Operation | undefined): Response | null {
   const busy = stepsActive(h.lastOperation) ? h.lastOperation : waiting;
@@ -755,7 +777,7 @@ export function handlers(state: MockState) {
     http.post(`${API}/hosts/:ns/:name/actions`, async ({ request, params }) => {
       const { denied, body: raw, caller } = await accept(request);
       if (denied) return denied;
-      const body = raw as { action: Operation['action']; force?: boolean; params?: Record<string, string> | null };
+      const body = raw as { action: Operation['action']; force?: boolean; confirm?: string; params?: Record<string, string> | null };
       const h = findHost(String(params.ns), String(params.name));
       if (!h || !reads(caller)(h.namespace)) return apiError(404, 'not_found', 'not found');
       // As the API: the route needs hosts.operate, some actions a
@@ -768,6 +790,9 @@ export function handlers(state: MockState) {
       if (no) return no;
       const problems = paramProblems(body.action, body.params ?? {});
       if (problems.length) return apiError(422, 'invalid', problems.join('; '));
+      if (body.action === 'acquire-rescue' && body.confirm !== h.name) {
+        return apiError(422, 'invalid', `confirm: type the host's name to confirm (${h.name})`);
+      }
       const key = `${h.namespace}/${h.name}`;
       if (h.archive) return apiError(409, 'conflict', `meshihost ${key} is archived: meshi runs no operations on archived hosts; restore it first`);
       const waiting = state.operationRequests[key];
@@ -783,11 +808,30 @@ export function handlers(state: MockState) {
       }
       const busy = cleaningUp(h);
       if (busy) return busy;
+      if (h.consumer && body.action === 'acquire-rescue') {
+        return apiError(
+          409,
+          'conflict',
+          `meshihost ${key} is claimed by ${h.consumer.kind} ${h.consumer.namespace}/${h.consumer.name}; acquire-rescue never runs on a claimed host`,
+        );
+      }
+      if (body.action === 'acquire-rescue' && h.hold && h.hold.reason !== 'Install') return apiError(409, 'conflict', heldRefusal(h) ?? '');
       if (h.consumer && !body.force && POWER_ACTIONS.includes(body.action)) {
         return apiError(409, 'conflict', `meshihost ${key} is claimed by ${h.consumer.kind} ${h.consumer.namespace}/${h.consumer.name}; ${body.action} needs force`);
       }
       if ((body.action === 'inspect' || body.action === 'acquire') && !h.inspectionConfigured) {
         return apiError(422, 'invalid', `action: ${body.action} needs inspection settings (a key or a password for SSH) on ${h.account}`);
+      }
+      if (body.action === 'acquire-rescue') {
+        if (h.phase === 'Missing') {
+          return apiError(409, 'conflict', `meshiaccount ${h.namespace}/${h.account} does not list the server of meshihost ${key}; acquire-rescue needs it listed`);
+        }
+        const problem = rescueRefusal(h, findAccount(h.namespace, h.account));
+        if (problem) return apiError(422, 'invalid', `action: ${problem}`);
+        const lacks = ['rescue', 'power'].find((c) => !h.accountCapabilities.includes(c));
+        if (lacks) {
+          return apiError(422, 'invalid', `action: acquire-rescue needs the ${lacks} capability, which the ${h.provider} provider of meshiaccount ${h.namespace}/${h.account} lacks`);
+        }
       }
       if (body.action === 'accept' && !isAcceptable(h.acquisition.state)) {
         return apiError(409, 'conflict', `meshihost ${key} needs no accept: its acquisition is ${h.acquisition.state || 'off'}`);
@@ -902,6 +946,7 @@ export function handlers(state: MockState) {
             ? null
             : { enabled: body.acquisition?.enabled ?? info().acquisitionDefault, enabledSince: null, notAcquired: 0 },
         ssh: inspection && typeof inspection !== 'string' ? inspection.ssh : null,
+        keysAtISP: [],
         ready: false,
         synced: false,
         message: '',
@@ -929,6 +974,11 @@ export function handlers(state: MockState) {
       if (body.syncInterval === '10s') return apiError(422, 'invalid', 'syncInterval: must be at least 1m0s, not 10s');
       const inspection = body.inspection ? nextInspection(a, body.inspection) : null;
       if (typeof inspection === 'string') return apiError(422, 'invalid', inspection);
+      if (body.inspection !== undefined) {
+        const newKey = Boolean(body.inspection?.sshPrivateKey) || (inspection?.inspection.sshKeySecret ?? '') !== (a.inspection?.sshKeySecret ?? '');
+        const busy = newKey ? keyInUse(state, a) : null;
+        if (busy) return busy;
+      }
       if (body.description !== undefined) a.description = body.description;
       if (body.paused !== undefined) a.paused = body.paused;
       if (body.syncInterval !== undefined) a.syncInterval = body.syncInterval || '15m0s';
@@ -988,6 +1038,8 @@ export function handlers(state: MockState) {
           `inspection: meshiaccount ${a.namespace}/${a.name} has no SSH settings (spec.inspection); turn SSH on first`,
         );
       }
+      const busy = keyInUse(state, a);
+      if (busy) return busy;
       const second = a.ssh?.publicKey.startsWith(FAKE_KEYS.second.key) ?? false;
       a.inspection = { ...a.inspection, sshKeySecret: `${a.name}-ssh` };
       a.ssh = fakeSSH(second ? 'first' : 'second', a.namespace, a.name, true);

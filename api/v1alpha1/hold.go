@@ -71,6 +71,13 @@ type HostHold struct {
 // IsHeld says whether a host is held (spec.hold).
 func IsHeld(h *MeshiHost) bool { return h.Spec.Hold != nil }
 
+// LeftAlone says whether somebody left a server alone, as it is in use. A
+// host held after an install is not: meshi knows what runs on it. A reason
+// that this version does not know counts as left alone.
+func LeftAlone(h *MeshiHost) bool {
+	return h.Spec.Hold != nil && h.Spec.Hold.Reason != HoldInstall
+}
+
 // Title is what people know a host by: its server's name at the
 // provider, or the object's name where that is empty. The UI names hosts
 // the same way.

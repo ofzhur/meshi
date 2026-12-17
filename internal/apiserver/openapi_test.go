@@ -283,7 +283,7 @@ func permissionNames() []string {
 
 func TestOpenAPISchemas(t *testing.T) {
 	doc, raw := loadOpenAPI(t)
-	for _, name := range []string{"Host", "HostDetail", "Hardware", "Disk", "HostDMI", "HostBMC", "Account", "AccountSSH", "AccountCreate", "AccountPatch", "HostPatch", "PriceInput", "Price", "HostArchive", "HostHold", "HistoryEntry", "ArchiveRequest", "Action", "SetRDNSParams", "AcceptParams", "HoldParams", "HostAcquisition", "AcquisitionRecord", "AccountAcquisition", "AcquisitionInput", "PTRRecord", "OSProfile", "OSProfileValid", "OSProfileList", "OSProfileCreate", "OSProfilePatch", "OSProfileCatalogue", "PublishedProfile", "PublishedProfileFile", "Operation", "Summary", "HostCounts", "Info", "InfoAuth", "PrincipalInfo", "ProviderType", "Error"} {
+	for _, name := range []string{"Host", "HostDetail", "Hardware", "Disk", "HostDMI", "HostBMC", "Account", "AccountSSH", "KeyAtISP", "AccountCreate", "AccountPatch", "HostPatch", "PriceInput", "Price", "HostArchive", "HostHold", "HistoryEntry", "ArchiveRequest", "Action", "SetRDNSParams", "AcceptParams", "HoldParams", "HostAcquisition", "AcquisitionRecord", "AccountAcquisition", "AcquisitionInput", "PTRRecord", "OSProfile", "OSProfileValid", "OSProfileList", "OSProfileCreate", "OSProfilePatch", "OSProfileCatalogue", "PublishedProfile", "PublishedProfileFile", "Operation", "Summary", "HostCounts", "Info", "InfoAuth", "PrincipalInfo", "ProviderType", "Error"} {
 		if doc.Components.Schemas[name] == nil {
 			t.Errorf("schema %s is missing", name)
 		}
@@ -384,6 +384,7 @@ func TestOpenAPISchemas(t *testing.T) {
 		"AcquisitionCheck":    AcquisitionCheck{},
 		"AcquisitionOverride": AcquisitionOverride{},
 		"AccountAcquisition":  AccountAcquisition{},
+		"KeyAtISP":            KeyAtISP{},
 	} {
 		if props, got := schemaProperties(t, raw, name), jsonFields(t, v); !slices.Equal(sorted(props), sorted(got)) {
 			t.Errorf("schema %s names %v, the API sends %v", name, props, got)

@@ -6,8 +6,8 @@
 // (AccountReconciler), which lists each MeshiAccount's servers through ump
 // and keeps a MeshiHost per server, and the host controller
 // (HostReconciler), which runs the operations asked of hosts (refresh,
-// inspect, acquire, accept, power, reverse DNS) and records their
-// outcome. Both run in the leader only.
+// inspect, acquire, acquire-rescue, accept, power, reverse DNS) and
+// records their outcome. Both run in the leader only.
 //
 // The two write different fields of a host's status, each with a merge
 // patch of only what it changed, locked to the resourceVersion it read
@@ -17,6 +17,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
@@ -162,6 +163,10 @@ type Options struct {
 	Clock Clock
 	// Inspect runs an SSH inspection; nil: inspect.Run.
 	Inspect func(ctx context.Context, t inspect.Target) (*inspect.Result, error)
+	// Dial opens the connections of the host controller to the servers,
+	// all of them SSH: inspections, acquisitions, the way into a rescue
+	// system and back; nil: a net.Dialer.
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// Audit records the operations that end in the audit log (the
 	// events operation.succeeded, operation.failed and
 	// operation.cancelled); nil records nothing.

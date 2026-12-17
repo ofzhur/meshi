@@ -128,7 +128,10 @@ type InspectionSpec struct {
 	// whose host key it has not recorded yet, trusting the key it sees
 	// first. Someone between meshi and the server at that first
 	// connection gets the password. Off: such a server gets no password
-	// (the key, when there is one, is still tried).
+	// (the key, when there is one, is still tried). It also lets meshi
+	// trust the first host key a rescue system of Hetzner Cloud shows,
+	// which Hetzner Cloud does not report: acquire-rescue needs it there,
+	// and sends no password.
 	// +optional
 	PasswordToNewHostKey bool `json:"passwordToNewHostKey,omitempty"`
 
@@ -208,6 +211,43 @@ type MeshiAccountStatus struct {
 	// worker writes it.
 	// +optional
 	Acquisition *AccountAcquisitionStatus `json:"acquisition,omitempty"`
+
+	// KeysAtISP are the public keys meshi registered at the ISP, oldest
+	// first: Robot's key management, a Hetzner Cloud project's SSH keys. A
+	// rescue boot registers the account's key there where the ISP does not
+	// have it yet. They stay at the ISP after the account has another key;
+	// meshi does not look whether they are still there. At most 16
+	// (MaxKeysAtISP); the oldest go. Only the host controller writes it.
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=atomic
+	// +optional
+	KeysAtISP []KeyAtISP `json:"keysAtISP,omitempty"`
+}
+
+// MaxKeysAtISP is how many keys status.keysAtISP keeps; the oldest go
+// first.
+const MaxKeysAtISP = 16
+
+// KeyAtISP is a public key meshi registered at the account's ISP.
+type KeyAtISP struct {
+	// FingerprintMD5 is the key's MD5 fingerprint (aa:bb:...), by which
+	// Hetzner knows it.
+	// +kubebuilder:validation:MaxLength=64
+	FingerprintMD5 string `json:"fingerprintMD5"`
+	// FingerprintSHA256 is the key's SHA256 fingerprint (SHA256:...).
+	// +kubebuilder:validation:MaxLength=64
+	// +optional
+	FingerprintSHA256 string `json:"fingerprintSHA256,omitempty"`
+	// Name is the name meshi asked the ISP to give the key:
+	// meshi-<namespace>-<account>. Hetzner Cloud takes a name once: there
+	// a further key of the account has the first 8 digits of its MD5
+	// fingerprint after that, which Name does not show.
+	// +kubebuilder:validation:MaxLength=512
+	// +optional
+	Name string `json:"name,omitempty"`
+	// RegisteredAt is when meshi recorded it.
+	// +optional
+	RegisteredAt *metav1.Time `json:"registeredAt,omitempty"`
 }
 
 // AccountSSH is the public half of an account's SSH key, or why it

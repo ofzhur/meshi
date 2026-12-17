@@ -80,13 +80,14 @@ const (
 	InventoryRead Permission = "inventory.read"
 	// HostsOperate runs host actions without force: refresh, inspect,
 	// acquire, power-on, power-off, power-off-hard, reboot, reset; every
-	// action needs it.
+	// action needs it, those of HostsUpdate too.
 	HostsOperate Permission = "hosts.operate"
 	// HostsUpdate changes a host: labels, settings, its price and date;
 	// it also archives and restores hosts, and, with hosts.operate, sets
 	// their reverse DNS (the action set-rdns), accepts hosts that are not
-	// acquired (the action accept) and leaves servers alone (the action
-	// hold).
+	// acquired (the action accept), acquires them through the rescue
+	// system (the action acquire-rescue) and leaves servers alone (the
+	// action hold).
 	HostsUpdate Permission = "hosts.update"
 	// AccountsSync asks for an account's sync.
 	AccountsSync Permission = "accounts.sync"

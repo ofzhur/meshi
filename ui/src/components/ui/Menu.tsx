@@ -27,6 +27,8 @@ export interface MenuProps {
   size?: ButtonSize;
   align?: 'start' | 'end';
   disabled?: boolean;
+  /** The trigger's tooltip: why the menu is disabled. */
+  title?: string;
   children: ReactNode;
   className?: string;
   'data-testid'?: string;
@@ -43,6 +45,7 @@ export function Menu({
   size = 'md',
   align = 'start',
   disabled,
+  title,
   children,
   className,
   'data-testid': testId,
@@ -107,6 +110,7 @@ export function Menu({
         size={size}
         icon={icon}
         disabled={disabled}
+        title={title}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
@@ -153,19 +157,21 @@ export interface MenuItemProps {
   danger?: boolean;
   disabled?: boolean;
   hint?: ReactNode;
+  /** Why the item cannot be chosen: disables it, and stands below its name. */
+  reason?: string;
   /** Why it is disabled, where the hint is too short to say it. */
   title?: string;
   children: ReactNode;
 }
 
-export function MenuItem({ onSelect, icon, danger, disabled, hint, title, children }: MenuItemProps) {
+export function MenuItem({ onSelect, icon, danger, disabled, hint, reason, title, children }: MenuItemProps) {
   const { close } = useContext(MenuContext);
   return (
     <button
       type="button"
       role="menuitem"
       tabIndex={-1}
-      disabled={disabled}
+      disabled={disabled || Boolean(reason)}
       title={title}
       className={cn(ITEM, danger ? 'text-rose-600 dark:text-rose-400' : 'text-fg')}
       onClick={() => {
@@ -174,7 +180,10 @@ export function MenuItem({ onSelect, icon, danger, disabled, hint, title, childr
       }}
     >
       <span className="flex size-4 items-center justify-center">{icon}</span>
-      <span className="flex-1">{children}</span>
+      <span className="flex-1">
+        {children}
+        {reason && <span className="block w-60 text-xs text-muted">{reason}</span>}
+      </span>
       {hint && <span className="text-xs text-muted">{hint}</span>}
     </button>
   );

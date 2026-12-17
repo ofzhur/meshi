@@ -63,15 +63,23 @@ func (r *HostReconciler) freshHost(ctx context.Context, key types.NamespacedName
 // startSteps starts an operation of several steps: Running, startedAt,
 // its first step and the request's params and force, in one write, unless
 // the request was withdrawn or replaced meanwhile or the host archived;
-// then its first step runs.
+// then its first step runs. A host claimed meanwhile is refused as in run,
+// on the copy the write is locked to.
 func (r *HostReconciler) startSteps(ctx context.Context, h *v1alpha1.MeshiHost, value string, opReq *v1alpha1.OperationRequest, info v1alpha1.ActionInfo) (ctrl.Result, error) {
 	started := metav1.NewTime(r.now())
 	var change phaseChange
 	began := false
+	var refused error
 	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
-		began = false
+		began, refused = false, nil
 		if h.Annotations[v1alpha1.AnnotationOperation] != value || isArchived(h) || v1alpha1.StepsActive(h) {
 			return
+		}
+		if refused = hostRefuses(h, opReq, info, started.Time); refused != nil {
+			return
+		}
+		if opReq.Action == v1alpha1.ActionAcquireRescue {
+			startAcquisition(h, opReq.Action, started.Time)
 		}
 		op := operationStatus(opReq, v1alpha1.OperationRunning, "", &started, nil)
 		op.Step = info.Steps[0].Name
@@ -85,6 +93,9 @@ func (r *HostReconciler) startSteps(ctx context.Context, h *v1alpha1.MeshiHost, 
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
+	}
+	if refused != nil {
+		return r.finish(ctx, h, value, opReq, nil, failed(refused))
 	}
 	if !began {
 		// the change of the annotation or the archive brings its own
@@ -270,11 +281,18 @@ func isCheckpointError(err error) bool {
 	return errors.As(err, &ce)
 }
 
+// maxForwardMessage is the longest message of why the forward steps of an
+// operation ended. An error in it may quote an ISP or a server at any
+// length; how the cleanup went follows it in the operation's message, which
+// takes 4 KiB.
+const maxForwardMessage = 3 << 10
+
 // endForward ends the forward steps of an operation that did not
 // succeed: the action's cleanup says from the record which cleanup steps
 // run, and the operation goes on with the first; without any, it ends
 // at once.
 func (r *HostReconciler) endForward(ctx context.Context, h *v1alpha1.MeshiHost, value string, info v1alpha1.ActionInfo, code actionCode, reason v1alpha1.CleanupReason, msg string) (ctrl.Result, error) {
+	msg = truncate(msg, maxForwardMessage)
 	op := h.Status.LastOperation
 	id, step := op.ID, op.Step
 	var steps []string
@@ -294,7 +312,7 @@ func (r *HostReconciler) endForward(ctx context.Context, h *v1alpha1.MeshiHost, 
 	now := metav1.NewTime(r.now())
 	if len(steps) == 0 {
 		// nothing to undo: the record says why the forward steps ended
-		cl := &v1alpha1.OperationCleanup{Reason: reason, Message: truncate(msg, 4096), StartedAt: now.DeepCopy()}
+		cl := &v1alpha1.OperationCleanup{Reason: reason, Message: msg, StartedAt: now.DeepCopy()}
 		return r.finishSteps(ctx, h, value, v1alpha1.OperationFailed, msg+"; cleanup: done", &outcome{mutate: func(h *v1alpha1.MeshiHost) {
 			h.Status.LastOperation.Cleanup = cl.DeepCopy()
 		}}, "done")
@@ -306,7 +324,7 @@ func (r *HostReconciler) endForward(ctx context.Context, h *v1alpha1.MeshiHost, 
 		if !sameStep(op, id, step, false) {
 			return
 		}
-		op.Cleanup = &v1alpha1.OperationCleanup{Reason: reason, Message: truncate(msg, 4096), Steps: slices.Clone(steps), StartedAt: now.DeepCopy()}
+		op.Cleanup = &v1alpha1.OperationCleanup{Reason: reason, Message: msg, Steps: slices.Clone(steps), StartedAt: now.DeepCopy()}
 		op.Step, op.StepStartedAt, op.Progress = steps[0], nil, ""
 		begun = true
 	})
@@ -376,11 +394,12 @@ func (r *HostReconciler) runCleanupStep(ctx context.Context, h *v1alpha1.MeshiHo
 		return r.stepRateLimited(ctx, s)
 	case out.err != nil:
 		// tried again after a while, until CleanupTimeout
-		why := fmt.Sprintf("%s failed: %v", step, out.err)
+		msg := truncate(out.err.Error(), maxForwardMessage)
+		why := fmt.Sprintf("%s failed: %s", step, msg)
 		if timedOut {
-			why = fmt.Sprintf("%s did not finish within %s: %v", step, limit, out.err)
+			why = fmt.Sprintf("%s did not finish within %s: %s", step, limit, msg)
 		}
-		logf.FromContext(ctx).Info("a cleanup step failed; it runs again", "error", out.err.Error(), "retryIn", CleanupRetry)
+		logf.FromContext(ctx).Info("a cleanup step failed; it runs again", "error", msg, "retryIn", CleanupRetry)
 		return r.stepAgain(ctx, s, stepAgain(CleanupRetry).withProgress(fmt.Sprintf("%s; it runs again in %s", why, CleanupRetry), out.checkpoint))
 	case out.after > 0:
 		return r.stepAgain(ctx, s, out)
@@ -514,12 +533,21 @@ func (r *HostReconciler) finishStepsDone(ctx context.Context, s *stepRun, value 
 // done's status change, the history entry, events and the audit event,
 // as for any operation that ends; stepStartedAt, the checkpoint and the
 // progress line go, the step it ended at, the steps that started and its
-// cleanup stay. Its request is removed if it is still there; another
+// cleanup stay. An acquire-rescue writes the record of the acquisition and
+// the Acquired condition too (endAcquisition), in the same write as the
+// phase. Its request is removed if it is still there; another
 // request, which waited for it, runs next. cleanup says how the cleanup
 // went, for the audit log ("" for none).
 func (r *HostReconciler) finishSteps(ctx context.Context, h *v1alpha1.MeshiHost, value string, state v1alpha1.OperationState, msg string, done *outcome, cleanup string) (ctrl.Result, error) {
 	op0 := h.Status.LastOperation
 	id, step, cleaning := op0.ID, op0.Step, op0.Cleanup != nil
+	acquiring, enabled := op0.Action == v1alpha1.ActionAcquireRescue, false
+	if acquiring {
+		var err error
+		if enabled, err = r.acquisitionEnabled(ctx, h); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	now := metav1.NewTime(r.now())
 	msg = truncate(msg, 4096)
 	var change phaseChange
@@ -538,6 +566,13 @@ func (r *HostReconciler) finishSteps(ctx context.Context, h *v1alpha1.MeshiHost,
 		// the progress line told where it was going; the message says how
 		// it ended
 		op.StepStartedAt, op.Checkpoint, op.Progress = nil, "", ""
+		if acquiring {
+			var checks []v1alpha1.AcquisitionCheck
+			if done != nil {
+				checks = done.checks
+			}
+			endAcquisition(h, op, checks, enabled, now.Time)
+		}
 		seedHistory(h)
 		recorded = recordOperation(h, requestOf(op), state, msg, now.Time)
 		change = setPhase(h, now.Time)

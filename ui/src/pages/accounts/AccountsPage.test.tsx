@@ -7,7 +7,7 @@ import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import { qk } from '../../api/keys';
-import { FAKE_KEYS } from '../../test/fixtures';
+import { FAKE_KEYS, fakeSSH, ONE_STEP } from '../../test/fixtures';
 import { createMockState, mutations, oneNamespaceState, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { TOTP_CODE } from '../../test/mockAuth';
 import { renderApp } from '../../test/render';
@@ -495,6 +495,56 @@ describe('accounts page', () => {
     const confirm = screen.getByRole('dialog', { name: 'New SSH key for robot-main?' });
     await user.click(within(confirm).getByRole('button', { name: 'Make a new key' }));
     expect(await within(confirm).findByRole('alert')).toHaveTextContent('meshi does not manage it');
+  });
+
+  it('shows why there is no new key while a host is acquired through the rescue system', async () => {
+    const state = createMockState();
+    state.operationRequests['default/robot-main-2345678'] = {
+      ...ONE_STEP,
+      id: 'abc',
+      action: 'acquire-rescue',
+      state: 'Pending',
+      message: '',
+      requestedBy: 'user:alice',
+      requestedAt: '2026-12-12T10:00:00Z',
+      startedAt: null,
+      finishedAt: null,
+    };
+    const { user } = await openAccounts({ state });
+    await user.click(within(card('robot-main')).getByRole('button', { name: 'New key…' }));
+    const confirm = screen.getByRole('dialog', { name: 'New SSH key for robot-main?' });
+    await user.click(within(confirm).getByRole('button', { name: 'Make a new key' }));
+    expect(await within(confirm).findByRole('alert')).toHaveTextContent(
+      'meshiaccount default/robot-main has acquire-rescue under way on robot-main-2345678; wait for it or cancel it',
+    );
+  });
+
+  it("lets a Hetzner Cloud account with a key only trust a rescue system's first host key", async () => {
+    const state = createMockState();
+    const cloud = state.accounts.find((a) => a.name === 'cloud-main')!;
+    cloud.inspection = { sshKeySecret: 'cloud-main-ssh', passwordSet: false, passwordToNewHostKey: false, user: 'root', port: 22, auto: false };
+    cloud.ssh = fakeSSH('first', 'default', 'cloud-main', true);
+    const { user } = await openAccounts({ state });
+    await user.click(within(card('cloud-main')).getByRole('button', { name: 'Edit' }));
+    const dialog = screen.getByRole('dialog', { name: 'Edit cloud-main' });
+    await user.click(within(dialog).getByRole('radio', { name: 'Change' }));
+    const optIn = within(dialog).getByRole('checkbox', { name: "Trust a rescue system's first host key" });
+    expect(optIn).not.toBeChecked();
+    expect(optIn).toHaveAccessibleDescription(/^Hetzner Cloud reports no host key for its rescue system\..* sends no password\.$/);
+    await user.click(optIn);
+    // With a password it is what it was, and says both.
+    await user.type(within(dialog).getByLabelText(/^SSH password/), 'pw-example-5');
+    const both = within(dialog).getByRole('checkbox', { name: 'Send the password to a new host key' });
+    expect(both).toBeChecked();
+    expect(both).toHaveAccessibleDescription(/gets the password\..*Hetzner Cloud reports no host key for its rescue system/);
+    await user.clear(within(dialog).getByLabelText(/^SSH password/));
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(mutations(state)[0]?.body).toEqual({ inspection: { user: 'root', port: 22, auto: false, passwordToNewHostKey: true } }),
+    );
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await user.click(within(card('cloud-main')).getByRole('button', { name: 'Edit' }));
+    expect(screen.getByTestId('inspection-now')).toHaveTextContent("with the key in cloud-main-ssh, a rescue system's first host key trusted");
   });
 
   it('shows the key in the edit dialog, makes a new one there, and warns before a save drops the key meshi made', async () => {

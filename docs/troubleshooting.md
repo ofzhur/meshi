@@ -215,7 +215,8 @@ not fail either: it goes back to `Pending` (`... hit the provider's rate limit
 later. If Hetzner Cloud accepted the action and only waiting for it
 hit the limit, the operation ends `Failed` (`... was accepted, but
 waiting for it to finish failed ...; meshi does not send it again`):
-look at the host's power before you ask again.
+look at the host's power before you ask again. An `acquire-rescue`
+that hits the limit waits 5 minutes at the step it is at.
 Nothing needs fixing for a one-off, but a limit hit again and again
 means the account asks for more than its budget:
 
@@ -324,9 +325,9 @@ message say what it waits for, or what went wrong
 | `Waiting`, `a password goes only to a recorded host key: ...` | The account has a password only, and no login has recorded the server's host key yet. | Give the account a key, or set `inspection.passwordToNewHostKey: true`, knowing the risk ([host keys and passwords](security.md#ssh-inspection)). |
 | `Waiting`, `the server is left alone, as it is in use: it waits until it is released` | Somebody [left the server alone](hosts.md#held-hosts-and-release) (`spec.hold`), so meshi does not log in to it by itself. Its phase is `Held`, not `Pending`. | Nothing, as long as it is in use. Ask for `acquire` if you want its checks all the same: it only reads. |
 | `Waiting`, the host is claimed, in maintenance, archived, or the account does not list it | Such a host is not `Pending`; it keeps its place and is acquired once it is released, out of maintenance, restored or listed again. | Nothing. |
-| `InProgress` | An acquisition runs. | Wait: it takes 3 minutes at most; when it has to ask the provider for the hardware and hits the rate limit, it waits 5 minutes first (the host's `lastOperation` says so). |
-| `Failed`, `the server does not hold the account's key SHA256:...: add the account's public key ...` | The server refused the key: it is not in the `authorized_keys` of the user the message names. A server that was ordered before the account's key existed does not have it. | Add the public key (the account's card, `status.ssh.publicKey`) to the server, then ask for `acquire`. |
-| `Failed`, another message | The login or the script failed, as an [inspection](#the-inspection-fails) can. | Fix the cause, then ask for `acquire`; meshi tries again by itself after an hour. |
+| `InProgress` | An acquisition runs. | Wait: it takes 3 minutes at most, one through the rescue system some minutes, and at most half an hour before it cleans up; when it has to ask the provider for the hardware and hits the rate limit, it waits 5 minutes first (the host's `lastOperation` says so). |
+| `Failed`, `the server does not hold the account's key SHA256:...: add the account's public key ...` | The server refused the key: it is not in the `authorized_keys` of the user the message names. A server that was ordered before the account's key existed does not have it. | Add the public key (the account's card, `status.ssh.publicKey`) to the server, then ask for `acquire`; or acquire the host [through the rescue system](hosts.md#acquiring-through-the-rescue-system), which restarts the server. |
+| `Failed`, another message | The login or the script failed, as an [inspection](#the-inspection-fails) can. | Fix the cause, then ask for `acquire`; meshi tries again by itself after an hour. A server without a system, or with one nobody can log in to: [acquire it through the rescue system](hosts.md#acquiring-through-the-rescue-system). |
 | `Failed`, `reading the hardware of server ... from the provider failed: ...` | The login went through, and the provider did not answer what hardware the server has. | Ask for `refresh`, then for `acquire`. |
 | `RuledOut` | A check failed: a disk that fails its health check, fewer disks or less memory than the provider names. | Have the server put right, then ask for `acquire`; or accept the host with the reason why it is fine. A hardware RAID controller that shows its drives as one disk is such a reason. |
 | `NotRequired`, and the host is still `Pending` | Not the acquisition: the details were never read. | See the table above. |
@@ -334,6 +335,41 @@ message say what it waits for, or what went wrong
 After the account's SSH settings change, the hosts that wait are asked
 for with the sync the change starts; those that failed within the hour
 wait for the hour to pass, or for your `acquire`.
+
+### A host left in the rescue system
+
+An `acquire-rescue` that fails or is cancelled disarms the rescue system
+and starts the server from its disks again, or switches it off again. A
+message that ends in `; cleanup did not finish at <step> (...): ...; see
+troubleshooting` says that this did not go through, and what may be
+left: meshi tried for 30 minutes, or the account was deleted meanwhile.
+A meshi that was [rolled back](install.md#crds-and-new-fields) while an
+`acquire-rescue` ran leaves the same.
+
+| The message says | What may be left |
+|---|---|
+| `did not finish at leave-rescue`: `the rescue system may still be armed, and the server may still run it` | The next restart of the server starts the rescue system, and the server may be in it now. |
+| `did not finish at boot-back`: `the server may still run the rescue system, or be on although it was off` | The rescue system is disarmed; the server was not seen to leave it, or the ISP did not say whether it took the reset and the server answers nothing. |
+
+Put it right by hand, in this order:
+
+1. **See whether the rescue system is armed.** Hetzner Robot: the
+   server's **Rescue** tab. Hetzner Cloud: the server's **Rescue** tab in
+   the Cloud Console. Make sure that it was meshi's and not somebody
+   else's.
+2. **Disarm it there.** Armed, it takes the server's next restart.
+3. **Reset the server**, on its page in meshi (**⋮ → Reset…**) or at the
+   ISP: it starts from its disks. Where the server was off before,
+   switch it off instead (**⋮ → Power off (hard)…**). The rescue system
+   runs in memory, and meshi wrote nothing on the disks.
+4. **See that it is back.** The server answers with its own SSH host key,
+   the one in the host's `status.inspection.hostKey` where meshi recorded
+   one; the rescue system has another. A server without a system answers
+   nothing any more.
+
+Then ask for the acquisition again if it is still needed. The account's
+key stays at the ISP, as after every `acquire-rescue`
+([accounts](accounts.md#the-key-at-the-isp)).
 
 ### Hosts are Missing
 
@@ -507,6 +543,9 @@ no interval makes a whole listing fit, and some hosts keep showing
 | `409` `conflict` for `hold`, `... left ... alone on ...: it is in use` | The server is left alone already. | Nothing: whoever was first holds it. |
 | `409` `conflict` for `hold`, `is claimed by ...: what is on it is the cluster's` | A cluster machine holds the host. | Nothing: a claimed host is the cluster's. |
 | `409` `conflict` for `release`, `is not held` | Nobody holds the host, or somebody released it a moment before; the message says who and when. | Nothing. |
+| `409` `conflict`, `acquire-rescue never runs on a claimed host` | An `acquire-rescue` on a host a cluster machine holds: it would stop the machine. `force` does not change that. | None while the host is claimed. |
+| `409` `conflict` for `acquire-rescue`, `... left ... alone on ...: it is in use. Release it first` | Somebody left the server alone, and an `acquire-rescue` restarts it. `force` does not change that. | Ask whoever the message names. [Release the host](hosts.md#releasing-a-host) if the server may be restarted. |
+| `409` `conflict` on a change of an account's SSH key, `has acquire-rescue under way on <host>; wait for it or cancel it` | The rescue system of that host is armed, or is to be, with the key. | Wait for the operation, or cancel it and wait for its cleanup; then change the key. |
 | `409` `conflict`, the account is paused | Paused accounts start no operations but `hold` and `release`. | Resume the account. |
 | `409` `conflict`, the host is archived | Archived hosts start no operations. | Restore the host first. |
 | `409` `conflict`, `is cleaning up after <action>; wait for it` | The host runs the cleanup of an operation of several steps that was cancelled (its request is gone). It takes no other request, and is not archived, until the cleanup ended. While one that failed or ran out of time cleans up, its request is still there, and the refusal is the one for a request that is not done yet. | Wait; `lastOperation` shows the cleanup's step and progress. |
@@ -516,8 +555,13 @@ no interval makes a whole listing fit, and some hosts keep showing
 | `404` `not_found` on a cancel, `has no operation request <id>` | The operation ended meanwhile, or the ID is not the one in the host's annotation. | Read the host again; cancel the request it shows. |
 | `409` `conflict`, the account `is not there; nothing can run its operations` | The host's account does not exist (a host created by hand, or one whose account is being deleted). | Delete the host. |
 | `422` `invalid` for `inspect` or `acquire` | The account has no inspection settings. | [Set up SSH inspection](accounts.md#ssh-inspection). |
+| `422` `invalid`, `confirm: type the host's name to confirm (...)` | An `acquire-rescue` without the host's name, or with another one. | Send the host's object name as `confirm` ([acquiring through the rescue system](hosts.md#acquiring-through-the-rescue-system)). |
+| `422` `invalid`, `acquire-rescue needs the account's SSH key: ...` | The account has no SSH key, or a password only. The rescue system is armed with a key. | Give the account a key; meshi can [make one](accounts.md#1-generate-a-key). It need not be on the server. |
+| `422` `invalid`, `Hetzner Cloud reports no host key for its rescue system: ...` | meshi cannot check that it talks to the rescue system of that server, and the account does not say that the first key counts. | Set `inspection.passwordToNewHostKey: true`, knowing the risk ([security](security.md#ssh-inspection)); no password goes there. |
+| `422` `invalid`, `acquire-rescue needs an IPv4 address ...` | meshi reaches the rescue system at the IPv4 address only. | [Accept the host](hosts.md#accepting-a-host). |
+| `409` `conflict` for `acquire-rescue`, `does not list the server of ...` | The host is `Missing`. | [Hosts are Missing](#hosts-are-missing). |
 | `409` `conflict` for `accept`, `needs no accept: ...` | The host does not wait for an acquisition, and none failed or ruled it out; the message says why (the account's acquisition is off, it is acquired, somebody accepted it). | Nothing: the acquisition does not keep the host from being `Available`. |
-| `422` `invalid` for another action | The account's provider lacks the capability (`power` for the power actions, `describe` for `refresh`, `rdns` for `set-rdns`); `status.capabilities` of the account lists what it has. | None within meshi; the provider cannot do it. |
+| `422` `invalid` for another action | The account's provider lacks the capability (`power` for the power actions, `describe` for `refresh`, `rescue` and `power` for `acquire-rescue`, `rdns` for `set-rdns`); `status.capabilities` of the account lists what it has. | None within meshi; the provider cannot do it. |
 | `422` `invalid` with `params...` | Parameters the action does not take or refuses, or a `set-rdns` `ip` that is not one of the host's public addresses; an `accept` without a `note`, or with one longer than 256 bytes; a `hold` with such a `note`. | Send the parameters the action takes ([setting an entry](hosts.md#setting-an-entry), [accepting a host](hosts.md#accepting-a-host), [held hosts](hosts.md#held-hosts-and-release)). |
 | `403` `forbidden` | The request was made with the viewer token. | Use the admin token. |
 
@@ -561,7 +605,7 @@ To withdraw a request that has not run yet, see
 
 | Message contains | Cause | Fix |
 |---|---|---|
-| `the operation request cannot be run: operation request: unknown action "restart" (known: refresh, inspect, acquire, accept, power-on, power-off, power-off-hard, reboot, reset, set-rdns, hold, release)` | An annotation written by hand with a wrong action, a missing `id` (`id is empty`) or JSON that does not parse. The annotation is removed. | Write the request again ([hosts](hosts.md#with-kubectl-annotate)). |
+| `the operation request cannot be run: operation request: unknown action "restart" (known: refresh, inspect, acquire, acquire-rescue, accept, power-on, power-off, power-off-hard, reboot, reset, set-rdns, hold, release)` | An annotation written by hand with a wrong action, a missing `id` (`id is empty`) or JSON that does not parse. The annotation is removed. | Write the request again ([hosts](hosts.md#with-kubectl-annotate)). |
 | `the operation request cannot be run: operation request: params.name: ...` | A request by annotation with `params` the action does not take, without one it requires, or with a value it refuses (a name that is no host name). | Write the request again with the parameters [the action takes](hosts.md#setting-an-entry). |
 | `192.0.2.99 is not one of the host's public addresses (...)` | A `set-rdns` by annotation for an address of another server. | Use one of the addresses the message lists, or one of the host's IPv6 prefix. |
 | `setting the reverse DNS of ... failed: hetzner-cloud: insufficient permissions ...` | The Hetzner Cloud project token has Read permission only. | Use a Read & Write token ([accounts](accounts.md#create-an-api-token)), or set the entry in the Cloud Console. |
@@ -573,7 +617,7 @@ To withdraw a request that has not run yet, see
 | `<step> of <action> did not finish within <limit>`, `<action> did not finish within <deadline>` | A step of an operation of several steps, or the whole operation, ran over its limit. It cleaned up. | Check the server at the ISP, then retry. |
 | `<step> of <action> failed: ...` | A step of an operation of several steps failed; the rest of the message is the error. It cleaned up. | Fix the cause, then retry. |
 | ends in `; cleanup: done` | An operation of several steps ended without success, and its cleanup undid what its steps had started. | Act on the first part of the message. |
-| ends in `; cleanup did not finish at <step> (<why>): <what it leaves>; see troubleshooting` | The cleanup could not finish: a step failed until the cleanup's 30 minutes ran out, the account was deleted (`meshiaccount ... does not exist`), or its check could not tell. The message says what it leaves behind on the server or at the ISP. | Undo what it names by hand, at the ISP or on the server, then ask again if needed. |
+| ends in `; cleanup did not finish at <step> (<why>): <what it leaves>; see troubleshooting` | The cleanup could not finish: a step failed until the cleanup's 30 minutes ran out, the account was deleted (`meshiaccount ... does not exist`), or its check could not tell. The message says what it leaves behind on the server or at the ISP. | Undo what it names by hand, at the ISP or on the server, then ask again if needed. For an `acquire-rescue`: [a host left in the rescue system](#a-host-left-in-the-rescue-system). |
 | `the host is archived: meshi runs no operations on archived hosts; restore it first` | A request by annotation on an archived host. | Restore the host first ([archiving a host](hosts.md#archiving-a-host)). |
 | `interrupted: meshi stopped or lost its connection to the API server while the reboot ran, after it may have reached the provider; ...` | meshi stopped (an upgrade, a new leader, a crash) or could not record the outcome while a `reboot` or `reset` ran. meshi does not send these twice. | Look at the server; ask again if it did not reboot. |
 | `interrupted: the request was removed while the operation ran and meshi was stopped; how it went is unknown` | The annotation was removed while meshi was down during an operation. | Look at the server; ask again if needed. |
@@ -589,9 +633,32 @@ To withdraw a request that has not run yet, see
 | An inspection error | See [inspections](#inspections). | |
 | `the server does not hold the account's key SHA256:...` | An `acquire` with a key the server refused. | [Hosts stay Pending](#hosts-stay-pending). |
 | `the host needs no accept: ...` | An `accept` by annotation on a host that does not wait for an acquisition. | Nothing. |
+| `... of acquire-rescue failed: ...` | An acquisition through the rescue system failed. | The table below. |
 | `the MeshiHost CRD in the cluster (...) is older than meshi and does not know spec.hold; upgrade meshi's CRDs ...` | A `hold`, and the cluster's CRDs are older than meshi. The host is not held. | Apply the CRDs of meshi's version ([upgrade](install.md#crds-and-new-fields)), then leave the server alone again. |
 | `... left ... alone on ...: it is in use`, `... is claimed by ...: what is on it is the cluster's` | A `hold` by annotation on a host that is held already, or claimed. | Nothing. |
 | `skipped: ...` (the operation `Succeeded`) | meshi asked for an `acquire` by itself, and the host was claimed, left alone, put into maintenance or otherwise no longer due before it ran; or it asked for an `inspect` by itself, and the host was left alone before it ran. meshi did not log in. | Nothing; ask for the `acquire` or the `inspect` if you want it all the same. |
+
+An `acquire-rescue` names the step that failed, why, and how its cleanup
+went, such as `enter-rescue of acquire-rescue failed: a rescue system is
+armed already; ...; cleanup: done`. A `check` that fails has changed
+nothing. What the messages mean:
+
+| Message contains | Cause | Fix |
+|---|---|---|
+| `a rescue system is armed already; meshi leaves it: ...` | Somebody armed the server's rescue system, at the ISP or with a tool, and has not restarted the server yet. meshi did not touch it, nor the server. | Ask whoever armed it; or disarm it at the ISP, then ask again. |
+| `the account's Hetzner Cloud token has Read permission only: ...` | The token may not arm a rescue system. | Use a Read & Write token ([accounts](accounts.md#create-an-api-token)). |
+| `the rescue system did not let meshi in within 15m0s of the server's reset: ...` | The server did not come up in the rescue system, or meshi cannot reach it. The end of the message says what meshi met last. `connection refused` or `i/o timeout`: the server hangs before it boots (a RAID controller or the firmware waits for a key), does not boot from the network first, or a firewall keeps meshi out (Robot's firewall and a Cloud Firewall hold in the rescue system too). Something about the host key: whoever answers is not the rescue system the ISP armed. | Look at the server's console (a KVM console at Hetzner Robot, the Console at Hetzner Cloud). Check the order in which the firmware boots, and let meshi's addresses reach port 22. |
+| `the server still runs the system it ran before, 15m0s after its reset into the rescue system` | The ISP took the reset, and the server did not restart. | Reset the server at the ISP by hand; at Hetzner Robot, ask for a manual reset when the hardware reset does nothing. Then ask again. |
+| `after its reset the server runs another system than the provider's rescue system` | The server restarted from its disks: its firmware does not boot from the network first, or somebody disarmed the rescue system before the restart. meshi read nothing there. | Put booting from the network first in the server's firmware, and see that nobody else works on the server; then ask again. |
+| `reading the power of server ... failed: ...` | The ISP did not say whether the server is on. In `check`, nothing was changed. A Robot server without a reset option fails like this every time (`RESET_NOT_AVAILABLE`). | Ask again. For a server without a reset option: order or enable the reset at the ISP; or put meshi's key on the server's own system and ask for `acquire`; or [accept the host](hosts.md#accepting-a-host). |
+| `the provider took the reset of server ... back to its disks, and the rescue system still answers after 5m0s` | The ISP took the reset, and the server did not restart. The cleanup resets it again. | Nothing when the message ends in `; cleanup: done`. When the cleanup did not finish: [a host left in the rescue system](#a-host-left-in-the-rescue-system). |
+| `the provider took the switch-off of server ..., and its power still reads ... after 5m0s` | The same for a server that was off before: it is still on. The cleanup switches it off again. | As above. |
+| `the provider did not say whether it took the reset of server ... back to its disks, and the server does not show which system it runs: ...` | The ISP did not answer the reset, or meshi stopped at that moment, and the server answers nothing since, or with a host key meshi does not know. meshi does not reset it a second time, as it may run its own system by now. The cleanup looks at it until its 30 minutes ran out. | Nothing when the message ends in `; cleanup: done`. When the cleanup did not finish: [a host left in the rescue system](#a-host-left-in-the-rescue-system). |
+| `the account's key changed during the operation` | Somebody changed the key in the account's Secret with kubectl, or gave the account another one. The rescue system lets only the key in that it was armed with. | Ask again: the next one uses the new key. |
+| `meshi stopped while it armed the rescue system, and does not arm it a second time: ask for the operation again` | meshi restarted at that moment and cannot tell whether the ISP took the request. The cleanup disarmed the rescue system; the server was not restarted. | Ask again. |
+| `logging in to the rescue system: ...`, or an error of the acquisition script | The rescue system let meshi in before, and no longer did, or the commands failed there. | Ask again; if it repeats, log in to the rescue system yourself and see what it says. |
+| `the server's answer describes more hardware than meshi keeps while an operation runs (...)` | What the server says it has does not fit into the operation's record (64 KiB). | Put meshi's key on the server's own system and ask for `acquire`, which takes 256 KiB; or [accept the host](hosts.md#accepting-a-host). |
+| `account robot-main does not list server 2345678` | A request by annotation on a host that is `Missing`. | [Hosts are Missing](#hosts-are-missing). |
 
 A refused request changes nothing at the server. A request meshi ran
 until a timeout, or an interrupted one, may have reached the ISP: look
@@ -666,7 +733,7 @@ key and clear the recorded one once.
 
 | Message contains | Cause | Fix |
 |---|---|---|
-| `connecting: dial tcp 203.0.113.11:22: connect: connection refused` | Nothing listens on the port: SSH on another port, or the server is in a rescue system or off. | Set `inspection.port`; check the server. |
+| `connecting: dial tcp 203.0.113.11:22: connect: connection refused` | Nothing listens on the port: SSH on another port, or the server is in a rescue system or off. | Set `inspection.port`; check the server; [a host left in the rescue system](#a-host-left-in-the-rescue-system). |
 | `connecting: dial tcp 203.0.113.11:22: i/o timeout` | A firewall drops the connection (the Robot firewall, a Cloud Firewall, the server's own), or the server is off. | Allow SSH from the cluster's egress addresses. |
 | `logging in as meshi: the server refused the key` (reason `LoginRefused`) | The server does not accept the key for that user: the public key is not in the user's `authorized_keys`, the user is another one, or a `from=` restriction does not match the address meshi comes from (behind NAT, the NAT's address). | Authorize the key for the user `inspection.user` names ([setup](accounts.md#2-authorize-it-on-the-servers)); check the server's `sshd` log for the reason. |
 | `the server refused the password`, or `the server refused the key and the password` (reason `LoginRefused`) | The password in the account's password Secret is not the user's, or the user may not log in with a password: for `root`, OpenSSH's default `PermitRootLogin prohibit-password` refuses every password. meshi tried the key first where there is one. | Correct the password ([a password instead of a key](accounts.md#a-password-instead-of-a-key-or-as-well)), or allow password logins for the user. The automatic inspection tries again only after an hour; inspect on request once it is fixed. |

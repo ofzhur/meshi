@@ -84,6 +84,7 @@ What meshi spends:
 | A `set-rdns` | 2 or 3: set or remove the entry (creating one takes a second request), read the account's list again |
 | An inspection | none (SSH to the server) |
 | An acquisition | none (SSH to the server), or 1 for the product catalog when no refresh has read the server's hardware yet |
+| An acquisition through the rescue system | about 10 to 14: the account's keys, the rescue system's state, arming and disarming it, the server's power, two resets |
 
 A sync every `syncInterval` costs `(ready servers + 1) × 60 / interval
 in minutes` requests an hour. Keep syncs to about half of the budget, 100
@@ -123,7 +124,8 @@ When a sync hits the limit, the account's `Synced` condition turns
 `False`, its hosts are left as they are, and meshi tries again in 5
 minutes. A refresh, power or `set-rdns` operation that hits it, or an
 `acquire` that has to ask the provider for the hardware, waits 5
-minutes (`Pending`) and runs again. See
+minutes (`Pending`) and runs again; an `acquire-rescue` waits 5 minutes
+at the step it is at. See
 [troubleshooting](troubleshooting.md#rate-limits).
 
 ### Hardware facts
@@ -155,16 +157,22 @@ One account is one Cloud project. To create its token:
    tokens**, and generate a token.
 2. Choose the permission:
    - **Read** is enough for the inventory: listing, refreshes, hardware
-     facts, the reverse DNS entries. Hetzner refuses power operations
-     and reverse DNS changes to such a token, and they fail with
-     Hetzner's error (`insufficient permissions`).
+     facts, the reverse DNS entries. Hetzner refuses power operations,
+     rescue boots and reverse DNS changes to such a token. Power
+     operations and `set-rdns` then fail with Hetzner's error
+     (`insufficient permissions`), `acquire-rescue` with `the account's
+     Hetzner Cloud token has Read permission only: a rescue boot needs a
+     Read & Write token`.
    - **Read & Write** is needed for power operations (power on, power
-     off, reboot, reset) and for setting reverse DNS (`set-rdns`).
+     off, reboot, reset), for acquiring hosts [through the rescue
+     system](hosts.md#acquiring-through-the-rescue-system) and for
+     setting reverse DNS (`set-rdns`).
 3. Copy the token; the Console shows it only once.
 
 A Read token is the safer choice when you want meshi to see the
-servers but never change them: no one can power a server or change its
-reverse DNS through meshi then, whatever meshi's own settings say.
+servers but never change them: no one can power a server, boot it into
+a rescue system or change its reverse DNS through meshi then, whatever
+meshi's own settings say.
 
 ### The Secret
 
@@ -193,6 +201,7 @@ it:
 | One refresh of a host | 3, one of them for the reverse DNS entries |
 | A power operation | a few: the action, then its progress until it is done |
 | A `set-rdns` | 2 (the server, the action), then 1 every 2 seconds until the change shows, for at most 20 seconds |
+| An acquisition through the rescue system | about 10: the project's SSH keys, the rescue system and the resets, and the progress of each action |
 
 The default `syncInterval` of 15m suits projects of any size. A
 project that hits the limit gets HTTP 429; meshi then waits 5 minutes,
@@ -403,9 +412,16 @@ servers, a refresh reads each one's details, and then the hosts wait,
    them at once. meshi acquires at most 2 hosts of an account at a
    time. A host it could not log in to it tries again after an hour;
    **Acquire** tries at once.
-3. **Accept the hosts as they are**, one by one, with a note that says
+3. **Acquire a host through the ISP's rescue system**, for a server
+   meshi cannot log in to, or one that has no system yet. Somebody asks
+   for it on the host's page and types the host's name: the server
+   restarts into the rescue system and back, and whatever runs on it
+   stops. It needs the account's key, not the key on the server
+   ([acquiring through the rescue
+   system](hosts.md#acquiring-through-the-rescue-system)).
+4. **Accept the hosts as they are**, one by one, with a note that says
    why ([accepting a host](hosts.md#accepting-a-host)).
-4. **Turn acquisition off** in the account's edit dialog. Every host
+5. **Turn acquisition off** in the account's edit dialog. Every host
    whose details were read is `Available` then, unseen.
 
 Accounts you write yourself, with kubectl, in git or in the chart's
@@ -623,7 +639,9 @@ or **Delete** in the UI, or `DELETE /api/v1/accounts/default/robot-main`.
   stays; delete it yourself.
 - Nothing changes at the ISP: the servers keep running, and the
   credentials stay valid until you revoke them there (delete the Cloud
-  token, change the Robot web service password).
+  token, change the Robot web service password). A key meshi registered
+  there for the rescue system stays too; [remove it by
+  hand](#the-key-at-the-isp).
 
 To stop syncing but keep the hosts, [pause](#pausing-an-account) the
 account instead. To keep the record of servers you gave up, archive
@@ -644,8 +662,10 @@ BIOS, and the network interfaces with their MAC addresses and speeds.
 Facts from an inspection (source `ssh`) take precedence over the
 provider's and are never replaced by a refresh.
 
-The settings of this section are those of every login of meshi's: an
-account's [acquisition](#acquisition) uses them too.
+The settings of this section are those of every login of meshi's to the
+system a server runs: an account's [acquisition](#acquisition) uses them
+too. In a rescue system meshi logs in with the same key, but always as
+`root` on port 22, and never with a password.
 
 ### 1. Generate a key
 
@@ -867,6 +887,44 @@ must have inspection on (`422` otherwise).
   **New key…**): the one whose key went in last wins, and the other
   answers `409` (`the SSH key of meshiaccount default/robot-main changed
   meanwhile; ask again`) and changes nothing on the account.
+- While a host of the account is acquired through the rescue system, or
+  is to be, the key stays: a new key, another key or none answers `409`
+  (`meshiaccount default/robot-main has acquire-rescue under way on
+  robot-main-2345678; wait for it or cancel it`). The rescue system is
+  armed with the key, and no other gets in.
+
+### The key at the ISP
+
+A rescue system is armed with a key that the ISP knows. When somebody
+acquires a host [through the rescue
+system](hosts.md#acquiring-through-the-rescue-system), meshi registers
+the **public** half of the account's key at the ISP, unless the ISP has
+it already (under whatever name; meshi then uses that one):
+
+| ISP | Where | Name |
+|---|---|---|
+| Hetzner Robot | the account's key management | `meshi-<namespace>-<account>`, such as `meshi-default-robot-main` |
+| Hetzner Cloud | the project's SSH keys (**Security → SSH keys**) | the same; a further key of the account has the first 8 digits of its MD5 fingerprint after it, as Hetzner Cloud takes a name once |
+
+The account's `status.keysAtISP` lists the keys meshi registered, with
+their fingerprints, the name `meshi-<namespace>-<account>` and since
+when, at most 16 (the oldest go first). A key the ISP had already is not
+in it:
+
+```console
+$ kubectl -n default get macct robot-main -o jsonpath='{range .status.keysAtISP[*]}{.name} {.fingerprintMD5} {.registeredAt}{"\n"}{end}'
+meshi-default-robot-main 0f:d0:d5:3a:30:3c:ac:6a:46:03:3e:bd:d6:3d:ed:16 2026-12-12T10:03:11Z
+```
+
+**meshi removes no key there.** The key stays at the ISP after the
+operation, after the account got a new key, and after the account is
+deleted. It opens nothing by itself: it gets into a rescue system that
+somebody arms with it, and into a new system that somebody installs
+with it at the ISP. Remove a key you no longer use by hand: in Robot's
+key management, or in the Cloud project's SSH keys, by the fingerprint
+above (both show the MD5 form). `status.keysAtISP` goes on listing it;
+meshi does not look whether it is still there, and registers the
+account's key again at the next rescue boot that needs it.
 
 ### A password instead of a key, or as well
 
@@ -902,6 +960,16 @@ account's, as for the key (`root` and `22` unless you set others).
   makes that first connection to each new host by itself. Turn it on
   only where you trust the network between meshi and the servers, and
   off again once their keys are recorded.
+
+  On a Hetzner Cloud account it has a second meaning, also without a
+  password: meshi trusts the first host key a rescue system shows when a
+  host is acquired [through
+  it](hosts.md#acquiring-through-the-rescue-system). Hetzner Robot
+  reports the host keys of the rescue system it arms, and meshi lets no
+  other in; Hetzner Cloud reports none. No password goes to a rescue
+  system: meshi logs in there with the account's key only. Someone
+  between meshi and the server at that moment could answer in its place
+  and make up the hardware meshi records.
 - **A wrong password** fails the inspection with `the server refused the
   password` (reason `LoginRefused`); the message names the ways meshi
   tried, never the password. The automatic inspection and acquisition
@@ -1095,6 +1163,12 @@ needs kubectl 1.24 or newer, and you need `patch` on
 `meshihosts/status`. The trust model is described in
 [security](security.md#ssh-inspection).
 
+A rescue system has a host key of its own, new at each boot. meshi keeps
+it only for the operation that needs it, never in
+`status.inspection.hostKey`: the recorded key of the server's own system
+stays as it is ([acquiring through the rescue
+system](hosts.md#acquiring-through-the-rescue-system)).
+
 ## Acquisition
 
 With an account's acquisition on, meshi looks at each of its servers
@@ -1154,6 +1228,10 @@ when the server is put right, or accept the host.
 
 An account without inspection settings can have acquisition on: its
 hosts then wait until someone accepts them.
+
+meshi never acquires a host [through the rescue
+system](hosts.md#acquiring-through-the-rescue-system) by itself: that
+restarts the server, and somebody has to ask for it.
 
 ### What an acquisition runs
 

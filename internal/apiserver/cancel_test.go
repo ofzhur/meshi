@@ -26,8 +26,8 @@ const (
 )
 
 // withSteps gives refresh three steps (and a cleanup of one) in the
-// API's table for the test, and perm as its own permission when set: no
-// action of the real table has several steps yet.
+// API's table for the test, and perm as its own permission when set, so that
+// a test need not follow the steps of a real action.
 func withSteps(t *testing.T, perm authz.Permission) {
 	t.Helper()
 	orig := lookupAction

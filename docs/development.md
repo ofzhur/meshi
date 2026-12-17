@@ -134,7 +134,9 @@ server (next section). SSH inspections and acquisitions cannot run there
 (the fakes' addresses are documentation addresses that nothing answers
 on). The hosts of an account you add in the UI therefore stay `Pending`:
 their acquisition fails, until you accept them or turn the account's
-acquisition off. The seeded accounts have none.
+acquisition off. An acquisition through the rescue system waits 15
+minutes for a server that never answers: cancel it. The seeded accounts
+have acquisition off.
 
 ### Sign-in in the dev stack
 

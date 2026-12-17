@@ -1,0 +1,201 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+import { screen, waitFor, within } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
+import { describe, expect, it } from 'vitest';
+import type { Account, HostDetail, Session } from '../../api/types';
+import { rescueProblem } from '../../lib/rescue';
+import { acquisitionRecord, fakeSSH } from '../../test/fixtures';
+import { createMockState, mutations, takeUpOperation, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
+import { renderApp } from '../../test/render';
+
+const ROBOT = 'robot-main-2345678';
+const CLOUD = 'cloud-main-41000001';
+const ITEM = /^Acquire through rescue…/;
+
+function hostOf(state: MockState, name = ROBOT): HostDetail {
+  return state.hosts.find((h) => h.name === name) as HostDetail;
+}
+
+function accountOf(state: MockState, name = 'robot-main'): Account {
+  return state.accounts.find((a) => a.name === name) as Account;
+}
+
+function claim(h: HostDetail) {
+  h.consumer = { apiVersion: 'infrastructure.cluster.x-k8s.io/v1beta2', kind: 'MeshiMachine', namespace: 'default', name: 'example-md-0-abcde' };
+  h.phase = 'Claimed';
+}
+
+/** Opens a host's page and its danger menu, once the account was read. */
+async function openMenu(state: MockState, name = ROBOT, opts: Parameters<typeof renderApp>[0] = {}) {
+  const r = renderApp({ path: `/hosts/default/${name}`, state, ...opts });
+  const more = await screen.findByRole('button', { name: 'More actions' });
+  await waitFor(() => expect(state.requests.some((q) => q.path === '/api/v1/accounts?namespace=default')).toBe(true));
+  await r.user.click(more);
+  return r;
+}
+
+describe('why a host cannot be acquired through the rescue system', () => {
+  const state = createMockState();
+  const held = (reason: string) => ({ reason, operationID: 'r1', by: 'user:bob', at: '2026-12-12T10:00:00Z', note: '' });
+  const robot = accountOf(state);
+  const noKey = { ...robot, inspection: { ...robot.inspection!, sshKeySecret: '', passwordSet: true } };
+  const cloud = { ...robot, type: 'hetzner-cloud' };
+  const cases: { name: string; host?: Partial<HostDetail>; account?: Account; want: RegExp | null }[] = [
+    { name: 'nothing in the way', account: robot, want: null },
+    { name: 'the account not read yet', want: null },
+    { name: 'a host that is off', host: { power: 'off' }, account: robot, want: null },
+    { name: 'capabilities not known yet', host: { accountCapabilities: [] }, account: robot, want: null },
+    { name: 'claimed', host: { phase: 'Claimed' }, account: robot, want: /Never on a claimed host/ },
+    { name: 'left alone', host: { phase: 'Held', hold: held('InUse') }, account: robot, want: /^bob left worker-07 alone on 12 Dec(?: 2026)?: it is in use\. Release it first$/ },
+    { name: 'left alone, and missing', host: { phase: 'Missing', hold: held('InUse') }, account: robot, want: /Release it first$/ },
+    { name: 'held after an install', host: { phase: 'Held', hold: held('Install') }, account: robot, want: null },
+    { name: 'missing', host: { phase: 'Missing' }, account: robot, want: /does not list the server/ },
+    { name: 'no rescue system', host: { accountCapabilities: ['inventory', 'power'] }, account: robot, want: /no rescue system meshi can start/ },
+    { name: 'no power', host: { accountCapabilities: ['inventory', 'rescue'] }, account: robot, want: /no rescue system meshi can start/ },
+    { name: 'no SSH settings', account: { ...robot, inspection: null }, want: /no SSH key/ },
+    { name: 'a password only', account: noKey, want: /no SSH key/ },
+    { name: 'Hetzner Cloud', account: cloud, want: /allow the first one in the account's SSH settings/ },
+    { name: 'Hetzner Cloud, allowed', account: { ...cloud, inspection: { ...cloud.inspection!, passwordToNewHostKey: true } }, want: null },
+    { name: 'no IPv4 address', host: { ipv4: '' }, account: robot, want: /no IPv4 address/ },
+  ];
+  for (const c of cases) {
+    it(c.name, () => {
+      const got = rescueProblem({ ...hostOf(state), ...c.host }, c.account);
+      if (c.want) expect(got).toMatch(c.want);
+      else expect(got).toBeNull();
+    });
+  }
+});
+
+describe('acquire through rescue', () => {
+  it("says what it does, and asks with the host's object name typed", async () => {
+    const state = createMockState();
+    const { user } = await openMenu(state);
+    await user.click(screen.getByRole('menuitem', { name: ITEM }));
+    const dialog = screen.getByRole('dialog', { name: 'Acquire worker-07 through the rescue system?' });
+    expect(dialog).toHaveTextContent("Restarts the server into the ISP's rescue system");
+    expect(dialog).toHaveTextContent('Whatever runs on the server stops');
+    expect(dialog).toHaveTextContent('A server that is off is switched on for it, and off again at the end');
+    expect(dialog).toHaveTextContent("registers the account's SSH key at the ISP if it is not there");
+    expect(dialog).toHaveTextContent('A rescue system someone else armed is left alone');
+    const confirm = within(dialog).getByRole('button', { name: 'Acquire through rescue' });
+    const name = within(dialog).getByRole('textbox', { name: `Type the host's object name ${ROBOT} to confirm` });
+    expect(confirm).toBeDisabled();
+    // The title is not the name to type.
+    await user.type(name, 'worker-07');
+    expect(confirm).toBeDisabled();
+    await user.clear(name);
+    await user.type(name, ROBOT);
+    expect(confirm).toBeEnabled();
+    expect(mutations(state)).toEqual([]);
+    await user.click(confirm);
+    expect(await screen.findByText('Acquire through rescue requested')).toBeInTheDocument();
+    expect(mutations(state)).toEqual([
+      { method: 'POST', path: `/api/v1/hosts/default/${ROBOT}/actions`, body: { action: 'acquire-rescue', confirm: ROBOT } },
+    ]);
+    expect(await screen.findByTestId('operation-state')).toHaveTextContent('Acquire through rescue: Pending');
+  });
+
+  it('warns that the host may be ruled out, where its acquisition counts', async () => {
+    const ruledOut = 'the host is ruled out until an acquisition finds it in order';
+    const state = createMockState();
+    hostOf(state).acquisition = { state: 'acquired', message: '' };
+    const first = await openMenu(state);
+    await first.user.click(screen.getByRole('menuitem', { name: ITEM }));
+    expect(screen.getByTestId('rescue-steps')).toHaveTextContent(ruledOut);
+    first.unmount();
+
+    const without = createMockState();
+    hostOf(without).acquisition = { state: 'notRequired', message: '' };
+    const { user } = await openMenu(without);
+    await user.click(screen.getByRole('menuitem', { name: ITEM }));
+    expect(screen.getByTestId('rescue-steps')).not.toHaveTextContent(ruledOut);
+  });
+
+  it('shows why the API refuses it in its dialog', async () => {
+    const state = createMockState();
+    const { user } = await openMenu(state);
+    await user.click(screen.getByRole('menuitem', { name: ITEM }));
+    // Another tab took the account's key away meanwhile.
+    accountOf(state).inspection = null;
+    const dialog = screen.getByRole('dialog');
+    await user.type(within(dialog).getByRole('textbox', { name: /to confirm/ }), `${ROBOT}{Enter}`);
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      "Acquire through rescue was refused: action: acquire-rescue needs the account's SSH key",
+    );
+  });
+
+  it('is off with the reason on a claimed host, where the others take force', async () => {
+    const state = createMockState();
+    claim(hostOf(state));
+    await openMenu(state);
+    expect(screen.getByRole('menuitem', { name: ITEM })).toBeDisabled();
+    expect(screen.getByRole('menuitem', { name: ITEM })).toHaveTextContent('Never on a claimed host, also not with force');
+    expect(screen.getByRole('menuitem', { name: 'Reset…' })).toBeEnabled();
+  });
+
+  it('is off with the reason on a Hetzner Cloud account that does not trust the first host key', async () => {
+    const state = createMockState();
+    const a = accountOf(state, 'cloud-main');
+    a.inspection = { sshKeySecret: 'cloud-main-ssh', passwordSet: false, passwordToNewHostKey: false, user: 'root', port: 22, auto: false };
+    a.ssh = fakeSSH('first', 'default', 'cloud-main', true);
+    await openMenu(state, CLOUD);
+    const item = screen.getByRole('menuitem', { name: ITEM });
+    await waitFor(() => expect(item).toBeDisabled());
+    expect(item).toHaveTextContent('Hetzner Cloud reports no host key for its rescue system');
+  });
+
+  it('is not there without hosts.update, nor for a viewer', async () => {
+    const operateOnly = http.get('*/api/v1/session', () =>
+      HttpResponse.json<Session>({
+        principal: { name: 'token:admin', kind: 'Token', method: 'token', mfa: false, authTime: null },
+        session: null,
+        permissions: { '*': ['inventory.read', 'hosts.operate'] },
+        roles: [],
+      }),
+    );
+    const first = await openMenu(createMockState(), ROBOT, { overrides: [operateOnly] });
+    expect(screen.getByRole('menuitem', { name: 'Reset…' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: ITEM })).not.toBeInTheDocument();
+    first.unmount();
+
+    renderApp({ path: `/hosts/default/${ROBOT}`, token: VIEWER_TOKEN });
+    await screen.findByRole('heading', { level: 1, name: 'worker-07' });
+    expect(screen.queryByRole('button', { name: 'More actions' })).not.toBeInTheDocument();
+  });
+
+  it('says why the menu is off while an operation runs', async () => {
+    const state = createMockState();
+    const { user } = await openMenu(state);
+    await user.click(screen.getByRole('menuitem', { name: ITEM }));
+    await user.type(within(screen.getByRole('dialog')).getByRole('textbox', { name: /to confirm/ }), `${ROBOT}{Enter}`);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'More actions' })).toBeDisabled());
+    expect(screen.getByRole('button', { name: 'More actions' })).toHaveAttribute('title', 'An operation is running on this host');
+  });
+
+  it('shows its step, and that the acquisition goes through the rescue system', async () => {
+    const state = createMockState();
+    const h = hostOf(state);
+    h.acquisition = { state: 'inProgress', message: 'meshi acquires the host' };
+    state.operationRequests[`default/${ROBOT}`] = {
+      id: 'abc', action: 'acquire-rescue', state: 'Pending', message: '', requestedBy: 'user:alice', requestedAt: '2026-12-12T10:00:00Z',
+      startedAt: null, finishedAt: null, step: 'enter-rescue', stepIndex: 2, stepCount: 5, progress: 'waiting for the rescue system', cleanup: false,
+    };
+    takeUpOperation(state, 'default', ROBOT);
+    renderApp({ path: `/hosts/default/${ROBOT}`, state });
+    expect(await screen.findByTestId('operation-step')).toHaveTextContent('step 2 of 5: enter-rescue');
+    expect(screen.getByTestId('acquisition-panel')).toHaveTextContent("meshi restarts the server into the ISP's rescue system");
+  });
+
+  it('says in the record where the hardware was read', async () => {
+    const state = createMockState();
+    const h = hostOf(state);
+    h.acquisition = { state: 'acquired', message: '' };
+    h.acquisitionRecord = acquisitionRecord({ result: 'Acquired', via: 'rescue', by: 'user:alice', at: '2026-12-12T10:00:00Z', acquiredAt: '2026-12-12T10:00:00Z' });
+    renderApp({ path: `/hosts/default/${ROBOT}`, state });
+    expect(await screen.findByTestId('last-acquisition')).toHaveTextContent('through the rescue system, asked by user:alice');
+  });
+});

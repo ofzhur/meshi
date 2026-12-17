@@ -23,21 +23,27 @@ import (
 // TestActionTable checks that every action's permission is one of the
 // API's and every capability one of ump's.
 func TestActionTable(t *testing.T) {
-	caps := []provider.Capability{provider.CapDescribe, provider.CapPower, provider.CapReverseDNS}
+	caps := []provider.Capability{provider.CapDescribe, provider.CapPower, provider.CapRescue, provider.CapReverseDNS}
 	for _, action := range v1alpha1.Actions {
 		perm := actionPermission(action)
 		if !perm.Valid() || (perm != authz.HostsOperate && perm != authz.HostsUpdate && perm != authz.HostsInstall) {
 			t.Errorf("%s needs permission %q", action, perm)
 		}
-		if c := actionCapability(action); c != "" && !slices.Contains(caps, c) {
-			t.Errorf("%s needs capability %q, which ump does not name", action, c)
+		info, _ := lookupAction(action)
+		for _, c := range info.Capabilities {
+			if !slices.Contains(caps, provider.Capability(c)) {
+				t.Errorf("%s needs capability %q, which ump does not name", action, c)
+			}
 		}
 	}
 	if got := actionPermission(v1alpha1.ActionSetRDNS); got != authz.HostsUpdate {
 		t.Errorf("set-rdns needs %q, want hosts.update", got)
 	}
-	if got := actionCapability(v1alpha1.ActionSetRDNS); got != provider.CapReverseDNS {
-		t.Errorf("set-rdns needs capability %q, want rdns", got)
+	if info, _ := lookupAction(v1alpha1.ActionSetRDNS); !slices.Equal(info.Capabilities, []string{string(provider.CapReverseDNS)}) {
+		t.Errorf("set-rdns needs capabilities %q, want rdns", info.Capabilities)
+	}
+	if got := actionPermission(v1alpha1.ActionAcquireRescue); got != authz.HostsUpdate {
+		t.Errorf("acquire-rescue needs %q, want hosts.update", got)
 	}
 	if got := actionPermission(v1alpha1.ActionReset); got != authz.HostsOperate {
 		t.Errorf("reset needs %q, want hosts.operate", got)

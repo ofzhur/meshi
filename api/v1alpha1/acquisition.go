@@ -67,6 +67,15 @@ const (
 	AcquisitionFailed   = "Failed"
 )
 
+// Where an acquisition reads the hardware (HostAcquisition.Via).
+const (
+	// AcquiredViaRunning: in the system the server runs (acquire).
+	AcquiredViaRunning = "running"
+	// AcquiredViaRescue: in the provider's rescue system
+	// (acquire-rescue).
+	AcquiredViaRescue = "rescue"
+)
+
 // The checks of an acquisition (AcquisitionCheck.Name).
 const (
 	// CheckDiskHealth: no disk's own health check says it fails.
@@ -111,6 +120,12 @@ type HostAcquisition struct {
 	// +kubebuilder:validation:MaxLength=64
 	// +optional
 	OperationID string `json:"operationID,omitempty"`
+	// Via is where that acquisition read the hardware, or was to: running
+	// (the system the server runs, acquire) or rescue (the provider's
+	// rescue system, acquire-rescue).
+	// +kubebuilder:validation:Enum=running;rescue
+	// +optional
+	Via string `json:"via,omitempty"`
 	// By is who asked for it; meshi for its own.
 	// +kubebuilder:validation:MaxLength=256
 	// +optional
@@ -232,6 +247,24 @@ func AcquisitionState(h *MeshiHost) string {
 		return "it is ruled out"
 	}
 	return "its acquisition is " + c.Reason
+}
+
+// RescueProblem says what a host or its account lacks for an
+// acquire-rescue: the account's SSH key, which the rescue system is armed
+// with; on Hetzner Cloud, the leave to trust the first host key the
+// rescue system shows; an IPv4 address. "" when nothing. What the account's
+// provider can do is not looked at (ActionInfo.Capabilities).
+func RescueProblem(h *MeshiHost, acct *MeshiAccount) string {
+	in := acct.Spec.Inspection
+	switch {
+	case in == nil || in.SSHKeyRef == nil:
+		return "acquire-rescue needs the account's SSH key: meshi arms the rescue system with it; a password does not open one"
+	case acct.Spec.Type == ProviderHetznerCloud && !in.PasswordToNewHostKey:
+		return "Hetzner Cloud reports no host key for its rescue system: set spec.inspection.passwordToNewHostKey to trust the first key it shows"
+	case h.Status.Addresses.IPv4 == "":
+		return "acquire-rescue needs an IPv4 address to reach the rescue system at, and the server has none"
+	}
+	return ""
 }
 
 // CheckAcquisitionNote checks the note of an accept and returns it

@@ -38,6 +38,7 @@ export const ACTION_LABEL: Record<HostAction, string> = {
   refresh: 'Refresh',
   inspect: 'Inspect',
   acquire: 'Acquire',
+  'acquire-rescue': 'Acquire through rescue',
   accept: 'Accept',
   'power-on': 'Power on',
   'power-off': 'Power off',
@@ -55,6 +56,8 @@ export const ACTION_HELP: Record<HostAction, string> = {
   inspect: 'Logs in over SSH and reads the hardware with read-only commands.',
   acquire:
     "Logs in over SSH, reads the hardware and the disks' health with read-only commands and checks them against what the provider says. Where the account's acquisition is on, a host it finds something wrong with, also an Available one, is Pending until an acquisition finds it in order or someone accepts it.",
+  'acquire-rescue':
+    "Restarts the server into the ISP's rescue system, reads the hardware and the disks' health there as root, and starts the server from its disks again.",
   accept: 'Takes the host as it is: it counts as acquired without an acquisition that went through.',
   'power-on': 'Switches the server on.',
   'power-off': 'Asks the operating system to shut down (ACPI).',
@@ -75,6 +78,7 @@ export const ACTION_PERMISSION: Record<HostAction, Permission | null> = {
   refresh: null,
   inspect: null,
   acquire: null,
+  'acquire-rescue': 'hosts.update',
   accept: 'hosts.update',
   'power-on': null,
   'power-off': null,
