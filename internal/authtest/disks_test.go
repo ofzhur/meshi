@@ -103,10 +103,10 @@ func TestLeakDisks(t *testing.T) {
 		return *h.Disks, d
 	}
 
-	t.Log("a password in an fstab, headers in a folder's name, a label that is no name")
+	t.Log("a password in an fstab, headers in the name of a folder nobody asked for, a label that is no name")
 	sum, d := looked(52000071, strings.NewReplacer(
 		"\tdefaults,nofail\n", "\tusername=backup,password="+fstab+"\n",
-		"folder\t/srv\t8\n", "folder\t/srv/"+folder+`\012`+header+`\040end\040ok`+"\t99999999\n",
+		"folder\t/srv\t8\n", "dir\t/srv/"+folder+`\012`+header+`\040end\040ok`+"\t99999999\n",
 		"label=pgdata", `label=<script>alert(1)</script>\033[31mMESHI\342\200\256gpj.exe`,
 	).Replace(inspecttest.DisksData))
 	if sum.Word != "has-data" || sum.Reason != "" || d.Survey == nil || d.Survey.Word != "has-data" {

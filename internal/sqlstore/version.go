@@ -99,10 +99,8 @@ func migrate(ctx context.Context, db *sql.DB, steps []migration, objects int) er
 	if err != nil {
 		return err
 	}
-	if have.tables > len(steps) || have.objects > objects {
-		return fmt.Errorf("a newer meshi wrote it (tables %d, objects %d; this meshi knows tables %d, objects %d). "+
-			"Start that version or a later one, or put a copy of the database and its key file from before the update back",
-			have.tables, have.objects, len(steps), objects)
+	if err := tooNew(have, len(steps), objects); err != nil {
+		return err
 	}
 	if have.tables == len(steps) && have.objects == objects {
 		return nil
@@ -116,6 +114,17 @@ func migrate(ctx context.Context, db *sql.DB, steps []migration, objects int) er
 		return err
 	}
 	return tx.Commit()
+}
+
+// tooNew is the error for a database that is ahead of what this meshi
+// knows.
+func tooNew(have versions, tables, objects int) error {
+	if have.tables <= tables && have.objects <= objects {
+		return nil
+	}
+	return fmt.Errorf("a newer meshi wrote it (tables %d, objects %d; this meshi knows tables %d, objects %d). "+
+		"Start that version or a later one, or put a copy of the database and its key file from before the update back",
+		have.tables, have.objects, tables, objects)
 }
 
 // readVersions are the versions of the database, zero for a new one.

@@ -6,8 +6,6 @@ package manager
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -21,13 +19,6 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/token"
 	"github.com/ofzhur/meshi/internal/sqlstore"
 )
-
-// tokenRoles are the roles with a shared token, and the names of their
-// files.
-var tokenRoles = []authz.Role{authz.RoleAdmin, authz.RoleViewer}
-
-// tokenBytes is how much chance a new token holds.
-const tokenBytes = 32
 
 // makeTokens makes a new random token for each role in dir, and logs
 // where they are. A directory that has anything in it stays as it is: a
@@ -60,8 +51,8 @@ func newTokens(dir string) error {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
-	for _, role := range tokenRoles {
-		if err := writeToken(filepath.Join(tmp, string(role))); err != nil {
+	for _, role := range token.Roles {
+		if err := (token.Files{Dir: tmp}).Make(role); err != nil {
 			return err
 		}
 	}
@@ -76,36 +67,18 @@ func fillTokens(dir string) error {
 	// It may belong to somebody else, and the files are private in any
 	// case. checkDirectories warns when others can write in it.
 	_ = os.Chmod(dir, 0o700)
+	files := token.Files{Dir: dir}
 	var made []string
-	for _, role := range tokenRoles {
-		file := filepath.Join(dir, string(role))
-		if err := writeToken(file); err != nil {
+	for _, role := range token.Roles {
+		if err := files.Make(role); err != nil {
 			for _, f := range made {
 				_ = os.Remove(f)
 			}
 			return err
 		}
-		made = append(made, file)
+		made = append(made, files.Where(role))
 	}
 	return nil
-}
-
-// writeToken writes a new random token into file, which must not exist.
-// When that fails there is no such file.
-func writeToken(file string) error {
-	raw := make([]byte, tokenBytes)
-	if _, err := rand.Read(raw); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintln(f, hex.EncodeToString(raw))
-	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
-		_ = os.Remove(file)
-	}
-	return err
 }
 
 // tokenSource reads the token files of TokensDir; nil when there is none.

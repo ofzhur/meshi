@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -40,7 +41,15 @@ type bootstrapState struct {
 	notFresh string
 	// noted are the messages logged once, by key.
 	noted map[string]bool
+	// checked are the settings with which a Bootstrapper last ended its
+	// check, whatever came of it.
+	checked atomic.Pointer[Settings]
 }
+
+// BootstrapChecked says whether a Bootstrapper has looked at the bootstrap
+// user since the last SetConfig: before that, a user that a fresh
+// installation gets may not be there yet.
+func (s *Service) BootstrapChecked() bool { return s.boot.checked.Load() == s.settings.Load() }
 
 // once says whether the message of key is new, and remembers it.
 func (b *bootstrapState) once(key string) bool {
@@ -106,9 +115,11 @@ func (b *Bootstrapper) Start(ctx context.Context) error {
 	t := time.NewTicker(b.interval)
 	defer t.Stop()
 	for {
+		set := b.s.settings.Load()
 		if err := b.s.SyncBootstrap(ctx); err != nil && ctx.Err() == nil {
 			b.s.log.Error(err, "the bootstrap user could not be checked; meshi tries again in a minute")
 		}
+		b.s.boot.checked.Store(set)
 		select {
 		case <-ctx.Done():
 			return nil

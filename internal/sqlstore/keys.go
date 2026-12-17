@@ -5,7 +5,6 @@
 package sqlstore
 
 import (
-	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -26,9 +25,14 @@ import (
 
 // Keys are the keys of the Secrets in the database, as in the key file.
 // The first one seals; all of them open. So a key is replaced by putting a
-// new one in front, sealing everything again (Store.Reseal), and then
-// taking the old one out.
+// new one in front, sealing everything again, and then taking the old one
+// out (Store.RotateKey).
 type Keys []Key
+
+// has says whether the key with that id is among ks.
+func (ks Keys) has(id string) bool {
+	return slices.ContainsFunc(ks, func(k Key) bool { return k.id == id })
+}
 
 // Key is one AES-256 key.
 type Key struct {
@@ -90,6 +94,9 @@ func (ks Keys) open(sealed, bound []byte) ([]byte, error) {
 	return ks[i].aead.Open(nil, rest[:n], rest[n:], bound)
 }
 
+// sealedWith is the id of the key that sealed has been made with.
+func sealedWith(sealed []byte) string { return string(sealed[:min(keyIDSize, len(sealed))]) }
+
 // usedKeys are the ids of the keys that the database's Secrets are sealed
 // with.
 func usedKeys(ctx context.Context, db querier) ([]string, error) {
@@ -141,34 +148,61 @@ func openKeys(file string, used []string, log logr.Logger) (Keys, error) {
 	} else if err != nil {
 		return nil, fmt.Errorf("the database's key file: %w", err)
 	}
+	if err := lacksKey(file, keys, used); err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
+// lacksKey is the error for a key file that has keys and not all of used.
+func lacksKey(file string, keys Keys, used []string) error {
 	for _, id := range used {
-		if !slices.ContainsFunc(keys, func(k Key) bool { return k.id == id }) {
-			return nil, fmt.Errorf("the database holds secrets sealed with the key %s, which is not in the key file %s: "+
+		if !keys.has(id) {
+			return fmt.Errorf("the database holds secrets sealed with the key %s, which is not in the key file %s: "+
 				"add the key from a backup of the file", id, file)
 		}
 	}
-	return keys, nil
+	return nil
 }
 
 // rightKeyFile is what to do about a file that is no key file.
 const rightKeyFile = "name the key file of this database, or put it back from its backup"
 
-// readKeys reads a key file: one key a line, in base64, the one that
-// seals first. Empty lines and lines that begin with # do not count. No
-// error quotes the file. A file that holds keys is made private; another
-// one, which a wrong name led to, stays as it is.
+// readKeys reads a key file. A file that holds keys is made private;
+// another one, which a wrong name led to, stays as it is.
 func readKeys(file string, log logr.Logger) (Keys, error) {
+	lines, err := readKeyLines(file)
+	if err != nil {
+		return nil, err
+	}
+	return lines.keys(), tighten(file, log)
+}
+
+// keyLines are the lines of a key file: one key a line, in base64, the one
+// that seals first. Empty lines and lines that begin with # do not count.
+type keyLines []keyLine
+
+// keyLine is one line, with the key it holds, if it holds one.
+type keyLine struct {
+	text string
+	key  *Key
+}
+
+// readKeyLines reads a key file, and changes nothing on it. No error
+// quotes it.
+func readKeyLines(file string) (keyLines, error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err
 	}
-	var out Keys
-	for i, line := range bytes.Split(b, []byte("\n")) {
-		line = bytes.TrimSpace(line)
-		if len(line) == 0 || line[0] == '#' {
+	var out keyLines
+	for i, line := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
+		text := strings.TrimSpace(line)
+		if text == "" || text[0] == '#' {
+			out = append(out, keyLine{text: line})
 			continue
 		}
-		raw, err := base64.StdEncoding.DecodeString(string(line))
+		raw, err := base64.StdEncoding.DecodeString(text)
 		if err != nil {
 			return nil, fmt.Errorf("%s, line %d: not a key in base64: %s", file, i+1, rightKeyFile)
 		}
@@ -176,12 +210,45 @@ func readKeys(file string, log logr.Logger) (Keys, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s, line %d: %w: %s", file, i+1, err, rightKeyFile)
 		}
-		out = append(out, k)
+		out = append(out, keyLine{text: text, key: &k})
 	}
-	if len(out) == 0 {
+	if len(out.keys()) == 0 {
 		return nil, fmt.Errorf("%s holds no key: %s", file, rightKeyFile)
 	}
-	return out, tighten(file, log)
+	return out, nil
+}
+
+// keys are the keys of the lines, in their order.
+func (ls keyLines) keys() Keys {
+	var out Keys
+	for _, l := range ls {
+		if l.key != nil {
+			out = append(out, *l.key)
+		}
+	}
+	return out
+}
+
+// String is the file. It holds the keys.
+func (ls keyLines) String() string {
+	var b strings.Builder
+	for _, l := range ls {
+		b.WriteString(l.text + "\n")
+	}
+	return b.String()
+}
+
+// newKeyLine makes a line with a new random key.
+func newKeyLine() (keyLine, error) {
+	raw := make([]byte, keySize)
+	if _, err := rand.Read(raw); err != nil {
+		return keyLine{}, err
+	}
+	k, err := newKey(raw)
+	if err != nil {
+		return keyLine{}, err
+	}
+	return keyLine{text: base64.StdEncoding.EncodeToString(raw), key: &k}, nil
 }
 
 // makeKeyFile writes a key file with one new key, and says whether it did:
@@ -191,33 +258,48 @@ func readKeys(file string, log logr.Logger) (Keys, error) {
 // a Secret sealed with a key that a power failure then takes away would be
 // lost.
 func makeKeyFile(file string) (made bool, err error) {
-	raw := make([]byte, keySize)
-	if _, err := rand.Read(raw); err != nil {
-		return false, err
-	}
-	dir := filepath.Dir(file)
-	tmp, err := os.CreateTemp(dir, filepath.Base(file)+".*") // with mode 0600
+	line, err := newKeyLine()
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	_, err = tmp.WriteString("# The key of the secrets in meshi's database. Keep a copy apart from the database.\n" +
-		base64.StdEncoding.EncodeToString(raw) + "\n")
-	if err := errors.Join(err, tmp.Sync(), tmp.Close()); err != nil {
+	lines := keyLines{{text: "# The key of the secrets in meshi's database. Keep a copy apart from the database."}, line}
+	tmp, err := writeBeside(file, lines.String())
+	if err != nil {
 		return false, err
 	}
+	defer func() { _ = os.Remove(tmp) }()
 	// A link fails when the name is taken, where a rename would replace
 	// the file: the key of who made it, and has used it, would be gone.
-	switch err := os.Link(tmp.Name(), file); {
+	switch err := os.Link(tmp, file); {
 	case err == nil:
 		made = true
 	case errors.Is(err, fs.ErrExist):
 	default:
-		if made, err = renameLocked(tmp.Name(), file); err != nil {
+		if made, err = renameLocked(tmp, file); err != nil {
 			return false, err
 		}
 	}
-	return made, syncDirectory(dir)
+	return made, syncDirectory(filepath.Dir(file))
+}
+
+// writeBeside writes text to a new file beside file, for this user only,
+// and returns its name once the text is on the disk.
+func writeBeside(file, text string) (name string, err error) {
+	tmp, err := os.CreateTemp(filepath.Dir(file), filepath.Base(file)+".*") // with mode 0600
+	if err != nil {
+		return "", err
+	}
+	return tmp.Name(), fillNew(tmp, text)
+}
+
+// fillNew writes text to the new file f, and closes it once the text is on
+// the disk. When that fails, the file is gone.
+func fillNew(f *os.File, text string) error {
+	_, err := f.WriteString(text)
+	if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
+		return errors.Join(err, os.Remove(f.Name()))
+	}
+	return nil
 }
 
 // renameLocked gives tmp the name file, unless there is such a file, and
@@ -250,51 +332,4 @@ func syncDirectory(dir string) error {
 	}
 	_ = d.Sync()
 	return d.Close()
-}
-
-// Reseal seals the data of every Secret again that is not sealed with the
-// first key, and returns how many there were. After it, the other keys can
-// be taken out of the key file.
-func (s *Store) Reseal(ctx context.Context) (int, error) {
-	n := 0
-	err := s.write(ctx, false, func(tx *writeTx) error {
-		for _, k := range s.kinds.sorted() {
-			if !k.sealed {
-				continue
-			}
-			records, err := tx.sealedWithOtherKeys(ctx, k)
-			if err != nil {
-				return err
-			}
-			for _, r := range records {
-				if err := tx.reseal(ctx, r); err != nil {
-					return err
-				}
-			}
-			n += len(records)
-		}
-		return nil
-	})
-	if err != nil {
-		return 0, fmt.Errorf("sealing the secrets again: %w", err)
-	}
-	return n, nil
-}
-
-// sealedWithOtherKeys are the objects of k that the first key did not
-// seal.
-func (tx *writeTx) sealedWithOtherKeys(ctx context.Context, k *kind) ([]*record, error) {
-	return tx.store.query(ctx, tx, k, `sealed IS NOT NULL AND CAST(substr(sealed, 1, ?) AS TEXT) <> ?`, keyIDSize, tx.store.keys[0].id)
-}
-
-// reseal writes the sealed data of r again. The object stays as it was,
-// its revision too.
-func (tx *writeTx) reseal(ctx context.Context, r *record) error {
-	_, sealed, err := tx.store.encode(r)
-	if err != nil {
-		return err
-	}
-	tx.secretsFreed = true
-	_, err = tx.exec(ctx, `UPDATE objects SET sealed = ? WHERE kind = ? AND namespace = ? AND name = ?`, sealed, r.kind.id(), r.namespace, r.name)
-	return err
 }

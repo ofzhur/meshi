@@ -699,7 +699,8 @@ its `Inspected` condition and `status.lastOperation`.
 ```
 inspecting 203.0.113.11:22: the SSH host key differs from the recorded one:
 the server answers with SHA256:Xb9..., the first inspection recorded SHA256:4fQ...;
-refusing to log in (if the server was reinstalled, clear status.inspection.hostKey of its MeshiHost)
+refusing to log in (if the server was reinstalled, make meshi forget the recorded key:
+with meshi host forget-key, or on Kubernetes by clearing status.inspection.hostKey of its MeshiHost)
 ```
 
 The server presents another SSH host key than at its first
@@ -715,7 +716,7 @@ key by itself.
   meshi and the server; find out what.
 
 When you trust the new key, delete the recorded fingerprint, the only
-supported way to reset it, and inspect again:
+supported way to reset it, and inspect again. On Kubernetes:
 
 ```console
 $ kubectl -n default patch mhost robot-main-2345678 --subresource=status --type=json \
@@ -725,8 +726,16 @@ $ curl -sS -X POST http://localhost:8080/api/v1/hosts/default/robot-main-2345678
     -d '{"action": "inspect"}'
 ```
 
-`--subresource` needs kubectl 1.24 or newer. The next inspection
-records the key it finds.
+`--subresource` needs kubectl 1.24 or newer. Without Kubernetes, a
+command of meshi's does what the first line does, and says which key it
+was; **Inspect** in the UI does the rest:
+
+```console
+$ meshi host forget-key default/robot-main-2345678
+```
+
+It refuses while an operation runs on the server, which may log in with
+that key. The next inspection records the key it finds.
 
 For a server that presents an SSH host certificate, meshi records the
 fingerprint of the certificate's key, so renewing the certificate
@@ -960,11 +969,15 @@ $ curl -sS -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/info
 {"version":"v0.1.0","role":"admin","authMode":"token","defaultNamespace":"default","namespaces":["default"],"multiNamespace":false,"readOnly":false,"principal":{"name":"token:admin","kind":"Token","method":"token","mfa":false},"auth":{"sessions":false,"methods":["token"]}}
 ```
 
+Without Kubernetes, the first line is `TOKEN=$(meshi token show admin)`.
+When that says that the role has no token, `meshi token rotate admin`
+makes one.
+
 | Symptom | Cause | Fix |
 |---|---|---|
 | `401` with the token from the Secret | The token was pasted still base64-encoded (without `base64 -d`), with extra characters, from another installation, or it was rotated since. | Read it again with the command above. |
 | `401` with every token | The role's token file is empty, missing or too short: the role is off. meshi logs `token file not found; the role is off`, `token file is empty; the role is off`, or, as an ERROR, `token file admin has 20 characters; at least 32 are required; the role is off`; at startup without any token, `no API token is set; every API request is refused until one is`. | Check that the Secret `meshi-api-tokens` has `admin` and `viewer` keys of at least 32 characters (`openssl rand -hex 32`) and is mounted at `--tokens-dir`. |
-| `401` right after a rotation | Kubernetes updates the mounted Secret within a minute or two; meshi reads the files again at most every 5 seconds. | Wait, then try the new token. |
+| `401` right after a rotation | Kubernetes updates the mounted Secret within a minute or two; meshi reads the files again at most every 5 seconds, and after `meshi token rotate` that is all the wait there is. | Wait, then try the new token. |
 | The UI says `The API did not accept the token any more. Sign in again.` | The token was rotated or its role turned off while the UI was open: the event stream ended and its reconnect got `401`. | Sign in with the current token. |
 | `421 misdirected_host`: `meshi does not serve the host "meshi.example.com"; use one of the names in --allowed-hosts` | meshi answers only its own names: the Service's, `localhost`, the chart's Ingress hosts, the host of `publicURL` and `api.allowedHosts`. A new Ingress host, or an Ingress or proxy the chart does not render, is not among them. | Add the name to `api.allowedHosts` (or `ingress.hosts`) and upgrade. |
 | `429 too_many_failures` for everyone behind the Ingress | 30 failed sign-ins in 10 minutes from one address lock that address out for the rest of the window. Without `api.trustedProxies`, every request seems to come from the Ingress controller, so one person's typos lock out everyone. | Set `api.trustedProxies` to the Ingress controller's pod addresses, so meshi takes the client's address from `X-Forwarded-For`; then wait `Retry-After`. |
@@ -987,7 +1000,7 @@ to check; the common cases:
 | `You signed in, but you have no role in meshi.` | No role binding names the person, their email or one of their groups. | Run a test sign-in as the person and grant a role ([test sign-in](authentication.md#test-sign-in)). |
 | The provider says the redirect URI is wrong | The callback URL registered at the provider is not meshi's. | Copy the **Callback URL** from **Administration → Identity providers**. |
 | `Sign-in failed. Check your user name, password and code.` | A wrong password, user name or code, a locked user, or a code from a phone with the wrong time. The answer never says which. | Look for the user's `auth.login.failure` events in the audit log; a user-admin can **Unlock…** or reset the user ([a locked-out administrator](authentication.md#a-locked-out-administrator)). |
-| Nobody can manage access | The last user-admin left, was disabled, or lost their binding. | [Nobody can manage access](authentication.md#nobody-can-manage-access). |
+| Nobody can manage access | The last user-admin left, was disabled, or lost their binding. | [Nobody can manage access](authentication.md#nobody-can-manage-access). Without Kubernetes, `meshi user enable` and `meshi user reset-password` let a user-admin in again who is disabled, inactive or locked out. |
 
 ### Changes are refused with 403
 
@@ -1073,15 +1086,15 @@ exit code 1:
 
 | The message says | Why | What to do |
 |---|---|---|
-| `another meshi has the database ... open` | A meshi runs on this file already: one process at a time. | Use that one, or stop it. The file `meshi.db.lock` blocks nothing by itself; leave it. |
+| `another meshi has the database ... open` | A meshi runs on this file already, or one of [its commands](install.md#commands) does: one process at a time. | Use that one, or stop it; a command ends by itself. The file `meshi.db.lock` blocks nothing by itself; leave it. |
 | `the directory ... of the database does not exist` | meshi makes files, not directories. A `~` after `sqlite:` is no home directory either: most shells leave it as it is. | Make the directory, or write `$HOME`. |
 | `the user who runs meshi needs the right to read and write this file, and to make files in its directory` | The file that the message names belongs to somebody else or has not the mode `0600`, such as after a start as `root` or a restore. | Give it to the user who runs meshi (`chown`, `chmod 600`), or start meshi as its owner. |
-| `the key file ... is missing, and the database holds secrets` or `... which is not in the key file` | The key file is not the one of this database. | Put the right one back from its backup, or name it with `--database-key-file`. meshi makes no new key in its place: without the old one the secrets cannot be read. |
+| `the key file ... is missing, and the database holds secrets`, `... which is not in the key file`, or for a command `there is no key file ...` | The key file is not the one of this database. | Put the right one back from its backup, or name it with `--database-key-file`. meshi makes no new key in its place: without the old one the secrets cannot be read. A backup from before `meshi database rotate-key` needs the key file from then. |
 | `a newer meshi wrote it` | The database has been opened by a later version. | Run that version, or restore the backup from before. |
 | `not a database`, or `not one of meshi's` | The name leads to another file. meshi has not changed it. | Name the right one. |
 | `disk I/O error`, `database or disk is full`, `no space left on device` | The disk of the database is full. `disk I/O error` can also mean that it fails. | Make room on the disk. If there is room, look at the system's log. |
 | `... names a directory` | The name of the database ends in a slash. | Name a file in the directory, such as `meshi.db`. |
-| `the file is damaged` | The disk or a copy of a running meshi's file. | Restore the [backup](install.md#back-up-and-restore). |
+| `the file is damaged` | The disk or a copy of a running meshi's file. | Restore the [backup](install.md#back-up-and-restore) with `meshi database restore`, which keeps the damaged file beside it. |
 
 When meshi starts but logs a `WARNING` that other users can write in a
 directory, or that a file belongs to another user, see [who can do what
@@ -1091,6 +1104,28 @@ An exit code of 2 means that meshi cannot use a flag; the message names
 it. `bind: address already in use` in the log means that another program
 has the port it names: give another one with `--api-bind-address`,
 `--health-probe-bind-address` or `--metrics-bind-address`.
+
+### A command is refused
+
+meshi's [commands](install.md#commands) end with exit code 1 when they
+could not do their work, and with 2 when they cannot be meant as typed.
+Each says why in one line:
+
+| The message says | Why | What to do |
+|---|---|---|
+| `neither --database nor $MESHI_DATABASE names one` | The command does not know which database, or this meshi runs on Kubernetes. | Set `MESHI_DATABASE` as for the server. On Kubernetes use the `kubectl` line that the message has. |
+| `the database ... belongs to the user ...: run this command as that user` | Only the user who runs meshi may use the commands; `root` may too while meshi runs. | `sudo -u <user> meshi ... --database sqlite:<file>`, as sudo does not pass `MESHI_DATABASE` on, or `docker exec` for a container. |
+| `nothing has changed. With --yes, ...` | The command cannot be undone, and nobody is at a terminal to ask. | Read what would happen, and add `--yes`. |
+| `another process has the database ... open, most likely meshi, and cannot take commands` | The name of the database is too long for a socket beside it: more than 94 bytes on macOS, 98 on Linux. | Stop meshi for the command, or move the files into a directory with a shorter name. |
+| `another process has the database ... open and takes no commands` | meshi starts or ends just now, another command runs, or meshi could not make its socket. | Try again. If it stays so, look in the log for `meshi's commands work only while meshi is stopped`, which says why, and stop meshi for the command. |
+| `the role ... has no token: there is no file ...`, or a new token does not work | meshi is stopped, and is started with a `--tokens-dir` that the command does not know. | Name the same directory with `--tokens-dir`. |
+| `name the file with --auth-config` | meshi is stopped, and the command needs what is in `auth.yaml`. | Add `--auth-config` as for the server. |
+| `the backup is written, but the key ... is not in the key file` | The key file beside the database is another one, or somebody has changed the key just then. | `meshi database check` says which keys the database needs. Put the right key file there, and make another backup. |
+| `the lock of the database, ..., is a symbolic link` | Somebody has put a link in the place of the file `meshi.db.lock`. meshi follows none there, as that would change the file it leads to. | Find out who did, remove the link, and try again. |
+| `meshi runs on the database ...: stop it first` | `database restore` puts another file in the place of the database. | Stop meshi, restore, and start it. |
+| `the running meshi is ..., and does not know this command of ...` | The running meshi is older or newer than the program you typed. With `another version than this command`, the two have the same version, and are not the same build. | Use the program that runs, or start meshi again with the new one. |
+
+`meshi database check` says whether the database is in order.
 
 ### The API answers 503 unavailable
 

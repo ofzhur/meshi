@@ -541,7 +541,7 @@ func run(whole context.Context, t Target) (*Result, error) {
 			}
 			seen = ssh.FingerprintSHA256(key)
 			if t.KnownHostKey != "" && seen != t.KnownHostKey {
-				mismatch = fmt.Errorf("inspecting %s: %w: the server answers with %s, the first inspection recorded %s; refusing to log in (if the server was reinstalled, clear status.inspection.hostKey of its MeshiHost)",
+				mismatch = fmt.Errorf("inspecting %s: %w: the server answers with %s, the first inspection recorded %s; refusing to log in (if the server was reinstalled, make meshi forget the recorded key: with meshi host forget-key, or on Kubernetes by clearing status.inspection.hostKey of its MeshiHost)",
 					addr, ErrHostKeyMismatch, seen, t.KnownHostKey)
 				return mismatch
 			}

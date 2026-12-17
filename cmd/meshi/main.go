@@ -21,8 +21,14 @@
 //
 //	meshi --database sqlite:/var/lib/meshi/meshi.db
 //
-// Flags: meshi -h, and docs/design.md. The audit log goes to stderr, one
-// JSON line per event (logger "audit").
+// With a command in front of the flags, it does one thing on such a
+// database, whether the server runs or not (internal/command):
+//
+//	meshi token show admin --database sqlite:/var/lib/meshi/meshi.db
+//
+// Commands: meshi help, and docs/reference.md. Flags: meshi -h, and
+// docs/design.md. The audit log goes to stderr, one JSON line per event
+// (logger "audit").
 package main
 
 import (
@@ -39,12 +45,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
+	"github.com/ofzhur/meshi/internal/command"
 	"github.com/ofzhur/meshi/internal/manager"
 	"github.com/ofzhur/meshi/internal/version"
 )
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
 // authUsage is the help's paragraph on authentication.
@@ -68,8 +75,18 @@ or --auth-mode none says how people sign in. --kubeconfig and --leader-elect
 do not go with it.
 `
 
+// commandUsage is the help's paragraph on the commands.
+const commandUsage = `Commands: for a meshi with --database there are commands that show and change
+what kubectl does on Kubernetes, such as meshi token show admin, or
+meshi database backup. They work while meshi runs, and while it is stopped.
+meshi help lists them.
+`
+
 // run is meshi's main, returning the exit code.
-func run(args []string, stdout, stderr io.Writer) int {
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if command.Given(args) {
+		return runCommand(args, stdin, stdout, stderr)
+	}
 	fs := flag.NewFlagSet("meshi", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	opts := manager.DefaultOptions()
@@ -81,7 +98,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// --kubeconfig, which ctrl.GetConfig reads.
 	config.RegisterFlags(fs)
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, "Usage: meshi [flags]\n\nmeshi %s: CAPSHI, the Cluster API infrastructure provider meshi (controllers, inventory API and web UI).\n\n%s\n%s\nFlags:\n", version.Version, databaseUsage, authUsage)
+		fmt.Fprintf(stderr, "Usage: meshi [flags]\n       meshi <command> [arguments] [flags]\n\nmeshi %s: CAPSHI, the Cluster API infrastructure provider meshi (controllers, inventory API and web UI).\n\n%s\n%s\n%s\nFlags:\n", version.Version, databaseUsage, authUsage, commandUsage)
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -91,7 +108,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "meshi: unexpected arguments: %v\n", fs.Args())
+		hint := ""
+		if command.Known(fs.Arg(0)) {
+			hint = ". The flags go after the command, as in: meshi token show admin --database sqlite:<file>"
+		}
+		fmt.Fprintf(stderr, "meshi: unexpected arguments: %v%s\n", fs.Args(), hint)
 		return 2
 	}
 	if *showVersion {

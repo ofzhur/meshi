@@ -1187,7 +1187,8 @@ such as
 ```
 inspecting 203.0.113.11:22: the SSH host key differs from the recorded one:
 the server answers with SHA256:Xb9..., the first inspection recorded SHA256:4fQ...;
-refusing to log in (if the server was reinstalled, clear status.inspection.hostKey of its MeshiHost)
+refusing to log in (if the server was reinstalled, make meshi forget the recorded key:
+with meshi host forget-key, or on Kubernetes by clearing status.inspection.hostKey of its MeshiHost)
 ```
 
 A new host key is expected after a reinstall. Anything else (the same
@@ -1209,10 +1210,16 @@ $ kubectl -n default patch mhost robot-main-2345678 --subresource=status --type=
     -p '[{"op": "remove", "path": "/status/inspection/hostKey"}]'
 ```
 
-This is the only supported way to reset a host key. `--subresource`
-needs kubectl 1.24 or newer, and you need `patch` on
-`meshihosts/status`. The trust model is described in
-[security](security.md#ssh-inspection).
+`--subresource` needs kubectl 1.24 or newer, and you need `patch` on
+`meshihosts/status`. [Without Kubernetes](install.md#commands) a command
+does it, which shows the key first and asks:
+
+```console
+$ meshi host forget-key default/robot-main-2345678
+```
+
+These are the only supported ways to reset a host key. The trust model
+is described in [security](security.md#ssh-inspection).
 
 A rescue system has a host key of its own, new at each boot. meshi keeps
 it only for the operation that needs it, never in

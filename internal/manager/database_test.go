@@ -27,6 +27,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
 	ctrlzap "sigs.k8s.io/controller-runtime/pkg/log/zap"
 
+	"github.com/ofzhur/meshi/internal/apiserver"
+	"github.com/ofzhur/meshi/internal/command"
 	"github.com/ofzhur/meshi/internal/inprocess"
 	"github.com/ofzhur/meshi/internal/testport"
 )
@@ -53,6 +55,41 @@ func completed(t *testing.T, variable string, args ...string) (Options, error) {
 	return o.Complete()
 }
 
+// TestCommandSite: a command knows which files the flags name, and that a
+// meshi that does not run may have its tokens elsewhere when none does.
+func TestCommandSite(t *testing.T) {
+	const db = "--database=sqlite:/srv/meshi/inventory.db"
+	dir, err := filepath.Abs(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		args []string
+		want command.Files
+	}{
+		{[]string{db}, command.Files{KeyFile: "/srv/meshi/inventory.db.key", TokensDir: "/srv/meshi/tokens", DefaultTokensDir: true}},
+		{[]string{db, "--tokens-dir=/t", "--auth-config=auth.yaml"}, command.Files{KeyFile: "/srv/meshi/inventory.db.key", TokensDir: "/t", AuthConfig: filepath.Join(dir, "auth.yaml")}},
+	} {
+		opts, err := completed(t, "", c.args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		site, err := CommandSite(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if site.Files != c.want {
+			t.Errorf("%v: the files are %+v, want %+v", c.args, site.Files, c.want)
+		}
+		if files := opts.commandFiles("/srv/meshi/inventory.db"); files.DefaultTokensDir {
+			t.Errorf("%v: a running meshi does not know where its tokens are", c.args)
+		}
+	}
+	if site, err := CommandSite(DefaultOptions()); site != nil || err != nil {
+		t.Errorf("without a database: %+v %v", site, err)
+	}
+}
+
 // TestDatabaseFlags: what --database and $MESHI_DATABASE change, and that
 // a flag that is given counts.
 func TestDatabaseFlags(t *testing.T) {
@@ -77,7 +114,7 @@ func TestDatabaseFlags(t *testing.T) {
 		}},
 		{name: "a tokens directory", args: []string{db, "--tokens-dir=/t"}, want: func(o *Options) {
 			onDatabase(o, "/srv/meshi/inventory.db")
-			o.TokensDir = "/t"
+			o.TokensDir, o.defaultTokens = "/t", false
 		}},
 		{name: "auth.yaml", args: []string{db, "--auth-config=/a/auth.yaml"}, want: func(o *Options) {
 			onDatabase(o, "/srv/meshi/inventory.db")
@@ -113,6 +150,7 @@ func onDatabase(o *Options, file string) {
 	o.Database = "sqlite:" + file
 	o.APIBindAddress, o.HealthProbeBindAddress, o.MetricsBindAddress = "127.0.0.1:8080", "127.0.0.1:8081", "127.0.0.1:8082"
 	o.TokensDir, o.SystemNamespace = filepath.Join(filepath.Dir(file), "tokens"), "meshi"
+	o.defaultTokens = true
 }
 
 // TestDatabaseFlagsRefused: one that means nothing with a database is
@@ -380,12 +418,26 @@ func (m *databaseMeshi) token(role string) string {
 // the body.
 func (m *databaseMeshi) send(method, path, body string) (int, string) {
 	m.t.Helper()
+	return m.request(method, path, body, m.token("admin"))
+}
+
+// post is send for somebody who has no token yet.
+func (m *databaseMeshi) post(path, body string) (int, string) {
+	m.t.Helper()
+	return m.request(http.MethodPost, path, body, "")
+}
+
+func (m *databaseMeshi) request(method, path, body, token string) (int, string) {
+	m.t.Helper()
 	req, err := http.NewRequest(method, m.api+path, strings.NewReader(body))
 	if err != nil {
 		m.t.Fatal(err)
 	}
-	req.Header.Set("Authorization", "Bearer "+m.token("admin"))
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(apiserver.CSRFHeader, "1")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		m.t.Fatal(err)
@@ -558,13 +610,15 @@ func TestDatabaseFailure(t *testing.T) {
 	}
 }
 
-// TestSignInWithoutTokens: with --auth-config meshi makes no tokens, and
-// nobody can read the first administrator's password. The word that meshi
-// is ready names the way in, and it works. Where auth.yaml has turned it
-// off, it does not name it.
+// TestSignInWithoutTokens: with --auth-config meshi makes no tokens. The
+// word that meshi is ready has the commands that let the first person in,
+// and they do. Where auth.yaml has turned tokens off, it names none.
 func TestSignInWithoutTokens(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a running meshi takes no commands")
+	}
 	for _, uiSignIn := range []bool{true, false} {
-		dir := t.TempDir()
+		dir := shortDir(t)
 		auth, addr := filepath.Join(dir, "auth.yaml"), testport.Addr(t)
 		if err := os.WriteFile(auth, fmt.Appendf(nil, "apiVersion: auth.meshi.zhurko.de/v1alpha1\nkind: AuthConfig\npublicURL: http://%s\n"+
 			"local: {enabled: true, bootstrap: {username: alice}}\ntokens: {uiSignIn: %v}\n", addr, uiSignIn), 0o600); err != nil {
@@ -572,7 +626,6 @@ func TestSignInWithoutTokens(t *testing.T) {
 		}
 		m := startOnDatabase(t, dir, "--auth-config="+auth, "--api-bind-address="+addr)
 		m.api = "http://" + addr
-		admin := filepath.Join(dir, "tokens", "admin")
 		ready := regexp.MustCompile(`"msg":"meshi is ready: (.*?)"`)
 		waitFor(t, "the word that meshi is ready", 10*time.Second, func() error {
 			if l := m.log.String(); !ready.MatchString(l) {
@@ -580,28 +633,74 @@ func TestSignInWithoutTokens(t *testing.T) {
 			}
 			return nil
 		})
-		want := "open " + m.api + " and sign in"
+		said := ready.FindStringSubmatch(m.log.String())[1]
+		database := " --database sqlite:" + filepath.Join(dir, "meshi.db") + "'"
+		want := "open " + m.api + " and sign in; 'meshi user initial-password" + database + " shows the first administrator's one-time password while there is one"
 		if uiSignIn {
-			want += "; if nobody can yet, write an admin token of at least 32 characters into the file " + admin +
-				" (mode 600, in a directory of mode 700, which you may have to make) and sign in with it"
+			want = "open " + m.api + " and sign in; if nobody can yet, 'meshi user initial-password" + database + " shows the first administrator's one-time password, " +
+				"and 'meshi token rotate admin" + database + " makes an admin token"
 		}
-		if got := ready.FindStringSubmatch(m.log.String())[1]; got != want {
-			t.Errorf("with uiSignIn %v the log says %q, want %q", uiSignIn, got, want)
+		if said != want {
+			t.Errorf("with uiSignIn %v the log says\n%s, want\n%s", uiSignIn, said, want)
+		}
+		commands := regexp.MustCompile(`'meshi ([^']+)'`).FindAllStringSubmatch(said, -1)
+		waitFor(t, "the socket for the commands", 10*time.Second, func() error {
+			_, err := os.Lstat(filepath.Join(dir, "meshi.db.sock"))
+			return err
+		})
+		password := strings.TrimSpace(runCommand(t, strings.Fields(commands[0][1])...))
+		if code, body := m.post("/api/v1/auth/login/password", `{"username":"alice","password":"`+password+`"}`); code != http.StatusOK {
+			t.Errorf("the sign-in of alice: %d %s", code, body)
 		}
 		if uiSignIn {
-			value := strings.Repeat("placeholder-", 4)
-			if err := errors.Join(os.Mkdir(filepath.Dir(admin), 0o700), os.WriteFile(admin, []byte(value), 0o600)); err != nil {
-				t.Fatal(err)
-			}
+			runCommand(t, strings.Fields(commands[1][1])...)
 			waitFor(t, "the sign-in with the new token", 30*time.Second, func() error {
-				if code, body := m.send(http.MethodPost, "/api/v1/auth/login/token", `{"token":"`+value+`"}`); code != http.StatusOK {
+				if code, body := m.post("/api/v1/auth/login/token", `{"token":"`+m.token("admin")+`"}`); code != http.StatusOK {
 					return fmt.Errorf("%d %s", code, body)
 				}
 				return nil
 			})
 		}
 		m.stop()
+		if l := m.log.String(); strings.Contains(l, password) || !strings.Contains(l, `"command":"user initial-password"`) {
+			t.Errorf("the log has the password, or no word of the command:\n%s", l)
+		}
 	}
+}
+
+// shortDir is a directory whose name has room for that of a socket in it.
+func shortDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "m")
+	if err == nil {
+		dir, err = filepath.EvalSymlinks(dir)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+// runCommand runs one of meshi's commands, and returns its output.
+func runCommand(t *testing.T, args ...string) string {
+	t.Helper()
+	var out, errs strings.Builder
+	opts := DefaultOptions()
+	opts.AuditLog, opts.Logger = &errs, logr.Discard()
+	m := command.Main{In: strings.NewReader(""), Out: &out, Err: &errs, Flags: func(fs *flag.FlagSet) func() (*command.Site, error) {
+		opts.BindCommandFlags(fs)
+		return func() (*command.Site, error) {
+			if err := opts.CompleteFlags(fs, func(string) string { return "" }); err != nil {
+				return nil, err
+			}
+			return CommandSite(opts)
+		}
+	}}
+	if code := m.Run(t.Context(), args); code != 0 {
+		t.Fatalf("meshi %v: the code %d\n%s", args, code, &errs)
+	}
+	return out.String()
 }
 
 // TestNewTokenFiles: an operator writes a token while meshi runs, and with
@@ -629,7 +728,7 @@ func TestNewTokenFiles(t *testing.T) {
 			}
 			m := startOnDatabase(t, dir, args...)
 			waitFor(t, "the word about the missing token", 10*time.Second, func() error {
-				want := "write one of at least 32 characters into the file " + filepath.Join(tokens, "admin") + " (mode 600, in a directory of mode 700, which you may have to make)"
+				const want = "but there is no admin token to sign in with: 'meshi token rotate admin --database sqlite:"
 				if l := m.log.String(); !strings.Contains(l, want) {
 					return fmt.Errorf("the log has\n%s", l)
 				}

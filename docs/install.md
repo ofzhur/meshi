@@ -789,7 +789,8 @@ $ bin/meshi --database "sqlite:$HOME/meshi/meshi.db"
 
 Make the directory yourself; meshi makes the files in it. Write
 `$HOME`, not `~`: most shells leave a `~` after `sqlite:` as it is. The
-variable `MESHI_DATABASE` does the same as the flag.
+variable `MESHI_DATABASE` does the same as the flag, for the server and
+for the commands below.
 
 meshi logs to the terminal, one JSON object a line. Among the last lines
 of the start is one with where the UI is and how to sign in:
@@ -798,8 +799,11 @@ of the start is one with where the UI is and how to sign in:
 {"level":"info", ..., "msg":"meshi is ready: open http://127.0.0.1:8080 and sign in with the admin token; it is in the file /home/jane/meshi/tokens/admin"}
 ```
 
+In another terminal, print the token:
+
 ```console
-$ cat "$HOME/meshi/tokens/admin"
+$ export MESHI_DATABASE="sqlite:$HOME/meshi/meshi.db"
+$ bin/meshi token show admin
 ```
 
 Then add an account under **Accounts → Add account**. Ctrl-C or a
@@ -843,42 +847,142 @@ The first start makes them, for the user who runs meshi and nobody else
 | `tokens/admin`, `tokens/viewer` | the API tokens of the two roles, each a random one |
 | `meshi.db-wal`, `meshi.db-shm` | the newest changes, while meshi runs or after a crash; they belong to the database |
 | `meshi.db.lock` | nothing: meshi holds it while it has the database open |
+| `meshi.db.sock` | nothing: the [commands](#commands) reach a running meshi through it |
 
 meshi makes the tokens when you do not say how people sign in: not with
 `--tokens-dir`, `--auth-config` or `--auth-mode none`. It writes them into
 a new or empty directory only, and never over a file that is there. To
-change a token, write another one of at least 32 characters into its
-file; to turn a role off, empty the file. meshi sees it within 5 seconds.
+change a token, run `meshi token rotate admin`, or write one of your own,
+of at least 32 characters, into its file; to turn a role off, empty the
+file. meshi sees it within 5 seconds.
 
 Whoever may write these files, or the directory they are in, is an
 administrator of meshi. At its start meshi logs a WARNING when others may
 do that. [Security](security.md#meshis-database) says what the key
 protects.
 
-### Back up and restore
+### Commands
 
-Three things make a backup: the database, its key, and the tokens. Stop
-meshi first. While it runs, and after a crash, the newest changes are in
-`meshi.db-wal`; a clean stop puts them into `meshi.db`.
+What people do with `kubectl` where meshi runs on Kubernetes, the program
+does itself. Each command works while meshi runs and while it is stopped,
+only `database restore` needs it stopped:
 
 ```console
-$ cp -p "$HOME/meshi/meshi.db" /backup/database/
+$ meshi token show admin
+$ meshi user list
+$ meshi database check
+```
+
+`meshi` is `bin/meshi` after the build above. `meshi help` lists the
+commands, `meshi help <command>` says more about one, and the
+[reference](reference.md#commands) has them all. They find the database
+as the server does, by `--database` or `$MESHI_DATABASE`.
+
+- **Run them as the user who runs meshi.** Anybody else is refused, and
+  told which user it is; root can use them while meshi runs. sudo does
+  not pass `MESHI_DATABASE` on, so name the database with the command:
+  `sudo -u meshi meshi user list --database
+  sqlite:/var/lib/meshi/meshi.db`. In a container: `docker exec meshi
+  /meshi token show admin`, and with `-i` for a command that reads a
+  value.
+- **While meshi runs**, the command goes to it over a socket beside the
+  database, `meshi.db.sock`. Nothing is added to the API, and nobody
+  reaches the socket from the network. Who may use it is in
+  [Security](security.md#meshis-database).
+- **While meshi is stopped**, the command opens the database itself.
+  Name your `auth.yaml` then with `--auth-config` for the commands that
+  deal with users, and the files that you have put elsewhere with the
+  flags of the server: `--tokens-dir`, or `token rotate` changes a token
+  that nobody uses, and `--database-key-file`, or the command is refused:
+  it makes no key file. A running meshi knows its own.
+- **What cannot be undone asks first** when you type the command at a
+  terminal. Elsewhere it changes nothing and says what it would do, and
+  `--yes` lets it go on.
+- **The audit log has each change**, with the name of the operating
+  system's user, `os:jane`. With `sudo -u meshi` the name is `os:meshi`,
+  and `sudoUser` beside it says `jane`. While meshi is stopped, that line
+  is on the standard error of the command. Add it to your log if you keep
+  one.
+
+The name of the database's file, with its directories, can have at most
+94 bytes on macOS and 98 on Linux: a socket with a longer name is not
+possible. With a longer one meshi starts all the same, and so it does on
+a file system that has no sockets. It logs a WARNING then, and while it
+runs only `database backup` and `database check` work; the other commands
+need it stopped.
+
+### Back up and restore
+
+Three things make a backup: the database, its key, and the tokens.
+
+```console
+$ meshi database backup /backup/database/meshi-2026-12-17.db
 $ cp -Rp "$HOME/meshi/meshi.db.key" "$HOME/meshi/tokens" /backup/keys/
 ```
+
+If you start meshi with `--auth-config`, your `auth.yaml` is the fourth.
+It holds no secret, so it can lie with the database:
+
+```console
+$ cp -p "$HOME/meshi/auth.yaml" /backup/database/
+```
+
+The first command writes a copy of the database as it is at that moment,
+while meshi runs and goes on working. It never writes over a file. Do not
+copy `meshi.db` itself while meshi runs: the newest changes are in
+`meshi.db-wal`.
 
 Keep the key apart from the database. Together they are your ISP
 credentials in the clear. Without the key nobody can read them again,
 and you would have to add every account's credentials anew. The key does
-not change by itself, so one copy of it is enough; the database changes
-all the time. After a crash, start and stop meshi once before you copy.
+not change by itself, so one copy of it is enough until you run
+`database rotate-key`; the database changes all the time. `database
+backup` prints the ID of the key that the backup needs, as `database
+check` does for the keys in the key file.
 
-To restore, put the files back under the same names, readable for the
-user who runs meshi only, and with no older `meshi.db-wal` or
-`meshi.db-shm` beside them. With the key missing, or another one, meshi
-does not start, and leaves both files as they are.
+To restore, stop meshi, and put the backup in the place of the database:
+
+```console
+$ meshi database restore /backup/database/meshi-2026-12-17.db
+```
+
+The command looks at the whole backup first, at its version and at the
+key file beside the database, which must have the key of the backup. Only
+then it puts the backup in place, and keeps the database until now as
+`meshi.db.before-<time>`. On another machine, or after the directory is
+lost, make the directory, copy the key file, `tokens` and your
+`auth.yaml` into it, for the user who runs meshi and nobody else, and then
+run the command. People's passwords and sessions are as they were at the
+backup too. Operations that waited or ran at the time of the backup can
+run again when meshi starts, such as a reboot that went through since.
+
+`meshi database check` reads the whole database and says whether it is in
+order, its version, its size, what is in it, and which keys it needs. It
+works on a running meshi too.
 
 A newer meshi brings the database up to date when it opens it. An older
 meshi then refuses it, so make a backup before you change the version.
+
+### Give the database a new key
+
+When the key may be in other hands, make a new one:
+
+```console
+$ meshi database rotate-key
+```
+
+meshi puts the new key in front of the old one in the key file, encrypts
+every secret with it, and then removes the old key. When it is
+interrupted, the key file has both keys, the database opens, and the next
+`rotate-key` finishes the work. Two things stay with you:
+
+- Copy the new key file to where you keep the old one, and keep the old
+  one as long as you keep backups from before: they need it.
+- Who has the old key and an old copy of the database still reads what is
+  in that copy. Change the ISP credentials as well when that may be so.
+
+Give every database a key file of its own. The command removes every key
+that this database does not need, and another one could need it.
 
 ### What you do with kubectl elsewhere
 
@@ -894,30 +998,69 @@ here. What the rest of the documentation does with them goes like this:
 | label a host, put it in maintenance, describe it, set its price and date, archive or delete it | the UI, or the API |
 | write OS profiles | the UI, or the [API](api.md#os-profiles) |
 | read an object's events | the host's history in the UI; for accounts too, meshi's log with `--zap-log-level debug` |
-| read or change an API token | its file, above |
+| read or change an API token | `meshi token show admin`, `meshi token rotate admin`; or its file, above |
 | change `auth.yaml` in the ConfigMap | the file that `--auth-config` names; meshi reads it again every 10 seconds |
 | manage users, role bindings and sessions | the administration pages or the API, for a person with `user-admin` |
-| read the first administrator's one-time password (the Secret `meshi-auth-bootstrap`) | not yet |
-| write the client secret of an identity provider (`clientSecretRef`) | not yet |
-| reset a person's password or second factor with an annotation; delete the keyring | not yet; a user-admin resets others in the UI |
-| clear the recorded SSH host key of a server that was installed again | not yet |
+| read the first administrator's one-time password (the Secret `meshi-auth-bootstrap`) | `meshi user initial-password` |
+| write the client secret of an identity provider (`clientSecretRef`) | `meshi secret set NAME KEY < file` |
+| reset a person's password or second factor with an annotation | `meshi user reset-password NAME --reason WHY`, with `--reset-mfa` for the second factor; a user-admin resets others in the UI |
+| let a disabled user in again when nobody can sign in | `meshi user enable NAME` |
+| delete the keyring and the sessions | `meshi keyring rotate` |
+| clear the recorded SSH host key of a server that was installed again | `meshi host forget-key NAMESPACE/NAME` |
 | set an account's `url` | not yet |
 | keep accounts, hosts' settings and role bindings in git, or edit any object as YAML | not yet; a script can use the API |
 
-**Sign-in for people waits for that too.** `--auth-config` works as on
-Kubernetes: local users, the first administrator, two-factor
-authentication, identity providers, role bindings, sessions and the
-audit log. But the first administrator's password and the client secrets
-are Secrets in the database, and nothing reads or writes them for you
-yet. Until then use the tokens: start meshi once without `--auth-config`,
-so that it makes them, or write one into the file that the log names.
-Nobody else may read that file: give it the mode `0600`, and the
-directory `tokens`, which you may have to make, the mode `0700`.
+### Sign-in for people
+
+`--auth-config` works as on Kubernetes: local users, the first
+administrator, two-factor authentication, identity providers, role
+bindings, sessions and the audit log. Write an `auth.yaml` that only the
+user who runs meshi can change. This one is enough for the first
+administrator, here `alice`:
+
+```yaml
+apiVersion: auth.meshi.zhurko.de/v1alpha1
+kind: AuthConfig
+publicURL: http://localhost:8080
+local:
+  enabled: true
+  bootstrap:
+    username: alice
+```
+
+`publicURL` is the address that people open in the browser. `http` works
+for this machine only; with a web server in front it is its `https://`
+address. [Authentication](authentication.md#authyaml-without-the-charts-values)
+has the rest, identity providers and role bindings among it. Start meshi
+with the file:
+
+```console
+$ meshi --database "sqlite:$HOME/meshi/meshi.db" --auth-config "$HOME/meshi/auth.yaml"
+```
+
+Then, in another terminal:
+
+```console
+$ meshi user initial-password
+```
+
+This prints the one-time password of the first administrator, whom
+`local.bootstrap` names. Open `http://localhost:8080` and sign in with it.
+
+The client secret of an identity provider goes into the database from a
+file or a pipe, under the names that its `clientSecretRef` has:
+
+```console
+$ meshi secret set meshi-idp-corp client-secret < client-secret.txt
+```
+
+With `--auth-config` meshi makes no tokens, and takes those that are in
+the directory `tokens` beside the database, as before. `meshi token
+rotate admin` makes one where there is none.
 
 ### What is missing so far
 
-- Commands for the lines with "not yet" above, for a backup while meshi
-  runs, and for a new key.
+- A way for the lines with "not yet" above.
 - Packages, a service unit and an example with a container. The Helm
   chart has no setting for a database.
 - PostgreSQL, and several replicas.

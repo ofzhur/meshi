@@ -56,6 +56,19 @@ func TestActorOfNil(t *testing.T) {
 	}
 }
 
+func TestOSActor(t *testing.T) {
+	if a := OSActor("jane", ""); a != (Actor{Name: "os:jane", Kind: "OSUser"}) {
+		t.Errorf("OSActor(jane) = %+v", a)
+	}
+	b, err := json.Marshal(OSActor("meshi", "jane"))
+	if err != nil || string(b) != `{"name":"os:meshi","kind":"OSUser","sudoUser":"jane"}` {
+		t.Errorf("with sudo: %s (%v)", b, err)
+	}
+	if a := OSActor(strings.Repeat("x", 1000), strings.Repeat("y", 1000)); len(a.Name) > 140 || len(a.SudoUser) > 140 {
+		t.Errorf("long names have %d and %d bytes", len(a.Name), len(a.SudoUser))
+	}
+}
+
 func TestEventNames(t *testing.T) {
 	seen := map[string]bool{}
 	for _, name := range Events {
@@ -64,12 +77,12 @@ func TestEventNames(t *testing.T) {
 		}
 		seen[name] = true
 		group, _, ok := strings.Cut(name, ".")
-		if !ok || !slices.Contains([]string{"audit", "auth", "session", "user", "binding", "keyring", "bootstrap", "access", "api", "operation"}, group) {
+		if !ok || !slices.Contains([]string{"audit", "auth", "session", "user", "binding", "keyring", "bootstrap", "access", "api", "operation", "secret", "host", "database"}, group) {
 			t.Errorf("%q is not a known group's event", name)
 		}
 	}
-	if len(Events) != 49 {
-		t.Errorf("%d events, want the 49 of the docs", len(Events))
+	if len(Events) != 55 {
+		t.Errorf("%d events, want the 55 of the docs", len(Events))
 	}
 }
 

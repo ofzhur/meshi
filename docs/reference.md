@@ -12,8 +12,8 @@ inventory, `MeshiOSProfile` for OS profiles of your own, and `MeshiUser`,
 `MeshiRoleBinding` and `MeshiSession` of sign-in. Then the
 sign-in configuration file `auth.yaml`, the conditions, labels,
 annotations, events, Secrets, owner references and names, and at the
-end meshi's flags, its audit events, its metrics and the API's error
-codes.
+end meshi's flags and commands, its audit events, its metrics and the
+API's error codes.
 The inventory types are defined in `api/v1alpha1`, the sign-in types in
 `api/auth/v1alpha1`; the CRDs generated from them are in
 `config/crd/bases`. What the objects mean is in
@@ -744,7 +744,7 @@ writes it too.
 
 | Field | Type | Description |
 |---|---|---|
-| `hostKey` | string | The SHA256 fingerprint of the SSH host key the first inspection saw (`SHA256:...`; of a host certificate, the certificate's key, so a renewed certificate is the same server). Later inspections refuse a server that answers with another key. It is the key of the server's own system; an `acquire-rescue` tells that system from the rescue system by it, and does not change it. Hosts recorded before meshi pinned a certificate by its key get one `HostKeyMismatch`; clear the field once. |
+| `hostKey` | string | The SHA256 fingerprint of the SSH host key the first inspection saw (`SHA256:...`; of a host certificate, the certificate's key, so a renewed certificate is the same server). Later inspections refuse a server that answers with another key. It is the key of the server's own system; an `acquire-rescue` tells that system from the rescue system by it, and does not change it. Hosts recorded before meshi pinned a certificate by its key get one `HostKeyMismatch`; clear the field once ([how](accounts.md#host-keys)). |
 | `lastInspected` | time | When an inspection or an acquisition's login last went through. |
 | `lastError` | string | The error of the last inspection or acquisition's login; empty when it went through. |
 
@@ -1715,7 +1715,8 @@ ends the user's sessions, records the ID in `status.observedResetID`,
 sets the condition `CredentialReset` and removes the annotation. The
 reset is recorded as `auth.password.reset` (and `auth.mfa.reset`) with
 the field manager of the annotation as the actor
-([authentication](authentication.md#resets)).
+([authentication](authentication.md#resets)). Without Kubernetes, [`meshi
+user reset-password`](#commands) does the same and prints the password.
 
 ### auth.meshi.zhurko.de/deleted-by
 
@@ -1873,7 +1874,8 @@ meshi reads them by name and never lists or watches Secrets.
 
 `<uid>` is the `MeshiUser`'s UID. The client secrets of identity
 providers are Secrets you create in meshi's namespace and name in
-`clientSecretRef`; meshi refuses one that carries the account labels or
+`clientSecretRef`, without Kubernetes with [`meshi secret
+set`](#commands); meshi refuses one that carries the account labels or
 the `system-secret` label.
 
 ## Owner references and finalizers
@@ -1966,6 +1968,9 @@ It changes some defaults, as the table says, and refuses three flags that
 mean nothing there: `--kubeconfig`, `--leader-elect` and
 `--leader-election-namespace`. Every other flag works the same on both.
 
+A word in front of the flags is a [command](#commands); without one,
+meshi is the server.
+
 | Flag | Default | What it does |
 |---|---|---|
 | `--database` | `$MESHI_DATABASE`, else none | `sqlite:<file>`: keep everything in this SQLite database, and reach no Kubernetes. The file is made when it does not exist, its directory is not. None: meshi keeps everything in Kubernetes. The flag with an empty value is refused; an empty variable counts as none |
@@ -2010,6 +2015,49 @@ requests to the Kubernetes API and their answers, Secrets included; with
 Keep production at `info` or `debug`; the audit log is written whatever
 the level.
 
+## Commands
+
+`meshi <command> [arguments] [flags]` does one thing on the database of a
+meshi [without Kubernetes](install.md#commands), whether that meshi runs
+or not. Where meshi runs on Kubernetes, a command refuses and prints the
+`kubectl` line that does the same.
+
+| Command | What it does | `--yes` |
+|---|---|---|
+| `meshi help [command]` | lists the commands, or says more about one | |
+| `meshi version` | prints the version, as `--version` | |
+| `meshi token show admin\|viewer` | prints the shared token of the role. Refused when the role is off, or when the file holds only the SHA-256 of a token | |
+| `meshi token rotate admin\|viewer` | makes a new random token of 64 hexadecimal digits. The old one ends within seconds, with the sessions that were made with it. It does not print the new one: `token show` does | when the role has a token, and when meshi is stopped and nobody named its `--tokens-dir` |
+| `meshi user list` | prints the users with their states, their roles with the namespaces, where they come from and the last sign-in. A role that a user has only through a group of a provider is not in it | |
+| `meshi user initial-password` | prints the first administrator's one-time password while it is valid ([the first administrator](authentication.md#the-first-administrator)) | |
+| `meshi user reset-password NAME --reason WHY` | gives a local user a new one-time password and prints it, ends the user's sessions, and a lockout too ([resets](authentication.md#resets)). With `--reset-mfa` it also removes TOTP and the recovery codes | always |
+| `meshi user enable NAME` | lets a disabled or inactive user sign in again ([user states](authentication.md#user-states)) | |
+| `meshi secret set NAME KEY` | writes a value from the standard input, of at most 1 MiB, into a Secret of meshi's own namespace, for the `clientSecretRef` of an [identity provider](authentication.md#identity-providers). One line break at the end does not count. meshi uses it within 5 minutes. meshi's own Secrets and those of accounts are refused | when the key has another value |
+| `meshi host forget-key NAMESPACE/NAME` | removes a server's recorded SSH host key, after it has said which one it is; the next login records the key that it finds ([host keys](accounts.md#host-keys)). Refused while an operation on the host runs or waits | always |
+| `meshi keyring rotate` | makes new session keys and ends every session ([rotating the keyring](authentication.md#rotating-the-keyring)) | always |
+| `meshi database backup FILE` | writes a copy of the database to a new file, as it is at that moment, with mode `0600`. The key and the tokens are not in it: it says which key it needs and where they are. While a `rotate-key` is under way it waits for the end, 10 seconds at most. It ends with 1, with the backup written, when the key file does not have the key ([back up and restore](install.md#back-up-and-restore)) | |
+| `meshi database restore FILE` | puts a backup in the place of the database, after it has checked the backup, its version and the key file. Only while meshi is stopped. The database until then is kept as `<database>.before-<time>`, and so is a write-ahead log that lies there without its database | when there is a database |
+| `meshi database rotate-key` | puts a new key in front of the key file, encrypts every secret with it, and removes the keys that nothing needs any more ([a new key](install.md#give-the-database-a-new-key)) | always |
+| `meshi database check` | reads the whole database and prints whether it is in order, its size, its version and the one this meshi knows, what it holds, and which key encrypts how many secrets | |
+
+The last column says when a command asks first. At a terminal it asks,
+and goes on after `y`. Without a terminal it changes nothing, says what it
+would do, and ends with 1; `--yes` lets it go on.
+
+| Flag | What it does |
+|---|---|
+| `--database` | the database, as for the server: `sqlite:<file>`, else `$MESHI_DATABASE` |
+| `--database-key-file`, `--tokens-dir`, `--auth-config`, `--system-namespace` | what the server was started with, where it is not the default. Needed only while meshi is stopped: one that runs uses its own. Without `--auth-config`, `user reset-password` and `user enable` are refused then, and `user list` leaves out the roles that `auth.yaml` gives and takes the default of 90 days for `users.inactiveAfter`. Without `--tokens-dir` the token commands use the directory `tokens` beside the database, and `token rotate` says so. A command makes no key file: where there is none of that name, it is refused |
+| `--yes` | do what cannot be undone without asking |
+| `--reset-mfa` | `user reset-password`: also remove the second factor |
+| `--reason` | why, 3 to 500 characters, for the audit log. `user reset-password` needs it, `user enable` takes it |
+
+What a command shows is on the standard output, and everything else on
+the standard error, so that `TOKEN=$(meshi token show admin)` gets the
+token only. The exit code is 0 when it is done, also when there was
+nothing to change; 1 when it failed, or needed a yes and got none; and 2
+when it cannot be meant as typed.
+
 ## Audit events
 
 meshi writes one JSON line per event to its stderr, from the logger
@@ -2021,15 +2069,15 @@ shows a line and says what is never recorded.
 | `time` | when, in UTC |
 | `event` | the event's name, below |
 | `outcome` | `success` or `failure` |
-| `actor` | `name` (the principal's name, `kubernetes:<field manager>` for a change made with kubectl, or `meshi:<component>`), `kind` (`User`, `Token`, `Proxy`, `Anonymous`, `Kubernetes` or `System`), `method`, `provider`, `session` |
+| `actor` | `name` (the principal's name, `kubernetes:<field manager>` for a change made with kubectl, `os:<user>` for one made with a [command](#commands), with the number where meshi finds no name for the user, or `meshi:<component>`), `kind` (`User`, `Token`, `Proxy`, `Anonymous`, `Kubernetes`, `OSUser` or `System`), `method`, `provider`, `session`; for a command that was run with sudo, `sudoUser`: who used sudo, which meshi has from the command and cannot check |
 | `source` | `address`: the client's address, the peer or from `X-Forwarded-For` of a trusted proxy |
 | `requestID` | the request's ID, 16 hexadecimal digits; error pages show it as the reference |
-| `target` | `kind` (`MeshiUser`, `MeshiRoleBinding`, `MeshiSession`, `MeshiAccount`, `MeshiHost`, `MeshiOSProfile`, `Secret`, `Provider`), `namespace`, `name` |
-| `reason` | a code, or the reason a person gave |
+| `target` | `kind` (`MeshiUser`, `MeshiRoleBinding`, `MeshiSession`, `MeshiAccount`, `MeshiHost`, `MeshiOSProfile`, `Secret`, `Provider`, `Token`, `Database`), `namespace`, `name` |
+| `reason` | a code, or the reason a person gave; for a command without one, its name, such as `meshi token rotate` |
 | `details` | more facts, never a secret: `method`, `provider`, `count`, a binding before and after; for `api.write`, a host action's `action`, `force` and `params`, a cancel's `id` and `action`, and an account's `sshKey` (`set`, `generated`, `replaced`, `rotated`, `removed`) and `password` (`set`, `replaced`, `removed`) and `account`; for `operation.*`, the operation's `action`, `operationID`, `requestedBy`, `force`, `params`, `message`, and `step` and `cleanup` for several steps |
 
-Events that meshi's controllers record (`operation.*`) have no `source`
-and no `requestID`.
+Events that meshi's controllers record (`operation.*`) and those of
+commands have no address as `source` and no `requestID`.
 
 | Event | When |
 |---|---|
@@ -2041,14 +2089,15 @@ and no `requestID`.
 | `auth.mfa.failure` | it failed; `reason` `wrong_code` or `code_used` |
 | `auth.recovery_code.used` | a recovery code was used |
 | `auth.mfa.enrolled` | a user set up TOTP |
-| `auth.mfa.reset` | a user-admin, or the credential-reset annotation, removed a user's TOTP |
+| `auth.mfa.reset` | a user-admin, the credential-reset annotation or `meshi user reset-password` removed a user's TOTP |
 | `auth.recovery_codes.renewed` | a user made new recovery codes |
 | `auth.password.changed` | a user changed their password |
-| `auth.password.reset` | a user-admin, or the credential-reset annotation, reset a password |
+| `auth.password.reset` | a user-admin, the credential-reset annotation or `meshi user reset-password` reset a password |
 | `auth.lockout` | a local user was locked after failed sign-ins |
 | `auth.unlock` | a user-admin unlocked a user |
 | `auth.token.failure` | a failed bearer token: the first 10 per address and minute one by one, the rest with `count` |
 | `auth.tokens.changed` | a token file appeared, changed, went away or was refused (`too_short`, `invalid`), with the first 8 hex digits of the token's SHA-256 while the role is on |
+| `auth.token.rotated` | `meshi token rotate` made a new shared token; the role is the `target`. `auth.tokens.changed` follows when meshi has read it |
 | `auth.session.failure` | a session cookie that failed its check, counted as `auth.token.failure` |
 | `auth.unavailable` | the keyring or a user's Secret could not be read; once a minute while it lasts |
 | `auth.token.session` | a shared token was exchanged for a UI session |
@@ -2066,10 +2115,11 @@ and no `requestID`.
 | `user.deleted` | a user was deleted |
 | `user.disabled`, `user.enabled` | a user was disabled or enabled, with the reason |
 | `user.deactivated` | a user was marked inactive after `users.inactiveAfter` |
-| `user.reactivated` | a user-admin reactivated a user |
+| `user.reactivated` | a user-admin, or `meshi user enable`, reactivated an inactive user |
 | `binding.created`, `binding.updated`, `binding.deleted` | a role binding changed through the API, with the binding before and after |
 | `keyring.created` | a replica made the keyring |
 | `keyring.rotated` | the leader added a key and removed retired ones; key IDs only |
+| `keyring.replaced` | `meshi keyring rotate` made a new key and removed all the others; key IDs only. One `session.ended` (`key_retired`) for each session follows |
 | `bootstrap.created` | the bootstrap user's one-time password was made |
 | `bootstrap.used` | it was used |
 | `bootstrap.expired` | it expired unused |
@@ -2079,6 +2129,10 @@ and no `requestID`.
 | `operation.succeeded` | an operation on a host went through; recorded by the host controller (actor `meshi:host-controller`, kind `System`) when the host's history gets the entry, so not for meshi's own `refresh` and `inspect`, nor for an `acquire` of its own that was no longer due |
 | `operation.failed` | an operation failed, was refused or was interrupted; for meshi's own requests, only the first of failures that repeat |
 | `operation.cancelled` | an operation was cancelled, or a waiting request withdrawn |
+| `secret.set` | `meshi secret set` wrote a value into a Secret; `details` has the `key`, and as `change` what it did, never the value |
+| `host.key.forgotten` | `meshi host forget-key` removed a host's recorded SSH host key; `details.hostKey` is its fingerprint |
+| `database.key.rotated` | `meshi database rotate-key` made a new key for the secrets in the database; key IDs only |
+| `database.restored` | `meshi database restore` put a backup in the place of the database; `details` has `from`, and as `kept` the file with the database until then |
 
 `operation.*` events name the host as `target` and never the requester
 as the actor: a kubectl request's `requestedBy` is not checked.

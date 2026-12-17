@@ -47,6 +47,13 @@ func adviceFor(err error) string {
 	return adviceForCode(e.Code())
 }
 
+// isBusy says whether err is SQLite's for a database that another program
+// has open.
+func isBusy(err error) bool {
+	var e *sqlite.Error
+	return errors.As(err, &e) && (e.Code()&0xff == sqlite3.SQLITE_BUSY || e.Code()&0xff == sqlite3.SQLITE_LOCKED)
+}
+
 // adviceForCode is adviceFor for a result code of SQLite.
 func adviceForCode(code int) string {
 	switch code & 0xff { // the rest of the code is the detail

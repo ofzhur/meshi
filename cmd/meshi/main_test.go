@@ -30,6 +30,13 @@ func TestRunFlags(t *testing.T) {
 		{"help names kubeconfig", []string{"-h"}, 0, "", "-kubeconfig"},
 		{"unknown flag", []string{"--no-such-flag"}, 2, "", "flag provided but not defined: -no-such-flag"},
 		{"arguments", []string{"serve"}, 2, "", "unexpected arguments: [serve]"},
+		{"arguments after flags", []string{"--auth-mode=none", "serve"}, 2, "", "unexpected arguments: [serve]\n"},
+		{"an empty argument", []string{""}, 2, "", "unexpected arguments: []"},
+		{"help explains the commands", []string{"-h"}, 0, "", "meshi help lists them"},
+		{"version as a command", []string{"version"}, 0, version.Version + "\n", ""},
+		{"a command after flags", []string{"--database=sqlite:meshi.db", "token", "show", "admin"}, 2, "", "The flags go after the command"},
+		{"a command without a database", []string{"token", "show", "admin"}, 2, "", "neither --database nor $MESHI_DATABASE names one. On Kubernetes, do the same with:\n  kubectl "},
+		{"a command with a flag of the server", []string{"token", "show", "admin", "--leader-elect"}, 2, "", "flag provided but not defined: -leader-elect"},
 		{"bad option", []string{"--auth-mode=basic"}, 2, "", `--auth-mode "basic": use token or none`},
 		{"bad interval", []string{"--default-sync-interval=10s"}, 2, "", "--default-sync-interval 10s is shorter than 1m0s"},
 		{"help names the auth config", []string{"-h"}, 0, "", "-auth-config"},
@@ -54,7 +61,7 @@ func TestRunFlags(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			code := run(tc.args, &stdout, &stderr)
+			code := run(tc.args, strings.NewReader(""), &stdout, &stderr)
 			if code != tc.code {
 				t.Errorf("exit code %d, want %d (stderr: %s)", code, tc.code, stderr.String())
 			}

@@ -31,9 +31,10 @@ Kubernetes, `kubectl get mhost` is the inventory, the UI and the [REST
 API](api.md) show and change the same objects, and Kubernetes RBAC and
 audit logging apply to all of it. [Without
 Kubernetes](install.md#without-kubernetes) the same objects are in an
-SQLite file, and the UI and the API are the way to them: what this page
-says of kubectl, Secrets and Kubernetes' rights does not apply there,
-and everything else does. That way is in no release yet.
+SQLite file, and the UI, the API and, for what needs kubectl otherwise,
+[meshi's own commands](install.md#commands) are the way to them: what
+this page says of kubectl, Secrets and Kubernetes' rights does not apply
+there, and everything else does. That way is in no release yet.
 
 The OS profiles ump publishes are no objects: meshi reads them from
 ump's storage ([OS profiles](profiles.md)). meshi lists and checks

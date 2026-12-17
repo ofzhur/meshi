@@ -77,9 +77,10 @@ func TestRecorderEncoding(t *testing.T) {
 	bare := Event{Event: Throttled, Outcome: Failure, Actor: SystemActor("throttle")}
 	r.Record(context.Background(), full)
 	r.Record(context.Background(), bare)
+	r.Record(context.Background(), Event{Event: TokenRotated, Outcome: Success, Actor: OSActor("meshi", "jane")})
 
 	raw := bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n"))
-	if len(raw) != 2 {
+	if len(raw) != 3 {
 		t.Fatalf("%d lines:\n%s", len(raw), buf.Bytes())
 	}
 	want := `{"level":"info","logger":"audit","msg":"binding.updated","time":"2026-12-12T09:14:03Z","event":"binding.updated","outcome":"success",` +
@@ -93,6 +94,12 @@ func TestRecorderEncoding(t *testing.T) {
 		`"actor":{"name":"meshi:throttle","kind":"System"},"source":{}}`
 	if string(raw[1]) != want {
 		t.Errorf("line\n%s\nwant\n%s", raw[1], want)
+	}
+
+	want = `{"level":"info","logger":"audit","msg":"auth.token.rotated","time":"2026-12-12T09:14:03.123456789Z","event":"auth.token.rotated","outcome":"success",` +
+		`"actor":{"name":"os:meshi","kind":"OSUser","sudoUser":"jane"},"source":{}}`
+	if string(raw[2]) != want {
+		t.Errorf("line\n%s\nwant\n%s", raw[2], want)
 	}
 
 	// A line decodes into the event it records.

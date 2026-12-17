@@ -15,6 +15,9 @@ import (
 // errLockHeld is the system's error when somebody else has the lock.
 const errLockHeld = unix.EWOULDBLOCK
 
+// noFollow has an open fail for a symbolic link.
+const noFollow = unix.O_NOFOLLOW
+
 // lockFile takes the lock of f, or fails at once when another process, or
 // another open file of this one, has it.
 func lockFile(f *os.File) error {

@@ -57,6 +57,9 @@ token per role in the Secret `meshi-api-tokens`:
 $ kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d; echo
 ```
 
+[Without Kubernetes](install.md#commands), `meshi token show admin`
+prints it.
+
 - The `admin` token may do everything with hosts and accounts; the
   `viewer` token may only look ([roles](#roles-and-what-you-may-do)).
   Neither manages who may sign in.
