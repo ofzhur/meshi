@@ -27,9 +27,11 @@ how people sign in and what they may do.
   theirs (CAPH's `HetznerBareMetalHost`, Metal3's `BareMetalHost`). The
   provisioning controller of step 2 claims hosts with the API server's
   optimistic concurrency and owner references; `kubectl get mhost` is
-  the table; GitOps can create accounts. No other database. One
-  inventory serving several management clusters, possibly on dedicated
-  storage, is a future feature: [multi-cluster
+  the table; GitOps can create accounts. meshi has a store of its own for
+  the same objects, [an SQLite database](#the-store-in-sqlite), which
+  only its tests use so far: there is no setting that runs meshi on it.
+  One inventory serving several management clusters, possibly on
+  dedicated storage, is a future feature: [multi-cluster
   inventory](multi-cluster-inventory.md).
 - **ump does the talking to providers.** meshi imports
   `github.com/ofzhur/ump/pkg/provider` (ump's provider layer as a
@@ -191,12 +193,15 @@ internal/fakehetzner/   fake Hetzner Robot and Cloud APIs (tests, dev server)
 internal/apiserver/     REST API (docs/api.md), the request pipeline, permissions, live events, the UI's files
 internal/auth/          sign-in: principals and permissions, tokens, sessions, providers, local users, audit
 internal/secrets/       the secret store seam: references, Store, the kubernetes and memory backends
-internal/authtest/      end-to-end tests of sign-in: the real manager on envtest, several replicas
+internal/authtest/      end-to-end tests of sign-in: the real manager on envtest or SQLite, several replicas
+internal/sqlstore/      meshi's objects in SQLite, behind the Kubernetes client (no setting uses it yet)
+internal/inprocess/     a Kubernetes client configuration whose requests a handler in this process answers
+internal/testenv/       the store of the tests: envtest or SQLite
 ui/                     web UI (Vite, React, TypeScript), embedded with go:embed (ui/embed.go)
 hack/devserver/         local stack: envtest API server + fakes + meshi, for `make dev` and e2e
 hack/authconfig/        checks the auth.yaml the chart renders with meshi's own loader
 charts/meshi/           Helm chart
-config/crd/bases/       generated CRDs (controller-gen); copied into the chart
+config/crd/bases/       generated CRDs (controller-gen); copied into the chart, embedded for internal/sqlstore
 ```
 
 ### ispclient
@@ -264,6 +269,9 @@ reconciler, so a new key from the API shows at once. Then:
    `acquisition.enabledSince` (only once every host update went
    through), and `observedGeneration` the generation the sync started
    from: a spec that changed during the sync is synced again at once.
+
+An account that is deleted during its sync ends it: there is no status
+to write, no error in the log and no other sync.
 
 ### Host controller (MeshiHost reconciler)
 
@@ -781,6 +789,161 @@ comes two minutes before the idle limit. The administration pages under
 settings) are for holders of `access.read`; the UI hides what a person
 may not do, and the API refuses it anyway.
 
+## The store in SQLite
+
+`internal/sqlstore` keeps meshi's objects in an SQLite file instead of
+in Kubernetes. **Nothing can switch it on yet**: meshi runs on
+Kubernetes, and only the tests run on both ([testing](#testing)). What
+comes next is in the
+[roadmap](roadmap.md#soon-a-database-instead-of-kubernetes).
+
+meshi's code does not know which store it runs on. It uses the
+Kubernetes client for everything it keeps, with its caches, watches,
+conflicts and owner references, and goes on doing so. `sqlstore.Open`
+opens the file, and `Store.RESTConfig` is a client configuration whose
+requests do not leave the process: `internal/inprocess` hands each one
+to the store's handler, which answers as a Kubernetes API server would.
+There is no port, no socket, no API server and no etcd.
+
+### What it copies from the API server
+
+- **Custom resources** follow the CRD files in `config/crd/bases`,
+  through the API server's own library (`k8s.io/apiextensions-apiserver`):
+  unknown fields go, defaults come when an object is written and when it
+  is read, and the schema, the CEL rules, the list types and the
+  selectable fields hold with the same errors.
+- **Writes.** Create, update, JSON patch and merge patch, conflicts by
+  `resourceVersion`, the status subresource, `generation`,
+  `managedFields` (meshi reads them to tell who changed an object),
+  finalizers, preconditions, dry run, strict field validation. The field
+  manager is the request's `fieldManager`, or else the name given to
+  `RESTConfig`.
+- **Reads.** Lists with label and field selectors, and watches that
+  begin where a list ended. A list and its `resourceVersion` come from
+  one transaction. A watch that begins before what the store still knows
+  gets `410 Expired`, and the client lists again.
+- **Secrets, Events and Leases** have no CRD. Their few rules are
+  written by hand (`builtin.go`). An Event goes an hour after its last
+  write.
+- **Errors** are Kubernetes statuses, so callers retry, give up or
+  report as they do with an API server. They hold no file name, no
+  statement and no key; the cause is in the log.
+
+A contract test (`internal/sqlstore/contract`) runs on a real API server
+and on SQLite, and compares what can be tested on both. Tested on SQLite
+only, because they need a changed CRD or a database that has forgotten
+something: defaults for what an older version wrote, changes of an object
+that a stricter CRD would refuse as a whole, `410 Expired`, and the end
+of old Events.
+
+**A new kind needs its CRD file and a new [version of the
+objects](#versions), and no other code in the store.** The store reads
+every file in `config/crd/bases`.
+
+### What it leaves out
+
+- **No namespaces as objects, no users, no RBAC.** An object's namespace
+  is a part of its name. Whoever has the store may do everything.
+- **No garbage collector.** The dependents of an owner go with it, in
+  the same transaction. A write that names an owner that is gone, by
+  name or by uid, is refused with `404`: nobody would clean up later. A
+  sync whose account is deleted meanwhile ends there, without an error.
+- **No history of an object.** A watch delivers the newest state: of
+  changes that come faster than it reads, it may deliver only the last.
+  It never misses that an object changed or went.
+- **Refused**: server-side apply; strategic merge patches of custom
+  resources (as the API server does) and of Secrets; lists in parts
+  (`continue`; a `limit` is ignored and the list is whole); reading old
+  states; deleting in the foreground, or without the dependents.
+  Streaming lists (`sendInitialEvents`) are refused as an API server
+  without them does, and clients then list.
+- **Size.** An object of more than 1.5 MiB is refused with `413`, a
+  request of more than 3 MiB too.
+
+### The tables
+
+Every write is one transaction, and the transactions run one after the
+other. Each takes the next number of one counter, the revision, which is
+the `resourceVersion` of what it wrote. SQL only ever looks at an
+object's key and revision; what is in it is the business of the CRDs.
+
+| Table | Holds |
+|---|---|
+| `meta` | one row: the version of the tables, the version of the objects, the newest revision |
+| `objects` | the current state of each object as JSON, with its kind, namespace, name, uid and revision; a Secret's data sealed, in a column of its own |
+| `owners` | the owner references, by the owner's uid: what goes with an object |
+| `tombstones` | the deletions of the last hour, for the watches |
+| `compactions` | per kind, up to which revision the deletions are forgotten: a watch from before gets `410` |
+
+### The files
+
+- **The database**, with SQLite's write-ahead log beside it. A write is
+  on the disk before its caller hears of it (`synchronous=FULL`, and
+  `fullfsync`, which macOS needs for it), so a crash loses nothing that
+  was acknowledged.
+- **The lock** (`<file>.lock`). One process at a time has the database
+  open; a second one is refused. The system drops the lock with the
+  process, so a crash leaves nothing to clean up.
+- **The key file**, outside the database. The data of Secrets is sealed
+  with AES-256-GCM, bound to the object's kind, namespace, name and uid.
+  The first key in the file seals and all of them open, so a key can be
+  replaced: put a new one in front, seal everything again
+  (`Store.Reseal`), take the old one out. Without a key file, the first
+  start makes one and says in the log that it needs a backup apart from
+  the database: nobody can read the Secrets without it. A key file that
+  lacks a key the database needs is refused.
+
+All of them are readable and writable for their user only (`0600`). A
+file that is not meshi's, named by mistake, is refused and stays as it
+is. What is deleted is overwritten in the database, and the write-ahead
+log is emptied after it, so a deleted credential is in none of the files
+any more. While a long read of the database is running, such as another
+program's backup, the log cannot be emptied; meshi tries again every
+second until it is, and says so in its log when that takes long.
+
+### Versions
+
+The database says which tables and which objects it holds. A meshi that
+knows less than that refuses to open it, instead of dropping fields it
+does not know; one that knows more brings it up to date when it opens
+it, in one transaction.
+
+- **The version of the tables** is the number of migrations
+  (`version.go`). Change a table by adding a migration at the end. One
+  that a release has run never changes.
+- **The version of the objects** (`objectVersion`). Raise it when a CRD
+  changes so that an older meshi would drop, misread or leave behind
+  something: a new kind (an older meshi would not delete its objects with
+  their owner), a new field, a new value of an enum, a wider range,
+  another meaning. A description, a narrower rule or a new default needs
+  no new number: defaults are applied when an object is read.
+
+`TestObjectVersion` compares the CRDs with a recorded hash and fails
+when they change, until somebody has decided about the number; its
+message says how.
+
+### Reads after writes
+
+meshi reads from a cache that follows the store some milliseconds
+behind. A person who was created a moment ago could not sign in yet, and
+a session that was ended a moment ago would still be taken. On the store
+in SQLite, the manager's client (`internal/manager/settle.go`) therefore
+returns from a write only once this process's own cache has it. It waits
+for a second at most; the write itself holds in any case. The store's
+`resourceVersion`s are numbers that grow with every write, which is what
+makes the comparison possible.
+
+With Kubernetes the same race exists, and there the client is
+controller-runtime's, unchanged. The watches of an API server are
+usually faster than the next request, so it is rare: a page that is
+loaded right after a change can show the state before it, a session can
+work for a moment after its end, and the first sign-in of a person made
+a moment ago can fail; trying again helps. Where a stale cache would
+last or let too much through, meshi reads past it: a session the cache
+does not have yet ([sessions across
+replicas](#sessions-across-replicas)), and the user once the password is
+right.
+
 ## Authentication
 
 Who may use the API and the UI, and what they may do. People's view of
@@ -948,16 +1111,24 @@ with `-ldflags -X`.
 
 - Unit tests next to the code: conversions, names, phase, parsers,
   handlers (controller-runtime's fake client), auth.
+- The tests that need a store run on both: envtest (a real
+  kube-apiserver and etcd; `make envtest` downloads them with
+  setup-envtest) and [SQLite](#the-store-in-sqlite).
+  `internal/testenv` starts the one that `MESHI_TEST_STORE` selects, and
+  `make test` runs them on both. A test about Kubernetes itself skips on
+  SQLite and says why.
+- The store (`internal/sqlstore`): the contract on both stores, and on
+  SQLite alone what only a database has: versions, keys, the lock, a
+  process killed in the middle of its writes, a full disk, a damaged
+  row, slow and late watches.
 - Sign-in end to end (`internal/authtest`): the manager as the binary
-  builds it, on one envtest with one to three replicas, against the fake
+  builds it, on one store with one to three replicas, against the fake
   OpenID Connect and GitHub providers; sessions across replicas, the
   rules for changing access, and a leak test that seeds secrets through
   every sign-in path and searches logs, audit lines, answers, events and
   objects for them.
-- Integration tests with envtest (a real kube-apiserver and etcd;
-  `make test` downloads them with setup-envtest) and the fake Hetzner
-  APIs: an account syncs, hosts appear with hardware, a server that
-  goes is Missing, operations run.
+- Integration tests with the fake Hetzner APIs: an account syncs, hosts
+  appear with hardware, a server that goes is Missing, operations run.
 - UI: Vitest and Testing Library for components; Playwright end to end
   against `hack/devserver` (with `--auth=all`: fake providers and local
   users, in Chromium, Firefox and WebKit).

@@ -28,7 +28,7 @@ wait for them:
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
 | [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 7 of 12 [parts](#the-parts-in-order) done, the latest of them acquisition through the running system and the OS profiles |
-| [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on PostgreSQL or SQLite: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | soon; being designed |
+| [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: the store in SQLite is built, not usable yet |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
 | [Clusters in the UI](#clusters-in-the-ui) | creating and managing clusters in meshi's UI, once step 2 provisions | planned |
@@ -632,12 +632,28 @@ What holds in any design:
   encrypted, with a key that is kept outside it, or they are in
   [Vault](#then-secrets-in-vault) once that works.
 
-Being designed: PostgreSQL where several replicas run and SQLite on a
-single machine, how meshi's controllers watch for changes without the
-Kubernetes API, how the first administrator comes in, how data moves
-from one store to the other, and which parts of the stage above have to
-come first. The same storage is what [one inventory for several
-management clusters](multi-cluster-inventory.md) would build on.
+**Built: the store.** meshi's code goes on using the Kubernetes client
+for everything it keeps, controllers, watches and caches included. Below
+it, a store inside the same process answers the requests from an SQLite
+database, with the rules of the Kubernetes API and the CRDs, and with
+credentials encrypted ([how it works](design.md#the-store-in-sqlite)).
+meshi's own test suites pass on it as they do on an API server. **It
+cannot be used yet**: there is no setting that runs meshi on it.
+
+What follows, in this order:
+
+1. **meshi on SQLite, on one machine.** The setting that starts it, and
+   commands for what needs `kubectl` today, such as the first
+   administrator's password, with backup and restore and a new key for
+   the credentials.
+2. **Packages**, and the choice between Kubernetes and a database at the
+   installation.
+3. **PostgreSQL**, where several replicas run, and the chart without
+   access to the Kubernetes API.
+
+Still open: how data moves from one store to the other. The same storage
+is what [one inventory for several management
+clusters](multi-cluster-inventory.md) would build on.
 
 <a id="next-secrets-in-vault"></a>
 

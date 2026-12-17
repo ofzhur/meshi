@@ -4,7 +4,8 @@
 
 // Package secretstest is the contract every secrets.Store keeps: one
 // table of behaviours that runs against each backend (memory; kubernetes
-// on the fake client and on envtest; vault with its own pull request).
+// on the fake client, on envtest and on meshi's database; vault with its
+// own pull request).
 //
 // Every value the contract writes is a sentinel ("MESHI-LEAK-..."), and
 // every error, Meta and status the store returns is searched for them:
@@ -42,6 +43,11 @@ type Harness struct {
 	// SystemNamespace is the namespace of the MeshiUser owners of system
 	// items (--system-namespace).
 	SystemNamespace string
+	// MakeOwner makes the object that a case names as an owner, and
+	// returns its UID. It is for a backend that refuses a secret whose
+	// owner does not exist, and deletes a secret with its owner: meshi's
+	// database. Nil makes the UIDs up.
+	MakeOwner func(t *testing.T, kind, namespace, name string) types.UID
 	// Put writes a secret as people do: without an owner and without
 	// meshi's marks, replacing what is there.
 	Put func(t *testing.T, ref secrets.Ref, data map[string][]byte)
@@ -104,9 +110,11 @@ var cases = []testCase{
 // it returns for the values written.
 type env struct {
 	Harness
+	t    *testing.T
 	s    *watched
 	ctx  context.Context
 	seed string
+	uids map[string]types.UID // of the owners, by kind and name
 }
 
 func setUp(t *testing.T, newHarness func(t *testing.T) Harness) *env {
@@ -114,7 +122,7 @@ func setUp(t *testing.T, newHarness func(t *testing.T) Harness) *env {
 	var b [6]byte
 	_, _ = rand.Read(b[:])
 	l := &leaks{}
-	e := &env{Harness: h, s: &watched{Store: h.Store, leaks: l}, ctx: t.Context(), seed: hex.EncodeToString(b[:])}
+	e := &env{Harness: h, t: t, s: &watched{Store: h.Store, leaks: l}, ctx: t.Context(), seed: hex.EncodeToString(b[:]), uids: map[string]types.UID{}}
 	t.Cleanup(func() {
 		l.add("status", fmt.Sprintf("%+v", h.Store.Status()))
 		if hit := l.hit(); hit != "" {
@@ -141,11 +149,38 @@ func (e *env) ref(name string) secrets.Ref {
 	return secrets.Ref{Backend: e.Backend, Namespace: e.Namespace, Name: name}
 }
 
-func (e *env) account(name string, uid types.UID) secrets.Owner {
-	return secrets.Owner{Kind: "MeshiAccount", Namespace: e.Namespace, Name: name, UID: uid}
+// account is the account with this name, with its UID.
+func (e *env) account(name string) secrets.Owner {
+	e.t.Helper()
+	return secrets.Owner{Kind: "MeshiAccount", Namespace: e.Namespace, Name: name, UID: e.uid("MeshiAccount", e.Namespace, name)}
 }
 
-func (e *env) uid(n int) types.UID {
+// accountWithoutUID is an account that does not exist yet.
+func (e *env) accountWithoutUID(name string) secrets.Owner {
+	return secrets.Owner{Kind: "MeshiAccount", Namespace: e.Namespace, Name: name}
+}
+
+// user is the user with this name, with its UID.
+func (e *env) user(name string) secrets.Owner {
+	e.t.Helper()
+	return secrets.UserOwner(e.SystemNamespace, name, e.uid(secrets.OwnerKindMeshiUser, e.SystemNamespace, name))
+}
+
+// uid is the UID of an owner, the same each time.
+func (e *env) uid(kind, namespace, name string) types.UID {
+	e.t.Helper()
+	key := kind + "/" + name
+	if e.uids[key] == "" {
+		if e.MakeOwner != nil {
+			e.uids[key] = e.MakeOwner(e.t, kind, namespace, name)
+		} else {
+			e.uids[key] = e.madeUpUID(len(e.uids) + 1)
+		}
+	}
+	return e.uids[key]
+}
+
+func (e *env) madeUpUID(n int) types.UID {
 	return types.UID(fmt.Sprintf("%s-0000-4000-8000-%012d", e.seed[:8], n))
 }
 
@@ -226,7 +261,7 @@ func sameData(a, b map[string][]byte) bool {
 }
 
 func testCreateAndRead(t *testing.T, e *env) {
-	ref, owner := e.ref("create-read"), e.account("robot-main", e.uid(1))
+	ref, owner := e.ref("create-read"), e.account("robot-main")
 	data := e.values("user", "password")
 	m := e.create(t, ref, data, owner)
 	if m.Version == "" || m.Location == "" {
@@ -260,7 +295,7 @@ func testCreateAndRead(t *testing.T, e *env) {
 }
 
 func testCreateWhenPresent(t *testing.T, e *env) {
-	ref, owner := e.ref("present"), e.account("robot-main", e.uid(1))
+	ref, owner := e.ref("present"), e.account("robot-main")
 	data := e.values("token")
 	e.create(t, ref, data, owner)
 	_, err := e.s.Create(e.ctx, ref, e.values("token"), owner)
@@ -279,7 +314,7 @@ func testCreateWhenPresent(t *testing.T, e *env) {
 }
 
 func testReadIfChanged(t *testing.T, e *env) {
-	ref, owner := e.ref("if-changed"), e.account("robot-main", e.uid(1))
+	ref, owner := e.ref("if-changed"), e.account("robot-main")
 	data := e.values("token")
 	e.create(t, ref, data, owner)
 	for _, r := range []struct {
@@ -313,7 +348,7 @@ func testReadIfChanged(t *testing.T, e *env) {
 
 func testKeys(t *testing.T, e *env) {
 	ref := e.ref("keys")
-	e.create(t, ref, e.values("user", "password", "url"), e.account("robot-main", e.uid(1)))
+	e.create(t, ref, e.values("user", "password", "url"), e.account("robot-main"))
 	m, keys, err := e.s.Keys(e.ctx, ref)
 	wantNoErr(t, "Keys", err)
 	if want := []string{"password", "url", "user"}; !slices.Equal(keys, want) {
@@ -332,7 +367,7 @@ func testKeys(t *testing.T, e *env) {
 }
 
 func testUpdate(t *testing.T, e *env) {
-	ref, owner := e.ref("update"), e.account("robot-main", e.uid(1))
+	ref, owner := e.ref("update"), e.account("robot-main")
 	m1 := e.create(t, ref, e.values("user", "password"), owner)
 	data := e.values("token")
 	m2, err := e.s.Update(e.ctx, ref, data, owner, m1.Version)
@@ -353,7 +388,7 @@ func testUpdate(t *testing.T, e *env) {
 }
 
 func testUpdateNotManaged(t *testing.T, e *env) {
-	owner := e.account("robot-main", e.uid(1))
+	owner := e.account("robot-main")
 	theirs := e.ref("not-managed")
 	theirData := e.values("token")
 	e.put(t, theirs, theirData)
@@ -364,20 +399,20 @@ func testUpdateNotManaged(t *testing.T, e *env) {
 	ref := e.ref("other-owner")
 	data := e.values("token")
 	m := e.create(t, ref, data, owner)
-	_, err = e.s.Update(e.ctx, ref, e.values("token"), e.account("robot-other", e.uid(2)), m.Version)
+	_, err = e.s.Update(e.ctx, ref, e.values("token"), e.account("robot-other"), m.Version)
 	wantErr(t, "Update of another account's secret", err, secrets.OpUpdate, secrets.ErrNotManaged)
 	e.wantData(t, ref, data)
 }
 
 func testUpdateMissing(t *testing.T, e *env) {
-	_, err := e.s.Update(e.ctx, e.ref("missing"), e.values("token"), e.account("robot-main", e.uid(1)), "")
+	_, err := e.s.Update(e.ctx, e.ref("missing"), e.values("token"), e.account("robot-main"), "")
 	wantErr(t, "Update of a missing secret", err, secrets.OpUpdate, secrets.ErrNotFound)
-	_, err = e.s.Update(e.ctx, e.ref("missing"), e.values("token"), e.account("robot-main", e.uid(1)), "7")
+	_, err = e.s.Update(e.ctx, e.ref("missing"), e.values("token"), e.account("robot-main"), "7")
 	wantErr(t, "Update of a missing secret with a version", err, secrets.OpUpdate, secrets.ErrNotFound)
 }
 
 func testConcurrentUpdates(t *testing.T, e *env) {
-	ref, owner := e.ref("concurrent"), e.account("robot-main", e.uid(1))
+	ref, owner := e.ref("concurrent"), e.account("robot-main")
 	m := e.create(t, ref, e.values("token"), owner)
 	const n = 8
 	errs := make([]error, n)
@@ -413,7 +448,7 @@ func testConcurrentUpdates(t *testing.T, e *env) {
 }
 
 func testStaleVersion(t *testing.T, e *env) {
-	ref, owner := e.ref("stale"), e.account("robot-main", e.uid(1))
+	ref, owner := e.ref("stale"), e.account("robot-main")
 	old := e.values("token")
 	m1 := e.create(t, ref, old, owner)
 	data := e.values("token")
@@ -439,7 +474,7 @@ func testStaleVersion(t *testing.T, e *env) {
 }
 
 func testDestroy(t *testing.T, e *env) {
-	ref, owner := e.ref("destroy"), e.account("robot-main", e.uid(1))
+	ref, owner := e.ref("destroy"), e.account("robot-main")
 	e.create(t, ref, e.values("token"), owner)
 	wantNoErr(t, "Destroy", e.s.Destroy(e.ctx, ref, owner))
 	_, err := e.s.Head(e.ctx, ref)
@@ -455,12 +490,12 @@ func testDestroy(t *testing.T, e *env) {
 	other := e.ref("destroy-other")
 	data := e.values("token")
 	e.create(t, other, data, owner)
-	wantErr(t, "Destroy of another account's secret", e.s.Destroy(e.ctx, other, e.account("robot-other", e.uid(2))), secrets.OpDestroy, secrets.ErrNotManaged)
+	wantErr(t, "Destroy of another account's secret", e.s.Destroy(e.ctx, other, e.account("robot-other")), secrets.OpDestroy, secrets.ErrNotManaged)
 	e.wantData(t, other, data)
 }
 
 func testDelete(t *testing.T, e *env) {
-	ref, owner := e.ref("delete"), e.account("robot-main", e.uid(1))
+	ref, owner := e.ref("delete"), e.account("robot-main")
 	m1 := e.create(t, ref, e.values("token"), owner)
 	data := e.values("token")
 	m2, err := e.s.Update(e.ctx, ref, data, owner, m1.Version)
@@ -469,7 +504,7 @@ func testDelete(t *testing.T, e *env) {
 	e.wantData(t, ref, data)
 	wantErr(t, "Delete without a version", e.s.Delete(e.ctx, ref, owner, ""), secrets.OpDelete, secrets.ErrInvalid)
 	e.wantData(t, ref, data)
-	wantErr(t, "Delete by another account", e.s.Delete(e.ctx, ref, e.account("robot-other", e.uid(2)), m2.Version), secrets.OpDelete, secrets.ErrNotManaged)
+	wantErr(t, "Delete by another account", e.s.Delete(e.ctx, ref, e.account("robot-other"), m2.Version), secrets.OpDelete, secrets.ErrNotManaged)
 	e.wantData(t, ref, data)
 	wantNoErr(t, "Delete with the current version", e.s.Delete(e.ctx, ref, owner, m2.Version))
 	_, err = e.s.Head(e.ctx, ref)
@@ -513,7 +548,13 @@ func testConcurrentDeletes(t *testing.T, e *env) {
 
 func testBind(t *testing.T, e *env) {
 	ref := e.ref("bind")
-	before, after := e.account("robot-main", e.uid(1)), e.account("robot-main", e.uid(2))
+	// The secret of an account that was made again, for example from a
+	// backup, still names the old one. Where a secret goes with its owner
+	// there is none such, only one from before the account.
+	before, after := e.accountWithoutUID("robot-main"), e.account("robot-main")
+	if e.MakeOwner == nil {
+		before.UID = e.madeUpUID(99)
+	}
 	e.create(t, ref, e.values("token"), before)
 	wantNoErr(t, "Bind to the owner's new UID", e.s.Bind(e.ctx, ref, after))
 	m, err := e.s.Head(e.ctx, ref)
@@ -527,14 +568,14 @@ func testBind(t *testing.T, e *env) {
 
 	// A secret written before its owner existed gets the UID.
 	early := e.ref("bind-early")
-	e.create(t, early, e.values("token"), e.account("robot-early", ""))
-	wantNoErr(t, "Bind of a secret written without a UID", e.s.Bind(e.ctx, early, e.account("robot-early", e.uid(3))))
+	e.create(t, early, e.values("token"), e.accountWithoutUID("robot-early"))
+	wantNoErr(t, "Bind of a secret written without a UID", e.s.Bind(e.ctx, early, e.account("robot-early")))
 	m, err = e.s.Head(e.ctx, early)
 	wantNoErr(t, "Head", err)
-	wantOwner(t, "Head after Bind", m, e.account("robot-early", e.uid(3)))
+	wantOwner(t, "Head after Bind", m, e.account("robot-early"))
 
-	wantErr(t, "Bind without a UID", e.s.Bind(e.ctx, ref, e.account("robot-main", "")), secrets.OpBind, secrets.ErrInvalid)
-	wantErr(t, "Bind to another account", e.s.Bind(e.ctx, ref, e.account("robot-other", e.uid(4))), secrets.OpBind, secrets.ErrNotManaged)
+	wantErr(t, "Bind without a UID", e.s.Bind(e.ctx, ref, e.accountWithoutUID("robot-main")), secrets.OpBind, secrets.ErrInvalid)
+	wantErr(t, "Bind to another account", e.s.Bind(e.ctx, ref, e.account("robot-other")), secrets.OpBind, secrets.ErrNotManaged)
 	theirs := e.ref("bind-theirs")
 	e.put(t, theirs, e.values("token"))
 	wantErr(t, "Bind of a secret people wrote", e.s.Bind(e.ctx, theirs, after), secrets.OpBind, secrets.ErrNotManaged)
@@ -546,7 +587,7 @@ func testBind(t *testing.T, e *env) {
 }
 
 func testNotFound(t *testing.T, e *env) {
-	ref, owner := e.ref("nowhere"), e.account("robot-main", e.uid(1))
+	ref, owner := e.ref("nowhere"), e.account("robot-main")
 	_, err := e.s.Head(e.ctx, ref)
 	wantErr(t, "Head", err, secrets.OpHead, secrets.ErrNotFound)
 	_, data, err := e.s.Get(e.ctx, ref, "")
@@ -572,7 +613,7 @@ func testDeleted(t *testing.T, e *env) {
 		t.Skip("the backend keeps no deleted versions")
 	}
 	ref := e.ref("deleted")
-	e.create(t, ref, e.values("token"), e.account("robot-main", e.uid(1)))
+	e.create(t, ref, e.values("token"), e.account("robot-main"))
 	e.SoftDelete(t, ref)
 	m, data, err := e.s.Get(e.ctx, ref, "")
 	wantErr(t, "Get of a deleted version", err, secrets.OpGet, secrets.ErrDeleted)
@@ -591,7 +632,7 @@ func testDeleted(t *testing.T, e *env) {
 }
 
 func testInvalid(t *testing.T, e *env) {
-	owner := e.account("robot-main", e.uid(1))
+	owner := e.account("robot-main")
 	refs := []secrets.Ref{
 		e.ref(""), e.ref("."), e.ref(".."), e.ref("/x"), e.ref("x//y"), e.ref("x/../y"),
 		{Backend: e.Backend, Name: "no-namespace"},
@@ -657,9 +698,8 @@ func testSystemItems(t *testing.T, e *env) {
 	wantNoErr(t, "Update of the keyring", err)
 	e.wantData(t, keyring, data)
 
-	uid := e.uid(1)
-	userRef := secrets.SystemManagedRef(e.Backend, secrets.UserItem(uid))
-	alice := secrets.UserOwner(e.SystemNamespace, "alice", uid)
+	alice := e.user("alice")
+	userRef := secrets.SystemManagedRef(e.Backend, secrets.UserItem(alice.UID))
 	um := e.create(t, userRef, e.values("password", "totp"), alice)
 	wantOwner(t, "Create of a user's credentials", um, alice)
 	h, err := e.s.Head(e.ctx, userRef)
@@ -667,7 +707,7 @@ func testSystemItems(t *testing.T, e *env) {
 	wantOwner(t, "Head of a user's credentials", h, alice)
 
 	// One owner's item is not another's.
-	_, err = e.s.Update(e.ctx, userRef, e.values("password"), secrets.UserOwner(e.SystemNamespace, "bob", e.uid(2)), "")
+	_, err = e.s.Update(e.ctx, userRef, e.values("password"), e.user("bob"), "")
 	wantErr(t, "Update of alice's credentials as bob", err, secrets.OpUpdate, secrets.ErrNotManaged)
 	_, err = e.s.Update(e.ctx, userRef, e.values("password"), secrets.AuthOwner, "")
 	wantErr(t, "Update of alice's credentials as System", err, secrets.OpUpdate, secrets.ErrNotManaged)
@@ -721,7 +761,7 @@ func testSystemItemNotWritten(t *testing.T, e *env) {
 	wantErr(t, "Update", err, secrets.OpUpdate, secrets.ErrNotManaged)
 	wantErr(t, "Delete", e.s.Delete(e.ctx, ref, secrets.AuthOwner, tm.Version), secrets.OpDelete, secrets.ErrNotManaged)
 	wantErr(t, "Destroy", e.s.Destroy(e.ctx, ref, secrets.AuthOwner), secrets.OpDestroy, secrets.ErrNotManaged)
-	wantErr(t, "Bind", e.s.Bind(e.ctx, ref, secrets.UserOwner(e.SystemNamespace, "alice", e.uid(1))), secrets.OpBind, secrets.ErrNotManaged)
+	wantErr(t, "Bind", e.s.Bind(e.ctx, ref, e.user("alice")), secrets.OpBind, secrets.ErrNotManaged)
 	m, got := e.get(t, theirs)
 	if !sameData(got, data) || m.Version != tm.Version {
 		t.Errorf("the Secret meshi did not write changed")
@@ -758,7 +798,7 @@ func testSystemRef(t *testing.T, e *env) {
 	wantErr(t, "Update", err, secrets.OpUpdate, secrets.ErrNotManaged)
 	wantErr(t, "Delete", e.s.Delete(e.ctx, ref, secrets.AuthOwner, m.Version), secrets.OpDelete, secrets.ErrNotManaged)
 	wantErr(t, "Destroy", e.s.Destroy(e.ctx, ref, secrets.AuthOwner), secrets.OpDestroy, secrets.ErrNotManaged)
-	wantErr(t, "Bind", e.s.Bind(e.ctx, ref, secrets.UserOwner(e.SystemNamespace, "alice", e.uid(1))), secrets.OpBind, secrets.ErrNotManaged)
+	wantErr(t, "Bind", e.s.Bind(e.ctx, ref, e.user("alice")), secrets.OpBind, secrets.ErrNotManaged)
 	e.wantData(t, ref, data)
 
 	// A SystemRef to the keyring's name is refused.
@@ -777,7 +817,7 @@ func testFailing(t *testing.T, e *env, cause error) {
 	if e.Fail == nil {
 		t.Skip("the harness cannot make the store fail")
 	}
-	owner := e.account("robot-main", e.uid(1))
+	owner := e.account("robot-main")
 	ref := e.ref("failing")
 	e.create(t, ref, e.values("token"), owner)
 	theirs := secrets.SystemRef(e.Backend, "meshi-idp-failing")
@@ -805,7 +845,7 @@ func testFailing(t *testing.T, e *env, cause error) {
 	wantErr(t, "Create", err, secrets.OpCreate, cause)
 	_, err = f.Update(e.ctx, ref, e.values("token"), owner, "")
 	wantErr(t, "Update", err, secrets.OpUpdate, cause)
-	wantErr(t, "Bind", f.Bind(e.ctx, ref, e.account("robot-main", e.uid(2))), secrets.OpBind, cause)
+	wantErr(t, "Bind", f.Bind(e.ctx, ref, e.account("robot-main")), secrets.OpBind, cause)
 	wantErr(t, "Destroy", f.Destroy(e.ctx, ref, owner), secrets.OpDestroy, cause)
 	wantErr(t, "Delete", f.Delete(e.ctx, ref, owner, "1"), secrets.OpDelete, cause)
 
@@ -830,14 +870,14 @@ func testFailing(t *testing.T, e *env, cause error) {
 // testNoValueInErrors drives values through the ways a write fails; the
 // search after every case finds them if an error repeats one.
 func testNoValueInErrors(t *testing.T, e *env) {
-	owner := e.account("robot-main", e.uid(1))
+	owner := e.account("robot-main")
 	ref := e.ref("leak")
 	m := e.create(t, ref, e.values("token", "password"), owner)
 	_, err := e.s.Create(e.ctx, ref, e.values("token"), owner)
 	wantErr(t, "Create when present", err, secrets.OpCreate, secrets.ErrExists)
 	_, err = e.s.Update(e.ctx, ref, e.values("token"), owner, m.Version+"0")
 	wantErr(t, "Update with a wrong version", err, secrets.OpUpdate, secrets.ErrConflict)
-	_, err = e.s.Update(e.ctx, ref, e.values("token"), e.account("robot-other", e.uid(2)), "")
+	_, err = e.s.Update(e.ctx, ref, e.values("token"), e.account("robot-other"), "")
 	wantErr(t, "Update by another account", err, secrets.OpUpdate, secrets.ErrNotManaged)
 	data := e.values("token")
 	data["bad/key"] = data["token"]

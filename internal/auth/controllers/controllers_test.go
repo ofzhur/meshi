@@ -24,11 +24,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	authv1alpha1 "github.com/ofzhur/meshi/api/auth/v1alpha1"
 	"github.com/ofzhur/meshi/internal/auth/audit"
 	"github.com/ofzhur/meshi/internal/auth/authz"
+	"github.com/ofzhur/meshi/internal/testenv"
 )
 
 const ns = "meshi-system"
@@ -654,18 +654,12 @@ func TestAccessSummaryStart(t *testing.T) {
 	}
 }
 
-// TestAgainstAPIServer runs both against a real kube-apiserver
-// (KUBEBUILDER_ASSETS, e.g. bin/k8s/1.34.1) with meshi's CRDs: the API
-// server's managedFields tell meshi's writes from kubectl's, and the
-// CRD takes the access summary. It is skipped with -short or without
-// KUBEBUILDER_ASSETS.
+// TestAgainstAPIServer runs both against a real store with meshi's CRDs,
+// a kube-apiserver or the database (internal/testenv): its managedFields
+// tell meshi's writes from kubectl's, and the CRD takes the access
+// summary.
 func TestAgainstAPIServer(t *testing.T) {
-	if testing.Short() {
-		t.Skip("envtest does not run with -short")
-	}
-	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-		t.Skip("KUBEBUILDER_ASSETS is not set: envtest needs kube-apiserver and etcd")
-	}
+	testenv.Need(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -673,7 +667,7 @@ func TestAgainstAPIServer(t *testing.T) {
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	testEnv := &envtest.Environment{
+	testEnv := &testenv.Environment{
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "..", "config", "crd", "bases")},
 		ErrorIfCRDPathMissing: true,
 		Scheme:                scheme,
@@ -688,7 +682,7 @@ func TestAgainstAPIServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := direct.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
+	if err := testenv.CreateNamespace(ctx, direct, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
 		t.Fatal(err)
 	}
 	informers, err := cache.New(cfg, cache.Options{Scheme: scheme})

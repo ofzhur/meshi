@@ -60,7 +60,9 @@ A release needs a released ump ([releasing](#releasing)).
 | Target | What it does |
 |---|---|
 | `make build` | `bin/meshi`, with whatever `ui/dist` holds (run `make ui-deps ui-build` first for a binary with the UI) |
-| `make test` | the Go tests with the race detector, the envtest suites included (downloads envtest first) |
+| `make test` | the Go tests with the race detector, those that need a store on both: `make test-envtest`, then `make test-sqlite` |
+| `make test-envtest` | all Go tests, with envtest as the store (downloads envtest first) |
+| `make test-sqlite` | the Go tests that need a store, with SQLite as the store; needs no envtest |
 | `make test-short` | the Go unit tests only |
 | `make envtest` | download `kube-apiserver` and `etcd` for envtest into `bin/k8s/<version>` |
 | `make fmt`, `make vet` | `gofmt -w`, `go vet ./...` |
@@ -226,19 +228,15 @@ $ cd ui && npm run dev
   controller-runtime's fake client, sign-in (sessions, the keyring,
   passwords, TOTP, the identity providers against the fakes of
   `oidctest` and `githubtest`, the rules of access).
-- **Integration tests** with envtest (`make test`): a real
-  kube-apiserver and etcd, the fake Hetzner APIs, the controllers. They
-  need `KUBEBUILDER_ASSETS`, which `make test` sets to
-  `bin/k8s/<version>`; to run one in your editor, set it there too:
-
-  ```console
-  $ make envtest
-  $ KUBEBUILDER_ASSETS=$PWD/bin/k8s/1.34.1 go test ./internal/controller/ -run TestRobotAccountSync -v
-  ```
-
-  Without it (or with `-short`) the envtest suites are skipped.
+- **Integration tests** (`make test`): the controllers, the API, the
+  sign-in and the secrets on a real store, with the fake Hetzner APIs.
+  They run on [two stores](#two-stores).
+- **The store** (`internal/sqlstore`): a contract test on both stores
+  (`internal/sqlstore/contract`), and beside it what only the database
+  has. `go test ./internal/sqlstore -run '^$' -bench .` measures a
+  status patch and a list of 1,000 hosts.
 - **Sign-in end to end in Go** (`internal/authtest`, part of `make
-  test`): meshi's manager as the binary builds it, against one envtest,
+  test`): meshi's manager as the binary builds it, on one store,
   with several installations side by side and up to three replicas
   each: what one replica does the others see at once, the rules of
   access through the API, and no secret in the logs, the audit log, the
@@ -284,6 +282,50 @@ $ cd ui && npm run dev
   chart's sign-in is checked by `make chart-check` and
   `internal/authtest`.
 
+### Two stores
+
+meshi keeps its objects in Kubernetes, and has [a store in
+SQLite](design.md#the-store-in-sqlite) that nothing can switch on yet.
+The tests that need a store run on both. `MESHI_TEST_STORE` selects it;
+only the tests read that variable:
+
+| `MESHI_TEST_STORE` | The store | Needs |
+|---|---|---|
+| `envtest`, or not set | a real kube-apiserver and etcd | `KUBEBUILDER_ASSETS`, which the `make` targets set to `bin/k8s/<version>` |
+| `sqlite` | a new database for each environment | nothing |
+
+To run one test yourself:
+
+```console
+$ MESHI_TEST_STORE=sqlite go test ./internal/controller/ -run TestRobotAccountSync -v
+$ make envtest
+$ KUBEBUILDER_ASSETS=$PWD/bin/k8s/1.34.1 go test ./internal/controller/ -run TestRobotAccountSync -v
+```
+
+Without `KUBEBUILDER_ASSETS` the suites on envtest are skipped, and with
+`-short` those on either store. The store's own tests
+(`internal/sqlstore`, and its contract on SQLite) need no envtest and run
+with `-short` too, except what starts a second process: the crash test,
+and a part of the test of the lock. A value that names no store fails
+the suites.
+
+The suites write the database's errors to standard error, with their
+causes, which the answers to requests leave out.
+
+A test that needs a store starts a `testenv.Environment`
+(`internal/testenv`), not envtest itself. What differs between the
+stores is there too: `CreateNamespace` (SQLite has none to create),
+`Unreachable` and `Forbidden` (clients whose requests fail), and
+`KubernetesOnly`, which skips a test about Kubernetes itself on SQLite,
+with the reason. Use it only where the database has nothing to test:
+installing CRDs while meshi runs is the one case today.
+
+After a change of the types or their markers, `TestObjectVersion` in
+`internal/sqlstore` fails until you have decided whether [the version of
+the objects](design.md#versions) goes up; its message says what to do.
+
+### No real accounts
+
 No test talks to a real ISP or uses real credentials, server names,
 IDs or addresses: the documentation ranges (192.0.2.0/24,
 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32) and made-up names only.
@@ -321,9 +363,10 @@ CI is kept small, because every run costs minutes.
 `.github/workflows/ci.yml` runs on pull requests, in one job, Check:
 gofmt, `go vet`, the generated files (`make generate` must change
 nothing: run it after you change the types or their markers, and commit
-what it writes), `make test` (envtest, `internal/authtest` and
-`TestChartValueSets` included, the last two checked not to be skipped),
-the UI (`npm ci`, lint, type-check, tests, build), `make build`, and the
+what it writes), the Go tests on envtest and on SQLite (`make
+test-envtest`, `make test-sqlite`; `internal/authtest`, on both, and
+`TestChartValueSets` are checked not to be skipped), the UI (`npm ci`,
+lint, type-check, tests, build), `make build`, and the
 chart with Helm 4 (`make chart-check`, the chart's README up to date,
 `make release-manifests` validated with kubeconform). Each group of
 checks runs even when an earlier one failed, so one run reports every

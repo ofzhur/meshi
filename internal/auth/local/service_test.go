@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -31,7 +30,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	authv1alpha1 "github.com/ofzhur/meshi/api/auth/v1alpha1"
 	"github.com/ofzhur/meshi/internal/auth/audit"
@@ -46,6 +44,7 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/token"
 	"github.com/ofzhur/meshi/internal/secrets"
 	"github.com/ofzhur/meshi/internal/secrets/memory"
+	"github.com/ofzhur/meshi/internal/testenv"
 )
 
 const testNS = "meshi-system"
@@ -1593,23 +1592,18 @@ func TestHumanDuration(t *testing.T) {
 	}
 }
 
-// TestAgainstAPIServer runs the service against a real kube-apiserver
-// (KUBEBUILDER_ASSETS, e.g. bin/k8s/1.34.1) with meshi's CRDs: the
-// status writes pass the CRD's validation, replicas count failures with
+// TestAgainstAPIServer runs the service against a real store with meshi's
+// CRDs, a kube-apiserver or the database (internal/testenv): the status
+// writes pass the CRD's validation, replicas count failures with
 // check-and-set writes, and the annotation reset names the real field
-// manager. It is skipped with -short or without KUBEBUILDER_ASSETS.
+// manager.
 func TestAgainstAPIServer(t *testing.T) {
-	if testing.Short() {
-		t.Skip("envtest does not run with -short")
-	}
-	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-		t.Skip("KUBEBUILDER_ASSETS is not set: envtest needs kube-apiserver and etcd")
-	}
+	testenv.Need(t)
 	scheme := newScheme(t)
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	testEnv := &envtest.Environment{
+	testEnv := &testenv.Environment{
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "..", "config", "crd", "bases")},
 		ErrorIfCRDPathMissing: true,
 		Scheme:                scheme,
@@ -1624,7 +1618,7 @@ func TestAgainstAPIServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if err := direct.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNS}}); err != nil {
+	if err := testenv.CreateNamespace(ctx, direct, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNS}}); err != nil {
 		t.Fatal(err)
 	}
 
