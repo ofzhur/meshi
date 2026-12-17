@@ -123,6 +123,11 @@ status:
     generated: true
   acquisition:
     enabledSince: "2026-12-10T08:30:04Z"
+  keysAtISP:
+  - fingerprintMD5: 0f:d0:d5:3a:30:3c:ac:6a:46:03:3e:bd:d6:3d:ed:16
+    fingerprintSHA256: SHA256:Go0Lc+ji1AhDLyaxkv1CW6wioG6Sn60JT7bz69XSoCE
+    name: meshi-default-robot-main
+    registeredAt: "2026-12-12T10:03:11Z"
   # conditions: Ready and Synced, see below
 ```
 
@@ -153,7 +158,7 @@ well](accounts.md#a-password-instead-of-a-key-or-as-well)).
 |---|---|---|---|---|
 | `sshKeyRef` | [SecretReference](#secretreference) | none: no key | `sshKeyRef` or `passwordRef` required | A Secret in the account's namespace holding the private key under `ssh-privatekey` ([SSH key Secret](#ssh-key-secret)). |
 | `passwordRef` | [SecretReference](#secretreference) | none: no password | `sshKeyRef` or `passwordRef` required | A Secret in the account's namespace holding the login password under `password` ([SSH password Secret](#ssh-password-secret)). meshi sends it only to a server whose host key an inspection or an acquisition has recorded (`status.inspection.hostKey` of its host), unless `passwordToNewHostKey` is set. |
-| `passwordToNewHostKey` | boolean | `false` | | Send the password also to a server whose host key meshi has not recorded yet, trusting the first key it presents (and recording it). A risk: someone between meshi and the server at that first connection gets the password. Off, such a server gets no password: meshi tries the key alone, or, with a password only, does not connect (`HostKeyUnknown`). |
+| `passwordToNewHostKey` | boolean | `false` | | Send the password also to a server whose host key meshi has not recorded yet, trusting the first key it presents (and recording it). A risk: someone between meshi and the server at that first connection gets the password. Off, such a server gets no password: meshi tries the key alone, or, with a password only, does not connect (`HostKeyUnknown`). On a `hetzner-cloud` account it also lets meshi trust the first host key a rescue system shows, which Hetzner Cloud does not report: an `acquire-rescue` needs it there, and sends no password ([accounts](accounts.md#a-password-instead-of-a-key-or-as-well)). |
 | `user` | string | `root` | the API takes at most 64 characters without spaces | The login name. |
 | `port` | integer | `22` | 1 to 65535 | The SSH port. |
 | `auto` | boolean | `false` | | Inspect, without being asked, every host of the account that is listed, on, has an IPv4 address, has had its details read, has no hardware from an inspection yet, is not archived, is not claimed, is not kept `Pending` by its acquisition and has no operation request. The account's syncs ask for these inspections. A host whose last inspection failed is tried again after an hour. Acquisitions do not depend on it. |
@@ -181,9 +186,27 @@ acquisition is off.
 | `lastSyncError` | string | The error of the last sync (the provider could not be built, the listing failed, hosts could not be updated), cut to 4096 bytes (ending `...`; the `Synced` condition's message keeps up to 32 KiB); empty after a sync that went through. |
 | `lastSyncRequest` | string | The value of the [sync-requested](#meshizhurkodesync-requested) annotation that the last sync answered. |
 | `hosts` | integer | The number of servers the last successful listing found. |
-| `capabilities` | list of strings | What ump says the account's provider can do: `inventory`, `describe`, `rename`, `rdns`, `power`, `rescue`, `hardware`. meshi checks `describe` before a `refresh`, `power` before a power action and `rdns` before a `set-rdns`, and reads the reverse DNS at a `refresh` only with `rdns`. |
+| `capabilities` | list of strings | What ump says the account's provider can do: `inventory`, `describe`, `rename`, `rdns`, `power`, `rescue`, `hardware`. meshi checks `describe` before a `refresh`, `power` before a power action, `rescue` and `power` before an `acquire-rescue` and `rdns` before a `set-rdns`, and reads the reverse DNS at a `refresh` only with `rdns`. |
 | `ssh` | [AccountSSH](#accountssh) | The public half of the key `spec.inspection.sshKeyRef` names, or why meshi cannot use it. Absent without `sshKeyRef`. |
 | `acquisition` | object | `enabledSince` (time): when a sync first found acquisition on and brought every listed host in line with it; from then on a host without an acquisition waits for one. Absent while acquisition is off, and until such a sync went through. |
+| `keysAtISP` | list of [KeyAtISP](#keyatisp) | The public keys meshi registered at the ISP, oldest first, at most 16; the oldest go. |
+
+### KeyAtISP
+
+An entry of `status.keysAtISP` of a `MeshiAccount`: a public key meshi
+registered at the ISP, which arms a rescue system with it
+([the key at the ISP](accounts.md#the-key-at-the-isp)). The host
+controller writes it when an `acquire-rescue` registered the account's
+key; a key the ISP had already is not listed. meshi removes no key at
+the ISP and no entry here, and does not look whether the key is still
+there.
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `fingerprintMD5` | string | required; at most 64 characters | The key's MD5 fingerprint (`aa:bb:...`), by which Hetzner knows it. |
+| `fingerprintSHA256` | string | at most 64 characters | Its SHA256 fingerprint (`SHA256:...`), as in `status.ssh`. |
+| `name` | string | at most 512 characters | The name meshi asked the ISP to give it: `meshi-<namespace>-<account>`. On Hetzner Cloud a further key of the account has the first 8 digits of its MD5 fingerprint after that, which is not shown here. |
+| `registeredAt` | time | | When meshi recorded it. |
 
 ### AccountSSH
 
@@ -650,7 +673,7 @@ A DetailField:
 | Field | Type | Validation | Description |
 |---|---|---|---|
 | `id` | string | required | The operation request's ID. |
-| `action` | string | required | `refresh`, `inspect`, `acquire`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset` or `set-rdns`. |
+| `action` | string | required | `refresh`, `inspect`, `acquire`, `acquire-rescue`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset` or `set-rdns`. |
 | `state` | string | required; `Pending`, `Running`, `Succeeded` or `Failed` | Where the operation is. `Pending`: not started, or put back: it waits while the account is paused (but an `acquire` meshi asked for by itself ends, `skipped: the account is paused`), and a `refresh`, power or `set-rdns` operation that hit the provider's rate limit (or an `acquire` that had to ask the provider for the hardware) runs again 5 minutes later; the message says which. `Running`: running; an operation of several steps stays `Running` from its first step to its end, between its steps, while a step waits (also for the rate limit) and through its cleanup. `Succeeded`, `Failed`: done; `Failed` also for a request that was cancelled (`cancelled: ...`) or interrupted (`interrupted: ...`, see [the operation annotation](#meshizhurkodeoperation)), and for an operation of several steps that cleaned up. |
 | `message` | string | | What happened; the error when it failed. |
 | `requestedBy` | string | | Who asked: the name of the person or token that asked through the API (`user:alice`, `user:github-octocat`, `token:admin`, `proxy:alice@example.com` in auth mode `none` behind a proxy that names people, `anonymous` without one), `meshi` for the requests meshi makes by itself, or the note of a request written with kubectl. Hosts operated before this version show the role alone (`admin`). |
@@ -666,8 +689,11 @@ A DetailField:
 | `progress` | string | at most 1024 characters | An operation of several steps only: the last progress line a step wrote, or why a step waits; never a secret. Emptied when the operation ends: `message` says how it ended. |
 | `cleanup` | [OperationCleanup](#operationcleanup) | | An operation of several steps only: its cleanup, once its forward steps ended without success. |
 
-No action has several steps yet; the step fields are there for those to
-come.
+`acquire-rescue` is the one action of several steps: `check`,
+`enter-rescue`, `collect`, `leave-rescue` and `boot-back`, with the
+cleanup steps `leave-rescue` and `boot-back`
+([hosts](hosts.md#acquiring-through-the-rescue-system)). Every other
+action has one step, and no step fields.
 
 #### OperationCleanup
 
@@ -675,7 +701,7 @@ come.
 |---|---|---|---|
 | `reason` | string | required; `Failed`, `TimedOut`, `Cancelled`, `Archived` or `Interrupted` | Why the forward steps ended: a step failed; a step or the operation ran over its limit; the request was removed or replaced by another; the host was archived; meshi stopped during a step that can neither run again nor check whether it went through. |
 | `message` | string | at most 4096 characters | How the forward steps ended. The operation's final message begins with it. |
-| `steps` | list of strings | at most 16 | The cleanup's steps, chosen from the steps that started. |
+| `steps` | list of strings | at most 16 | The cleanup's steps, chosen from the operation's record. |
 | `startedAt` | time | | When the cleanup started. It may take 30 minutes; a step that fails runs again each minute until then. |
 
 ### InspectionStatus
@@ -685,7 +711,7 @@ writes it too.
 
 | Field | Type | Description |
 |---|---|---|
-| `hostKey` | string | The SHA256 fingerprint of the SSH host key the first inspection saw (`SHA256:...`; of a host certificate, the certificate's key, so a renewed certificate is the same server). Later inspections refuse a server that answers with another key. Hosts recorded before meshi pinned a certificate by its key get one `HostKeyMismatch`; clear the field once. |
+| `hostKey` | string | The SHA256 fingerprint of the SSH host key the first inspection saw (`SHA256:...`; of a host certificate, the certificate's key, so a renewed certificate is the same server). Later inspections refuse a server that answers with another key. It is the key of the server's own system; an `acquire-rescue` tells that system from the rescue system by it, and does not change it. Hosts recorded before meshi pinned a certificate by its key get one `HostKeyMismatch`; clear the field once. |
 | `lastInspected` | time | When an inspection or an acquisition's login last went through. |
 | `lastError` | string | The error of the last inspection or acquisition's login; empty when it went through. |
 
@@ -703,6 +729,7 @@ what to do.
 | `result` | string | `Acquired`, `RuledOut` or `Failed` | How the last acquisition that ended went. |
 | `message` | string | at most 1024 characters | Why. |
 | `operationID` | string | at most 64 characters | The ID of its operation request. |
+| `via` | string | `running` or `rescue` | Where it read the hardware, or was to: in the system the server runs (`acquire`) or in the ISP's rescue system (`acquire-rescue`). |
 | `by` | string | at most 256 characters | Who asked for it; `meshi` for meshi's own. |
 | `at` | time | | When it ended. |
 | `checks` | list of [AcquisitionCheck](#acquisitioncheck) | at most 32, one per name | The checks of the last acquisition that logged in. |
@@ -738,9 +765,9 @@ what to do.
 | `Acquired` | `True` | `Acquired` | an acquisition logged in and no check failed; the message says what could not be checked |
 | `Acquired` | `True` | `Overridden` | a person accepted the host (`accept`); the message has who and the note |
 | `Acquired` | `False` | `Waiting` | no acquisition has ended yet; the message says what the host waits for |
-| `Acquired` | `False` | `InProgress` | an `acquire` runs |
-| `Acquired` | `False` | `Failed` | the last `acquire` ended before it could say anything of the server: an error, its time limit, an interruption, a cancel. The message is the operation's |
-| `Acquired` | `False` | `RuledOut` | the last `acquire` found something wrong; the message names what was found and what was expected |
+| `Acquired` | `False` | `InProgress` | an `acquire` or an `acquire-rescue` runs |
+| `Acquired` | `False` | `Failed` | the last `acquire` or `acquire-rescue` ended before it could say anything of the server: an error, its time limit, an interruption, a cancel. The message is the operation's |
+| `Acquired` | `False` | `RuledOut` | the last `acquire` or `acquire-rescue` found something wrong; the message names what was found and what was expected |
 
 A condition appears once it applies: a host that was never inspected
 has no `Inspected` condition. `Acquired` appears with the first sync
@@ -1451,7 +1478,7 @@ request in JSON:
 | Field | Type | Validation | Description |
 |---|---|---|---|
 | `id` | string | required, not empty | Identifies the request; a new request needs a new ID. The API uses 16 random hexadecimal digits. |
-| `action` | string | required; `refresh`, `inspect`, `acquire`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset` or `set-rdns` | The operation. |
+| `action` | string | required; `refresh`, `inspect`, `acquire`, `acquire-rescue`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset` or `set-rdns` | The operation. |
 | `requestedBy` | string | | Who asked. |
 | `requestedAt` | time | RFC 3339 when given | When. |
 | `force` | boolean | | Lets a power action through on a `Claimed` host. |
@@ -1460,11 +1487,12 @@ request in JSON:
 The actions, what each needs and whether it runs again after an
 interruption:
 
-| Action | Permission (API) | Capability | Parameters | Runs again after an interruption |
+| Action | Permission (API) | Capabilities | Parameters | Runs again after an interruption |
 |---|---|---|---|---|
 | `refresh` | `hosts.operate` | `describe` | | yes |
 | `inspect` | `hosts.operate` | | | yes |
 | `acquire` | `hosts.operate` | | | yes |
+| `acquire-rescue` | `hosts.operate` and `hosts.update` | `rescue` and `power` | | at the step it was at |
 | `accept` | `hosts.operate` and `hosts.update` | | `note` | yes |
 | `power-on`, `power-off`, `power-off-hard` | `hosts.operate` | `power` | | yes |
 | `reboot`, `reset` | `hosts.operate` | `power` | | no |
@@ -1472,9 +1500,14 @@ interruption:
 
 The permissions are the API's. A request written with kubectl bypasses
 meshi's authorization: whoever may patch the host in Kubernetes may
-ask for any action. The host controller checks the action, its
-parameters, the address of a `set-rdns`, whether an `accept` has
-anything to accept, and the capability.
+ask for any action. It skips the host's name too, which the API asks
+for with an `acquire-rescue` (`confirm`, which is not part of the
+annotation). The host controller checks the action, its parameters, the
+address of a `set-rdns`, whether an `accept` has anything to accept, the
+capabilities, and for an `acquire-rescue` that the host is listed and
+not claimed, whatever `force` says, that the account has an SSH key (on
+Hetzner Cloud also `passwordToNewHostKey`), and that the host has an
+IPv4 address.
 
 The host controller runs the request, records it in
 `status.lastOperation` and removes the annotation. Until the controller
@@ -1493,8 +1526,9 @@ annotation stays. If meshi stops while an operation runs (a rolling
 upgrade, a lost leader lease, a crash), or cannot record how it went,
 the annotation stays too, and the request is taken up again: `refresh`,
 `inspect`, `acquire`, `accept`, `power-on`, `power-off`,
-`power-off-hard` and `set-rdns` run again; every other action is not
-sent again. A `reboot` or `reset`, which may already have reached the
+`power-off-hard` and `set-rdns` run again; an `acquire-rescue` goes on
+at the step it was at; every other action is not sent again. A `reboot`
+or `reset`, which may already have reached the
 provider, ends `Failed` with `interrupted: meshi stopped or lost its
 connection to the API server while the reboot ran, after it may have
 reached the provider; check the server and ask again if it is still

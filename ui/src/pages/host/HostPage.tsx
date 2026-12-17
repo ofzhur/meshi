@@ -181,7 +181,7 @@ function HostView({ host }: { host: HostDetail }) {
               )}
             </p>
           </div>
-          {canOperate && !archived && <HostActions host={host} canForce={can('hosts.force', host.namespace)} />}
+          {canOperate && !archived && <HostActions host={host} canUpdate={canUpdate} canForce={can('hosts.force', host.namespace)} />}
         </div>
         {host.lastOperation && (
           <div className="mt-3">

@@ -6,7 +6,9 @@
 // Cloud API, as far as ump's clients (and so meshi) use them: the same
 // paths, methods, authentication, JSON shapes, pagination and error
 // format. Power actions change the fakes' state, so a power-off is seen
-// as off afterwards.
+// as off afterwards, and a server that boots with its rescue system armed
+// runs that once (Booted). A server may be an installtest.Machine
+// (SetMachine), which a test logs in to over SSH.
 //
 // Robot and Cloud are http.Handlers; serve them with httptest (tests) or
 // any http.Server (the dev server). Their mutators are safe for

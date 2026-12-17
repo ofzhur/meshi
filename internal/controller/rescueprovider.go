@@ -1,0 +1,121 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/ofzhur/ump/pkg/provider"
+
+	"github.com/ofzhur/meshi/internal/ispclient"
+)
+
+// rescueProvider is an account's provider as ump's library calls it on
+// its way into a server's rescue system and back (install.EnterRescue,
+// install.LeaveRescue), and as meshi switches the server afterwards: the
+// library makes its calls itself, so each takes one of the account's
+// slots here (ispclient.Account.Do), as every other call of meshi does.
+// Arming goes through Change: it registers the account's key at the ISP
+// where the ISP does not have it, and two arms of one account at once
+// would both find it missing (Robot refuses the second with
+// KEY_ALREADY_EXISTS).
+type rescueProvider struct {
+	account *ispclient.Account
+	rescue  provider.Rescue
+	power   provider.Power
+}
+
+// What ump's library looks for in a provider.
+var (
+	_ provider.Rescue                = (*rescueProvider)(nil)
+	_ provider.Power                 = (*rescueProvider)(nil)
+	_ provider.RescueHostKeyReporter = (*rescueProvider)(nil)
+	_ provider.KeylessRescue         = (*rescueProvider)(nil)
+)
+
+// newRescueProvider wraps an account's provider; an error for one that
+// has no rescue system or cannot reset servers.
+func newRescueProvider(a *ispclient.Account) (*rescueProvider, error) {
+	rescue, ok := a.Provider.(provider.Rescue)
+	if !ok {
+		return nil, fmt.Errorf("the %s provider has no rescue system", a.Type)
+	}
+	power, ok := a.Provider.(provider.Power)
+	if !ok {
+		return nil, fmt.Errorf("the %s provider cannot switch the power of servers", a.Type)
+	}
+	return &rescueProvider{account: a, rescue: rescue, power: power}, nil
+}
+
+func (p *rescueProvider) Type() string    { return p.account.Provider.Type() }
+func (p *rescueProvider) Account() string { return p.account.Provider.Account() }
+func (p *rescueProvider) Capabilities() []provider.Capability {
+	return p.account.Provider.Capabilities()
+}
+
+// ReportsRescueHostKeys says whether the provider reports the host keys
+// of a server's rescue system when it arms it (Robot does, Hetzner Cloud
+// does not); false for one that does not say.
+func (p *rescueProvider) ReportsRescueHostKeys(m provider.Machine) bool {
+	r, ok := p.account.Provider.(provider.RescueHostKeyReporter)
+	return ok && r.ReportsRescueHostKeys(m)
+}
+
+// RescueTakesNoKey says whether a server's rescue system takes no SSH
+// key; false for a provider that does not say.
+func (p *rescueProvider) RescueTakesNoKey(m provider.Machine) bool {
+	k, ok := p.account.Provider.(provider.KeylessRescue)
+	return ok && k.RescueTakesNoKey(m)
+}
+
+func (p *rescueProvider) RescueEnabled(ctx context.Context, m provider.Machine) (bool, error) {
+	var on bool
+	err := p.account.Do(ctx, func(ctx context.Context) error {
+		var err error
+		on, err = p.rescue.RescueEnabled(ctx, m)
+		return err
+	})
+	return on, err
+}
+
+// EnableRescue arms the rescue system. Its answer holds the password of
+// the rescue system where the provider makes one; ump's library keeps
+// none, and meshi never looks at the answer.
+func (p *rescueProvider) EnableRescue(ctx context.Context, m provider.Machine, opts provider.RescueOptions) (*provider.RescueInfo, error) {
+	var info *provider.RescueInfo
+	err := p.account.Change(ctx, func(ctx context.Context) error {
+		var err error
+		info, err = p.rescue.EnableRescue(ctx, m, opts)
+		return err
+	})
+	return info, err
+}
+
+func (p *rescueProvider) DisableRescue(ctx context.Context, m provider.Machine) error {
+	return p.account.Do(ctx, func(ctx context.Context) error { return p.rescue.DisableRescue(ctx, m) })
+}
+
+func (p *rescueProvider) PowerState(ctx context.Context, m provider.Machine) (provider.PowerState, error) {
+	state := provider.PowerUnknown
+	err := p.account.Do(ctx, func(ctx context.Context) error {
+		var err error
+		state, err = p.power.PowerState(ctx, m)
+		return err
+	})
+	return state, err
+}
+
+func (p *rescueProvider) Reboot(ctx context.Context, m provider.Machine, mode provider.RebootMode) error {
+	return p.account.Do(ctx, func(ctx context.Context) error { return p.power.Reboot(ctx, m, mode) })
+}
+
+func (p *rescueProvider) PowerOn(ctx context.Context, m provider.Machine) error {
+	return p.account.Do(ctx, func(ctx context.Context) error { return p.power.PowerOn(ctx, m) })
+}
+
+func (p *rescueProvider) PowerOff(ctx context.Context, m provider.Machine, hard bool) error {
+	return p.account.Do(ctx, func(ctx context.Context) error { return p.power.PowerOff(ctx, m, hard) })
+}

@@ -452,9 +452,10 @@ The bar runs each action on every selected host:
   `hosts.operate`, and power on a claimed host also `hosts.force`. The
   others are left out, and the message says so: `2 hosts skipped: no
   permission hosts.update in namespace team-b`.
-- `inspect`, `power-off-hard` and `reset` are not offered for several
-  hosts at once; run them from a host's page. Neither is accepting
-  hosts that are not acquired: each needs a reason of its own.
+- `inspect`, `power-off-hard`, `reset` and `acquire-rescue` are not
+  offered for several hosts at once; run them from a host's page.
+  Neither is accepting hosts that are not acquired: each needs a reason
+  of its own.
 
 [Security](security.md#operations-blast-radius-and-safety-rails) has
 the safety rails around operations.
@@ -493,6 +494,7 @@ right ask meshi for an [operation](hosts.md#operations):
 | **Reboot** | always | yes |
 | **⋮ → Power off (hard)…** | always | yes, and you type the host's object name |
 | **⋮ → Reset…** | always | yes, and you type the host's object name |
+| **⋮ → Acquire through rescue…** | with `hosts.update` too | yes, and you type the host's object name |
 
 **Acquire** and **Accept…** are in the [Acquisition
 panel](#the-panels).
@@ -507,9 +509,19 @@ panel](#the-panels).
   not its title, which may not be: the dialog says `Type the host's
   object name robot-main-2345604 to confirm`. Its button stays off
   until the name is right.
+- **Acquire through rescue…** acquires the host [through the ISP's
+  rescue system](hosts.md#acquiring-through-the-rescue-system): the
+  server restarts into it and back, and whatever runs on it stops. The
+  dialog says so, step by step, also that the account's SSH key is
+  registered at the ISP and that a rescue system someone else armed is
+  left alone. The item is off, with the reason under it, on a claimed or
+  a missing host, when the provider has no rescue system meshi can
+  start, when the account has no SSH key, when a Hetzner Cloud account
+  does not trust a rescue system's first host key, and when the server
+  has no IPv4 address.
 - On a claimed host every power action asks, and offers **Force it**.
   Without `hosts.force` in the namespace the power buttons are off and
-  say why.
+  say why, and so is the **⋮** menu.
 - The buttons are off while the host's last operation is pending or
   running (`An operation is running on this host`), and the power
   buttons when the account's provider cannot switch power. Hover over
@@ -519,10 +531,10 @@ panel](#the-panels).
   [Hosts](hosts.md#when-an-operation-is-refused) lists the reasons.
 
 The last operation shows the action and its state, who asked and when,
-how long it took and its message. An operation of several steps also
-shows where it is (`step 2 of 5: copy`, or `cleaning up, 1 of 2:
-disarm` while it cleans up) and its last progress line; no action has
-several steps yet.
+how long it took and its message. An operation of several steps, which
+an acquisition through the rescue system is, also shows where it is
+(`step 2 of 5: enter-rescue`, or `cleaning up, 1 of 2: leave-rescue`
+while it cleans up) and its last progress line.
 
 | State | Means |
 |---|---|
@@ -532,14 +544,14 @@ several steps yet.
 | `Failed` | did not go through; the message, in red, says why. |
 
 **Cancel…** on the last operation cancels it, for those who may ask for
-its action (`hosts.operate`, and `hosts.update` too for `set-rdns` and
-`accept`). It is there for a request that waits (`Pending`), and for an
-operation of several steps that runs and does not clean up. The dialog
-says what happens: a waiting request is withdrawn and nothing happens at
-the provider; an operation of several steps stops after its current step
-and runs its cleanup, which cannot be cancelled. A running operation of
-one step has no **Cancel…**: it runs to its end. A refusal of the API
-shows in the dialog ([cancelling an
+its action (`hosts.operate`, and `hosts.update` too for `set-rdns`,
+`acquire-rescue` and `accept`). It is there for a request that waits
+(`Pending`), and for an operation of several steps that runs and does
+not clean up. The dialog says what happens: a waiting request is
+withdrawn and nothing happens at the provider; an operation of several
+steps stops after its current step and runs its cleanup, which cannot be
+cancelled. A running operation of one step has no **Cancel…**: it runs
+to its end. A refusal of the API shows in the dialog ([cancelling an
 operation](hosts.md#cancelling-an-operation)).
 
 The page follows the operation as it runs, without a reload ([live
@@ -563,23 +575,25 @@ that finishes brings new provider details or hardware facts with it.
   hardware, where it gives one. Facts that are not known are left out.
   A host without facts says `No hardware facts yet` and what reads
   them. [Hosts](hosts.md#hardware-facts) explains the sources.
-- **Acquisition**: where the host's
-  [acquisition](hosts.md#acquisition) is, why, and what helps. Below it,
-  how the last acquisition went, when and who asked for it; whether the
-  host was `Available` before the account's acquisition was turned on,
-  and who accepted it and why; the memory and the disks the provider
-  names next to those the server has; and the checks, each `passed`,
-  `failed` or `not checked`, with what it found. On an account whose
-  acquisition is off it says so. **Acquire** (with `hosts.operate`, for
-  an account with inspection settings) asks for an acquisition now; on
-  a host that is `Available`, the panel says that one that finds
-  something wrong takes the host out. **Accept…** (with
+- **Acquisition**: where the host's [acquisition](hosts.md#acquisition)
+  is, why, and what helps. Below it, how the last acquisition went,
+  when, whether it went through the rescue system and who asked for it;
+  whether the host was `Available` before the account's acquisition was
+  turned on, and who accepted it and why; the memory and the disks the
+  provider names next to those the server has; and the checks, each
+  `passed`, `failed` or `not checked`, with what it found. On an account
+  whose acquisition is off it says so. **Acquire** (with
+  `hosts.operate`, for an account with inspection settings) asks for an
+  acquisition now; on a host that is `Available`, the panel says that
+  one that finds something wrong takes the host out. **Accept…** (with
   `hosts.operate` and `hosts.update`) is there for a host that waits,
   failed or is ruled out: the host then counts as acquired as it is. It
   asks for a **Note** that says why (at most 256 bytes), which the
   host's history and the audit log keep. While an acquisition runs, the
   panel says `Benihime is logged in over SSH, reads the hardware and
-  checks the disks. This takes up to three minutes.`
+  checks the disks. This takes up to three minutes.`; for one through
+  the rescue system it says that the server restarts into it and back,
+  and that this takes several minutes.
 - **Provider details**: what the provider reports beyond the listing,
   in its sections (for a Robot server its contract, features and reset
   types), with when it was read.
@@ -907,7 +921,11 @@ The SSH inspection part of both dialogs:
   and the server at that first connection gets the password. A host
   key that a first login with the key recorded counts as known, so
   check it before you add a password to an account that has a key
-  ([security](security.md#ssh-inspection)).
+  ([security](security.md#ssh-inspection)). On a Hetzner Cloud account
+  it also has meshi trust the first host key a rescue system shows,
+  which an acquisition through the rescue system needs there. With a key
+  and no password the same checkbox is there as **Trust a rescue
+  system's first host key**, for Hetzner Cloud accounts only.
 - **User** (default `root`) and **Port** (default `22`).
 - **Inspect automatically**: meshi inspects the account's hosts by
   itself, once each ([which ones](accounts.md#running-inspections)).

@@ -8,6 +8,7 @@ import type { KeyValueRow } from '../../components/KeyValueEditor';
 import type { AccountCreate, AccountInspection, Info, InspectionInput, ProviderType } from '../../api/types';
 import type { NamespaceGrant } from '../../auth/auth-context';
 import { validateLabelKey, validateLabelValue } from '../../lib/labels';
+import { rescueKeyUnreported } from '../../lib/rescue';
 
 /** The longest account name: host names append the server ID. */
 export const MAX_ACCOUNT_NAME = 40;
@@ -140,6 +141,15 @@ export function hasPassword(f: InspectionForm): boolean {
   return f.passwordMode === 'keep' || (f.passwordMode === 'set' && f.password !== '');
 }
 
+/**
+ * Whether the settings may trust a new host key: with a password, which
+ * then goes to it, and on an account whose provider reports no host key
+ * for its rescue system, where meshi's key gets in.
+ */
+export function mayTrustNewHostKey(f: InspectionForm, provider: string): boolean {
+  return hasPassword(f) || (hasKey(f) && rescueKeyUnreported(provider));
+}
+
 /** Problems of a password, as the API words them; never the password. */
 export function checkPassword(password: string): string | null {
   const bytes = new TextEncoder().encode(password).length;
@@ -178,9 +188,9 @@ export function checkInspection(f: InspectionForm): Record<string, string> {
  * The request of checked settings. A key or password kept is left out,
  * one taken away is null (the API keeps what a patch leaves out). New
  * settings leave the key out for a key meshi makes and send null for
- * none.
+ * none. provider is the account's type.
  */
-export function inspectionInput(f: InspectionForm): InspectionInput {
+export function inspectionInput(f: InspectionForm, provider: string): InspectionInput {
   const out: InspectionInput = { user: f.user.trim() || 'root', port: Number(f.port || '22'), auto: f.auto };
   if (f.keyMode === 'paste') out.sshPrivateKey = f.sshPrivateKey.trim() + '\n';
   if (f.keyMode === 'existing') out.existingSecret = f.existingSecret.trim();
@@ -188,7 +198,7 @@ export function inspectionInput(f: InspectionForm): InspectionInput {
   // The password as typed: spaces at its ends are part of it.
   if (f.passwordMode === 'set' && f.password !== '') out.password = f.password;
   if (f.passwordMode === 'remove') out.password = null;
-  if (hasPassword(f) && f.passwordToNewHostKey) out.passwordToNewHostKey = true;
+  if (mayTrustNewHostKey(f, provider) && f.passwordToNewHostKey) out.passwordToNewHostKey = true;
   return out;
 }
 
@@ -287,7 +297,7 @@ export function addFormBody(f: AddForm, type: ProviderType | undefined): Account
   } else {
     body.existingSecret = f.existingSecret.trim();
   }
-  if (f.inspection.enabled) body.inspection = inspectionInput(f.inspection);
+  if (f.inspection.enabled) body.inspection = inspectionInput(f.inspection, f.type);
   // Always as the form shows it: the server's default may change meanwhile.
   body.acquisition = { enabled: f.acquisition };
   return body;

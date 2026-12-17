@@ -323,8 +323,8 @@ namespace of the object it touches.
 | Permission | What it allows |
 |---|---|
 | `inventory.read` | read accounts, hosts, OS profiles (whole, their userdata included), the summary and the event stream of a namespace |
-| `hosts.operate` | host actions without `force`: refresh, inspect, acquire, power-on, power-off, power-off-hard, reboot, reset; set-rdns and accept with `hosts.update`; cancelling an operation, with the permissions its action needs |
-| `hosts.update` | change a host's labels, settings, price and date (`PATCH`); archive and restore a host; with `hosts.operate`, set the reverse DNS of its addresses (the action `set-rdns`) and accept a host that is not acquired (the action `accept`) |
+| `hosts.operate` | host actions without `force`: refresh, inspect, acquire, power-on, power-off, power-off-hard, reboot, reset; set-rdns, acquire-rescue and accept with `hosts.update`; cancelling an operation, with the permissions its action needs |
+| `hosts.update` | change a host's labels, settings, price and date (`PATCH`); archive and restore a host; with `hosts.operate`, set the reverse DNS of its addresses (the action `set-rdns`), acquire it through the ISP's rescue system, which restarts the server (the action `acquire-rescue`), and accept a host that is not acquired (the action `accept`) |
 | `accounts.sync` | sync an account now |
 | `hosts.force` | host actions with `force` |
 | `hosts.delete` | delete a host, an archived one too |

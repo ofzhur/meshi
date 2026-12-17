@@ -8,7 +8,7 @@ import type { Account, AccountSSH, AcquisitionRecord, HistoryEntry, HostDetail, 
 
 export const NOW = '2026-12-12T10:00:00Z';
 
-/** The step fields of an operation of one step, as the API sends them: every action today. */
+/** The step fields of an operation of one step, as the API sends them: every action but acquire-rescue. */
 export const ONE_STEP = { step: '', stepIndex: 0, stepCount: 0, progress: '', cleanup: false } as const;
 const GiB = 1024 ** 3;
 
@@ -103,6 +103,7 @@ export function acquisitionRecord(r: Partial<AcquisitionRecord> = {}): Acquisiti
     result: '',
     message: '',
     operationID: '',
+    via: '',
     by: '',
     at: null,
     checks: [],
@@ -427,6 +428,7 @@ export function accounts(): Account[] {
     inspection: null,
     acquisition: null,
     ssh: null,
+    keysAtISP: [],
     ready: true,
     synced: true,
     message: '',

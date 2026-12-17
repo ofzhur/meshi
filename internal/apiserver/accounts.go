@@ -942,6 +942,16 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 		newInspection = inspectionSpec(ii, keyName, passwordName)
 	}
 
+	newKey := ""
+	if newInspection != nil {
+		newKey = refName(newInspection.SSHKeyRef)
+	}
+	if in.Inspection.Set && (key != nil || newKey != oldKey) {
+		if err := s.checkKeyInUse(ctx, acct); err != nil {
+			return err
+		}
+	}
+
 	// Every Secret the request writes is checked before the first write:
 	// one meshi may not write refuses the request with nothing changed.
 	keyAdvice, passwordAdvice := sshKeyAdvice(acct, oldKey), sshPasswordAdvice(acct, oldPassword)
@@ -1435,6 +1445,9 @@ func (s *Server) handleNewSSHKey(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx, cancel := writeContext(r)
 	defer cancel()
+	if err := s.checkKeyInUse(ctx, acct); err != nil {
+		return err
+	}
 	secret := sshSecretName(acct.Name)
 	advice := sshKeyAdvice(acct, refName(acct.Spec.Inspection.SSHKeyRef))
 	there, err := s.managedSecretThere(ctx, acct, secret, advice)

@@ -19,6 +19,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
+	"github.com/ofzhur/ump/pkg/install"
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -147,6 +148,8 @@ func startSuite() (*testSuite, error) {
 	// set-rdns waits for Hetzner Cloud's change a short while only; set
 	// before the controllers run
 	ptrSettle, ptrPoll = 3*time.Second, 200*time.Millisecond
+	// so does acquire-rescue for a server
+	rescueWaits = install.Waits{Rescue: 100 * time.Millisecond, Down: 100 * time.Millisecond, Poll: 5 * time.Millisecond}
 	storage := httptest.NewServer(osprofiletest.New())
 	s.storage = storage
 	profiles := osprofile.New(osprofile.Options{URL: storage.URL})

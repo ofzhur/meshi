@@ -277,7 +277,12 @@ function AddAccountWizard({ onClose, namespace }: { onClose: () => void; namespa
           </section>
 
           <section aria-label="SSH inspection" className="rounded-lg border border-border p-3">
-            <InspectionFields value={form.inspection} onChange={(inspection) => set({ inspection })} errors={errors} />
+            <InspectionFields
+              provider={form.type}
+              value={form.inspection}
+              onChange={(inspection) => set({ inspection })}
+              errors={errors}
+            />
           </section>
 
           <section aria-label="Acquisition" className="rounded-lg border border-border p-3">

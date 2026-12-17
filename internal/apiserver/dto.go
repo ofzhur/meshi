@@ -303,6 +303,19 @@ type Account struct {
 	CreatedAt         time.Time          `json:"createdAt"`
 	// Acquisition is null when the account does not set it (off).
 	Acquisition *AccountAcquisition `json:"acquisition"`
+	// KeysAtISP are the public keys meshi registered at the ISP, oldest
+	// first.
+	KeysAtISP []KeyAtISP `json:"keysAtISP"`
+}
+
+// KeyAtISP is a public key meshi registered at an account's ISP for a
+// rescue boot; its fingerprints and name, not the key.
+type KeyAtISP struct {
+	FingerprintMD5 string `json:"fingerprintMD5"`
+	// FingerprintSHA256 is "" for a key that is not the account's.
+	FingerprintSHA256 string     `json:"fingerprintSHA256"`
+	Name              string     `json:"name"`
+	RegisteredAt      *time.Time `json:"registeredAt"`
 }
 
 // AccountInspection is an account's inspection settings: the name of
@@ -484,6 +497,12 @@ func NewAccount(a *v1alpha1.MeshiAccount, defaultSyncInterval time.Duration) Acc
 		Conditions:        newConditions(a.Status.Conditions),
 		CreatedAt:         a.CreationTimestamp.UTC(),
 		Acquisition:       newAccountAcquisition(a),
+		KeysAtISP:         make([]KeyAtISP, 0, len(a.Status.KeysAtISP)),
+	}
+	for _, k := range a.Status.KeysAtISP {
+		out.KeysAtISP = append(out.KeysAtISP, KeyAtISP{
+			FingerprintMD5: k.FingerprintMD5, FingerprintSHA256: k.FingerprintSHA256, Name: k.Name, RegisteredAt: timePtr(k.RegisteredAt),
+		})
 	}
 	if in := a.Spec.Inspection; in != nil {
 		out.Inspection = &AccountInspection{

@@ -20,7 +20,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ofzhur/ump/pkg/provider"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -125,6 +124,10 @@ type actionRequest struct {
 	// Params are the action's parameters (set-rdns: ip and name; accept:
 	// note); v1alpha1.CheckParams says what each action takes.
 	Params map[string]string `json:"params"`
+	// Confirm is the host's name, typed by the person who asks, for an
+	// action that needs it (ActionInfo.Confirm: acquire-rescue); the others
+	// ignore it.
+	Confirm string `json:"confirm"`
 }
 
 // OperationAnswer is the answer of POST .../actions.
@@ -621,17 +624,10 @@ func newOperationID() string {
 // a variable so that tests can give an action another permission.
 var lookupAction = v1alpha1.LookupAction
 
-// actionCapability is the provider capability an action needs; "" for
-// none (an inspection is SSH, not the provider).
-func actionCapability(action string) provider.Capability {
-	info, _ := lookupAction(action)
-	return provider.Capability(info.Capability)
-}
-
 // actionPermission is the permission an action needs besides the
 // route's hosts.operate: set-rdns changes the server's reverse DNS at
-// the ISP, and accept makes a host Available, as a change of the host
-// needs hosts.update.
+// the ISP, acquire-rescue what it boots and the keys there, and accept
+// makes a host Available, as a change of the host needs hosts.update.
 func actionPermission(action string) authz.Permission {
 	info, _ := lookupAction(action)
 	return authz.Permission(info.Permission)
@@ -648,7 +644,12 @@ func (s *Server) checkAction(ctx context.Context, h *v1alpha1.MeshiHost, in *act
 	if v1alpha1.StepsActive(h) {
 		return cleaningUp(h)
 	}
-	if v1alpha1.IsPowerAction(in.Action) && h.Spec.ConsumerRef != nil && !in.Force {
+	info, _ := lookupAction(in.Action)
+	switch {
+	case h.Spec.ConsumerRef == nil:
+	case info.Unclaimed:
+		return errConflict("%s is claimed by %s; %s never runs on a claimed host", hostRef(h.Namespace, h.Name), claimedBy(h), in.Action)
+	case v1alpha1.IsPowerAction(in.Action) && !in.Force:
 		return errConflict("%s is claimed by %s; %s needs force", hostRef(h.Namespace, h.Name), claimedBy(h), in.Action)
 	}
 	acctName := h.Spec.AccountRef.Name
@@ -674,9 +675,11 @@ func (s *Server) checkAction(ctx context.Context, h *v1alpha1.MeshiHost, in *act
 	}
 	// An account that never synced has no capabilities yet; the host
 	// controller has the last word then.
-	if need := actionCapability(in.Action); need != "" && len(acct.Status.Capabilities) > 0 && !slices.Contains(acct.Status.Capabilities, string(need)) {
-		return errInvalid("action: %s needs the %s capability, which the %s provider of %s lacks (it has: %s)",
-			in.Action, need, acct.Spec.Type, accountRef(acct.Namespace, acct.Name), strings.Join(acct.Status.Capabilities, ", "))
+	for _, need := range info.Capabilities {
+		if len(acct.Status.Capabilities) > 0 && !slices.Contains(acct.Status.Capabilities, need) {
+			return errInvalid("action: %s needs the %s capability, which the %s provider of %s lacks (it has: %s)",
+				in.Action, need, acct.Spec.Type, accountRef(acct.Namespace, acct.Name), strings.Join(acct.Status.Capabilities, ", "))
+		}
 	}
 	if acct.Spec.Paused {
 		return errConflict("%s is paused; its hosts take no operations until it is resumed", accountRef(acct.Namespace, acct.Name))
@@ -704,8 +707,8 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
 		setAuditDetails(w, map[string]string{"params": string(b)})
 	}
 	// The route needs hosts.operate whatever the action; an action may
-	// need a permission of its own too (set-rdns and accept:
-	// hosts.update), and force needs hosts.force, whatever the action and
+	// need a permission of its own too (set-rdns, acquire-rescue and
+	// accept: hosts.update), and force needs hosts.force, whatever the action and
 	// whether the host is claimed.
 	if perm := actionPermission(in.Action); perm != authz.HostsOperate {
 		if err := s.require(r, perm, ns); err != nil {
@@ -719,6 +722,9 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
 	}
 	if len(problems) > 0 {
 		return errInvalid("%s", problems.Error())
+	}
+	if info, _ := lookupAction(in.Action); info.Confirm && in.Confirm != name {
+		return errInvalid("confirm: type the host's name to confirm (%s)", name)
 	}
 	in.Params = params
 	h, err := s.getHost(r.Context(), ns, name)

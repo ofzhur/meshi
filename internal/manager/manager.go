@@ -190,6 +190,7 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 		Cache:                   isp,
 		Audit:                   rec,
 		Profiles:                profiles,
+		Dial:                    opts.dial,
 
 		MaxAutomaticOperationsPerAccount: opts.MaxAutomaticOperationsPerAccount,
 	}); err != nil {

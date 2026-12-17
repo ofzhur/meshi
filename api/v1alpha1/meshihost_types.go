@@ -459,6 +459,10 @@ const (
 	// the health of its disks and compares them with what the provider
 	// says.
 	ActionAcquire = "acquire"
+	// ActionAcquireRescue reads the same in the provider's rescue system:
+	// it restarts the server into it, and from its disks again
+	// afterwards.
+	ActionAcquireRescue = "acquire-rescue"
 	// ActionAccept makes a host that waits for its acquisition, or that
 	// failed it, Available as it is (parameter note).
 	ActionAccept = "accept"
@@ -466,7 +470,7 @@ const (
 
 // Actions are every operation action, in display order. LookupAction
 // says what each needs and takes.
-var Actions = []string{ActionRefresh, ActionInspect, ActionAcquire, ActionAccept, ActionPowerOn, ActionPowerOff, ActionPowerOffHard, ActionReboot, ActionReset, ActionSetRDNS}
+var Actions = []string{ActionRefresh, ActionInspect, ActionAcquire, ActionAcquireRescue, ActionAccept, ActionPowerOn, ActionPowerOff, ActionPowerOffHard, ActionReboot, ActionReset, ActionSetRDNS}
 
 // PowerActions are the actions that change a host's power.
 var PowerActions = []string{ActionPowerOn, ActionPowerOff, ActionPowerOffHard, ActionReboot, ActionReset}
@@ -487,8 +491,8 @@ const (
 type OperationStatus struct {
 	// ID is the operation request's ID.
 	ID string `json:"id"`
-	// Action is one of refresh, inspect, acquire, accept, power-on,
-	// power-off, power-off-hard, reboot, reset, set-rdns.
+	// Action is one of refresh, inspect, acquire, acquire-rescue, accept,
+	// power-on, power-off, power-off-hard, reboot, reset, set-rdns.
 	Action string `json:"action"`
 	// State is Pending, Running, Succeeded or Failed.
 	State OperationState `json:"state"`

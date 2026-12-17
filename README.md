@@ -48,7 +48,8 @@ will never join one: see the [quick start](#quick-start).
 - **Looks before it says `Available`.** With an account's acquisition
   on, meshi logs in to each new server, checks its disks and its memory
   against what the provider says, and keeps the host out until it
-  passes or somebody accepts it.
+  passes or somebody accepts it. A server it cannot log in to it looks
+  at in the ISP's rescue system, when somebody asks for that.
 - **Operates hosts.** Refresh, inspect, acquire, power on, power off,
   reboot, reset and set the reverse DNS of a server's addresses, from
   the UI, the API or a `kubectl annotate`. Every operation is recorded

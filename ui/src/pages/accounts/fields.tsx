@@ -8,8 +8,9 @@ import type { ProviderField } from '../../api/types';
 import { Badge } from '../../components/ui/Badge';
 import { fieldAria } from '../../components/ui/field';
 import { Checkbox, Field, Input, Select, Textarea } from '../../components/ui/form';
+import { rescueKeyUnreported } from '../../lib/rescue';
 import { cn } from '../../lib/util';
-import { hasPassword, type InspectionForm } from './accountForm';
+import { hasPassword, mayTrustNewHostKey, type InspectionForm } from './accountForm';
 
 /** A password input with a show/hide toggle. */
 /** ump writes help texts in lower case for its CLI; the form shows them as sentences. */
@@ -150,14 +151,18 @@ export function RadioRow<T extends string>({
 /**
  * SSH inspection settings: a key (one meshi makes for new settings,
  * pasted, an existing Secret, kept, or none), a password (write-only: set, kept, replaced or removed), the
- * opt-in to send it to a new host key, user, port, auto.
+ * opt-in to send it to a new host key, which also trusts the first host
+ * key of a Hetzner Cloud rescue system, user, port, auto. provider is the
+ * account's type.
  */
 export function InspectionFields({
+  provider,
   value,
   onChange,
   errors,
   showToggle = true,
 }: {
+  provider: string;
   value: InspectionForm;
   onChange: (v: InspectionForm) => void;
   errors: Record<string, string>;
@@ -290,7 +295,7 @@ export function InspectionFields({
                 meshi logs in without a password from then on; a password Secret meshi made for the account is deleted.
               </p>
             )}
-            {hasPassword(value) && (
+            {mayTrustNewHostKey(value, provider) && (
               <div className="flex items-start gap-2 text-sm">
                 <Checkbox
                   id={`${id}-newhostkey`}
@@ -301,7 +306,7 @@ export function InspectionFields({
                 />
                 <div>
                   <label htmlFor={`${id}-newhostkey`} className="cursor-pointer">
-                    Send the password to a new host key
+                    {hasPassword(value) ? 'Send the password to a new host key' : "Trust a rescue system's first host key"}
                   </label>
                   <p
                     id={`${id}-newhostkey-warning`}
@@ -309,9 +314,20 @@ export function InspectionFields({
                   >
                     <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
                     <span>
-                      Off, meshi sends the password only to a server whose SSH host key an inspection or acquisition has
-                      recorded. On, it also trusts the first host key a new server presents: someone between meshi and the
-                      server at that first connection gets the password.
+                      {hasPassword(value) && (
+                        <>
+                          Off, meshi sends the password only to a server whose SSH host key an inspection or acquisition has
+                          recorded. On, it also trusts the first host key a new server presents: someone between meshi and the
+                          server at that first connection gets the password.
+                        </>
+                      )}
+                      {rescueKeyUnreported(provider) && (
+                        <span className={cn(hasPassword(value) && 'mt-1 block')}>
+                          Hetzner Cloud reports no host key for its rescue system. On, meshi trusts the first one it shows, so
+                          that a host can be acquired through it: someone in between at that connection can pass for the
+                          server. meshi logs in there with the key only and sends no password.
+                        </span>
+                      )}
                     </span>
                   </p>
                 </div>

@@ -10,12 +10,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/ofzhur/ump/pkg/install/installtest"
 	"golang.org/x/crypto/ssh"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -31,7 +34,9 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/session"
 	"github.com/ofzhur/meshi/internal/auth/session/ulid"
 	"github.com/ofzhur/meshi/internal/fakehetzner"
+	"github.com/ofzhur/meshi/internal/inspect"
 	"github.com/ofzhur/meshi/internal/inspect/inspecttest"
+	"github.com/ofzhur/meshi/internal/manager"
 	"github.com/ofzhur/meshi/internal/secrets"
 )
 
@@ -441,6 +446,33 @@ func TestLeakSSHPassword(t *testing.T) {
 	}
 }
 
+// plantKey reads the private key meshi made back from the Secret name in
+// the first inventory namespace and registers it, the whole PEM, its
+// base64 body and each line of it, and the base64 of the whole PEM (a
+// []byte in a log line or in JSON), as values that must not leak; it
+// returns the public half.
+func (in *installation) plantKey(label, name string) ssh.PublicKey {
+	in.t.Helper()
+	var sec corev1.Secret
+	if err := testClient.Get(context.Background(), client.ObjectKey{Namespace: in.inv[0], Name: name}, &sec); err != nil {
+		in.t.Fatal(err)
+	}
+	priv := string(sec.Data[v1alpha1.SSHPrivateKey])
+	var body []string
+	for _, l := range strings.Split(priv, "\n") {
+		if l != "" && !strings.HasPrefix(l, "-----") {
+			body = append(body, l)
+		}
+	}
+	whole := []string{priv, strings.Join(body, ""), base64.StdEncoding.EncodeToString([]byte(priv)), base64.RawStdEncoding.EncodeToString([]byte(priv))}
+	in.secret(label, append(whole, body...)...)
+	signer, err := ssh.ParsePrivateKey([]byte(priv))
+	if err != nil {
+		in.t.Fatalf("the generated key does not parse: %v", err)
+	}
+	return signer.PublicKey()
+}
+
 // TestLeakGeneratedKey has meshi make an account's key through the API,
 // reads its private half back from the Secret, and inspects a host with
 // it; then asks for a new key, which the server refuses until it holds
@@ -470,30 +502,9 @@ func TestLeakGeneratedKey(t *testing.T) {
 	account := "/api/v1/accounts/" + inv + "/key-cloud"
 	host := "/api/v1/hosts/" + inv + "/" + v1alpha1.HostName("key-cloud", "52000041")
 
-	// plant reads the private key back from the Secret and registers it,
-	// the whole PEM, its base64 body and each line of it, and the base64
-	// of the whole PEM (a []byte in a log line or in JSON), as values
-	// that must not leak; it returns the public half.
 	plant := func(label string) ssh.PublicKey {
 		t.Helper()
-		var sec corev1.Secret
-		if err := testClient.Get(ctx, client.ObjectKey{Namespace: inv, Name: "key-cloud-ssh"}, &sec); err != nil {
-			t.Fatal(err)
-		}
-		priv := string(sec.Data[v1alpha1.SSHPrivateKey])
-		var body []string
-		for _, l := range strings.Split(priv, "\n") {
-			if l != "" && !strings.HasPrefix(l, "-----") {
-				body = append(body, l)
-			}
-		}
-		whole := []string{priv, strings.Join(body, ""), base64.StdEncoding.EncodeToString([]byte(priv)), base64.RawStdEncoding.EncodeToString([]byte(priv))}
-		in.secret(label, append(whole, body...)...)
-		signer, err := ssh.ParsePrivateKey([]byte(priv))
-		if err != nil {
-			t.Fatalf("the generated key does not parse: %v", err)
-		}
-		return signer.PublicKey()
+		return in.plantKey(label, "key-cloud-ssh")
 	}
 	// shown is the public key an answer shows.
 	shown := func(got *answer) string {
@@ -704,5 +715,112 @@ func TestLeakAcquisition(t *testing.T) {
 	}
 	in.waitEvent("operation.failed of an acquire", func(e audit.Event) bool {
 		return e.Event == audit.OperationFailed && e.Details["action"] == "acquire"
+	})
+}
+
+// TestLeakAcquireRescue acquires a Hetzner Cloud server through its rescue
+// system with a key meshi made, once with success and once where the
+// script fails. Hetzner Cloud answers the arming of a rescue system with
+// its root password: the installation's leak check then searches the logs,
+// the audit logs, the API's answers, the events, the account and the host
+// (its conditions, checkpoints, last operation and history) for both
+// passwords and the private key.
+func TestLeakAcquireRescue(t *testing.T) {
+	needEnv(t)
+	t.Parallel()
+	in := newInstallation(t, "leak-rescue")
+	inv := in.inv[0]
+
+	const id, address = 52000061, "198.51.100.61"
+	token := in.sentinel("cloud token", "cloud-token")
+	cloud := fakehetzner.NewCloud(token, []fakehetzner.CloudServer{{
+		ID: id, Name: "rescue", Type: "cx22", Location: "nbg1", IPv4: address, Image: "debian-12",
+	}})
+	cloud.SetActionDuration(0)
+	var broken atomic.Bool
+	srv, err := installtest.Start(installtest.Options{
+		Address: address, BootTime: 20 * time.Millisecond,
+		Exec: func(c *installtest.Command) (int, bool) {
+			if c.Line != inspect.AcquireCommand {
+				return 0, false
+			}
+			_, _ = io.Copy(io.Discard, c.Stdin)
+			if broken.Load() {
+				_, _ = io.WriteString(c.Stderr, "sh: not found\n")
+				return 127, true
+			}
+			_, _ = io.WriteString(c.Stdout, inspecttest.AcquireCloudVM)
+			return 0, true
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+	if err := cloud.SetMachine(id, srv); err != nil {
+		t.Fatal(err)
+	}
+	// before the leak check, which a cleanup registered earlier runs
+	t.Cleanup(func() { in.secret("root password of a rescue system", cloud.RescuePasswords()...) })
+	in.fakeCloudWith(cloud)
+	a := in.startReplica("a", func(o *manager.Options) {
+		*o = o.WithTesting(manager.Testing{
+			SkipNameValidation: true, AuthConfigInterval: 100 * time.Millisecond, PasswordHash: cheapHash, Dial: srv.Dial,
+		})
+	})
+	account := "/api/v1/accounts/" + inv + "/rescue-cloud"
+	name := v1alpha1.HostName("rescue-cloud", fmt.Sprint(id))
+	host := "/api/v1/hosts/" + inv + "/" + name
+
+	expect(t, in.bearer(a, in.adminToken, http.MethodPost, "/api/v1/accounts", map[string]any{
+		"namespace": inv, "name": "rescue-cloud", "type": "hetzner-cloud", "credentials": map[string]string{"token": token},
+		"inspection": map[string]any{"passwordToNewHostKey": true},
+		// the host is Available without a login
+		"acquisition": map[string]any{"enabled": false},
+	}), http.StatusCreated)
+	in.plantKey("generated private key", "rescue-cloud-ssh")
+
+	acquire := func(want string) {
+		t.Helper()
+		var op struct{ Operation struct{ ID string } }
+		// refused until the host is listed and its first refresh is done
+		eventually(t, "the acquisition asked for", 30*time.Second, func() error {
+			got := in.bearer(a, in.adminToken, http.MethodPost, host+"/actions", map[string]string{"action": "acquire-rescue", "confirm": name})
+			if got.code != http.StatusAccepted {
+				return fmt.Errorf("%v", got)
+			}
+			got.decode(t, &op)
+			return nil
+		})
+		// meshi looks at the server every few seconds
+		eventually(t, "the acquisition "+op.Operation.ID, 5*time.Minute, func() error {
+			var h struct {
+				LastOperation struct{ ID, State, Step, Message string }
+			}
+			in.bearer(a, in.adminToken, http.MethodGet, host, nil).decode(t, &h)
+			if h.LastOperation.ID != op.Operation.ID || (h.LastOperation.State != "Succeeded" && h.LastOperation.State != "Failed") {
+				return fmt.Errorf("last operation %+v", h.LastOperation)
+			}
+			if h.LastOperation.State != want {
+				t.Errorf("acquisition %s, want %s: %s", h.LastOperation.State, want, in.mask(h.LastOperation.Message))
+			}
+			return nil
+		})
+	}
+	acquire("Succeeded")
+	broken.Store(true)
+	acquire("Failed")
+
+	if got := cloud.RescuePasswords(); len(got) != 2 {
+		t.Errorf("the fake Cloud gave %d rescue passwords, want one for each acquisition", len(got))
+	}
+	if got := srv.System(); got != installtest.SystemRunning || srv.Armed() {
+		t.Errorf("the server runs %s, its rescue system armed: %v", got, srv.Armed())
+	}
+	for _, path := range []string{account, "/api/v1/accounts", host, "/api/v1/hosts", "/api/v1/summary"} {
+		expect(t, in.bearer(a, in.adminToken, http.MethodGet, path, nil), http.StatusOK)
+	}
+	in.waitEvent("operation.failed of an acquire-rescue", func(e audit.Event) bool {
+		return e.Event == audit.OperationFailed && e.Details["action"] == "acquire-rescue"
 	})
 }

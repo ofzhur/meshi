@@ -332,7 +332,7 @@ func TestAcquireWrites(t *testing.T) {
 			op.RequestedBy = by
 			g.changeHost(101, func(h *v1alpha1.MeshiHost) { h.Annotations[v1alpha1.AnnotationOperation] = op.String() })
 			g.setHost(101, func(h *v1alpha1.MeshiHost) {
-				startAcquisition(h, g.clock.Now())
+				startAcquisition(h, v1alpha1.ActionAcquire, g.clock.Now())
 				h.Status.LastOperation = operationStatus(&op, v1alpha1.OperationRunning, "", ptrTime(g.clock.Now()), nil)
 			})
 			g.want(101, v1alpha1.HostPending, v1alpha1.AcquiredInProgress)
@@ -468,7 +468,7 @@ func TestAcquireKeyRefused(t *testing.T) {
 	g.run(101)
 	fingerprint := sshFingerprint(mine)
 	want := "the server does not hold the account's key " + fingerprint +
-		": add the account's public key (on the account's card) to inspector's authorized_keys, or accept the host"
+		": add the account's public key (on the account's card) to inspector's authorized_keys, acquire it through the rescue system, or accept the host"
 	h := g.want(101, v1alpha1.HostPending, v1alpha1.AcquiredFailed, want)
 	if h.Status.LastOperation.Message != want || h.Status.Acquisition.Message != want {
 		t.Errorf("last operation %+v, record %+v", h.Status.LastOperation, h.Status.Acquisition)

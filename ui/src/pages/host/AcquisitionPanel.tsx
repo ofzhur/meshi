@@ -20,7 +20,7 @@ import {
   CHECK_RESULT,
   checkLabel,
   isAcceptable,
-  isNotAcquired,
+  mayBeRuledOut,
 } from '../../lib/acquisition';
 import { formatMemory, summarizeDisks } from '../../lib/format';
 import { hostTitle } from '../../lib/host';
@@ -40,6 +40,10 @@ const STATE_HELP: Record<AcquisitionState, string> = {
   notRequired: "The account's acquisition is off: its hosts are Available once their details were read.",
 };
 
+/** What inProgress means for an acquisition through the rescue system. */
+const RESCUE_HELP =
+  "meshi restarts the server into the ISP's rescue system, where Benihime reads the hardware and checks the disks, and starts it from its disks again. This takes several minutes.";
+
 const RESULT_LABEL: Record<AcquisitionRecord['result'], string> = {
   Acquired: 'acquired',
   RuledOut: 'ruled out',
@@ -58,6 +62,8 @@ export function AcquisitionPanel({ host, canOperate, canUpdate }: { host: HostDe
   const record = host.acquisitionRecord;
   const known: AcquisitionState = state || 'notRequired';
   const running = state === 'inProgress';
+  const op = host.lastOperation;
+  const throughRescue = running && op?.action === 'acquire-rescue' && isOperationActive(op.state);
   return (
     <Panel
       title="Acquisition"
@@ -78,7 +84,7 @@ export function AcquisitionPanel({ host, canOperate, canUpdate }: { host: HostDe
                 {message}
               </p>
             )}
-            <p className="text-muted">{STATE_HELP[known]}</p>
+            <p className="text-muted">{throughRescue ? RESCUE_HELP : STATE_HELP[known]}</p>
           </div>
         </div>
         {record && <Decisions record={record} />}
@@ -99,6 +105,7 @@ function Decisions({ record }: { record: AcquisitionRecord }) {
       value: (
         <span data-testid="last-acquisition">
           {RESULT_LABEL[record.result]} <RelativeTime time={record.at} />
+          {record.via === 'rescue' && ', through the rescue system'}
           {record.by && `, asked by ${record.by}`}
           {record.message && <span className="block text-xs break-words text-muted">{record.message}</span>}
         </span>
@@ -211,8 +218,7 @@ function AcquisitionActions({ host, canOperate, canUpdate }: { host: HostDetail;
   const canAccept = canOperate && canUpdate && !archived && isAcceptable(state);
   if (!canAcquire && !canAccept && !accepting) return null;
   const busyReason = isOperationActive(host.lastOperation?.state) ? 'An operation is running on this host' : undefined;
-  // With the account's acquisition off an acquire only records what it finds.
-  const mayRuleOut = canAcquire && state !== '' && state !== 'notRequired' && !isNotAcquired(state);
+  const mayRuleOut = canAcquire && mayBeRuledOut(state);
   return (
     <div>
       <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Acquisition actions">

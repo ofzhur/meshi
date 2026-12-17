@@ -332,7 +332,11 @@ Things to know:
   recorded, unless `passwordToNewHostKey: true`, which hands it to
   whoever answers first; a key recorded by a first login with the key is
   only as good as that login ([SSH
-  inspection](accounts.md#a-password-instead-of-a-key-or-as-well)).
+  inspection](accounts.md#a-password-instead-of-a-key-or-as-well)). On
+  an account of type `hetzner-cloud` the same setting trusts the first
+  host key a rescue system shows: [acquiring a host through the rescue
+  system](hosts.md#acquiring-through-the-rescue-system) needs it, also
+  without a password.
   meshi refuses a password Secret that an account names as its
   credentials.
 - **The key is a Secret of your own.** meshi makes no key for an

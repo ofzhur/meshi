@@ -31,7 +31,26 @@ const (
 const (
 	CapabilityDescribe   = "describe"
 	CapabilityPower      = "power"
+	CapabilityRescue     = "rescue"
 	CapabilityReverseDNS = "rdns"
+)
+
+// The steps of acquire-rescue, in order; StepLeaveRescue and
+// StepBootBack are its cleanup steps too.
+const (
+	// StepCheck reads the account's key and the server's power, and
+	// refuses what cannot work before anything is armed.
+	StepCheck = "check"
+	// StepEnterRescue arms the provider's rescue system, resets the
+	// server into it and waits until it lets meshi in.
+	StepEnterRescue = "enter-rescue"
+	// StepCollect reads the hardware in the rescue system.
+	StepCollect = "collect"
+	// StepLeaveRescue disarms the rescue system where it is still armed.
+	StepLeaveRescue = "leave-rescue"
+	// StepBootBack starts the server from its disks again, or switches it
+	// off again.
+	StepBootBack = "boot-back"
 )
 
 // The parameters of set-rdns.
@@ -124,9 +143,18 @@ type ActionInfo struct {
 	// actions route needs hosts.operate whatever the action; an action
 	// with another permission needs that one too.
 	Permission string
-	// Capability is the provider capability the action needs; "" for
-	// none (an inspection logs in over SSH).
-	Capability string
+	// Capabilities are the provider capabilities the action needs, each
+	// of them; none for an action that asks the provider nothing (an
+	// inspection logs in over SSH).
+	Capabilities []string
+	// Confirm says that a request of meshi's API must name the host
+	// (confirm, the host's object name): the action interrupts whatever
+	// runs on the server. A request written as an annotation skips it, as
+	// it skips the API's permissions.
+	Confirm bool
+	// Unclaimed says that the action never runs on a claimed host,
+	// whatever the request's force says.
+	Unclaimed bool
 	// Params are the parameters it takes; none when empty.
 	Params []ActionParam
 	// Steps are the action's forward steps, in order; at least one. An
@@ -154,24 +182,45 @@ type ActionInfo struct {
 // power call waits for the provider's action to finish), inspect the 60
 // seconds an inspection may take (internal/inspect's Timeout), acquire
 // the 3 minutes of an acquisition (its AcquireTimeout); accept only
-// writes the host's status.
+// writes the host's status. acquire-rescue has several steps: one run of
+// enter-rescue waits for the server for a part of its limit and looks
+// again later, and collect has an acquisition's 3 minutes and the time
+// the connection takes.
 var actionTable = map[string]ActionInfo{
-	ActionRefresh:      {Permission: PermissionHostsOperate, Capability: CapabilityDescribe, Steps: oneStep(ActionRefresh, 10*time.Minute)},
+	ActionRefresh:      {Permission: PermissionHostsOperate, Capabilities: []string{CapabilityDescribe}, Steps: oneStep(ActionRefresh, 10*time.Minute)},
 	ActionInspect:      {Permission: PermissionHostsOperate, Steps: oneStep(ActionInspect, 60*time.Second)},
 	ActionAcquire:      {Permission: PermissionHostsOperate, Steps: oneStep(ActionAcquire, 3*time.Minute), Queued: true},
-	ActionPowerOn:      {Permission: PermissionHostsOperate, Capability: CapabilityPower, Steps: oneStep(ActionPowerOn, 10*time.Minute)},
-	ActionPowerOff:     {Permission: PermissionHostsOperate, Capability: CapabilityPower, Steps: oneStep(ActionPowerOff, 10*time.Minute)},
-	ActionPowerOffHard: {Permission: PermissionHostsOperate, Capability: CapabilityPower, Steps: oneStep(ActionPowerOffHard, 10*time.Minute)},
-	ActionReboot:       {Permission: PermissionHostsOperate, Capability: CapabilityPower, Steps: oneStep(ActionReboot, 10*time.Minute)},
-	ActionReset:        {Permission: PermissionHostsOperate, Capability: CapabilityPower, Steps: oneStep(ActionReset, 10*time.Minute)},
+	ActionPowerOn:      {Permission: PermissionHostsOperate, Capabilities: []string{CapabilityPower}, Steps: oneStep(ActionPowerOn, 10*time.Minute)},
+	ActionPowerOff:     {Permission: PermissionHostsOperate, Capabilities: []string{CapabilityPower}, Steps: oneStep(ActionPowerOff, 10*time.Minute)},
+	ActionPowerOffHard: {Permission: PermissionHostsOperate, Capabilities: []string{CapabilityPower}, Steps: oneStep(ActionPowerOffHard, 10*time.Minute)},
+	ActionReboot:       {Permission: PermissionHostsOperate, Capabilities: []string{CapabilityPower}, Steps: oneStep(ActionReboot, 10*time.Minute)},
+	ActionReset:        {Permission: PermissionHostsOperate, Capabilities: []string{CapabilityPower}, Steps: oneStep(ActionReset, 10*time.Minute)},
 	ActionAccept: {
 		Permission: PermissionHostsUpdate,
 		Params:     []ActionParam{{Name: ParamNote, Required: true, Check: CheckAcquisitionNote}},
 		Steps:      oneStep(ActionAccept, time.Minute),
 	},
+	ActionAcquireRescue: {
+		Permission:   PermissionHostsUpdate,
+		Capabilities: []string{CapabilityRescue, CapabilityPower},
+		Confirm:      true,
+		Unclaimed:    true,
+		Steps: []ActionStep{
+			{Name: StepCheck, Limit: time.Minute},
+			{Name: StepEnterRescue, Limit: 4 * time.Minute},
+			{Name: StepCollect, Limit: 3*time.Minute + 15*time.Second},
+			{Name: StepLeaveRescue, Limit: time.Minute},
+			{Name: StepBootBack, Limit: 2 * time.Minute},
+		},
+		CleanupSteps: []ActionStep{
+			{Name: StepLeaveRescue, Limit: time.Minute},
+			{Name: StepBootBack, Limit: 2 * time.Minute},
+		},
+		Deadline: 30 * time.Minute,
+	},
 	ActionSetRDNS: {
-		Permission: PermissionHostsUpdate,
-		Capability: CapabilityReverseDNS,
+		Permission:   PermissionHostsUpdate,
+		Capabilities: []string{CapabilityReverseDNS},
 		Params: []ActionParam{
 			{Name: ParamIP, Required: true, Check: CheckAddress},
 			{Name: ParamName, Required: true, Check: CheckPTRName},
@@ -192,6 +241,7 @@ func LookupAction(action string) (ActionInfo, bool) {
 	if !ok {
 		return ActionInfo{}, false
 	}
+	info.Capabilities = slices.Clone(info.Capabilities)
 	info.Params = slices.Clone(info.Params)
 	info.Steps = slices.Clone(info.Steps)
 	info.CleanupSteps = slices.Clone(info.CleanupSteps)

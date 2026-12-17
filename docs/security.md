@@ -20,6 +20,7 @@ sign-in; this page has what protects it. To report a vulnerability, see
 |---|---|
 | ISP credentials (Robot web service users, Cloud API tokens) in Secrets | meshi's ServiceAccount reads them; anyone who can read Secrets in the account's namespace; anyone who may create or update `meshiaccounts` there could name a Secret with a `password` key as an account's SSH password, which meshi sends in clear to the servers it inspects: meshi refuses a Secret that an account of the namespace names as its credentials ([rights on meshi's objects](#what-rights-on-meshis-objects-mean)) |
 | Power operations on every server of every account | whoever holds `hosts.operate` in the host's namespace (`hosts.force` for claimed hosts); the shared `admin` token; anyone who may patch `MeshiHost` objects |
+| A server's boot into the ISP's rescue system and back (`acquire-rescue`), which stops what runs on it | whoever holds `hosts.operate` and `hosts.update` in the host's namespace; the shared `admin` token; anyone who may patch `MeshiHost` objects |
 | The reverse DNS entries of every server's addresses at the ISP | whoever holds `hosts.operate` and `hosts.update` in the host's namespace; the shared `admin` token; anyone who may patch `MeshiHost` objects |
 | SSH keys and passwords for inspection, which log in to the servers | meshi's ServiceAccount; anyone who can read Secrets in the account's namespace; for a password, also whoever runs the server an inspection reaches: anyone who may patch `meshihosts/status` and request an inspection can set a host's IPv4 address and recorded host key to a server of their own and receive the password ([SSH inspection](#ssh-inspection)) |
 | The inventory: addresses, prices, hardware with serial numbers, contract details | whoever holds `inventory.read` in the namespace; both shared tokens; anyone who may read `MeshiHost` objects |
@@ -177,7 +178,7 @@ namespace ([Role bindings](authentication.md#role-bindings)).
 |---|---|
 | `inventory.read` | read hosts, accounts (without credentials), OS profiles (whole, their userdata included), the summary and the event stream |
 | `hosts.operate` | host actions without `force`: refresh, inspect, acquire, power operations; every action needs it |
-| `hosts.update` | change a host: labels, settings, its price and date; archive and restore it; with `hosts.operate`, set the reverse DNS of its addresses (`set-rdns`) and accept a host that is not acquired (`accept`) |
+| `hosts.update` | change a host: labels, settings, its price and date; archive and restore it; with `hosts.operate`, set the reverse DNS of its addresses (`set-rdns`), acquire it through the ISP's rescue system, which restarts the server (`acquire-rescue`), and accept a host that is not acquired (`accept`) |
 | `accounts.sync` | start an account's sync |
 | `hosts.force` | operations on hosts a cluster machine has claimed (with `hosts.operate`) |
 | `hosts.delete` | delete hosts, archived ones too |
@@ -747,10 +748,10 @@ such:
 |---|---|
 | `get`, `list` `meshihosts`, `meshiaccounts` | read the inventory and the accounts' settings (not their credentials) |
 | `get`, `list` `meshiosprofiles` | read the OS profiles of your own whole, their scripts included |
-| `patch`, `update` `meshihosts` | request any operation by annotating a host, power operations on claimed hosts included (with `force`) and `set-rdns`, past meshi's own permissions; archive a host, which takes it out of the counts and out of its account's ownership |
-| `patch` `meshihosts/status` | set or clear a host's address and recorded SSH host key: the next inspection or acquisition goes to the server and key they choose, and for an account with a password it sends that server the password, without `passwordToNewHostKey`; set the condition `Acquired`, and so make a host `Available` that meshi ruled out |
+| `patch`, `update` `meshihosts` | request any operation by annotating a host, power operations on claimed hosts included (with `force`), `set-rdns` and `acquire-rescue` (not on a claimed host), past meshi's own permissions and without the host's name to confirm; archive a host, which takes it out of the counts and out of its account's ownership |
+| `patch` `meshihosts/status` | set or clear a host's address and recorded SSH host key: the next inspection or acquisition goes to the server and key they choose, and for an account with a password it sends that server the password, without `passwordToNewHostKey`; set the condition `Acquired`, and so make a host `Available` that meshi ruled out; write an operation under way (`status.lastOperation`), whose cleanup meshi then runs: so they can have meshi reset a server or switch it off, a claimed one too, without a request and past meshi's own permissions |
 | `patch` `meshiaccounts/status` | set an account's `status.ssh` to a public key of their own: the card and the API show it as the account's key until the account controller reads the key again (at the account's next reconcile; a paused account's only when it is changed or resumed). The API works the fingerprints out of that key itself, shows only a single key, and never marks one made by meshi that the account's annotation does not name, so the fingerprint shown is that of their key. Whoever puts that key into `authorized_keys` lets them in; [check a key against its Secret](accounts.md#2-authorize-it-on-the-servers) before you do. |
-| `create`, `update` `meshiaccounts` | make meshi read any Secret of the namespace by name (except meshi's own), use it as ISP credentials or as an SSH key or password, and inspect servers with it: as `passwordRef`, any Secret with a `password` key, whose value meshi sends in clear to the servers the account inspects (meshi refuses one that an account of the namespace names as its credentials); let the password go to servers whose host key meshi has not recorded (`passwordToNewHostKey`); turn acquisition on, which has meshi log in to every new host by itself, or off, which makes every host that waits or is ruled out `Available` |
+| `create`, `update` `meshiaccounts` | make meshi read any Secret of the namespace by name (except meshi's own), use it as ISP credentials or as an SSH key or password, and inspect servers with it: as `passwordRef`, any Secret with a `password` key, whose value meshi sends in clear to the servers the account inspects (meshi refuses one that an account of the namespace names as its credentials); let the password go to servers whose host key meshi has not recorded, and trust the first host key of a Hetzner Cloud rescue system (`passwordToNewHostKey`); turn acquisition on, which has meshi log in to every new host by itself, or off, which makes every host that waits or is ruled out `Available` |
 | `create`, `update` `secrets` in an account's namespace | change where meshi sends that account's requests ([the `url` setting](#the-url-setting-and-outbound-requests)) |
 | `delete` `meshiaccounts` | remove an account and all its hosts from the inventory |
 | `create`, `update` `meshiosprofiles` | write OS profiles for the hosts of the namespace: users with sudo, their keys, and scripts that run as root before the first boot. meshi installs none yet; give this right only to people who may log in to the namespace's servers as root |
@@ -831,10 +832,11 @@ records the person.
   Secrets you create are never changed or deleted by meshi.
 - **Least privilege at the ISP.** For Hetzner Cloud accounts that only
   need the inventory, use a token with Read permission: power
-  operations and reverse DNS changes (`set-rdns`) through meshi are
-  then impossible, whatever happens to meshi. A Robot web service user
-  has the rights of the web service, resets and reverse DNS entries
-  included. See [ISP accounts](accounts.md).
+  operations, rescue boots (`acquire-rescue`) and reverse DNS changes
+  (`set-rdns`) through meshi are then impossible, whatever happens to
+  meshi. A Robot web service user has the rights of the web service,
+  resets, the rescue system and reverse DNS entries included. See [ISP
+  accounts](accounts.md).
 - **TOTP seeds** are stored as they are, since meshi needs them to check
   codes; passwords and recovery codes only as hashes. Encryption at rest
   for Secrets ([above](#what-meshis-serviceaccount-may-do)) protects the
@@ -979,6 +981,31 @@ clear or set it, and with the host's address, point the next
 inspection at a server of their own, which receives the account's
 password; keep that right with meshi's administrators.
 
+**The rescue system's host key.** For an
+[`acquire-rescue`](hosts.md#acquiring-through-the-rescue-system) meshi
+logs in to the ISP's rescue system, as `root` on port 22, with the
+account's key only. That system makes a new host key at each boot, so a
+recorded one does not prove it. Hetzner Robot reports the fingerprints of the
+host keys when the rescue system is armed, and meshi lets no other key
+in. Hetzner Cloud reports none: there the operation is refused, before
+anything is armed, unless the account has `passwordToNewHostKey` on.
+With it, meshi trusts the first host key the rescue system shows and
+holds the rest of the operation to it. It does not trust a server that
+also shows the recorded key: that one started from its own disks, and
+meshi runs nothing there. Without a recorded key, a server that started
+from its disks and lets the account's key in as `root` passes for the
+rescue system: meshi only reads there too, and cuts its power at the end
+where it was off before. Someone between meshi and the
+server at that moment can then answer in the server's place. They get no
+password and no private key, but they can make up the hardware and the
+health of the disks that meshi records, and so make a host `Available`.
+The key is in the operation's checkpoint only; the recorded key of the
+server's own system stays as it is.
+
+**The rescue system's password.** Hetzner Cloud answers the request that
+arms its rescue system with a root password. meshi neither uses nor
+keeps it: it is in no object, no event and no log.
+
 **Passwords: the first connection.** For an account with a key only,
 someone between meshi and the server at the first connection learns
 nothing they can use elsewhere: the key never leaves meshi. With a
@@ -1121,22 +1148,29 @@ those who may know them.
 
 ## Operations: blast radius and safety rails
 
-`power-off`, `power-off-hard`, `reboot` and `reset` on a production
-server are an outage of that server. Bulk actions in the UI can do this
-to many hosts at once. meshi's safety rails:
+`power-off`, `power-off-hard`, `reboot`, `reset` and `acquire-rescue`,
+which resets the server twice, are an outage of a production server.
+Bulk actions in the UI can switch or reboot many hosts at once; they do
+not offer `power-off-hard`, `reset` and `acquire-rescue`. meshi's safety
+rails:
 
 - **Nothing destructive by itself.** A sync never switches power;
   servers that vanish from a listing become `Missing`, they are not
-  deleted; inspections and acquisitions only read.
+  deleted; inspections and the acquisitions meshi asks for only read.
+  meshi boots no server into a rescue system unless somebody asked for
+  that operation on that host.
 - **Claimed hosts need `force`.** A power operation on a host that a
   cluster machine holds is refused unless the request says `force`: the
   API answers `409`, and a request by annotation fails without
   touching the server. `force` needs the permission `hosts.force`,
-  which only `admin` holds.
+  which only `admin` holds. An `acquire-rescue` is refused on a claimed
+  host, with `force` or without: its machine runs there.
 - **Confirmation in the UI.** The UI asks before it switches a server
-  off or reboots it, and for `power-off-hard` and `reset` you type the
-  host's object name, which is unique, not the server's name it shows
-  as the title, which may repeat. It asks before every bulk power
+  off or reboots it, and for `power-off-hard`, `reset` and
+  `acquire-rescue` you type the host's object name, which is unique, not
+  the server's name it shows as the title, which may repeat. For
+  `acquire-rescue` the API checks the name too (`confirm`; `422` without
+  it); for the others only the UI asks. It asks before every bulk power
   action, and before it sends `force` for a claimed host. The dialogs
   that switch off or reboot open with the focus on **Cancel**, so a
   stray Enter closes them instead of confirming.
@@ -1145,6 +1179,13 @@ to many hosts at once. meshi's safety rails:
   old public key no longer let meshi in by key, and meshi removes
   nothing from them. The edit dialog says the same before a save that
   deletes or replaces a key meshi made.
+- **Into the rescue system and back.** `acquire-rescue` writes nothing
+  on the server's disks. It disarms the rescue system when it is done,
+  when it fails and when it is cancelled, and starts the server from its
+  disks again, or switches it off when it was off. A rescue system
+  somebody else armed it leaves alone, and fails. What it leaves behind
+  at the ISP is the [account's public
+  key](accounts.md#the-key-at-the-isp).
 - **No second reboot.** An operation that meshi was running when it
   stopped runs again under the next leader only if its action is on a
   list of those that do no harm the second time: `refresh`, `inspect`,
@@ -1163,12 +1204,13 @@ to many hosts at once. meshi's safety rails:
   switch those servers.
 - **Each action's own permission.** Every action needs `hosts.operate`;
   an action that changes a setting at the ISP, or what meshi says of the
-  host, needs what changing the host needs too: `set-rdns` and `accept`
-  need `hosts.update`. Cancelling an operation needs `hosts.operate` and
-  the action's own permission, not `hosts.force`, also for a request
-  that had `force`. A table in the API types names each action's
-  permission, capability, parameters and steps, and both the API and the
-  host controller check requests against it.
+  host, needs what changing the host needs too: `set-rdns`,
+  `acquire-rescue` and `accept` need `hosts.update`. Cancelling an
+  operation needs `hosts.operate` and the action's own permission, not
+  `hosts.force`, also for a request that had `force`. A table in the API
+  types names each action's permission, capabilities, parameters and
+  steps, and whether it asks for the host's name and runs on a claimed
+  host; both the API and the host controller check requests against it.
 - **Parameters, not secrets.** An operation's `params` are plain,
   bounded strings (at most 16, names of letters and digits, values of
   at most 256 bytes without control characters); an action refuses
@@ -1198,13 +1240,16 @@ to many hosts at once. meshi's safety rails:
   Kubernetes audit log too, where your cluster keeps one (as made by
   meshi's ServiceAccount when it came through the API).
 - **The ISP's rights.** A Hetzner Cloud token with Read permission makes
-  power operations and `set-rdns` impossible for that account: give an
-  account the least it needs. A Read token is enough for an inventory
-  that meshi only reads ([accounts](accounts.md#create-an-api-token)).
+  power operations, `acquire-rescue` and `set-rdns` impossible for that
+  account: give an account the least it needs. A Read token is enough
+  for an inventory that meshi only reads
+  ([accounts](accounts.md#create-an-api-token)).
 
-Rights that bypass the UI's confirmation, such as `patch` on
-`meshihosts` (the operation annotation), deserve the same care as the
-`admin` role.
+Rights that bypass the confirmation, such as `patch` on `meshihosts`
+(the operation annotation, which also skips the name `acquire-rescue`
+asks for) and `patch` on `meshihosts/status` (an operation under way,
+whose cleanup can reset a server), deserve the same care as the `admin`
+role.
 
 ### Archiving
 

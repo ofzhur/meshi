@@ -54,6 +54,12 @@ export function isAcceptable(state: string): boolean {
   return isNotAcquired(state) && state !== 'inProgress';
 }
 
+/** Whether an acquisition that finds something wrong takes a host out that counts as in order now. */
+export function mayBeRuledOut(state: string): boolean {
+  // With the account's acquisition off an acquisition only records what it finds.
+  return state !== '' && state !== 'notRequired' && !isNotAcquired(state);
+}
+
 /** The query that lists the hosts not acquired: of one account, or all. */
 export function notAcquiredQuery(filter: { namespace?: string; account?: string }): string {
   const parts = [

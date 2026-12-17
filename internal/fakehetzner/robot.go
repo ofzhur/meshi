@@ -101,11 +101,13 @@ type robotServer struct {
 	RobotServer
 	rescue robotRescue
 	resets []string
+	boots  boots
 }
 
 type robotRescue struct {
-	active bool
-	keys   []string // fingerprints
+	active   bool
+	keys     []string // fingerprints
+	hostKeys []robotHostKey
 }
 
 // robotKey is an SSH key registered at the account.
@@ -129,6 +131,7 @@ type Robot struct {
 	servers  map[int]*robotServer
 	catalog  []RobotProduct
 	keys     []robotKey
+	hostKeys HostKeyReport
 	rdns     map[string]string
 }
 
@@ -187,7 +190,9 @@ func (r *Robot) Server(number int) (RobotServer, bool) {
 	if !ok {
 		return RobotServer{}, false
 	}
-	return s.RobotServer, true
+	out := s.RobotServer
+	out.Power = s.operatingStatus()
+	return out, true
 }
 
 // Servers returns copies of the servers, by number.
@@ -196,12 +201,15 @@ func (r *Robot) Servers() []RobotServer {
 	defer r.mu.Unlock()
 	out := make([]RobotServer, 0, len(r.servers))
 	for _, n := range r.numbers() {
-		out = append(out, r.servers[n].RobotServer)
+		s := r.servers[n].RobotServer
+		s.Power = r.servers[n].operatingStatus()
+		out = append(out, s)
 	}
 	return out
 }
 
-// SetPower switches a server on (running) or off (shut off).
+// SetPower switches a server on (running) or off (shut off), as its power
+// button does: one that was off boots.
 func (r *Robot) SetPower(number int, on bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -209,7 +217,7 @@ func (r *Robot) SetPower(number int, on bool) error {
 	if !ok {
 		return fmt.Errorf("fake robot: no server %d", number)
 	}
-	s.Power = map[bool]string{true: "running", false: "shut off"}[on]
+	s.setPower(on)
 	return nil
 }
 
@@ -223,12 +231,13 @@ func (r *Robot) Resets(number int) []string {
 	return nil
 }
 
-// RescueActive says whether the rescue system of a server is armed.
+// RescueActive says whether the rescue system of a server is armed for
+// the next boot.
 func (r *Robot) RescueActive(number int) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s, ok := r.servers[number]
-	return ok && s.rescue.active
+	return ok && s.armed()
 }
 
 // SetCredentials changes the login and password the fake takes.
@@ -495,7 +504,8 @@ func (r *Robot) listResets(w http.ResponseWriter) {
 // (power) switches a running server off (the operating system shuts
 // down) and one that is off on; a long press (power_long) switches it
 // off; a software or hardware reset reboots a running server and does
-// nothing to one that is off.
+// nothing to one that is off. A server that boots starts its rescue system
+// once when it is armed, else its disks.
 func (r *Robot) reset(w http.ResponseWriter, req *http.Request, number string) {
 	s := r.lookup(w, number)
 	if s == nil {
@@ -509,7 +519,7 @@ func (r *Robot) reset(w http.ResponseWriter, req *http.Request, number string) {
 	case http.MethodGet:
 		writeJSON(w, http.StatusOK, map[string]any{"reset": map[string]any{
 			"server_ip": s.IPv4, "server_ipv6_net": s.IPv6Net, "server_number": s.Number,
-			"type": s.ResetTypes, "operating_status": s.Power,
+			"type": s.ResetTypes, "operating_status": s.operatingStatus(),
 		}})
 	case http.MethodPost:
 		typ := req.PostForm.Get("type")
@@ -527,13 +537,11 @@ func (r *Robot) reset(w http.ResponseWriter, req *http.Request, number string) {
 		}
 		switch typ {
 		case "power":
-			if s.Power == "running" {
-				s.Power = "shut off"
-			} else {
-				s.Power = "running"
-			}
+			s.setPower(!s.on())
 		case "power_long":
-			s.Power = "shut off"
+			s.setPower(false)
+		case "sw", "hw":
+			s.restart()
 		}
 		s.resets = append(s.resets, typ)
 		writeJSON(w, http.StatusOK, map[string]any{"reset": map[string]any{
@@ -558,7 +566,7 @@ func (r *Robot) rescue(w http.ResponseWriter, req *http.Request, number string) 
 	switch req.Method {
 	case http.MethodGet:
 	case http.MethodPost:
-		if s.rescue.active {
+		if s.armed() {
 			robotError(w, http.StatusConflict, "BOOT_ALREADY_ENABLED", "The boot configuration is already enabled", nil)
 			return
 		}
@@ -574,12 +582,15 @@ func (r *Robot) rescue(w http.ResponseWriter, req *http.Request, number string) 
 			}
 			keys = append(keys, fp)
 		}
-		s.rescue = robotRescue{active: true, keys: keys}
+		if err := r.arm(s, keys); err != nil {
+			robotError(w, http.StatusInternalServerError, "", err.Error(), nil)
+			return
+		}
 		if len(keys) == 0 {
 			password = randomHex(6)
 		}
 	case http.MethodDelete:
-		s.rescue = robotRescue{}
+		s.disarm()
 	default:
 		robotError(w, http.StatusMethodNotAllowed, "", "", nil)
 		return
@@ -589,15 +600,22 @@ func (r *Robot) rescue(w http.ResponseWriter, req *http.Request, number string) 
 		"os": []string{"linux", "vkvm"}, "arch": []int{64}, "active": false, "password": password,
 		"authorized_key": []any{}, "host_key": []any{}, "boot_time": nil,
 	}
-	if s.rescue.active {
+	if s.armed() {
 		body["os"], body["arch"], body["active"] = "linux", 64, true
 		authorized := []any{}
 		for _, fp := range s.rescue.keys {
 			k := r.keyByFingerprint(fp)
+			if k == nil {
+				continue // removed from the account since
+			}
 			authorized = append(authorized, map[string]any{"key": map[string]any{"name": k.Name, "fingerprint": k.Fingerprint, "type": k.Type, "size": k.Size}})
 		}
 		body["authorized_key"] = authorized
-		body["host_key"] = []any{map[string]any{"key": map[string]any{"fingerprint": "SHA256:fake" + strconv.Itoa(s.Number), "type": "ED25519", "size": 256}}}
+		hostKeys := []any{}
+		for _, hk := range s.rescue.hostKeys {
+			hostKeys = append(hostKeys, map[string]any{"key": hk})
+		}
+		body["host_key"] = hostKeys
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"rescue": body})
 }

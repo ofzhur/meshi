@@ -26,24 +26,27 @@ func TestActionTable(t *testing.T) {
 		if info.Permission != PermissionHostsOperate && info.Permission != PermissionHostsUpdate {
 			t.Errorf("%s needs %q", a, info.Permission)
 		}
-		if IsPowerAction(a) && info.Capability != CapabilityPower {
-			t.Errorf("power action %s needs capability %q", a, info.Capability)
+		if IsPowerAction(a) && !reflect.DeepEqual(info.Capabilities, []string{CapabilityPower}) {
+			t.Errorf("power action %s needs the capabilities %q", a, info.Capabilities)
+		}
+		if asks := a == ActionAcquireRescue; info.Confirm != asks || info.Unclaimed != asks {
+			t.Errorf("%s: confirm %v, unclaimed %v", a, info.Confirm, info.Unclaimed)
 		}
 	}
 	if _, ok := LookupAction("format-disks"); ok {
 		t.Error("an unknown action is in the table")
 	}
 	info, _ := LookupAction(ActionSetRDNS)
-	if info.Permission != PermissionHostsUpdate || info.Capability != CapabilityReverseDNS ||
+	if info.Permission != PermissionHostsUpdate || !reflect.DeepEqual(info.Capabilities, []string{CapabilityReverseDNS}) ||
 		!reflect.DeepEqual(info.ParamNames(), []string{ParamIP, ParamName}) {
 		t.Errorf("set-rdns: %+v", info)
 	}
 	// A copy: the caller cannot change the table.
-	info.Params[0].Name = "changed"
-	if again, _ := LookupAction(ActionSetRDNS); again.Params[0].Name != ParamIP {
-		t.Error("LookupAction hands out the table's parameters")
+	info.Params[0].Name, info.Capabilities[0] = "changed", "changed"
+	if again, _ := LookupAction(ActionSetRDNS); again.Params[0].Name != ParamIP || again.Capabilities[0] != CapabilityReverseDNS {
+		t.Error("LookupAction hands out the table's parameters or capabilities")
 	}
-	if info, _ := LookupAction(ActionAccept); info.Permission != PermissionHostsUpdate || info.Capability != "" ||
+	if info, _ := LookupAction(ActionAccept); info.Permission != PermissionHostsUpdate || len(info.Capabilities) != 0 ||
 		!reflect.DeepEqual(info.ParamNames(), []string{ParamNote}) {
 		t.Errorf("accept: %+v", info)
 	}
@@ -54,8 +57,66 @@ func TestActionTable(t *testing.T) {
 	}
 }
 
-// TestActionSteps checks the steps of the table: today's actions have one
-// step named after themselves with the limit an operation had before
+// TestAcquireRescueAction checks the table's entry of acquire-rescue: the
+// one action of several steps, which needs the rescue system and the
+// power, a confirmation and a host nobody claims.
+func TestAcquireRescueAction(t *testing.T) {
+	info, ok := LookupAction(ActionAcquireRescue)
+	if !ok || !info.MultiStep() || info.Check() != nil {
+		t.Fatalf("acquire-rescue: %+v, %v", info, info.Check())
+	}
+	if info.Permission != PermissionHostsUpdate || !reflect.DeepEqual(info.Capabilities, []string{CapabilityRescue, CapabilityPower}) ||
+		!info.Confirm || !info.Unclaimed || info.Queued || len(info.Params) != 0 || info.Deadline != 30*time.Minute {
+		t.Errorf("acquire-rescue: %+v", info)
+	}
+	for _, tt := range []struct {
+		name string
+		got  []ActionStep
+		want []ActionStep
+	}{
+		{"steps", info.Steps, []ActionStep{
+			{"check", time.Minute}, {"enter-rescue", 4 * time.Minute}, {"collect", 195 * time.Second},
+			{"leave-rescue", time.Minute}, {"boot-back", 2 * time.Minute},
+		}},
+		{"cleanup steps", info.CleanupSteps, []ActionStep{{"leave-rescue", time.Minute}, {"boot-back", 2 * time.Minute}}},
+	} {
+		if !reflect.DeepEqual(tt.got, tt.want) {
+			t.Errorf("%s: %+v, want %+v", tt.name, tt.got, tt.want)
+		}
+	}
+	if IsPowerAction(ActionAcquireRescue) {
+		t.Error("acquire-rescue is a power action, which force lets through on a claimed host")
+	}
+}
+
+func TestRescueProblem(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		typ   ProviderType
+		in    *InspectionSpec
+		ipv4  string
+		wants string
+	}{
+		{"Robot with a key", ProviderHetznerRobot, &InspectionSpec{SSHKeyRef: &SecretReference{Name: "k"}}, "192.0.2.11", ""},
+		{"Cloud that trusts the first key", ProviderHetznerCloud, &InspectionSpec{SSHKeyRef: &SecretReference{Name: "k"}, PasswordToNewHostKey: true}, "192.0.2.11", ""},
+		{"no SSH settings", ProviderHetznerRobot, nil, "192.0.2.11", "needs the account's SSH key"},
+		{"a password only", ProviderHetznerRobot, &InspectionSpec{PasswordRef: &SecretReference{Name: "p"}}, "192.0.2.11", "a password does not open one"},
+		{"Cloud", ProviderHetznerCloud, &InspectionSpec{SSHKeyRef: &SecretReference{Name: "k"}}, "192.0.2.11", "set spec.inspection.passwordToNewHostKey"},
+		{"no IPv4", ProviderHetznerRobot, &InspectionSpec{SSHKeyRef: &SecretReference{Name: "k"}}, "", "needs an IPv4 address"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := &MeshiHost{}
+			h.Status.Addresses.IPv4 = tt.ipv4
+			got := RescueProblem(h, &MeshiAccount{Spec: MeshiAccountSpec{Type: tt.typ, Inspection: tt.in}})
+			if (got == "") != (tt.wants == "") || !strings.Contains(got, tt.wants) {
+				t.Errorf("RescueProblem = %q, want %q", got, tt.wants)
+			}
+		})
+	}
+}
+
+// TestActionSteps checks the steps of the table: the actions but
+// acquire-rescue have one step named after themselves with the limit an operation had before
 // steps (10 minutes; inspect the 60 seconds of an inspection, acquire the
 // 3 minutes of an acquisition, accept a minute), no deadline and no
 // cleanup steps, and pass Check. Only acquire is in meshi's queue.
@@ -65,9 +126,8 @@ func TestActionSteps(t *testing.T) {
 		if err := info.Check(); err != nil {
 			t.Errorf("%s: %v", a, err)
 		}
-		if info.MultiStep() {
-			t.Errorf("%s has %d steps; no action has several yet", a, len(info.Steps))
-			continue
+		if a == ActionAcquireRescue {
+			continue // TestAcquireRescueAction
 		}
 		want := 10 * time.Minute
 		switch a {

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -46,20 +47,28 @@ func (c *testClock) Add(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
-// directHost is a host of test-steps and the host controller the test
-// calls directly, on the suite's API server, with a clock the test
-// moves. With direct, the suite's manager does not see the host
-// (labelDirect); restart makes a new host controller, as a meshi that
-// stopped and came back.
+// directHost is a host and the host controller the test calls directly,
+// on the suite's API server, with a clock the test moves: of test-steps
+// (stepsHost), or of another action of several steps (rescueHost). With
+// direct, the suite's manager does not see the host (labelDirect);
+// restart makes a new host controller, as a meshi that stopped and came
+// back.
 type directHost struct {
 	t      *testing.T
 	s      *testSuite
 	key    types.NamespacedName
+	action string
 	clock  *testClock
 	audit  *audit.MemoryRecorder
 	events *events.FakeRecorder
-	r      *HostReconciler
-	m      *fakeMachine
+	// seen are the events expectEnd took.
+	seen []string
+	r    *HostReconciler
+	m    *fakeMachine
+	// c is what the host controller reads and writes with, and dial what it
+	// connects to servers with; nil: the suite's client, a net.Dialer.
+	c    client.Client
+	dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // stepsHost creates an account of an empty fake Robot and a host of it,
@@ -97,7 +106,7 @@ func (s *testSuite) stepsHost(t *testing.T, direct bool, mutate func(*v1alpha1.M
 		t.Fatalf("writing the host's status: %v", err)
 	}
 	d := &directHost{
-		t: t, s: s, key: client.ObjectKeyFromObject(h),
+		t: t, s: s, key: client.ObjectKeyFromObject(h), action: actionTestSteps,
 		clock: &testClock{now: time.Now().UTC().Truncate(time.Second)},
 		audit: &audit.MemoryRecorder{}, events: events.NewFakeRecorder(1000),
 	}
@@ -108,15 +117,19 @@ func (s *testSuite) stepsHost(t *testing.T, direct bool, mutate func(*v1alpha1.M
 
 // restart makes a new host controller, as a meshi that came back.
 func (d *directHost) restart() {
+	c := d.c
+	if c == nil {
+		c = d.s.c
+	}
 	d.r = &HostReconciler{
-		Client: d.s.c, APIReader: d.s.c, Scheme: d.s.c.Scheme(), Recorder: d.events,
-		Options: Options{Clock: d.clock, Audit: d.audit, Cache: ispclient.New(d.s.c, ispclient.Options{})}.withDefaults(nil),
+		Client: c, APIReader: d.s.c, Scheme: d.s.c.Scheme(), Recorder: d.events,
+		Options: Options{Clock: d.clock, Audit: d.audit, Cache: ispclient.New(d.s.c, ispclient.Options{}), Dial: d.dial}.withDefaults(nil),
 	}
 }
 
 func (d *directHost) request(force bool) v1alpha1.OperationRequest {
 	d.t.Helper()
-	return d.s.requestOperation(d.t, d.key.Namespace, d.key.Name, actionTestSteps, force)
+	return d.s.requestOperation(d.t, d.key.Namespace, d.key.Name, d.action, force)
 }
 
 // reconcile calls the host controller once and returns its result; an
@@ -286,8 +299,13 @@ func (d *directHost) expectEnd(h *v1alpha1.MeshiHost, req v1alpha1.OperationRequ
 	if _, ok := h.Annotations[v1alpha1.AnnotationOperation]; ok {
 		d.t.Errorf("the request is still there: %v", h.Annotations)
 	}
-	e := h.Status.History[len(h.Status.History)-1]
-	if e.Type != v1alpha1.HistoryOperation || e.Action != actionTestSteps || e.State != string(state) || e.OperationID != req.ID || e.By != "admin" || e.Message != truncate(msg, maxHistoryMessage) {
+	var e v1alpha1.HistoryEntry
+	for _, entry := range h.Status.History {
+		if entry.OperationID == req.ID {
+			e = entry
+		}
+	}
+	if e.Type != v1alpha1.HistoryOperation || e.Action != d.action || e.State != string(state) || e.OperationID != req.ID || e.By != "admin" || e.Message != truncate(msg, maxHistoryMessage) {
 		d.t.Errorf("history entry %+v", e)
 	}
 	reason := EventOperationFailed
@@ -295,6 +313,7 @@ func (d *directHost) expectEnd(h *v1alpha1.MeshiHost, req v1alpha1.OperationRequ
 		reason = EventOperationSucceeded
 	}
 	evs := drain(d.events)
+	d.seen = append(d.seen, evs...)
 	if !slices.ContainsFunc(evs, func(e string) bool { return strings.Contains(e, " "+reason+" ") }) {
 		d.t.Errorf("events %q lack %s", evs, reason)
 	}
@@ -311,7 +330,7 @@ func (d *directHost) expectEnd(h *v1alpha1.MeshiHost, req v1alpha1.OperationRequ
 		a.Source != (audit.Source{}) || a.RequestID != "" {
 		d.t.Errorf("audit event %+v", a)
 	}
-	want := map[string]string{"action": actionTestSteps, "operationID": req.ID, "requestedBy": "admin", "force": fmt.Sprint(req.Force),
+	want := map[string]string{"action": d.action, "operationID": req.ID, "requestedBy": "admin", "force": fmt.Sprint(req.Force),
 		"message": cutRunes(msg, 256), "step": op.Step, "cleanup": cleanup}
 	for k, v := range want {
 		if a.Details[k] != v {

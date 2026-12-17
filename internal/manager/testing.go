@@ -5,6 +5,8 @@
 package manager
 
 import (
+	"context"
+	"net"
 	"time"
 
 	"github.com/ofzhur/meshi/internal/auth/local/password"
@@ -24,6 +26,9 @@ type Testing struct {
 	// PasswordHash are the parameters of local users' password hashes;
 	// the zero value is the default (Argon2id, m=19456 KiB, t=2, p=1).
 	PasswordHash password.Options
+	// Dial opens the host controller's connections to the servers; nil is
+	// a net.Dialer.
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // WithTesting returns o with the settings of t.
@@ -31,5 +36,6 @@ func (o Options) WithTesting(t Testing) Options {
 	o.skipNameValidation = t.SkipNameValidation
 	o.authConfigInterval = t.AuthConfigInterval
 	o.passwordHash = t.PasswordHash
+	o.dial = t.Dial
 	return o
 }

@@ -2,17 +2,19 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { EllipsisVertical, Power, PowerOff, RefreshCw, RotateCcw, ScanSearch, Zap, ZapOff } from 'lucide-react';
+import { EllipsisVertical, LifeBuoy, Power, PowerOff, RefreshCw, RotateCcw, ScanSearch, Zap, ZapOff } from 'lucide-react';
 import { useId, useState } from 'react';
 import { errorMessage } from '../../api/client';
-import { useHostAction } from '../../api/queries';
+import { useAccounts, useHostAction } from '../../api/queries';
 import type { HostAction, HostDetail } from '../../api/types';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { Button } from '../../components/ui/Button';
 import { Checkbox } from '../../components/ui/form';
 import { Menu, MenuItem } from '../../components/ui/Menu';
 import { useToast } from '../../components/ui/toast-context';
+import { mayBeRuledOut } from '../../lib/acquisition';
 import { hostTitle, showsObjectName } from '../../lib/host';
+import { rescueProblem } from '../../lib/rescue';
 import { ACTION_HELP, ACTION_LABEL, isOperationActive } from '../../lib/status';
 
 /** How an action is confirmed: not at all, with a dialog, or by typing the host's object name. */
@@ -24,6 +26,7 @@ const CONFIRM: Record<HostAction, 'none' | 'dialog' | 'type'> = {
   reboot: 'dialog',
   'power-off-hard': 'type',
   reset: 'type',
+  'acquire-rescue': 'type',
   // Asked for in the Acquisition panel, not here.
   acquire: 'none',
   accept: 'none',
@@ -40,10 +43,11 @@ function claimedBy(host: HostDetail): string {
 
 /**
  * The operations of a host, for a principal with hosts.operate in its
- * namespace. canForce says whether they hold hosts.force there too: power
- * actions on a claimed host need it.
+ * namespace. canUpdate says whether they hold hosts.update there too,
+ * which an acquisition through the rescue system needs, and canForce
+ * hosts.force: power actions on a claimed host need it.
  */
-export function HostActions({ host, canForce }: { host: HostDetail; canForce: boolean }) {
+export function HostActions({ host, canUpdate, canForce }: { host: HostDetail; canUpdate: boolean; canForce: boolean }) {
   const toast = useToast();
   const mutation = useHostAction();
   const [confirm, setConfirm] = useState<HostAction | null>(null);
@@ -60,12 +64,15 @@ export function HostActions({ host, canForce }: { host: HostDetail; canForce: bo
       ? `Claimed by ${claimedBy(host)}: power actions need force, and force needs the permission hosts.force`
       : undefined;
   const powerReason = busyReason ?? (canPower ? forceReason : "The account's provider cannot switch power");
+  const accounts = useAccounts(host.namespace);
+  const account = accounts.data?.items.find((a) => a.namespace === host.namespace && a.name === host.account);
 
   /** Runs an action; one confirmed in a dialog reports a refusal there. */
   const run = (action: HostAction, force = false, inDialog = false) => {
     setConfirmError(null);
     mutation.mutate(
-      { host, action, force },
+      // The API checks the name that was typed for this one too.
+      { host, action, force, confirm: action === 'acquire-rescue' ? host.name : undefined },
       {
         onSuccess: () => {
           toast.success(`${ACTION_LABEL[action]} requested`, `${hostTitle(host)}: the operation runs in the background.`);
@@ -158,6 +165,7 @@ export function HostActions({ host, canForce }: { host: HostDetail; canForce: bo
         size="icon"
         align="end"
         disabled={Boolean(powerReason) || mutation.isPending}
+        title={powerReason}
         data-testid="danger-menu"
       >
         <MenuItem danger icon={<ZapOff className="size-3.5" />} onSelect={() => ask('power-off-hard')}>
@@ -166,6 +174,16 @@ export function HostActions({ host, canForce }: { host: HostDetail; canForce: bo
         <MenuItem danger icon={<Zap className="size-3.5" />} onSelect={() => ask('reset')}>
           Reset…
         </MenuItem>
+        {canUpdate && (
+          <MenuItem
+            danger
+            icon={<LifeBuoy className="size-3.5" />}
+            reason={rescueProblem(host, account) ?? undefined}
+            onSelect={() => ask('acquire-rescue')}
+          >
+            Acquire through rescue…
+          </MenuItem>
+        )}
       </Menu>
 
       {confirm && (
@@ -212,12 +230,13 @@ function ActionConfirm({
       busy={busy}
       error={error}
       danger={action !== 'power-on'}
-      title={`${ACTION_LABEL[action]} ${hostTitle(host)}?`}
+      title={action === 'acquire-rescue' ? `Acquire ${hostTitle(host)} through the rescue system?` : `${ACTION_LABEL[action]} ${hostTitle(host)}?`}
       confirmLabel={ACTION_LABEL[action]}
       typeToConfirm={hard ? host.name : undefined}
       typeToConfirmWhat="the host's object name"
     >
       <p>{ACTION_HELP[action]}</p>
+      {action === 'acquire-rescue' && <RescueSteps host={host} />}
       <p className="text-xs text-muted">
         Server #{host.serverID} of account {host.account}
         {showsObjectName(host) && (
@@ -237,5 +256,23 @@ function ActionConfirm({
         </label>
       )}
     </ConfirmDialog>
+  );
+}
+
+/** What an acquisition through the rescue system does to the server and at the ISP. */
+function RescueSteps({ host }: { host: HostDetail }) {
+  return (
+    <ul className="list-disc space-y-1.5 pl-4 text-xs text-muted" data-testid="rescue-steps">
+      <li>
+        Whatever runs on the server stops: meshi resets it into the rescue system, a hard reset, and resets it back to its
+        disks.
+      </li>
+      <li>A server that is off is switched on for it, and off again at the end.</li>
+      <li>meshi registers the account&apos;s SSH key at the ISP if it is not there. The key stays there.</li>
+      <li>A rescue system someone else armed is left alone: the operation fails.</li>
+      {mayBeRuledOut(host.acquisition.state) && (
+        <li>If it finds something wrong, the host is ruled out until an acquisition finds it in order or someone accepts it.</li>
+      )}
+    </ul>
   );
 }
