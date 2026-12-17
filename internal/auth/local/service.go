@@ -604,7 +604,7 @@ var errNoChange = errors.New("local: nothing to change")
 var errLockedNow = errors.New("local: the user was locked meanwhile")
 
 // errUserChanged: the user was deleted, or deleted and made again,
-// while meshi wrote its status.
+// while meshi wrote its status or its credentials.
 var errUserChanged = errors.New("local: the user was deleted or made again meanwhile")
 
 // writeStatus applies change to a copy of u and writes the status with
@@ -757,7 +757,8 @@ func (s *Service) readCredentials(ctx context.Context, u *authv1alpha1.MeshiUser
 // changeCredentials applies change to u's credentials and writes them:
 // Update on the version read, or Create when there are none. When
 // another write came first, it reads them again and applies change
-// again, a few times.
+// again, a few times. A user that is gone gets no credentials
+// (errUserChanged).
 func (s *Service) changeCredentials(ctx context.Context, u *authv1alpha1.MeshiUser, change func(data map[string][]byte)) (*credentials, error) {
 	ref, owner := s.credentialsRef(u.UID), s.ownerOf(u)
 	for attempt := 1; ; attempt++ {
@@ -778,6 +779,9 @@ func (s *Service) changeCredentials(ctx context.Context, u *authv1alpha1.MeshiUs
 		}
 		if err == nil {
 			return &credentials{meta: meta, data: data}, nil
+		}
+		if c == nil && errors.Is(err, secrets.ErrNotFound) {
+			return nil, errUserChanged
 		}
 		if (!errors.Is(err, secrets.ErrConflict) && !errors.Is(err, secrets.ErrExists)) || attempt == maxWriteAttempts {
 			return nil, err

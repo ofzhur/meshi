@@ -3,12 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # CI of meshi on pull requests, in one job: gofmt, go vet, the generated
-# files (make generate changes nothing), the Go tests (envtest and the
-# sign-in tests of internal/authtest included), the web UI (lint, types,
-# tests, build), the binary, and the Helm chart with Helm 4 (lint,
-# kubeconform, the chart's README, clusterctl's components). Every group
-# of checks runs even when an earlier one failed, so one run reports
-# every failure.
+# files (make generate changes nothing), the Go tests (those that need a
+# store on both, envtest and SQLite, the sign-in tests of
+# internal/authtest included), the web UI (lint, types, tests, build),
+# the binary, and the Helm chart with Helm 4 (lint, kubeconform, the
+# chart's README, clusterctl's components). Every group of checks runs
+# even when an earlier one failed, so one run reports every failure.
 #
 # Kept small, because each run costs minutes: it skips draft pull
 # requests and pull requests that change only documentation, and nothing
@@ -119,9 +119,14 @@ jobs:
         name: envtest binaries (kube-apiserver, etcd)
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: make envtest
-      - name: Go tests
+      # make test, as two steps: a failure on one store hides none on the
+      # other.
+      - name: Go tests (envtest)
         if: ${{ !cancelled() && steps.envtest.outcome == 'success' }}
-        run: make test
+        run: make test-envtest
+      - name: Go tests that need a store, on SQLite
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: make test-sqlite
       - name: The chart's value sets against auth.yaml's rules (not skipped)
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
@@ -135,13 +140,21 @@ jobs:
             echo "::error::TestChartValueSets did not run"
             exit 1
           fi
-      - name: Sign-in tests against envtest (internal/authtest, not skipped)
+      - name: Sign-in tests on envtest (internal/authtest, not skipped)
         if: ${{ !cancelled() && steps.envtest.outcome == 'success' }}
         run: |
           assets=$PWD/bin/k8s/$(sed -n 's/^ENVTEST_K8S_VERSION ?= //p' Makefile)
           KUBEBUILDER_ASSETS=$assets go test -count=1 -v ./internal/authtest | tee "$RUNNER_TEMP/authtest.txt"
           if grep -q -- '--- SKIP' "$RUNNER_TEMP/authtest.txt"; then
             echo "::error::internal/authtest skipped tests: they need kube-apiserver and etcd (make envtest)"
+            exit 1
+          fi
+      - name: Sign-in tests on SQLite (internal/authtest, not skipped)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          MESHI_TEST_STORE=sqlite go test -count=1 -v ./internal/authtest | tee "$RUNNER_TEMP/authtest-sqlite.txt"
+          if grep -q -- '--- SKIP' "$RUNNER_TEMP/authtest-sqlite.txt"; then
+            echo "::error::internal/authtest skipped tests on SQLite: every sign-in test runs on both stores"
             exit 1
           fi
 

@@ -24,6 +24,7 @@ import (
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/auth/audit"
+	"github.com/ofzhur/meshi/internal/testenv"
 )
 
 // accountOwner is the owner reference the sync worker gives the hosts
@@ -613,7 +614,7 @@ func TestArchiveOnTheAPIServer(t *testing.T) {
 	c := crdClient(t)
 	ctx := context.Background()
 	nsObj := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "meshi-test-"}}
-	if err := c.Create(ctx, nsObj); err != nil {
+	if err := testenv.CreateNamespace(ctx, c, nsObj); err != nil {
 		t.Fatal(err)
 	}
 	namespace := nsObj.Name
@@ -751,7 +752,7 @@ func TestOlderCRDRefusesArchive(t *testing.T) {
 	c := crdClientWith(t, dir)
 	ctx := context.Background()
 	nsObj := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "meshi-test-"}}
-	if err := c.Create(ctx, nsObj); err != nil {
+	if err := testenv.CreateNamespace(ctx, c, nsObj); err != nil {
 		t.Fatal(err)
 	}
 	namespace := nsObj.Name

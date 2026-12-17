@@ -40,6 +40,7 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/local/password"
 	"github.com/ofzhur/meshi/internal/fakehetzner"
 	"github.com/ofzhur/meshi/internal/secrets"
+	"github.com/ofzhur/meshi/internal/testenv"
 )
 
 // fakeSource is a ConfigSource the test sets.
@@ -245,7 +246,7 @@ func (s *syncBuffer) String() string {
 	return s.b.String()
 }
 
-// authMeshi is meshi with --auth-config, running against envtest.
+// authMeshi is meshi with --auth-config, running against a store.
 type authMeshi struct {
 	t      *testing.T
 	api    string
@@ -564,6 +565,7 @@ func TestAuthWithoutPublicURL(t *testing.T) {
 // with shared tokens, logs an ERROR that names the fix, and turns
 // sessions on once the CRDs are installed.
 func TestAuthWithoutCRDs(t *testing.T) {
+	testenv.KubernetesOnly(t, "the database has the CRDs of its meshi, always")
 	infra, err := filepath.Glob(filepath.Join("..", "..", "config", "crd", "bases", "infrastructure.*.yaml"))
 	if err != nil || len(infra) == 0 {
 		t.Fatalf("the infrastructure CRDs: %v", err)

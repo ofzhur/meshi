@@ -259,7 +259,7 @@ func (in *installation) bootstrapUser() *localUser {
 	in.t.Helper()
 	var boot corev1.Secret
 	eventually(in.t, "the bootstrap Secret", time.Minute, func() error {
-		return testClient.Get(context.Background(), client.ObjectKey{Namespace: in.ns, Name: secrets.KubernetesSecretName(secrets.ItemBootstrap)}, &boot)
+		return in.client.Get(context.Background(), client.ObjectKey{Namespace: in.ns, Name: secrets.KubernetesSecretName(secrets.ItemBootstrap)}, &boot)
 	})
 	u := &localUser{name: string(boot.Data[local.KeyUsername]), password: string(boot.Data[local.KeyPassword])}
 	in.secret("bootstrap password", u.password)
@@ -280,7 +280,9 @@ type apiUser struct {
 // /api/v1/users/{name} with the browser's session, from r's cache). A
 // local sign-in reads the user from the cache: one that starts before
 // the cache has a reset fails at its next step, as the account changed
-// meanwhile.
+// meanwhile, and one that starts before it has the first password fails
+// like one with a wrong password. On SQLite the replica that wrote need
+// not be waited for (TestLateFeed).
 func (b *browser) seen(r *replica, name, what string, want func(apiUser) bool) {
 	b.t.Helper()
 	eventually(b.t, "replica "+r.name+" sees "+name+" "+what, 10*time.Second, func() error {

@@ -86,7 +86,7 @@ func (b *browser) burst(r *replica, n int, path string) map[string]int {
 func (in *installation) sessionsOf(name string) int {
 	in.t.Helper()
 	var list authv1alpha1.MeshiSessionList
-	if err := testClient.List(context.Background(), &list, client.InNamespace(in.ns)); err != nil {
+	if err := in.client.List(context.Background(), &list, client.InNamespace(in.ns)); err != nil {
 		in.t.Fatal(err)
 	}
 	n := 0
@@ -212,6 +212,7 @@ func TestReplicas(t *testing.T) {
 	admin.mustProviderSignIn(a, b, "corp", corp.Authorize, "alice")
 	lena := admin.createUser(a, "lena")
 	admin.bind(b, "lena-viewer", "viewer", []string{"*"}, userSubject("lena"))
+	admin.seen(a, "lena", "with a password", func(u apiUser) bool { return u.PasswordMustChange })
 	first := in.browser("lena first")
 	first.localSignIn(a, lena)
 

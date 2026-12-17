@@ -30,17 +30,17 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/auth/audit"
 	"github.com/ofzhur/meshi/internal/fakehetzner"
+	"github.com/ofzhur/meshi/internal/testenv"
 )
 
-// The envtest suite runs both reconcilers in a manager against a real
-// kube-apiserver and etcd (KUBEBUILDER_ASSETS, e.g. bin/k8s/1.34.1) and
-// fake Hetzner APIs. Set MESHI_TEST_LOG=1 to see the controllers' logs.
+// The suite runs both reconcilers in a manager against a real
+// kube-apiserver and etcd, or the database (internal/testenv), and fake
+// Hetzner APIs. Set MESHI_TEST_LOG=1 to see the controllers' logs.
 
 var (
 	// suite is the running environment; nil when skipped (skipReason).
@@ -49,8 +49,8 @@ var (
 )
 
 type testSuite struct {
-	env    *envtest.Environment
-	c      client.Client // reads and writes the API server directly
+	env    *testenv.Environment
+	c      client.Client // reads and writes the store directly
 	cancel context.CancelFunc
 	done   chan error
 	// audit holds the audit events of the suite's manager.
@@ -71,15 +71,10 @@ func runTests(m *testing.M) int {
 	// test-steps, the action of several steps of the tests, before the
 	// manager reads the table
 	registerTestSteps()
-	switch {
-	case testing.Short():
-		skipReason = "the envtest suite does not run with -short"
-	case os.Getenv("KUBEBUILDER_ASSETS") == "":
-		skipReason = "KUBEBUILDER_ASSETS is not set: the envtest suite needs kube-apiserver and etcd (make test sets it to bin/k8s/<version>)"
-	default:
+	if skipReason = testenv.SkipReason(); skipReason == "" {
 		s, err := startSuite()
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "starting the envtest suite:", err)
+			fmt.Fprintln(os.Stderr, "starting the suite:", err)
 			return 1
 		}
 		suite = s
@@ -102,7 +97,7 @@ func startSuite() (*testSuite, error) {
 	if err := v1alpha1.AddToScheme(scheme); err != nil {
 		return nil, err
 	}
-	env := &envtest.Environment{
+	env := &testenv.Environment{
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases")},
 		ErrorIfCRDPathMissing: true,
 		Scheme:                scheme,
@@ -158,11 +153,11 @@ func (s *testSuite) stop() {
 		fmt.Fprintln(os.Stderr, "the manager did not stop in time")
 	}
 	if err := s.env.Stop(); err != nil {
-		fmt.Fprintln(os.Stderr, "stopping envtest:", err)
+		fmt.Fprintln(os.Stderr, "stopping the store:", err)
 	}
 }
 
-// needSuite skips a test without the envtest suite.
+// needSuite skips a test without the suite.
 func needSuite(t *testing.T) *testSuite {
 	t.Helper()
 	if suite == nil {
@@ -194,7 +189,7 @@ func eventually(t *testing.T, what string, check func() error) {
 func (s *testSuite) namespace(t *testing.T) string {
 	t.Helper()
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "meshi-test-"}}
-	if err := s.c.Create(context.Background(), ns); err != nil {
+	if err := testenv.CreateNamespace(context.Background(), s.c, ns); err != nil {
 		t.Fatalf("creating a namespace: %v", err)
 	}
 	return ns.Name

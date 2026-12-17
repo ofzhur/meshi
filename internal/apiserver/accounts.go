@@ -1213,8 +1213,12 @@ func (s *Server) putManagedSecret(ctx context.Context, acct *v1alpha1.MeshiAccou
 				return fmt.Errorf("owning %s: %w", secretRef(nn.Namespace, nn.Name), err)
 			}
 			if err := s.opts.Client.Create(ctx, sec); err != nil {
-				if apierrors.IsAlreadyExists(err) {
+				switch {
+				case apierrors.IsAlreadyExists(err):
 					return apierrors.NewConflict(corev1.Resource("secrets"), nn.Name, err)
+				case apierrors.IsNotFound(err):
+					// deleted meanwhile: nothing is made for an owner that is gone
+					return errNotFound("%s not found", accountRef(acct.Namespace, acct.Name))
 				}
 				return fmt.Errorf("creating %s: %w", secretRef(nn.Namespace, nn.Name), err)
 			}
