@@ -653,13 +653,13 @@ export function InspectionPanel({ host }: { host: HostDetail }) {
         <div className="flex items-center gap-4" role="status">
           <Mascot mood="inspecting" />
           <p className="text-sm text-muted">
-            Benihime is logged in over SSH and reads the hardware. This takes up to a minute.
+            Benihime is logged in over SSH, reads the hardware and looks at the disks. This takes up to two minutes.
           </p>
         </div>
       ) : !ins ? (
         <p className="text-sm text-muted">
           {host.inspectionConfigured
-            ? 'Not inspected yet. Inspect logs in over SSH and reads the hardware.'
+            ? 'Not inspected yet. Inspect logs in over SSH, reads the hardware and looks at what is on the disks.'
             : "The account has no inspection settings (an SSH key or password); add them in the account's settings."}
         </p>
       ) : (

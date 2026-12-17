@@ -12,6 +12,7 @@ import type {
   EnrollmentConfirmed,
   ErrorBody,
   HostDetail,
+  HostDisks,
   HostFilters,
   HostList,
   HostPatch,
@@ -172,6 +173,7 @@ export function hostsQuery(filters: HostFilters): string {
   list('location', filters.location);
   list('power', filters.power);
   list('acquisition', filters.acquisition);
+  list('disks', filters.disks);
   one('q', filters.q);
   one('selector', filters.selector);
   const s = p.toString();
@@ -357,6 +359,10 @@ export class ApiClient {
   }
   getHost(namespace: string, name: string, signal?: AbortSignal) {
     return this.request<HostDetail>('GET', `/hosts/${seg(namespace)}/${seg(name)}`, undefined, signal);
+  }
+  /** What meshi saw last on the server's disks. */
+  getHostDisks(namespace: string, name: string, signal?: AbortSignal) {
+    return this.request<HostDisks>('GET', `/hosts/${seg(namespace)}/${seg(name)}/disks`, undefined, signal);
   }
   patchHost(namespace: string, name: string, patch: HostPatch) {
     return this.request<HostDetail>('PATCH', `/hosts/${seg(namespace)}/${seg(name)}`, patch);

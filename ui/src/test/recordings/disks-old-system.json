@@ -1,0 +1,137 @@
+{
+  "answer": {
+    "host": "robot-main-2345678",
+    "resourceVersion": "1",
+    "survey": {
+      "at": "2026-12-12T09:48:00Z",
+      "from": "running",
+      "hash": "6f43f0d36f40228333091b796be9a1f3fe8feb4c09b0370f056ba4e29ca19462",
+      "stale": false,
+      "word": "old-system",
+      "sentence": "Debian 12 only, 3.1 GB used",
+      "up": 604800,
+      "machine": {
+        "vendor": "Gigabyte Technology",
+        "product": "Example Board",
+        "serial": "EX44-TEST-0002",
+        "uuid": "9d3c1c52-0f57-4c0f-8f2e-5a4d7e0c9a11"
+      },
+      "systems": [
+        {
+          "name": "Debian 12",
+          "id": "debian",
+          "version": "12",
+          "hostName": "web-01",
+          "root": "t3",
+          "running": true
+        }
+      ],
+      "disks": [
+        {
+          "key": "d821162b87a",
+          "name": "nvme0n1",
+          "model": "SAMSUNG MZVL2512HCJQ-00B00",
+          "id": {
+            "kind": "serial-nvme",
+            "value": "s4gena0m200001"
+          },
+          "size": 512110190592,
+          "kind": "nvme",
+          "readOnly": false,
+          "seenAs": [],
+          "unusable": "",
+          "word": "old-system"
+        }
+      ],
+      "things": [
+        {
+          "key": "t1",
+          "on": [
+            "d821162b87a"
+          ],
+          "kind": "partition",
+          "name": "nvme0n1p1",
+          "id": {
+            "kind": "fs",
+            "value": "aaaa-0001"
+          },
+          "holds": "vfat",
+          "label": "",
+          "start": 1048576,
+          "size": 314572800,
+          "used": -1,
+          "at": [
+            "/boot/efi"
+          ],
+          "mounted": false,
+          "written": -1,
+          "role": "boot",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t2",
+          "on": [
+            "d821162b87a"
+          ],
+          "kind": "partition",
+          "name": "nvme0n1p2",
+          "id": {
+            "kind": "fs",
+            "value": "11111111-0000-4000-8000-00000000000a"
+          },
+          "holds": "swap",
+          "label": "",
+          "start": 315621376,
+          "size": 4294967296,
+          "used": -1,
+          "at": [],
+          "mounted": true,
+          "written": -1,
+          "role": "swap",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t3",
+          "on": [
+            "d821162b87a"
+          ],
+          "kind": "partition",
+          "name": "nvme0n1p3",
+          "id": {
+            "kind": "fs",
+            "value": "11111111-0000-4000-8000-00000000000b"
+          },
+          "holds": "ext4",
+          "label": "",
+          "start": 4610588672,
+          "size": 507499249664,
+          "used": 3100000256,
+          "at": [
+            "/"
+          ],
+          "mounted": true,
+          "written": -1,
+          "role": "system",
+          "needs": [],
+          "folders": []
+        }
+      ],
+      "groups": [],
+      "notes": [],
+      "tooMany": 0
+    },
+    "reason": ""
+  },
+  "summary": {
+    "word": "old-system",
+    "sentence": "Debian 12 only, 3.1 GB used",
+    "count": 1,
+    "size": 512110190592,
+    "at": "2026-12-12T09:48:00Z",
+    "from": "running",
+    "shape": "0fae4bffa09fe0c9",
+    "reason": ""
+  }
+}

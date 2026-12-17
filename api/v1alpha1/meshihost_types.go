@@ -471,8 +471,8 @@ const (
 	// host's public addresses (parameters ip and name).
 	ActionSetRDNS = "set-rdns"
 	// ActionAcquire logs in to the host over SSH, reads its hardware and
-	// the health of its disks and compares them with what the provider
-	// says.
+	// the health of its disks, compares them with what the provider says,
+	// and looks at what is on the disks.
 	ActionAcquire = "acquire"
 	// ActionAcquireRescue reads the same in the provider's rescue system:
 	// it restarts the server into it, and from its disks again
@@ -751,6 +751,12 @@ type MeshiHostStatus struct {
 	// Hardware is what meshi knows of the server's hardware.
 	// +optional
 	Hardware *HostHardware `json:"hardware,omitempty"`
+
+	// Disks says in short what is on the server's disks, as the last look
+	// of an acquisition or an inspection found it; absent while nobody
+	// looked. The MeshiHostDisks of the host's name has the whole.
+	// +optional
+	Disks *HostDisks `json:"disks,omitempty"`
 
 	// Details are the provider's facts of the server, by section.
 	// +optional

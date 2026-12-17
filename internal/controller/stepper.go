@@ -421,8 +421,8 @@ func (o stepOutcome) withProgress(progress string, checkpoint *string) stepOutco
 }
 
 // stepEnd writes the end of a run of a step: mutate on the operation's
-// record, the checkpoint and progress line out has, when the host still
-// has the operation at that step. It says whether it wrote.
+// record, the checkpoint and progress line out has and what it found, when
+// the host still has the operation at that step. It says whether it wrote.
 func (r *HostReconciler) stepEnd(ctx context.Context, s *stepRun, out stepOutcome, mutate func(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus)) (bool, error) {
 	if out.checkpoint != nil && len(*out.checkpoint) > MaxCheckpoint {
 		return false, &checkpointError{step: s.step}
@@ -439,6 +439,9 @@ func (r *HostReconciler) stepEnd(ctx context.Context, s *stepRun, out stepOutcom
 		}
 		if out.progress != "" {
 			op.Progress = cutProgress(out.progress)
+		}
+		if out.mutate != nil {
+			out.mutate(h)
 		}
 		if mutate != nil {
 			mutate(h, op)
@@ -474,7 +477,7 @@ func (r *HostReconciler) stepTo(ctx context.Context, s *stepRun, out stepOutcome
 // stepAgain records a step that looks again after out.after:
 // stepStartedAt stays, so that the next run resumes it by its rule.
 func (r *HostReconciler) stepAgain(ctx context.Context, s *stepRun, out stepOutcome) (ctrl.Result, error) {
-	if out.checkpoint != nil || out.progress != "" {
+	if out.checkpoint != nil || out.progress != "" || out.mutate != nil {
 		if _, err := r.stepEnd(ctx, s, out, nil); err != nil {
 			return r.stepEndFailed(ctx, s, err)
 		}

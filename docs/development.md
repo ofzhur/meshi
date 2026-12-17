@@ -107,7 +107,11 @@ servers, and a small copy of ump's storage of OS profiles
 envtest. It seeds two accounts in the namespace `default`, `robot-demo`
 and `cloud-demo`, syncing every minute, leaves one server of
 `robot-demo` alone once it is listed (`nbg-backup-01`, so that there is a
-`Held` host to look at), and prints the admin and viewer tokens
+`Held` host to look at), writes what recorded looks found [on the
+disks](hosts.md#what-is-on-the-disks) of three others (`fsn-worker-02`
+has data, `hel-ci-01` an old system only, and those of `auction-01` look
+empty; the fake servers take no SSH logins), and prints the admin and
+viewer tokens
 (`dev-admin-token-for-local-development-only`,
 `dev-viewer-token-for-local-development-only`), a `curl` command that
 lists the hosts, and the fakes' URLs and credentials. Accounts you add
@@ -124,7 +128,7 @@ $ make dev DEV_STORE=kubernetes
 
 starts a Kubernetes API server and etcd from envtest (no cluster, no
 kubelet) in place of the database, and prints a kubeconfig for `kubectl
-get macct,mhost,mosp`. It needs envtest's binaries in
+get macct,mhost,mdisks,mosp`. It needs envtest's binaries in
 `KUBEBUILDER_ASSETS` or `bin/k8s/<version>`, which `make` downloads.
 envtest runs no garbage collector, so the dev server deletes the hosts
 and Secrets of a deleted account itself, as a cluster would; a database

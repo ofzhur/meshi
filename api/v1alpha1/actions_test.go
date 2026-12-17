@@ -89,7 +89,7 @@ func TestAcquireRescueAction(t *testing.T) {
 		want []ActionStep
 	}{
 		{"steps", info.Steps, []ActionStep{
-			{"check", time.Minute}, {"enter-rescue", 4 * time.Minute}, {"collect", 195 * time.Second},
+			{"check", time.Minute}, {"enter-rescue", 4 * time.Minute}, {"collect", 390 * time.Second},
 			{"leave-rescue", time.Minute}, {"boot-back", 2 * time.Minute},
 		}},
 		{"cleanup steps", info.CleanupSteps, []ActionStep{{"leave-rescue", time.Minute}, {"boot-back", 2 * time.Minute}}},
@@ -132,9 +132,9 @@ func TestRescueProblem(t *testing.T) {
 // TestActionSteps checks the steps of the table: the actions but
 // acquire-rescue have one step named after themselves with the limit an operation had before
 // steps (10 minutes; inspect the 60 seconds of an inspection, acquire the
-// 3 minutes of an acquisition, accept, hold and release a minute), no
-// deadline and no cleanup steps, and pass Check. Only acquire is in
-// meshi's queue.
+// 3 minutes of an acquisition, each with the 75 seconds of the look at the
+// disks, accept, hold and release a minute), no deadline and no cleanup
+// steps, and pass Check. Only acquire is in meshi's queue.
 func TestActionSteps(t *testing.T) {
 	for _, a := range Actions {
 		info, _ := LookupAction(a)
@@ -147,9 +147,9 @@ func TestActionSteps(t *testing.T) {
 		want := 10 * time.Minute
 		switch a {
 		case ActionInspect:
-			want = 60 * time.Second
+			want = 135 * time.Second
 		case ActionAcquire:
-			want = 3 * time.Minute
+			want = 255 * time.Second
 		case ActionAccept, ActionHold, ActionRelease:
 			want = time.Minute
 		}

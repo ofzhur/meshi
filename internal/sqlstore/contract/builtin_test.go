@@ -213,6 +213,7 @@ func testDiscovery(h *harness) {
 	h.must(err)
 	for gvk, resource := range map[schema.GroupVersionKind]string{
 		v1alpha1.GroupVersion.WithKind("MeshiHost"):            "meshihosts",
+		v1alpha1.GroupVersion.WithKind("MeshiHostDisks"):       "meshihostdisks",
 		v1alpha1.GroupVersion.WithKind("MeshiAccount"):         "meshiaccounts",
 		v1alpha1.GroupVersion.WithKind("MeshiOSProfile"):       "meshiosprofiles",
 		authv1alpha1.GroupVersion.WithKind("MeshiUser"):        "meshiusers",
@@ -241,8 +242,8 @@ func testDiscovery(h *harness) {
 		names = append(names, r.Name+":"+r.SingularName)
 	}
 	slices.Sort(names)
-	if want := []string{"meshiaccounts/status:", "meshiaccounts:meshiaccount", "meshihosts/status:", "meshihosts:meshihost",
-		"meshiosprofiles/status:", "meshiosprofiles:meshiosprofile"}; !slices.Equal(names, want) {
+	if want := []string{"meshiaccounts/status:", "meshiaccounts:meshiaccount", "meshihostdisks/status:", "meshihostdisks:meshihostdisks",
+		"meshihosts/status:", "meshihosts:meshihost", "meshiosprofiles/status:", "meshiosprofiles:meshiosprofile"}; !slices.Equal(names, want) {
 		h.Errorf("resources %v, want %v", names, want)
 	}
 	if r := h.raw(http.MethodGet, "/apis/"+v1alpha1.GroupVersion.Group, "", ""); r.code != http.StatusOK || !strings.Contains(string(r.body), `"kind":"APIGroup"`) {

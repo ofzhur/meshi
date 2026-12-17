@@ -92,10 +92,10 @@ $ cd meshi
 $ helm install meshi charts/meshi --namespace meshi-system --create-namespace
 ```
 
-The chart installs the CRDs `MeshiAccount`, `MeshiHost` and
-`MeshiOSProfile` (and the three CRDs of sign-in, which stay unused until
-you turn sign-in on), meshi's Deployment with its ServiceAccount and
-RBAC, the Service `meshi` (port 80 to the container's 8080), and the
+The chart installs the CRDs `MeshiAccount`, `MeshiHost`,
+`MeshiHostDisks` and `MeshiOSProfile` (and the three CRDs of sign-in,
+which stay unused until you turn sign-in on), meshi's Deployment with
+its ServiceAccount and RBAC, the Service `meshi` (port 80 to the container's 8080), and the
 Secret `meshi-api-tokens` with a random token for each of the API's two
 roles, `admin` and `viewer`. [Installation](install.md) covers the chart's values,
 upgrades, uninstalling and clusterctl.
@@ -108,6 +108,7 @@ deployment "meshi" successfully rolled out
 $ kubectl get crd -l cluster.x-k8s.io/provider=infrastructure-meshi
 NAME                                              CREATED AT
 meshiaccounts.infrastructure.cluster.x-k8s.io     2026-12-12T10:00:00Z
+meshihostdisks.infrastructure.cluster.x-k8s.io    2026-12-12T10:00:00Z
 meshihosts.infrastructure.cluster.x-k8s.io        2026-12-12T10:00:00Z
 meshiosprofiles.infrastructure.cluster.x-k8s.io   2026-12-12T10:00:00Z
 meshirolebindings.auth.meshi.zhurko.de            2026-12-12T10:00:00Z

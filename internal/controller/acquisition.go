@@ -310,8 +310,8 @@ func (r *HostReconciler) skipAcquire(acct *v1alpha1.MeshiAccount, why string) ou
 // its hardware and the health of its disks, and checks them against what
 // the provider says the server has. finish writes the record and the
 // condition from the checks (endAcquisition).
-func (r *HostReconciler) runAcquire(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, _ *v1alpha1.OperationRequest) outcome {
-	in, err := r.logIn(ctx, h, acct, inspect.ModeAcquire)
+func (r *HostReconciler) runAcquire(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) outcome {
+	in, err := r.logIn(ctx, h, acct, inspect.ModeAcquire, opReq.ID)
 	if err != nil {
 		return r.loginFailed(err)
 	}
@@ -322,11 +322,13 @@ func (r *HostReconciler) runAcquire(ctx context.Context, h *v1alpha1.MeshiHost, 
 	var asked *v1alpha1.HostHardware
 	if facts.expected == nil {
 		if asked, err = r.askExpected(ctx, h, acct); err != nil {
-			if isRateLimited(err) {
-				return rateLimited("reading the hardware", err)
-			}
 			// the login went through: what it read is worth keeping
-			return outcome{err: err, mutate: in.record}
+			out := failed(err)
+			if isRateLimited(err) {
+				out = rateLimited("reading the hardware", err)
+			}
+			out.mutate = in.record
+			return out
 		}
 		facts.expected = asked
 	}

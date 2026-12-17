@@ -322,8 +322,8 @@ rbac:
 
 crds:
   # -- Install and upgrade the CRDs with the release: `MeshiAccount`,
-  # `MeshiHost` and `MeshiOSProfile`, and `MeshiUser`, `MeshiRoleBinding`
-  # and `MeshiSession` of sign-in. They are templates, not in `crds/`, so
+  # `MeshiHost`, `MeshiHostDisks` and `MeshiOSProfile`, and `MeshiUser`,
+  # `MeshiRoleBinding` and `MeshiSession` of sign-in. They are templates, not in `crds/`, so
   # `helm upgrade` updates them.
   install: true
   # -- Keep the CRDs when the release is uninstalled

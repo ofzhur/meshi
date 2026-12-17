@@ -14,8 +14,8 @@ CAPSHI, the Cluster API infrastructure provider meshi: an inventory of the serve
 ![Version: 0.1.0](https://img.shields.io/badge/Version-0.1.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 0.1.0](https://img.shields.io/badge/AppVersion-0.1.0-informational?style=flat-square)
 
 The chart installs meshi (the controllers, the inventory API and the web
-UI, one binary), its CRDs `MeshiAccount`, `MeshiHost` and
-`MeshiOSProfile` and the sign-in CRDs `MeshiUser`, `MeshiRoleBinding`
+UI, one binary), its CRDs `MeshiAccount`, `MeshiHost`, `MeshiHostDisks`
+and `MeshiOSProfile` and the sign-in CRDs `MeshiUser`, `MeshiRoleBinding`
 and `MeshiSession`, RBAC, a Service and the Secret with the API tokens. Step 1 of CAPSHI is the inventory;
 provisioning hosts into clusters comes with step 2.
 
@@ -304,7 +304,7 @@ bindings in the UI.
 | rbac.create | bool | `true` | Grant meshi's rights: its custom resources, Secrets and events where accounts are, Leases and events in the release's namespace. |
 | rbac.scope | string | `"auto"` | `auto`: a Role in each of `watchNamespaces` when it has any, else a ClusterRole. `cluster`: a ClusterRole always. `namespaced`: a Role in each of `watchNamespaces` (which must then have some). |
 | rbac.extraRules | list | `[]` | Further rules for meshi's (Cluster)Role. |
-| crds.install | bool | `true` | Install and upgrade the CRDs with the release: `MeshiAccount`, `MeshiHost` and `MeshiOSProfile`, and `MeshiUser`, `MeshiRoleBinding` and `MeshiSession` of sign-in. They are templates, not in `crds/`, so `helm upgrade` updates them. |
+| crds.install | bool | `true` | Install and upgrade the CRDs with the release: `MeshiAccount`, `MeshiHost`, `MeshiHostDisks` and `MeshiOSProfile`, and `MeshiUser`, `MeshiRoleBinding` and `MeshiSession` of sign-in. They are templates, not in `crds/`, so `helm upgrade` updates them. |
 | crds.keep | bool | `true` | Keep the CRDs when the release is uninstalled (`helm.sh/resource-policy: keep`); deleting a CRD deletes every account, host and OS profile, or every user, role binding and session. |
 | accounts | list | `[]` | Accounts to create with the release, for GitOps. Each names a Secret that exists in its namespace: `{name, namespace, type, existingSecret, description, syncInterval, paused, hostLabels, inspection: {existingSecret, existingPasswordSecret, passwordToNewHostKey, user, port, auto}, acquisition: {enabled}, keep}`. `type` is `hetzner-robot` or `hetzner-cloud`; `namespace` defaults to the default namespace; `keep: true` leaves the account (and its hosts) in place when it is removed from this list or the release is uninstalled. `acquisition: {enabled: true}` has meshi acquire the account's hosts before they are Available; without `acquisition` it does not, whatever `acquisition.enabledForNewAccounts` says. `inspection` needs a key Secret (`existingSecret`, key `ssh-privatekey`), a password Secret (`existingPasswordSecret`, key `password`) or both; with both meshi tries the key first. `passwordToNewHostKey: true` lets the password go to a server whose host key no inspection has recorded yet: someone between meshi and the server at that first connection gets the password (docs/security.md). It also trusts the first host key a Hetzner Cloud rescue system shows, which acquiring a host through it needs; no password goes there. Accounts are rendered once the cluster serves the CRDs: on a first install that also installs them, run `helm upgrade` once more (NOTES says so). |
 | createNamespace | bool | `false` | Make the release's namespace as an object of the chart. Off for `helm install --create-namespace`; on for static manifests (hack/release-manifests.sh). |

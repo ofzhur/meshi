@@ -75,6 +75,10 @@ type rescueHost struct {
 	output   string
 	status   int
 	commands []string
+	// disks is the recorded look that ump's script answers there, nil for
+	// none at all; looks are the scripts that came.
+	disks *string
+	looks []string
 	// stopWrite stops meshi right after its n-th write of the host's
 	// status, stopRecord right after the first one with such a checkpoint,
 	// stopEffect right after the side effect of that name (the n-th of it:
@@ -145,6 +149,8 @@ func (s *testSuite) rescueHost(t *testing.T, setup rescueSetup) *rescueHost {
 	if d.typ == cloudType {
 		d.server, d.address, d.output = fakehetzner.CloudWebFSN, "198.51.100.11", inspecttest.AcquireCloudVM
 	}
+	recording := inspecttest.DisksEmpty
+	d.disks = &recording
 	d.addHost(setup)
 	return d
 }
@@ -241,10 +247,15 @@ func (d *rescueHost) namespaceOf() string {
 	return ns
 }
 
-// exec answers the script that reads the hardware, in the rescue system
-// only.
+// exec answers the script that reads the hardware and the one that looks
+// at the disks, in the rescue system only.
 func (d *rescueHost) exec(c *installtest.Command) (int, bool) {
-	if c.System != installtest.SystemRescue || c.Line != inspect.AcquireCommand {
+	switch {
+	case c.System != installtest.SystemRescue:
+		return 0, false
+	case c.Line == inspect.LookCommand:
+		return d.look(c)
+	case c.Line != inspect.AcquireCommand:
 		return 0, false
 	}
 	_, _ = io.Copy(io.Discard, c.Stdin)
@@ -253,6 +264,19 @@ func (d *rescueHost) exec(c *installtest.Command) (int, bool) {
 	d.commands = append(d.commands, c.User+" "+c.Line)
 	_, _ = io.WriteString(c.Stdout, d.output)
 	return d.status, true
+}
+
+func (d *rescueHost) look(c *installtest.Command) (int, bool) {
+	script, _ := io.ReadAll(c.Stdin)
+	d.mu.Lock()
+	d.looks = append(d.looks, string(script))
+	recording := d.disks
+	d.mu.Unlock()
+	if recording == nil {
+		return 0, false
+	}
+	_, _ = io.WriteString(c.Stdout, inspecttest.DisksAnswer(*recording, string(script)))
+	return 0, true
 }
 
 // effect stops meshi, or calls atEffect, at the side effect it is to stop
@@ -423,17 +447,19 @@ func (d *rescueHost) expectKeysListed() {
 }
 
 // expectNoSecrets looks for the account's credentials, its private key and
-// the passwords of rescue systems in everything written: the host, the
-// account, the checkpoints, the audit log and the events.
+// the passwords of rescue systems in everything written: the host, what
+// was on its disks, the account, the checkpoints, the audit log and the
+// events.
 func (d *rescueHost) expectNoSecrets() {
 	d.t.Helper()
 	acct, err := d.s.getAccount(d.key.Namespace, "rescue")
 	if err != nil {
 		d.t.Fatal(err)
 	}
+	kept := d.s.hostDisks(d.t, d.key)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	raw, err := json.Marshal([]any{d.host(), acct, d.checkpoints, d.audit.Events(), d.seen, drain(d.events)})
+	raw, err := json.Marshal([]any{d.host(), kept, acct, d.checkpoints, d.audit.Events(), d.seen, drain(d.events)})
 	if err != nil {
 		d.t.Fatal(err)
 	}

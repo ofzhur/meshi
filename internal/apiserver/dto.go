@@ -67,6 +67,9 @@ type Host struct {
 	// Acquisition says whether the account's acquisition keeps the host
 	// from being Available.
 	Acquisition HostAcquisition `json:"acquisition"`
+	// Disks is what meshi saw last on the server's disks; null when nobody
+	// looked yet.
+	Disks *DisksSummary `json:"disks"`
 	// Archive is the host's archive; null when it is not archived.
 	Archive *HostArchive `json:"archive"`
 	// Hold is who holds the host as it is, and why; null when nobody
@@ -397,6 +400,7 @@ func NewHost(h *v1alpha1.MeshiHost) Host {
 		DetailsUpdated: timePtr(st.DetailsUpdated),
 		LastOperation:  hostOperation(h),
 		Acquisition:    newHostAcquisition(h),
+		Disks:          newDisksSummary(h),
 		Archive:        newArchive(h),
 		Hold:           newHold(h),
 		Conditions:     newConditions(st.Conditions),

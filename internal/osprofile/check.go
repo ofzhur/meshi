@@ -146,9 +146,9 @@ type View struct {
 	// YAML is the file as the storage has it, its comments included; ""
 	// when this meshi's ump cannot read it.
 	YAML string
-	// Problem says why this meshi's ump cannot read or install the
-	// profile, or the named entries it needs; "" when it can, and while
-	// the storage does not give the entries.
+	// Problem says why meshi, or the ump in it, cannot read or install
+	// the profile, or the named entries it needs; "" when it can, and
+	// while the storage does not give the entries.
 	Problem string
 }
 

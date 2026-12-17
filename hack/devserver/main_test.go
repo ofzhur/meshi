@@ -39,6 +39,7 @@ import (
 	authconfig "github.com/ofzhur/meshi/internal/auth/config"
 	"github.com/ofzhur/meshi/internal/auth/local/password"
 	"github.com/ofzhur/meshi/internal/auth/local/totp"
+	"github.com/ofzhur/meshi/internal/hostdisks"
 	"github.com/ofzhur/meshi/internal/manager"
 	"github.com/ofzhur/meshi/internal/testenv"
 	"github.com/ofzhur/meshi/internal/testport"
@@ -408,7 +409,7 @@ func TestPrintBanner(t *testing.T) {
 	cfg, _ := parseFlags(nil, &b)
 	printBanner(&b, "http://127.0.0.1:8080", cfg, kube, "http://r", "http://c", "http://s", "/tmp/x", "/tmp/x/audit.log", nil)
 	if s := b.String(); !strings.Contains(s, "admin token   "+cfg.token) || !strings.Contains(s, "audit log     /tmp/x/audit.log") ||
-		!strings.Contains(s, "OS profiles   http://s ") || !strings.Contains(s, "kubectl --kubeconfig /k get macct,mhost,mosp\n") ||
+		!strings.Contains(s, "OS profiles   http://s ") || !strings.Contains(s, "kubectl --kubeconfig /k get macct,mhost,mdisks,mosp\n") ||
 		strings.Contains(s, "Sign-in sessions") || !strings.HasSuffix(s, "Ctrl-C stops the dev server and removes /tmp/x.\n") {
 		t.Errorf("token mode:\n%s", s)
 	}
@@ -503,6 +504,50 @@ func TestSeedHold(t *testing.T) {
 	cancel()
 	if err := seedHold(cancelled, c, nil); !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled: %v", err)
+	}
+}
+
+// TestSeedDisks: the three hosts have what a recorded look found, in the
+// host's status and in the MeshiHostDisks that belongs to it.
+func TestSeedDisks(t *testing.T) {
+	scheme, err := manager.NewScheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	b := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1alpha1.MeshiHost{}, &v1alpha1.MeshiHostDisks{})
+	words := map[string]v1alpha1.DisksWord{
+		"robot-demo-2345602": v1alpha1.DisksHasData, "robot-demo-2345605": v1alpha1.DisksOldSystem, "robot-demo-2345610": v1alpha1.DisksBlank,
+	}
+	for name := range words {
+		b.WithObjects(&v1alpha1.MeshiHost{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, UID: types.UID("uid-" + name)}})
+	}
+	c := b.Build()
+	if err := seedDisks(ctx, c, nil); err != nil {
+		t.Fatal(err)
+	}
+	for name, word := range words {
+		key := types.NamespacedName{Namespace: namespace, Name: name}
+		var h v1alpha1.MeshiHost
+		if err := c.Get(ctx, key, &h); err != nil {
+			t.Fatal(err)
+		}
+		if h.Status.Disks == nil || h.Status.Disks.Word != word || h.Status.Disks.At == nil {
+			t.Errorf("%s: status.disks %+v, want %s", name, h.Status.Disks, word)
+		}
+		var d v1alpha1.MeshiHostDisks
+		if err := c.Get(ctx, key, &d); err != nil {
+			t.Fatal(err)
+		}
+		if s, ok := hostdisks.Decode(d.Status.Survey); !ok || hostdisks.Word(s.Word()) != word || !metav1.IsControlledBy(&d, &h) {
+			t.Errorf("%s: meshihostdisks %+v", name, d)
+		}
+	}
+
+	stopped := make(chan error, 1)
+	stopped <- errors.New("no port")
+	if err := seedDisks(ctx, fake.NewClientBuilder().WithScheme(scheme).Build(), stopped); err == nil || !strings.Contains(err.Error(), "meshi stopped: no port") {
+		t.Errorf("a meshi that stopped: %v", err)
 	}
 }
 

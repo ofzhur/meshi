@@ -192,16 +192,18 @@ type ActionInfo struct {
 // The actions of one step name their step after themselves: refresh, the
 // power actions and set-rdns may take 10 minutes (on Hetzner Cloud a
 // power call waits for the provider's action to finish), inspect the 60
-// seconds an inspection may take (internal/inspect's Timeout), acquire
-// the 3 minutes of an acquisition (its AcquireTimeout); accept only
-// writes the host's status, hold and release only its spec and status.
+// seconds of an inspection and the 75 of the look at the disks after it
+// (internal/inspect's Timeout), acquire the 3 minutes of an acquisition
+// and the same 75 seconds (its AcquireTimeout); accept only writes the
+// host's status, hold and release only its spec and status.
 // acquire-rescue has several steps: one run of enter-rescue waits for the
 // server for a part of its limit and looks again later, and collect has an
-// acquisition's 3 minutes and the time the connection takes.
+// acquisition's 3 minutes, the 3 minutes and 15 seconds of the look in a
+// rescue system (RescueLookTimeout) and the time the connection takes.
 var actionTable = map[string]ActionInfo{
 	ActionRefresh:      {Permission: PermissionHostsOperate, Capabilities: []string{CapabilityDescribe}, Steps: oneStep(ActionRefresh, 10*time.Minute)},
-	ActionInspect:      {Permission: PermissionHostsOperate, Steps: oneStep(ActionInspect, 60*time.Second)},
-	ActionAcquire:      {Permission: PermissionHostsOperate, Steps: oneStep(ActionAcquire, 3*time.Minute), Queued: true},
+	ActionInspect:      {Permission: PermissionHostsOperate, Steps: oneStep(ActionInspect, 2*time.Minute+15*time.Second)},
+	ActionAcquire:      {Permission: PermissionHostsOperate, Steps: oneStep(ActionAcquire, 4*time.Minute+15*time.Second), Queued: true},
 	ActionPowerOn:      {Permission: PermissionHostsOperate, Capabilities: []string{CapabilityPower}, Steps: oneStep(ActionPowerOn, 10*time.Minute)},
 	ActionPowerOff:     {Permission: PermissionHostsOperate, Capabilities: []string{CapabilityPower}, Steps: oneStep(ActionPowerOff, 10*time.Minute)},
 	ActionPowerOffHard: {Permission: PermissionHostsOperate, Capabilities: []string{CapabilityPower}, Steps: oneStep(ActionPowerOffHard, 10*time.Minute)},
@@ -221,7 +223,7 @@ var actionTable = map[string]ActionInfo{
 		Steps: []ActionStep{
 			{Name: StepCheck, Limit: time.Minute},
 			{Name: StepEnterRescue, Limit: 4 * time.Minute},
-			{Name: StepCollect, Limit: 3*time.Minute + 15*time.Second},
+			{Name: StepCollect, Limit: 6*time.Minute + 30*time.Second},
 			{Name: StepLeaveRescue, Limit: time.Minute},
 			{Name: StepBootBack, Limit: 2 * time.Minute},
 		},

@@ -20,6 +20,7 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/config"
 	"github.com/ofzhur/meshi/internal/auth/httpauth"
 	"github.com/ofzhur/meshi/internal/auth/local/password"
+	"github.com/ofzhur/meshi/internal/hostdisks"
 )
 
 type openAPIDoc struct {
@@ -389,6 +390,25 @@ func TestOpenAPISchemas(t *testing.T) {
 		if props, got := schemaProperties(t, raw, name), jsonFields(t, v); !slices.Equal(sorted(props), sorted(got)) {
 			t.Errorf("schema %s names %v, the API sends %v", name, props, got)
 		}
+	}
+	// So is what is on a host's disks.
+	for name, v := range map[string]any{
+		"DisksSummary": DisksSummary{},
+		"HostDisks":    HostDisks{},
+		"DiskSurvey":   DiskSurvey{},
+		"DiskSystem":   DiskSystem{},
+		"DiskIdentity": DiskIdentity{},
+		"SurveyDisk":   SurveyDisk{},
+		"DiskThing":    DiskThing{},
+		"DiskGroup":    DiskGroup{},
+		"SurveyNote":   SurveyNote{},
+	} {
+		if props, got := schemaProperties(t, raw, name), jsonFields(t, v); !slices.Equal(sorted(props), sorted(got)) {
+			t.Errorf("schema %s names %v, the API sends %v", name, props, got)
+		}
+	}
+	if got := enumOf(t, raw, "components", "schemas", "DisksWord"); !slices.Equal(got, hostdisks.Words) {
+		t.Errorf("openapi.yaml names the words %v, the API %v", got, hostdisks.Words)
 	}
 	// The document names the states, the actions and the checks' results.
 	states := []string{""}

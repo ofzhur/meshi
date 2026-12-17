@@ -343,6 +343,8 @@ export interface Host {
   detailsUpdated: string | null;
   lastOperation: Operation | null;
   acquisition: HostAcquisition;
+  /** What meshi saw last on the server's disks, in a line; null when nobody looked. */
+  disks: DisksSummary | null;
   /** Why the host is held; null when it is not. */
   hold: HostHold | null;
   /** The archive; null when the host is not archived. */
@@ -378,6 +380,145 @@ export interface PTRRecord {
   address: string;
   /** The name the address points to; "" for an address without one. */
   name: string;
+}
+
+/** What is on a server's disks, in a word. */
+export const DISKS_WORDS = ['has-data', 'cannot-tell', 'old-system', 'blank', 'not-looked'] as const;
+export type DisksWord = (typeof DISKS_WORDS)[number];
+
+/** The system that looked at the disks: the one on them, or the ISP's rescue system; "" when no look went through. */
+export type DisksFrom = 'running' | 'rescue' | '';
+
+export interface DisksSummary {
+  word: DisksWord;
+  /** "Debian 13, and a volume group "data" with 5 volumes, at least 772 GB used". */
+  sentence: string;
+  count: number;
+  /** All disks together, in bytes. */
+  size: number;
+  /** When the last look that went through ended; null without one. */
+  at: string | null;
+  from: DisksFrom;
+  /** The same for servers whose disks look alike. */
+  shape: string;
+  /** Why the last look failed; "" when it did not. */
+  reason: string;
+}
+
+/** A name by which a disk, or what is on it, is known again: the kind ("serial-nvme", "fs") and the value. */
+export interface DiskIdentity {
+  kind: string;
+  value: string;
+}
+
+export interface SurveyDisk {
+  key: string;
+  /** The kernel's name at the look; it may be another one after a restart. */
+  name: string;
+  model: string;
+  /** The serial number where the disk says one. */
+  id: DiskIdentity | null;
+  size: number;
+  /** nvme, ssd, hdd, volume, usb, virtual or raid-controller. */
+  kind: string;
+  readOnly: boolean;
+  seenAs: string[];
+  unusable: string;
+  word: DisksWord;
+}
+
+export interface DiskFolder {
+  path: string;
+  /** -1 when it is not known. */
+  size: number;
+  data: boolean;
+}
+
+/** Something on the disks: a partition, an array, a volume … Keys name disks and other things of the same survey. */
+export interface DiskThing {
+  key: string;
+  /** What it lies on. */
+  on: string[];
+  /** partition, array, volume, container, snapshot or whole-disk. */
+  kind: string;
+  name: string;
+  id: DiskIdentity | null;
+  /** ext4, LVM2_member …; "bytes" when nobody knows, "" for nothing. */
+  holds: string;
+  label: string;
+  start: number;
+  size: number;
+  /** -1 when it is not known, as written. */
+  used: number;
+  at: string[];
+  mounted: boolean;
+  /** How many seconds before the look it was last written to. */
+  written: number;
+  /** system, boot, swap, data, closed, carrier or empty. */
+  role: string;
+  /** What it needs besides what it lies on. */
+  needs: string[];
+  folders: DiskFolder[];
+}
+
+/** Things that stay whole together or go whole: a volume group, an array, a pool. */
+export interface DiskGroup {
+  kind: string;
+  name: string;
+  uuid: string;
+  level: string;
+  size: number;
+  free: number;
+  disks: string[];
+  members: string[];
+  missing: number;
+}
+
+export interface SurveyNote {
+  code: string;
+  text: string;
+  /** The thing or the disk; "" for the whole look. */
+  key: string;
+}
+
+export interface DiskSystem {
+  name: string;
+  id: string;
+  version: string;
+  hostName: string;
+  /** The thing with its root file system. */
+  root: string;
+  running: boolean;
+}
+
+export interface DiskSurvey {
+  at: string | null;
+  from: DisksFrom;
+  hash: string;
+  /** Whether the look is older than seven days. */
+  stale: boolean;
+  word: DisksWord;
+  sentence: string;
+  /** How long the system that looked had been running, in seconds. */
+  up: number;
+  machine: { vendor: string; product: string; serial: string; uuid: string };
+  systems: DiskSystem[];
+  disks: SurveyDisk[];
+  things: DiskThing[];
+  groups: DiskGroup[];
+  notes: SurveyNote[];
+  /** How many things there are, or disks when there are more of them, when they are too many to list; 0 otherwise. */
+  tooMany: number;
+}
+
+/** GET /hosts/{namespace}/{name}/disks. */
+export interface HostDisks {
+  host: string;
+  resourceVersion: string;
+  /** What the last look found that went through; null without one. */
+  survey: DiskSurvey | null;
+  /** Why the last look failed, or why meshi cannot read what it found; "" otherwise. */
+  reason: string;
 }
 
 export interface HostDetail extends Host {
@@ -962,6 +1103,7 @@ export interface HostFilters {
   location?: string[];
   power?: string[];
   acquisition?: string[];
+  disks?: string[];
   q?: string;
   selector?: string;
 }

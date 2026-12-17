@@ -742,6 +742,11 @@ func TestLeakAcquireRescue(t *testing.T) {
 	srv, err := installtest.Start(installtest.Options{
 		Address: address, BootTime: 20 * time.Millisecond,
 		Exec: func(c *installtest.Command) (int, bool) {
+			if c.Line == inspect.LookCommand {
+				script, _ := io.ReadAll(c.Stdin)
+				_, _ = io.WriteString(c.Stdout, inspecttest.DisksAnswer(inspecttest.DisksEmpty, string(script)))
+				return 0, true
+			}
 			if c.Line != inspect.AcquireCommand {
 				return 0, false
 			}
@@ -818,7 +823,7 @@ func TestLeakAcquireRescue(t *testing.T) {
 	if got := srv.System(); got != installtest.SystemRunning || srv.Armed() {
 		t.Errorf("the server runs %s, its rescue system armed: %v", got, srv.Armed())
 	}
-	for _, path := range []string{account, "/api/v1/accounts", host, "/api/v1/hosts", "/api/v1/summary"} {
+	for _, path := range []string{account, "/api/v1/accounts", host, host + "/disks", "/api/v1/hosts", "/api/v1/summary"} {
 		expect(t, in.bearer(a, in.adminToken, http.MethodGet, path, nil), http.StatusOK)
 	}
 	in.waitEvent("operation.failed of an acquire-rescue", func(e audit.Event) bool {

@@ -168,8 +168,11 @@ func enterRescue(ctx context.Context, s *stepRun) stepOutcome {
 }
 
 // collectInRescue logs in to the rescue system as root, with the account's
-// key only and to the host key the entry pinned only, and reads the
-// hardware as acquire does on the running system.
+// key only and to the host key the entry pinned only, reads the hardware
+// as acquire does on the running system, and looks at the disks. This is
+// the one look that starts arrays and volume groups: meshi started the
+// rescue system itself, so nothing on the disks is in use. What it found is
+// the host's at once, however the operation ends.
 func collectInRescue(ctx context.Context, s *stepRun) stepOutcome {
 	cp, _, err := resumeRescue(s)
 	if err != nil {
@@ -201,7 +204,15 @@ func collectInRescue(ctx context.Context, s *stepRun) stepOutcome {
 	if most := MaxCheckpoint - checkpointReserve; len(checkpoint) > most {
 		return stepFailed(fmt.Errorf("the server's answer describes more hardware than meshi keeps while an operation runs (%d bytes, at most %d)", len(checkpoint), most))
 	}
-	return stepNext(v1alpha1.StepLeaveRescue).with(checkpoint, "read the hardware: "+oneLine(hardwareSummary(hw)))
+	s.progress(ctx, "looking at the disks in the rescue system")
+	disks := s.r.lookInRescue(ctx, s, c, machineUUID(hw))
+	out := stepNext(v1alpha1.StepLeaveRescue).with(checkpoint, "read the hardware: "+oneLine(hardwareSummary(hw)))
+	out.mutate = func(h *v1alpha1.MeshiHost) {
+		if disks != nil {
+			h.Status.Disks = disks.DeepCopy()
+		}
+	}
+	return out
 }
 
 // quoting is an error that may quote the server, on one line.

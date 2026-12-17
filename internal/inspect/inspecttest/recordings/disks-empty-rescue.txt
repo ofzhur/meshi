@@ -1,0 +1,21 @@
+0123456789abcdef0123456789abcdef about
+format	1
+mode	rescue
+uid	0
+arch	x86_64
+firmware	bios
+boot	7e6d5c4b-3a29-4817-9605-f4e3d2c1b0a9
+uptime	240
+now	1797471831
+machine	vendor=Gigabyte\040Technology	product=Example\040Board	serial=EX44-TEST-0003	uuid=1c0a7f7e-6f0e-4f0b-9f5b-0d4f3c2b1a00
+tools	blkid	lvs	mdadm	btrfs	dumpe2fs	xfs_db	sha256sum	timeout
+0123456789abcdef0123456789abcdef devices
+dev	sda	dev=8:0	size=7814037168	rotational=1	vendor=ATA	model=HGST-HUS726T4	wwid=naa.5000cca0000000c1	vpd=V1G0CCCC
+dev	sdb	dev=8:16	size=7814037168	rotational=1	vendor=ATA	model=HGST-HUS726T4	wwid=naa.5000cca0000000c2	vpd=V1G0DDDD
+0123456789abcdef0123456789abcdef signatures
+sig	sda	status=2
+sig	sdb	status=2
+0123456789abcdef0123456789abcdef samples
+sample	sda	75497472	75497472	0	3db0cafd8b4f62b468524b2b975318814b193dd89edfa89bfd4ee86c2a39a4af
+sample	sdb	75497472	75497472	0	3db0cafd8b4f62b468524b2b975318814b193dd89edfa89bfd4ee86c2a39a4af
+0123456789abcdef0123456789abcdef end ok

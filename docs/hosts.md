@@ -11,7 +11,8 @@ created and kept current by meshi's sync worker. This page is about
 working with them: reading the inventory, finding hosts, putting them in
 maintenance, leaving servers alone, describing and labeling them, giving
 them your price and date, running operations, getting hardware facts,
-getting hosts acquired, dealing with hosts that went missing, and
+seeing what is on a server's disks, getting hosts acquired, dealing
+with hosts that went missing, and
 archiving servers you gave up. How meshi thinks about hosts is in
 [concepts](concepts.md); every field is in the [resource
 reference](reference.md).
@@ -197,8 +198,9 @@ $ kubectl get mhost -o json | jq -r '.items[] | select(.status.phase == "Missing
 $ kubectl get mhost -o json | jq -r '.items[] | select(.status.power == "off") | .metadata.name'
 ```
 
-or ask the API, which filters by phase, power, acquisition, provider,
-location and account itself.
+or ask the API, which filters by phase, power, acquisition, [what is on
+the disks](#what-is-on-the-disks), provider, location and account
+itself.
 
 ### With the API
 
@@ -489,8 +491,8 @@ annotation ([concepts](concepts.md#operations)).
 | Action | `hetzner-robot` | `hetzner-cloud` | Needs |
 |---|---|---|---|
 | `refresh` | reads the server's record from Robot (contract, addresses, features, power state and reset types, rescue system), its product's hardware from Robot's product catalog and the [reverse DNS](#reverse-dns) entries of its addresses | reads the server from the Cloud API (type, image, location, networks, traffic, protection, reverse DNS entries) and its server type's hardware | the provider's `describe` capability |
-| `inspect` | logs in over SSH and reads the hardware with read-only commands ([hardware facts](#hardware-facts)) | the same | inspection settings on the account |
-| `acquire` | logs in over SSH, reads the hardware and the health of the disks with read-only commands, and checks them against the hardware Robot's catalog names ([acquisition](#acquisition)); asks Robot for it only when no refresh has read it yet | the same, against the hardware the Cloud API names | inspection settings on the account |
+| `inspect` | logs in over SSH, reads the hardware ([hardware facts](#hardware-facts)) and looks at [what is on the disks](#what-is-on-the-disks), with read-only commands | the same | inspection settings on the account |
+| `acquire` | logs in over SSH, reads the hardware and the health of the disks and looks at what is on them, with read-only commands, and checks the hardware against what Robot's catalog names ([acquisition](#acquisition)); asks Robot for it only when no refresh has read it yet | the same, against the hardware the Cloud API names | inspection settings on the account |
 | `acquire-rescue` | arms Robot's rescue system with the account's SSH key, restarts the server into it, reads there what `acquire` reads, and starts the server from its disks again ([acquiring through the rescue system](#acquiring-through-the-rescue-system)) | the same with Hetzner Cloud's rescue system | the `rescue` and `power` capabilities, an SSH key on the account (not a password only), on Hetzner Cloud its `passwordToNewHostKey` too, an IPv4 address, a host that is listed and not claimed, the host's name to confirm, and the permission `hosts.update` besides `hosts.operate` |
 | `accept` | takes a host that is not acquired as it is, for the reason its `note` gives ([accepting a host](#accepting-a-host)); asks neither the server nor Robot anything | the same | a host that waits for its acquisition, failed it or is ruled out, the parameter `note`, and the permission `hosts.update` besides `hosts.operate` |
 | `power-on` | presses the power button; nothing when the server is on | the `poweron` action | the `power` capability |
@@ -972,7 +974,8 @@ inspection reads the server itself.
    script of read-only commands ([what it
    runs](accounts.md#what-an-inspection-runs)) within 60 seconds, and
    replaces the host's hardware with what it found (a host without a
-   `meshi.zhurko.de/arch` label gets one too):
+   `meshi.zhurko.de/arch` label gets one too). Then it looks at [what is
+   on the disks](#what-is-on-the-disks), for at most 75 seconds more:
 
 ```yaml
   hardware:
@@ -1048,12 +1051,122 @@ key by itself. After a reinstall, check the new key and
 clear the recorded one as [ISP accounts](accounts.md#host-keys) shows;
 [security](security.md#ssh-inspection) explains the trust model.
 
+## What is on the disks
+
+Each `inspect`, `acquire` and `acquire-rescue` also looks at what is on
+the server's disks. Looking writes nothing on them, and what it finds
+changes nothing: neither the host's phase nor its acquisition depends on
+it.
+
+The host page shows it in the panel
+[**Disks**](ui.md#the-panels). With kubectl, `status.disks` has it in
+short:
+
+```console
+$ kubectl get mhost robot-main-2345678 -o jsonpath='{.status.disks}{"\n"}' | jq .
+{
+  "at": "2026-12-17T08:14:09Z",
+  "count": 3,
+  "from": "Running",
+  "sentence": "Debian 13, and a volume group \"data\" with 5 volumes, at least 772 GB used",
+  "shape": "297e05db314372d9",
+  "size": 5025007411200,
+  "word": "HasData"
+}
+```
+
+`word` is one of five, the first of these that is true:
+
+| In the UI | `status.disks.word` | In the API | Means |
+|---|---|---|---|
+| not looked at | `NotLooked`, or no `status.disks` | `not-looked` | nobody looked yet, or no look went through |
+| has data | `HasData` | `has-data` | there is something besides a system: a file system, an array or a volume group that is not the system's, a folder with data on the system's disk, or more than 10 GiB used there |
+| cannot tell | `CannotTell` | `cannot-tell` | something could not be read or recognised, such as a locked volume, a file system meshi does not know, or a partition table with nothing in it. It may be data |
+| old system only | `OldSystem` | `old-system` | only a system, its boot partitions and swap |
+| looks empty | `Blank` | `blank` | no partitions, no file systems, and every place that was read holds zeros |
+
+Take the word for what it is:
+
+- **It is what the server said at that time.** A server that runs writes
+  on. The UI says so when a look is older than a week.
+- **"Looks empty" is not a proof.** On a disk without partitions and
+  file systems, the look reads the first and the last 4 MiB and 64
+  places of 1 MiB between them, not the whole disk.
+- **Volumes of the provider, USB disks and read-only disks** are listed,
+  but do not count for the word.
+- **A folder counts as data** when it is one of those where data
+  usually is, such as `/srv`, `/home`, `/var/www` or
+  `/var/lib/postgresql`, and holds more than an installation alone puts
+  there. Data elsewhere on the system's disk shows only in how much is
+  used.
+
+### Looking again, and through the rescue system
+
+Ask for an `inspect` to look again; **Look again** in the panel does
+that. A look needs root. As another user, meshi uses `sudo` where that
+asks for no password; otherwise the disks stay not looked at, with the
+reason `not root: the look needs root or sudo without a password`. The
+hardware is read all the same.
+
+On a running system, the look reads what that system has open. It
+starts no array, activates no volume, unlocks nothing and mounts
+nothing, so parts of other systems can stay `cannot tell`. An
+`acquire-rescue` sees more: in the rescue system that meshi started
+itself nothing uses the disks, so there the look starts arrays and
+activates volumes read-only, mounts file systems read-only and without
+their journal, and takes all of it back at the end. meshi looks this way
+only in a rescue system that the same operation started, never in one
+that somebody else booted.
+
+**A look that fails fails nothing else.** The operation goes on and ends
+as it would without it, and `status.disks.reason` says why the look
+failed. What the last look found that went through stays, with its time,
+beside the reason; when the reading of the hardware shows that another
+machine stands there now (its DMI UUID differs), it is dropped. The
+reasons are in [troubleshooting](troubleshooting.md#not-looked-at).
+
+### Everything that was found
+
+The whole of it is in the host's `MeshiHostDisks` (short name `mdisks`),
+an object with the host's name:
+
+```console
+$ kubectl get mdisks
+NAME                 LOOKED   FROM      AGE
+robot-main-2345678   12m      Running   3d
+$ kubectl get mdisks robot-main-2345678 -o jsonpath='{.status.survey.text}' \
+    | jq -r '.things[] | "\(.name) \(.holds) \(.size)"'
+```
+
+`status.survey.text` is the answer of ump's `pkg/disks` as JSON; its
+fields are ump's. The API gives the same in meshi's form, and says
+whether the look is older than a week (`stale`):
+
+```console
+$ curl -s -H "Authorization: Bearer $TOKEN" "$API/hosts/default/robot-main-2345678/disks" \
+    | jq -r '.survey.word, .survey.sentence, (.survey.disks[] | "\(.kind) \(.size) \(.name)")'
+$ curl -s -H "Authorization: Bearer $TOKEN" "$API/hosts?disks=has-data,cannot-tell" | jq -r '.items[].name'
+```
+
+It names the disks with model and serial number, the partitions, arrays
+and volumes with their labels, sizes and mount points, the systems with
+their host names, and the sizes of the folders where data usually is. It
+holds no names or contents of files. Who may read the inventory may read
+it ([security](security.md#what-is-on-the-disks)).
+
+The host controller writes the object, makes it with the first look that
+goes through, and deletes it when its host is gone. An archived host
+keeps it. You may delete it yourself: the next look that goes through
+makes it again. Until then the host keeps the short form, but a look
+that fails first leaves it as not looked at.
+
 ## Acquisition
 
 With an account's [acquisition](accounts.md#acquisition) on, meshi
 looks at each of its servers before the host is `Available`: it logs in
-over SSH, reads the hardware and what the disks say of their health,
-and compares that with what the provider says the server has. Until
+over SSH, reads the hardware, what the disks say of their health and
+[what is on them](#what-is-on-the-disks), and compares the hardware
+with what the provider says the server has. Until
 then the host is `Pending`, and the condition `Acquired` says why
 ([concepts](concepts.md#acquisition)). Nothing is written on the
 server, and nothing is switched.
@@ -1082,7 +1195,9 @@ disk says of its health (`health` and `healthMessage` of a disk: `ok`,
 (`bmc`: its MAC and IP address). Both need a login as root, and
 `smartctl`, `nvme` or `ipmitool` on the server; meshi installs nothing.
 [What an acquisition runs](accounts.md#what-an-acquisition-runs) lists
-the commands. Then it checks:
+the commands. [What is on the disks](#what-is-on-the-disks) it sees as
+well, but that is none of its checks: a server full of data is
+`Acquired` like an empty one. It checks:
 
 | Check | Fails when | Says nothing when |
 |---|---|---|
@@ -1111,7 +1226,7 @@ memory: passed, the server has 64 GB of 64 GB of memory
 | `Acquired` | What to do |
 |---|---|
 | `Waiting` | Read the message. When nothing is in the way, it says that meshi logs in to the host by itself, at most 2 hosts of the account at a time: wait, or ask for `acquire` to have it at once. Otherwise it says what is missing ([hosts stay Pending](troubleshooting.md#hosts-stay-pending)). |
-| `InProgress` | Wait: an acquisition takes 3 minutes at most, one through the rescue system longer. When it has to ask the provider for the hardware and hits the rate limit, it waits 5 minutes first (the host's `lastOperation` says so). |
+| `InProgress` | Wait: an acquisition takes a little over 4 minutes at most, one through the rescue system longer. When it has to ask the provider for the hardware and hits the rate limit, it waits 5 minutes first (the host's `lastOperation` says so). |
 | `Failed` | The login or the script failed; the message says how. Put it right and ask for `acquire`. meshi also tries again by itself after an hour. Where meshi cannot log in to the server's system, ask for [`acquire-rescue`](#acquiring-through-the-rescue-system). |
 | `RuledOut` | The message names what was found and what was expected. Have the drive or the memory replaced, or the server put right at the ISP, then ask for `acquire`. meshi does not try again by itself. When the host is fine as it is, [accept it](#accepting-a-host). |
 
@@ -1163,7 +1278,7 @@ Its steps:
 |---|---|
 | `check` | reads the account's key and the server's power. It refuses what cannot work before anything is changed |
 | `enter-rescue` | [registers the account's public key at the ISP](accounts.md#the-key-at-the-isp) where it is not there yet, arms the rescue system with it, resets the server, a hard reset (a server that is off is switched on), and waits until the rescue system lets meshi in, at most 15 minutes |
-| `collect` | logs in as `root` on port 22 and runs what an [acquisition](#what-an-acquisition-reads-and-checks) runs, within 3 minutes |
+| `collect` | logs in as `root` on port 22, runs what an [acquisition](#what-an-acquisition-reads-and-checks) runs, within 3 minutes, and looks at [what is on the disks](#looking-again-and-through-the-rescue-system), for at most 3 minutes and 15 seconds more |
 | `leave-rescue` | disarms the rescue system where it is still armed |
 | `boot-back` | resets the server back to its disks. A server that was off before is switched off again instead. Where that server may have started from its disks and not the rescue system, meshi asks it to shut down first, and cuts its power when it is still on 5 minutes later |
 
