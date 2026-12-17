@@ -876,9 +876,10 @@ clusterctl next to meshi ([Cluster API](cluster-api.md#step-2-a-cluster-from-the
   It is the installation that [OS installs without a
   cluster](#os-installs-without-a-cluster) bring first.
 - **Bootstrap data of any kind**: cloud-config, Ignition or a Talos
-  machine configuration, passed on unread and unchanged, and never
-  logged. Next to it ump writes meta-data that meshi makes for the
-  machine: an instance ID, its hostname and its provider ID.
+  machine configuration, which meshi passes on unread and unchanged,
+  and never logs. Next to cloud-init's data ump writes meta-data that
+  meshi makes for the machine: an instance ID, its hostname and its
+  provider ID. To a Talos configuration ump adds the hostname.
 - **What ump adds for it**: an installation library meshi can call;
   whole-disk images for Talos from Talos's Image Factory, with a
   schematic you choose (system extensions, kernel arguments: [Image
