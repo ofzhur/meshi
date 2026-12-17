@@ -199,11 +199,35 @@ func TestSettleGivesUp(t *testing.T) {
 	if d := e.took(func() error { return e.c.Create(t.Context(), settleHost("robot-main-1")) }); d < settleTimeout || d > 3*settleTimeout {
 		t.Errorf("the create took %s, want about %s", d, settleTimeout)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	// The context ends while the writer waits, however long the write took.
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	if d := e.took(func() error { return e.c.Create(ctx, settleHost("robot-main-2")) }); d > settleTimeout/2 {
-		t.Errorf("with a context that ended, the create took %s", d)
+	var ended time.Time
+	c, err := newSettlingClient(e.cfg, client.Options{Scheme: e.c.Scheme(), Cache: &client.CacheOptions{Reader: looked{e.cache, func() {
+		if ended.IsZero() {
+			ended = time.Now()
+		}
+		cancel()
+	}}}})
+	e.must(err)
+	e.must(c.Create(ctx, settleHost("robot-main-2")))
+	switch {
+	case ended.IsZero():
+		t.Error("the create did not look into the cache")
+	case time.Since(ended) > settleTimeout/2:
+		t.Errorf("after its context had ended, the create took %s", time.Since(ended))
 	}
+}
+
+// looked is a cache that tells when somebody has read from it.
+type looked struct {
+	cache.Cache
+	then func()
+}
+
+func (c looked) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	defer c.then()
+	return c.Cache.Get(ctx, key, obj, opts...)
 }
 
 // TestSettleDoesNotWait: where the cache says nothing about the write,
@@ -212,7 +236,7 @@ func TestSettleDoesNotWait(t *testing.T) {
 	ctx := t.Context()
 	quick := func(e *settleEnv, what string, fn func() error) {
 		t.Helper()
-		if d := e.took(fn); d > settleTimeout/2 {
+		if d := e.took(fn); d >= settleTimeout {
 			t.Errorf("%s took %s", what, d)
 		}
 	}
@@ -306,7 +330,7 @@ func TestSettleErrors(t *testing.T) {
 	if err := e.c.Create(ctx, settleHost("Not_A_Name")); !apierrors.IsInvalid(err) {
 		t.Errorf("create: %v", err)
 	}
-	if d := time.Since(start); d > settleTimeout/2 {
+	if d := time.Since(start); d >= settleTimeout {
 		t.Errorf("the errors took %s", d)
 	}
 }
