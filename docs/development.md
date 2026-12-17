@@ -128,10 +128,17 @@ get macct,mhost,mosp`. It needs envtest's binaries in
 `KUBEBUILDER_ASSETS` or `bin/k8s/<version>`, which `make` downloads.
 envtest runs no garbage collector, so the dev server deletes the hosts
 and Secrets of a deleted account itself, as a cluster would; a database
-does it by itself. Without `kubectl` you look at objects through the API,
-and change them in the UI or through the API; there is nothing for the
-Secrets. Work on what people do with `kubectl`, such as operations asked
-for with an annotation, needs this way.
+does it by itself. On the database you look at objects through the API,
+and change them in the UI, through the API or with meshi's
+[commands](install.md#commands), which work on the dev server too, with
+the path of the database that it prints:
+
+```console
+$ bin/meshi user list --database sqlite:<its database>
+```
+
+Work on what only `kubectl` does, such as operations asked for with an
+annotation, needs Kubernetes.
 
 `go run ./hack/devserver -h` lists its flags: `--store` (`sqlite` or
 `kubernetes`, as `DEV_STORE`), `--port` (8080), `--address` (127.0.0.1),
@@ -276,12 +283,16 @@ $ cd ui && npm run dev
 
   A failing input lands in the package's `testdata/fuzz/` and becomes a
   regression test.
-- **The binary on its own** (`cmd/meshi/database_test.go`): builds
+- **The binary on its own** (`cmd/meshi/database_test.go`, and
+  `command_test.go` for [the commands](install.md#commands)): builds
   meshi and runs it with `--database`, an empty home directory and a
   umask that protects nothing: the first start, accounts, power,
   profiles and a local user, a stop, a `kill -9` in the middle of two
-  operations, a backup put back, and no secret in the raw files or the
-  log. With every way to name a cluster set to a trap, nothing
+  operations, a backup put back in another directory, and no secret in
+  the raw files, the log or what a command says that is not there to show
+  it. Every command runs against a running and a stopped meshi, and
+  `database rotate-key` and `database restore` are killed at random
+  moments. With every way to name a cluster set to a trap, nothing
   connects to it. On macOS a sandbox keeps the process from the network.
 - **UI** (`make ui-test`): Vitest and Testing Library, the API mocked.
 - **End to end** (`make ui-e2e`): Playwright drives Chromium against the

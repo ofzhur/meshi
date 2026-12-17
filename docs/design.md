@@ -184,10 +184,11 @@ from ump's storage.
 ## Components
 
 ```
-cmd/meshi/              main: flags, then internal/manager
+cmd/meshi/              main: flags, then internal/manager, or internal/command
 api/v1alpha1/           CRD types and shared helpers (generated deepcopy)
 api/auth/v1alpha1/      MeshiUser, MeshiRoleBinding, MeshiSession (auth.meshi.zhurko.de)
 internal/manager/       the manager: controllers, API server, audit log, the sign-in stack
+internal/command/       meshi's commands for a database of its own, and the socket to a running meshi
 internal/version/       the version, stamped at build time
 internal/ispclient/     ump adapter: account + Secret -> ump provider (cached)
 internal/controller/    MeshiAccount (sync worker), MeshiHost (operations) and MeshiOSProfile (checks) reconcilers
@@ -980,7 +981,9 @@ conflicts and owner references, and goes on doing so. `sqlstore.Open`
 opens the file, and `Store.RESTConfig` is a client configuration whose
 requests do not leave the process: `internal/inprocess` hands each one
 to the store's handler, which answers as a Kubernetes API server would.
-There is no port, no socket, no API server and no etcd.
+There is no port, no API server and no etcd. The one socket is for
+[meshi's commands](#the-commands), which do not talk to the store's
+handler over it.
 
 ### meshi on the store
 
@@ -997,8 +1000,11 @@ There is no port, no socket, no API server and no etcd.
 - `Database.Run` is the same `Run` as on Kubernetes, on the store's
   client configuration. It adds the readiness check `database`, and the
   message `meshi is ready`, which says where the UI is and how to sign
-  in, once both work. The database is closed after the manager has
+  in, once both work and the first administrator's password is there. The
+  database is closed after the manager has
   ended, when nothing writes any more.
+- `internal/manager/commands.go` gives the [commands](#the-commands) what
+  they work with, in the server and in a process of their own.
 
 `/readyz` fails while the database cannot be read, and the log has the
 cause. `/healthz` does not: a restart would not mend it. When the
@@ -1094,8 +1100,11 @@ object's key and revision; what is in it is the business of the CRDs.
 - **The key file**, outside the database. The data of Secrets is sealed
   with AES-256-GCM, bound to the object's kind, namespace, name and uid.
   The first key in the file seals and all of them open, so a key can be
-  replaced: put a new one in front, seal everything again
-  (`Store.Reseal`), take the old one out. Without a key file, the first
+  replaced (`Store.RotateKey`): put a new one in front, seal everything
+  again, and take out what nothing needs any more. Each step leaves a
+  key file and a database that belong together, so a process killed
+  between them does no harm, and the next rotation clears up. Without a
+  key file, the first
   start makes one and says in the log that it needs a backup apart from
   the database: nobody can read the Secrets without it. A key file that
   lacks a key the database needs is refused.
@@ -1109,6 +1118,67 @@ deleted credential is in none of the files any more. While a long read
 of the database is running, such as another program's backup, the log
 cannot be emptied; meshi tries again every second until it is, and says
 so in its log when that takes long.
+
+`sqlstore.File` is the database as files, for who does not serve objects
+from it: it holds the lock, or says that another process does.
+`File.Backup` and `File.Check` read, also while a meshi has the database
+open: SQLite gives a reader one state of the whole database, whatever is
+written meanwhile. The key file is not in that state, and a rotation may
+change it in between. So a backup is made again when its key is not the
+first one in the key file any more, and a check takes the keys from
+before and after its state was fixed. `File.Restore` needs the lock. It
+looks at the whole backup and its keys in a copy beside the database,
+links the old database to a second name, and then renames the copy into
+place, so that there is a whole database under the name at each moment.
+
+### The commands
+
+`internal/command` has what people do with kubectl on Kubernetes, as
+commands of the program, for a meshi with a database only. Each is one
+function that gets what it works with (`Env`: a client on the store, the
+sign-in's parts, the files' names, the audit log, the clock) and what was
+typed (`Call`), and returns an `Answer`. It prints nothing and asks
+nothing itself. Two ways lead to it:
+
+- **meshi runs.** The store is open in one process only, and the watches
+  and the key live in its memory, so that process does the work.
+  `command.Server` listens on the Unix socket `<database>.sock`, and the
+  program sends it the `Call` as JSON, one a connection.
+- **meshi is stopped.** The program takes the lock, opens the store, and
+  calls the same function. It makes no key file: one that is missing has
+  another name, and a Secret sealed with a new key would keep meshi from
+  starting. Only the reading commands, `database backup` and `database
+  check`, run in the program also while meshi runs, and `database
+  restore` is refused then. Beside a running meshi the program makes no
+  file there and changes none, not even the lock's: it may be root's, and
+  the directory another user's. `database backup` writes its target only.
+
+What the socket keeps to:
+
+- **Its rights are there from the first moment.** It is made in a new
+  directory of mode `0700` beside the database, gets `0600` there, and is
+  renamed into place. The server also asks the system for the user on the
+  other side (Linux and macOS), and the program for the server's. That
+  user is the actor in the audit log, whatever name is in the `Call`.
+- **The lock comes first.** Only who holds the database's lock replaces a
+  socket that a killed meshi has left.
+- **Limits.** 2 MiB for a request, 10 seconds to send it, a minute for a
+  command, 8 connections, and one command at a time. When the program
+  ends, its command ends too, but not in the middle of a change: from its
+  first write on, a command does not look at that any more.
+- **One version.** A request that the running meshi does not know whole,
+  with a field more for example, is refused: the program and the server
+  are one binary, except after an update without a new start. The answer
+  has the server's version, so that the program can name both.
+- **Without a socket meshi runs as well.** A system takes a socket's name
+  of 103 bytes (macOS) or 107 (Linux) at most, and some file systems and
+  Windows have none. A short name in another directory would have to be
+  found by the program and guarded too. So meshi logs a WARNING, and its
+  commands work while it is stopped.
+
+A command that cannot be undone returns a question instead of doing
+anything. The program puts it to the person at a terminal and sends the
+call again with `Yes`; without a terminal it ends there.
 
 ### Versions
 
@@ -1288,7 +1358,9 @@ for itself).
 
 ## Flags (`meshi`)
 
-With `--database`, the default after "with a database" counts.
+With `--database`, the default after "with a database" counts. What
+begins with a word is [a command](#the-commands), with flags of its own
+([reference](reference.md#commands)).
 
 | Flag | Default | |
 |---|---|---|
@@ -1333,7 +1405,11 @@ with `-ldflags -X`.
 - The store (`internal/sqlstore`): the contract on both stores, and on
   SQLite alone what only a database has: versions, keys, the lock, a
   process killed in the middle of its writes, a full disk, a damaged
-  row, slow and late watches.
+  row, slow and late watches, a backup while others write.
+- The commands: each one on a stopped meshi and through the socket of a
+  running one, in `internal/command`, and again with the real binary in
+  `cmd/meshi`, where `database rotate-key` and `database restore` are
+  also killed at random moments.
 - Sign-in end to end (`internal/authtest`): the manager as the binary
   builds it, on one store with one to three replicas, against the fake
   OpenID Connect and GitHub providers; sessions across replicas, the

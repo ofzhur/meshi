@@ -28,6 +28,7 @@ import (
 
 	"github.com/ofzhur/meshi/config/crd"
 	"github.com/ofzhur/meshi/internal/apiserver"
+	"github.com/ofzhur/meshi/internal/auth/audit"
 	"github.com/ofzhur/meshi/internal/auth/authz"
 	"github.com/ofzhur/meshi/internal/auth/token"
 	"github.com/ofzhur/meshi/internal/sqlstore"
@@ -75,6 +76,14 @@ func (o Options) databaseFile() (string, error) {
 	return file, nil
 }
 
+// databaseKeyFile is the key file of the database in file.
+func (o Options) databaseKeyFile(file string) string {
+	if o.DatabaseKeyFile != "" {
+		return o.DatabaseKeyFile
+	}
+	return file + ".key"
+}
+
 // CompleteFlags finishes options that fs has parsed (BindFlags), where it
 // matters whether a flag was given. It takes --database from getenv when
 // the flag was not given, and with a database it gives the addresses and
@@ -114,6 +123,7 @@ func (o *Options) CompleteFlags(fs *flag.FlagSet, getenv func(string) string) er
 		}
 	}
 	if !given["tokens-dir"] {
+		o.defaultTokens = true
 		o.TokensDir = filepath.Join(filepath.Dir(absolute(file)), tokensName)
 		o.makeTokens = o.AuthMode != apiserver.AuthModeNone && o.AuthConfig == ""
 	}
@@ -146,6 +156,9 @@ func (o Options) validateDatabase() []error {
 type Database struct {
 	store *sqlstore.Store
 	log   logr.Logger
+	// path is the file with symbolic links resolved, and keyFile the one
+	// with its keys.
+	path, keyFile string
 	// tokenFiles are the token files as they were when checkTokenFile last
 	// looked at them.
 	tokenFiles map[string]fs.FileInfo
@@ -163,10 +176,7 @@ func OpenDatabase(ctx context.Context, opts Options) (*Database, error) {
 	if err != nil {
 		return nil, err
 	}
-	keyFile := opts.DatabaseKeyFile
-	if keyFile == "" {
-		keyFile = file + ".key"
-	}
+	keyFile := opts.databaseKeyFile(file)
 	crds, err := fs.Sub(crd.Bases, "bases")
 	if err != nil {
 		return nil, err
@@ -181,7 +191,10 @@ func OpenDatabase(ctx context.Context, opts Options) (*Database, error) {
 		return nil, err
 	}
 	log.Info(opened, "file", absolute(file), "keyFile", absolute(keyFile))
-	db := &Database{store: store, log: log, tokenFiles: map[string]fs.FileInfo{}}
+	db := &Database{store: store, log: log, keyFile: absolute(keyFile), tokenFiles: map[string]fs.FileInfo{}}
+	if db.path, err = sqlstore.Path(file); err != nil {
+		return nil, errors.Join(err, store.Close())
+	}
 	if err := metrics.Registry.Register(store.Metrics()); err != nil {
 		return nil, errors.Join(fmt.Errorf("the metrics of the database: %w", err), store.Close())
 	}
@@ -197,7 +210,7 @@ func OpenDatabase(ctx context.Context, opts Options) (*Database, error) {
 	}
 	dirs := append(directories(file), directories(keyFile)...)
 	if opts.AuthMode == apiserver.AuthModeToken && opts.TokensDir != "" {
-		for _, role := range tokenRoles {
+		for _, role := range token.Roles {
 			db.checkTokenFile(opts.TokensDir, role)
 		}
 		dirs = append(dirs, absolute(opts.TokensDir))
@@ -240,10 +253,18 @@ func absolute(file string) string {
 }
 
 // addDatabase adds to mgr what meshi has with a database only: the
-// readiness check, and the message that says that meshi is ready.
-func addDatabase(mgr ctrl.Manager, opts Options, srv *apiserver.Server, stack *authStack, log logr.Logger) error {
+// readiness check, the socket for its commands, and the message that says
+// that meshi is ready.
+func addDatabase(mgr ctrl.Manager, opts Options, srv *apiserver.Server, stack *authStack, rec audit.Recorder, log logr.Logger) error {
 	if err := mgr.AddReadyzCheck("database", opts.database.ready); err != nil {
 		return fmt.Errorf("adding the database readiness check: %w", err)
+	}
+	commands, err := opts.database.commands(mgr, opts, stack, rec, log.WithName("commands"))
+	if err != nil {
+		return fmt.Errorf("setting up the commands: %w", err)
+	}
+	if err := mgr.Add(commands); err != nil {
+		return fmt.Errorf("adding the commands to the manager: %w", err)
 	}
 	checks := []healthz.Checker{apiListening(srv)}
 	if stack != nil {
@@ -289,10 +310,13 @@ func (w *welcome) ready() bool {
 			return false
 		}
 	}
-	return true
+	// The text names the command that shows the first administrator's
+	// password, which takes a moment to make.
+	return w.stack == nil || !w.stack.gate.isOpen() || w.stack.local.BootstrapChecked()
 }
 
-// text never has a token in it, only the file that has.
+// text never has a token in it, only the file that has, or the command
+// that shows it.
 func (w *welcome) text() string {
 	url := "http://" + browserAddress(w.srv.Addr())
 	sessions := w.stack != nil && w.stack.gate.isOpen()
@@ -302,28 +326,27 @@ func (w *welcome) text() string {
 	if w.opts.AuthMode == apiserver.AuthModeNone {
 		return "open " + url + "; it asks nobody to sign in (--auth-mode none)"
 	}
-	// An operator writes a token with the umask there is, and the file's
-	// directory may not be there yet.
-	const private = "(mode 600, in a directory of mode 700, which you may have to make)"
 	admin, where := adminToken(w.opts.TokensDir)
 	switch {
 	case sessions && w.stack.gate.tokenSignIn() && admin:
 		return "open " + url + " and sign in; the admin token is one way, and " + where
 	case sessions && w.stack.gate.tokenSignIn() && w.opts.TokensDir != "":
-		// The first administrator's password is in a Secret, and nothing
-		// shows one here.
-		return fmt.Sprintf("open %s and sign in; if nobody can yet, write an admin token of at least %d characters into the file %s %s and sign in with it",
-			url, token.MinLength, tokenFile(w.opts.TokensDir, authz.RoleAdmin), private)
+		return "open " + url + " and sign in; if nobody can yet, " + w.command("user initial-password") +
+			" shows the first administrator's one-time password, and " + w.command("token rotate admin") + " makes an admin token"
 	case sessions:
-		return "open " + url + " and sign in"
+		return "open " + url + " and sign in; " + w.command("user initial-password") + " shows the first administrator's one-time password while there is one"
 	case admin:
 		return "open " + url + " and sign in with the admin token; " + where
 	}
 	if w.opts.TokensDir == "" {
 		return "its UI is at " + url + ", but nobody can sign in: --tokens-dir is empty, and --auth-config sets no publicURL"
 	}
-	return fmt.Sprintf("its UI is at %s, but there is no admin token to sign in with: write one of at least %d characters into the file %s %s",
-		url, token.MinLength, tokenFile(w.opts.TokensDir, authz.RoleAdmin), private)
+	return "its UI is at " + url + ", but there is no admin token to sign in with: " + w.command("token rotate admin") + " makes one"
+}
+
+// command is one of meshi's commands for this database, to copy.
+func (w *welcome) command(words string) string {
+	return fmt.Sprintf("'meshi %s --database %s%s'", words, databasePrefix, w.opts.database.path)
 }
 
 // adminToken says whether the admin role has a token, and where it is.

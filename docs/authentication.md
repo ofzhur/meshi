@@ -174,10 +174,14 @@ the browser opens it.
 
 Without Kubernetes the settings go into an
 [`auth.yaml`](reference.md#authyaml) that `--auth-config` names, and
-sign-in works as this page says. But there is no way yet to what this
-page reads from a Secret or writes into one, the first administrator's
-password and the client secrets above all ([without
-Kubernetes](install.md#what-you-do-with-kubectl-elsewhere)).
+sign-in works as this page says. meshi's own namespace is `meshi` there,
+not `meshi-system`, and what this page does with `kubectl` the program
+does with [commands](install.md#commands), which this page names beside
+it. The first administrator's password, for example:
+
+```console
+$ meshi user initial-password
+```
 
 Things to know before you turn it on:
 
@@ -500,6 +504,10 @@ Reading a reset's temporary password (`meshi-auth-resets-<uid>`) needs
 password reset. Rights to read Secrets, exec into meshi's pods or change
 its Deployment in `meshi-system` equal reading every secret there.
 
+Without Kubernetes there are no such rights: whoever can run meshi's
+commands as the user who runs meshi can do all of this
+([Security](security.md#meshis-database)).
+
 ## Sessions
 
 | Setting | Default | Range | What it does |
@@ -670,7 +678,7 @@ inactive user come only after every factor was right.
 - A lockout does not end the user's sessions.
 - A user-admin unlocks early: **Unlock…** in the user's menu (with a
   reason), or `POST /api/v1/users/{name}/unlock`. A reset through
-  Kubernetes also clears it.
+  Kubernetes, or with `meshi user reset-password`, also clears it.
 - Per client address and replica: `throttle.failuresPerAddress` failed
   authentications (tokens, passwords, codes) in 10 minutes, then `429
   too_many_failures` with `Retry-After`. An IPv6 address counts with its
@@ -692,6 +700,7 @@ inactive user come only after every factor was right.
 | **Reset password…** (`POST /api/v1/users/{name}/password-reset`) | a user-admin, not for themselves | a temporary password of 20 characters, shown once, valid for `temporaryLifetime`; TOTP stays unless **Also reset two-factor authentication** is chosen; every session of the user ends |
 | **Reset two-factor…** (`POST /api/v1/users/{name}/mfa-reset`) | a user-admin, not for themselves | TOTP and recovery codes removed; set-up at the next sign-in when MFA is required; sessions end |
 | The annotation `auth.meshi.zhurko.de/credential-reset` on the `MeshiUser` | anyone who may write `MeshiUser` objects in `meshi-system` | as a password reset; the temporary password goes into the Secret `meshi-auth-resets-<uid>`; also clears a lockout |
+| `meshi user reset-password NAME --reason WHY`, without Kubernetes | whoever may run meshi's commands | as a password reset; prints the temporary password; with `--reset-mfa` it removes TOTP and the recovery codes too; also clears a lockout |
 | **Change password** in the user menu (`POST /api/v1/session/password`) | the user | needs the current password, and a code when TOTP is on; the user's other sessions end |
 
 Every reset by someone else needs a reason of 3 to 500 characters,
@@ -716,6 +725,14 @@ condition `CredentialReset` on the user says where the password is, or
 why the annotation was refused. meshi deletes the reset Secret once the
 user has chosen a password, or when the temporary password expires.
 
+Without Kubernetes, the same with a command, which prints the temporary
+password and records the reset with the name of the operating system's
+user. It does nothing without `--reason`:
+
+```console
+$ meshi user reset-password alice --reset-mfa --reason "lost phone, ticket 123"
+```
+
 ### User states
 
 | State | Means | Sign-in |
@@ -723,7 +740,7 @@ user has chosen a password, or when the temporary password expires.
 | `Active` | | allowed |
 | `Locked` | a lockout runs | refused, with the same answer as a wrong password |
 | `Disabled` | `spec.disabled: true` | refused (`user_disabled`); sessions end at once |
-| `Inactive` | no sign-in for `users.inactiveAfter`, from the last sign-in or the creation | refused (`user_inactive`) until a user-admin reactivates the user (**Reactivate…**) |
+| `Inactive` | no sign-in for `users.inactiveAfter`, from the last sign-in or the creation | refused (`user_inactive`) until a user-admin reactivates the user (**Reactivate…**), or without Kubernetes `meshi user enable` does |
 | `PendingPasswordChange` | a temporary password is set | password, code, then a new password |
 | `NoCredentials` | a local user made with kubectl, without a password | refused until a reset |
 
@@ -777,6 +794,13 @@ Secret `meshi-auth-bootstrap` (keys `username`, `password`, `expiresAt`,
 $ kubectl -n meshi-system get secret meshi-auth-bootstrap -o jsonpath='{.data.password}' | base64 -d; echo
 ```
 
+Without Kubernetes, `local.bootstrap.username` is set in `auth.yaml`,
+and this prints the password:
+
+```console
+$ meshi user initial-password
+```
+
 - The user holds `user-admin` and `admin` in all namespaces through an
   implicit configuration binding named `bootstrap`, for as long as the
   value is set. It is bound to the user's UID: a user named `alice` that
@@ -808,6 +832,13 @@ Each provider needs:
 
    ```console
    $ kubectl -n meshi-system create secret generic meshi-idp-corp --from-literal=client-secret='<client secret>'
+   ```
+
+   Without Kubernetes a command writes it, from a file or a pipe, so
+   that it is in no list of processes and no history of a shell:
+
+   ```console
+   $ meshi secret set meshi-idp-corp client-secret < client-secret.txt
    ```
 
    meshi reads it at start and every 5 minutes. When the secret store
@@ -943,6 +974,9 @@ no groups, so bindings name people (`Email` or `Subject`).
    $ kubectl -n meshi-system create secret generic meshi-idp-google --from-literal=client-secret='<client secret>'
    ```
 
+   Without Kubernetes:
+   `meshi secret set meshi-idp-google client-secret < client-secret.txt`.
+
 ```yaml
 api:
   auth:
@@ -1001,6 +1035,9 @@ of an organization in `organizations`, and reads their teams when
    ```console
    $ kubectl -n meshi-system create secret generic meshi-idp-github --from-literal=client-secret='<client secret>'
    ```
+
+   Without Kubernetes:
+   `meshi secret set meshi-idp-github client-secret < client-secret.txt`.
 
 ```yaml
 api:
@@ -1084,6 +1121,9 @@ change.
    $ kubectl -n meshi-system create secret generic meshi-idp-corp --from-literal=client-secret='<client secret>'
    ```
 
+   Without Kubernetes:
+   `meshi secret set meshi-idp-corp client-secret < client-secret.txt`.
+
 ```yaml
 api:
   auth:
@@ -1159,6 +1199,9 @@ gitlab.com or a self-managed GitLab. Groups are full paths
    $ kubectl -n meshi-system create secret generic meshi-idp-gitlab --from-literal=client-secret='<client secret>'
    ```
 
+   Without Kubernetes:
+   `meshi secret set meshi-idp-gitlab client-secret < client-secret.txt`.
+
 ```yaml
 api:
   auth:
@@ -1226,6 +1269,9 @@ default of the preset). meshi asks for the scopes `openid`, `profile`,
    $ kubectl -n meshi-system create secret generic meshi-idp-okta --from-literal=client-secret='<client secret>'
    ```
 
+   Without Kubernetes:
+   `meshi secret set meshi-idp-okta client-secret < client-secret.txt`.
+
 ```yaml
 api:
   auth:
@@ -1285,6 +1331,9 @@ A confidential client in a realm. meshi's issuer is
    ```console
    $ kubectl -n meshi-system create secret generic meshi-idp-keycloak --from-literal=client-secret='<client secret>'
    ```
+
+   Without Kubernetes:
+   `meshi secret set meshi-idp-keycloak client-secret < client-secret.txt`.
 
 ```yaml
 api:
@@ -1353,6 +1402,9 @@ Groups come from a claim that an Action sets.
    ```console
    $ kubectl -n meshi-system create secret generic meshi-idp-auth0 --from-literal=client-secret='<client secret>'
    ```
+
+   Without Kubernetes:
+   `meshi secret set meshi-idp-auth0 client-secret < client-secret.txt`.
 
 ```yaml
 api:
@@ -1554,7 +1606,11 @@ $ helm upgrade meshi oci://ghcr.io/ofzhur/charts/meshi -n meshi-system -f meshi-
 
 Keep the whole list in the file: `--set-json` on `roleBindings` would
 replace it. With `existingConfigMap`, add the binding to its
-`auth.yaml`. Or, with rights to write `MeshiRoleBinding` objects in
+`auth.yaml`. Without Kubernetes, add it to the `auth.yaml` that
+`--auth-config` names; meshi reads it again within 10 seconds. A
+user-admin who is only disabled, inactive or locked out needs no binding:
+[A locked-out administrator](#a-locked-out-administrator). Or, on
+Kubernetes, with rights to write `MeshiRoleBinding` objects in
 `meshi-system`:
 
 ```yaml
@@ -1578,10 +1634,13 @@ remove the recovery binding.
 
 - The Secret `meshi-auth-bootstrap` still exists: read it again with
   the command in [The first administrator](#the-first-administrator).
+  Without Kubernetes, `meshi user initial-password` prints the password,
+  or says that there is none any more.
 - It is gone: the password was used, or it expired unused after 24
   hours (meshi logs "the bootstrap password expired unused"). Reset the
   user through Kubernetes, as in [Resets](#resets), and read the new
-  temporary password from `meshi-auth-resets-<uid>`. The bootstrap
+  temporary password from `meshi-auth-resets-<uid>`; without Kubernetes,
+  `meshi user reset-password` prints it. The bootstrap
   binding stays with the user while `local.bootstrap.username` is set.
 - The user chose a password and lost it: the same reset, or a
   user-admin's **Reset password…**.
@@ -1591,18 +1650,27 @@ remove the recovery binding.
 - **Locked after failed sign-ins**: sessions that were open keep
   working. Wait `lockout.duration` (30 minutes), or let another
   user-admin **Unlock…** the user. Without one, a reset through
-  Kubernetes clears the lockout and gives a temporary password.
+  Kubernetes, or with `meshi user reset-password`, clears the lockout and
+  gives a temporary password.
 - **Lost the phone or the recovery codes**: another user-admin's
   **Reset two-factor…**, or a reset through Kubernetes with
-  `"mfa":true`.
+  `"mfa":true`, or `meshi user reset-password alice --reset-mfa --reason
+  "lost phone, ticket 123"`.
 - **Disabled**: another user-admin enables the user, or with kubectl:
 
   ```console
   $ kubectl -n meshi-system patch muser alice --type merge -p '{"spec":{"disabled":false}}'
   ```
 
+  Without Kubernetes:
+
+  ```console
+  $ meshi user enable alice
+  ```
+
 - **Inactive** after `users.inactiveAfter` without sign-in: another
-  user-admin's **Reactivate…**; without one,
+  user-admin's **Reactivate…**; without one, `meshi user enable` where
+  meshi has a database of its own, and on Kubernetes
   [Nobody can manage access](#nobody-can-manage-access) for a binding
   to another person.
 
@@ -1617,6 +1685,14 @@ kept their Secret, so the same tokens come back, and the pods roll:
 $ helm upgrade meshi oci://ghcr.io/ofzhur/charts/meshi -n meshi-system --reuse-values \
     --set api.auth.tokens.enabled=true --set api.auth.tokens.uiSignIn=true
 $ kubectl -n meshi-system get secret meshi-api-tokens -o jsonpath='{.data.admin}' | base64 -d; echo
+```
+
+Without Kubernetes, set `tokens.uiSignIn: true` in `auth.yaml`, which
+meshi reads again within 10 seconds, and print the token. Where there is
+none, `meshi token rotate admin` makes one first:
+
+```console
+$ meshi token show admin
 ```
 
 Sessions of provider users that are open keep working until they end.
@@ -1636,8 +1712,15 @@ a shared token.
        --dry-run=client -o yaml | kubectl apply -f -
    ```
 
+   Without Kubernetes, with `--yes`, as it replaces a value that meshi
+   cannot give back:
+
+   ```console
+   $ meshi secret set meshi-idp-corp client-secret --yes < new-client-secret.txt
+   ```
+
 3. meshi reads it within 5 minutes. Run a test sign-in.
-4. Update `clientSecretExpires` in the values.
+4. Update `clientSecretExpires` in the values, or in `auth.yaml`.
 5. Delete the old secret at the provider.
 
 ### Rotating the keyring
@@ -1657,6 +1740,13 @@ $ kubectl -n meshi-system delete meshisessions --all
 Each replica makes or reads a new keyring within 30 seconds (it is
 recorded as `keyring.created`). Sign-ins that were under way fail and
 are started again.
+
+Without Kubernetes one command does both, and is recorded as
+`keyring.replaced`:
+
+```console
+$ meshi keyring rotate
+```
 
 ### Revoking a user everywhere
 

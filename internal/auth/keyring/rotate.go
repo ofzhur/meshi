@@ -148,3 +148,68 @@ func (r *Rotator) Rotate(ctx context.Context) (bool, error) {
 	})
 	return true, nil
 }
+
+// Replace puts a keyring with one new key, usable at once, in the place of
+// the one there is, in one write: everything that the old keys have signed
+// or sealed ends, sessions above all. by is who asked for it, and reason
+// why, for the audit log. It returns the IDs of the keys that went, and the
+// new one's: nothing when there is no keyring, as nobody has signed in with
+// a session yet.
+//
+// A keyring that cannot be read is replaced too. Another replica takes the
+// new one with its next read.
+func (k *Keyring) Replace(ctx context.Context, by audit.Actor, reason string) (removed []string, added string, err error) {
+	k.readMu.Lock()
+	defer k.readMu.Unlock()
+	for attempt := 1; ; attempt++ {
+		meta, data, err := k.store.Get(ctx, k.ref, "")
+		if errors.Is(err, secrets.ErrNotFound) || errors.Is(err, secrets.ErrDeleted) {
+			return nil, "", nil
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		removed = nil
+		if entries, err := decode(data); err == nil {
+			for _, e := range entries {
+				removed = append(removed, e.ID)
+			}
+		}
+		now := k.now()
+		next, err := k.newEntry(now, now)
+		if err != nil {
+			return nil, "", err
+		}
+		out, err := encode([]entry{next})
+		if err != nil {
+			return nil, "", err
+		}
+		written, err := k.store.Update(ctx, k.ref, out, secrets.AuthOwner, meta.Version)
+		if errors.Is(err, secrets.ErrConflict) && attempt < replaceAttempts {
+			continue
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		ring, err := newRing(written.Version, []entry{next})
+		if err != nil {
+			return nil, "", err
+		}
+		k.ring.Store(ring)
+		k.good(now, ring)
+		k.log.Info("keyring replaced; every session ends", "keyID", next.ID, "removed", removed)
+		k.rec.Record(ctx, audit.Event{
+			Event:   audit.KeyringReplaced,
+			Outcome: audit.Success,
+			Actor:   by,
+			Target:  k.target(),
+			Reason:  reason,
+			Details: map[string]string{"keyID": next.ID, "removed": strings.Join(removed, ","), "location": written.Location},
+		})
+		return removed, next.ID, nil
+	}
+}
+
+// replaceAttempts bounds Replace when the leader rotates the ring at the
+// same time.
+const replaceAttempts = 5

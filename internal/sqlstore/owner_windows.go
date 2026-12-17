@@ -6,7 +6,10 @@ package sqlstore
 
 import "io/fs"
 
+// Owner is the user who owns a file or directory. Windows keeps no such
+// number in a file's information.
+func Owner(fs.FileInfo) (uid int, ok bool) { return 0, false }
+
 // OtherOwner says whether a file or directory belongs to another user than
-// the one who runs this process. Windows keeps no such number in a file's
-// information.
+// the one who runs this process.
 func OtherOwner(fs.FileInfo) (uid int, other bool) { return 0, false }

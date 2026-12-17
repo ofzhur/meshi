@@ -9,7 +9,7 @@
 // everything it keeps, and goes on doing so: Store.RESTConfig is a client
 // configuration whose requests do not go over a network but into this
 // package, which answers them as an API server would. There is no port
-// and no socket (internal/inprocess), no API server and no etcd.
+// and no socket for them (internal/inprocess), no API server and no etcd.
 //
 // # What it copies from the API server
 //
@@ -57,11 +57,16 @@
 // a second one out. A write is on the disk before its caller hears of it.
 //
 // The data of Secrets is encrypted with AES-256-GCM, bound to its object,
-// with a key from a file of its own (Keys). What is deleted is
+// with a key from a file of its own (Keys). Store.RotateKey puts a new one
+// in the place of the old one. What is deleted is
 // overwritten in the database, and the write-ahead log is emptied after
 // it, so a deleted credential is nowhere in the database's files any more.
 // While a long read is running, by another program for example, the log
 // keeps it, and is emptied soon after the read has ended (wal.go).
+//
+// File is the database as files, for backups, restores and checks. It
+// holds the lock file while no other process does, and what only reads
+// works beside one that has the database open.
 //
 // Errors leave the package as a Kubernetes status in one place,
 // Store.status. They name what a client can act on; the cause, with its
@@ -93,6 +98,8 @@
 //
 //   - sqlite.go opens the file, with its pragmas and its lock, and wal.go
 //     empties the write-ahead log.
+//   - file.go and check.go are about the file altogether: VACUUM INTO,
+//     integrity_check, and the names beside the database.
 //   - failureOf, adviceFor and readVersions know the errors, and
 //     readVersions reads sqlite_master.
 //   - The placeholders are question marks.

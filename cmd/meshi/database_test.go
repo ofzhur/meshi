@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -34,10 +35,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ofzhur/meshi/internal/apiserver"
-	"github.com/ofzhur/meshi/internal/auth/local"
 	"github.com/ofzhur/meshi/internal/fakehetzner"
 	"github.com/ofzhur/meshi/internal/manager"
-	"github.com/ofzhur/meshi/internal/secrets"
 	"github.com/ofzhur/meshi/internal/testport"
 )
 
@@ -196,12 +195,24 @@ type site struct {
 
 func newSite(t *testing.T) *site {
 	t.Helper()
-	s := &site{t: t, home: t.TempDir(), dir: filepath.Join(t.TempDir(), "data"), secrets: map[string]string{}}
+	s := &site{t: t, home: t.TempDir(), dir: shortDir(t), secrets: map[string]string{}}
 	s.api, s.health, s.metrics = testport.Addr(t), testport.Addr(t), testport.Addr(t)
-	if err := os.Mkdir(s.dir, 0o700); err != nil {
+	return s
+}
+
+// shortDir is a directory whose name leaves room for that of a socket,
+// which t.TempDir does not for a test with a long name.
+func shortDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "m")
+	if err == nil {
+		dir, err = filepath.EvalSymlinks(dir)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
-	return s
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
 }
 
 func (s *site) file(name string) string { return filepath.Join(s.dir, name) }
@@ -390,17 +401,17 @@ func (s *site) checkPrivate(when string) {
 	}
 }
 
-// checkNoLeak looks for every secret in the files of the database and in
-// the logs.
+// checkNoLeak looks for every secret in the files of the database, its
+// backups, the logs, and what the commands have said.
 func (s *site) checkNoLeak(when string) {
 	s.t.Helper()
 	places := map[string]string{}
-	files, err := filepath.Glob(s.file("meshi.db*"))
+	files, err := filepath.Glob(s.file("*.db*"))
 	if err != nil {
 		s.t.Fatal(err)
 	}
 	for _, f := range files {
-		if strings.HasSuffix(f, ".key") {
+		if st, err := os.Lstat(f); err != nil || strings.HasSuffix(f, ".key") || !st.Mode().IsRegular() { // such as the socket
 			continue
 		}
 		b, err := os.ReadFile(f)
@@ -410,7 +421,7 @@ func (s *site) checkNoLeak(when string) {
 		places[filepath.Base(f)] = string(b)
 	}
 	for i, l := range s.logs {
-		places[fmt.Sprintf("the log of start %d", i+1)] = l.String()
+		places[fmt.Sprintf("log %d", i+1)] = l.String()
 	}
 	for where, text := range places {
 		for what, secret := range s.secrets {
@@ -564,17 +575,8 @@ local:
 	if s.want(http.MethodGet, "/api/v1/osprofile-catalogue", nil, &catalogue); catalogue.Error == "" {
 		t.Error("without ump's storage the published profiles have no error")
 	}
+	s.secrets["the one-time password"] = strings.TrimSpace(s.must("", "user", "initial-password"))
 	m.stop()
-
-	// The first administrator's password is in a Secret that needs the key.
-	s.store(func(c client.Client) error {
-		var secret corev1.Secret
-		if err := c.Get(t.Context(), client.ObjectKey{Namespace: "meshi", Name: secrets.KubernetesSecretName(secrets.ItemBootstrap)}, &secret); err != nil {
-			return err
-		}
-		s.secrets["the one-time password"] = string(secret.Data[local.KeyPassword])
-		return nil
-	})
 	m = s.start(nil, "--auth-config="+auth)
 	s.checkAll(profile)
 	alice := s.browser()
@@ -642,6 +644,10 @@ local:
 		t.Errorf("alice's session after the kill: %d %s", code, body)
 	}
 	s.signIn(s.browser(), own, "done")
+	// A backup while meshi runs and writes.
+	s.must("", "database", "backup", s.file("backup.db"))
+	s.act(web, "power-on")
+	s.waitOperation(web, "power-on", "Succeeded")
 	s.checkNoLeak("at the end, with meshi running")
 	m.stop()
 	s.checkPrivate("at the end")
@@ -651,29 +657,37 @@ local:
 	}
 
 	// The backup of docs/install.md, in another place: the database alone
-	// is refused, and with its key and the tokens it is this meshi again.
+	// is refused, and with its key and the tokens it is this meshi again,
+	// as it was then.
 	from := s.dir
-	s.dir = filepath.Join(t.TempDir(), "restored")
-	if err := os.Mkdir(s.dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	copyFile(t, filepath.Join(from, "meshi.db"), s.file("meshi.db"))
-	alone := start(t, nil, s.args()...)
-	if code, text := alone.wait(), alone.log.String(); code != 1 || strings.Count(text, "\n") != 1 || !strings.Contains(text, "key") {
+	s.dir = shortDir(t)
+	code, out, text := s.command("", "database", "restore", filepath.Join(from, "backup.db"))
+	if code != 1 || out != "" || strings.Count(text, "\n") != 1 || !strings.Contains(text, "key") {
 		t.Errorf("without its key, the code is %d and the message %q", code, text)
 	}
-	if _, err := os.Stat(s.file("meshi.db.key")); !os.IsNotExist(err) {
-		t.Errorf("a new key is in the place of the missing one (%v)", err)
+	for _, name := range []string{"meshi.db", "meshi.db.key"} {
+		if _, err := os.Stat(s.file(name)); !os.IsNotExist(err) {
+			t.Errorf("after the refusal there is a new %s (%v)", name, err)
+		}
 	}
 	copyFile(t, filepath.Join(from, "meshi.db.key"), s.file("meshi.db.key"))
-	if err := os.CopyFS(s.file("tokens"), os.DirFS(filepath.Join(from, "tokens"))); err != nil {
+	if err := os.Mkdir(s.file("tokens"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	for _, role := range []string{"admin", "viewer"} {
+		copyFile(t, filepath.Join(from, "tokens", role), s.file("tokens/"+role))
+	}
+	s.must("", "database", "restore", filepath.Join(from, "backup.db"))
 	m = s.start(nil, "--auth-config="+auth)
 	s.checkAll(profile)
-	s.act(web, "power-on") // which needs the ISP's token
-	s.waitOperation(web, "power-on", "Succeeded")
+	s.checkPrivate("after the restore")
+	if o := s.hosts()[fmt.Sprint(web)].LastOperation; o == nil || o.Action != "power-off" {
+		t.Errorf("the last operation is not the one of before the backup: %+v", o)
+	}
+	s.act(web, "reboot") // which needs the ISP's token
+	s.waitOperation(web, "reboot", "Succeeded")
 	s.signIn(s.browser(), own, "done")
+	s.checkNoLeak("after the restore")
 	m.stop()
 }
 
@@ -722,7 +736,15 @@ func (s *site) browser() *http.Client {
 // must follow.
 func (s *site) signIn(c *http.Client, password, next string) {
 	s.t.Helper()
-	code, body := s.do(c, http.MethodPost, "/api/v1/auth/login/password", map[string]string{"username": "alice", "password": password})
+	var code int
+	var body string
+	waitFor(s.t, "alice's sign-in", func() error {
+		code, body = s.do(c, http.MethodPost, "/api/v1/auth/login/password", map[string]string{"username": "alice", "password": password})
+		if code == http.StatusTooManyRequests { // a test is faster than a person
+			return errors.New(body)
+		}
+		return nil
+	})
 	if code != http.StatusOK || !strings.Contains(body, `"next":"`+next+`"`) {
 		s.t.Fatalf("alice's sign-in: %d %s", code, body)
 	}

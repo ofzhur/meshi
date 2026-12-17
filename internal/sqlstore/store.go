@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -28,6 +30,10 @@ type Options struct {
 	// KeyFile holds the keys of the Secrets (Keys). Open makes it, with
 	// one new key, when it is missing and the database holds no Secret.
 	KeyFile string
+	// KeyFileMustExist has Open refuse a KeyFile that is missing, whatever
+	// the database holds. It is for a caller who may have got the wrong
+	// name: what a new key there seals, meshi's own key file does not open.
+	KeyFileMustExist bool
 	// CRDs are the CRD files of the kinds the store keeps, beside Secrets,
 	// Events and Leases: config/crd.Bases.
 	CRDs fs.FS
@@ -41,8 +47,11 @@ type Options struct {
 type Store struct {
 	log   logr.Logger
 	kinds kinds
-	keys  Keys
-	lock  *fileLock
+	// keys are those of keyFile. RotateKey, one at a time, changes both.
+	keys     atomic.Pointer[Keys]
+	keyFile  string
+	rotating sync.Mutex
+	lock     *fileLock
 	// writer has one connection, so writes run one after the other.
 	// readers has several: in WAL mode they never wait for a write, nor a
 	// write for them. The one exception is emptyLog, which waits a moment
@@ -64,16 +73,17 @@ type Store struct {
 }
 
 // Open opens the database, makes it when it is missing, and brings an
-// older one up to date. One process at a time can have a file open.
-func Open(ctx context.Context, opts Options) (*Store, error) {
+// older one up to date. One process at a time can have a file open: the
+// error for a second one is an ErrInUse.
+func Open(ctx context.Context, opts Options) (*Store, error) { return openWith(ctx, opts, nil) }
+
+// openWith is Open for a caller that may have the database's lock already.
+// The Store releases it, also when this fails.
+func openWith(ctx context.Context, opts Options, lock *fileLock) (*Store, error) {
 	if opts.Log.GetSink() == nil {
 		opts.Log = logr.Discard()
 	}
-	ks, err := loadKinds(opts.CRDs)
-	if err != nil {
-		return nil, fmt.Errorf("the kinds of the database: %w", err)
-	}
-	s := &Store{log: opts.Log, kinds: ks, server: inprocess.NewServer(opts.Log), metrics: newStoreMetrics(), stop: func() {}}
+	s := &Store{log: opts.Log, lock: lock, server: inprocess.NewServer(opts.Log), metrics: newStoreMetrics(), stop: func() {}}
 	if err := s.open(ctx, opts); err != nil {
 		return nil, errors.Join(advise(err), s.Close())
 	}
@@ -85,13 +95,18 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 }
 
 // open does the parts of Open that Close undoes.
-func (s *Store) open(ctx context.Context, opts Options) error {
+func (s *Store) open(ctx context.Context, opts Options) (err error) {
+	if s.kinds, err = loadKinds(opts.CRDs); err != nil {
+		return fmt.Errorf("the kinds of the database: %w", err)
+	}
 	file, err := databaseFile(opts.File)
 	if err != nil {
 		return err
 	}
-	if s.lock, err = lockDatabase(file); err != nil {
-		return err
+	if s.lock == nil {
+		if s.lock, err = lockDatabase(file); err != nil {
+			return err
+		}
 	}
 	if err := checkRights(file); err != nil {
 		return fmt.Errorf("opening the database %s: %w", file, err)
@@ -113,7 +128,15 @@ func (s *Store) open(ctx context.Context, opts Options) error {
 	if err != nil {
 		return fmt.Errorf("opening the database %s: %w", file, err)
 	}
-	if s.keys, err = openKeys(opts.KeyFile, used, s.log); err != nil {
+	if _, err := os.Stat(opts.KeyFile); opts.KeyFileMustExist && errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("there is no key file %s: name the one that meshi is started with (--database-key-file), or put it back from its backup", opts.KeyFile)
+	}
+	keys, err := openKeys(opts.KeyFile, used, s.log)
+	if err != nil {
+		return err
+	}
+	s.keys.Store(&keys)
+	if s.keyFile, err = filepath.Abs(opts.KeyFile); err != nil {
 		return err
 	}
 	// A crash may have left deleted Secrets in the write-ahead log.

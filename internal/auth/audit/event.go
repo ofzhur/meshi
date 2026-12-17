@@ -59,6 +59,8 @@ const (
 	// was refused (too_short), with the first 8 hex digits of its
 	// SHA-256.
 	TokensChanged = "auth.tokens.changed"
+	// TokenRotated is a new shared token that a command made.
+	TokenRotated = "auth.token.rotated"
 	// SessionFailure is a session cookie that fails the check
 	// (invalid_session), aggregated as TokenFailure.
 	SessionFailure = "auth.session.failure"
@@ -101,6 +103,9 @@ const (
 	// The keyring, with key IDs only.
 	KeyringCreated = "keyring.created"
 	KeyringRotated = "keyring.rotated"
+	// KeyringReplaced is a keyring with a new key and none of the old ones,
+	// which a command made: every session ended.
+	KeyringReplaced = "keyring.replaced"
 
 	// The bootstrap password.
 	BootstrapCreated = "bootstrap.created"
@@ -126,6 +131,21 @@ const (
 	// request was removed or replaced while it ran, or withdrawn before
 	// it ran.
 	OperationCancelled = "operation.cancelled"
+
+	// What meshi's commands change (internal/command), besides the events
+	// above that they share with the API.
+	//
+	// SecretSet is a value that was written into a Secret of meshi's
+	// namespace: the Secret and the key, never the value.
+	SecretSet = "secret.set"
+	// HostKeyForgotten is a server's SSH host key that meshi no longer
+	// knows, with its fingerprint.
+	HostKeyForgotten = "host.key.forgotten"
+	// DatabaseRestored is a backup that took the database's place.
+	DatabaseRestored = "database.restored"
+	// DatabaseKeyRotated is a new key for the secrets in the database, with
+	// the ids of the new key and of those that went.
+	DatabaseKeyRotated = "database.key.rotated"
 )
 
 // Events are every event name.
@@ -133,16 +153,17 @@ var Events = []string{
 	AuditStarted, AuditStopping,
 	LoginSuccess, LoginFailure, MFASuccess, MFAFailure, RecoveryCodeUsed,
 	MFAEnrolled, MFAReset, RecoveryCodesRenewed, PasswordChanged, PasswordReset,
-	Lockout, Unlock, TokenFailure, TokensChanged, SessionFailure, Unavailable,
+	Lockout, Unlock, TokenFailure, TokensChanged, TokenRotated, SessionFailure, Unavailable,
 	TokenSession, Throttled, ProviderTested, IdentityConflict,
 	ConfigLoaded, ConfigRejected, ExternalChange,
 	SessionCreated, SessionEnded, SessionMACInvalid,
 	UserCreated, UserUpdated, UserDeleted, UserDisabled, UserEnabled, UserDeactivated, UserReactivated,
 	BindingCreated, BindingUpdated, BindingDeleted,
-	KeyringCreated, KeyringRotated,
+	KeyringCreated, KeyringRotated, KeyringReplaced,
 	BootstrapCreated, BootstrapUsed, BootstrapExpired,
 	AccessDenied, APIWrite, APIRead,
 	OperationSucceeded, OperationFailed, OperationCancelled,
+	SecretSet, HostKeyForgotten, DatabaseRestored, DatabaseKeyRotated,
 }
 
 // Event is one line of the audit log.
@@ -161,7 +182,8 @@ type Event struct {
 	RequestID string `json:"requestID,omitempty"`
 	// Target is what was acted on.
 	Target *Target `json:"target,omitempty"`
-	// Reason is a code, or the reason a person gave.
+	// Reason is a code, the reason a person gave, or the command of meshi's
+	// that a person ran without one.
 	Reason string `json:"reason,omitempty"`
 	// Details are more facts, never a secret: "method", "provider",
 	// "count", a binding before and after.
@@ -171,11 +193,11 @@ type Event struct {
 // Actor is who did what an event records.
 type Actor struct {
 	// Name is the principal's name, "kubernetes:<field manager>" for a
-	// change made outside meshi's API, or a component of meshi
-	// ("meshi:keyring").
+	// change made outside meshi's API, "os:<user>" for one made with a
+	// command of meshi's, or a component of meshi ("meshi:keyring").
 	Name string `json:"name"`
 	// Kind is the principal's kind (User, Token, Proxy, Anonymous), or
-	// Kubernetes, or System.
+	// Kubernetes, or OSUser, or System.
 	Kind string `json:"kind"`
 	// Method is how the principal signed in.
 	Method string `json:"method,omitempty"`
@@ -183,6 +205,10 @@ type Actor struct {
 	Provider string `json:"provider,omitempty"`
 	// SessionID is the session's name.
 	SessionID string `json:"session,omitempty"`
+	// SudoUser is who became the operating system's user in Name with sudo.
+	// It is what sudo has told the command, and what anybody who runs it as
+	// that user can tell it too: meshi cannot check it.
+	SudoUser string `json:"sudoUser,omitempty"`
 }
 
 // Actor kinds besides authz.Kind.
@@ -190,6 +216,9 @@ const (
 	// KindKubernetes is someone who changed an object with kubectl or
 	// another client of the Kubernetes API.
 	KindKubernetes = "Kubernetes"
+	// KindOSUser is a user of the operating system who ran one of meshi's
+	// commands.
+	KindOSUser = "OSUser"
 	// KindSystem is meshi itself: the keyring rotation, the bootstrap,
 	// the clean-up of sessions, the host controller.
 	KindSystem = "System"
@@ -206,6 +235,12 @@ func ActorOf(p *authz.Principal) Actor {
 // SystemActor is meshi's component named name ("keyring", "bootstrap").
 func SystemActor(name string) Actor {
 	return Actor{Name: "meshi:" + name, Kind: KindSystem}
+}
+
+// OSActor is the operating system's user name who ran a command of
+// meshi's. sudoUser is who says to have used sudo for that, or empty.
+func OSActor(name, sudoUser string) Actor {
+	return Actor{Name: "os:" + Truncate(name, 128), Kind: KindOSUser, SudoUser: Truncate(sudoUser, 128)}
 }
 
 // Source is where a request came from.
@@ -235,7 +270,7 @@ func Truncate(s string, n int) string {
 // Target is what an event acted on.
 type Target struct {
 	// Kind of the target: MeshiUser, MeshiRoleBinding, MeshiSession,
-	// MeshiAccount, MeshiHost, Secret, Provider.
+	// MeshiAccount, MeshiHost, Secret, Provider, Token, Database.
 	Kind string `json:"kind"`
 	// Namespace of the target, if it has one.
 	Namespace string `json:"namespace,omitempty"`
