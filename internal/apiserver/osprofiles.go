@@ -78,8 +78,8 @@ type PublishedProfile struct {
 	Description string   `json:"description"`
 	// Offered says that meshi offers the profile itself.
 	Offered bool `json:"offered"`
-	// Problem says why this meshi's ump cannot install the profile, as
-	// far as the catalogue tells; "" when nothing is known.
+	// Problem says why meshi, or the ump in it, cannot install the
+	// profile, as far as the catalogue tells; "" when nothing is known.
 	Problem string `json:"problem"`
 }
 
@@ -106,8 +106,8 @@ type PublishedProfileFile struct {
 	// YAML is the file as the storage has it; "" when meshi cannot read
 	// it.
 	YAML string `json:"yaml"`
-	// Problem says why meshi cannot read it or its ump cannot install it;
-	// "" when it can.
+	// Problem says why meshi, or the ump in it, cannot read or install
+	// it; "" when it can.
 	Problem string `json:"problem"`
 }
 

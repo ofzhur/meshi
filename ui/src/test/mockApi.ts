@@ -15,6 +15,7 @@ import type {
   AccountPatch,
   AccountSSH,
   HostDetail,
+  HostDisks,
   InspectionInput,
   HostPatch,
   Operation,
@@ -62,6 +63,8 @@ export interface MockState {
    * Pending.
    */
   operationRequests: Record<string, Operation>;
+  /** What the last looks at the hosts' disks found, by "namespace/name". */
+  disks: Record<string, HostDisks>;
   /** The OS profiles: the storage's and those of your own (mockProfiles.ts). */
   profiles: MockProfiles;
   /** meshi's --multi-namespace: info says multiNamespace whatever the namespaces in use. */
@@ -76,6 +79,7 @@ export function createMockState(): MockState {
     requests: [],
     auth: createMockAuth(),
     operationRequests: {},
+    disks: {},
     profiles: createMockProfiles(),
   };
 }
@@ -612,6 +616,7 @@ export function handlers(state: MockState) {
       const location = list('location');
       const power = list('power');
       const acquisition = list('acquisition');
+      const disks = list('disks');
       const q = (p.get('q') ?? '').toLowerCase();
       const selector = p.get('selector') ?? '';
       const items = [];
@@ -625,6 +630,7 @@ export function handlers(state: MockState) {
         if (location && !location.includes(h.location)) continue;
         if (power && !power.includes(h.power)) continue;
         if (acquisition && !acquisition.includes(h.acquisition.state)) continue;
+        if (disks && !disks.includes(h.disks?.word ?? 'not-looked')) continue;
         if (q) {
           const hay = [h.name, h.serverName, h.serverID, h.ipv4, h.ipv6, h.product, h.location, h.hardware?.cpu.model ?? '', h.description]
             .join('\n')
@@ -649,6 +655,15 @@ export function handlers(state: MockState) {
       const h = findHost(String(params.ns), String(params.name));
       if (!h || !reads(caller)(h.namespace)) return apiError(404, 'not_found', `meshihost ${String(params.ns)}/${String(params.name)} not found`);
       return HttpResponse.json(detail(h));
+    }),
+
+    http.get(`${API}/hosts/:ns/:name/disks`, async ({ request, params }) => {
+      const { denied, caller } = await accept(request);
+      if (denied) return denied;
+      const h = findHost(String(params.ns), String(params.name));
+      if (!h || !reads(caller)(h.namespace)) return apiError(404, 'not_found', `meshihost ${String(params.ns)}/${String(params.name)} not found`);
+      const kept = state.disks[`${h.namespace}/${h.name}`];
+      return HttpResponse.json({ host: h.name, resourceVersion: '', survey: null, ...kept, reason: h.disks?.reason || (kept?.reason ?? '') });
     }),
 
     http.patch(`${API}/hosts/:ns/:name`, async ({ request, params }) => {

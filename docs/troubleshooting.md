@@ -45,6 +45,7 @@ The fields that answer most questions:
 | MeshiHost | `status.inspection` | the recorded host key, the last inspection, its error |
 | MeshiHost | `status.conditions` `Listed`, `Described`, `Inspected` | whether the last listing had the server, whether its details and its inspection went through |
 | MeshiHost | `status.conditions` `Acquired` and `status.acquisition` | why the host is or is not `Available` on an account with acquisition on, and what its last acquisition checked |
+| MeshiHost | `status.disks` | what is on the server's disks, in a sentence, when meshi looked, and why the last look failed (`reason`) |
 | MeshiOSProfile | `status.conditions` `Valid` | whether ump takes the profile, and why not |
 
 ```console
@@ -329,7 +330,7 @@ message say what it waits for, or what went wrong
 | `Waiting`, `a password goes only to a recorded host key: ...` | The account has a password only, and no login has recorded the server's host key yet. | Give the account a key, or set `inspection.passwordToNewHostKey: true`, knowing the risk ([host keys and passwords](security.md#ssh-inspection)). |
 | `Waiting`, `the server is left alone, as it is in use: it waits until it is released` | Somebody [left the server alone](hosts.md#held-hosts-and-release) (`spec.hold`), so meshi does not log in to it by itself. Its phase is `Held`, not `Pending`. | Nothing, as long as it is in use. Ask for `acquire` if you want its checks all the same: it only reads. |
 | `Waiting`, the host is claimed, in maintenance, archived, or the account does not list it | Such a host is not `Pending`; it keeps its place and is acquired once it is released, out of maintenance, restored or listed again. | Nothing. |
-| `InProgress` | An acquisition runs. | Wait: it takes 3 minutes at most, one through the rescue system some minutes, and at most half an hour before it cleans up; when it has to ask the provider for the hardware and hits the rate limit, it waits 5 minutes first (the host's `lastOperation` says so). |
+| `InProgress` | An acquisition runs. | Wait: it takes a little over 4 minutes at most, one through the rescue system some minutes, and at most half an hour before it cleans up; when it has to ask the provider for the hardware and hits the rate limit, it waits 5 minutes first (the host's `lastOperation` says so). |
 | `Failed`, `the server does not hold the account's key SHA256:...: add the account's public key ...` | The server refused the key: it is not in the `authorized_keys` of the user the message names. A server that was ordered before the account's key existed does not have it. | Add the public key (the account's card, `status.ssh.publicKey`) to the server, then ask for `acquire`; or acquire the host [through the rescue system](hosts.md#acquiring-through-the-rescue-system), which restarts the server. |
 | `Failed`, another message | The login or the script failed, as an [inspection](#the-inspection-fails) can. | Fix the cause, then ask for `acquire`; meshi tries again by itself after an hour. A server without a system, or with one nobody can log in to: [acquire it through the rescue system](hosts.md#acquiring-through-the-rescue-system). |
 | `Failed`, `reading the hardware of server ... from the provider failed: ...` | The login went through, and the provider did not answer what hardware the server has. | Ask for `refresh`, then for `acquire`. |
@@ -750,7 +751,7 @@ key and clear the recorded one once.
 | `the server's error output is longer than meshi keeps, so meshi does not show it` | The script failed, and the server's error output after a password login passed the 4096 bytes meshi keeps. For an account with a password, meshi shows none of it then, as a password could be cut in two at the limit. | Look at the server: run the script ([what an inspection runs](accounts.md#what-an-inspection-runs)) yourself. |
 | `the server's answer holds the account's password; meshi records none of it` | What the server answered (a CPU or disk model, a serial, an interface name), in any letter case, holds the password, or the password is so short that it turns up in ordinary output. meshi records none of it. | As above. |
 | `no SSH handshake in time` | Something accepted the connection but did not speak SSH within 60 seconds. | Check what listens on the port. |
-| `the inspection script did not finish in time` | The commands took more than 60 seconds (a hung disk can stall `lsblk`). `the acquisition script did not finish in time` is the same for an `acquire`, which has 3 minutes. | Look at the server. |
+| `the inspection script did not finish in time` | The commands took more than 60 seconds (a hung disk can stall `lsblk`). `the acquisition script did not finish in time` is the same for an `acquire`, which has 3 minutes. The look at the disks after it has a time of its own ([not looked at](#not-looked-at)). | Look at the server. |
 | `the server's answer describes more hardware than meshi keeps of a host` | What the server says it has (disks, interfaces, models, serial numbers) is larger than the 256 KiB meshi records of one host. No real server says that much. meshi records none of it. | Find out why the server answers so: run the script ([what an inspection runs](accounts.md#what-an-inspection-runs)) yourself. |
 | `the host has no IPv4 address to inspect` | meshi logs in at the host's IPv4 address only; an IPv6-only server cannot be inspected. | None within meshi. |
 | `account robot-main has no inspection settings (spec.inspection)` | An `inspect` or `acquire` requested by annotation on an account without inspection (the API refuses such a request with `422`). | [Set up SSH inspection](accounts.md#ssh-inspection). |
@@ -840,6 +841,39 @@ the system UUID from `/sys/class/dmi/id`, whose files
 | One field is missing, as root | The maker left a placeholder there (`To Be Filled By O.E.M.`, `Default string`, `Not Specified`, `System Serial Number`, `0123456789`, a UUID of zeros or Fs), which meshi leaves out. | Nothing: the firmware has no value for it. |
 | No `dmi` at all after a recent inspection (`firmware` is there) | The server's firmware has no SMBIOS tables (some virtual and ARM machines), or every value was a placeholder. | Nothing. |
 
+### Not looked at
+
+The **Disks** panel of a host says `not looked at`, or that the last look
+failed. The reason is in `status.disks.reason`:
+
+```console
+$ kubectl -n default get mhost robot-main-2345678 -o jsonpath='{.status.disks.word}: {.status.disks.reason}{"\n"}'
+NotLooked: not root: the look needs root or sudo without a password
+```
+
+A look that fails fails nothing else: the inspection or the acquisition
+it belongs to is `Succeeded`, and its hardware is recorded. What an
+earlier look found stays beside the reason
+([hosts](hosts.md#what-is-on-the-disks)).
+
+| What you see | Cause | Fix |
+|---|---|---|
+| No `status.disks`, and the panel says that nobody has looked yet | No inspection or acquisition has gone through since meshi looks at disks. With `auto`, meshi inspects a host only until it has its hardware, so it does not inspect one again by itself that had it before the upgrade. | Request `inspect`, **Look at the disks** in the panel. |
+| `not root: the look needs root or sudo without a password` | The login user (`inspection.user`) is not root, and `sudo -n` gives it no rights. | Nothing, if you keep the dedicated user ([security](security.md#ssh-inspection)); log in as root where you want to see the disks, or look [through the rescue system](hosts.md#acquiring-through-the-rescue-system). |
+| `the look did not end within 60 seconds`, or `3 minutes` in the rescue system | Something on the server does not answer, such as a failing disk. | Look at the server's kernel log, then try again. |
+| `the server refused the look, or the connection to it ended` | The server ran no second command on the connection, or the connection broke. meshi does not repeat what the server said. | Look at the server's `sshd` log, then try again. |
+| `its answer could not be read: section ..., line ...` | A program on the server answers otherwise than ump expects. The reason never repeats what it said. | [Tell us](#asking-for-help) the reason, the server's system and its version. |
+| `its answer could not be read: the output ends in the section ..., before its end` | The script did not run to its end: something on the server ended it, or, with `none`, it never started (a forced `command=` in `authorized_keys`). | Look at the key's line in `authorized_keys`, then try again. |
+| `the server's answer is longer than 1 MiB` | The server names more than any real one. meshi keeps nothing of it. | Find out why the server answers so. |
+| `the server's answer holds the account's password; meshi records none of it` | As for [an inspection](#the-inspection-fails): a name on the disks holds the password, or the password is so short that it turns up in ordinary names. | A longer password, or another name. |
+| `the server does not run Linux: ...` | The look is for Linux only. | Look through the rescue system, with `acquire-rescue`. |
+| `the system's root is not in memory: ...` | After an `acquire-rescue`: the system that answered is no rescue system, so meshi started and mounted nothing. | Check at the ISP what the server booted, then try again. |
+| `ump is installing a system on the server at this moment: ...` | After an `acquire-rescue`: ump's installer runs in the rescue system, so its disks are left alone. | Wait until the install has ended, then try again. |
+| `the account's password could not be read, ...` | After an `acquire-rescue` on an account that has a password as well: its Secret is gone or could not be read, so meshi could not check that the answer does not hold it. | Correct the account's password Secret. |
+| `the server answered another look than meshi asked for` | The answer says that it comes from a rescue system where meshi asked the server's own system, or the other way round: something on the server answers in the place of the look. meshi keeps nothing of it. | Find out why the server answers so. |
+| `meshi could not store what the look found` | The store refused or lost the write; the log has the error. With `is forbidden` there, meshi lacks rights that this version needs: `rbac.create` is `false`, or the Roles are your own. | With `is forbidden`, give meshi the chart's rules ([rights](helm.md#rights)), then request `inspect`. Otherwise look at meshi's log, and try again. |
+| In the UI or the API: `what the last look found was written by another version of meshi, and this one cannot read it` | meshi was downgraded. | Request `inspect`: this meshi looks again. |
+
 ## OS profiles
 
 ### The published profiles do not show
@@ -885,9 +919,11 @@ $ kubectl get mosp web -o jsonpath='{range .status.conditions[*]}{.type}={.statu
 
 ### meshi does not stay up after an upgrade
 
-The log ends with `failed to wait for meshiosprofile caches to sync`,
-two minutes after each start. meshi cannot read objects of the kind
-`MeshiOSProfile`, for one of two reasons:
+The log ends with `failed to wait for meshiosprofile caches to sync`, or
+with `failed to wait for meshihost caches to sync` and `MeshiHostDisks`
+in the same line, two minutes after each start. meshi cannot read
+objects of the kind `MeshiOSProfile` or `MeshiHostDisks`, for one of two
+reasons:
 
 - **The CRD is missing.** With `crds.install: false`, the chart leaves
   the CRDs to you. Apply `files/crds/*.yaml` of the chart's version
@@ -895,7 +931,7 @@ two minutes after each start. meshi cannot read objects of the kind
   when it is missing:
 
   ```console
-  $ kubectl get crd meshiosprofiles.infrastructure.cluster.x-k8s.io
+  $ kubectl get crd meshiosprofiles.infrastructure.cluster.x-k8s.io meshihostdisks.infrastructure.cluster.x-k8s.io
   ```
 - **meshi may not read them.** With `rbac.create: false`, or with Roles
   of your own, the rights are yours to add
@@ -907,7 +943,8 @@ two minutes after each start. meshi cannot read objects of the kind
       --all-namespaces --as=system:serviceaccount:meshi-system:meshi
   ```
 
-  The user after `--as` is the ServiceAccount of meshi's pod. With
+  Ask the same of `meshihostdisks`. The user after `--as` is the
+  ServiceAccount of meshi's pod. With
   `watchNamespaces`, ask for each of them (`--namespace infra`) instead of
   `--all-namespaces`.
 

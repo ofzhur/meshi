@@ -7,15 +7,21 @@ package manager
 import (
 	"context"
 	"errors"
+	"io"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache/informertest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	authv1alpha1 "github.com/ofzhur/meshi/api/auth/v1alpha1"
 	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/testenv"
+	"github.com/ofzhur/meshi/internal/testport"
 )
 
 func fakeSystemCache(t *testing.T) (*systemCache, *informertest.FakeInformers, *informertest.FakeInformers) {
@@ -42,6 +48,7 @@ func TestSystemCacheRoutes(t *testing.T) {
 		{&authv1alpha1.MeshiSession{}, system},
 		{&v1alpha1.MeshiAccount{}, main},
 		{&v1alpha1.MeshiHost{}, main},
+		{&v1alpha1.MeshiHostDisks{}, main},
 	} {
 		got, err := c.forObject(tc.obj)
 		if err != nil {
@@ -88,6 +95,54 @@ func TestSystemCacheRoutes(t *testing.T) {
 	}
 	if !c.WaitForCacheSync(ctx) {
 		t.Error("WaitForCacheSync: false")
+	}
+}
+
+// TestWithoutSurvey: the cache keeps that there was a look, not what it
+// found.
+func TestWithoutSurvey(t *testing.T) {
+	d := &v1alpha1.MeshiHostDisks{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "robot-main-2345678"},
+		Status:     v1alpha1.MeshiHostDisksStatus{Survey: &v1alpha1.DiskSurvey{Format: 1, Hash: "abc", Text: "{}"}},
+	}
+	got, err := withoutSurvey(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := got.(*v1alpha1.MeshiHostDisks); d.Name != "robot-main-2345678" || d.Status.Survey.Hash != "abc" || d.Status.Survey.Text != "" {
+		t.Errorf("%+v", d)
+	}
+	for _, obj := range []any{&v1alpha1.MeshiHostDisks{}, &v1alpha1.MeshiHost{}, "a tombstone"} {
+		if got, err := withoutSurvey(obj); err != nil || got != obj {
+			t.Errorf("%T became %v, %v", obj, got, err)
+		}
+	}
+}
+
+// TestNewWithoutDisksCRD: the manager is made without the CRD of
+// MeshiHostDisks too, so that meshi starts and its log says which kind it
+// waits for (docs/install.md, "CRDs and new fields").
+func TestNewWithoutDisksCRD(t *testing.T) {
+	testenv.KubernetesOnly(t, "the database has the CRDs of its meshi, always")
+	all, err := filepath.Glob(filepath.Join("..", "..", "config", "crd", "bases", "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	others := slices.DeleteFunc(slices.Clone(all), func(file string) bool { return strings.HasSuffix(file, "_meshihostdisks.yaml") })
+	if len(others) != len(all)-1 {
+		t.Fatalf("the CRDs: %v", all)
+	}
+	cfg, _ := startEnvCRDs(t, others...)
+	opts := DefaultOptions()
+	opts.APIBindAddress = testport.Addr(t)
+	opts.HealthProbeBindAddress = "0"
+	opts.MetricsBindAddress = "0"
+	opts.AuthMode = "none"
+	opts.UmpStorage = noStorage
+	opts.AuditLog = io.Discard
+	opts.skipNameValidation = true
+	if _, err := New(t.Context(), cfg, opts); err != nil {
+		t.Error(err)
 	}
 }
 

@@ -552,6 +552,7 @@ func TestOSProfileCatalogue(t *testing.T) {
 	st := osprofiletest.New()
 	index := `{"profiles":[
 		{"name":"talos-1.11","os":"talos-1.11","family":"talos","archs":["amd64"],"description":"Talos"},
+		{"name":"plan9-5","os":"plan9-5","family":"plan9","archs":["amd64"],"description":"Plan 9"},
 		{"name":"archlinux","os":"archlinux","family":"image","archs":["amd64"],"description":"Arch"},
 		{"name":"ubuntu-24.04","os":"ubuntu-24.04","family":"image"}]}`
 	st.Set(osprofiletest.Index, index)
@@ -560,14 +561,16 @@ func TestOSProfileCatalogue(t *testing.T) {
 	rec := e.do(http.MethodGet, "/api/v1/osprofile-catalogue", viewerToken, nil)
 	expectStatus(t, rec, http.StatusOK)
 	c := decode[OSProfileCatalogue](t, rec)
-	if !strings.HasPrefix(c.Storage, "http://127.0.0.1:") || c.Builtin || c.FetchedAt == nil || c.Error != "" || len(c.Profiles) != 3 {
+	if !strings.HasPrefix(c.Storage, "http://127.0.0.1:") || c.Builtin || c.FetchedAt == nil || c.Error != "" || len(c.Profiles) != 4 {
 		t.Fatalf("catalogue %+v", c)
 	}
 	want := []PublishedProfile{
 		{Source: "published", Name: "ubuntu-24.04", OS: "ubuntu-24.04", Family: "image", Archs: []string{}, Offered: true},
 		{Source: "published", Name: "archlinux", OS: "archlinux", Family: "image", Archs: []string{"amd64"}, Description: "Arch", Offered: true},
 		{Source: "published", Name: "talos-1.11", OS: "talos-1.11", Family: "talos", Archs: []string{"amd64"}, Description: "Talos",
-			Problem: "this meshi's ump does not know the family talos of talos-1.11; a newer meshi may"},
+			Problem: "meshi does not install Talos yet"},
+		{Source: "published", Name: "plan9-5", OS: "plan9-5", Family: "plan9", Archs: []string{"amd64"}, Description: "Plan 9",
+			Problem: "this meshi's ump does not know the family plan9 of plan9-5; a newer meshi may"},
 	}
 	for i, p := range c.Profiles {
 		w := want[i]
@@ -604,7 +607,7 @@ func TestOSProfileCatalogue(t *testing.T) {
 	expectStatus(t, e.admin(http.MethodGet, "/api/v1/osprofile-catalogue", nil), http.StatusOK)
 	st.Fail(http.StatusBadGateway)
 	c = decode[OSProfileCatalogue](t, e.admin(http.MethodGet, "/api/v1/osprofile-catalogue", nil))
-	if !strings.Contains(c.Error, "HTTP 502") || c.FetchedAt == nil || len(c.Profiles) != 3 {
+	if !strings.Contains(c.Error, "HTTP 502") || c.FetchedAt == nil || len(c.Profiles) != 4 {
 		t.Errorf("the last good list: %+v", c)
 	}
 }

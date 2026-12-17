@@ -520,6 +520,7 @@ func TestStepLimits(t *testing.T) {
 		{v1alpha1.ActionReboot, OperationTimeout},
 		{v1alpha1.ActionSetRDNS, 10 * time.Minute},
 		{v1alpha1.ActionInspect, inspect.Timeout + 15*time.Second},
+		{v1alpha1.ActionAcquire, inspect.AcquireTimeout + 15*time.Second},
 	} {
 		info, _ := lookupAction(tt.action)
 		if got := oneStepLimit(info, tt.action); got != tt.want {
@@ -529,6 +530,13 @@ func TestStepLimits(t *testing.T) {
 	info, _ := lookupAction(v1alpha1.ActionInspect)
 	if info.Steps[0].Timeout() != inspect.Timeout {
 		t.Errorf("inspect's step limit %s, inspect.Timeout %s", info.Steps[0].Timeout(), inspect.Timeout)
+	}
+	// in the rescue system the acquisition has the longer look, and the
+	// time the connection takes
+	info, _ = lookupAction(v1alpha1.ActionAcquireRescue)
+	collect, _ := info.Step(v1alpha1.StepCollect)
+	if want := inspect.AcquireTimeout - inspect.LookTimeout + inspect.RescueLookTimeout + 15*time.Second; collect.Timeout() != want {
+		t.Errorf("collect's limit %s, want %s", collect.Timeout(), want)
 	}
 }
 

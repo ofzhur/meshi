@@ -45,6 +45,10 @@ will never join one: see the [quick start](#quick-start).
   (Hetzner Robot), or read from the server itself over SSH with a key
   meshi makes for the account, or a key or a password you give
   (read-only commands).
+- **Shows what is on the disks.** When it logs in, meshi also looks at
+  the partitions, volumes and file systems and says in one sentence
+  whether there is data, an old system only, whether they look empty, or
+  that it cannot tell. It writes nothing.
 - **Looks before it says `Available`.** With an account's acquisition
   on, meshi logs in to each new server, checks its disks and its memory
   against what the provider says, and keeps the host out until it
@@ -297,7 +301,7 @@ All of it is indexed in [docs/](docs/README.md).
 ## Repository
 
 ```
-api/v1alpha1/        MeshiAccount, MeshiHost and MeshiOSProfile (CRD types)
+api/v1alpha1/        MeshiAccount, MeshiHost, MeshiHostDisks and MeshiOSProfile (CRD types)
 api/auth/v1alpha1/   MeshiUser, MeshiRoleBinding and MeshiSession (CRD types)
 cmd/meshi/           the binary: controllers, API, UI
 internal/            controllers, ump adapter, SSH inspection, API server, sign-in

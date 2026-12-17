@@ -107,9 +107,11 @@ account() {
 step "what each value set must render"
 [[ $(count ClusterRole "$work/default.yaml") == 1 ]] || fail "default: want one ClusterRole"
 [[ $(count Secret "$work/default.yaml") == 1 ]] || fail "default: want the tokens Secret"
-[[ $(count CustomResourceDefinition "$work/default.yaml") == 6 ]] || fail "default: want six CRDs"
+[[ $(count CustomResourceDefinition "$work/default.yaml") == 7 ]] || fail "default: want seven CRDs"
 grep -q 'helm.sh/resource-policy: keep' "$work/default.yaml" || fail "default: the CRDs must be kept on uninstall"
-has "  name: meshiosprofiles.infrastructure.cluster.x-k8s.io" "$work/default.yaml" || fail "default: want the CRD meshiosprofiles.infrastructure.cluster.x-k8s.io"
+for crd in meshihostdisks meshiosprofiles; do
+	has "  name: $crd.infrastructure.cluster.x-k8s.io" "$work/default.yaml" || fail "default: want the CRD $crd.infrastructure.cluster.x-k8s.io"
+done
 for crd in meshiusers meshirolebindings meshisessions; do
 	has "  name: $crd.auth.meshi.zhurko.de" "$work/default.yaml" || fail "default: want the CRD $crd.auth.meshi.zhurko.de"
 done
@@ -146,7 +148,9 @@ if grep -q -- '--tokens-dir' "$work/auth-none.yaml"; then fail "auth-none: want 
 # meshi's rules, in the ClusterRole and in the Role of each namespace.
 for rules in 'default 1' 'watch-namespaces 2'; do
 	read -r name want <<<"$rules"
-	for resources in '"meshiaccounts", "meshihosts", "meshiosprofiles"' '"meshiaccounts/status", "meshihosts/status", "meshiosprofiles/status"'; do
+	for resources in '"meshiaccounts", "meshihosts", "meshihostdisks", "meshiosprofiles"' \
+		'"meshiaccounts/status", "meshihosts/status", "meshihostdisks/status", "meshiosprofiles/status"' \
+		'"meshiaccounts/finalizers", "meshihosts/finalizers"'; do
 		got=$(grep -cxF -- "    resources: [$resources]" "$work/$name.yaml" || true)
 		[[ $got == "$want" ]] || fail "$name: the rule for [$resources] is there $got times, want $want"
 	done
@@ -244,9 +248,11 @@ grep -q "get secret meshi-api-tokens -o jsonpath='{.data.admin}'" "$work/notes" 
 if grep -q 'WARNING' "$work/notes"; then fail "NOTES default: want no WARNING"; fi
 # One namespace: the inventory's; several: all.
 has '  kubectl get macct,mhost -n default' "$work/notes" || fail "NOTES default: want kubectl get in the namespace default"
-grep -q 'MeshiOSProfile (mosp)' "$work/notes" || fail "NOTES default: want MeshiOSProfile among the CRDs"
+for crd in 'MeshiHostDisks (mdisks)' 'MeshiOSProfile (mosp)'; do
+	grep -qF "$crd" "$work/notes" || fail "NOTES default: want $crd among the CRDs"
+done
 notes "CRDs of one's own" --set crds.install=false
-grep -q 'without the CRD of MeshiOSProfile (mosp) meshi stops' "$work/notes" || fail "NOTES crds.install=false: want what a missing CRD does"
+grep -q 'without the CRD of MeshiHostDisks (mdisks) or MeshiOSProfile (mosp) meshi stops' "$work/notes" || fail "NOTES crds.install=false: want what a missing CRD does"
 notes "one watched namespace" --set 'watchNamespaces={infra}'
 has '  kubectl get macct,mhost -n infra' "$work/notes" || fail "NOTES one watched namespace: want kubectl get in infra"
 notes multiNamespace --set multiNamespace=true

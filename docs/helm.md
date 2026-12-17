@@ -18,7 +18,7 @@ README](../charts/meshi/README.md) describes every value, and
 
 | Object | Name (release `meshi`) | When |
 |---|---|---|
-| CustomResourceDefinition | `meshiaccounts.infrastructure.cluster.x-k8s.io`, `meshihosts.infrastructure.cluster.x-k8s.io`, `meshiosprofiles.infrastructure.cluster.x-k8s.io`, and of sign-in `meshiusers.auth.meshi.zhurko.de`, `meshirolebindings.auth.meshi.zhurko.de`, `meshisessions.auth.meshi.zhurko.de` | `crds.install` (default) |
+| CustomResourceDefinition | `meshiaccounts.infrastructure.cluster.x-k8s.io`, `meshihosts.infrastructure.cluster.x-k8s.io`, `meshihostdisks.infrastructure.cluster.x-k8s.io`, `meshiosprofiles.infrastructure.cluster.x-k8s.io`, and of sign-in `meshiusers.auth.meshi.zhurko.de`, `meshirolebindings.auth.meshi.zhurko.de`, `meshisessions.auth.meshi.zhurko.de` | `crds.install` (default) |
 | ServiceAccount | `meshi` | `serviceAccount.create` (default); with `create: false`, `serviceAccount.name` names yours |
 | ClusterRole and ClusterRoleBinding | `meshi-manager` | `rbac.create`, without `watchNamespaces` (or `rbac.scope: cluster`) |
 | Role and RoleBinding in each watched namespace | `meshi-manager` | `rbac.create` with `watchNamespaces` (or `rbac.scope: namespaced`) |
@@ -104,7 +104,7 @@ from `config/crd/bases` by `make generate`; CI checks the two agree):
   managed apart: apply `files/crds/*.yaml` of the chart's version before
   installing or upgrading it. With older CRDs, meshi runs, but its API
   refuses what they do not know, such as a host's own price and date;
-  without the CRD of a kind it needs, `MeshiOSProfile` for example, it
+  without the CRD of a kind it needs, `MeshiHostDisks` for example, it
   does not stay up ([upgrade](install.md#crds-and-new-fields)).
 - `helm rollback` puts the earlier release's CRDs back
   ([upgrade](install.md#upgrade) says what that drops).
@@ -245,9 +245,9 @@ Role:
 
 | API group | Resources | Verbs |
 |---|---|---|
-| `infrastructure.cluster.x-k8s.io` | `meshiaccounts`, `meshihosts`, `meshiosprofiles` | get, list, watch, create, update, patch, delete |
-| `infrastructure.cluster.x-k8s.io` | `meshiaccounts/status`, `meshihosts/status`, `meshiosprofiles/status` | get, update, patch |
-| `infrastructure.cluster.x-k8s.io` | `meshiaccounts/finalizers` | update |
+| `infrastructure.cluster.x-k8s.io` | `meshiaccounts`, `meshihosts`, `meshihostdisks`, `meshiosprofiles` | get, list, watch, create, update, patch, delete |
+| `infrastructure.cluster.x-k8s.io` | `meshiaccounts/status`, `meshihosts/status`, `meshihostdisks/status`, `meshiosprofiles/status` | get, update, patch |
+| `infrastructure.cluster.x-k8s.io` | `meshiaccounts/finalizers`, `meshihosts/finalizers` | update |
 | `""` | `secrets` | get, create, update, patch, delete |
 | `""`, `events.k8s.io` | `events` | create, patch |
 

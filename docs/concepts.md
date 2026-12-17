@@ -16,13 +16,14 @@ accounts](accounts.md) and [hosts](hosts.md); every field is in the
 
 ## Accounts and hosts
 
-meshi has three custom resources for the inventory, all namespaced, in
+meshi has four custom resources for the inventory, all namespaced, in
 the API group `infrastructure.cluster.x-k8s.io`, version `v1alpha1`:
 
 | Kind | Short name | One per | Created by | Holds |
 |---|---|---|---|---|
 | `MeshiAccount` | `macct` | ISP account | you: kubectl, GitOps, the UI or the API | the provider type, the credentials Secret's name, the sync interval, labels for its hosts, SSH inspection settings, whether its hosts are acquired before they are Available |
 | `MeshiHost` | `mhost` | server of an account | meshi's sync worker | what the provider says of the server, its hardware, its phase, its last operation; your labels, maintenance flag, description, price and date |
+| `MeshiHostDisks` | `mdisks` | host whose disks meshi looked at | meshi's host controller | what is on the server's disks, as the last look that went through saw it |
 | `MeshiOSProfile` | `mosp` | OS profile of your own | you: the UI, the API, kubectl or GitOps | what a server becomes when its system is installed, as one ump profile in YAML; whether ump takes it |
 
 meshi keeps them in Kubernetes or in a database of its own. On
@@ -360,8 +361,8 @@ used (`accept`, `hold`, `release`):
 | Action | Does |
 |---|---|
 | `refresh` | reads the provider's details of the server, the hardware the provider states and the reverse DNS entries of its addresses |
-| `inspect` | logs in over SSH and reads the hardware (read-only commands) |
-| `acquire` | logs in over SSH, reads the hardware and the health of the disks (read-only commands), and checks them against what the provider says ([acquisition](#acquisition)) |
+| `inspect` | logs in over SSH, reads the hardware and looks at [what is on the disks](#what-is-on-the-disks) (read-only commands) |
+| `acquire` | logs in over SSH, reads the hardware and the health of the disks, checks them against what the provider says ([acquisition](#acquisition)), and looks at what is on the disks (read-only commands) |
 | `acquire-rescue` | restarts the server into the ISP's rescue system, reads there what `acquire` reads, and starts it from its disks again ([hosts](hosts.md#acquiring-through-the-rescue-system)) |
 | `accept` | takes a host that is not acquired as it is; takes the parameter `note`, why; asks neither the server nor the provider anything |
 | `power-on` | switches the server on |
@@ -436,11 +437,12 @@ The rules:
   and at most two ISP calls of one account at a time. An operation of
   one step is one step. An operation of several steps holds a worker
   only while one of its steps runs, not while it waits between them.
-- **A time limit.** An operation of one step may take 10 minutes; the
-  login of an `inspect` 60 seconds of it, that of an `acquire` 3
-  minutes. An operation of several steps has a limit for each step (2
-  minutes unless the action says otherwise) and a deadline for the whole
-  operation. A step or the operation over its limit ends it, and its
+- **A time limit.** An operation of one step may take 10 minutes. Of
+  these, an `inspect` has 60 seconds for the login and the hardware, an
+  `acquire` 3 minutes, and each of them a minute and a quarter more to
+  look at the disks. An operation of several steps has a limit for each
+  step (2 minutes unless the action says otherwise) and a deadline for
+  the whole operation. A step or the operation over its limit ends it, and its
   cleanup runs.
 - **A request is its ID.** When `status.lastOperation` already holds a
   finished operation with the request's ID, the host controller only
@@ -529,7 +531,9 @@ request waiting:
   host that waits for its acquisition, or whose last one failed more
   than an hour ago, and that is listed, on, has an IPv4 address and has
   had its details read, is neither claimed, held nor in maintenance, and
-  that the account's SSH settings can reach. It runs read-only commands.
+  that the account's SSH settings can reach. It runs read-only commands,
+  and looks at [what is on the disks](#what-is-on-the-disks), as each
+  `inspect` does.
   The accounts take turns. Within an account, the hosts that wait for
   their first acquisition go first, the one first seen longest ago
   before the others, then those whose last one failed. meshi acquires at
@@ -573,6 +577,31 @@ inspected; its `refresh` still succeeds. The catalog and the API count
 memory in 1024-based units (`64Gi`) and disk sizes in 1000-based units
 as drives are sold (`512G`); an inspection records the sizes in bytes
 as the kernel reports them.
+
+## What is on the disks
+
+An inspection and an acquisition also look at what is on the server's
+disks, and meshi says it in one of five words:
+
+| Word | Is |
+|---|---|
+| has data | there is something besides a system |
+| cannot tell | something could not be read or recognised, so it may be data |
+| old system only | only a system, its boot partitions and swap |
+| looks empty | no partitions and no file systems, and every place that was read holds zeros |
+| not looked at | nobody looked yet, or no look went through |
+
+A sentence says what is there, for example `Debian 13, and a volume
+group "data" with 5 volumes, at least 772 GB used`. The word and the
+sentence are in the host's `status.disks`; everything that was found is
+in the `MeshiHostDisks` of the host's name.
+
+Looking writes nothing on the disks, and nothing follows from the word:
+a host's phase, its acquisition and its health do not depend on it. It
+says what was there at the time of the look, as the server told it. A
+look that fails leaves the operation as it is, and the host says why it
+failed, beside what an earlier look found. [Hosts](hosts.md#what-is-on-the-disks)
+has the details.
 
 ## Labels
 
@@ -624,6 +653,9 @@ both: at every sync the account's value replaces the host's.
   while one of its hosts is claimed or held, or while one of its hosts,
   archived ones included, has an operation of several steps under way or
   requested (`409`); kubectl does not check.
+- What meshi saw on a host's disks, its `MeshiHostDisks`, goes with the
+  host: the host controller deletes it, also where there is no garbage
+  collector. An archived host keeps it.
 - The Secrets the API or the UI created for an account
   (`<account>-credentials`, `<account>-ssh`, `<account>-ssh-password`, labeled
   `meshi.zhurko.de/managed-by: meshi` and `meshi.zhurko.de/account`)
@@ -658,7 +690,9 @@ both: at every sync the account's value replaces the host's.
 - **Change a server.** An inspection and an acquisition log in and run
   read-only commands: an inspection only on request or when the
   account's `auto` is set, an acquisition only on request or when the
-  account's acquisition is on. Neither ever accepts an SSH host key that
+  account's acquisition is on. Looking at what is on the disks writes
+  nothing on a running system: it starts no array, activates no volume
+  and mounts nothing. Neither ever accepts an SSH host key that
   differs from the one it recorded first, nor sends a password to a host
   key it did not record, unless the account's `passwordToNewHostKey`
   allows the first one. A recorded key is only as trustworthy as the
@@ -666,7 +700,9 @@ both: at every sync the account's value replaces the host's.
   meshi sends the password to the address and key in the host's status
   ([security](security.md#ssh-inspection)). An `acquire-rescue`
   interrupts what runs on the server, and writes nothing on its disks
-  either.
+  either. To see what is on them it starts arrays and volumes read-only
+  and mounts file systems read-only there, and takes all of it back.
+  It does so only in a rescue system that this very operation started.
 - **Change anything at the ISP unless asked.** A sync and a refresh
   only read. meshi changes something at the ISP only on an operation
   request someone made: the power actions; `set-rdns`, which sets or
@@ -700,12 +736,22 @@ both: at every sync the account's value replaces the host's.
   It only reads.
 - **Inspect, with `auto`.** When an account's `spec.inspection.auto` is
   set, the sync worker asks for an `inspect` of each host that is due.
-  It logs in and only reads.
+  It logs in and only reads: the hardware, and what is on the disks.
 - **Acquire, with acquisition on.** When an account's
   `spec.acquisition.enabled` is set, meshi asks for an `acquire` of
-  each host that is due, a few at a time. It logs in and only reads,
-  and it makes the host `Available` or keeps it `Pending`
+  each host that is due, a few at a time. It logs in and only reads the
+  hardware, the health of the disks and what is on them, and it makes
+  the host `Available` or keeps it `Pending`
   ([acquisition](#acquisition)).
+- **Look at the disks, with both of these.** What they read of the disks
+  is: their models and serial numbers, the partitions, volumes and file
+  systems, their labels, sizes and mount points, what is encrypted, when
+  a file system was last written, the name, version and host name of the
+  system, and the sizes of a short list of folders where data usually
+  is, such as `/srv` and `/var/lib/postgresql`. Where nothing is
+  recognised, they read samples, to see whether they hold zeros. They
+  never report the names or contents of files, users or passwords
+  ([security](security.md#what-is-on-the-disks)).
 - **Read ump's storage.** When someone lists the published OS profiles
   or looks at one, and when meshi checks a profile of your own, it reads
   the list, the named entries and the profile from ump's storage, over
@@ -726,8 +772,9 @@ both: at every sync the account's value replaces the host's.
   where the operation reset the server, resets it back to its disks, or
   switches it off again when it was off.
 
-The three requests it makes by itself, and its reading of ump's storage,
-change nothing. The cleanup changes a server only after an operation
+The three requests it makes by itself, with the look at the disks that
+belongs to two of them, and its reading of ump's storage, change
+nothing. The cleanup changes a server only after an operation
 that someone asked for, and only to undo what that operation started.
 
 Step 2 changes servers: it boots a host into a rescue system by itself,

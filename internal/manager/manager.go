@@ -105,8 +105,13 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 		Metrics:                metricsserver.Options{BindAddress: opts.MetricsBindAddress},
 		HealthProbeBindAddress: opts.HealthProbeBindAddress,
 		// Secrets are read from the API server, never cached: meshi has no
-		// rights to list or watch them.
-		Client: client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}}}},
+		// rights to list or watch them. What is on the hosts' disks is
+		// watched without the surveys (withoutSurvey), so it is read from
+		// the API server too.
+		Client: client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}, &v1alpha1.MeshiHostDisks{}}}},
+		// Not ByObject: the manager would look the kind up at once and fail
+		// without its CRD (systemCache).
+		Cache: cache.Options{DefaultTransform: withoutSurvey},
 	}
 	storage := apiserver.StorageKubernetes
 	if inprocess.IsConfig(cfg) {

@@ -55,6 +55,7 @@ rules:
   - infrastructure.cluster.x-k8s.io
   resources:
   - meshiaccounts
+  - meshihostdisks
   - meshihosts
   - meshiosprofiles
   verbs:
@@ -69,12 +70,14 @@ rules:
   - infrastructure.cluster.x-k8s.io
   resources:
   - meshiaccounts/finalizers
+  - meshihosts/finalizers
   verbs:
   - update
 - apiGroups:
   - infrastructure.cluster.x-k8s.io
   resources:
   - meshiaccounts/status
+  - meshihostdisks/status
   - meshihosts/status
   - meshiosprofiles/status
   verbs:

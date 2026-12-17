@@ -148,10 +148,11 @@ describe('hostsQuery', () => {
         namespace: 'default',
         phase: ['Available', 'Maintenance'],
         provider: [],
+        disks: ['blank', 'old-system'],
         q: ' fsn1 ',
         selector: 'role=worker,env!=dev',
       }),
-    ).toBe('?namespace=default&phase=Available%2CMaintenance&q=fsn1&selector=role%3Dworker%2Cenv%21%3Ddev');
+    ).toBe('?namespace=default&phase=Available%2CMaintenance&disks=blank%2Cold-system&q=fsn1&selector=role%3Dworker%2Cenv%21%3Ddev');
     expect(hostsQuery({})).toBe('');
   });
 });

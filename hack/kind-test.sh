@@ -136,7 +136,7 @@ token() {
 step "helm install"
 "$HELM" install "$RELEASE" "$CHART" --create-namespace "${install_args[@]}"
 kubectl get crd meshiaccounts.infrastructure.cluster.x-k8s.io meshihosts.infrastructure.cluster.x-k8s.io \
-	meshiosprofiles.infrastructure.cluster.x-k8s.io >/dev/null
+	meshihostdisks.infrastructure.cluster.x-k8s.io meshiosprofiles.infrastructure.cluster.x-k8s.io >/dev/null
 kubectl -n "$NS" rollout status "deploy/$RELEASE" --timeout 120s
 
 step "helm test"

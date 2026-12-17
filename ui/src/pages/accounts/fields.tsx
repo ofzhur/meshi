@@ -189,7 +189,7 @@ export function InspectionFields({
             <span className="font-medium">Inspect hardware over SSH</span>
             <span className="block text-xs text-muted">
               meshi logs in with a key, a password or both and runs read-only commands to learn the exact CPU, memory, disks and
-              NICs.
+              NICs, and what is on the disks.
             </span>
           </span>
         </label>

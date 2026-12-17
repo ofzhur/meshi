@@ -189,7 +189,7 @@ what failed, confirmation dialogs say what will happen to which hosts.
 |---|---|
 | Empty hosts list | No hosts yet. Add an ISP account and meshi fetches its servers. |
 | Accounts not synced yet | Benihime is bringing the servers in: hosts appear here after the accounts' first sync. |
-| Inspection running | Benihime is logged in over SSH and reads the hardware. This takes up to a minute. |
+| Inspection running | Benihime is logged in over SSH, reads the hardware and looks at the disks. This takes up to two minutes. |
 | No results | Nothing matches these filters. |
 | Not found | This page does not exist. Back to the hosts. |
 | Syncing | Fetching servers from robot-main… |

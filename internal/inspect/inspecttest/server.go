@@ -6,7 +6,8 @@
 // over SSH, for tests and the dev server: Server is an in-process SSH
 // server that lets one key in, and a password when it is given one (by
 // password login and by keyboard-interactive), and answers every command
-// with the recording it was given.
+// with the recording it was given, but for a look at its disks, which has
+// recordings of its own (disks.go).
 package inspecttest
 
 import (
@@ -101,7 +102,8 @@ type Attempt struct {
 
 // Server is an SSH server on 127.0.0.1 that lets ClientSigner's key in,
 // and its password when it has one (SetPassword), and answers every exec
-// request with its output.
+// request with its output, or, for a look at its disks, a recorded look
+// (SetDisks).
 type Server struct {
 	// Host and Port are where it listens; Addr is both.
 	Host string
@@ -140,6 +142,12 @@ type Server struct {
 	// exitSignal, exitMessage: the exit-signal that ends every command
 	// instead of its exit status; "": none.
 	exitSignal, exitMessage string
+
+	// disks is the recorded look the server answers with, look how it
+	// treats one, looks the scripts of those it had.
+	disks string
+	look  Look
+	looks []string
 }
 
 // Start starts a server that answers with output.
@@ -163,7 +171,7 @@ func Start(output string) (*Server, error) {
 	host, port, _ := net.SplitHostPort(ln.Addr().String())
 	s := &Server{
 		ClientSigner: clientSigner, ClientKeyPEM: pem.EncodeToMemory(block),
-		Host: host, Addr: ln.Addr().String(), ln: ln, output: output,
+		Host: host, Addr: ln.Addr().String(), ln: ln, output: output, disks: DisksOldSystem,
 	}
 	s.Port, _ = strconv.Atoi(port)
 	if err := s.RotateHostKey(); err != nil {
@@ -384,7 +392,8 @@ func (s *Server) SetExitSignal(signal, message string) {
 	s.exitSignal, s.exitMessage = signal, message
 }
 
-// Commands returns the commands of the exec requests served.
+// Commands returns the commands of the exec requests served, without the
+// looks at the disks (Looks).
 func (s *Server) Commands() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -428,20 +437,25 @@ func (s *Server) handle(conn net.Conn, cfg *ssh.ServerConfig) {
 	}
 	defer sconn.Close()
 	go ssh.DiscardRequests(reqs)
+	sessions := 0
 	for nc := range chans {
 		if nc.ChannelType() != "session" {
 			_ = nc.Reject(ssh.UnknownChannelType, "only sessions")
+			continue
+		}
+		if sessions++; sessions > 1 && s.refusesLook() {
+			_ = nc.Reject(ssh.Prohibited, "one session on a connection")
 			continue
 		}
 		ch, chReqs, err := nc.Accept()
 		if err != nil {
 			continue
 		}
-		go s.session(ch, chReqs)
+		go s.session(ch, chReqs, func() { sconn.Close() })
 	}
 }
 
-func (s *Server) session(ch ssh.Channel, reqs <-chan *ssh.Request) {
+func (s *Server) session(ch ssh.Channel, reqs <-chan *ssh.Request, hangUp func()) {
 	defer ch.Close()
 	for req := range reqs {
 		if req.Type != "exec" {
@@ -457,6 +471,10 @@ func (s *Server) session(ch ssh.Channel, reqs <-chan *ssh.Request) {
 		}
 		_ = req.Reply(true, nil)
 		stdin, _ := io.ReadAll(ch)
+		if exec.Command == LookCommand {
+			s.answerLook(ch, reqs, string(stdin), hangUp)
+			return
+		}
 		s.mu.Lock()
 		s.commands = append(s.commands, exec.Command)
 		s.stdins = append(s.stdins, string(stdin))

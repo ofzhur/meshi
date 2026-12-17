@@ -20,6 +20,7 @@ import {
   summarizeDisks,
   totalDiskBytes,
 } from '../../lib/format';
+import { disksWordLabel } from '../../lib/disks';
 import { compareHostTitles, hostLabel, hostTitle, showsObjectName } from '../../lib/host';
 import { hostPath } from '../../lib/namespace';
 import { providerLabel } from '../../lib/providers';
@@ -228,7 +229,21 @@ export function buildHostColumns({ selectable, multi = true }: { selectable: boo
       id: 'disks',
       header: 'Disks',
       sortUndefined: 'last',
-      cell: ({ row }) => <span className="whitespace-nowrap">{summarizeDisks(row.original.hardware?.disks)}</span>,
+      cell: ({ row }) => {
+        const { hardware, disks } = row.original;
+        // What is on them by the last look; the sentence names things as the server does.
+        const on = disks?.sentence || (disks && disksWordLabel(disks.word));
+        return (
+          <div className="min-w-0 max-w-64">
+            <span className="whitespace-nowrap">{summarizeDisks(hardware?.disks)}</span>
+            {on && (
+              <bdi className="line-clamp-3 text-xs text-muted" data-testid="disks-sentence">
+                {on}
+              </bdi>
+            )}
+          </div>
+        );
+      },
     }) as ColumnDef<Host, unknown>,
     col.accessor((h) => known(monthlyAmount(h.price)), {
       id: 'price',

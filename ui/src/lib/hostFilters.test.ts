@@ -34,7 +34,7 @@ describe('host filters in the URL', () => {
   });
 
   it('round-trips', () => {
-    const f = { account: 'a', provider: ['hetzner-robot', 'hetzner-cloud'], location: ['fsn1-dc14'], acquisition: ['waiting', 'ruledOut'], q: 'x', selector: 'a=b' };
+    const f = { account: 'a', provider: ['hetzner-robot', 'hetzner-cloud'], location: ['fsn1-dc14'], acquisition: ['waiting', 'ruledOut'], disks: ['has-data', 'cannot-tell'], q: 'x', selector: 'a=b' };
     expect(filtersFromParams(filtersToParams(f, new URLSearchParams()))).toEqual(f);
   });
 

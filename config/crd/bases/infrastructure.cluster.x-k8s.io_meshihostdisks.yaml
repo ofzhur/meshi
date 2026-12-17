@@ -1,0 +1,114 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  labels:
+    cluster.x-k8s.io/provider: infrastructure-meshi
+  name: meshihostdisks.infrastructure.cluster.x-k8s.io
+spec:
+  group: infrastructure.cluster.x-k8s.io
+  names:
+    categories:
+    - cluster-api
+    - meshi
+    kind: MeshiHostDisks
+    listKind: MeshiHostDisksList
+    plural: meshihostdisks
+    shortNames:
+    - mdisks
+    singular: meshihostdisks
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.survey.at
+      name: Looked
+      type: date
+    - jsonPath: .status.survey.from
+      name: From
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          MeshiHostDisks is what meshi saw on the disks of a MeshiHost's server,
+          when it acquired or inspected it. It has the host's name and belongs to
+          it: the host controller writes it, and deletes it once the host is gone.
+          It says what was there at the time of the look, as the server told it.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: MeshiHostDisksSpec is empty.
+            type: object
+          status:
+            description: MeshiHostDisksStatus is what meshi saw on the server's disks.
+            properties:
+              survey:
+                description: Survey is what the last look that went through found.
+                properties:
+                  at:
+                    description: At is when the look ended.
+                    format: date-time
+                    type: string
+                  format:
+                    description: |-
+                      Format is the form of the text (ump's Survey.Format). A meshi that
+                      does not know it takes the disks as not looked at.
+                    format: int32
+                    type: integer
+                  from:
+                    description: 'From is the system the look ran in: Running or Rescue.'
+                    enum:
+                    - Running
+                    - Rescue
+                    type: string
+                  hash:
+                    description: |-
+                      Hash is ump's checksum of what is on the disks. Two looks from the
+                      same kind of system have the same when nothing came, went or moved.
+                    pattern: ^[0-9a-f]{64}$
+                    type: string
+                  operationID:
+                    description: OperationID is the operation that looked.
+                    maxLength: 256
+                    type: string
+                  text:
+                    description: |-
+                      Text is ump's survey as JSON, at most 256 KiB: the disks, what lies
+                      on them, and what could not be told. Its fields are ump's, not
+                      meshi's.
+                    maxLength: 262144
+                    type: string
+                required:
+                - at
+                - format
+                - from
+                - hash
+                - text
+                type: object
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

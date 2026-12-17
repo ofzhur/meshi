@@ -781,6 +781,64 @@ spec:
                   last read.
                 format: date-time
                 type: string
+              disks:
+                description: |-
+                  Disks says in short what is on the server's disks, as the last look
+                  of an acquisition or an inspection found it; absent while nobody
+                  looked. The MeshiHostDisks of the host's name has the whole.
+                properties:
+                  at:
+                    description: At is when the look ended that this is from; unset
+                      with NotLooked.
+                    format: date-time
+                    type: string
+                  count:
+                    description: |-
+                      Count is how many disks the server has; one that the server lists
+                      under several names counts once.
+                    format: int32
+                    type: integer
+                  from:
+                    description: 'From is the system the look ran in: Running or Rescue.'
+                    enum:
+                    - Running
+                    - Rescue
+                    type: string
+                  reason:
+                    description: |-
+                      Reason is why the last look failed; empty when it did not. What an
+                      earlier look found stays beside it.
+                    maxLength: 256
+                    type: string
+                  sentence:
+                    description: |-
+                      Sentence says what is there: the systems, then what is beside them,
+                      then how much is used. Names the server gave stand in double quotes.
+                    maxLength: 256
+                    type: string
+                  shape:
+                    description: |-
+                      Shape is the same for servers whose disks look alike: 16
+                      hexadecimal digits.
+                    pattern: ^[0-9a-f]{16}$
+                    type: string
+                  size:
+                    description: Size is the size of these disks together, in bytes.
+                    format: int64
+                    type: integer
+                  word:
+                    description: Word is NotLooked, HasData, CannotTell, OldSystem
+                      or Blank.
+                    enum:
+                    - NotLooked
+                    - HasData
+                    - CannotTell
+                    - OldSystem
+                    - Blank
+                    type: string
+                required:
+                - word
+                type: object
               firstSeen:
                 description: |-
                   FirstSeen is when a listing first had the server; spec.since wins

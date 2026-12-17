@@ -24,6 +24,7 @@ sign-in; this page has what protects it. To report a vulnerability, see
 | The reverse DNS entries of every server's addresses at the ISP | whoever holds `hosts.operate` and `hosts.update` in the host's namespace; the shared `admin` token; anyone who may patch `MeshiHost` objects |
 | SSH keys and passwords for inspection, which log in to the servers | meshi's ServiceAccount; anyone who can read Secrets in the account's namespace; for a password, also whoever runs the server an inspection reaches: anyone who may patch `meshihosts/status` and request an inspection can set a host's IPv4 address and recorded host key to a server of their own and receive the password ([SSH inspection](#ssh-inspection)) |
 | The inventory: addresses, prices, hardware with serial numbers, contract details | whoever holds `inventory.read` in the namespace; both shared tokens; anyone who may read `MeshiHost` objects |
+| What is on the servers' disks: names of volumes, labels, mount points, systems and their host names, and how much is used; no names or contents of files | whoever holds `inventory.read` in the namespace; both shared tokens; anyone who may read `MeshiHostDisks` objects, and in short whoever may read `MeshiHost` objects |
 | OS profiles of your own: the users, the keys and the scripts run as root before the first boot that servers are to get (meshi installs none yet) | read whole by whoever holds `inventory.read` in the namespace, or may read `MeshiOSProfile` objects; written by whoever holds `accounts.write` there, the shared `admin` token, and anyone who may write `MeshiOSProfile` objects |
 | Outbound HTTPS to each account's API URL, outbound SSH to the hosts | whoever can create accounts or write their Secrets decides where to |
 | Outbound HTTPS to ump's storage | whoever sets meshi's flag `--ump-storage` decides where to; whoever can change that storage decides what the published OS profiles say |
@@ -695,9 +696,9 @@ more:
 
 | API group | Resources | Verbs | Why |
 |---|---|---|---|
-| `infrastructure.cluster.x-k8s.io` | `meshiaccounts`, `meshihosts`, `meshiosprofiles` | get, list, watch, create, update, patch, delete | The sync worker creates and updates hosts; the API creates, changes and deletes accounts, hosts and OS profiles. |
-| `infrastructure.cluster.x-k8s.io` | `meshiaccounts/status`, `meshihosts/status`, `meshiosprofiles/status` | get, update, patch | Syncs, operations, inspections and checks of profiles write status. |
-| `infrastructure.cluster.x-k8s.io` | `meshiaccounts/finalizers` | update | Making an account the owner of its hosts (owner references that block the account's deletion until they are gone). |
+| `infrastructure.cluster.x-k8s.io` | `meshiaccounts`, `meshihosts`, `meshihostdisks`, `meshiosprofiles` | get, list, watch, create, update, patch, delete | The sync worker creates and updates hosts; the host controller makes and deletes what it saw on their disks; the API creates, changes and deletes accounts, hosts and OS profiles. |
+| `infrastructure.cluster.x-k8s.io` | `meshiaccounts/status`, `meshihosts/status`, `meshihostdisks/status`, `meshiosprofiles/status` | get, update, patch | Syncs, operations, inspections, looks at the disks and checks of profiles write status. |
+| `infrastructure.cluster.x-k8s.io` | `meshiaccounts/finalizers`, `meshihosts/finalizers` | update | Making an account the owner of its hosts, and a host the owner of its `MeshiHostDisks` (owner references that block the owner's deletion until they are gone). |
 | `""` | `secrets` | get, create, update, patch, delete | Read the credentials and SSH key Secrets the accounts name; create, rotate and delete the Secrets the API manages. |
 | `""`, `events.k8s.io` | `events` | create, patch | Events about accounts, hosts and operations, and about its leader election. |
 | `coordination.k8s.io` | `leases` | get, list, watch, create, update, patch, delete | Leader election, in `meshi-system`. |
@@ -764,6 +765,8 @@ such:
 | A user who may | can |
 |---|---|
 | `get`, `list` `meshihosts`, `meshiaccounts` | read the inventory and the accounts' settings (not their credentials) |
+| `get`, `list` `meshihostdisks` | read what is on the servers' disks: volumes, labels, mount points, systems, sizes |
+| `patch` `meshihostdisks/status` | change what the host page and the API show of a server's disks, until the next look. Nothing in meshi decides by it |
 | `get`, `list` `meshiosprofiles` | read the OS profiles of your own whole, their scripts included |
 | `patch`, `update` `meshihosts` | request any operation by annotating a host, power operations on claimed hosts included (with `force`), `set-rdns` and `acquire-rescue` (not on a claimed host, nor on a server left alone while its hold is there), past meshi's own permissions and without the host's name to confirm; hold and release a host, whoever held it, by annotation or, without a trace in meshi's audit log, in its `spec.hold`; archive a host, which takes it out of the counts and out of its account's ownership |
 | `patch` `meshihosts/status` | set or clear a host's address and recorded SSH host key: the next inspection or acquisition goes to the server and key they choose, and for an account with a password it sends that server the password, without `passwordToNewHostKey`; set the condition `Acquired`, and so make a host `Available` that meshi ruled out; write an operation under way (`status.lastOperation`), whose cleanup meshi then runs: so they can have meshi reset a server or switch it off, a claimed one too, without a request and past meshi's own permissions |
@@ -787,7 +790,7 @@ metadata:
   name: meshi-inventory-reader
 rules:
   - apiGroups: ["infrastructure.cluster.x-k8s.io"]
-    resources: ["meshiaccounts", "meshihosts", "meshiosprofiles"]
+    resources: ["meshiaccounts", "meshihosts", "meshihostdisks", "meshiosprofiles"]
     verbs: ["get", "list", "watch"]
 ```
 
@@ -1013,7 +1016,8 @@ and runs read-only commands ([what it
 runs](accounts.md#what-an-inspection-runs)). An acquisition does the
 same with a few read-only commands more ([what it
 runs](accounts.md#what-an-acquisition-runs)); what this section says of
-inspections holds for it too.
+inspections holds for it too. Both then look at [what is on the
+disks](#what-is-on-the-disks).
 
 **When meshi logs in by itself.** An inspection runs when someone asks
 for it, or by itself with the account's `auto`. With the account's
@@ -1176,13 +1180,14 @@ account, and so does one password. If it leaks, whoever has it logs in
 as the inspection user on all of them. Hence:
 
 - Prefer a **dedicated unprivileged user** to root. The inspection
-  reads what an ordinary user may read on common Linux systems; give
-  the user no sudo rights, and
+  reads the hardware with what an ordinary user may read on common Linux
+  systems; give the user no sudo rights, and
   restrict the key in `authorized_keys` with `restrict` and
   `from="<your cluster's egress addresses>"`
   ([setup](accounts.md#2-authorize-it-on-the-servers)). Such a user
   cannot read the DMI serial numbers and the system UUID, which are
-  root's only: they stay empty, and the rest is read as usual. This
+  root's only: they stay empty, and the rest is read as usual. It does
+  not see what is on the disks either, and the host says so. This
   advice is for accounts you only inspect. An acquisition is meant to
   log in as root: only root can ask the disks how they are, and for
   another user that check is left out.
@@ -1216,6 +1221,56 @@ the machine at its maker or its ISP, and a BMC's address says where its
 management interface answers; keep the right to read the inventory to
 those who may know them.
 
+### What is on the disks
+
+After the hardware, and on the same connection, an inspection, an
+acquisition and an `acquire-rescue` run a second script, which looks at
+[what is on the server's disks](hosts.md#what-is-on-the-disks).
+
+**What it reads.** As root, or through `sudo -n` where the login user is
+not root and `sudo` asks for no password: the kernel's lists of block
+devices and mounts, the signatures of partitions and volumes, how much
+of the file systems is used, the system's `os-release`, host name,
+`/etc/fstab` and `/etc/crypttab`, the sizes of a short list of folders,
+and samples of disks and partitions without a signature, to see whether
+they hold zeros ([all of it](accounts.md#what-an-inspection-runs)).
+
+**What it does not send.** No names or contents of files, no users and
+no passwords. Of `/etc/fstab` the script replaces mount options that it
+does not know, such as a password or a credentials file, and what stands
+before an `@` in a source, before anything leaves the server. meshi
+keeps neither the sources of `/etc/fstab` nor the paths of key files in
+`/etc/crypttab`. Of an answer that holds the account's password all the
+same, in any letter case, meshi keeps nothing, as with the hardware.
+
+**What it writes.** Nothing on the disks. On a running system it starts,
+activates, unlocks and mounts nothing. Only in the rescue system that an
+`acquire-rescue` booted itself it starts arrays and activates volumes
+read-only, mounts file systems read-only and without their journal, and
+takes all of it back. The script refuses to do that where the system
+does not run from memory. meshi never does it in a rescue system that
+somebody else booted.
+
+**Limits.** meshi reads at most 1 MiB of the script's answer and takes
+nothing of a longer one. It keeps at most 64 disks and 512 things on
+them, in at most 256 KiB; of a server with more it keeps their number.
+The look has 60 seconds on a running system and 3 minutes in the rescue
+system.
+
+**Who sees it.** Everyone who may read the inventory of the namespace:
+the names of volumes, labels, mount points and systems are inventory
+data, as the names of servers are. A label can say what a server is for;
+give it no secret as a name. What the server said is in the host's
+`status.disks` and its `MeshiHostDisks` only: no log, event, condition,
+operation message or audit entry holds any of it, and the reason of a
+look that failed is in meshi's own words.
+
+**A server can lie about its disks.** It tells what it wants to be seen,
+and harms only itself: nothing in meshi decides by the answer, and an
+empty-looking server is no sign that it is clean. Names are cut, and
+control characters and those that turn the direction of writing are
+removed. The UI shows every name as text, apart from its own words.
+
 ## Operations: blast radius and safety rails
 
 `power-off`, `power-off-hard`, `reboot`, `reset` and `acquire-rescue`,
@@ -1226,7 +1281,8 @@ rails:
 
 - **Nothing destructive by itself.** A sync never switches power;
   servers that vanish from a listing become `Missing`, they are not
-  deleted; inspections and the acquisitions meshi asks for only read.
+  deleted; inspections and the acquisitions meshi asks for only read,
+  also when they look at [what is on the disks](#what-is-on-the-disks).
   meshi boots no server into a rescue system unless somebody asked for
   that operation on that host.
 - **Claimed hosts need `force`.** A power operation on a host that a
@@ -1263,7 +1319,8 @@ rails:
   nothing from them. The edit dialog says the same before a save that
   deletes or replaces a key meshi made.
 - **Into the rescue system and back.** `acquire-rescue` writes nothing
-  on the server's disks. It disarms the rescue system when it is done,
+  on the server's disks: what it starts and mounts there to see what is
+  on them is read-only. It disarms the rescue system when it is done,
   when it fails and when it is cancelled, and starts the server from its
   disks again, or switches it off when it was off. A rescue system
   somebody else armed it leaves alone, and fails. What it leaves behind

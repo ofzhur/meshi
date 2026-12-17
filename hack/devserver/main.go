@@ -354,6 +354,10 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 		cancel()
 		return err
 	}
+	if err := seedDisks(ctx, c, done); err != nil {
+		cancel()
+		return err
+	}
 	r := &running{base: base, client: c, auditLog: auditPath}
 	var authBanner func(io.Writer)
 	if cfg.auth == authAll {
@@ -564,33 +568,43 @@ var heldHost = v1alpha1.HostName(robotAccount, strconv.Itoa(fakehetzner.RobotSto
 // seedHold waits for the first sync to bring heldHost in, and leaves it
 // alone as kubectl would: in use, by the dev server.
 func seedHold(ctx context.Context, c client.Client, done <-chan error) error {
-	key := client.ObjectKey{Namespace: namespace, Name: heldHost}
+	h, err := syncedHost(ctx, c, heldHost, done)
+	if err != nil {
+		return err
+	}
+	orig := h.DeepCopy()
+	h.Spec.Hold = &v1alpha1.HostHold{Reason: v1alpha1.HoldInUse, By: "dev-server", At: new(metav1.Now()), Note: "the backups of the old shop"}
+	if err := c.Patch(ctx, h, client.MergeFrom(orig)); err != nil {
+		return fmt.Errorf("holding host %s/%s: %w", namespace, heldHost, err)
+	}
+	return nil
+}
+
+// syncedHost waits for the first sync of the Robot account to bring a host
+// in.
+func syncedHost(ctx context.Context, c client.Client, name string, done <-chan error) (*v1alpha1.MeshiHost, error) {
+	key := client.ObjectKey{Namespace: namespace, Name: name}
 	deadline := time.After(time.Minute)
 	for {
-		var h v1alpha1.MeshiHost
-		err := c.Get(ctx, key, &h)
+		h := &v1alpha1.MeshiHost{}
+		err := c.Get(ctx, key, h)
 		if err == nil {
-			orig := h.DeepCopy()
-			h.Spec.Hold = &v1alpha1.HostHold{Reason: v1alpha1.HoldInUse, By: "dev-server", At: new(metav1.Now()), Note: "the backups of the old shop"}
-			if err := c.Patch(ctx, &h, client.MergeFrom(orig)); err != nil {
-				return fmt.Errorf("holding host %s: %w", key, err)
-			}
-			return nil
+			return h, nil
 		}
 		if !apierrors.IsNotFound(err) {
-			return fmt.Errorf("reading host %s: %w", key, err)
+			return nil, fmt.Errorf("reading host %s: %w", key, err)
 		}
 		select {
 		case <-time.After(100 * time.Millisecond):
 		case err := <-done:
 			if err != nil {
-				return fmt.Errorf("meshi stopped: %w", err)
+				return nil, fmt.Errorf("meshi stopped: %w", err)
 			}
-			return errors.New("meshi stopped")
+			return nil, errors.New("meshi stopped")
 		case <-deadline:
-			return fmt.Errorf("the first sync of account %s/%s brought no host %s within a minute", namespace, robotAccount, heldHost)
+			return nil, fmt.Errorf("the first sync of account %s/%s brought no host %s within a minute", namespace, robotAccount, name)
 		case <-ctx.Done():
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
 	}
 }
@@ -653,10 +667,12 @@ meshi (version %s) is running, with %s and fake Hetzner APIs.
   audit log     %s
 
 Accounts robot-demo and cloud-demo sync every %s. The host nbg-backup-01 is
-Held: somebody left the server alone. Accounts you add talk to
-the fakes: a Hetzner Cloud account with the token above lists the fake
-project's servers, a Robot account with the login and password above the
-fake dedicated servers. Nothing reaches a real ISP.
+Held: somebody left the server alone. What is on the disks was seen on three
+hosts: fsn-worker-02 has data, hel-ci-01 an old system only, and those of
+auction-01 look empty. Accounts you add talk to the fakes: a Hetzner Cloud
+account with the token above lists the fake project's servers, a Robot
+account with the login and password above the fake dedicated servers. Nothing
+reaches a real ISP.
 `, robotURL, RobotLogin, RobotPassword, cloudURL, CloudToken, storageURL, auditLog, syncInterval)
 	if auth != nil {
 		auth(w)

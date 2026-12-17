@@ -7,7 +7,7 @@ toolchain go1.26.9
 require (
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/go-logr/logr v1.4.4
-	github.com/ofzhur/ump v0.11.0
+	github.com/ofzhur/ump v0.11.1-0.20261217075457-69121cb36a22
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
 	go.uber.org/zap v1.28.0

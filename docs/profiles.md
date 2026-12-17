@@ -48,7 +48,9 @@ meshi offers these six itself, in this order:
 Everything else the storage publishes, such as `ubuntu-22.04` or the
 FreeBSD ones, is listed as well, under "Other published profiles". Those
 are ump's, and meshi does not offer them itself; nothing is refused for
-being there.
+being there. A Talos profile is listed there too, with the reason "meshi
+does not install Talos yet". The view of one says the same, and so does
+the check of a profile of your own with such an `os`.
 
 A published profile sets a server up like this, unless its description
 says otherwise:

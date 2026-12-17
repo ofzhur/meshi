@@ -5,12 +5,13 @@
 import { Columns3, FilterX, Search, Tags, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useAccounts, useProviderTypes, useSummary } from '../../api/queries';
-import { ACQUISITION_STATES, HOST_PHASES, POWER_STATES } from '../../api/types';
+import { ACQUISITION_STATES, DISKS_WORDS, HOST_PHASES, POWER_STATES } from '../../api/types';
 import { Button } from '../../components/ui/Button';
 import { Input, Select } from '../../components/ui/form';
 import { Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator } from '../../components/ui/Menu';
 import { Kbd } from '../../components/ui/misc';
 import { ACQUISITION_LABEL, acquisitionLabel } from '../../lib/acquisition';
+import { disksWordLabel } from '../../lib/disks';
 import { useDebounced, useHotkey } from '../../lib/hooks';
 import { activeFilterCount, type ListFilterKey, type PageFilters } from '../../lib/hostFilters';
 import { byProviderLabel, providerLabel } from '../../lib/providers';
@@ -99,6 +100,14 @@ export function HostsToolbar({
           multi={(filters.acquisition ?? []).length > 1 ? filters.acquisition?.map(acquisitionLabel) : undefined}
         />
         <FilterSelect
+          id={`${id}-disks`}
+          label="Disks"
+          value={single(filters.disks)}
+          onChange={(v) => setList('disks', v)}
+          options={DISKS_WORDS.map((w) => ({ value: w, label: disksWordLabel(w) }))}
+          multi={(filters.disks ?? []).length > 1 ? filters.disks?.map(disksWordLabel) : undefined}
+        />
+        <FilterSelect
           id={`${id}-power`}
           label="Power"
           value={single(filters.power)}
@@ -142,12 +151,14 @@ const CHIP_LABELS: Record<string, string> = {
   location: 'Location',
   power: 'Power',
   acquisition: 'Acquisition',
+  disks: 'Disks',
   selector: 'Labels',
 };
 
 /** A value of a list filter as the chips name it. */
 function chipText(key: ListFilterKey, value: string): string {
   if (key === 'provider') return providerLabel(value);
+  if (key === 'disks') return disksWordLabel(value);
   return key === 'acquisition' ? acquisitionLabel(value) : value;
 }
 
@@ -158,7 +169,7 @@ function ActiveFilters({ filters, onChange }: { filters: PageFilters; onChange: 
     const v = filters[key];
     if (v) chips.push({ key, value: v, text: v });
   }
-  for (const key of ['phase', 'provider', 'location', 'power', 'acquisition'] as const) {
+  for (const key of ['phase', 'provider', 'location', 'power', 'acquisition', 'disks'] as const) {
     for (const v of filters[key] ?? []) chips.push({ key, value: v, text: chipText(key, v) });
   }
   const remove = (key: keyof PageFilters, value: string) => {

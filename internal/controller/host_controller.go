@@ -24,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -70,8 +71,10 @@ type HostReconciler struct {
 // hosts of an account whose spec changed (paused, resumed) or that was
 // deleted, that have an operation requested or under way, are reconciled
 // too. Status writes start no reconcile: an operation of several steps
-// requeues itself between its steps. The workers
-// (MaxConcurrentOperations) bound the steps that run at once.
+// requeues itself between its steps. A MeshiHostDisks that appears, also
+// at the start, without a host of its name has that name reconciled, which
+// deletes it. The workers (MaxConcurrentOperations) bound the steps that
+// run at once.
 func (r *HostReconciler) SetupWithManager(mgr ctrl.Manager, opts Options) error {
 	r.Options = opts.withDefaults(mgr)
 	if r.Client == nil {
@@ -94,8 +97,30 @@ func (r *HostReconciler) SetupWithManager(mgr ctrl.Manager, opts Options) error 
 		For(&v1alpha1.MeshiHost{}, builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
 		Watches(&v1alpha1.MeshiAccount{}, handler.EnqueueRequestsFromMapFunc(r.waitingHosts),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&v1alpha1.MeshiHostDisks{}, handler.EnqueueRequestsFromMapFunc(r.withoutHost), builder.WithPredicates(onlyCreated)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: r.Options.MaxConcurrentOperations}).
 		Complete(r)
+}
+
+// onlyCreated passes the objects that appear and those that are there when
+// the watch starts.
+var onlyCreated = predicate.Funcs{
+	UpdateFunc:  func(event.UpdateEvent) bool { return false },
+	DeleteFunc:  func(event.DeleteEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+}
+
+// withoutHost is the name of a MeshiHostDisks that has no host. Where the
+// host is there, nothing is asked for: the first look of an operation makes
+// the object while it runs, and one that is to wait then (the provider's
+// rate limit) would run again at once. A host that is deleted later has a
+// reconcile of its own.
+func (r *HostReconciler) withoutHost(ctx context.Context, o client.Object) []reconcile.Request {
+	key := client.ObjectKeyFromObject(o)
+	if err := r.Get(ctx, key, &v1alpha1.MeshiHost{}); err == nil {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: key}}
 }
 
 // waitingHosts are the hosts of an account that have an operation
@@ -150,7 +175,7 @@ func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	if err := r.Get(ctx, req.NamespacedName, &cached); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.admitLeft(ctx, req.NamespacedName)
-			return ctrl.Result{}, nil
+			return ctrl.Result{}, r.forgetDisks(ctx, req.NamespacedName)
 		}
 		return ctrl.Result{}, fmt.Errorf("reading meshihost %s: %w", req.NamespacedName, err)
 	}
@@ -374,7 +399,9 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 			// after the account is resumed asks again.
 			return r.finish(ctx, h, value, opReq, nil, r.skipAcquire(&acct, msgPaused))
 		}
-		return r.wait(ctx, h, opReq, fmt.Sprintf("account %s is paused: the operation waits until it is resumed", acct.Name), PausedRequeue)
+		return r.wait(ctx, h, opReq, outcome{
+			message: fmt.Sprintf("account %s is paused: the operation waits until it is resumed", acct.Name), wait: PausedRequeue,
+		})
 	}
 	if err := hostRefuses(h, opReq, info, r.now()); err != nil {
 		return r.finish(ctx, h, value, opReq, nil, failed(err))
@@ -451,7 +478,7 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 		out.err = fmt.Errorf("the operation did not finish within %s: %w", limit, out.err)
 	}
 	if out.wait > 0 {
-		return r.wait(ctx, h, opReq, out.message, out.wait)
+		return r.wait(ctx, h, opReq, out)
 	}
 	if out.err != nil {
 		log.Info("the operation failed", "error", out.err.Error())
@@ -482,8 +509,8 @@ func hostRefuses(h *v1alpha1.MeshiHost, opReq *v1alpha1.OperationRequest, info v
 
 // oneStepLimit is how long an operation of one step may run: its step's
 // limit (OperationTimeout for an action the table lacks), and for the
-// actions that log in to the server inspectSecretsAllowance more for
-// reading the Secrets.
+// actions that log in to the server inspectSecretsAllowance more, for
+// reading the Secrets and writing what was on the disks.
 func oneStepLimit(info v1alpha1.ActionInfo, action string) time.Duration {
 	limit := OperationTimeout
 	if len(info.Steps) > 0 {
@@ -625,9 +652,10 @@ func archOf(hw *v1alpha1.HostHardware) string {
 	return hw.Arch
 }
 
-// inspect logs in to the server over SSH and reads its hardware.
-func (r *HostReconciler) inspect(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) outcome {
-	in, err := r.logIn(ctx, h, acct, inspect.ModeInspect)
+// inspect logs in to the server over SSH, reads its hardware and looks at
+// its disks.
+func (r *HostReconciler) inspect(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) outcome {
+	in, err := r.logIn(ctx, h, acct, inspect.ModeInspect, opReq.ID)
 	if err != nil {
 		return r.loginFailed(err)
 	}
@@ -666,7 +694,10 @@ type login struct {
 	// hostKey is the server's host key, or the one recorded before when
 	// the server's is not known.
 	hostKey string
-	// summary says what was found, in a line.
+	// disks is what the host's status is to say of the disks; nil: what it
+	// says already.
+	disks *v1alpha1.HostDisks
+	// summary says what hardware was found, in a line.
 	summary string
 	at      time.Time
 }
@@ -674,14 +705,18 @@ type login struct {
 // record writes what the login read to the host's status.
 func (l *login) record(h *v1alpha1.MeshiHost) {
 	h.Status.Hardware = l.hw.DeepCopy()
+	if l.disks != nil {
+		h.Status.Disks = l.disks.DeepCopy()
+	}
 	h.Status.Inspection = &v1alpha1.InspectionStatus{HostKey: l.hostKey, LastInspected: ptrTime(l.at)}
 	setCondition(&h.Status.Conditions, v1alpha1.ConditionInspected, metav1.ConditionTrue, ReasonInspected,
 		l.summary, h.Generation, l.at)
 }
 
 // logIn logs in to the server over SSH with the account's key, password
-// or both, and runs the commands of mode.
-func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, mode inspect.Mode) (*login, error) {
+// or both, runs the commands of mode and looks at the disks. What the look
+// found is stored before it returns (keepLook).
+func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, mode inspect.Mode, operationID string) (*login, error) {
 	spec := acct.Spec.Inspection
 	if spec == nil {
 		return nil, fmt.Errorf("account %s has no inspection settings (spec.inspection)", acct.Name)
@@ -701,20 +736,11 @@ func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct 
 		}
 		target.Signer = signer
 	}
-	if ref := spec.PasswordRef; ref != nil {
-		if err := r.notCredentials(ctx, acct.Namespace, ref.Name); err != nil {
-			return nil, err
-		}
-		password, key, err := r.inspectionSecret(ctx, acct.Namespace, ref.Name, v1alpha1.SSHPassword)
-		if err != nil {
-			return nil, err
-		}
-		// a file written by echo ends in a line break; the password does not
-		target.Password = strings.TrimSuffix(strings.TrimSuffix(string(password), "\n"), "\r")
-		if target.Password == "" {
-			return nil, fmt.Errorf("the %s of secret %s is empty", v1alpha1.SSHPassword, key)
-		}
+	password, err := r.sshPassword(ctx, acct)
+	if err != nil {
+		return nil, err
 	}
+	target.Password = password
 	target.KnownHostKey = recordedHostKey(h)
 	known := target.KnownHostKey
 	res, err := r.Options.Inspect(ctx, target)
@@ -736,7 +762,41 @@ func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct 
 	if hostKey == "" {
 		hostKey = known
 	}
-	return &login{hw: hw, readings: res.Readings, hostKey: hostKey, summary: oneLine(hardwareSummary(hw)), at: now}, nil
+	return &login{
+		hw: hw, readings: res.Readings, hostKey: hostKey, summary: oneLine(hardwareSummary(hw)), at: now,
+		disks: r.keepLook(ctx, h, operationID, res.Disks, machineUUID(hw)),
+	}, nil
+}
+
+// machineUUID is the machine's UUID as its firmware says it; "" when it is
+// not known.
+func machineUUID(hw *v1alpha1.HostHardware) string {
+	if hw.DMI == nil {
+		return ""
+	}
+	return hw.DMI.SystemUUID
+}
+
+// sshPassword is the password the account logs in with; "" when it names
+// none (spec.inspection.passwordRef).
+func (r *HostReconciler) sshPassword(ctx context.Context, acct *v1alpha1.MeshiAccount) (string, error) {
+	if acct.Spec.Inspection == nil || acct.Spec.Inspection.PasswordRef == nil {
+		return "", nil
+	}
+	ref := acct.Spec.Inspection.PasswordRef
+	if err := r.notCredentials(ctx, acct.Namespace, ref.Name); err != nil {
+		return "", err
+	}
+	value, key, err := r.inspectionSecret(ctx, acct.Namespace, ref.Name, v1alpha1.SSHPassword)
+	if err != nil {
+		return "", err
+	}
+	// a file written by echo ends in a line break; the password does not
+	password := strings.TrimSuffix(strings.TrimSuffix(string(value), "\n"), "\r")
+	if password == "" {
+		return "", fmt.Errorf("the %s of secret %s is empty", v1alpha1.SSHPassword, key)
+	}
+	return password, nil
 }
 
 // checkHardwareSize refuses hardware that is larger than a host keeps
@@ -856,13 +916,18 @@ func notePower(h *v1alpha1.MeshiHost, state provider.PowerState) {
 	}
 }
 
-// wait records that an operation waits (Pending) and asks to be run
-// again after a while; the request stays.
-func (r *HostReconciler) wait(ctx context.Context, h *v1alpha1.MeshiHost, opReq *v1alpha1.OperationRequest, msg string, after time.Duration) (ctrl.Result, error) {
+// wait records that an operation waits (Pending, with out.message),
+// applies what it found so far, and asks to be run again after out.wait;
+// the request stays.
+func (r *HostReconciler) wait(ctx context.Context, h *v1alpha1.MeshiHost, opReq *v1alpha1.OperationRequest, out outcome) (ctrl.Result, error) {
+	msg := out.message
 	last := h.Status.LastOperation
 	already := last != nil && last.ID == opReq.ID && last.State == v1alpha1.OperationPending && last.Message == msg
 	var change phaseChange
 	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+		if out.mutate != nil {
+			out.mutate(h)
+		}
 		h.Status.LastOperation = operationStatus(opReq, v1alpha1.OperationPending, msg, nil, nil)
 		change = setPhase(h, r.now())
 		h.Status.ObservedGeneration = h.Generation
@@ -877,7 +942,7 @@ func (r *HostReconciler) wait(ctx context.Context, h *v1alpha1.MeshiHost, opReq 
 	if !already {
 		r.event(h, nil, corev1.EventTypeNormal, EventOperationWaiting, opReq.Action, "%s waits: %s", opReq.Action, msg)
 	}
-	return ctrl.Result{RequeueAfter: after}, nil
+	return ctrl.Result{RequeueAfter: out.wait}, nil
 }
 
 // finish records how an operation went, applies what it found, and

@@ -29,8 +29,8 @@ type Entry struct {
 	profile.Published
 	// Offered says that the profile is one of Offered.
 	Offered bool
-	// Problem says why this meshi's ump cannot install it, as far as the
-	// catalogue tells; "" for nothing known.
+	// Problem says why meshi, or the ump in it, cannot install it, as far
+	// as the catalogue tells; "" for nothing known.
 	Problem string
 }
 
@@ -77,11 +77,15 @@ var families = sync.OnceValue(func() []string {
 	return out
 })
 
-// checkFamily refuses a published profile of an OS that this meshi's ump
-// would install as another family than the storage says: ump takes every
-// OS it does not know for an image to unpack, and a newer storage may
-// publish systems that are none.
+// checkFamily refuses a published profile of an OS that meshi does not
+// install (checkInstalled), or that this meshi's ump would install as
+// another family than the storage says: ump takes every OS it does not
+// know for an image to unpack, and a newer storage may publish systems
+// that are none.
 func checkFamily(p profile.Published) error {
+	if err := checkInstalled(p.OS); err != nil {
+		return err
+	}
 	family := profile.Family(p.OS)
 	switch {
 	case p.Family == "" || p.Family == family:
