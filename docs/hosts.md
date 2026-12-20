@@ -278,7 +278,8 @@ somebody releases it:
 - Nothing is installed on it, whatever else is asked, and no cluster of
   [step 2](concepts.md#step-2-hosts-for-clusters) claims it. An
   [install](#installing-an-operating-system) is refused, whatever `force`
-  says: release the host first.
+  says, also [from the UI](#installing-a-system-from-the-ui): release the
+  host first.
 - meshi neither inspects nor acquires it by itself. You still can: both
   only read. An [acquisition through the rescue
   system](#acquiring-through-the-rescue-system) is refused, whatever
@@ -607,9 +608,10 @@ the selected hosts. `acquire` and `accept` are in the page's
 **Acquisition** panel ([acquisition](#acquisition)), `hold` in the menu
 behind the three dots, and `release` next to who holds the host ([held
 hosts](#held-hosts-and-release)). `acquire-rescue` is in the same menu
-as `hold`, and asks for the host's name. `install` is not in the UI
-yet: ask for it with the API or an annotation ([installing an operating
-system](#installing-an-operating-system)). The reverse DNS entries are
+as `hold`, and asks for the host's name. `install` is there too, as
+**Install OS…** ([installing a system from the
+UI](#installing-a-system-from-the-ui)); the hosts table does not offer
+it. The reverse DNS entries are
 edited next to the addresses in the **Server** panel ([reverse
 DNS](#reverse-dns)); the hosts table does not set them. When the API
 refuses a power action, its dialog stays open with the reason; on a
@@ -1194,7 +1196,8 @@ what is there and chooses what may happen to it; the choice is stored as
 the server's **decision**, a list of what may be lost and what must
 stay. A decision starts nothing: it is what an
 [install](#installing-an-operating-system) that a person asks for may
-do. Nothing is erased because of it alone, and no answer of the API
+do, and the install keeps to it, [from the UI](#installing-a-system-from-the-ui)
+too. Nothing is erased because of it alone, and no answer of the API
 about the disks erases anything either.
 
 ### Deciding in the UI
@@ -1412,9 +1415,11 @@ a hard reset, and whatever runs on it stops**: stop your databases and
 whatever else writes first. meshi never does this by itself: somebody
 asks for it, for one host, with the host's name.
 
-The UI does not offer it yet. With the API, give the profile, the new
-system's hostname, the `hash` of the decision you saw (`decision.hash`
-of `GET .../disks`) and the host's object name as `confirm`:
+On the host's page, **⋮ → Install OS…** asks for all of it
+([installing a system from the UI](#installing-a-system-from-the-ui)).
+With the API, give the profile, the new system's hostname, the `hash`
+of the decision you saw (`decision.hash` of `GET .../disks`) and the
+host's object name as `confirm`:
 
 ```console
 $ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
@@ -1458,7 +1463,7 @@ storage.
 | `hold` | holds the host, with the reason `Install`: no cluster claims it from here on | nothing happened |
 | `check` | reads the account's key, the profile and the decision about the disks as they are stored now, and asks ump's storage whether its installer is of a version that can do this. A storage that does not answer is asked again after a minute, three times | the hold goes |
 | `look` | logs in to the system that runs, as an `inspect` does, and compares its disks with the decision (the first look) | the hold goes; the server was not restarted |
-| `enter-provider-rescue` | [registers the account's public key at the ISP](accounts.md#the-key-at-the-isp) where it is not there yet, arms the ISP's rescue system with it, and resets the server into it (a server that is off is switched on) | the rescue system is disarmed, the server starts from its disks again or is switched off again, and the hold goes |
+| `enter-provider-rescue` | [registers the account's public key at the ISP](accounts.md#the-key-at-the-isp) where it is not there yet, arms the ISP's rescue system with it (one that somebody else armed is disarmed and armed again with the account's key), and resets the server into it (a server that is off is switched on) | the rescue system is disarmed, the server starts from its disks again or is switched off again, and the hold goes |
 | `load-image` | starts ump's rescue system, of the version `--ump-rescue-version` names, from the ISP's. meshi does this for one server at a time; other installs wait here | as above |
 | `wait-image` | waits until ump's rescue system answers with the host key it was started with | as above |
 | `check-disks` | looks at the disks there and compares them with the decision once more (the second look) | as above |
@@ -1481,7 +1486,8 @@ The disks are looked at twice before anything is written:
 - **Before the restart** (`look`), in the system that runs. Anything
   there that the decision does not cover ends the install before the
   server is restarted: `Nothing was written and robot-main-2345678 was
-  not restarted. Since anna decided: "data/mail" (40 GB) is new`. Where
+  not restarted. Since anna decided: data/mail (40 GB) on V1G0AAAA is
+  new. It would be lost`. Where
   meshi cannot log in, the server is off, or the user is not `root`,
   it goes on: the second look counts.
 - **Right before the first write** (`check-disks`), in ump's rescue
@@ -1508,7 +1514,7 @@ read-only disks never.
 | End | What it leaves | Its message, for example |
 |---|---|---|
 | it went through | the new system runs, and the host is `Held` until somebody [releases](#releasing-a-host) it. The decision it used is gone, and `status.afterwards` of the `MeshiHostDisks` says `Passed` | `Debian GNU/Linux 13 is installed as web-01.example.com. Held until someone releases it` |
-| it went through, and something that was to stay is not there | the same, and `status.afterwards` says `Failed` with what is missing | `Installed, but not mounted or not there: "data/vm1"` |
+| it went through, and something that was to stay is not there | the same, and `status.afterwards` says `Failed` with what is missing | `Installed, but not mounted or not there: data/vm1 was to stay, and it is not there` |
 | stopped before the restart | the server as it was; no hold, or the one there was before | `Nothing was written and robot-main-2345678 was not restarted. Since anna decided: …` |
 | stopped in the rescue system, before the first write | the server back on its old system, or off again; no hold, or the one before | `Nothing was written. robot-main-2345678 starts its old system again. Since anna decided: …` |
 | the installer refused before it wrote | the same | `run-installer of install failed: refused on the server: the installer stopped before anything was written to the disks (exit status 2): install.sh: …; nothing was written: robot-main-2345678 starts its old system again; cleanup: done` |
@@ -1573,6 +1579,138 @@ only; the account's port, user and password are for other servers. A
 `look`, an `inspect` and an `acquire` do the same. When the account's key
 changes, put its new public key on the installed servers yourself: meshi
 writes it to none.
+
+## Installing a system from the UI
+
+On a host's page, **⋮ → Install OS…** installs an operating system on
+the server: one that ump's storage publishes, or a profile of your own
+([OS profiles](profiles.md)). It is the `install` of [installing an
+operating system](#installing-an-operating-system), and needs
+`hosts.operate` and `hosts.install` in the host's namespace. What it
+looks like, in words:
+
+**The disks first.** The dialog opens on what happens to the server's
+disks. Where nobody decided, it holds the choice of [deciding in the
+UI](#deciding-in-the-ui): *Erase everything and start over* or *Choose
+disk by disk*, with what is gone and what stays beside it. **Next**
+saves the decision, and the dialog goes on. Where somebody decided, it
+shows that decision as the panel does (`Decided: erase everything.
+anna, 17 Dec 19:12. Until 16 January.`), what is gone and what stays,
+and **Change…**; **Next** takes it as it is. Where the disks look
+empty, it says `Its disks look empty.` and that meshi checks once more
+in the rescue system before it writes anything. Where nobody has looked
+at the disks, it says `Nobody has seen what is on its disks. Look at
+them first, or decide without looking.` with **Decide without
+looking…**, the choice of [deciding without a
+look](#deciding-without-a-look). To see the two columns instead, close
+the dialog and let meshi [look](#what-is-on-the-disks) first. A decision
+that [no longer holds](#when-a-decision-holds) is not taken: the dialog
+says what changed and asks again. Nobody has to know that the decision
+and the install are two steps.
+
+**Then the system.** The profiles meshi offers come first, then the
+other published ones under **Other published profiles**, then your own.
+A profile meshi cannot install is greyed out, with the reason under it,
+such as a system ump installs in two steps. Under the list, **Host name
+of the new system** starts as the server's name, where that is a host
+name.
+
+**Then one page with everything.** Its title is `Install Debian 13 on
+ax41-05`. Two columns say what is gone (`5 volumes, about 740 GB` and
+the system `"Debian 12"`) and what stays (`"data/backup"`). Under
+**What happens now**:
+
+1. meshi looks at the disks again.
+2. The server restarts into a rescue system. What runs on it stops.
+3. There it is checked once more. If anything else would be lost,
+   nothing is written and the old system starts again.
+4. Debian 13 is installed, and the server starts it.
+
+Nobody saw the disks of a decision taken without a look, so the column
+of what is gone says what the decision allows: `whatever is on its
+disks: nobody looked at them`, `an old system, if that is all there is:
+nobody looked`, or `nothing: the disks must be blank`. Where it allows
+anything, the third step says `There nothing on the disks stops it:
+whatever is on them is lost, and nobody will have seen it.`
+
+Then: `Afterwards the server is held until someone releases it.`,
+`meshi registers the account's key at the ISP if it is not there, and
+replaces a rescue system someone else armed.` and `Stop your databases
+first: the restart ends them, ready or not.` At the bottom: `Type
+robot-main-2345678 to confirm`, a field, **Back** and the red button.
+The button says what it does: **Erase 4 disks and install**, **Erase 2
+disks and install**, or **Install** on empty disks. For a decision
+without a look it says **Install** where the server must be blank, and
+**Erase the disks and install** where it may hold an old system or
+anything. It stays off until the host's object name is typed, also for
+empty disks. A Hetzner Cloud
+Volume attached to the server is erased only where the decision names
+it.
+
+When something changed while the page was open, a yellow box says what
+(`anna decided something else meanwhile.`) with **Look again**. When
+the API refuses the install, the page stays open with its sentence,
+such as `anna decided something else about ax41-05 2 minutes ago` or
+`bob left ax41-05 alone on 17 Dec: it is in use. Release it first`, and
+**Look again** goes back to the disks.
+
+**While it runs**, the host's last operation shows the install in six
+groups, the one under way marked:
+
+```
+looked again > rescue system > checking the disks | installing > starting > looking after
+                                                  | from here on the disks are written
+Nothing has been written yet.                     [ Cancel: the old system starts again… ]
+```
+
+Left of the line nothing is written: cancelling there cleans up, the
+server starts its old system again (or is switched off again, if it was
+off), and the decision stays. Once the installer runs, the strip says
+`Writing since 20:41.` (UTC), and **Cancel…** says `The disks are
+half-written: the server stays in the rescue system until you install
+again or release it.`
+
+After an install that wrote and failed, there is no old system to go
+back to. The next install says so left of the line too: `This install
+has written nothing yet, but an earlier one wrote to the disks.`, and
+**Cancel…** says that the server stays in the rescue system. Its last
+page says that if anything else would be lost, nothing more is written
+and the server stays in the rescue system.
+
+**How it ended** stands in the strip, with the operation's message
+([how it ends](#how-it-ends) has them) and a next step:
+
+| How it ended | The strip says | Next step |
+|---|---|---|
+| stopped before the restart, or in the rescue system before the first write, or the installer refused before it wrote | `Not installed.` | **Look at it and decide again** where the disks changed, else **Install again…**; after an earlier install that may have half-written the disks, with its system filled in |
+| failed while writing | `Failed while writing.` | **Install again…**, with the same decision and system filled in; or release the host |
+| the server started its old system after writing | `Installed, but the old system started.` | **How to change the start order** ([the old system started again](troubleshooting.md#the-old-system-started-again)) and **Release…** |
+| it went through, and something that was to stay is not there | `Installed, but not everything that was to stay is there.`, and what is missing | **Release…** |
+| it went through | `Debian 13 is installed.` | **Release…** |
+
+The strip tells the two first apart by the message: where it says that
+the disks may be half-written, writing had begun. An installer that
+stopped before it wrote leaves the host its entry under **Installs**,
+but nothing on the disks. An install whose new system answered counts
+as installed, also where it was cancelled, or ran out of time, while it
+looked at the disks afterwards. **Install again…** and **Look at it and
+decide again** are off, with the reason beside them, where the menu
+item would be, such as on a paused account.
+
+After an install that went through, the host is `Held` (`held after an
+install`) until someone releases it, and a decision that kept something
+says so too: `Everything that was to stay is there.` The panel
+**Installs** lists each install of the host, newest first: the system,
+how it ended, the profile, the host name, the administrator, the
+versions of the rescue system and of the image, who asked and the
+message ([what meshi records](#what-meshi-records)). After an install
+that went through with a fully qualified host name such as
+`web-01.example.com`, it offers **Point 203.0.113.10's reverse DNS to
+web-01.example.com…**, where the entry is another, to those with
+`hosts.operate` and `hosts.update`, on an account whose provider sets
+[reverse DNS](#reverse-dns). The host's history says `Installed, asked by
+user:anna`. [Troubleshooting](troubleshooting.md#an-install-failed)
+says what each failure leaves and what to do.
 
 ## Acquisition
 
@@ -1937,6 +2075,6 @@ while one of them is claimed or held.
 
 - [ISP accounts](accounts.md): credentials, syncs, SSH inspection.
 - [OS profiles](profiles.md): what a server becomes when its system is
-  installed.
+  installed ([installing a system](#installing-an-operating-system)).
 - [Web UI](ui.md): the hosts page and a host's page.
 - [Troubleshooting](troubleshooting.md): hosts, operations, inspections.

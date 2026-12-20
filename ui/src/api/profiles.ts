@@ -9,7 +9,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClie
 import { useApi } from '../auth/auth-context';
 import { qk } from './keys';
 import { invalidateNamespaces } from './queries';
-import type { OSProfile, OSProfileCreate, OSProfileList } from './types';
+import type { OSProfile, OSProfileCreate, OSProfileList, ProfileRef, PublishedProfile } from './types';
 
 /** How often the profiles of your own are read again while meshi checks one. */
 export const CHECK_POLL_MS = 5000;
@@ -44,6 +44,19 @@ export function useOSProfileCatalogue() {
     queryFn: ({ signal }) => api.osProfileCatalogue(signal),
     retry: false,
   });
+}
+
+/**
+ * The profile a pair names, from the lists above (a host's namespace for
+ * those of your own); undefined while they are read, and for one that is
+ * in neither.
+ */
+export function useProfile(namespace: string, ref: ProfileRef | null): OSProfile | PublishedProfile | undefined {
+  const own = useOSProfiles(namespace);
+  const catalogue = useOSProfileCatalogue();
+  if (!ref) return undefined;
+  if (ref.profileSource === 'own') return own.data?.items.find((p) => p.name === ref.profile);
+  return catalogue.data?.profiles.find((p) => p.name === ref.profile);
 }
 
 /** A published profile's file; null reads none. */

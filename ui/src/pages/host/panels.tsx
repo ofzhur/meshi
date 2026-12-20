@@ -5,7 +5,7 @@
 import { CircleStop, Cpu, FileText, HardDrive, Network, Pencil, Server } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { errorMessage } from '../../api/client';
-import { useCancelOperation, type HostRef } from '../../api/queries';
+import { useCancelOperation, useHostDisks, type HostRef } from '../../api/queries';
 import type { Disk, Hardware, HostDetail, Operation } from '../../api/types';
 import { AccountLink } from '../../components/AccountLink';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
@@ -35,11 +35,14 @@ import {
   summarizeDisks,
   totalDiskBytes,
 } from '../../lib/format';
+import { disksVersion } from '../../lib/disks';
+import { installCancelLabel, installCancelSentence, writtenBefore } from '../../lib/install';
 import { useMultiNamespace } from '../../lib/namespace';
 import { ispPriceText } from '../../lib/price';
 import { groupPTRs } from '../../lib/rdns';
-import { ACTION_LABEL, isCancellable, isOperationActive, stepText } from '../../lib/status';
+import { ACTION_LABEL, isCancellable, isOperationActive, stepsActive, stepText } from '../../lib/status';
 import { cn } from '../../lib/util';
+import { InstallEnd, InstallProgress } from './InstallProgress';
 import { PriceDialog } from './PriceDialog';
 import { ReverseDNSDialog } from './ReverseDNSDialog';
 import { SinceDialog } from './SinceDialog';
@@ -685,10 +688,29 @@ export function InspectionPanel({ host }: { host: HostDetail }) {
  * The host's last operation: its state, who asked and when, where an
  * operation of several steps is and its progress, and Cancel… for one
  * that may be cancelled (canCancel: hosts.operate and the action's own
- * permission in the host's namespace).
+ * permission in the host's namespace). An install shows where it is
+ * and how it ended with the host's detail (detail), and offers the next
+ * step to a principal with hosts.operate and hosts.install (canInstall).
+ * Where an earlier install wrote to the disks, cancelling one before
+ * its line brings no old system back either, and it says so.
  */
-export function OperationStrip({ host, op, canCancel }: { host: HostRef; op: Operation; canCancel: boolean }) {
+export function OperationStrip({
+  host,
+  op,
+  canCancel,
+  detail,
+  canInstall = false,
+}: {
+  host: HostRef;
+  op: Operation;
+  canCancel: boolean;
+  detail?: HostDetail;
+  canInstall?: boolean;
+}) {
   const active = isOperationActive(op.state);
+  const install = op.action === 'install' && detail ? detail : null;
+  const disks = useHostDisks(host.namespace, host.name, install ? disksVersion(install) : null);
+  const before = install ? writtenBefore(install, op.id, disks.data?.written) : false;
   const took = formatDuration(op.startedAt, op.finishedAt);
   const step = stepText(op);
   const announced = `Last operation ${ACTION_LABEL[op.action] ?? op.action}: ${op.state}${step ? `, ${step}` : ''}${op.message ? `. ${op.message}` : ''}`;
@@ -724,9 +746,10 @@ export function OperationStrip({ host, op, canCancel }: { host: HostRef; op: Ope
       )}
       {canCancel && isCancellable(op) && (
         <Button size="sm" variant="ghost" className="ml-auto" icon={<CircleStop className="size-3.5" />} onClick={() => setCancelling(op)}>
-          Cancel…
+          {install && op.state !== 'Pending' ? installCancelLabel(op, before) : 'Cancel…'}
         </Button>
       )}
+      {install && stepsActive(op) && <InstallProgress host={install} op={op} before={before} />}
       {op.progress && (
         <span data-testid="operation-progress" className="basis-full break-words text-muted">
           {op.progress}
@@ -737,7 +760,16 @@ export function OperationStrip({ host, op, canCancel }: { host: HostRef; op: Ope
           {op.message}
         </span>
       )}
-      {cancelling && <CancelOperationDialog host={host} op={cancelling} live={op} onClose={() => setCancelling(null)} />}
+      {install && <InstallEnd host={install} op={op} canInstall={canInstall} />}
+      {cancelling && (
+        <CancelOperationDialog
+          host={host}
+          op={cancelling}
+          live={op}
+          extra={install && cancelling.action === 'install' && cancelling.state !== 'Pending' ? installCancelSentence(op, before) : ''}
+          onClose={() => setCancelling(null)}
+        />
+      )}
     </div>
   );
 }
@@ -747,10 +779,23 @@ export function OperationStrip({ host, op, canCancel }: { host: HostRef; op: Ope
  * request is withdrawn; an operation of several steps stops after its
  * current step and runs its cleanup. op is the operation as the user
  * chose it, which the request names; live is the host's operation now,
- * and the dialog says when it changed meanwhile. A refusal shows in the
- * dialog.
+ * and the dialog says when it changed meanwhile. extra is what the
+ * action adds: for an install, whether the disks are written already. A
+ * refusal shows in the dialog.
  */
-function CancelOperationDialog({ host, op, live, onClose }: { host: HostRef; op: Operation; live: Operation; onClose: () => void }) {
+function CancelOperationDialog({
+  host,
+  op,
+  live,
+  extra,
+  onClose,
+}: {
+  host: HostRef;
+  op: Operation;
+  live: Operation;
+  extra: string;
+  onClose: () => void;
+}) {
   const cancel = useCancelOperation();
   const toast = useToast();
   const [error, setError] = useState<string | null>(null);
@@ -796,6 +841,11 @@ function CancelOperationDialog({ host, op, live, onClose }: { host: HostRef; op:
             that started left behind. The operation then ends as failed, with what the cleanup did in its message.
           </p>
           <p>The step under way is not interrupted, and the cleanup cannot be cancelled.</p>
+          {extra && (
+            <p className="font-medium" data-testid="cancel-install">
+              {extra}
+            </p>
+          )}
         </>
       )}
       {changed && (

@@ -1,0 +1,583 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+import { useQueryClient } from '@tanstack/react-query';
+import { CircleAlert, TriangleAlert } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ApiError, errorMessage } from '../../api/client';
+import { useProfile } from '../../api/profiles';
+import { useHostAction, useHostDisks } from '../../api/queries';
+import type { DecisionAllow, DiskDecision, DiskSurvey, HostDetail, HostDisks, HostInstall, InstallParams, ProfileRef } from '../../api/types';
+import { ProfilePicker } from '../../components/ProfilePicker';
+import { Button } from '../../components/ui/Button';
+import { Dialog } from '../../components/ui/Dialog';
+import { fieldAria } from '../../components/ui/field';
+import { Field, Input } from '../../components/ui/form';
+import { Skeleton } from '../../components/ui/misc';
+import { useToast } from '../../components/ui/toast-context';
+import { decisionLine, whatChanged } from '../../lib/decision';
+import { disksVersion } from '../../lib/disks';
+import { holderText } from '../../lib/hold';
+import { hostTitle } from '../../lib/host';
+import { changedMeanwhile, checkHostname, defaultHostname, goneSummary, installLabel, staysNames, systemTitle, writtenBefore } from '../../lib/install';
+import { DecideForInstall, GoneAndStays, type InstallStep } from './DisksDecision';
+
+type Page = 'disks' | 'system' | 'confirm';
+
+/**
+ * Installs an operating system on a host, in three pages: what happens to
+ * its disks (the decision, or the choice of the panel What happens to its
+ * disks, Deciding in DisksDecision.tsx, inside the dialog: Next saves
+ * it), the system and the host name, and what is gone and stays with the
+ * host's name typed. again fills in an earlier installation's profile and
+ * host name. A refusal (409) keeps the dialog open: it says why and offers
+ * to look again.
+ *
+ * Everything the server named is text in a <bdi> of its own.
+ */
+export function InstallDialog({ host, again, onClose }: { host: HostDetail; again?: HostInstall; onClose: () => void }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const install = useHostAction();
+  const query = useHostDisks(host.namespace, host.name, disksVersion(host));
+  // A host of which meshi knows nothing asks nothing: no look, no decision.
+  const known = host.disks !== null;
+  const answer = known ? (query.data ?? null) : null;
+  const [page, setPage] = useState<Page>('disks');
+  const [editing, setEditing] = useState(false);
+  // The decision the person saw when they went on; null for disks that look empty, undecided.
+  const [chosen, setChosen] = useState<DiskDecision | null>(null);
+  const [refused, setRefused] = useState<string | null>(null);
+  const [profile, setProfile] = useState<ProfileRef | null>(again ? { profile: again.profile, profileSource: again.profileSource } : null);
+  const [hostname, setHostname] = useState(again?.hostname ?? defaultHostname(host));
+  const [typed, setTyped] = useState('');
+
+  // The decision's own Next: what the choice inside says, and how it saves.
+  const [stepState, setStepState] = useState<{ ready: boolean; busy: boolean } | null>(null);
+  const submit = useRef<(() => void) | null>(null);
+  const saved = useRef<(a: HostDisks) => void>(() => {});
+  useEffect(() => {
+    saved.current = (a) => {
+      setRefused(null);
+      setChosen(a.decision);
+      setEditing(false);
+      setPage('system');
+    };
+  });
+  const step = useMemo<InstallStep>(() => ({ report: setStepState, submit, saved: (a) => saved.current(a) }), []);
+
+  const lookAgain = () => {
+    setRefused(null);
+    setTyped('');
+    install.reset();
+    setPage('disks');
+    void qc.invalidateQueries({ queryKey: ['host-disks', host.namespace, host.name] });
+  };
+
+  const title = hostTitle(host);
+  const picked = useProfile(host.namespace, profile);
+  const system = picked ? systemTitle(picked.os) : (profile?.profile ?? '');
+
+  const send = () => {
+    if (!profile || typed !== host.name) return;
+    setRefused(null);
+    const params = {
+      profile: profile.profile,
+      profileSource: profile.profileSource,
+      hostname,
+      ...(chosen ? { decision: chosen.hash } : {}),
+    } satisfies InstallParams;
+    install.mutate(
+      { host, action: 'install', confirm: host.name, params: { ...params } },
+      {
+        onSuccess: () => {
+          toast.success('Install requested', `${title}: the operation runs in the background.`);
+          onClose();
+        },
+        onError: (err) => {
+          if (err instanceof ApiError && err.status === 409) setRefused(errorMessage(err));
+        },
+      },
+    );
+  };
+
+  return (
+    <Dialog
+      open
+      size="lg"
+      onClose={onClose}
+      busy={install.isPending || stepState?.busy}
+      title={
+        page === 'confirm' ? (
+          <>
+            Install <bdi>{system}</bdi> on <bdi>{title}</bdi>
+          </>
+        ) : (
+          <>
+            Install an operating system on <bdi>{title}</bdi>
+          </>
+        )
+      }
+    >
+      <div className="space-y-4 text-sm" data-testid="install-dialog" data-page={page}>
+        {refused && (
+          <div role="alert" className="rounded-md bg-rose-50 px-3 py-2 text-rose-800 dark:bg-rose-500/10 dark:text-rose-300" data-testid="install-refused">
+            <p className="flex items-start gap-2 break-words">
+              <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+              <span className="min-w-0">{refused}</span>
+            </p>
+            <Button size="sm" className="mt-2" onClick={lookAgain}>
+              Look again
+            </Button>
+          </div>
+        )}
+        {page === 'disks' && (
+          <DisksPage
+            host={host}
+            answer={answer}
+            loading={known && query.isPending}
+            error={query.isError ? errorMessage(query.error) : null}
+            editing={editing}
+            step={step}
+            stepState={stepState}
+            onRefused={setRefused}
+            onEdit={setEditing}
+            onClose={onClose}
+            onNext={(decision) => {
+              setRefused(null);
+              setChosen(decision);
+              setPage('system');
+            }}
+            onSave={() => submit.current?.()}
+          />
+        )}
+        {page === 'system' && (
+          <SystemPage
+            host={host}
+            profile={profile}
+            onProfile={setProfile}
+            hostname={hostname}
+            onHostname={setHostname}
+            onBack={() => setPage('disks')}
+            onNext={() => setPage('confirm')}
+          />
+        )}
+        {page === 'confirm' && profile && (
+          <ConfirmPage
+            host={host}
+            answer={answer}
+            chosen={chosen}
+            system={system}
+            typed={typed}
+            onTyped={setTyped}
+            busy={install.isPending}
+            error={install.error && !refused ? errorMessage(install.error) : null}
+            onBack={() => {
+              // the name confirms what the page says: a new page, a new confirmation
+              setTyped('');
+              install.reset();
+              setPage('system');
+            }}
+            onLookAgain={lookAgain}
+            onInstall={send}
+          />
+        )}
+      </div>
+    </Dialog>
+  );
+}
+
+/** The buttons at the bottom of a page. */
+function Footer({ children }: { children: ReactNode }) {
+  return <div className="-mx-5 -mb-4 flex flex-wrap items-center justify-end gap-2 border-t border-border bg-surface-2/60 px-5 py-3">{children}</div>;
+}
+
+/** Whether a decision can be installed with as it is: it can be read, and nothing changed since, nor did it run out. */
+function holds(answer: HostDisks | null): answer is HostDisks & { decision: DiskDecision } {
+  const d = answer?.decision;
+  const reason = answer?.condition?.reason ?? '';
+  return !!d && !d.problem && reason !== 'Changed' && reason !== 'RunOut';
+}
+
+/**
+ * What happens to the disks: the decision with Change…, the choice where
+ * there is none or it no longer holds, and for disks that look empty
+ * nothing to decide.
+ */
+function DisksPage({
+  host,
+  answer,
+  loading,
+  error,
+  editing,
+  step,
+  stepState,
+  onRefused,
+  onEdit,
+  onClose,
+  onNext,
+  onSave,
+}: {
+  host: HostDetail;
+  answer: HostDisks | null;
+  loading: boolean;
+  error: string | null;
+  editing: boolean;
+  step: InstallStep;
+  stepState: { ready: boolean; busy: boolean } | null;
+  onRefused: (text: string | null) => void;
+  onEdit: (editing: boolean) => void;
+  onClose: () => void;
+  onNext: (decision: DiskDecision | null) => void;
+  onSave: () => void;
+}) {
+  const decision = answer?.decision ?? null;
+  const blank = answer?.survey?.word === 'blank' && decision === null;
+  const kept = holds(answer);
+  if (loading) {
+    return (
+      <>
+        <Skeleton className="h-24" />
+        <Footer>
+          <Button onClick={onClose}>Cancel</Button>
+        </Footer>
+      </>
+    );
+  }
+  if (error) {
+    return (
+      <>
+        <p role="alert" className="text-rose-600 dark:text-rose-400">
+          Could not read what is on its disks: {error}
+        </p>
+        <Footer>
+          <Button onClick={onClose}>Cancel</Button>
+        </Footer>
+      </>
+    );
+  }
+  if (kept && !editing) {
+    const d = answer.decision;
+    return (
+      <>
+        <div className="space-y-1" data-testid="install-decision">
+          <p className="font-medium" data-testid="decision-line">
+            {decisionLine(d)}
+          </p>
+          {d.note && (
+            <p className="break-words text-muted">
+              <bdi>{d.note}</bdi>
+            </p>
+          )}
+        </div>
+        {(d.gone.length > 0 || d.stays.length > 0) && <GoneAndStays gone={d.gone} stays={d.stays} />}
+        <Button size="sm" onClick={() => onEdit(true)}>
+          Change…
+        </Button>
+        <Footer>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" onClick={() => onNext(d)}>
+            Next
+          </Button>
+        </Footer>
+      </>
+    );
+  }
+  if (blank && !editing) {
+    return (
+      <>
+        <div className="space-y-1" data-testid="install-blank">
+          <p className="font-medium">Its disks look empty.</p>
+          <p className="text-muted">There is nothing to decide. In the rescue system meshi checks once more that they are, before it writes anything.</p>
+        </div>
+        <Button size="sm" variant="ghost" onClick={() => onEdit(true)}>
+          Decide anyway
+        </Button>
+        <Footer>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" onClick={() => onNext(null)}>
+            Next
+          </Button>
+        </Footer>
+      </>
+    );
+  }
+  return (
+    <>
+      {decision && !editing && <NoLongerHolds answer={answer as HostDisks} decision={decision} />}
+      <DecideForInstall host={host} answer={answer} step={step} editing onRefused={onRefused} />
+      <Footer>
+        {(kept || blank) && (
+          <Button variant="ghost" className="mr-auto" onClick={() => onEdit(false)} disabled={stepState?.busy}>
+            {kept ? 'Keep the decision as it is' : 'Back'}
+          </Button>
+        )}
+        <Button onClick={onClose} disabled={stepState?.busy}>
+          Cancel
+        </Button>
+        <Button variant="primary" onClick={onSave} disabled={!stepState?.ready} loading={stepState?.busy}>
+          Next
+        </Button>
+      </Footer>
+    </>
+  );
+}
+
+/** Why a decision cannot be installed with: what changed since, that it ran out, or that it cannot be read. */
+function NoLongerHolds({ answer, decision: d }: { answer: HostDisks; decision: DiskDecision }) {
+  const reason = answer.condition?.reason ?? '';
+  const difference = answer.lastCheck?.differences[0];
+  return (
+    <div className="rounded-md bg-amber-50 px-3 py-2 text-amber-900 dark:bg-amber-500/10 dark:text-amber-200" data-testid="install-decide-again">
+      <p className="flex items-start gap-2">
+        <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+        <span className="min-w-0 break-words">
+          {d.problem ? (
+            <>The decision cannot be read: {d.problem}. Look at it and decide again.</>
+          ) : reason === 'RunOut' ? (
+            'The decision is older than 30 days: look at the disks again, and decide again.'
+          ) : (
+            <>
+              Something changed since {holderText(d.by)} decided:{' '}
+              {difference ? <bdi>{whatChanged(difference)}</bdi> : 'a look found what the decision does not cover'}. Look at it and decide again.
+            </>
+          )}
+        </span>
+      </p>
+    </div>
+  );
+}
+
+/** The system to install and the new system's host name. */
+function SystemPage({
+  host,
+  profile,
+  onProfile,
+  hostname,
+  onHostname,
+  onBack,
+  onNext,
+}: {
+  host: HostDetail;
+  profile: ProfileRef | null;
+  onProfile: (p: ProfileRef) => void;
+  hostname: string;
+  onHostname: (name: string) => void;
+  onBack: () => void;
+  onNext: () => void;
+}) {
+  const id = useId();
+  const [tried, setTried] = useState(false);
+  const problem = checkHostname(hostname);
+  const shown = tried || hostname !== '' ? problem : null;
+  // A profile filled in from an earlier installation may be one that cannot be installed now.
+  const picked = useProfile(host.namespace, profile);
+  const usable = !!picked && picked.installable !== false && !('problem' in picked && picked.problem);
+  return (
+    <form
+      noValidate
+      className="space-y-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        setTried(true);
+        if (usable && problem === null) onNext();
+      }}
+    >
+      <ProfilePicker namespace={host.namespace} arch={host.arch || host.hardware?.arch || ''} value={profile} onChange={onProfile} />
+      {profile && picked && !usable && (
+        <p role="alert" className="text-rose-600 dark:text-rose-400" data-testid="install-profile-problem">
+          <bdi className="font-mono">{profile.profile}</bdi> cannot be installed: {picked.reason || ('problem' in picked ? picked.problem : '')}
+        </p>
+      )}
+      <Field
+        id={`${id}-hostname`}
+        label="Host name of the new system"
+        help="Labels of a-z, 0-9 and “-”, joined by dots. With a domain, the server's reverse DNS can be pointed at it afterwards."
+        error={shown}
+      >
+        <Input
+          mono
+          value={hostname}
+          onChange={(e) => onHostname(e.target.value.trim())}
+          autoComplete="off"
+          spellCheck={false}
+          {...fieldAria(`${id}-hostname`, shown, true)}
+        />
+      </Field>
+      <Footer>
+        <Button className="mr-auto" variant="ghost" onClick={onBack}>
+          Back
+        </Button>
+        <Button type="submit" variant="primary" disabled={!usable || problem !== null}>
+          Next
+        </Button>
+      </Footer>
+    </form>
+  );
+}
+
+/**
+ * What is gone and what stays, what happens now, and the host's name
+ * typed. It notices when the decision changed while the dialog was open,
+ * and then installs nothing until somebody looks again.
+ */
+function ConfirmPage({
+  host,
+  answer,
+  chosen,
+  system,
+  typed,
+  onTyped,
+  busy,
+  error,
+  onBack,
+  onLookAgain,
+  onInstall,
+}: {
+  host: HostDetail;
+  answer: HostDisks | null;
+  chosen: DiskDecision | null;
+  system: string;
+  typed: string;
+  onTyped: (t: string) => void;
+  busy: boolean;
+  error: string | null;
+  onBack: () => void;
+  onLookAgain: () => void;
+  onInstall: () => void;
+}) {
+  const id = useId();
+  const changed = changedMeanwhile(answer, chosen);
+  const ok = typed === host.name && !changed;
+  // after an install that wrote, a check that stops this one brings no old system back
+  const before = writtenBefore(host, '', answer?.written);
+  return (
+    <form
+      noValidate
+      className="space-y-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (ok && !busy) onInstall();
+      }}
+    >
+      <GoneStays chosen={chosen} survey={answer?.survey ?? null} />
+      <div className="space-y-1.5" data-testid="install-steps">
+        <h3 className="font-medium">What happens now</h3>
+        <ol className="list-decimal space-y-1 pl-5">
+          <li>meshi looks at the disks again.</li>
+          <li>The server restarts into a rescue system. What runs on it stops.</li>
+          <li>
+            {chosen?.allow === 'anything'
+              ? 'There nothing on the disks stops it: whatever is on them is lost, and nobody will have seen it.'
+              : before
+                ? 'There it is checked once more. An earlier install wrote to the disks already: if anything else would be lost, nothing more is written, and the server stays in the rescue system.'
+                : chosen
+                  ? 'There it is checked once more. If anything else would be lost, nothing is written and the old system starts again.'
+                  : 'There it is checked once more. If its disks are not empty after all, nothing is written and the server starts as before.'}
+          </li>
+          <li>
+            <bdi>{system}</bdi> is installed, and the server starts it.
+          </li>
+        </ol>
+        <p>Afterwards the server is held until someone releases it.</p>
+        <p className="text-muted">meshi registers the account&apos;s key at the ISP if it is not there, and replaces a rescue system someone else armed.</p>
+        {chosen && <p className="font-medium">Stop your databases first: the restart ends them, ready or not.</p>}
+      </div>
+      {changed && (
+        <div role="alert" className="rounded-md bg-amber-50 px-3 py-2 text-amber-900 dark:bg-amber-500/10 dark:text-amber-200" data-testid="install-changed">
+          <p className="flex items-start gap-2">
+            <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+            <span>{changed}</span>
+          </p>
+          <Button size="sm" className="mt-2" onClick={onLookAgain}>
+            Look again
+          </Button>
+        </div>
+      )}
+      <div className="space-y-1.5">
+        <label htmlFor={`${id}-confirm`} className="block text-xs text-muted">
+          Type <span className="font-mono font-semibold text-fg select-all">{host.name}</span> to confirm
+        </label>
+        <Input
+          id={`${id}-confirm`}
+          mono
+          autoComplete="off"
+          spellCheck={false}
+          value={typed}
+          onChange={(e) => onTyped(e.target.value)}
+          aria-label={`Type ${host.name} to confirm`}
+        />
+      </div>
+      {error && (
+        <p role="alert" className="flex items-start gap-2 rounded-md bg-rose-50 px-3 py-2 text-xs break-words text-rose-800 dark:bg-rose-500/10 dark:text-rose-300">
+          <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+          <span className="min-w-0">{error}</span>
+        </p>
+      )}
+      <Footer>
+        <Button className="mr-auto" variant="ghost" onClick={onBack} disabled={busy}>
+          Back
+        </Button>
+        <Button type="submit" variant="danger" disabled={!ok} loading={busy}>
+          {installLabel(chosen)}
+        </Button>
+      </Footer>
+    </form>
+  );
+}
+
+/** What a decision taken without a look may lose, by what it allows: nobody saw what that is. */
+const BLIND_GONE: Partial<Record<DecisionAllow, string>> = {
+  anything: 'whatever is on its disks: nobody looked at them',
+  ifOldSystem: 'an old system, if that is all there is: nobody looked',
+  ifBlank: 'nothing: the disks must be blank',
+};
+
+/** The decision's loss and what it keeps, in two lines; the look names the systems. */
+function GoneStays({ chosen, survey }: { chosen: DiskDecision | null; survey: DiskSurvey | null }) {
+  if (!chosen) {
+    return (
+      <p data-testid="install-gone">
+        <span className="mr-2 text-[11px] font-semibold tracking-wide text-muted uppercase">Gone</span>
+        nothing anybody saw: its disks look empty
+      </p>
+    );
+  }
+  const blind = chosen.allow ? BLIND_GONE[chosen.allow] : undefined;
+  const { data, systems } = goneSummary(chosen.gone, survey);
+  const stays = staysNames(chosen.stays);
+  const names = systems.map((s, i) => (
+    <span key={s}>
+      {i > 0 ? ', ' : ''}“<bdi>{s}</bdi>”
+    </span>
+  ));
+  return (
+    <div className="grid gap-2 sm:grid-cols-2">
+      <p data-testid="install-gone">
+        <span className="mr-2 text-[11px] font-semibold tracking-wide text-rose-700 uppercase dark:text-rose-300">Gone</span>
+        {blind ? (
+          blind
+        ) : data || names.length > 0 ? (
+          <>
+            {data}
+            {data && names.length > 0 ? ', and ' : ''}
+            {names}
+          </>
+        ) : (
+          'nothing anybody saw'
+        )}
+      </p>
+      <p data-testid="install-stays">
+        <span className="mr-2 text-[11px] font-semibold tracking-wide text-muted uppercase">Stays</span>
+        {stays.length === 0
+          ? 'nothing'
+          : stays.map((s, i) => (
+              <span key={i}>
+                {i > 0 ? ', ' : ''}“<bdi>{s}</bdi>”
+              </span>
+            ))}
+      </p>
+    </div>
+  );
+}

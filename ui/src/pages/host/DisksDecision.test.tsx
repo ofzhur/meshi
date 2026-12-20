@@ -56,7 +56,7 @@ describe('what happens to the disks', () => {
     expect(await panel.findByRole('radio', { name: /Erase everything and start over/ })).toBeChecked();
     const save = await panel.findByRole('button', { name: 'Save the decision' });
     await waitFor(() => expect(save).toBeEnabled());
-    expect(within(panel.getByTestId('decision-gone')).getByText('Debian 12')).toBeInTheDocument();
+    expect(within(panel.getByTestId('decision-gone')).getByText('Debian 12 on nvme0n1p3 on S4GENA0M200001, 3.1 GB used')).toBeInTheDocument();
     await user.click(save);
     expect(await panel.findByTestId('decision-line')).toHaveTextContent(/^Decided: erase everything\. token:admin, \d+ \w+ \d\d:\d\d\.$/);
     expect(panel.getByText('It starts nothing.')).toBeInTheDocument();

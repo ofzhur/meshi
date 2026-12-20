@@ -1477,8 +1477,8 @@ read the inventory reads: write no secret there.
 which resets the server twice, and `install`, which resets it twice and
 writes a new system, are an outage of a production server.
 Bulk actions in the UI can switch or reboot many hosts at once; they do
-not offer `power-off-hard`, `reset` and `acquire-rescue`. meshi's safety
-rails:
+not offer `power-off-hard`, `reset`, `acquire-rescue` and `install`.
+meshi's safety rails:
 
 - **Nothing destructive by itself.** A sync never switches power;
   servers that vanish from a listing become `Missing`, they are not
@@ -1516,14 +1516,15 @@ rails:
   refused while the host is held for such an install. A person who
   restarts the server, or releases the host, decides otherwise.
 - **Confirmation in the UI.** The UI asks before it switches a server
-  off or reboots it, and for `power-off-hard`, `reset` and
-  `acquire-rescue` you type the host's object name, which is unique, not
-  the server's name it shows as the title, which may repeat. For
-  `acquire-rescue` and `install` the API checks the name too (`confirm`;
-  `422` without it); for the others only the UI asks. It asks before every bulk power
-  action, and before it sends `force` for a claimed host. The dialogs
-  that switch off or reboot open with the focus on **Cancel**, so a
-  stray Enter closes them instead of confirming.
+  off or reboots it, and for `power-off-hard`, `reset`,
+  `acquire-rescue` and `install` you type the host's object name, which
+  is unique, not the server's name it shows as the title, which may
+  repeat. For `acquire-rescue` and `install` the API checks the name
+  too (`confirm`; `422` without it); for the others only the UI asks.
+  It asks before every bulk power action, and before it sends `force`
+  for a claimed host. The dialogs that switch off or reboot open with
+  the focus on **Cancel**, so a stray Enter closes them instead of
+  confirming.
 - **SSH keys only on request.** meshi makes a new key for an account
   only when someone asks, and the UI asks first: servers that hold the
   old public key no longer let meshi in by key, and meshi removes

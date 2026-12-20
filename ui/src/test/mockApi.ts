@@ -49,6 +49,7 @@ import {
   type RecordedRequest,
 } from './mockAuth';
 import { mockDecision, mockFree, mockPlan, noteDisks } from './mockDisks';
+import { installed, installParamProblems, installParams, installRefusal } from './mockInstall';
 import { createMockProfiles, profileHandlers, type MockProfiles } from './mockProfiles';
 
 export { ADMIN_TOKEN, VIEWER_TOKEN, type RecordedRequest } from './mockAuth';
@@ -159,6 +160,14 @@ export function takeUpOperation(
     h.history = [...h.history, { time: now, type: 'Operation', phase: '', action, state: opState, operationID: id, by, message }];
     h.historyAt = now;
   }
+  if (req.action === 'install') {
+    // As the host controller: install runs in steps; the tests set them.
+    if (opState === 'Running') Object.assign(op, { step: 'hold', stepIndex: 1, stepCount: 13 });
+    if (opState === 'Succeeded') {
+      installed(h, state.disks, req, op, state.profiles, now);
+      h.phase = phaseOf(h);
+    }
+  }
   const set = opState === 'Succeeded' ? opParams.get(req) : undefined;
   if (set) {
     // As set-rdns: the entry changes, and the entries are read again.
@@ -216,6 +225,7 @@ function paramProblems(action: Operation['action'], params: Record<string, strin
       ...(problem ? [`params.note: ${problem}`] : []),
     ];
   }
+  if (action === 'install') return installParamProblems(params);
   if (action !== 'set-rdns') return keys.length ? [`params: ${action} takes no parameters`] : [];
   const out: string[] = [];
   for (const k of keys) if (k !== 'ip' && k !== 'name') out.push(`params.${k}: set-rdns takes no parameter ${k} (it takes ip and name)`);
@@ -270,7 +280,7 @@ function cleaningUp(h: HostDetail): Response | null {
 
 /** GET …/disks: the survey without the names of folders for those who may not install, the decision, the condition. */
 function disksAnswer(h: HostDetail, kept: HostDisks | undefined, mayInstall: boolean): HostDisks {
-  const out: HostDisks = { host: h.name, resourceVersion: '', survey: null, decision: null, lastCheck: null, ...structuredClone(kept), reason: h.disks?.reason || (kept?.reason ?? ''), condition: mockFree(kept) };
+  const out: HostDisks = { host: h.name, resourceVersion: '', survey: null, decision: null, lastCheck: null, written: null, afterwards: null, ...structuredClone(kept), reason: h.disks?.reason || (kept?.reason ?? ''), condition: mockFree(kept) };
   if (out.survey && !mayInstall) for (const t of out.survey.things) t.folders = t.folders.filter((f) => f.data);
   return out;
 }
@@ -358,6 +368,7 @@ function toHost(h: HostDetail) {
     inspectionConfigured: _ic,
     accountExists: _ae,
     history: _h,
+    installs: _in,
     ...rest
   } = h;
   return rest;
@@ -764,7 +775,7 @@ export function handlers(state: MockState) {
       if (plan.hash !== body.hash) return apiError(422, 'invalid', 'hash: this is not the decision that the plan showed: ask for the plan again');
       const needsName = mockPlan(h, kept, { ...body, free: body.free }).needsName;
       if (needsName && body.confirm !== h.name) return apiError(422, 'invalid', `confirm: type the host's name to confirm (${h.name})`);
-      const next: HostDisks = kept ? structuredClone(kept) : { host: h.name, resourceVersion: '', survey: null, reason: '', decision: null, lastCheck: null, condition: null };
+      const next: HostDisks = kept ? structuredClone(kept) : { host: h.name, resourceVersion: '', survey: null, reason: '', decision: null, lastCheck: null, written: null, afterwards: null, condition: null };
       next.decision = mockDecision(plan, body, caller.principal.name, body.free, (body.note ?? '').trim());
       next.decision.survey = next.survey?.hash ?? '';
       next.resourceVersion = String(Number(next.resourceVersion || '0') + 1);
@@ -962,6 +973,10 @@ export function handlers(state: MockState) {
       }
       const busy = cleaningUp(h);
       if (busy) return busy;
+      if (body.action === 'install') {
+        const refusal = installRefusal(h, findAccount(h.namespace, h.account), state.profiles, state.disks[key], body.params ?? {}, body.confirm);
+        if (refusal) return refusal;
+      }
       if (h.consumer && body.action === 'acquire-rescue') {
         return apiError(
           409,
@@ -1012,6 +1027,10 @@ export function handlers(state: MockState) {
       }
       if (body.action === 'accept' || body.action === 'hold') opNotes.set(op, (body.params?.note ?? '').trim());
       if (body.action === 'release') opDisks.set(op, body.params?.disks ?? 'ask');
+      if (body.action === 'install' && body.params) {
+        const { profile = '', profileSource, hostname = '', decision } = body.params;
+        installParams.set(op, { profile, profileSource: profileSource === 'own' ? 'own' : 'published', hostname, ...(decision ? { decision } : {}) });
+      }
       state.operationRequests[key] = op;
       return HttpResponse.json({ operation: op }, { status: 202 });
     }),

@@ -27,6 +27,8 @@ const published = (name: string, offered: boolean, extra: Partial<PublishedProfi
   description: `${name} on every disk as one linear volume group; the sudo user ump with your keys.`,
   offered,
   problem: '',
+  installable: true,
+  reason: '',
   ...extra,
 });
 
@@ -59,6 +61,10 @@ users:
 
 const TALOS_PROBLEM = "this meshi's ump does not know the family talos of talos-1.14; a newer meshi may";
 
+/** As ump's installation library refuses FreeBSD (ErrNotCovered). */
+const FREEBSD_REASON =
+  'not covered by this version of the installation library: FreeBSD (freebsd-15.1) installs in two steps, through the UMP FreeBSD rescue system the first step writes to the disks; ump server reinstall does that';
+
 const own = (namespace: string, name: string, valid: OSProfile['valid'], extra: Partial<OSProfile> = {}): OSProfile => ({
   source: 'own',
   namespace,
@@ -70,6 +76,9 @@ const own = (namespace: string, name: string, valid: OSProfile['valid'], extra: 
   description: 'Debian 13 for the web servers',
   valid,
   checked: true,
+  // As the API: one that ump does not take cannot be installed.
+  installable: valid.status === 'True',
+  reason: valid.status === 'True' ? '' : valid.message,
   ...extra,
 });
 
@@ -108,9 +117,9 @@ export function createMockProfiles(): MockProfiles {
         published('ubuntu-24.04', true),
         published('debian-13', true),
         published('archlinux', true, { archs: ['amd64'] }),
-        published('freebsd-15.1', false, { family: 'freebsd' }),
+        published('freebsd-15.1', false, { family: 'freebsd', installable: false, reason: FREEBSD_REASON }),
         published('cachyos', false, { archs: [] }),
-        published('talos-1.14', false, { family: 'talos', problem: TALOS_PROBLEM }),
+        published('talos-1.14', false, { family: 'talos', problem: TALOS_PROBLEM, installable: false, reason: TALOS_PROBLEM }),
       ],
     },
     files: Object.fromEntries(names.map((n) => [n, file(n)])),
@@ -137,6 +146,12 @@ function verdict(yaml: string): OSProfile['valid'] {
   return /^users: \[nobody\]/m.test(yaml)
     ? { status: 'False', reason: 'Invalid', message: 'no user nobody in users.yaml (have: ump)' }
     : { status: 'True', reason: 'Valid', message: 'ump takes the profile' };
+}
+
+/** As the API: whether meshi installs a profile, from its YAML, whatever its check found. */
+function installability(yaml: string): Pick<OSProfile, 'installable' | 'reason'> {
+  const v = verdict(yaml);
+  return v.status === 'True' ? { installable: true, reason: '' } : { installable: false, reason: v.message };
 }
 
 /** The problem of a profile the API refuses, as "field: problem"; null for none. */
@@ -181,7 +196,7 @@ export function profileHandlers(api: string, state: MockProfiles, { accept, read
       const problem = refusal(body.name, body.yaml);
       if (problem) return apiError(422, 'invalid', problem);
       if (find(ns, body.name)) return apiError(409, 'conflict', `meshiosprofile ${ns}/${body.name} already exists`);
-      const p: OSProfile = { source: 'own', namespace: ns, name: body.name, yaml: body.yaml, ...summary(body.yaml), ...unchecked };
+      const p: OSProfile = { source: 'own', namespace: ns, name: body.name, yaml: body.yaml, ...summary(body.yaml), ...unchecked, ...installability(body.yaml) };
       if (isCheck(request)) return HttpResponse.json({ ...p, valid: verdict(body.yaml), checked: true });
       // As the API: what the profile is stands in its status, which the
       // controller writes.
@@ -201,8 +216,8 @@ export function profileHandlers(api: string, state: MockProfiles, { accept, read
       if (no) return no;
       const problem = refusal(p.name, yaml);
       if (problem) return apiError(422, 'invalid', problem);
-      if (isCheck(request)) return HttpResponse.json({ ...p, yaml, ...summary(yaml), valid: verdict(yaml), checked: true });
-      Object.assign(p, { yaml, checked: false });
+      if (isCheck(request)) return HttpResponse.json({ ...p, yaml, ...summary(yaml), valid: verdict(yaml), checked: true, ...installability(yaml) });
+      Object.assign(p, { yaml, checked: false }, installability(yaml));
       return HttpResponse.json(structuredClone(p));
     }),
 

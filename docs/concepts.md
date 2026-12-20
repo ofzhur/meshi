@@ -792,8 +792,10 @@ both: at every sync the account's value replaces the host's.
   it does not do.
 - **Boot a server into a rescue system.** It does so only for an
   `acquire-rescue` or an `install` that someone asked for, on that host.
-  No setting of an account has it do so by itself, and it leaves a
-  rescue system alone that somebody else armed.
+  No setting of an account has it do so by itself. An `acquire-rescue`
+  leaves a rescue system alone that somebody else armed, and fails; an
+  `install` disarms it and arms the ISP's rescue system again with the
+  account's key.
 - **Make or replace an SSH key.** meshi makes a key for an account only
   when someone turns SSH on for it through the API or the UI without a
   key of their own, and a new key only when someone asks for one. It

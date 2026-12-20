@@ -2,7 +2,7 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { EllipsisVertical, Hand, LifeBuoy, Power, PowerOff, RefreshCw, RotateCcw, ScanSearch, Zap, ZapOff } from 'lucide-react';
+import { EllipsisVertical, Hand, HardDriveDownload, LifeBuoy, Power, PowerOff, RefreshCw, RotateCcw, ScanSearch, Zap, ZapOff } from 'lucide-react';
 import { useId, useState } from 'react';
 import { errorMessage } from '../../api/client';
 import { useAccounts, useHostAction } from '../../api/queries';
@@ -15,9 +15,11 @@ import { useToast } from '../../components/ui/toast-context';
 import { mayBeRuledOut } from '../../lib/acquisition';
 import { heldText } from '../../lib/hold';
 import { hostTitle, showsObjectName } from '../../lib/host';
+import { installProblem } from '../../lib/install';
 import { rescueProblem } from '../../lib/rescue';
 import { ACTION_HELP, ACTION_LABEL, isOperationActive } from '../../lib/status';
 import { HoldDialog } from './HoldPanels';
+import { InstallDialog } from './InstallDialog';
 
 /** How an action is confirmed: not at all, with a dialog, or by typing the host's object name. */
 const CONFIRM: Record<HostAction, 'none' | 'dialog' | 'type'> = {
@@ -37,6 +39,8 @@ const CONFIRM: Record<HostAction, 'none' | 'dialog' | 'type'> = {
   // In dialogs of their own (HoldPanels.tsx); nobody types a name there.
   hold: 'none',
   release: 'none',
+  // In a dialog of its own (InstallDialog.tsx), which asks for the name.
+  install: 'none',
 };
 
 const POWER: HostAction[] = ['power-on', 'power-off', 'power-off-hard', 'reboot', 'reset'];
@@ -51,14 +55,26 @@ function claimedBy(host: HostDetail): string {
  * namespace. canUpdate says whether they hold hosts.update there too,
  * which leaving the server alone and an acquisition through the rescue
  * system need, and canForce hosts.force: power actions on a claimed host
- * need it.
+ * need it. canInstall says whether they hold hosts.install: installing an
+ * operating system needs it.
  */
-export function HostActions({ host, canUpdate, canForce }: { host: HostDetail; canUpdate: boolean; canForce: boolean }) {
+export function HostActions({
+  host,
+  canUpdate,
+  canForce,
+  canInstall = false,
+}: {
+  host: HostDetail;
+  canUpdate: boolean;
+  canForce: boolean;
+  canInstall?: boolean;
+}) {
   const toast = useToast();
   const mutation = useHostAction();
   const [confirm, setConfirm] = useState<HostAction | null>(null);
   const [confirmError, setConfirmError] = useState<string | null>(null);
   const [holding, setHolding] = useState(false);
+  const [installing, setInstalling] = useState(false);
 
   const caps = host.accountCapabilities;
   const active = isOperationActive(host.lastOperation?.state);
@@ -217,9 +233,20 @@ export function HostActions({ host, canUpdate, canForce }: { host: HostDetail; c
             Acquire through rescue…
           </MenuItem>
         )}
+        {canInstall && (
+          <MenuItem
+            danger
+            icon={<HardDriveDownload className="size-3.5" />}
+            reason={installProblem(host, account) ?? undefined}
+            onSelect={() => setInstalling(true)}
+          >
+            Install OS…
+          </MenuItem>
+        )}
       </Menu>
 
       {holding && <HoldDialog host={host} onClose={() => setHolding(false)} />}
+      {installing && <InstallDialog host={host} onClose={() => setInstalling(false)} />}
 
       {confirm && (
         <ActionConfirm

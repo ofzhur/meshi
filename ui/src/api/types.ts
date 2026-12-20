@@ -31,6 +31,7 @@ export const HOST_ACTIONS = [
   'reboot',
   'reset',
   'set-rdns',
+  'install',
   'hold',
   'release',
 ] as const;
@@ -548,6 +549,39 @@ export interface HostDisks {
   lastCheck: DiskCheck | null;
   /** The condition DisksFree as it is now. */
   condition: DisksFree | null;
+  /**
+   * What an installation may write to with the decision: from the step
+   * take-decision until it looked at the new system, or ended with
+   * nothing written; null otherwise.
+   */
+  written: DisksWritten | null;
+  /** The last look after an installation: whether what was to stay is there; null before one. */
+  afterwards: DisksAfterwards | null;
+}
+
+/** The disks an installation may have written to with the decision. */
+export interface DisksWritten {
+  operationID: string;
+  at: string | null;
+  disks: WrittenDisk[];
+}
+
+/** A disk an installation writes to, by its key in the look the decision was made from. */
+export interface WrittenDisk {
+  key: string;
+  model: string;
+  size: number;
+  use: 'system' | 'erase';
+}
+
+/** The look after an installation: whether what was to stay is there. */
+export interface DisksAfterwards {
+  operationID: string;
+  at: string | null;
+  /** Passed, Failed (missing says what is not there), or NotLooked (nobody could look). */
+  result: 'Passed' | 'Failed' | 'NotLooked';
+  /** ump's sentences of what was to stay and is not there: "data/vm1 was to stay, and it is not there". */
+  missing: string[];
 }
 
 /** How the disks are written: everything erased, or each disk by its use. */
@@ -697,6 +731,35 @@ export interface HostDetail extends Host {
   accountExists: boolean;
   /** The host's life, oldest first, at most 100 entries. */
   history: HistoryEntry[];
+  /**
+   * The operating systems meshi installed on it, oldest first, at most
+   * 10: an entry from the moment the installer was started.
+   */
+  installs: HostInstall[];
+}
+
+/** An operating system meshi installed on a host (status.installs). */
+export interface HostInstall {
+  operationID: string;
+  profile: string;
+  profileSource: ProfileSource;
+  hostname: string;
+  /** The system, as the installer named it; "" until it ended well. */
+  system: string;
+  /** The user meshi logs in as afterwards, with the account's key. */
+  admin: string;
+  /** The version of ump's rescue system, and of the image it installed. */
+  rescueVersion: string;
+  imageVersion: string;
+  by: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  state: 'Running' | 'Succeeded' | 'Failed';
+  message: string;
+  /** The decision's way; for a server whose disks looked empty and that nobody decided about, the one the install made itself (erase). */
+  way: DecisionWay;
+  /** The decision's hash. */
+  decision: string;
 }
 
 export interface AccountInspection {
@@ -1055,6 +1118,10 @@ export interface OSProfile {
   valid: OSProfileValid;
   /** The check was of this YAML. */
   checked: boolean;
+  /** Whether meshi can install it on a server, as far as is known without one. */
+  installable: boolean;
+  /** Why it cannot; "" when it can. */
+  reason: string;
 }
 
 export interface OSProfileList {
@@ -1079,6 +1146,10 @@ export interface PublishedProfile {
   offered: boolean;
   /** Why this meshi's ump cannot install it, as far as the index tells; "" when nothing is known. */
   problem: string;
+  /** Whether meshi can install it on a server, as far as is known without one. */
+  installable: boolean;
+  /** Why it cannot: problem where there is one; "" when it can. */
+  reason: string;
 }
 
 /** GET /api/v1/osprofile-catalogue: the published profiles, the offered ones first. */
@@ -1176,10 +1247,25 @@ export interface HostPatch {
 export interface ActionRequest {
   action: HostAction;
   force?: boolean;
-  /** The host's object name, typed by whoever asks: acquire-rescue needs it. */
+  /** The host's object name, typed by whoever asks: acquire-rescue and install need it. */
   confirm?: string;
-  /** The action's parameters: set-rdns takes ip and name (empty removes the entry), accept a note, hold one that may be left out, release disks (ask or free), inspect folders; the others none. */
+  /**
+   * The action's parameters: set-rdns takes ip and name (empty removes the
+   * entry), accept a note, hold one that may be left out, release disks
+   * (ask or free), inspect folders, install those of InstallParams; the
+   * others none.
+   */
   params?: Record<string, string>;
+}
+
+/** The parameters of install. */
+export interface InstallParams {
+  profile: string;
+  profileSource: ProfileSource;
+  /** The new system's host name: labels of a-z, 0-9 and "-" joined by dots. */
+  hostname: string;
+  /** The hash of the decision about the disks the person saw; left out for a server whose disks look empty and that nobody decided about. */
+  decision?: string;
 }
 
 /** The parameters of set-rdns. */

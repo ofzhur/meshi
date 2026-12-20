@@ -14,6 +14,7 @@ import type {
   HostDetail,
   HostDisks,
   HostHold,
+  HostInstall,
   Info,
   ProviderType,
 } from '../api/types';
@@ -107,6 +108,7 @@ const base = {
   maintenance: false,
   accountExists: true,
   history: [],
+  installs: [],
   reverseDNS: [],
 };
 
@@ -137,6 +139,28 @@ export function acquisitionRecord(r: Partial<AcquisitionRecord> = {}): Acquisiti
 /** A hold as bob takes it on 17 December 2026 for a server in use. */
 export function hold(h: Partial<HostHold> = {}): HostHold {
   return { reason: 'InUse', operationID: '3k9x1m5q7a2t9', by: 'user:bob', at: '2026-12-17T10:00:00Z', note: 'runs the old shop', ...h };
+}
+
+/** An installation as the host controller records it: anna's of Debian 13 on 17 December 2026, ended well. */
+export function installEntry(i: Partial<HostInstall> = {}): HostInstall {
+  return {
+    operationID: '7q2t9k3x1m5a8',
+    profile: 'debian-13',
+    profileSource: 'published',
+    hostname: 'web-01.example.com',
+    system: 'Debian GNU/Linux 13 (trixie)',
+    admin: 'ump',
+    rescueVersion: '2026.12.16',
+    imageVersion: '2026.12.16',
+    by: 'user:anna',
+    startedAt: '2026-12-17T20:41:00Z',
+    finishedAt: '2026-12-17T20:52:00Z',
+    state: 'Succeeded',
+    message: 'Debian 13 is installed as web-01.example.com. Held until someone releases it',
+    way: 'erase',
+    decision: 'a'.repeat(64),
+    ...i,
+  };
 }
 
 /** What meshi saw on a server's disks: the host's summary, and the answer to GET …/disks. */

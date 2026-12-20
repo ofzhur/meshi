@@ -28,8 +28,27 @@ import { hostTitle } from '../lib/host';
 
 const DAY = 24 * 60 * 60 * 1000;
 
-/** The roles of what a decision loses: no carriers, swap or empty things. */
-const LOST_ROLES = ['system', 'boot', 'data', 'closed'];
+/** The roles of what a decision lists without losing anything of its own (hostdisks.LossOf). */
+const NOT_LOST = ['carrier', 'swap', 'empty'];
+
+/** Whether ump's decision lists a thing: partitions and whole disks unless swap or empty; anything else always. */
+function listed(t: DiskThing): boolean {
+  return t.kind === 'partition' || t.kind === 'whole-disk' ? t.role !== 'empty' && t.role !== 'swap' : true;
+}
+
+/** The things a system lies on, and its own: its root, boot and swap and what they lie on, as ump marks them. */
+function systemThings(survey: DiskSurvey): Set<string> {
+  const things = new Map(survey.things.map((t) => [t.key, t]));
+  const out = new Set<string>();
+  const down = (key: string) => {
+    const t = things.get(key);
+    if (!t || out.has(key)) return;
+    out.add(key);
+    t.on.forEach(down);
+  };
+  for (const t of survey.things) if (['system', 'boot', 'swap'].includes(t.role)) down(t.key);
+  return out;
+}
 
 /** A hash of 64 hex digits of a text (FNV-1a, eight times with other seeds). */
 export function mockHash(text: string): string {
@@ -45,15 +64,25 @@ export function mockHash(text: string): string {
   return out;
 }
 
-function item(survey: DiskSurvey, t: DiskThing): DiskItem {
+/**
+ * A thing as a decision lists it, named and worded as ump does: a
+ * partition or a disk with the disk it is on ("nvme0n1p3 on
+ * S4GENA0M200001"), and a sentence for each ("Debian 12 on nvme0n1p3 on
+ * S4GENA0M200001, 3.1 GB used"); system for a system's own things and
+ * what they lie on.
+ */
+function item(survey: DiskSurvey, t: DiskThing, system: Set<string>): DiskItem {
+  const disks = disksOfThing(survey, t.key);
+  let name = (t.kind === 'partition' || t.kind === 'whole-disk') && t.label && t.role === 'data' ? `"${t.label}"` : t.name;
+  const disk = disks.length === 1 ? survey.disks.find((d) => d.key === disks[0]) : undefined;
+  if ((t.kind === 'partition' || t.kind === 'whole-disk') && disk?.id?.value) name += ` on ${disk.id.value.toUpperCase()}`;
   return {
     kind: t.kind,
     role: t.role,
-    system: t.role === 'system' || t.role === 'boot',
-    name: t.name,
-    disks: disksOfThing(survey, t.key),
-    // As ump words a system's root: the system on it.
-    text: survey.systems.find((y) => y.root === t.key)?.name ?? '',
+    system: system.has(t.key),
+    name,
+    disks,
+    text: itemText(survey, t, name),
     holds: t.holds,
     closed: t.role === 'closed',
     size: t.size,
@@ -62,6 +91,22 @@ function item(survey: DiskSurvey, t: DiskThing): DiskItem {
     folders: t.role === 'system' ? t.folders.filter((f) => f.data).map((f) => f.path) : [],
     count: 0,
   };
+}
+
+/** What ump calls what carries others, by what it holds. */
+const CARRIES: Record<string, string> = { LVM2_member: 'a part of a volume group', linux_raid_member: 'a part of an array', crypto_LUKS: 'an encrypted container' };
+
+/** What ump says a thing is: its system, or its name and what it is. */
+function itemText(survey: DiskSurvey, t: DiskThing, name: string): string {
+  const used = t.used >= 0 ? `, ${formatDiskSize(t.used)} used` : ', used size not known';
+  const at = t.at[0] ? ` at ${t.at[0]}` : '';
+  if (t.role === 'system') return `${survey.systems.find((y) => y.root === t.key)?.name ?? 'a system'} on ${name}${used}`;
+  if (t.role === 'boot') return `${name}: a boot partition${at}`;
+  if (t.role === 'swap' || t.role === 'empty') return `${name}: ${t.role}`;
+  if (t.role === 'closed') return `${name}: encrypted, locked: cannot tell what is in it`;
+  const carries = CARRIES[t.holds];
+  if (carries) return `${name}: ${carries}`;
+  return `${name}: ${t.holds || 'nothing that is known'}${t.role === 'data' ? `${at}${used}` : ''}`;
 }
 
 const BLIND = ['ifBlank', 'ifOldSystem', 'anything'];
@@ -132,12 +177,13 @@ export function mockPlan(host: HostDetail, kept: HostDisks | undefined, wish: Di
       problem('disks', stays[0] ?? '', `"${g.name}" lies on ${names}: choose the same for ${g.disks.length > 2 ? 'all of them' : 'both'}`);
     }
   }
+  const system = systemThings(survey);
   for (const t of survey.things) {
-    if (!LOST_ROLES.includes(t.role)) continue;
+    if (!listed(t)) continue;
     const on = disksOfThing(survey, t.key);
-    if (on.some(goes)) plan.gone.push(item(survey, t));
+    if (on.some(goes)) plan.gone.push(item(survey, t, system));
     else {
-      plan.stays.push(item(survey, t));
+      plan.stays.push(item(survey, t, system));
       if (t.role === 'system') {
         const where = on.map((k) => survey.disks.find((d) => d.key === k)?.name ?? k).join(' and ');
         plan.warnings.push({ code: 'old-system', key: t.key, text: `An old system stays on ${where} (${t.name}). The server may start that one` } satisfies SurveyNote);
@@ -146,7 +192,8 @@ export function mockPlan(host: HostDetail, kept: HostDisks | undefined, wish: Di
   }
   if (plan.problems.length) return plan;
   plan.loses = plan.gone.some((i) => i.role === 'data' || i.role === 'closed');
-  plan.lost = { count: plan.gone.length, used: plan.gone.reduce((n, i) => n + Math.max(i.used, 0), 0) };
+  const lost = plan.gone.filter((i) => !NOT_LOST.includes(i.role));
+  plan.lost = { count: lost.length, used: lost.reduce((n, i) => n + Math.max(i.used, 0), 0) };
   plan.hash = mockHash(JSON.stringify([survey.hash, wish.way, survey.disks.map((d) => uses[d.key])]));
   plan.expires = plan.loses ? new Date(now + 30 * DAY).toISOString() : null;
   plan.needsName = !!wish.free && plan.loses;

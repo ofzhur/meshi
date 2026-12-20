@@ -7,16 +7,19 @@ SPDX-License-Identifier: Apache-2.0
 # Getting started
 
 This tutorial takes you from an empty Kubernetes cluster to an
-inventory of your Hetzner servers. You install meshi with Helm, sign in
-to its web UI, add a Hetzner Cloud project in the UI and a Hetzner
-Robot account with YAML, look at the hosts meshi finds, put one in
-maintenance, run a first operation and label hosts for later. Without a
-cluster you can follow most of it too, [as below](#choose-your-way).
+inventory of your Hetzner servers, and from there to a server with a
+new operating system. You install meshi with Helm, sign in to its web
+UI, add a Hetzner Cloud project in the UI and a Hetzner Robot account
+with YAML, look at the hosts meshi finds, put one in maintenance, run a
+first operation, label hosts for later and install Debian on a server.
+Without a cluster you can follow most of it too, [as
+below](#choose-your-way).
 
-Nothing in this tutorial changes your servers. meshi lists them, reads
+Steps 1 to 10 change none of your servers. meshi lists them, reads
 their details and records what it finds; maintenance and labels are
 kept in meshi's own objects, and the one operation you run, a refresh,
-only reads.
+only reads. Step 11 installs a system on one server and erases what you
+decide: do it only on a server you may erase.
 
 ## Choose your way
 
@@ -557,6 +560,84 @@ Keys under `meshi.zhurko.de/` are meshi's own: the API refuses them,
 and the sync worker sets the system labels back to what it observes at
 every sync.
 
+## 11. Install a system on a server
+
+This is the one step that changes a server: it erases what you decide
+and installs a new system. Do it only on a server you may erase, such
+as a new one. The example uses `worker-07` (`robot-main-2345678`), a
+Robot server with two NVMe disks.
+
+**Give the account a key.** meshi starts Hetzner's rescue system with
+the account's SSH key, and the new system's administrator, the user
+`ump`, logs in with it. Make a key that you keep:
+
+```console
+$ ssh-keygen -t ed25519 -N '' -C meshi:default/robot-main -f robot-main-key
+```
+
+On the card of `robot-main`, choose **Edit**, turn **SSH inspection**
+on, choose **Paste a private key**, paste the content of
+`robot-main-key` and save. meshi registers the public half at Robot
+when it needs it ([the key at the ISP](accounts.md#the-key-at-the-isp)).
+[ISP accounts](accounts.md#ssh-inspection) has the other ways to give
+an account a key.
+
+**Let meshi look at the disks.** meshi looks at what is on a server's
+disks over SSH, as root, in the system that runs on it. Put the public
+half into root's `authorized_keys` on `worker-07`, with the access you
+have to it:
+
+```console
+$ ssh-copy-id -i robot-main-key.pub root@192.0.2.17
+```
+
+On the page of `worker-07`, choose **Inspect**, and wait until the
+panel **Disks of worker-07** says what is on the disks
+([what is on the disks](hosts.md#what-is-on-the-disks)).
+
+**Ask for the install.** On the page of `worker-07`, open the menu
+behind the three dots and choose **Install OS…**. Where the item is
+off, the reason stands under it, such as a host that is not acquired
+yet. The dialog asks three things:
+
+1. **What happens to its disks.** Choose **Erase everything and start
+   over**. Two columns say what is gone and what stays. **Next** saves
+   the decision. A server whose disks look empty needs none; one that
+   somebody decided about already shows that decision. Where the dialog
+   says `Nobody has seen what is on its disks`, meshi could not look:
+   close it, and look first as above.
+2. **The system.** Choose `debian-13`, and keep `worker-07` as the host
+   name, or type a full one such as `worker-07.example.com`. **Next**.
+3. **The last page**, `Install Debian 13 on worker-07`, says what is
+   gone, what stays and what happens now. Read it. Type
+   `robot-main-2345678` and choose **Erase 2 disks and install**.
+
+**Follow it.** The host's last operation shows where the install is:
+*looked again*, *rescue system*, *checking the disks*, and after the
+line `from here on the disks are written`, *installing*, *starting* and
+*looking after*. Until the line nothing is written, and **Cancel: the
+old system starts again…** stops it. meshi checks the disks once more
+in the rescue system: if anything else would be lost, it writes nothing
+and the old system starts again. With kubectl, watch the host:
+
+```console
+$ kubectl get mhost robot-main-2345678 -w
+```
+
+When it is done, the strip says `Debian 13 is installed.`, and the host
+is `Held`: no cluster claims it until someone releases it.
+The panel **Installs** lists the install. Log in as the administrator:
+
+```console
+$ ssh -i robot-main-key ump@192.0.2.17
+```
+
+When others may use the server, or later a cluster, choose
+**Release…**. Where the install failed, the strip says why and offers
+the next step; [troubleshooting](troubleshooting.md#an-install-failed)
+goes through the messages. [Installing from the
+UI](hosts.md#installing-a-system-from-the-ui) has the whole of it.
+
 ## Cleaning up
 
 If you only tried meshi:
@@ -564,17 +645,23 @@ If you only tried meshi:
 1. Delete the accounts. Their hosts go with them (archived hosts stay:
    delete them with `kubectl delete mhost ...`), and so does the
    Secret the UI created for `cloud-main`; delete the Secret you
-   applied yourself:
+   applied yourself. After step 11, first wait until the install has
+   ended, and choose **Release…** on the page of `worker-07`: kubectl
+   deletes an account with a held host without asking, and ends a
+   cleanup that still runs
+   ([deleting an account](accounts.md#deleting-an-account)).
 
    ```console
    $ kubectl delete macct cloud-main robot-main
    $ kubectl delete secret robot-main-credentials
    ```
 
-   Nothing changes at Hetzner: the servers keep running.
+   Nothing changes at Hetzner: the servers keep running, an installed
+   one with its new system.
 2. Revoke the credentials at Hetzner: delete the Cloud token in the
    project's **Security → API tokens**, and set a new password for the
-   Robot web service user.
+   Robot web service user. After step 11, delete the key
+   `meshi-default-robot-main` in Robot's key management too.
 3. Uninstall meshi with `helm uninstall meshi -n meshi-system`;
    [installation](install.md) says what stays behind. A kind cluster
    goes with `kind delete cluster --name meshi`.
@@ -587,8 +674,9 @@ If you only tried meshi:
   and sync intervals, pausing, rotating credentials, SSH inspection for
   exact hardware facts, acquisition, accounts in GitOps.
 - [Hosts](hosts.md): the inventory in depth, finding hosts,
-  maintenance, held hosts, every operation, hosts that are not acquired,
-  missing hosts, removing hosts.
+  maintenance, held hosts, every operation, deciding about the disks,
+  installing a system, hosts that are not acquired, missing hosts,
+  removing hosts.
 - [Installation](install.md): the chart's values, exposing the UI
   through an Ingress or an authenticating proxy, upgrades, clusterctl.
 - [Security](security.md): tokens and roles, Kubernetes RBAC, where the

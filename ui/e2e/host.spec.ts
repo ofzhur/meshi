@@ -228,6 +228,63 @@ test('an acquisition through the rescue system asks for the typed name', async (
   }
 });
 
+test('an install asks about the disks, then the system, and the typed name on its last page', async ({ page, request }) => {
+  // It is not confirmed: nothing answers SSH at the dev server's hosts.
+  // hel-ci-01 has an old system only, and nobody decided about it.
+  const host = { namespace: 'default', name: 'robot-demo-2345605' };
+  const account = '/api/v1/accounts/default/robot-demo';
+  const disks = `/api/v1/hosts/${host.namespace}/${host.name}/disks`;
+  const headers = { Authorization: `Bearer ${ADMIN_TOKEN}` };
+
+  // The account has no SSH key, which the rescue system needs: it gets one.
+  expect((await request.patch(account, { headers, data: { inspection: {} } })).ok()).toBe(true);
+  try {
+    await openHost(page, host);
+    await page.getByTestId('danger-menu').click();
+    const item = page.getByRole('menuitem', { name: /^Install OS…/ });
+    await expect(item).toBeEnabled();
+    await item.click();
+
+    // The disks first: the choice of the panel What happens to its disks inside the dialog, Next saves it.
+    const dialog = page.getByRole('dialog', { name: 'Install an operating system on hel-ci-01' });
+    await expect(dialog.getByRole('radio', { name: /Erase everything and start over/ })).toBeChecked();
+    await expect(dialog.getByRole('radio', { name: /Leave this server alone/ })).toHaveCount(0);
+    const next = dialog.getByRole('button', { name: 'Next' });
+    await expect(next).toBeEnabled();
+    await next.click();
+
+    // The system and the host name.
+    await dialog.getByRole('radio', { name: 'ubuntu-24.04' }).check();
+    await expect(dialog.getByLabel('Host name of the new system')).toHaveValue('hel-ci-01');
+    await dialog.getByRole('button', { name: 'Next' }).click();
+
+    // What is gone and stays, what happens, and the name typed.
+    const last = page.getByRole('dialog', { name: 'Install Ubuntu 24.04 on hel-ci-01' });
+    // the system by its name, not ump's sentence about its root; its boot partition goes with it
+    await expect(last.getByTestId('install-gone')).toHaveText('Gone“Debian 12”');
+    await expect(last.getByTestId('install-stays')).toHaveText('Staysnothing');
+    await expect(last.getByTestId('install-steps')).toContainText('There it is checked once more.');
+    const install = last.getByRole('button', { name: 'Erase 1 disk and install' });
+    await expect(install).toBeDisabled();
+    const typed = last.getByLabel(`Type ${host.name} to confirm`);
+    await typed.fill(host.name.slice(0, -1));
+    await expect(install).toBeDisabled();
+    await typed.fill(host.name);
+    await expect(install).toBeEnabled();
+    await last.getByRole('button', { name: 'Close' }).click();
+    await expect(last).toBeHidden();
+
+    // The decision stays, and shows on the page.
+    await expect(page.getByTestId('disks-decision').getByTestId('decision-line')).toHaveText(/^Decided: erase everything\./);
+  } finally {
+    // The other tests find the server as it was: nobody decided.
+    const kept = await request.get(disks, { headers });
+    const { resourceVersion, decision } = (await kept.json()) as { resourceVersion: string; decision: unknown };
+    if (decision) expect((await request.delete(`${disks}/decision?resourceVersion=${resourceVersion}`, { headers })).ok()).toBe(true);
+    expect((await request.patch(account, { headers, data: { inspection: null } })).ok()).toBe(true);
+  }
+});
+
 test('a host shows what is on its disks', async ({ page }) => {
   // The dev server has had a look at fsn-worker-02, which has data.
   await openHost(page, { namespace: 'default', name: 'robot-demo-2345602' });
@@ -268,13 +325,14 @@ test('a host on whose disks nobody looked says so', async ({ page }) => {
 });
 
 test('a server left alone is Held: neither archived nor deleted, and only Release… ends it', async ({ page }) => {
-  // The dev server leaves nbg-backup-01 alone.
+  // The dev server leaves nbg-backup-01 alone, and holds fsn-arm-01 after
+  // an install it records.
   const held = { namespace: 'default', name: 'robot-demo-2345608' };
   await page.goto('/');
   await settled(page);
   await filterHosts(page, 'Phase', 'Held');
-  await expect(hostLinks(page)).toHaveText(['nbg-backup-01']);
-  await expect(page.getByTestId('phase-badge')).toHaveText('Held');
+  await expect(hostLinks(page)).toHaveText(['fsn-arm-01', 'nbg-backup-01']);
+  await expect(page.getByTestId('phase-badge')).toHaveText(['Held', 'Held']);
 
   await openHost(page, held);
   await expect(page.getByTestId('phase-badge')).toHaveText('Held');
@@ -300,6 +358,51 @@ test('a server left alone is Held: neither archived nor deleted, and only Releas
   await expect(reboot.getByTestId('held-sentence')).toContainText('dev-server left nbg-backup-01 alone');
   await reboot.getByRole('button', { name: 'Cancel' }).click();
   await expect(reboot).toBeHidden();
+});
+
+test('a server with an installed system is Held: its installs, the reverse DNS offer, and Release…', async ({ page }) => {
+  // The dev server records an install on fsn-arm-01 that went through:
+  // the fakes take no SSH logins, so none of its own gets that far.
+  await openHost(page, { namespace: 'default', name: 'robot-demo-2345607' });
+  await expect(page.getByTestId('phase-badge')).toHaveText('Held');
+  const banner = page.getByTestId('held-banner');
+  await expect(banner.getByTestId('hold-line')).toHaveText(/^dev-server, \d{1,2} [A-Z][a-z]{2}: held after an install$/);
+  await expect(banner.getByTestId('hold-means')).toContainText('It can be installed again.');
+  await expect(page.getByRole('button', { name: 'Archive…' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Delete from inventory' })).toBeDisabled();
+
+  const panel = page.getByTestId('installs-panel');
+  const entry = panel.getByTestId('install-entry');
+  await expect(entry).toHaveCount(1);
+  await expect(entry).toHaveAttribute('data-state', 'Succeeded');
+  await expect(entry).toContainText('Ubuntu 24.04 LTS');
+  await expect(entry).toContainText('published/ubuntu-24.04');
+  await expect(entry).toContainText('shop-01.example.com');
+  await expect(entry).toContainText('rescue system 2026.12.16, image 2026.12.01');
+  await expect(entry).toContainText('Ubuntu 24.04 LTS is installed as shop-01.example.com. Held until someone releases it');
+
+  // The new system's name is not the server's reverse DNS: the panel
+  // offers to point it there, in the reverse DNS dialog, filled in.
+  await expect(panel.getByTestId('installs-rdns')).toContainText('The new system is called shop-01.example.com.');
+  await panel.getByRole('button', { name: "Point 192.0.2.13's reverse DNS to shop-01.example.com…" }).click();
+  const rdns = page.getByRole('dialog', { name: 'Reverse DNS of 192.0.2.13' });
+  await expect(rdns.getByLabel('Name')).toHaveValue('shop-01.example.com');
+  await rdns.getByRole('button', { name: 'Cancel' }).click();
+  await expect(rdns).toBeHidden();
+
+  // A look at the release, without one: nobody looked at its disks, so
+  // they cannot be freed for erasing.
+  await banner.getByRole('button', { name: 'Release…' }).click();
+  const release = page.getByRole('dialog', { name: 'Release fsn-arm-01?' });
+  await expect(release.getByTestId('release-hold')).toHaveText('This server is held after an install by dev-server');
+  await expect(release.getByTestId('release-phase')).toContainText('Afterwards the host is Available');
+  await expect(release.getByRole('radio', { name: 'Whoever uses it next decides what happens to them' })).toBeChecked();
+  await expect(release.getByRole('radio', { name: /They may be erased, by others too/ })).toBeDisabled();
+  await release.getByRole('button', { name: 'Cancel' }).click();
+  await expect(release).toBeHidden();
+  await page.reload();
+  await expect(page.getByTestId('phase-badge')).toHaveText('Held');
+  await expect(page.getByTestId('installs-panel').getByTestId('install-entry')).toHaveCount(1);
 });
 
 test('a server is left alone with a reason, and released', async ({ page }) => {

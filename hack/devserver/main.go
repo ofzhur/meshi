@@ -354,6 +354,10 @@ func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) (err error
 		cancel()
 		return err
 	}
+	if err := seedInstall(ctx, c, done); err != nil {
+		cancel()
+		return err
+	}
 	if err := seedDisks(ctx, c, done); err != nil {
 		cancel()
 		return err
@@ -666,13 +670,14 @@ meshi (version %s) is running, with %s and fake Hetzner APIs.
   OS profiles   %s  (a small copy of ump's storage)
   audit log     %s
 
-Accounts robot-demo and cloud-demo sync every %s. The host nbg-backup-01 is
-Held: somebody left the server alone. What is on the disks was seen on three
-hosts: fsn-worker-02 has data, hel-ci-01 an old system only, and those of
-auction-01 look empty. Accounts you add talk to the fakes: a Hetzner Cloud
-account with the token above lists the fake project's servers, a Robot
-account with the login and password above the fake dedicated servers. Nothing
-reaches a real ISP.
+Accounts robot-demo and cloud-demo sync every %s. Two hosts are Held:
+somebody left nbg-backup-01 alone, and meshi installed a system on
+fsn-arm-01 (recorded: the fakes take no SSH logins). What is on the disks
+was seen on three hosts: fsn-worker-02 has data, hel-ci-01 an old system
+only, and those of auction-01 look empty. Accounts you add talk to the
+fakes: a Hetzner Cloud account with the token above lists the fake
+project's servers, a Robot account with the login and password above the
+fake dedicated servers. Nothing reaches a real ISP.
 `, robotURL, RobotLogin, RobotPassword, cloudURL, CloudToken, storageURL, auditLog, syncInterval)
 	if auth != nil {
 		auth(w)

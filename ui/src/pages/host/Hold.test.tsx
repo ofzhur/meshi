@@ -264,6 +264,20 @@ describe('a held host', () => {
     expect(releaseButton()).not.toBeInTheDocument();
   });
 
+  it('says what a hold means by its reason: one an install put there takes another install', async () => {
+    const left = await openHost({ state: heldState() });
+    expect(screen.getByTestId('hold-means')).toHaveTextContent(
+      /^No cluster claims the host, nothing is installed on it, and meshi starts nothing on the server by itself until someone releases it\.$/,
+    );
+    left.unmount();
+
+    await openHost({ state: heldState({ reason: 'Install', note: '' }) });
+    expect(screen.getByTestId('hold-line')).toHaveTextContent('held after an install');
+    expect(screen.getByTestId('hold-means')).toHaveTextContent(
+      /^No cluster claims the host, and meshi starts nothing on the server by itself until someone releases it\. It can be installed again\.$/,
+    );
+  });
+
   it('names a reason it does not know, and a hold that names nobody', async () => {
     await openHost({ state: heldState({ reason: 'Later', by: '', at: null, note: '' }) });
     expect(screen.getByTestId('hold-line')).toHaveTextContent(/^someone: Later$/);

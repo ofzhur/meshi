@@ -29,7 +29,7 @@ cluster: as a package with a service, or with Docker Compose. The [quick
 start](#quick-start) begins with the choice.
 
 > **Status: step 1, the inventory.** meshi keeps the inventory and
-> operates hosts (refresh, hardware inspection, power, reverse DNS). Provisioning
+> operates hosts (refresh, hardware inspection, power, reverse DNS, OS installs). Provisioning
 > hosts into clusters (`MeshiCluster`, `MeshiMachine`,
 > `MeshiMachineTemplate`) is step 2: until then Cluster API installs
 > meshi, but cannot create workload clusters on its hosts. See
@@ -56,6 +56,11 @@ start](#quick-start) begins with the choice.
   on its disks waits until somebody decides: erase everything, choose
   disk by disk, or leave it alone, seeing what is gone and what stays.
   The decision is stored and can be taken back; it starts nothing.
+- **Installs an operating system** on a server outside any cluster,
+  when a person asks for it on the host's page: it erases only what the
+  decision about the disks lists, checks once more in the rescue system
+  before it writes, and holds the server afterwards until someone
+  releases it.
 - **Looks before it says `Available`.** With an account's acquisition
   on, meshi logs in to each new server, checks its disks and its memory
   against what the provider says, and keeps the host out until it
@@ -389,7 +394,7 @@ chart](docs/helm.md) explains what it installs and how it fits GitOps.
 
 | | |
 |---|---|
-| [Getting started](docs/getting-started.md) | install, first account, first hosts |
+| [Getting started](docs/getting-started.md) | install, first account, first hosts, a first installed server |
 | [Concepts](docs/concepts.md) | accounts, hosts, phases, syncs, operations, hardware sources |
 | [Cluster API](docs/cluster-api.md) | a management cluster with `clusterctl init --infrastructure meshi`, what works today, clusters from the inventory (step 2) |
 | [Installation](docs/install.md) | the ways to run meshi; Helm, upgrades, clusterctl, exposing the UI, sign-in for people in production; without Kubernetes: the package, Docker Compose, the binary, backup and update |
