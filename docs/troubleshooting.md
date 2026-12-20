@@ -590,7 +590,7 @@ no interval makes a whole listing fit, and some hosts keep showing
 | `409` `conflict` for `hold`, `is claimed by ...: what is on it is the cluster's` | A cluster machine holds the host. | Nothing: a claimed host is the cluster's. |
 | `409` `conflict` for `release`, `is not held` | Nobody holds the host, or somebody released it a moment before; the message says who and when. | Nothing. |
 | `409` `conflict`, `acquire-rescue never runs on a claimed host` | An `acquire-rescue` on a host a cluster machine holds: it would stop the machine. `force` does not change that. | None while the host is claimed. |
-| `409` `conflict` for `acquire-rescue`, `... left ... alone on ...: it is in use. Release it first` | Somebody left the server alone, and an `acquire-rescue` restarts it. `force` does not change that. | Ask whoever the message names. [Release the host](hosts.md#releasing-a-host) if the server may be restarted. |
+| `409` `conflict` for `acquire-rescue` or `install`, `... left ... alone on ...: it is in use. Release it first` | Somebody left the server alone, and an `acquire-rescue` restarts it, an `install` writes to its disks. `force` does not change that. | Ask whoever the message names. [Release the host](hosts.md#releasing-a-host) if the server may be restarted or installed. |
 | `409` `conflict` on a change of an account's SSH key, `has acquire-rescue under way on <host>; wait for it or cancel it`, or `has install under way` | The rescue system of that host is armed, or is to be, with the key; an install also gives its public half to the new system. | Wait for the operation, or cancel it and wait for its cleanup; then change the key. |
 | `409` `conflict`, the account is paused | Paused accounts start no operations but `hold` and `release`. | Resume the account. |
 | `409` `conflict`, the host is archived | Archived hosts start no operations. | Restore the host first. |
@@ -601,17 +601,18 @@ no interval makes a whole listing fit, and some hosts keep showing
 | `404` `not_found` on a cancel, `has no operation request <id>` | The operation ended meanwhile, or the ID is not the one in the host's annotation. | Read the host again; cancel the request it shows. |
 | `409` `conflict`, the account `is not there; nothing can run its operations` | The host's account does not exist (a host created by hand, or one whose account is being deleted). | Delete the host. |
 | `422` `invalid` for `inspect` or `acquire` | The account has no inspection settings. | [Set up SSH inspection](accounts.md#ssh-inspection). |
-| `422` `invalid`, `confirm: type the host's name to confirm (...)` | An `acquire-rescue` without the host's name, or with another one. | Send the host's object name as `confirm` ([acquiring through the rescue system](hosts.md#acquiring-through-the-rescue-system)). |
+| `422` `invalid`, `confirm: type the host's name to confirm (...)` | An `acquire-rescue` or an `install` without the host's name, or with another one. | Send the host's object name as `confirm` ([acquiring through the rescue system](hosts.md#acquiring-through-the-rescue-system)). |
 | `422` `invalid`, `acquire-rescue needs the account's SSH key: ...`, or `install needs the account's SSH key: ...` | The account has no SSH key, or a password only. The rescue system is armed with a key. | Give the account a key; meshi can [make one](accounts.md#1-generate-a-key). It need not be on the server. |
 | `422` `invalid`, `Hetzner Cloud reports no host key for its rescue system: ...` | meshi cannot check that it talks to the rescue system of that server, and the account does not say that the first key counts. | Set `inspection.passwordToNewHostKey: true`, knowing the risk ([security](security.md#ssh-inspection)); no password goes there. |
 | `422` `invalid`, `acquire-rescue needs an IPv4 address ...` | meshi reaches the rescue system at the IPv4 address only. | [Accept the host](hosts.md#accepting-a-host). |
-| `409` `conflict` for `acquire-rescue`, `does not list the server of ...` | The host is `Missing`. | [Hosts are Missing](#hosts-are-missing). |
+| `409` `conflict` for `acquire-rescue` or `install`, `does not list the server of ...` | The host is `Missing`. | [Hosts are Missing](#hosts-are-missing). |
 | `409` `conflict` for `acquire-rescue`, `the disks of ... may be half-written by an install, and acquire-rescue would start the server from them: install again, or release it first` | The host is held for an install that failed once its installer may have written. `acquire-rescue` ends by starting the server from its disks. `force` does not change that. | [Install again](hosts.md#installing-again), or [release the host](hosts.md#releasing-a-host) once the server may start from what is on its disks. |
-| `409` `conflict` for `install`, `has data, and nobody decided what happens to it` | Something is on the server's disks, and the request names no decision. | [Decide about the disks](hosts.md#what-happens-to-a-servers-disks), then send the decision's hash as `decision`. |
-| `409` `conflict` for `install`, `... decided about ...: install with that decision`, or `decided something else about ...` | The request names no decision, or another one than the one stored now. | Read the decision (`GET .../disks`) and send its hash. |
-| `409` `conflict` for `install`, `the decision about the disks of ... was taken back: decide again`, `the decision is older than 30 days`, or `the disks changed since ... decided` | The decision is gone, ran out, or a later look found what it does not cover. | Look at the disks, decide again, and ask with the new hash. |
+| `409` `conflict` for `install`, `... is Pending: acquire or accept it first`, or `... is Pending: its details are not read yet: refresh it first` | meshi does not know enough of the server yet. | Acquire or [accept](hosts.md#accepting-a-host) the host; refresh it. |
+| `409` `conflict` for `install`, `has data, and nobody decided what happens to it` | Something is on the server's disks, and the request names no decision. In the UI: the disks looked empty when the dialog opened, and a look since found something. | [Decide about the disks](hosts.md#what-happens-to-a-servers-disks), then send the decision's hash as `decision`; the UI does. |
+| `409` `conflict` for `install`, `... decided about ...: install with that decision`, or `decided something else about ...` | The request names no decision, or another one than the one stored now: somebody decided again, in the UI while the dialog was open. | Read the decision (`GET .../disks`) and send its hash. In the UI, **Look again** shows the decision that holds now. |
+| `409` `conflict` for `install`, `the decision about the disks of ... was taken back: decide again`, `the decision is older than 30 days`, or `the disks changed since ... decided` | The decision is gone, ran out, or a later look found what it does not cover ([when a decision holds](hosts.md#when-a-decision-holds)). | Look at the disks, decide again, and ask with the new hash. |
 | `409` `conflict`, `an installation is under way on ...: cancel it first` | An install of the host runs, or took the decision; neither the decision nor another install changes now. | Wait for the install, or cancel it and wait for its cleanup. |
-| `422` `invalid` for `install`, `params.profile: ...` | The profile is not there, or meshi cannot install it on this server: its system, its architecture, or what ump's installer takes ([whether a profile can be installed](profiles.md#whether-a-profile-can-be-installed)). | Choose another profile, or fix your own. |
+| `422` `invalid` for `install`, `params.profile: ...` | The profile is not there, or meshi cannot install it on this server: its system, its architecture (`the profile published/debian-13 is for amd64, and ax41-05 is arm64`), or what ump's installer takes ([whether a profile can be installed](profiles.md#whether-a-profile-can-be-installed)). | Choose another profile, or fix your own. The UI's dialog greys out what meshi cannot install, with the reason. |
 | `409` `conflict` for `accept`, `needs no accept: ...` | The host does not wait for an acquisition, and none failed or ruled it out; the message says why (the account's acquisition is off, it is acquired, somebody accepted it). | Nothing: the acquisition does not keep the host from being `Available`. |
 | `422` `invalid` for another action | The account's provider lacks the capability (`power` for the power actions, `describe` for `refresh`, `rescue` and `power` for `acquire-rescue`, `rdns` for `set-rdns`); `status.capabilities` of the account lists what it has. | None within meshi; the provider cannot do it. |
 | `422` `invalid` with `params...` | Parameters the action does not take or refuses, or a `set-rdns` `ip` that is not one of the host's public addresses; an `accept` without a `note`, or with one longer than 256 bytes; a `hold` with such a `note`. | Send the parameters the action takes ([setting an entry](hosts.md#setting-an-entry), [accepting a host](hosts.md#accepting-a-host), [held hosts](hosts.md#held-hosts-and-release)). |
@@ -722,35 +723,108 @@ Pending](#an-operation-stays-pending)).
 ### An install failed
 
 An `install` names the step that failed, why, and how its cleanup went,
-as `acquire-rescue` does. Where it ended tells what it left
-([how it ends](hosts.md#how-it-ends)): before `take-decision` nothing
-was written and the server runs its old system again; after the
-installer began, the server waits in ump's rescue system and the host
-stays held. What the messages mean:
+as `acquire-rescue` does, or says in a sentence how it ended. On the
+host's page the strip says the same, and offers the next step
+([installing a system from the UI](hosts.md#installing-a-system-from-the-ui)).
+What matters first is whether writing had begun ([how it
+ends](hosts.md#how-it-ends)): before `take-decision` nothing was
+written and the server runs its old system again; after the installer
+began, the server waits in ump's rescue system and the host stays held.
+The strip draws that line before *installing*.
 
-| Message contains | Cause | Fix |
+**Refused before it starts.** The API answers `409` or `422`, and
+nothing happens to the server; [the API refuses an
+operation](#the-api-refuses-an-operation) has the answers and what to
+do. In the UI the dialog stays open with the API's sentence, such as
+`anna decided something else about ax41-05 2 minutes ago` or `bob left
+ax41-05 alone on 17 Dec: it is in use. Release it first`, and **Look
+again** goes back to the disks, where the decision that holds now
+shows. A profile meshi cannot install is greyed out in the dialog, with
+the reason. Changing the decision, or taking it back, while an install
+that took it runs is refused too: `an installation is under way on
+ax41-05: cancel it first`. Wait for the install, or cancel it.
+
+**Before writing: nothing was lost.** These end the install with
+nothing written. Its cleanup undoes what the install began: it disarms
+the rescue system, starts the old system again (or switches the server
+off again, if it was off), and puts the hold back as it was. The
+decision stays.
+
+| The message says | Cause | Fix |
 |---|---|---|
-| `Nothing was written and ... was not restarted. Since anna decided: ...` | The look before the restart found something the decision does not cover. | Look at the server, [decide again](hosts.md#what-happens-to-a-servers-disks), and ask again. |
-| `Nothing was written. ... starts its old system again. Since anna decided: ...` | The look in ump's rescue system found something the decision does not cover: something new, a disk replaced, another machine, or a disk layout of the profile that does not fit the disks. | As above. A layout that does not fit needs another profile. |
+| `Nothing was written and ax41-05 was not restarted. Since anna decided: ...` | The look before the restart found something the decision does not cover. | Look at the server, [decide again](hosts.md#what-happens-to-a-servers-disks) (**Look at it and decide again** in the UI), and ask again. |
+| `Nothing was written. ax41-05 starts its old system again. Since anna decided: ...` | The look in ump's rescue system found something the decision does not cover: something new, a disk replaced, another machine, or a disk layout of the profile that does not fit the disks. | As above. A layout that does not fit needs another profile. |
 | `... has data, and nobody decided what happens to it`, `... decided something else about ...`, `the decision about the disks of ... was taken back: nothing was written` | The decision changed, was taken back or ran out between the request and the first write, or a server that looked empty does not any more. | Look at the server, decide, and ask again with the new decision's hash. |
 | `the installer in ump's storage is too old for this: ...` | The storage (`--ump-storage`) has an installer older than this meshi's ump, or no `install/capabilities.json`. Nothing was changed. | Publish ump's installer of the version the message names in your storage, or use ump's own. |
-| `ump's storage could not be read 3 times: ...` | meshi could not reach the storage. Nothing was changed. | Check meshi's way to the storage, then ask again. |
+| `ump's storage could not be read 3 times: ...` | meshi could not reach the storage. Nothing was changed. | Check meshi's way to the storage ([the published profiles do not show](#the-published-profiles-do-not-show)), then ask again. |
 | `the storage's entry script does not prove its rescue system: publish ump's scripts of v0.11 or newer` | The storage's script that starts ump's rescue system is older than this meshi needs. Nothing was written; the server starts its old system again. | Publish ump's scripts of v0.11 or newer in your storage. |
-| `... has no runner for the installer ...` | The rescue image of `--ump-rescue-version` cannot run the installer detached. Nothing was written. | Set `ump.rescueVersion` to an image whose manifest lists `install-run`, or leave it empty. |
-| `the installer stopped before anything was written to the disks` | The installer refused: an old installer, or a profile it does not take. Nothing was written. | Act on the rest of the message. |
-| `the server could not fetch from the storage`, perhaps with `; the provider said before: ...` | The server could not fetch ump's rescue system, the installer or the image from the storage: its network, or a Robot firewall, does not let it reach the storage or the answers in. On Robot, the message adds what Robot said of the server's firewall before the restart. | Let the server reach the storage ([the storage](profiles.md#the-storage)), then ask again. |
-| `a person must look at the server ...; look at the server, then install again` | ump could not tell what the server did, and does nothing more by itself. | Look at the server, through the ISP's console where it answers nothing; then install again or release the host. |
-| `... (--ump-rescue-version ...)` at `wait-image` | ump's rescue system of that version did not start, or answered otherwise than ump expects: the version is not in the storage, or does not fit this meshi. | Publish that version in your storage, or leave `ump.rescueVersion` empty for the one this meshi was built with. |
-| `Nothing was written. ... stays in ump's rescue system. Since anna decided: ...`, or another failure with `the disks may be half-written` | An install again after one that may have half-written the disks ended before its own installer wrote. It does not start the server from those disks: the server stays in a rescue system, and the host held for the first install. | Act on the rest of the message, then [install again](hosts.md#installing-again), or release the host. |
-| `the profile ... changed during the installation; install again` | The profile was edited, or the storage's copy changed, while the install ran. | Ask again. |
+| `... has no runner for the installer (ump-install-run) ...; meshi loads the rescue image of --ump-rescue-version (...)` | The rescue image that `--ump-rescue-version` names cannot run the installer detached. Nothing was written. | Set `ump.rescueVersion` (`--ump-rescue-version`) to an image whose manifest lists `install-run`, or leave it empty for the one this meshi was built with. |
+| `the installer stopped before anything was written to the disks` | The installer refused: an old installer, a profile it does not take, or its own check found that a disk is another one now. Nothing was written, although the host has the install's entry under **Installs**. | Act on the rest of the message, then install again. |
+| `the server could not fetch from the storage`, perhaps with `; the provider said before: ...` | The server could not fetch ump's rescue system, the installer or the image from the storage: its network, or a Robot firewall, does not let it reach the storage or the answers in. On Robot, the message adds what Robot said of the server's firewall before the restart. | Let the server reach the storage ([the storage](profiles.md#the-storage)), at Hetzner Robot through the server's firewall too; then ask again. |
+| `a person must look at the server ...; look at the server, then install again` | ump could not tell what the server did, and does nothing more by itself: the server may still run its old system, or a rescue system may be armed. | Look at the server at the ISP and on its console, where it answers nothing; then install again or release the host. |
+| `... (--ump-rescue-version 2026.12.16)` at `wait-image` | ump's rescue system of that version could not be loaded, did not start, or answered otherwise than ump expects: the version is not in the storage, or does not fit this meshi. | Publish that version in your storage, or leave `ump.rescueVersion` empty for the one this meshi was built with. |
+| `the account's Hetzner Cloud token has Read permission only: a rescue boot needs a Read & Write token` | The token may not arm a rescue system. | Use a Read & Write token ([accounts](accounts.md#create-an-api-token)). |
+| `the profile ... changed during the installation; install again` | The profile of your own was edited, or the storage's copy changed, while the install ran. | Ask again. |
 | `the account's key changed during the operation` | As for `acquire-rescue`: the rescue systems let only the key in they were armed with. | Ask again. |
-| `Writing had begun: ... It waits in the rescue system; cleanup: done; the disks may be half-written: install again, or release` | The installer failed while it wrote: the image could not be fetched to its end, the connection broke for good, or meshi gave up. The old system is gone. The server runs ump's rescue system from memory and starts nothing from its disks. | [Install again](hosts.md#installing-again) with the same decision, or release the host. A restart of the server, by you or the ISP, starts whatever the disks hold now. |
-| `The new system is installed, but ... started the old one from .... Nothing is lost` | The installer wrote, and the firmware started another disk, which holds the old system. | Choose the boot disk in the server's firmware, or decide to erase that disk too, and install again. |
-| `... is installed as ..., but nobody could look at its disks afterwards (...)`, `Installed, but not mounted or not there: ...` | The install went through; the look afterwards could not log in, or found something that was to stay missing. An install cancelled during the look afterwards, or that reached its deadline there, fails, and its entry in `status.installs` says the same. | See what the message names; the data that was to stay is where the decision kept it, or gone. |
 | `the hold on ... was removed during the install` | Somebody removed `spec.hold` with kubectl while the install ran. | Ask again. |
 
-A request by annotation skips the API's checks: the controller ends it
-in `check` with the API's words for what it refuses.
+The rest of the table of [an operation failed](#an-operation-failed)
+holds for an install too, as it goes through the ISP's rescue system as
+an `acquire-rescue` does. A cleanup that did not finish leaves what [a
+host left in the rescue system](#a-host-left-in-the-rescue-system)
+says. A request by annotation skips the API's checks: the controller
+ends it in `check` with the API's words for what it refuses.
+
+**While writing: the old system is gone.** The installer had begun to
+write, and failed. meshi starts no server from half-written disks: the
+server stays in ump's rescue system, and the host stays held.
+
+| The message says | Cause | Fix |
+|---|---|---|
+| `Writing had begun: ... It waits in the rescue system; cleanup: done; the disks may be half-written: install again, or release` | The installer failed while it wrote: the image could not be fetched to its end (`Writing had begun: the image could not be fetched to its end. The old system is gone. It waits in the rescue system`), the connection broke for good, or meshi gave up. The old system is gone. The server runs ump's rescue system from memory and starts nothing from its disks. | [Install again](hosts.md#installing-again) with the same decision (**Install again…** fills in the same decision and system), or release the host (**Release…** leaves the server as it is). A restart of the server, by you or the ISP, starts whatever the disks hold now. |
+| `Nothing was written. ... stays in ump's rescue system. Since anna decided: ...`, or another failure with `the disks may be half-written` | An install again after one that may have half-written the disks ended before its own installer wrote. It does not start the server from those disks: the server stays in a rescue system, and the host held for the first install. | Act on the rest of the message, then [install again](hosts.md#installing-again), or release the host. |
+
+Until an install goes through, the next one cannot bring an old system
+back either: its strip says `This install has written nothing yet, but
+an earlier one wrote to the disks.`, and a cancel leaves the server in
+the rescue system.
+
+**After writing.** The new system is on the disks:
+
+| The message says | Cause | Fix |
+|---|---|---|
+| `The new system is installed, but ax41-05 started the old one from V1G0CCCC. Nothing is lost` | The installer wrote, and the server's firmware started another disk first, one that kept the old system. | [The old system started again](#the-old-system-started-again): choose the boot disk in the server's firmware, or decide to erase that disk too, and install again. |
+| `Installed, but not mounted or not there: data/vm1 was to stay, and it is not there` | The install went through; the look at the new system did not find what the decision kept. | Log in to the new system and look: it may only not be mounted. The data that was to stay is where the decision kept it, or gone. |
+| `... is installed as web-01, but nobody could look at its disks afterwards (...). Held until someone releases it` | The install went through; the parentheses say why nobody could look: the new system did not let meshi in, ump's checkpoint has no host key of the new system, the look failed, the hold was removed, or the decision about the disks was removed meanwhile. An install cancelled during the look afterwards, or that reached its deadline there, fails, and its entry in `status.installs` says the same. | Log in yourself and check what was to stay. |
+
+### The old system started again
+
+`The new system is installed, but ax41-05 started the old one from
+V1G0CCCC. Nothing is lost` means that the server's firmware started the
+old system from a disk the decision kept. Both systems are on their
+disks; the new one waits to be started.
+
+There are two ways out:
+
+- **Change the start order** so that the firmware starts the disk with
+  the new system first. At Hetzner Robot the server starts from the
+  network first, so that a rescue system can take it, and then from its
+  disks in the order the firmware has. Robot has no setting and no API
+  for that order. Ask Hetzner for a KVM console with a support request
+  for the server in Robot: a technician connects one, and you change
+  the order in the firmware's setup as the server starts. On a server
+  that starts by UEFI (the host's **Hardware** panel says `UEFI` after
+  an inspection), `efibootmgr` in Hetzner's rescue system can put the
+  new system's entry first instead. Keep starting from the network
+  first, or meshi cannot reach the server's rescue system any more.
+- **Install again, and erase the old system too.** Where the old system
+  is not needed, decide again with *Erase it too* at the old system's
+  disk, and install again.
+
+meshi does not change the start order itself. Robot offers no way to do
+it, and the firmware's setup needs a person at the console. Which of two
+systems on a server starts is a choice that the decision left open, and
+meshi does not take it for you.
 
 ### power-off succeeded, but the host is still on
 

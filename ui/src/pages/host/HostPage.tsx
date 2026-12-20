@@ -27,6 +27,7 @@ import { DisksPanel } from './DisksPanel';
 import { HistoryPanel } from './HistoryPanel';
 import { HeldBanner } from './HoldPanels';
 import { HostActions } from './HostActions';
+import { InstallsPanel } from './InstallsPanel';
 import { LabelEditor } from './LabelEditor';
 import {
   ConditionsPanel,
@@ -94,6 +95,7 @@ function HostView({ host }: { host: HostDetail }) {
   const canOperate = can('hosts.operate', host.namespace);
   const canUpdate = can('hosts.update', host.namespace);
   const canDelete = can('hosts.delete', host.namespace);
+  const canInstall = can('hosts.install', host.namespace);
   const readOnly = !canOperate && !canUpdate && !canDelete;
   // Cancelling needs hosts.operate and the action's own permission (not
   // hosts.force, also for a forced request), as the API checks.
@@ -187,17 +189,23 @@ function HostView({ host }: { host: HostDetail }) {
             </p>
           </div>
           {canOperate && !archived && (
-            <HostActions host={host} canUpdate={canUpdate} canForce={can('hosts.force', host.namespace)} />
+            <HostActions host={host} canUpdate={canUpdate} canForce={can('hosts.force', host.namespace)} canInstall={canInstall} />
           )}
         </div>
         {host.lastOperation && (
           <div className="mt-3">
-            <OperationStrip host={host} op={host.lastOperation} canCancel={canCancel(host.lastOperation)} />
+            <OperationStrip
+              host={host}
+              op={host.lastOperation}
+              canCancel={canCancel(host.lastOperation)}
+              detail={host}
+              canInstall={canOperate && canInstall && !archived}
+            />
           </div>
         )}
       </Card>
 
-      {!archived && <HeldBanner host={host} canRelease={canOperate && can('hosts.install', host.namespace)} />}
+      {!archived && <HeldBanner host={host} canRelease={canOperate && canInstall} />}
 
       {archived && (
         <ArchivedBanner ref={bannerRef} host={host} canUpdate={canUpdate} namespace={ns} onRestored={() => setFocusAfter('title')} />
@@ -209,9 +217,10 @@ function HostView({ host }: { host: HostDetail }) {
           <AcquisitionPanel host={host} canOperate={canOperate} canUpdate={canUpdate} />
           <DisksPanel host={host} canOperate={canOperate} canUpdate={canUpdate} />
           {!host.consumer && !archived && (
-            <DisksDecision host={host} canInstall={can('hosts.install', host.namespace)} canUpdate={canUpdate} canHold={canOperate && canUpdate} />
+            <DisksDecision host={host} canInstall={canInstall} canUpdate={canUpdate} canHold={canOperate && canUpdate} />
           )}
           <ProviderDetailsPanel host={host} />
+          <InstallsPanel host={host} canSetRDNS={canOperate && canUpdate && !archived && host.accountCapabilities.includes('rdns')} />
           <HistoryPanel host={host} />
           <ConditionsPanel host={host} />
         </div>

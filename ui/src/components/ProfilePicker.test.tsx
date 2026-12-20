@@ -77,9 +77,22 @@ describe('ProfilePicker', () => {
     expect(others).toHaveTextContent("They are ump's; meshi does not offer them itself.");
     expect(radio('ubuntu-26.04').closest('details')).toBeNull();
     await user.click(screen.getByText('Other published profiles'));
-    await user.click(radio('freebsd-15.1'));
-    expect(onChange).toHaveBeenLastCalledWith({ profileSource: 'published', profile: 'freebsd-15.1' });
+    await user.click(radio('cachyos'));
+    expect(onChange).toHaveBeenLastCalledWith({ profileSource: 'published', profile: 'cachyos' });
     expect(others).toHaveAttribute('open');
+  });
+
+  it('disables a profile meshi cannot install, with the reason the API gives', async () => {
+    const state = createMockState();
+    const web = state.profiles.own.find((p) => p.name === 'web');
+    if (web) Object.assign(web, { installable: false, reason: 'its layout keeps data, which this meshi cannot install yet' });
+    await renderPicker({ state });
+    await screen.findByRole('radio', { name: 'web' });
+    expect(radio('freebsd-15.1')).toBeDisabled();
+    expect(radio('freebsd-15.1')).toHaveAccessibleDescription(expect.stringContaining('FreeBSD (freebsd-15.1) installs in two steps'));
+    expect(radio('web')).toBeDisabled();
+    expect(radio('web')).toHaveAccessibleDescription(expect.stringContaining('its layout keeps data'));
+    expect(radio('debian-13')).toBeEnabled();
   });
 
   it('disables what is not valid, not checked or unknown to ump, with the reason', async () => {

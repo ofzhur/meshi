@@ -117,7 +117,10 @@ servers, and a small copy of ump's storage of OS profiles
 envtest. It seeds two accounts in the namespace `default`, `robot-demo`
 and `cloud-demo`, syncing every minute, leaves one server of
 `robot-demo` alone once it is listed (`nbg-backup-01`, so that there is a
-`Held` host to look at), writes what recorded looks found [on the
+`Held` host to look at), records [an install](hosts.md#installing-an-operating-system)
+that went through on another (`fsn-arm-01`: held after the install, with
+its Installs panel and the offer to point its reverse DNS to the new
+system), writes what recorded looks found [on the
 disks](hosts.md#what-is-on-the-disks) of three others (`fsn-worker-02`
 has data, `hel-ci-01` an old system only, and those of `auction-01` look
 empty; the fake servers take no SSH logins), and prints the admin and

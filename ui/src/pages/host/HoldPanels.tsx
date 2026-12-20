@@ -68,9 +68,12 @@ export function HeldBanner({ host, canRelease }: { host: HostDetail; canRelease:
               {hold.note}
             </p>
           )}
-          <p className="text-xs text-muted">
-            No cluster claims the host, nothing is installed on it, and meshi starts nothing on the server by itself until
-            someone releases it.{!canRelease && ' Releasing it needs the permission hosts.install.'}
+          <p className="text-xs text-muted" data-testid="hold-means">
+            {/* an install's hold keeps out clusters, not the next install */}
+            {hold.reason === 'Install'
+              ? 'No cluster claims the host, and meshi starts nothing on the server by itself until someone releases it. It can be installed again.'
+              : 'No cluster claims the host, nothing is installed on it, and meshi starts nothing on the server by itself until someone releases it.'}
+            {!canRelease && ' Releasing it needs the permission hosts.install.'}
           </p>
         </div>
         {canRelease && (
@@ -96,7 +99,7 @@ export function HeldBanner({ host, canRelease }: { host: HostDetail; canRelease:
  * may be erased, by others too (free), which needs a look and, where data
  * is lost, the host's name typed.
  */
-function ReleaseDialog({ host, onClose }: { host: HostDetail; onClose: () => void }) {
+export function ReleaseDialog({ host, onClose }: { host: HostDetail; onClose: () => void }) {
   const toast = useToast();
   const release = useHostAction();
   const id = useId();

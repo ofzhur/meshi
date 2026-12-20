@@ -4,7 +4,7 @@
 
 import { useQueryClient } from '@tanstack/react-query';
 import { CircleAlert, Hand, TriangleAlert } from 'lucide-react';
-import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type RefObject, type ReactNode } from 'react';
 import { ApiError, errorMessage } from '../../api/client';
 import { useDiskDecision, useHostDisks } from '../../api/queries';
 import { useApi } from '../../auth/auth-context';
@@ -44,6 +44,52 @@ import { HoldDialog } from './HoldPanels';
  * from may be gone with the fresh answer, as when someone else decided.
  */
 const RefusedContext = createContext<(text: string | null) => void>(() => {});
+
+/**
+ * The choice inside the install dialog (InstallDialog.tsx), where nobody
+ * has to know that deciding and installing are two steps: the dialog's
+ * Next saves the decision, for the installation that follows. Leaving
+ * the server alone is no choice there, and neither is letting others use
+ * it: the decision is for this installation.
+ */
+export interface InstallStep {
+  /** Whether the decision shown can be saved now, and whether it is saving; null when nothing is shown to save. */
+  report: (state: { ready: boolean; busy: boolean } | null) => void;
+  /** Saves the decision shown: what Next calls. */
+  submit: RefObject<(() => void) | null>;
+  /** The decision is saved: what GET …/disks says now. */
+  saved: (answer: HostDisks) => void;
+}
+
+const InstallStepContext = createContext<InstallStep | null>(null);
+
+/**
+ * The choice of what happens to the disks in the install dialog: the
+ * panel's (Deciding), with the dialog's Next (step) in place of Save, and
+ * 409s shown where the dialog says (onRefused). editing chooses afresh
+ * over a decision.
+ */
+export function DecideForInstall({
+  host,
+  answer,
+  step,
+  editing,
+  onRefused,
+}: {
+  host: HostDetail;
+  answer: HostDisks | null;
+  step: InstallStep;
+  editing: boolean;
+  onRefused: (text: string | null) => void;
+}) {
+  return (
+    <RefusedContext.Provider value={onRefused}>
+      <InstallStepContext.Provider value={step}>
+        <Deciding host={host} answer={answer} canInstall canHold={false} editing={editing} onDone={() => {}} />
+      </InstallStepContext.Provider>
+    </RefusedContext.Provider>
+  );
+}
 
 /** Refusals of a 409 go to the panel; others stay where they happened. */
 function useRefusals(error: unknown) {
@@ -345,6 +391,7 @@ function Chooser({
   onDone: () => void;
 }) {
   const id = useId();
+  const step = useContext(InstallStepContext);
   const [choice, setChoice] = useState<Choice | null>(() => preselected(survey));
   const [uses, setUses] = useState<Record<string, DiskUse>>(() => preselectedUses(survey));
   const [volumes, setVolumes] = useState<string[]>([]);
@@ -367,7 +414,7 @@ function Chooser({
           label="Erase everything and start over"
           help={eraseAllLine(survey)}
         />
-        {!editing && (
+        {!editing && !step && (
           <Radio
             name={`${id}-choice`}
             checked={choice === 'leave'}
@@ -434,7 +481,7 @@ function Chooser({
           showProblems={choice !== 'disks'}
         />
       )}
-      {editing && (
+      {editing && !step && (
         <Button size="sm" variant="ghost" onClick={onDone}>
           Keep the decision as it is
         </Button>
@@ -560,7 +607,7 @@ function DiskByDisk({
 }
 
 /** What goes and what stays: the "!" lines are data on a system's own root, the loss that people forget. */
-function GoneAndStays({ gone, stays }: { gone: DiskItem[]; stays: DiskItem[] }) {
+export function GoneAndStays({ gone, stays }: { gone: DiskItem[]; stays: DiskItem[] }) {
   return (
     <div className="grid gap-4 sm:grid-cols-2" data-testid="decision-columns">
       <Items title="Gone" items={gone} testId="decision-gone" />
@@ -628,6 +675,7 @@ function PlanView({
   const toast = useToast();
   const qc = useQueryClient();
   const save = useDiskDecision();
+  const step = useContext(InstallStepContext);
   const [confirm, setConfirm] = useState('');
   const version = answer?.resourceVersion ?? '';
   // A plan of another copy than the one shown is not saved; the one shown
@@ -642,6 +690,41 @@ function PlanView({
   const refusals = useRefusals(saveError);
   const confirmError = saveError instanceof ApiError && saveError.status === 422 ? (saveError.fieldErrors.confirm ?? null) : null;
   const shown = useMemo(() => (plan ? plan : null), [plan]);
+  const submit = () => {
+    if (!ready || !plan || !named) return;
+    save.mutate(
+      {
+        host,
+        decision: { ...wish, hash: plan.hash, resourceVersion: plan.resourceVersion, free, ...(plan.needsName ? { confirm } : {}) },
+      },
+      {
+        onSuccess: (answer) => {
+          refusals.setRefused(null);
+          if (step) {
+            step.saved(answer);
+            return;
+          }
+          toast.success('Decision saved', `${hostTitle(host)}: it starts nothing.`);
+          onDone();
+        },
+        onError: refusals.onError,
+      },
+    );
+  };
+  // In the install dialog its Next saves: it learns what can be saved, and how.
+  const ok = ready && named;
+  useEffect(() => {
+    if (step) step.submit.current = submit;
+  });
+  useEffect(() => step?.report({ ready: ok, busy: save.isPending }), [step, ok, save.isPending]);
+  useEffect(
+    () => () => {
+      if (!step) return;
+      step.report(null);
+      step.submit.current = null;
+    },
+    [step],
+  );
   return (
     <div className="space-y-3">
       {error && (
@@ -672,37 +755,27 @@ function PlanView({
           className="flex flex-wrap items-end justify-between gap-3"
           onSubmit={(e) => {
             e.preventDefault();
-            if (!ready || !plan || !named) return;
-            save.mutate(
-              {
-                host,
-                decision: { ...wish, hash: plan.hash, resourceVersion: plan.resourceVersion, free, ...(plan.needsName ? { confirm } : {}) },
-              },
-              {
-                onSuccess: () => {
-                  refusals.setRefused(null);
-                  toast.success('Decision saved', `${hostTitle(host)}: it starts nothing.`);
-                  onDone();
-                },
-                onError: refusals.onError,
-              },
-            );
+            submit();
           }}
         >
           <div className="space-y-2">
-            <label className="flex items-center gap-2">
-              <Checkbox checked={free} onChange={(e) => onFree(e.target.checked)} />
-              Others may use this server without asking again
-            </label>
+            {!step && (
+              <label className="flex items-center gap-2">
+                <Checkbox checked={free} onChange={(e) => onFree(e.target.checked)} />
+                Others may use this server without asking again
+              </label>
+            )}
             {plan?.needsName && (
               <Field id={`${id}-confirm`} label={<>Type {host.name} to confirm</>} error={confirmError}>
                 <Input value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="off" spellCheck={false} {...fieldAria(`${id}-confirm`, confirmError)} />
               </Field>
             )}
           </div>
-          <Button type="submit" variant={free && plan?.loses ? 'danger' : 'primary'} disabled={!ready || !named} loading={save.isPending}>
-            {free && plan?.loses ? 'They may be erased' : 'Save the decision'}
-          </Button>
+          {!step && (
+            <Button type="submit" variant={free && plan?.loses ? 'danger' : 'primary'} disabled={!ready || !named} loading={save.isPending}>
+              {free && plan?.loses ? 'They may be erased' : 'Save the decision'}
+            </Button>
+          )}
         </form>
       )}
       {saveError && !confirmError && !refusals.conflict && (

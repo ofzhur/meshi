@@ -75,6 +75,9 @@ export function describeEntry(e: HistoryEntry): { text: string; detail: string; 
       return { text: `Archived${e.by ? ` by ${e.by}` : ''}`, detail: e.message, failed: false };
     case 'Restored':
       return { text: `Restored${e.phase ? `; phase ${e.phase}` : ''}`, detail: '', failed: false };
+    case 'Installed':
+      // The message names the system, the host name, the profile and the host key.
+      return { text: `Installed${e.by ? `, asked by ${e.by}` : ''}`, detail: e.message, failed: false };
   }
   // A type of a later meshi.
   return { text: e.type, detail: e.message, failed: false };

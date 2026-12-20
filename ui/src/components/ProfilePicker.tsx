@@ -42,6 +42,8 @@ export function ProfilePicker({ namespace, arch, value, onChange }: ProfilePicke
     if (archs.length === 0) return { note: 'the architectures of the profile are not known' };
     return archs.includes(arch) ? {} : { disabled: `for ${archsText(archs)} only; the host is ${arch}` };
   };
+  // The API says of each profile whether meshi installs it, and why not.
+  const uninstallable = (reason: string): Pick<Choice, 'disabled'> => ({ disabled: reason || 'meshi cannot install it' });
   const ownChoices: Choice[] = (own.data?.items ?? []).map((p) => ({
     profileSource: 'own',
     profile: p.name,
@@ -50,7 +52,9 @@ export function ProfilePicker({ namespace, arch, value, onChange }: ProfilePicke
       ? { disabled: 'meshi is checking it' }
       : p.valid.status !== 'True'
         ? { disabled: `${p.valid.status === 'False' ? 'not valid' : 'not checked'}: ${p.valid.message}` }
-        : archNote(p.archs)),
+        : !p.installable
+          ? uninstallable(p.reason)
+          : archNote(p.archs)),
   }));
   const published = (offered: boolean): Choice[] =>
     (catalogue.data?.profiles ?? [])
@@ -59,7 +63,7 @@ export function ProfilePicker({ namespace, arch, value, onChange }: ProfilePicke
         profileSource: 'published',
         profile: p.name,
         description: p.description,
-        ...(p.problem ? { disabled: p.problem } : archNote(p.archs)),
+        ...(p.problem ? { disabled: p.problem } : !p.installable ? uninstallable(p.reason) : archNote(p.archs)),
       }));
   const others = published(false);
   const list = (choices: Choice[]) =>

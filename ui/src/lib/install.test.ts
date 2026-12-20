@@ -1,0 +1,412 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+import { describe, expect, it } from 'vitest';
+import type { Account, DiskDecision, DiskItem, DisksAfterwards, HostDetail, HostDisks, Operation } from '../api/types';
+import { installEntry, looked, ONE_STEP } from '../test/fixtures';
+import { createMockState } from '../test/mockApi';
+import {
+  afterwardsText,
+  changedMeanwhile,
+  checkHostname,
+  clockTime,
+  defaultHostname,
+  goneSummary,
+  INSTALL_GROUPS,
+  INSTALL_STEPS,
+  installAgainFrom,
+  installCancelLabel,
+  installCancelSentence,
+  installEnd,
+  installGroup,
+  installLabel,
+  installProblem,
+  mayHaveWritten,
+  staysNames,
+  systemTitle,
+  WRITTEN_GROUP,
+  writtenBefore,
+} from './install';
+
+const ID = '7q2t9k3x1m5a8';
+
+function op(over: Partial<Operation> = {}): Operation {
+  return {
+    ...ONE_STEP,
+    id: ID,
+    action: 'install',
+    state: 'Running',
+    message: '',
+    requestedBy: 'user:anna',
+    requestedAt: '2026-12-17T20:30:00Z',
+    startedAt: '2026-12-17T20:30:00Z',
+    finishedAt: null,
+    step: 'wait-image',
+    stepIndex: 6,
+    stepCount: 13,
+    ...over,
+  };
+}
+
+function decision(over: Partial<DiskDecision> = {}): DiskDecision {
+  return {
+    way: 'erase',
+    allow: 'listed',
+    free: false,
+    source: 'Person',
+    like: '',
+    policy: '',
+    by: 'user:anna',
+    at: '2026-12-17T19:12:00Z',
+    expires: null,
+    note: '',
+    disks: [],
+    gone: [],
+    stays: [],
+    usedBy: '',
+    hash: 'b'.repeat(64),
+    survey: '',
+    words: '',
+    loses: true,
+    lost: { count: 0, used: 0 },
+    problem: '',
+    ...over,
+  };
+}
+
+function item(over: Partial<DiskItem>): DiskItem {
+  return { kind: 'volume', role: 'data', system: false, name: '', disks: [], text: '', holds: 'ext4', closed: false, size: 0, used: -1, mounted: false, folders: [], count: 0, ...over };
+}
+
+const disk = (key: string, use: 'system' | 'erase' = 'erase') => ({ key, use, text: '' });
+
+describe('the steps of an install', () => {
+  it('groups every step once, in their order, with the line before the installer', () => {
+    expect(INSTALL_GROUPS.flatMap((g) => g.steps)).toEqual([...INSTALL_STEPS]);
+    expect(INSTALL_GROUPS.map((g) => g.label)).toEqual(['looked again', 'rescue system', 'checking the disks', 'installing', 'starting', 'looking after']);
+    expect(INSTALL_GROUPS[WRITTEN_GROUP]?.steps).toEqual(['run-installer']);
+    expect(installGroup('hold')).toBe(0);
+    expect(installGroup('take-decision')).toBe(2);
+    expect(installGroup('verify')).toBe(4);
+    expect(installGroup('leave-rescue')).toBe(-1);
+  });
+
+  it('may have written once the installer started, and while a cleanup that leaves the server in the rescue system runs', () => {
+    expect(mayHaveWritten(op({ step: 'take-decision' }))).toBe(false);
+    expect(mayHaveWritten(op({ step: 'run-installer' }))).toBe(true);
+    expect(mayHaveWritten(op({ step: 'reboot' }))).toBe(true);
+    // a cleanup of leave-rescue alone is the one where the disks may have been written
+    expect(mayHaveWritten(op({ step: 'leave-rescue', stepIndex: 1, stepCount: 1, cleanup: true }))).toBe(true);
+    // one that goes on to start the old system, or to put the hold back, runs where nothing was written:
+    // an installer that stopped before it wrote, also after the host got the install's entry
+    expect(mayHaveWritten(op({ step: 'leave-rescue', stepIndex: 1, stepCount: 3, cleanup: true }))).toBe(false);
+    expect(mayHaveWritten(op({ step: 'boot-back', stepIndex: 2, stepCount: 3, cleanup: true }))).toBe(false);
+    expect(mayHaveWritten(op({ step: 'restore-hold', stepIndex: 3, stepCount: 3, cleanup: true }))).toBe(false);
+    expect(mayHaveWritten(op({ step: 'restore-hold', stepIndex: 1, stepCount: 1, cleanup: true }))).toBe(false);
+    expect(mayHaveWritten(op({ action: 'reboot', step: '' }))).toBe(false);
+  });
+
+  it('says what Cancel does on each side of the line', () => {
+    expect(installCancelLabel(op(), false)).toBe('Cancel: the old system starts again…');
+    expect(installCancelSentence(op(), false)).toBe('Nothing has been written yet: the old system starts again.');
+    expect(installCancelLabel(op({ step: 'run-installer' }), false)).toBe('Cancel…');
+    expect(installCancelSentence(op({ step: 'run-installer' }), false)).toBe(
+      'The disks are half-written: the server stays in the rescue system until you install again or release it.',
+    );
+  });
+
+  it('promises no old system before the line where an earlier install wrote', () => {
+    expect(installCancelLabel(op(), true)).toBe('Cancel…');
+    expect(installCancelSentence(op(), true)).toBe(
+      'An earlier install wrote to the disks: the server stays in the rescue system until you install again or release it.',
+    );
+    expect(installCancelSentence(op({ step: 'run-installer' }), true)).toMatch(/^The disks are half-written/);
+  });
+
+  it('sees an earlier write in what an install writes to, or in the earlier installs', () => {
+    const halfMessage =
+      'Writing had begun: the image could not be fetched to its end. The old system is gone. It waits in the rescue system; cleanup: done; the disks may be half-written: install again, or release';
+    const half = installEntry({ operationID: 'op-1', state: 'Failed', message: halfMessage });
+    const refused = installEntry({ operationID: 'op-2', state: 'Failed', message: 'run-installer failed: the installer stopped before anything was written to the disks' });
+    const good = installEntry({ operationID: 'op-0' });
+    const written = { operationID: 'op-1', at: null, disks: [] };
+    expect(writtenBefore({ installs: [] }, ID, null)).toBe(false);
+    expect(writtenBefore({ installs: [] }, ID, written)).toBe(true);
+    // what this install writes to is its own
+    expect(writtenBefore({ installs: [] }, ID, { ...written, operationID: ID })).toBe(false);
+    expect(writtenBefore({ installs: [half] }, ID, { ...written, operationID: ID })).toBe(true);
+    // one that wrote nothing in between changes nothing; one that went through does
+    expect(writtenBefore({ installs: [half, refused] }, ID, null)).toBe(true);
+    expect(writtenBefore({ installs: [half, good] }, ID, null)).toBe(false);
+    expect(writtenBefore({ installs: [good, refused] }, ID, null)).toBe(false);
+    // one whose end was not recorded, and a message that may have lost its end, may have written
+    expect(writtenBefore({ installs: [installEntry({ operationID: 'op-1', state: 'Running' })] }, ID, null)).toBe(true);
+    expect(writtenBefore({ installs: [installEntry({ operationID: 'op-1', state: 'Failed', message: 'x'.repeat(1024) })] }, ID, null)).toBe(true);
+    // the dialog asks before there is an operation
+    expect(writtenBefore({ installs: [half] }, '', null)).toBe(true);
+    expect(writtenBefore({ installs: [] }, '', written)).toBe(true);
+  });
+
+  it('takes what an install that went through wrote for its new system, as the host controller does', () => {
+    // it ended while it looked afterwards: written still names it
+    const written = { operationID: 'op-0', at: null, disks: [] };
+    expect(writtenBefore({ installs: [installEntry({ operationID: 'op-0' })] }, ID, written)).toBe(false);
+    expect(writtenBefore({ installs: [installEntry({ operationID: 'op-0' })] }, '', written)).toBe(false);
+    expect(writtenBefore({ installs: [installEntry({ operationID: 'op-0', state: 'Failed' })] }, ID, written)).toBe(true);
+  });
+
+  it('shows times of day in UTC', () => {
+    expect(clockTime('2026-12-17T20:41:09Z')).toBe('20:41');
+    expect(clockTime(null)).toBe('');
+  });
+});
+
+describe('the button', () => {
+  it('says how many disks the decision erases, and Install where nothing anybody saw is', () => {
+    expect(installLabel(null)).toBe('Install');
+    expect(installLabel(decision({ disks: [disk('a', 'system'), disk('b'), disk('c'), disk('d')] }))).toBe('Erase 4 disks and install');
+    expect(installLabel(decision({ way: 'disks', disks: [disk('a', 'system'), disk('b', 'system')] }))).toBe('Erase 2 disks and install');
+    expect(installLabel(decision({ way: 'disks', disks: [disk('a', 'system')] }))).toBe('Erase 1 disk and install');
+    expect(installLabel(decision({ allow: 'ifBlank', disks: [] }))).toBe('Install');
+    expect(installLabel(decision({ allow: 'ifOldSystem', disks: [] }))).toBe('Erase the disks and install');
+    expect(installLabel(decision({ allow: 'anything', disks: [] }))).toBe('Erase the disks and install');
+  });
+});
+
+describe('the host name', () => {
+  it('takes labels of a-z, 0-9 and "-" joined by dots', () => {
+    expect(checkHostname('web-01')).toBeNull();
+    expect(checkHostname('web-01.example.com')).toBeNull();
+    expect(checkHostname('')).toBe('is required');
+    expect(checkHostname('web-01.example.com.')).toBe('must not end with a dot');
+    expect(checkHostname('web..example.com')).toMatch(/empty part/);
+    expect(checkHostname('Web-01')).toMatch(/a-z, 0-9/);
+    expect(checkHostname('-web')).toMatch(/starts or ends with "-"/);
+    expect(checkHostname('web_01')).toMatch(/a-z, 0-9/);
+    expect(checkHostname('a'.repeat(64))).toMatch(/longer than 63/);
+    expect(checkHostname(`${'a'.repeat(63)}.`.repeat(4) + 'com')).toMatch(/at most 253/);
+  });
+
+  it("starts from the server's name where it passes", () => {
+    expect(defaultHostname({ serverName: 'worker-07' })).toBe('worker-07');
+    expect(defaultHostname({ serverName: 'Worker 07' })).toBe('');
+  });
+});
+
+describe('the system', () => {
+  it("names a profile's os as people do", () => {
+    expect(systemTitle('debian-13')).toBe('Debian 13');
+    expect(systemTitle('ubuntu-26.04')).toBe('Ubuntu 26.04');
+    expect(systemTitle('archlinux')).toBe('Arch Linux');
+    expect(systemTitle('rocky-10')).toBe('Rocky 10');
+    expect(systemTitle('Something else')).toBe('Something else');
+  });
+});
+
+describe('what is gone', () => {
+  // As the API lists them for fsn-worker-02 of the dev server, erased: the arrays' partitions carry Debian 13, the disk
+  // sda the volume group, and each item has ump's sentence.
+  const carrier = (name: string, kind: string, what: string, system: boolean) =>
+    item({ kind, role: 'carrier', system, name, holds: '', text: `${name}: a part of ${what}` });
+  const data = [
+    ...['nvme0n1p1 on S4GENA0M100001', 'nvme0n1p2 on S4GENA0M100001', 'nvme1n1p1 on S4GENA0M100002', 'nvme1n1p2 on S4GENA0M100002'].map((n) =>
+      carrier(n, 'partition', 'an array', true),
+    ),
+    carrier('sda on V1G0AAAA', 'whole-disk', 'a volume group', false),
+    item({ name: 'data/pg', used: 280e9, text: 'data/pg: xfs at /var/lib/postgresql, 280 GB used' }),
+    item({ name: 'data/backup', used: 450e9, text: 'data/backup: ext4 at /srv/backup, 450 GB used' }),
+    item({ name: 'data/media', used: 9_610_596_992, text: 'data/media: ext4, 9.6 GB used' }),
+    item({ name: 'data/vault', role: 'closed', closed: true, text: 'data/vault: encrypted, locked: cannot tell what is in it' }),
+    item({ name: 'data/vm1', used: 19_805_296_960, text: 'data/vm1: ext4, 20 GB used' }),
+    item({ kind: 'array', role: 'boot', system: true, name: 'md0', used: 98_304_000, text: 'md0: a boot partition at /boot' }),
+    item({ kind: 'array', role: 'system', system: true, name: 'md1', used: 12e9, text: 'Debian 13 on md1, 12 GB used' }),
+  ];
+  // hel-ci-01: an old system alone, on partitions that ump names with their disk
+  const oldSystem = [
+    item({ kind: 'partition', role: 'boot', system: true, name: 'nvme0n1p1 on S4GENA0M200001', text: 'nvme0n1p1 on S4GENA0M200001: a boot partition at /boot/efi' }),
+    item({ kind: 'partition', role: 'system', system: true, name: 'nvme0n1p3 on S4GENA0M200001', used: 3_100_000_256, text: 'Debian 12 on nvme0n1p3 on S4GENA0M200001, 3.1 GB used' }),
+  ];
+
+  it('counts the data by kind with its size, leaves out what carries it, and names the systems by the look', () => {
+    expect(goneSummary(data, looked('data').answer.survey)).toEqual({ data: '5 volumes, about 759 GB', systems: ['Debian 13'] });
+    expect(goneSummary(oldSystem, looked('old-system').answer.survey)).toEqual({ data: '', systems: ['Debian 12'] });
+    expect(goneSummary([], null)).toEqual({ data: '', systems: [] });
+  });
+
+  it("names a system by its root's name where the look does not name it, never by ump's sentence", () => {
+    expect(goneSummary(oldSystem, null)).toEqual({ data: '', systems: ['nvme0n1p3 on S4GENA0M200001'] });
+    expect(goneSummary(oldSystem, looked('data').answer.survey).systems).toEqual(['nvme0n1p3 on S4GENA0M200001']);
+  });
+
+  it('counts what is gone where it is neither a system nor data', () => {
+    expect(goneSummary(oldSystem.slice(0, 1), null)).toEqual({ data: '1 thing', systems: [] });
+    // more than a look lists: one item stands for them
+    expect(goneSummary([item({ kind: '', role: '', count: 40, text: 'a pool with 40 volumes. All of them would be lost' })], null)).toEqual({
+      data: '40 things',
+      systems: [],
+    });
+  });
+
+  it('keeps by name what holds something of its own', () => {
+    expect(staysNames(data.slice(4, 7))).toEqual(['data/pg', 'data/backup']);
+    expect(staysNames([item({ kind: 'volume', role: 'empty', name: 'fast/vm2' }), item({ kind: 'volume', role: 'swap', name: 'data/swap' })])).toEqual([]);
+  });
+});
+
+describe('whether the disks changed while the dialog was open', () => {
+  const answer = (d: DiskDecision | null, reason = 'Decided', word = 'has-data'): HostDisks =>
+    ({ decision: d, condition: { status: 'False', reason, message: '' }, survey: { word } }) as unknown as HostDisks;
+  it('compares the decision that was seen with the one that is there', () => {
+    const seen = decision();
+    expect(changedMeanwhile(answer(seen), seen)).toBe('');
+    expect(changedMeanwhile(answer(decision({ hash: 'c'.repeat(64), by: 'user:bob' })), seen)).toBe('bob decided something else meanwhile.');
+    expect(changedMeanwhile(answer(null), seen)).toBe('The decision was taken back meanwhile.');
+    expect(changedMeanwhile(answer(seen, 'Changed'), seen)).toBe('A new look found what the decision does not cover.');
+    expect(changedMeanwhile(answer(seen, 'RunOut'), seen)).toBe('The decision ran out meanwhile.');
+    expect(changedMeanwhile(null, seen)).toBe('');
+  });
+
+  it('notices on disks that looked empty a decision or a new look', () => {
+    expect(changedMeanwhile(answer(null, 'Blank', 'blank'), null)).toBe('');
+    expect(changedMeanwhile(answer(decision(), 'Decided', 'blank'), null)).toBe('anna decided about its disks meanwhile.');
+    expect(changedMeanwhile(answer(null, 'Undecided', 'has-data'), null)).toBe('A new look found something on its disks.');
+  });
+});
+
+describe('how an install ended', () => {
+  const after = (result: DisksAfterwards['result'], missing: string[] = []): DisksAfterwards => ({ operationID: ID, at: null, result, missing });
+  const failed = (message: string) => op({ state: 'Failed', message, step: '', stepIndex: 0, stepCount: 0 });
+
+  it('by its state, its entry, its message and the look afterwards', () => {
+    const written = { installs: [installEntry({ operationID: ID, state: 'Failed' })] };
+    expect(installEnd(op(), written, null)).toBeNull();
+    expect(installEnd(op({ action: 'reboot', state: 'Failed' }), written, null)).toBeNull();
+    expect(installEnd(failed('Nothing was written and worker-07 was not restarted.'), { installs: [] }, null)).toBe('not-installed');
+    expect(
+      installEnd(
+        failed(
+          'Writing had begun: the image could not be fetched to its end. The old system is gone. It waits in the rescue system; cleanup: done; the disks may be half-written: install again, or release',
+        ),
+        written,
+        null,
+      ),
+    ).toBe('half-written');
+    expect(
+      installEnd(
+        failed('The new system is installed, but worker-07 started the old one from V1G0CCCC. Nothing is lost; cleanup: done; the disks may be half-written: install again, or release'),
+        written,
+        null,
+      ),
+    ).toBe('old-system');
+    // the entry comes before the installer starts: one that stopped before it wrote wrote nothing
+    expect(installEnd(failed('run-installer failed: the installer stopped before anything was written to the disks; cleanup: done'), written, null)).toBe(
+      'not-installed',
+    );
+    expect(installEnd(failed('run-installer failed: could not fetch install.sh; cleanup: done'), written, null)).toBe('not-installed');
+    // a message so long that its end may be cut: it cannot tell that nothing was written
+    expect(installEnd(failed(`run-installer failed: ${'x'.repeat(4096)}`), written, null)).toBe('half-written');
+    const good = { installs: [installEntry({ operationID: ID })] };
+    expect(installEnd(op({ state: 'Succeeded' }), good, after('Passed'))).toBe('installed');
+    const vm1 = ['data/vm1 was to stay, and it is not there'];
+    expect(installEnd(op({ state: 'Succeeded' }), good, after('Failed', vm1))).toBe('missing');
+    // a look after another installation says nothing of this one
+    expect(installEnd(op({ state: 'Succeeded' }), good, { ...after('Failed', vm1), operationID: 'other' })).toBe('installed');
+    // cancelled while it looked afterwards: the new system answered, and its entry says that it is installed
+    const looking = failed('look-after of install failed: cancelled by user:anna; cleanup: done');
+    expect(installEnd(looking, good, null)).toBe('installed');
+    expect(installEnd(looking, good, after('Failed', vm1))).toBe('missing');
+  });
+
+  it('fills in, to install again, the install that may have half-written the disks', () => {
+    const note = '; cleanup: done; the disks may be half-written: install again, or release';
+    const own = installEntry({ operationID: ID, state: 'Failed', message: `Writing had begun${note}` });
+    const earlier = installEntry({ operationID: 'op-1', state: 'Failed', message: `Writing had begun${note}` });
+    const half = failed(`Writing had begun${note}`);
+    expect(installAgainFrom(half, { installs: [earlier, own] }, installEnd(half, { installs: [earlier, own] }, null))).toBe(own);
+    // ended before its installer, with no entry of its own: the earlier one
+    const before = failed(`wait-image of install failed: cancelled by user:anna${note}`);
+    expect(installEnd(before, { installs: [earlier] }, null)).toBe('not-installed');
+    expect(installAgainFrom(before, { installs: [earlier] }, 'not-installed')).toBe(earlier);
+    // nothing written by anybody: the person starts afresh
+    const clean = failed('wait-image of install failed: cancelled by user:anna; cleanup: done');
+    expect(installAgainFrom(clean, { installs: [earlier] }, 'not-installed')).toBeUndefined();
+    const refused = failed('run-installer failed: the installer stopped before anything was written to the disks; cleanup: done');
+    const entry = installEntry({ operationID: ID, state: 'Failed', message: refused.message });
+    expect(installAgainFrom(refused, { installs: [entry] }, 'not-installed')).toBeUndefined();
+  });
+
+  it("counts an operation's message as cut by its bytes, as the host controller cuts it after the note", () => {
+    const written = { installs: [installEntry({ operationID: ID, state: 'Failed' })] };
+    const refused = (n: number, c = 'x') =>
+      `run-installer failed: the installer stopped before anything was written to the disks (exit status 2): ${c.repeat(n)}; the server stays in UMP's rescue system; cleanup: done`;
+    const bytes = (m: string) => new TextEncoder().encode(m).length;
+    // longer than a host's entry keeps, far shorter than an operation's message: it says that nothing was written
+    const long = refused(1100);
+    expect([...long].length).toBeGreaterThan(1024);
+    expect(installEnd(failed(long), written, null)).toBe('not-installed');
+    // 4096 bytes less the note's 58: the note would still fit
+    const fits = refused(4038 - bytes(refused(0)));
+    expect(bytes(fits)).toBe(4038);
+    expect(installEnd(failed(fits), written, null)).toBe('not-installed');
+    // one byte more, and the note may have been cut away
+    expect(installEnd(failed(`${fits}x`), written, null)).toBe('half-written');
+    // characters of several bytes count as such
+    const wide = refused(2000, 'ü');
+    expect([...wide].length).toBeLessThan(4038);
+    expect(bytes(wide)).toBeGreaterThan(4038);
+    expect(installEnd(failed(wide), written, null)).toBe('half-written');
+    // the host's entry of the same install is cut at 1024 characters, and cannot tell: the next install stays on the safe side
+    const entry = installEntry({ operationID: ID, state: 'Failed', message: [...long].slice(0, 1024).join('') });
+    expect(writtenBefore({ installs: [entry] }, 'op-2', null)).toBe(true);
+  });
+
+  it('says what the look afterwards found, in words', () => {
+    const kept = installEntry({ operationID: ID, way: 'disks' });
+    const erased = installEntry({ operationID: ID, way: 'erase' });
+    const none = { text: '', missing: [] };
+    expect(afterwardsText(after('Passed'), kept)).toEqual({ text: 'Everything that was to stay is there.', missing: [] });
+    expect(afterwardsText(after('Passed'), erased)).toEqual(none);
+    // ump's sentences, which name what the server has: the page puts each in a <bdi>
+    const missing = ['data/vm1 was to stay, and it is not there', '"backup" on V1G0CCCC was to stay, and it is not there'];
+    expect(afterwardsText(after('Failed', missing), kept)).toEqual({ text: 'Not mounted or not there:', missing });
+    // why nobody could look stands in the message: the new system let nobody in, the look failed, or the decision was removed
+    expect(afterwardsText(after('NotLooked'), kept)).toEqual({ text: 'Nobody could look whether what was to stay is there; the message says why.', missing: [] });
+    expect(afterwardsText(after('NotLooked'), erased)).toEqual(none);
+    expect(afterwardsText(null, kept)).toEqual(none);
+    expect(afterwardsText(after('Passed'), undefined)).toEqual(none);
+  });
+});
+
+describe('why a host takes no install', () => {
+  const state = createMockState();
+  const host = state.hosts.find((h) => h.name === 'robot-main-2345678') as HostDetail;
+  const robot = state.accounts.find((a) => a.name === 'robot-main') as Account;
+  const held = (reason: string) => ({ reason, operationID: 'r1', by: 'user:bob', at: '2026-12-12T10:00:00Z', note: '' });
+  const cloud = { ...robot, type: 'hetzner-cloud' };
+  const cases: { name: string; host?: Partial<HostDetail>; account?: Account; want: RegExp | null }[] = [
+    { name: 'nothing in the way', account: robot, want: null },
+    { name: 'the account not read yet', want: null },
+    { name: 'an operation running', host: { lastOperation: op() }, account: robot, want: /^An operation is running on this host$/ },
+    { name: 'claimed', host: { phase: 'Claimed' }, account: robot, want: /^Never on a claimed host, also not with force$/ },
+    { name: 'missing', host: { phase: 'Missing' }, account: robot, want: /does not list the server/ },
+    { name: 'left alone', host: { phase: 'Held', hold: held('InUse') }, account: robot, want: /^bob left worker-07 alone on 12 Dec(?: 2026)?: it is in use\. Release it first$/ },
+    { name: 'held after an install: installed again', host: { phase: 'Held', hold: held('Install') }, account: robot, want: null },
+    { name: 'details not read', host: { phase: 'Pending', detailsUpdated: null }, account: robot, want: /details are not read yet/ },
+    { name: 'waiting for its acquisition', host: { phase: 'Pending', acquisition: { state: 'waiting', message: '' } }, account: robot, want: /^Acquire it or accept it first/ },
+    { name: 'Pending for its disks alone', host: { phase: 'Pending' }, account: robot, want: null },
+    { name: 'no rescue system', host: { accountCapabilities: ['inventory', 'power'] }, account: robot, want: /no rescue system meshi can start/ },
+    { name: 'a paused account', account: { ...robot, paused: true }, want: /paused/ },
+    { name: 'no SSH key', account: { ...robot, inspection: null }, want: /no SSH key/ },
+    { name: 'Hetzner Cloud', account: cloud, want: /allow the first one/ },
+    { name: 'Hetzner Cloud, allowed', account: { ...cloud, inspection: { ...cloud.inspection!, passwordToNewHostKey: true } }, want: null },
+    { name: 'no IPv4 address', host: { ipv4: '' }, account: robot, want: /no IPv4 address/ },
+  ];
+  for (const c of cases) {
+    it(c.name, () => {
+      const got = installProblem({ ...host, ...c.host }, c.account);
+      if (c.want) expect(got).toMatch(c.want);
+      else expect(got).toBeNull();
+    });
+  }
+});

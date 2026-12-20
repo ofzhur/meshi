@@ -515,6 +515,7 @@ right ask meshi for an [operation](hosts.md#operations):
 | **⋮ → Power off (hard)…** | always | yes, and you type the host's object name |
 | **⋮ → Reset…** | always | yes, and you type the host's object name |
 | **⋮ → Acquire through rescue…** | with `hosts.update` too; off, with the reason, on a claimed host, on a server [left alone](#held-hosts) and where the rescue system would not let meshi in | yes, and you type the host's object name |
+| **⋮ → Install OS…** | with `hosts.install` too; off, with the reason, where the API would refuse the install | a dialog of up to three pages; the last one wants the host's object name typed ([installing a system](#installing-a-system)) |
 
 **Acquire** and **Accept…** are in the [Acquisition
 panel](#the-panels).
@@ -567,7 +568,8 @@ while it cleans up) and its last progress line.
 
 **Cancel…** on the last operation cancels it, for those who may ask for
 its action (`hosts.operate`, and `hosts.update` too for `set-rdns`,
-`accept`, `acquire-rescue` and `hold`, `hosts.install` for `release`).
+`accept`, `acquire-rescue` and `hold`, `hosts.install` for `release`
+and `install`).
 It is there for a request that waits (`Pending`), and for an operation
 of several steps that runs and does not clean up. The dialog says what
 happens: a waiting request is withdrawn and nothing happens at the
@@ -581,6 +583,108 @@ The page follows the operation as it runs, without a reload ([live
 updates](#live-updates)). A refresh, an inspection or an acquisition
 that finishes brings new provider details or hardware facts with it.
 
+### Installing a system
+
+**⋮ → Install OS…** installs an operating system on the server
+([installing from the UI](hosts.md#installing-a-system-from-the-ui)).
+It needs `hosts.operate` and `hosts.install` in the host's namespace.
+The item is off, with the reason under it, while an operation runs,
+on a claimed or a missing host, on a server somebody left alone, where
+the host's details are not read yet or it is not acquired, where the
+provider has no rescue system meshi can start, on a paused account,
+where the account has no SSH key, where a Hetzner Cloud account does
+not trust a rescue system's first host key, and where the server has
+no IPv4 address. A server with data that nobody decided about is not
+a reason: the dialog asks.
+
+The dialog asks about the disks first, then about the system, and
+shows what happens on its last page:
+
+1. **The disks.** Where nobody decided, the dialog shows the choice of
+   the panel **What happens to its disks**, without *Leave this server
+   alone*; **Next** saves the decision. Where somebody decided, it shows
+   the decision, what is gone and what stays, with **Change…**; **Next**
+   takes it as it is. Where the disks look empty, it says `Its disks
+   look empty.` and that meshi checks once more in the rescue system,
+   with **Decide anyway**. Where nobody has looked at the disks, it
+   says so and offers **Decide without looking…**, the panel's choice
+   of what may be on them. A decision that a later look no longer
+   matches, or one older than 30 days, is not taken: the dialog says
+   why and shows the choice again.
+2. **The system.** The profiles meshi offers come first, then the
+   other published ones and your own, as on the [OS profiles](#os-profiles)
+   page. A profile meshi cannot install is off, with the reason. **Host
+   name of the new system** starts as the server's name where that is
+   a host name: letters `a-z`, digits and `-` between the dots, at most
+   253 characters.
+3. **The last page**, such as `Install Debian 13 on ax41-05`. It shows
+   what is gone and what stays, and then **What happens now**: meshi
+   looks at the disks again; the server restarts into a rescue system,
+   and what runs on it stops; there the disks are checked once more,
+   and if anything else would be lost, nothing is written and the old
+   system starts again; the system is installed, and the server starts
+   it. For disks that look empty, the third step says that if they are
+   not empty after all, nothing is written and the server starts as
+   before. For a decision taken without a look, what is gone says what
+   the decision allows, as nobody saw the disks (`whatever is on its
+   disks: nobody looked at them`); where it allows anything, the third
+   step says that nothing on the disks stops the install. Afterwards
+   the server is held until someone releases it.
+   meshi registers the account's key at the ISP if it is not there, and
+   replaces a rescue system someone else armed. Unless the disks look
+   empty, it adds `Stop your databases first: the restart ends them,
+   ready or not.`
+
+The last page wants the host's object name typed (`Type
+robot-main-2345678 to confirm`), also for empty disks. Its button says
+what is erased: **Erase 2 disks and install** with the number of disks
+the decision erases, **Erase the disks and install** for a decision
+taken without a look that allows an old system or anything, and
+**Install** where the disks look empty or a decision taken without a
+look allows blank disks only. A Hetzner Cloud Volume is erased only
+where the decision names it. **Back** goes to the system, and clears
+the typed name. When the decision or the disks changed
+while the dialog was open, a yellow box says so (`anna decided
+something else meanwhile.`), with **Look again**, and the button stays
+off. When the API refuses the install (somebody decided something else,
+the decision was taken back, the server was left alone meanwhile), the
+dialog stays open with the API's sentence and **Look again**, which
+goes back to the disks. Names that come from the server, such as a
+system on the disks, stand in quotes.
+
+While the install runs, the last operation shows where it is, in six
+groups: *looked again*, *rescue system*, *checking the disks*,
+*installing*, *starting* and *looking after*. A line before
+*installing* says `from here on the disks are written`. Before the
+line the strip says `Nothing has been written yet.`, and **Cancel: the
+old system starts again…** stops it: meshi cleans up, the server starts
+its old system again, and the decision about the disks stays. After the
+line it says `Writing since 20:41.` (UTC), and **Cancel…** says `The
+disks are half-written: the server stays in the rescue system until you
+install again or release it.` After an install that wrote and failed,
+the next one says before the line `This install has written nothing
+yet, but an earlier one wrote to the disks.`, and its **Cancel…** that
+the server stays in the rescue system: there is no old system to go
+back to. Its last page says so in the third step too.
+
+When the install ended, the strip says how, with the operation's
+message, and offers the next step:
+
+| How it ended | The strip says | Next step |
+|---|---|---|
+| Nothing was written: the disks were not as decided, something failed before the installer wrote, or the installer stopped before it wrote | `Not installed.` | **Look at it and decide again** where the disks changed, else **Install again…**; after an earlier install that may have half-written the disks, with its system filled in |
+| Writing had begun, and failed: the server waits in the rescue system | `Failed while writing.` | **Install again…**, with the same decision and system filled in; or **Release…** of the held host |
+| The new system is installed, and the server started the old one | `Installed, but the old system started.` | **How to change the start order** ([troubleshooting](troubleshooting.md#the-old-system-started-again)), **Release…** |
+| Installed, and something that was to stay is not mounted or not there | `Installed, but not everything that was to stay is there.`, and what is missing | **Release…** |
+| Installed | `Debian 13 is installed.`, and for a decision that kept something, `Everything that was to stay is there.` | **Release…** |
+
+The strip tells a failure while writing by the message, which then says
+that the disks may be half-written. The buttons need `hosts.operate`
+and `hosts.install`; everybody else reads the end and its message.
+**Install again…** and **Look at it and decide again** are off, with
+the reason beside them, where the menu item would be off. The strip's
+**Release…** is the one of the [held host](#held-hosts).
+
 ### Held hosts
 
 **⋮ → Leave this server alone…** is for a server that is in use: nothing
@@ -590,8 +694,9 @@ is installed on it, whatever else is asked, until somebody releases it
 and **Leave it alone** does it. You type no name: nothing is lost by it.
 
 Below the header, a held host's page then says who holds it and since
-when (`bob, 17 Dec: it is in use`), the reason they gave, and what a hold
-means. Next to it, those with `hosts.operate` and `hosts.install` have
+when (`bob, 17 Dec: it is in use`, or `held after an install` for a
+server an install holds), the reason they gave, and what a hold means:
+a host an install holds can be installed again. Next to it, those with `hosts.operate` and `hosts.install` have
 **Release…**. Its dialog says whose hold it ends and why that person left
 the server alone, what the host is afterwards (`Available`: a cluster may
 claim it; or `Maintenance`, `Pending` or `Missing`, and why), and that
@@ -749,11 +854,21 @@ permission `hosts.install`.
   day meshi first saw the server (UTC). Its pencil opens a dialog with
   the date; **Use first seen** removes yours.
   [Hosts](hosts.md#your-price-and-your-date) has more on both.
+- **Installs**, on a host with one: each install, newest first, with
+  how it went (`installing`, `installed`, `failed`), the profile, the
+  host name and the administrator of the new system, the versions of
+  ump's rescue system and of the image, who asked for it, and its
+  message. After an install that went through, with `hosts.operate`
+  and `hosts.update`, on an account whose provider keeps reverse DNS,
+  and for a fully qualified host name: **Point 203.0.113.10's reverse
+  DNS to web-01.example.com…** opens **Reverse DNS of ...** with that
+  name filled in. It is not there when the entry has the name already.
 - **History**: the host's life, newest first: when it was discovered,
   its phase changes, when it went missing and was listed again, the
   operations people asked for (who, and how they ended, a failure in
-  red with its message), and when it was archived and restored. Ten
-  show; **Show all** shows up to 100.
+  red with its message), the systems installed (`Installed, asked by
+  user:anna`), and when it was archived and restored. Ten show; **Show all**
+  shows up to 100.
 - **Archive**: **Archive…** asks for an optional reason (at most 1024
   characters) and archives the host
   ([archiving a host](hosts.md#archiving-a-host)). When the ISP still
@@ -1046,7 +1161,8 @@ password can do.
 
 The page **OS profiles** (`/profiles`) lists what a server can become
 when its system is installed ([OS profiles](profiles.md)). meshi lists
-and checks profiles; the UI installs none yet, and the API does
+and checks profiles; **⋮ → Install OS…** on a host's page installs one
+([installing a system](#installing-a-system)), and so does the API
 ([installing an operating system](hosts.md#installing-an-operating-system)).
 
 **Published** shows what ump's storage publishes: the name, the system,
@@ -1301,7 +1417,7 @@ everyone is `admin`.
 | | `viewer` | `operator` | `admin` | `user-admin` |
 |---|---|---|---|---|
 | Hosts page | search, filters, sorting; no checkboxes | selection and bulk actions | the same | no hosts (no inventory permission) |
-| A host's page | everything shown, nothing to change | operations, acquiring and accepting, leaving the server alone and releasing it, reverse DNS, maintenance, description, labels, price and date, archive and restore | also **Force it** and delete | none |
+| A host's page | everything shown, nothing to change | operations, acquiring and accepting, deciding about the disks, installing a system, leaving the server alone and releasing it, reverse DNS, maintenance, description, labels, price and date, archive and restore | also **Force it** and delete | none |
 | Archive | the archived hosts | **Restore** | the same | none |
 | Accounts | the cards, with when each account was created | **Sync now** | also add, pause, resume, edit, delete | no accounts |
 | OS profiles | both lists, and every profile's text | the same | also **New profile**, edit, delete | none |

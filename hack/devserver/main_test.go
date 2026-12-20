@@ -507,6 +507,48 @@ func TestSeedHold(t *testing.T) {
 	}
 }
 
+// TestSeedInstall: the host the first sync brings is held for an install
+// whose entry succeeded, so that its disks do not count as half-written;
+// a meshi that stops ends the wait.
+func TestSeedInstall(t *testing.T) {
+	scheme, err := manager.NewScheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	h := &v1alpha1.MeshiHost{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "robot-demo-2345607"},
+		Spec:       v1alpha1.MeshiHostSpec{AccountRef: v1alpha1.LocalReference{Name: robotAccount}, ServerID: "2345607"},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1alpha1.MeshiHost{}).WithObjects(h).Build()
+	if err := seedInstall(ctx, c, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(h), h); err != nil {
+		t.Fatal(err)
+	}
+	if hold := h.Spec.Hold; hold == nil || hold.Reason != v1alpha1.HoldInstall || hold.OperationID != seededInstallID || hold.By != "dev-server" || hold.At == nil {
+		t.Errorf("hold %+v", hold)
+	}
+	in := v1alpha1.LatestInstall(h)
+	if len(h.Status.Installs) != 1 || in.State != v1alpha1.InstallSucceeded || in.OperationID != seededInstallID ||
+		in.Hostname != seededHostname || in.FinishedAt == nil || in.StartedAt == nil || !in.StartedAt.Before(in.FinishedAt) {
+		t.Errorf("installs %+v", h.Status.Installs)
+	}
+	if v1alpha1.HalfWritten(h) || !v1alpha1.RunsInstalledSystem(h) {
+		t.Errorf("half-written %v, runs the installed system %v", v1alpha1.HalfWritten(h), v1alpha1.RunsInstalledSystem(h))
+	}
+	if !strings.Contains(seededHostname, ".") || strings.HasPrefix(seededHostname, "fsn-arm-01") {
+		t.Errorf("the host name %s is not one the host page offers to point the reverse DNS to", seededHostname)
+	}
+
+	stopped := make(chan error, 1)
+	stopped <- errors.New("no port")
+	if err := seedInstall(ctx, fake.NewClientBuilder().WithScheme(scheme).Build(), stopped); err == nil || !strings.Contains(err.Error(), "meshi stopped: no port") {
+		t.Errorf("a meshi that stopped: %v", err)
+	}
+}
+
 // TestSeedDisks: the three hosts have what a recorded look found, in the
 // host's status and in the MeshiHostDisks that belongs to it.
 func TestSeedDisks(t *testing.T) {
@@ -870,6 +912,17 @@ func TestServeAuthAll(t *testing.T) {
 		}
 		if h.Status.Phase != v1alpha1.HostHeld || h.Status.Provider.ServerName != "nbg-backup-01" {
 			return fmt.Errorf("%s is %s", h.Status.Provider.ServerName, h.Status.Phase)
+		}
+		return nil
+	})
+	// The recorded install stays as the host controller reconciles the host.
+	waitFor(t, "the host with an install", time.Minute, func() error {
+		var h v1alpha1.MeshiHost
+		if err := r.client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: installedHost}, &h); err != nil {
+			return err
+		}
+		if h.Status.Phase != v1alpha1.HostHeld || h.Status.Provider.ServerName != "fsn-arm-01" || len(h.Status.Installs) != 1 || v1alpha1.HalfWritten(&h) {
+			return fmt.Errorf("%s is %s with installs %+v", h.Status.Provider.ServerName, h.Status.Phase, h.Status.Installs)
 		}
 		return nil
 	})

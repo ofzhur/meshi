@@ -51,6 +51,9 @@ describe('describeEntry', () => {
     expect(describeEntry(historyEntry({ time: at, type: 'Operation', action: 'power-on', state: 'Succeeded' })).text).toBe(
       'Power on succeeded',
     );
+    expect(
+      describeEntry(historyEntry({ time: at, type: 'Installed', by: 'user:anna', message: 'Debian 13 as web-01.example.com, profile published/debian-13' })),
+    ).toEqual({ text: 'Installed, asked by user:anna', detail: 'Debian 13 as web-01.example.com, profile published/debian-13', failed: false });
   });
 
   it("shows an entry of a later meshi's kind by its type", () => {

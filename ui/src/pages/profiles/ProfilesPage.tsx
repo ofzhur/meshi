@@ -28,7 +28,7 @@ type Open =
 
 /**
  * The OS profiles: those ump's storage publishes, and those of your own,
- * which meshi checks with ump. meshi installs none yet.
+ * which meshi checks with ump. ⋮ → Install OS… on a host's page installs one.
  */
 export function ProfilesPage() {
   const auth = useAuth();
@@ -56,7 +56,8 @@ export function ProfilesPage() {
           </div>
           <p className="max-w-3xl text-xs text-muted">
             What a server becomes when its system is installed: the operating system, the disks, the users and their keys,
-            what runs before the first boot, the firewall. meshi lists and checks profiles; it installs none yet.
+            what runs before the first boot, the firewall. meshi lists and checks profiles; ⋮ → Install OS… on a host&apos;s page
+            installs one.
           </p>
         </div>
         <div className="flex items-center gap-2">

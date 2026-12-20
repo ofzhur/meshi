@@ -19,15 +19,26 @@ import { checkPTRName, firstAddress, isCloudDefaultPTR, ptrOf, sameName } from '
  * Sets the reverse DNS entry of one of a host's addresses at the ISP, or
  * removes it: the operation set-rdns, which needs hosts.update besides
  * hosts.operate. address is the entry's address; null asks for one of
- * the host's IPv6 prefix.
+ * the host's IPv6 prefix. name fills in the name to set; the entry's own
+ * by default.
  */
-export function ReverseDNSDialog({ host, address, onClose }: { host: HostDetail; address: string | null; onClose: () => void }) {
+export function ReverseDNSDialog({
+  host,
+  address,
+  name: initial,
+  onClose,
+}: {
+  host: HostDetail;
+  address: string | null;
+  name?: string;
+  onClose: () => void;
+}) {
   const id = useId();
   const toast = useToast();
   const action = useHostAction();
   const entry = address ? ptrOf(host, address) : undefined;
   const [ip, setIP] = useState(address ?? firstAddress(host.ipv6));
-  const [name, setName] = useState(entry?.name ?? '');
+  const [name, setName] = useState(initial ?? entry?.name ?? '');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [general, setGeneral] = useState<string | null>(null);
   // Hetzner Cloud gives an IPv4 address its default name back when its
