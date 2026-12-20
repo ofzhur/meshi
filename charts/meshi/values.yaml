@@ -81,6 +81,10 @@ ump:
   # URL, `http` or `https`, of ump's storage or of a mirror of it, readable
   # without credentials. Empty: ump's own, `https://ump.zhurko.de/dl`.
   storage: ""
+  # -- The version of ump's rescue image an install loads
+  # (`--ump-rescue-version`), from the storage above. Its installer must run
+  # detached. Empty: the version this meshi was built and tested with.
+  rescueVersion: ""
 
 # -- Further arguments for meshi, such as `--zap-log-level=debug`.
 extraArgs: []

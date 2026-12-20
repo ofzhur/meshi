@@ -217,9 +217,10 @@ func (s *Server) accountAnswer(ctx context.Context, a *v1alpha1.MeshiAccount) (A
 }
 
 // checkKeyInUse refuses a change of an account's SSH key while an
-// acquire-rescue of one of its hosts is requested or under way: the
-// rescue system is armed with that key, and no other gets in. The hosts
-// are read from the cache; a request written at this moment slips
+// acquire-rescue or an install of one of its hosts is requested or under
+// way: the rescue system is armed with that key, and no other gets in;
+// an install gives the new system's administrator its public half. The
+// hosts are read from the cache; a request written at this moment slips
 // through, and its operation then fails and cleans up.
 func (s *Server) checkKeyInUse(ctx context.Context, acct *v1alpha1.MeshiAccount) error {
 	var hosts v1alpha1.MeshiHostList
@@ -227,8 +228,12 @@ func (s *Server) checkKeyInUse(ctx context.Context, acct *v1alpha1.MeshiAccount)
 		return fmt.Errorf("listing the meshihosts of %s: %w", accountRef(acct.Namespace, acct.Name), err)
 	}
 	for i := range hosts.Items {
-		if h := &hosts.Items[i]; h.Spec.AccountRef.Name == acct.Name && stepsUnderWay(h) == v1alpha1.ActionAcquireRescue {
-			return errConflict("%s has acquire-rescue under way on %s; wait for it or cancel it", accountRef(acct.Namespace, acct.Name), h.Name)
+		h := &hosts.Items[i]
+		if h.Spec.AccountRef.Name != acct.Name {
+			continue
+		}
+		if action := stepsUnderWay(h); action == v1alpha1.ActionAcquireRescue || action == v1alpha1.ActionInstall {
+			return errConflict("%s has %s under way on %s; wait for it or cancel it", accountRef(acct.Namespace, acct.Name), action, h.Name)
 		}
 	}
 	return nil
@@ -236,14 +241,17 @@ func (s *Server) checkKeyInUse(ctx context.Context, acct *v1alpha1.MeshiAccount)
 
 // checkAcquisitionAction refuses an acquire of a host whose account has
 // nothing to log in with, an acquire-rescue of a server the ISP does not
-// list or whose rescue system meshi could not get into, and an accept of a
-// host that needs none.
+// list, whose rescue system meshi could not get into, or whose disks an
+// install may have half-written (it ends by starting the server from
+// them), and an accept of a host that needs none.
 func checkAcquisitionAction(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, action string) error {
 	switch {
 	case action == v1alpha1.ActionAcquire && acct.Spec.Inspection == nil:
 		return errInvalid("action: acquire needs inspection settings (a key or a password for SSH) on %s", accountRef(acct.Namespace, acct.Name))
 	case action == v1alpha1.ActionAcquireRescue && v1alpha1.ComputePhase(h) == v1alpha1.HostMissing:
 		return errConflict("%s does not list the server of %s; acquire-rescue needs it listed", accountRef(acct.Namespace, acct.Name), hostRef(h.Namespace, h.Name))
+	case action == v1alpha1.ActionAcquireRescue && v1alpha1.HalfWritten(h):
+		return errConflict("%s", v1alpha1.HalfWrittenRefusal(h, action))
 	case action == v1alpha1.ActionAcquireRescue:
 		if problem := v1alpha1.RescueProblem(h, acct); problem != "" {
 			return errInvalid("action: %s", problem)

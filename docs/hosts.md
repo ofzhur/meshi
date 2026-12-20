@@ -276,8 +276,9 @@ customer rents. Leave such a server alone, and its host is `Held` until
 somebody releases it:
 
 - Nothing is installed on it, whatever else is asked, and no cluster of
-  [step 2](concepts.md#step-2-hosts-for-clusters) claims it. meshi itself
-  installs no operating system yet; the hold is there for what comes.
+  [step 2](concepts.md#step-2-hosts-for-clusters) claims it. An
+  [install](#installing-an-operating-system) is refused, whatever `force`
+  says: release the host first.
 - meshi neither inspects nor acquires it by itself. You still can: both
   only read. An [acquisition through the rescue
   system](#acquiring-through-the-rescue-system) is refused, whatever
@@ -308,6 +309,10 @@ when and why:
 $ kubectl get mhost robot-main-2345678 -o jsonpath='{.status.phase}: {.spec.hold.by}, {.spec.hold.at}: {.spec.hold.note}{"\n"}'
 Held: user:bob, 2026-12-17T10:00:00Z: runs the old shop
 ```
+
+An [install](#installing-an-operating-system) holds its host too, with
+the reason `Install`, from its first step on; after it the host stays
+`Held` until somebody releases it. Such a host can be installed again.
 
 A host that is `Pending`, `Available`, in `Maintenance` or `Missing` can be
 left alone. A claimed host cannot (what is on it is the cluster's), nor
@@ -508,14 +513,15 @@ annotation ([concepts](concepts.md#operations)).
 | `hold` | leaves the server alone, for the reason its `note` gives: the host is `Held` ([held hosts](#held-hosts-and-release)); asks neither the server nor Robot anything | the same | a host that is neither claimed nor held, and the permission `hosts.update` besides `hosts.operate` |
 | `release` | ends the hold of a held host; the server and its disks stay as they are ([releasing a host](#releasing-a-host)); asks neither the server nor Robot anything | the same | a held host, and the permission `hosts.install` besides `hosts.operate` |
 | `set-rdns` | sets, changes or removes the reverse DNS entry of one address with Robot's `/rdns` API, then reads the account's entries again | the `change_dns_ptr` action; removing the entry of an IPv4 address gives it Hetzner Cloud's default name again | the `rdns` capability, the parameters `ip` and `name`, and the permission `hosts.update` besides `hosts.operate` ([reverse DNS](#reverse-dns)) |
+| `install` | arms Robot's rescue system with the account's SSH key, restarts the server into it, starts ump's rescue system there, compares the disks with the decision about them once more, writes a new system from an [OS profile](profiles.md) to the disks the decision names, and starts it ([installing an operating system](#installing-an-operating-system)) | the same with Hetzner Cloud's rescue system | the `rescue` and `power` capabilities, an SSH key on the account, on Hetzner Cloud its `passwordToNewHostKey` too, an IPv4 address, a host that is listed, not claimed and not left alone, the parameters `profile` and `hostname`, the host's name to confirm, and the permission `hosts.install` besides `hosts.operate` |
 
 Both Hetzner providers have the `describe`, `power`, `rescue` and
 `rdns` capabilities (see the account's `status.capabilities`). A
 [Hetzner Cloud token](accounts.md#create-an-api-token) needs Read &
-Write permission for the power actions, `acquire-rescue` and
+Write permission for the power actions, `acquire-rescue`, `install` and
 `set-rdns`; with a Read token the account lists and refreshes, power
 actions and `set-rdns` fail with Hetzner's message, and
-`acquire-rescue` fails with one of meshi's that says so.
+`acquire-rescue` and `install` fail with one of meshi's that says so.
 
 Robot accepts a power action and returns, and the server then takes its
 time; on Hetzner Cloud meshi follows the action until Hetzner reports it
@@ -526,8 +532,9 @@ a Robot server has not changed yet, the next sync shows where it ended.
 `release` change nothing but meshi's own record. Power actions act on
 the server whatever runs on it: `power-off-hard` and `reset` do not let
 the operating system shut down. `acquire-rescue` resets the server twice
-and writes nothing on its disks. `set-rdns` changes one entry at the
-ISP and nothing on the server.
+and writes nothing on its disks. `install` resets it twice as well, and
+writes to the disks its decision names. `set-rdns` changes one entry at
+the ISP and nothing on the server.
 
 ### When an operation is refused
 
@@ -535,36 +542,41 @@ The API refuses a request at once:
 
 | Answer | When |
 |---|---|
-| `403` | the caller lacks `hosts.operate` in the host's namespace, `hosts.update` for `set-rdns`, `accept`, `acquire-rescue` and `hold`, `hosts.install` for `release` and for an `inspect` with `folders`, or `hosts.force` for a request with `force`; the answer names the permission and the namespace |
+| `403` | the caller lacks `hosts.operate` in the host's namespace, `hosts.update` for `set-rdns`, `accept`, `acquire-rescue` and `hold`, `hosts.install` for `install`, `release` and an `inspect` with `folders`, or `hosts.force` for a request with `force`; the answer names the permission and the namespace |
 | `404` | the caller may not read the host's namespace: the host is not found, as if it did not exist |
 | `409` | the host has a request that is not done yet (its annotation is there) |
 | `409` | the host cleans up after an operation of several steps that was cancelled (its request is gone) (`... is cleaning up after <action>; wait for it`) |
-| `409` | a power action on a `Claimed` host without `force`; `acquire-rescue` on a `Claimed` host, with `force` too |
-| `409` | `acquire-rescue` on a `Missing` host |
+| `409` | a power action on a `Claimed` host without `force`; `acquire-rescue` and `install` on a `Claimed` host, with `force` too |
+| `409` | `acquire-rescue` on a `Missing` host; `install` on one the account does not list (`meshiaccount default/robot-main does not list the server of worker-07; install needs it listed`) |
 | `409` | the host's account is paused, or does not exist; not for `hold` and `release` |
 | `409` | `accept` on a host that neither waits for its acquisition, nor failed it, nor is ruled out (`... needs no accept: it is acquired`) |
 | `409` | `hold` on a claimed host (`... is claimed by ...: what is on it is the cluster's`) or one that is held already (`bob left worker-07 alone on 17 Dec: it is in use`) |
-| `409` | `acquire-rescue` on a host that somebody left alone (`bob left worker-07 alone on 17 Dec: it is in use. Release it first`), with `force` too |
+| `409` | `acquire-rescue` or `install` on a host that somebody left alone (`bob left worker-07 alone on 17 Dec: it is in use. Release it first`), with `force` too |
+| `409` | `install` on a `Pending` host for another reason than its disks (`worker-07 is Pending: acquire or accept it first`), or one whose details nobody has read yet |
+| `409` | `install` where the [decision about the disks](#what-happens-to-a-servers-disks) does not let it: nobody decided about a server with data (`worker-07 has data, and nobody decided what happens to it`), the request names no decision and there is one (`anna decided about worker-07 2 minutes ago: install with that decision`), or another one than there is (`anna decided something else about worker-07 2 minutes ago`), the decision was taken back, it no longer holds (the condition's message, as for `Changed` and `RunOut`), or another install has taken it |
 | `409` | `release` on a host that is not held (`... is not held`, and who released it last) |
 | `409` | `release` with `disks=free` on a host whose disks nobody looked at (`nobody has looked at the disks of worker-07: look at it first, or release it with disks=ask`), or whose disks cannot all be erased |
 | `409` | `hold` or `release` while an operation is requested or under way (`an operation is under way on worker-07: cancel it or wait for it`, and which, asked for by whom) |
-| `422` | an action that is not one of the thirteen |
-| `422` | `acquire-rescue` without the host's name in `confirm` (`confirm: type the host's name to confirm (robot-main-2345678)`), and `release` with `disks=free` without it where something known is lost |
-| `422` | `params` the action does not take: any for an action other than `set-rdns`, `accept`, `hold`, `release` and `inspect`, or another name than theirs; a `set-rdns` without both `ip` and `name`, an `accept` without a `note`; a `release` whose `disks` is neither `ask` nor `free`, an `inspect` whose `folders` is not `true` |
+| `422` | an action that is not one of the fourteen |
+| `422` | `acquire-rescue` and `install` without the host's name in `confirm` (`confirm: type the host's name to confirm (robot-main-2345678)`), and `release` with `disks=free` without it where something known is lost |
+| `422` | `params` the action does not take: any for an action other than `set-rdns`, `accept`, `hold`, `release`, `inspect` and `install`, or another name than theirs; a `set-rdns` without both `ip` and `name`, an `accept` without a `note`; a `release` whose `disks` is neither `ask` nor `free`, an `inspect` whose `folders` is not `true`; an `install` without `profile` or `hostname`, with a `hostname` that is none, a `profileSource` other than `published` and `own`, or a `decision` that is no hash |
+| `422` | an `install` whose profile cannot be installed on the host: one the storage does not publish, or the namespace does not have, one that does not resolve, one for another architecture than the server's, or one ump's installer does not cover (the profile's reason, as the [list of profiles](profiles.md#whether-a-profile-can-be-installed) shows it) |
 | `422` | an `accept` or a `hold` whose `note` is longer than 256 bytes, or has control characters |
 | `422` | a `set-rdns` whose `ip` is not one of the host's public addresses, or whose `name` is no host name |
 | `422` | `inspect` or `acquire` on a host whose account has no inspection settings |
-| `422` | `acquire-rescue` on a host without an IPv4 address, of an account without an SSH key, or of a Hetzner Cloud account without `passwordToNewHostKey` |
+| `422` | `acquire-rescue` or `install` on a host without an IPv4 address, of an account without an SSH key, or of a Hetzner Cloud account without `passwordToNewHostKey` |
 | `422` | an action whose capability the account's provider lacks (`describe` for `refresh`, `power` for the power actions, `rescue` and `power` for `acquire-rescue`, `rdns` for `set-rdns`); checked once the account has synced and reported its capabilities |
 
 A request written with kubectl skips these checks, and meshi's
 permissions too: whoever may patch the host in Kubernetes may ask for
-any action, `set-rdns` and `acquire-rescue` included, the latter without
-the name to confirm. The host controller checks the request itself (the
-action, its parameters, the address, the capability, for
-`acquire-rescue` also that nobody claimed the host or left it alone, and
-what its account needs), and a request it refuses ends as `Failed` with
-a message saying why. The exception is a paused account: there the
+any action, `set-rdns`, `acquire-rescue` and `install` included, the
+latter two without the name to confirm. The host controller checks the
+request itself (the action, its parameters, the address, the capability,
+for `acquire-rescue` and `install` also that nobody claimed the host or
+left it alone, and what its account needs; for `install` the decision
+about the disks and the profile, and the disks again right before the
+first write), and a request it refuses ends as `Failed` with a message
+saying why. The exception is a paused account: there the
 request waits as `Pending`, with a message saying so, and runs once you
 resume the account; a `hold` or a `release` runs at once. An `inspect`
 or `acquire` of a host without an IPv4 address passes the API and fails
@@ -595,7 +607,9 @@ the selected hosts. `acquire` and `accept` are in the page's
 **Acquisition** panel ([acquisition](#acquisition)), `hold` in the menu
 behind the three dots, and `release` next to who holds the host ([held
 hosts](#held-hosts-and-release)). `acquire-rescue` is in the same menu
-as `hold`, and asks for the host's name. The reverse DNS entries are
+as `hold`, and asks for the host's name. `install` is not in the UI
+yet: ask for it with the API or an annotation ([installing an operating
+system](#installing-an-operating-system)). The reverse DNS entries are
 edited next to the addresses in the **Server** panel ([reverse
 DNS](#reverse-dns)); the hosts table does not set them. When the API
 refuses a power action, its dialog stays open with the reason; on a
@@ -640,11 +654,11 @@ Write the request yourself as the value of the annotation. Its fields:
 | Field | Required | Value |
 |---|---|---|
 | `id` | yes | a new ID for every request; the API uses 16 random hexadecimal digits |
-| `action` | yes | `refresh`, `inspect`, `acquire`, `acquire-rescue`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset`, `set-rdns`, `hold` or `release` |
+| `action` | yes | `refresh`, `inspect`, `acquire`, `acquire-rescue`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset`, `set-rdns`, `install`, `hold` or `release` |
 | `requestedBy` | no | who asked, free text; it shows in `status.lastOperation`. The API writes the principal's name here (`token:admin`, `user:alice`); a name of your own, such as `kubectl:alice`, keeps the two apart |
 | `requestedAt` | no, but give it | when, in RFC 3339 (`2026-12-12T10:01:00Z`); it shows in `status.lastOperation` |
 | `force` | no | `true` lets a power action through on a `Claimed` host |
-| `params` | for `set-rdns` and `accept`; `hold`, `release` and `inspect` may have them | the action's parameters, an object of strings: `{"ip": "192.0.2.17", "name": "mail.example.com"}`, where `name` `""` removes the entry; `{"note": "one drive is known to be missing"}`, also for `hold`; `{"disks": "free"}` or `{"disks": "ask"}` for `release`; `{"folders": "true"}` for `inspect`. Other actions take none. A `release` with `disks` `free` written here frees the disks without the host's name that the API asks for. Never put a secret here: anyone who reads the host reads them, and the API's audit log records those it gets |
+| `params` | for `set-rdns`, `accept` and `install`; `hold`, `release` and `inspect` may have them | the action's parameters, an object of strings: `{"ip": "192.0.2.17", "name": "mail.example.com"}`, where `name` `""` removes the entry; `{"note": "one drive is known to be missing"}`, also for `hold`; `{"disks": "free"}` or `{"disks": "ask"}` for `release`; `{"folders": "true"}` for `inspect`; `{"profile": "debian-13", "hostname": "web-01.example.com", "decision": "5a0c…"}` for `install`. Other actions take none. A `release` with `disks` `free` written here frees the disks without the host's name that the API asks for, and an `install` written here runs without it. Never put a secret here: anyone who reads the host reads them, and the API's audit log records those it gets |
 
 Ready to paste; set the host, the action and your note in the first
 lines:
@@ -685,11 +699,12 @@ not sent a second time, since the first may have reached the ISP. A
 lost its connection to the API server while the reboot ran, after it may
 have reached the provider; check the server and ask again if it is still
 needed`. An
-`acquire-rescue` goes on at the step it was at and looks at the server
-first. It never arms the rescue system or resets the server into it a
-second time where the first may have gone out. The reset back to the
-disks is sent again only when the server shows that the first did
-nothing.
+`acquire-rescue` or `install` goes on at the step it was at and looks at
+the server first. It never arms the rescue system or resets the server
+into it a second time where the first may have gone out. The reset back
+to the disks is sent again only when the server shows that the first did
+nothing, and an installer that was started is followed, never started
+again.
 
 To annotate hosts you need `patch` on `meshihosts` in their namespace;
 [security](security.md#what-rights-on-meshis-objects-mean) has the RBAC.
@@ -709,8 +724,8 @@ To annotate hosts you need `patch` on `meshihosts` in their namespace;
 | `progress` | for an operation of several steps, while it runs: its last progress line, such as how far a copy got, or why a step waits |
 | `cleanup` | while an operation of several steps cleans up: why (`Failed`, `TimedOut`, `Cancelled`, `Archived`, `Interrupted`), how its forward steps ended, and the cleanup's steps |
 
-`acquire-rescue` is the action with several steps; every other has
-one. An operation of several steps stays `Running` from its first step
+`acquire-rescue` and `install` are the actions with several steps;
+every other has one. An operation of several steps stays `Running` from its first step
 to its end, through its cleanup. The API adds `stepIndex` and
 `stepCount`, and the UI shows where it is (`step 2 of 5: enter-rescue`,
 `cleaning up, 1 of 2: leave-rescue`) and its progress.
@@ -821,7 +836,7 @@ cleanup ended.
 
 Cancelling through the UI or the API needs `hosts.operate`, and the
 action's own permission: `hosts.update` for `set-rdns`, `accept`,
-`acquire-rescue` and `hold`, `hosts.install` for `release`. It does not
+`acquire-rescue` and `hold`, `hosts.install` for `install` and `release`. It does not
 need `hosts.force`, also for a request that had `force`. The `api.write`
 audit event has the operation's `id` and `action`. Removing the
 annotation with kubectl bypasses meshi's authorization: whoever may
@@ -1177,9 +1192,10 @@ that fails first leaves it as not looked at.
 A server with anything on its disks waits for a person. The person sees
 what is there and chooses what may happen to it; the choice is stored as
 the server's **decision**, a list of what may be lost and what must
-stay. A decision starts nothing: meshi installs no operating system yet,
-and the decision is there for what comes. Nothing is erased because of
-it, and no answer of the API about the disks erases anything either.
+stay. A decision starts nothing: it is what an
+[install](#installing-an-operating-system) that a person asks for may
+do. Nothing is erased because of it alone, and no answer of the API
+about the disks erases anything either.
 
 ### Deciding in the UI
 
@@ -1253,6 +1269,12 @@ A decision is checked against every later look at the server
   save the same choice.
 - **Taken back.** *Take back*, or a `DELETE` of the API, removes it; the
   history gets `DisksDecisionRemoved`.
+- **Used.** An install that reached its step `take-decision` marks the
+  decision as used (`usedBy`). From then on the API neither takes it
+  back nor replaces it (`409`, `an installation is under way on
+  worker-07: cancel it first`) until the install ended. An install that
+  went through removes it once it looked at the new system: it was for
+  that install.
 
 A decision belongs to the machine it was made for. It is in the spec of
 the `MeshiHostDisks`, so an archived host keeps it, and a backup that
@@ -1378,6 +1400,180 @@ object's ([security](security.md#deciding-about-the-disks)). A decision
 that meshi cannot read counts as none: the condition says `Undecided`,
 with the reason.
 
+## Installing an operating system
+
+`install` puts a new operating system on a server, from an [OS
+profile](profiles.md): one that ump publishes, or one of your own. It
+writes to the disks that the [decision about
+them](#what-happens-to-a-servers-disks) names, and to no others. A
+server with anything on its disks is refused without a decision; one
+whose disks look empty needs none. **It restarts the server twice, with
+a hard reset, and whatever runs on it stops**: stop your databases and
+whatever else writes first. meshi never does this by itself: somebody
+asks for it, for one host, with the host's name.
+
+The UI does not offer it yet. With the API, give the profile, the new
+system's hostname, the `hash` of the decision you saw (`decision.hash`
+of `GET .../disks`) and the host's object name as `confirm`:
+
+```console
+$ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"action": "install", "params": {"profile": "debian-13", "hostname": "web-01.example.com", "decision": "5a0c…"}, "confirm": "robot-main-2345678"}' \
+    "$API/hosts/default/robot-main-2345678/actions" | jq .operation.state
+"Pending"
+```
+
+- `profile` is the name of a published profile, or, with
+  `"profileSource": "own"`, of a `MeshiOSProfile` in the host's
+  namespace ([OS profiles](profiles.md)). The API refuses one that it
+  [cannot install](profiles.md#whether-a-profile-can-be-installed) on
+  this server.
+- `hostname` is the new system's: lower-case letters, digits and
+  hyphens, labels of at most 63 characters joined by dots, at most 253
+  in all.
+- `decision` is left out only for a server whose disks look empty and
+  that nobody decided about. meshi then decides in your name to write
+  only to blank disks, and checks that in the rescue system.
+
+It needs `hosts.operate` and `hosts.install` (`operator` and `admin` have
+both). The account needs an SSH key: the rescue system is armed with it,
+and the new system's administrator gets its public half. A Hetzner Cloud
+account needs `passwordToNewHostKey` too, as for [acquiring through the
+rescue system](#acquiring-through-the-rescue-system). It does not run on a
+claimed host, on one somebody left alone, on one the account does not
+list, or on one that is `Pending` for another reason than its disks
+([when an operation is refused](#when-an-operation-is-refused)).
+
+The server fetches ump's rescue system and the image from ump's storage
+([the storage](profiles.md#the-storage)): it must reach it over the
+network, and a Robot firewall must let the answers in. What Robot says
+of the server's firewall before the restart shows in the operation's
+progress, and in its message when the server could not fetch from the
+storage.
+
+### Its steps
+
+| Step | What it does | When it fails, or is cancelled |
+|---|---|---|
+| `hold` | holds the host, with the reason `Install`: no cluster claims it from here on | nothing happened |
+| `check` | reads the account's key, the profile and the decision about the disks as they are stored now, and asks ump's storage whether its installer is of a version that can do this. A storage that does not answer is asked again after a minute, three times | the hold goes |
+| `look` | logs in to the system that runs, as an `inspect` does, and compares its disks with the decision (the first look) | the hold goes; the server was not restarted |
+| `enter-provider-rescue` | [registers the account's public key at the ISP](accounts.md#the-key-at-the-isp) where it is not there yet, arms the ISP's rescue system with it, and resets the server into it (a server that is off is switched on) | the rescue system is disarmed, the server starts from its disks again or is switched off again, and the hold goes |
+| `load-image` | starts ump's rescue system, of the version `--ump-rescue-version` names, from the ISP's. meshi does this for one server at a time; other installs wait here | as above |
+| `wait-image` | waits until ump's rescue system answers with the host key it was started with | as above |
+| `check-disks` | looks at the disks there and compares them with the decision once more (the second look) | as above |
+| `take-decision` | marks the decision as used by this install (`usedBy`) and records in `status.written` of the `MeshiHostDisks` which disks it writes to. From here on the decision cannot be taken back | as above |
+| `run-installer` | writes the new system: ump's installer runs in its rescue system, and meshi follows it. `status.installs` of the host gets the install's entry before it starts | before the installer began to write: as above. After: the server stays in ump's rescue system, and the host stays held |
+| `boot-from-disks`, `reboot`, `verify` | starts the server from its disks and waits until the new system lets its administrator in; records the new system's host key | the server stays as it is, and the host stays held |
+| `look-after` | logs in to the new system and checks that what the decision keeps is there | the install has succeeded all the same; the message says what is missing, or that nobody could look. Cancelled here, or at the deadline, the operation fails, and the install's entry still says that the system is installed |
+
+An install takes some minutes, on dedicated hardware longer than on a
+cloud server; after 90 minutes meshi gives up and cleans up. The
+operation's progress shows the installer's lines as it writes. The steps
+are those of ump's installation library, which meshi runs; [cancelling
+it](#cancelling-an-operation) works as for every operation of several
+steps.
+
+### The two looks
+
+The disks are looked at twice before anything is written:
+
+- **Before the restart** (`look`), in the system that runs. Anything
+  there that the decision does not cover ends the install before the
+  server is restarted: `Nothing was written and robot-main-2345678 was
+  not restarted. Since anna decided: "data/mail" (40 GB) is new`. Where
+  meshi cannot log in, the server is off, or the user is not `root`,
+  it goes on: the second look counts.
+- **Right before the first write** (`check-disks`), in ump's rescue
+  system, with ump's rules. Any difference ends the install with nothing
+  written, and the server starts its old system again: `Nothing was
+  written. robot-main-2345678 starts its old system again. Since anna
+  decided: …`. The look and its comparison are stored in the
+  `MeshiHostDisks` (`status.survey`, `status.lastCheck`) before the
+  install goes on or ends, and the condition `DisksFree` says `Changed`.
+
+Some things only the second look finds: what is on a server that lets
+nobody in, a disk replaced since, another machine behind the same
+address, and a disk layout of the profile that does not fit the disks.
+Each of them costs two restarts and writes nothing. An install waits for
+nobody: after a difference, look at the server, decide again, and ask
+again.
+
+With the way `erase`, the provider's volumes, such as a Hetzner Cloud
+Volume, are written to only where the decision names them, and USB and
+read-only disks never.
+
+### How it ends
+
+| End | What it leaves | Its message, for example |
+|---|---|---|
+| it went through | the new system runs, and the host is `Held` until somebody [releases](#releasing-a-host) it. The decision it used is gone, and `status.afterwards` of the `MeshiHostDisks` says `Passed` | `Debian GNU/Linux 13 is installed as web-01.example.com. Held until someone releases it` |
+| it went through, and something that was to stay is not there | the same, and `status.afterwards` says `Failed` with what is missing | `Installed, but not mounted or not there: "data/vm1"` |
+| stopped before the restart | the server as it was; no hold, or the one there was before | `Nothing was written and robot-main-2345678 was not restarted. Since anna decided: …` |
+| stopped in the rescue system, before the first write | the server back on its old system, or off again; no hold, or the one before | `Nothing was written. robot-main-2345678 starts its old system again. Since anna decided: …` |
+| the installer refused before it wrote | the same | `run-installer of install failed: refused on the server: the installer stopped before anything was written to the disks (exit status 2): install.sh: …; nothing was written: robot-main-2345678 starts its old system again; cleanup: done` |
+| failed while writing | the server in ump's rescue system, the host held, the decision still used by this install | `Writing had begun: the image could not be fetched to its end. The old system is gone. It waits in the rescue system; cleanup: done; the disks may be half-written: install again, or release` |
+| the server started its old system after writing | that system runs, and the host stays held | `The new system is installed, but robot-main-2345678 started the old one from S675NX0T123456. Nothing is lost` |
+
+meshi never starts a server from disks it may have written half: after
+the installer began, a failure leaves the server in ump's rescue system,
+which runs from memory until the next restart. The old system's message
+names the disk it started from, by its serial number, where that disk
+was not written to.
+
+### Installing again
+
+A host held with the reason `Install` can be installed again, with a
+decision about what is on its disks now. After an install that failed
+while writing, the same decision counts again, without a new question,
+and with what the first install wrote to: ask for `install` once more,
+with the same `decision`. The server is reset into the ISP's rescue
+system again for it, which ends the ump rescue system that waits. Or [release](#releasing-a-host) the host and decide anew; the disks
+stay as they are.
+
+What the first install wrote counts only as it left it: a disk whose
+partition table has another GUID than the install gave it, or a system
+that starts from it, is a difference like any other. After a server was
+repaired by hand, decide again.
+
+Only an install that did not go through leaves half-written disks. One
+whose new system answered, and which was cancelled or ran out of time
+while it looked at the disks afterwards, leaves its decision and what it
+wrote behind; an install with that decision compares the disks with it
+like any other. The new system on them is a difference: nothing is
+written, and the server runs, or is switched off, as before. Decide
+again.
+
+An install again that ends before its own installer writes (it is
+cancelled, its rescue system is refused, the disks differ) never starts
+the server from the half-written disks either. It disarms the rescue
+system and leaves the server where it is, in a rescue system; the host
+stays held for the first install, which keeps the decision and what it
+wrote to. Its message adds `the disks may be half-written: install
+again, or release`; where the disks differ, it says `Nothing was
+written. robot-main-2345678 stays in ump's rescue system. Since anna
+decided: …`.
+
+### What meshi records
+
+`status.installs` of the host keeps the last 10 installs that reached
+the installer: the profile, the hostname, the system, the administrator,
+the versions of ump's rescue system and of the image, the decision's way
+and hash, who asked, when, and how it ended
+([HostInstall](reference.md#hostinstall)). The history gets an entry
+`Installed` with the system, the hostname, the profile and the new host
+key. The operation's event in the audit log carries the decision's hash
+and way, and how many things were lost and how much they held.
+
+### Logging in to an installed server
+
+meshi logs in to a system it installed as the profile's administrator
+(`ump` for the published profiles), on port 22, with the account's key
+only; the account's port, user and password are for other servers. A
+`look`, an `inspect` and an `acquire` do the same. When the account's key
+changes, put its new public key on the installed servers yourself: meshi
+writes it to none.
+
 ## Acquisition
 
 With an account's [acquisition](accounts.md#acquisition) on, meshi
@@ -1484,7 +1680,10 @@ $ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: applicatio
 It needs `hosts.operate` and `hosts.update` (`operator` has both). It
 does not run on a claimed host or on a server [somebody left
 alone](#held-hosts-and-release), whatever `force` says, nor on one the
-account does not list. The account needs an SSH key, as the rescue
+account does not list. Nor does it run on a host held for an install
+that did not go through: its disks may be half-written, and
+`acquire-rescue` ends by starting the server from them ([installing
+again](#installing-again)). The account needs an SSH key, as the rescue
 system is armed with it. A Hetzner Cloud account also needs
 `passwordToNewHostKey`: Hetzner Cloud does not say which host key its
 rescue system has, and the setting has meshi trust the first one it
@@ -1689,7 +1888,9 @@ archived and restored. A hold and a release are operations people asked
 for, with who and why. An acquisition leaves an entry whoever asked for
 it. meshi's own successful refreshes and inspections leave none, and of
 meshi's own operations that fail only the first of a run of failures of
-the same action does. An accept's entry has its note. It keeps the last
+the same action does. An accept's entry has its note. An install that
+went through adds an entry `Installed`: the system, the hostname, the
+profile and the new host key. It keeps the last
 100 entries, and only meshi's controllers write it. The host's page
 shows it, newest first:
 
@@ -1735,7 +1936,7 @@ while one of them is claimed or held.
 ## See also
 
 - [ISP accounts](accounts.md): credentials, syncs, SSH inspection.
-- [OS profiles](profiles.md): what a server is to become when its system
-  is installed. meshi installs none yet.
+- [OS profiles](profiles.md): what a server becomes when its system is
+  installed.
 - [Web UI](ui.md): the hosts page and a host's page.
 - [Troubleshooting](troubleshooting.md): hosts, operations, inspections.

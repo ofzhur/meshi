@@ -114,11 +114,28 @@ type actionCode struct {
 	// need no cleanup, and a step may end the cleanup of the steps
 	// before it. Called once; an empty list ends the operation at once.
 	cleanup func(op *v1alpha1.OperationStatus) []string
+	// ends, when set, is what the action adds to the end of its
+	// operations.
+	ends *actionEnds
 }
 
-// stepsTable is the code of every action. acquire-rescue has several
-// steps; every other action has its one step, named after it, which runs
-// in one go.
+// actionEnds is what an action adds to the end of its operations, each
+// from the record as it is when the operation ends (its checkpoint still
+// in it).
+type actionEnds struct {
+	// note says what the end leaves that a person must know; "" for
+	// nothing. A failed operation's message ends with it.
+	note func(op *v1alpha1.OperationStatus) string
+	// record writes the action's own record of the end, in the write of
+	// the end, with op's state and message set.
+	record func(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus, now time.Time)
+	// audit are details the operation's audit event adds.
+	audit func(op *v1alpha1.OperationStatus) map[string]string
+}
+
+// stepsTable is the code of every action. acquire-rescue and install
+// have several steps; every other action has its one step, named after it,
+// which runs in one go.
 var stepsTable = map[string]actionCode{
 	v1alpha1.ActionRefresh:      oneStepCode(v1alpha1.ActionRefresh, resumeRepeat, (*HostReconciler).runRefresh),
 	v1alpha1.ActionInspect:      oneStepCode(v1alpha1.ActionInspect, resumeRepeat, (*HostReconciler).runInspect),
@@ -135,6 +152,7 @@ var stepsTable = map[string]actionCode{
 	v1alpha1.ActionRelease: oneStepCode(v1alpha1.ActionRelease, resumeRepeat, (*HostReconciler).runRelease),
 
 	v1alpha1.ActionAcquireRescue: acquireRescueCode,
+	v1alpha1.ActionInstall:       installCode,
 }
 
 // oneStepCode is the code of an action of one step, named after it.
@@ -193,6 +211,11 @@ type stepRun struct {
 	// resumed says that the step's start was recorded before this run
 	// and no reconcile saw it end (a restart, a look again, an error).
 	resumed bool
+	// guard, when set, refuses the records of a forward step on a fresh
+	// copy of the host that the operation must not go on with (an install
+	// whose hold was removed): the record writes nothing and returns its
+	// error, and the step stops before its side effect.
+	guard func(h *v1alpha1.MeshiHost) error
 }
 
 // op is the operation's record as the step last read or wrote it.
@@ -240,9 +263,16 @@ func (s *stepRun) provider(ctx context.Context) (*ispclient.Account, error) {
 // one there), locked to a fresh copy of the host. It gives up, and the
 // step must stop before its side effect, when that copy no longer has
 // this operation at this step or, for a forward step, when its request
-// is gone or replaced or the host is archived (errGaveUp); a checkpoint
-// larger than MaxCheckpoint is refused (checkpointError).
+// is gone or replaced or the host is archived (errGaveUp), and when guard
+// refuses it; a checkpoint larger than MaxCheckpoint is refused
+// (checkpointError).
 func (s *stepRun) record(ctx context.Context, checkpoint, progress string) error {
+	return s.recordWith(ctx, checkpoint, progress, nil)
+}
+
+// recordWith is record, with also applied to the host's status in the
+// same write.
+func (s *stepRun) recordWith(ctx context.Context, checkpoint, progress string, also func(h *v1alpha1.MeshiHost)) error {
 	if len(checkpoint) > MaxCheckpoint {
 		return &checkpointError{step: s.step}
 	}
@@ -257,14 +287,20 @@ func (s *stepRun) record(ctx context.Context, checkpoint, progress string) error
 	s.host = fresh
 	now := metav1.NewTime(r.now())
 	gaveUp := false
+	var refused error
 	// The write is on a copy: one that fails changes it all the same, and
 	// what the cleanup undoes is read from the record the API server has.
 	written := fresh.DeepCopy()
 	err = patchStatus(ctx, r.patcher(), written, func(h *v1alpha1.MeshiHost) {
 		op := h.Status.LastOperation
-		gaveUp = !s.same(h)
+		gaveUp, refused = !s.same(h), nil
 		if gaveUp {
 			return
+		}
+		if s.guard != nil && !s.cleaning {
+			if refused = s.guard(h); refused != nil {
+				return
+			}
 		}
 		if op.StepStartedAt == nil {
 			op.StepStartedAt = now.DeepCopy()
@@ -275,6 +311,9 @@ func (s *stepRun) record(ctx context.Context, checkpoint, progress string) error
 		op.Checkpoint = checkpoint
 		if progress != "" {
 			op.Progress = cutProgress(progress)
+		}
+		if also != nil {
+			also(h)
 		}
 	})
 	switch {
@@ -287,7 +326,7 @@ func (s *stepRun) record(ctx context.Context, checkpoint, progress string) error
 	if gaveUp {
 		return errGaveUp
 	}
-	return nil
+	return refused
 }
 
 // progress writes the progress line while the step runs, so that a person

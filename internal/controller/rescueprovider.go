@@ -34,6 +34,8 @@ var (
 	_ provider.Power                 = (*rescueProvider)(nil)
 	_ provider.RescueHostKeyReporter = (*rescueProvider)(nil)
 	_ provider.KeylessRescue         = (*rescueProvider)(nil)
+	_ provider.Preflight             = (*rescueProvider)(nil)
+	_ provider.DiskBooter            = (*diskBootingProvider)(nil)
 )
 
 // newRescueProvider wraps an account's provider; an error for one that
@@ -118,4 +120,42 @@ func (p *rescueProvider) PowerOn(ctx context.Context, m provider.Machine) error 
 
 func (p *rescueProvider) PowerOff(ctx context.Context, m provider.Machine, hard bool) error {
 	return p.account.Do(ctx, func(ctx context.Context) error { return p.power.PowerOff(ctx, m, hard) })
+}
+
+// Preflight says what of the provider's settings stands in the way of an
+// install (install.Warnings); nothing for a provider that does not say.
+func (p *rescueProvider) Preflight(ctx context.Context, m provider.Machine) ([]string, error) {
+	pf, ok := p.account.Provider.(provider.Preflight)
+	if !ok {
+		return nil, nil
+	}
+	var warnings []string
+	err := p.account.Do(ctx, func(ctx context.Context) error {
+		var err error
+		warnings, err = pf.Preflight(ctx, m)
+		return err
+	})
+	return warnings, err
+}
+
+// forInstall is the provider as an install takes it: one that boots its
+// own kernel by default is switched to the disks after the installer
+// (provider.DiskBooter), which ump's library asks of a provider only where
+// it can.
+func (p *rescueProvider) forInstall() provider.Provider {
+	if b, ok := p.account.Provider.(provider.DiskBooter); ok {
+		return &diskBootingProvider{rescueProvider: p, booter: b}
+	}
+	return p
+}
+
+// diskBootingProvider is the wrapper of a provider that can switch a
+// server to start from its disks.
+type diskBootingProvider struct {
+	*rescueProvider
+	booter provider.DiskBooter
+}
+
+func (p *diskBootingProvider) BootFromDisk(ctx context.Context, m provider.Machine) error {
+	return p.account.Do(ctx, func(ctx context.Context) error { return p.booter.BootFromDisk(ctx, m) })
 }

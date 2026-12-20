@@ -69,6 +69,8 @@ type directHost struct {
 	// connects to servers with; nil: the suite's client, a net.Dialer.
 	c    client.Client
 	dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// options changes the host controller's options, where it is set.
+	options func(*Options)
 }
 
 // stepsHost creates an account of an empty fake Robot and a host of it,
@@ -121,10 +123,11 @@ func (d *directHost) restart() {
 	if c == nil {
 		c = d.s.c
 	}
-	d.r = &HostReconciler{
-		Client: c, APIReader: d.s.c, Scheme: d.s.c.Scheme(), Recorder: d.events,
-		Options: Options{Clock: d.clock, Audit: d.audit, Cache: ispclient.New(d.s.c, ispclient.Options{}), Dial: d.dial}.withDefaults(nil),
+	opts := Options{Clock: d.clock, Audit: d.audit, Cache: ispclient.New(d.s.c, ispclient.Options{}), Dial: d.dial}
+	if d.options != nil {
+		d.options(&opts)
 	}
+	d.r = &HostReconciler{Client: c, APIReader: d.s.c, Scheme: d.s.c.Scheme(), Recorder: d.events, Options: opts.withDefaults(nil)}
 }
 
 func (d *directHost) request(force bool) v1alpha1.OperationRequest {

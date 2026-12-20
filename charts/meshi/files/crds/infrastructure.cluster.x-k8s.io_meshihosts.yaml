@@ -1154,7 +1154,8 @@ spec:
                       description: |-
                         Type is what happened: Discovered, Phase, Missing, Listed,
                         Operation, Archived, Restored, DisksDecided, DisksChanged,
-                        DisksRunOut or DisksDecisionRemoved; later releases add types.
+                        DisksRunOut, DisksDecisionRemoved or Installed; later releases add
+                        types.
                       maxLength: 32
                       pattern: ^[A-Z][A-Za-z]*$
                       type: string
@@ -1184,14 +1185,111 @@ spec:
                     format: date-time
                     type: string
                 type: object
+              installs:
+                description: |-
+                  Installs are the installs of an operating system on the server,
+                  oldest first, at most 10 (the oldest go; MaxInstalls). An install
+                  gets its entry, Running, right before its installer starts; one that
+                  ends before has none. Only the host controller writes it.
+                items:
+                  description: |-
+                    HostInstall is one install of an operating system on the server: what
+                    meshi installed, with which versions, who asked, and how it ended. It is
+                    meshi's record of what it installed, not a credential.
+                  properties:
+                    admin:
+                      description: |-
+                        Admin is the user meshi logs in as on the new system, with the
+                        account's key only.
+                      maxLength: 64
+                      type: string
+                    by:
+                      description: By is who asked for the install.
+                      maxLength: 256
+                      type: string
+                    decision:
+                      description: Decision is the hash of the decision about the
+                        disks.
+                      pattern: ^[0-9a-f]{64}$
+                      type: string
+                    finishedAt:
+                      description: FinishedAt is when the install ended.
+                      format: date-time
+                      type: string
+                    hostname:
+                      description: Hostname is the new system's hostname.
+                      maxLength: 253
+                      type: string
+                    imageVersion:
+                      description: ImageVersion is the version of the OS image the
+                        installer wrote.
+                      maxLength: 64
+                      type: string
+                    message:
+                      description: Message says how it ended.
+                      maxLength: 1024
+                      type: string
+                    operationID:
+                      description: OperationID is the install's operation ID.
+                      maxLength: 64
+                      type: string
+                    profile:
+                      description: Profile is the OS profile's name.
+                      maxLength: 253
+                      type: string
+                    profileSource:
+                      description: 'ProfileSource is where the profile is: published
+                        or own.'
+                      enum:
+                      - published
+                      - own
+                      type: string
+                    rescueVersion:
+                      description: |-
+                        RescueVersion is the version of ump's rescue image the install ran
+                        in.
+                      maxLength: 64
+                      type: string
+                    startedAt:
+                      description: StartedAt is when the installer was started.
+                      format: date-time
+                      type: string
+                    state:
+                      description: State is Running, Succeeded or Failed.
+                      enum:
+                      - Running
+                      - Succeeded
+                      - Failed
+                      type: string
+                    system:
+                      description: |-
+                        System is what the new system says it is ("Debian GNU/Linux 13");
+                        empty until it answered.
+                      maxLength: 256
+                      type: string
+                    way:
+                      description: 'Way is the way of the decision about the disks:
+                        erase or disks.'
+                      maxLength: 32
+                      type: string
+                  required:
+                  - hostname
+                  - operationID
+                  - profile
+                  - profileSource
+                  - state
+                  type: object
+                maxItems: 10
+                type: array
+                x-kubernetes-list-type: atomic
               lastOperation:
                 description: LastOperation is the last operation asked of the host.
                 properties:
                   action:
                     description: |-
                       Action is one of refresh, inspect, acquire, acquire-rescue, accept,
-                      power-on, power-off, power-off-hard, reboot, reset, set-rdns, hold,
-                      release.
+                      power-on, power-off, power-off-hard, reboot, reset, set-rdns,
+                      install, hold, release.
                     type: string
                   checkpoint:
                     description: |-

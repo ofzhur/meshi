@@ -383,12 +383,16 @@ message that ends in `; cleanup did not finish at <step> (...): ...; see
 troubleshooting` says that this did not go through, and what may be
 left: meshi tried for 30 minutes, or the account was deleted meanwhile.
 A meshi that was [rolled back](install.md#crds-and-new-fields) while an
-`acquire-rescue` ran leaves the same.
+`acquire-rescue` ran leaves the same, and so does an `install` whose
+cleanup did not finish before its installer began. An install that ends
+with `the disks may be half-written` leaves the server in ump's rescue
+system on purpose: [an install failed](#an-install-failed).
 
 | The message says | What may be left |
 |---|---|
 | `did not finish at leave-rescue`: `the rescue system may still be armed, and the server may still run it` | The next restart of the server starts the rescue system, and the server may be in it now. |
 | `did not finish at boot-back`: `the server may still run the rescue system, or be on although it was off` | The rescue system is disarmed; the server was not seen to leave it, or the ISP did not say whether it took the reset and the server answers nothing. |
+| `did not finish at restore-hold`: `the host may still be held for the install, and its decision about the disks marked as used by it` | An install's cleanup could not give back the hold and the decision: the host may be `Held` with the reason `Install`, and the decision's `usedBy` names the install, so that the decision cannot be changed and another install is refused. | [Release the host](hosts.md#releasing-a-host) where it is held for that install; then look at the decision (`spec.decision.usedBy` of the `MeshiHostDisks`) and decide again if it is still marked. |
 
 Put it right by hand, in this order:
 
@@ -435,7 +439,9 @@ A claimed or a held host cannot be archived, nor deleted through the API
 
 `Held` means that somebody left the server alone, as it is in use:
 nothing is installed on it and no cluster claims it until somebody
-releases it. A hold has no end of its own, and meshi never releases a
+releases it. An [install](hosts.md#installing-an-operating-system) holds
+its host too, with the reason `Install`, and the host stays `Held`
+after it. A hold has no end of its own, and meshi never releases a
 host by itself. The host page says who holds the host, since when and
 why, and so does `spec.hold`:
 
@@ -449,7 +455,8 @@ $ kubectl -n default get mhost robot-main-2345678 -o jsonpath='{.spec.hold}{"\n"
 | No **Release…** on the page | Releasing needs `hosts.install` and `hosts.operate` in the host's namespace, as the page says. Those who may leave a server alone (`hosts.update`) need not be able to release it. | Ask an `operator` or `admin` of the namespace. |
 | **Release…** is off, or `409` `an operation is under way on ...: cancel it or wait for it` | Another operation of the host is asked for, waits or runs. On a paused account it waits until the account is resumed. | Wait for it, or cancel it, then release the host. |
 | The host is released, and not `Available` | It has the phase it would have had without the hold: `Maintenance`, `Missing`, or `Pending` where it is not acquired yet, or waits for a decision about its disks. | [Hosts stay Pending](#hosts-stay-pending), [there is something on its disks](#a-host-stays-pending-there-is-something-on-its-disks), [Hosts are Missing](#hosts-are-missing), or switch maintenance off. Releasing with *They may be erased, by others too* frees the disks. |
-| The host is held with a reason other than `InUse` | Somebody wrote `spec.hold` with kubectl, or a later meshi did. Every reason holds the host. | Find out who and why, then release it as any other. |
+| The host is held with the reason `Install` | An install held it: it runs, ran, or failed while writing. | When the system is no longer needed as it is, release it; the disks stay as they are. After a half-written install, [install again](hosts.md#installing-again) or release. |
+| The host is held with a reason other than `InUse` and `Install` | Somebody wrote `spec.hold` with kubectl, or a later meshi did. Every reason holds the host. | Find out who and why, then release it as any other. |
 | The host was `Held` and is not, and its history has no `release` | `spec.hold` was removed with kubectl; the host was deleted, with kubectl, and came back; or a rollback to a meshi that does not know holds dropped it ([upgrade](install.md#crds-and-new-fields)). | Leave the server alone again. |
 | `409` `Release it first` when archiving or deleting the host, or deleting its account | The host is held. | Release it, if the server is not in use any more. |
 
@@ -584,7 +591,7 @@ no interval makes a whole listing fit, and some hosts keep showing
 | `409` `conflict` for `release`, `is not held` | Nobody holds the host, or somebody released it a moment before; the message says who and when. | Nothing. |
 | `409` `conflict`, `acquire-rescue never runs on a claimed host` | An `acquire-rescue` on a host a cluster machine holds: it would stop the machine. `force` does not change that. | None while the host is claimed. |
 | `409` `conflict` for `acquire-rescue`, `... left ... alone on ...: it is in use. Release it first` | Somebody left the server alone, and an `acquire-rescue` restarts it. `force` does not change that. | Ask whoever the message names. [Release the host](hosts.md#releasing-a-host) if the server may be restarted. |
-| `409` `conflict` on a change of an account's SSH key, `has acquire-rescue under way on <host>; wait for it or cancel it` | The rescue system of that host is armed, or is to be, with the key. | Wait for the operation, or cancel it and wait for its cleanup; then change the key. |
+| `409` `conflict` on a change of an account's SSH key, `has acquire-rescue under way on <host>; wait for it or cancel it`, or `has install under way` | The rescue system of that host is armed, or is to be, with the key; an install also gives its public half to the new system. | Wait for the operation, or cancel it and wait for its cleanup; then change the key. |
 | `409` `conflict`, the account is paused | Paused accounts start no operations but `hold` and `release`. | Resume the account. |
 | `409` `conflict`, the host is archived | Archived hosts start no operations. | Restore the host first. |
 | `409` `conflict`, `is cleaning up after <action>; wait for it` | The host runs the cleanup of an operation of several steps that was cancelled (its request is gone). It takes no other request, and is not archived, until the cleanup ended. While one that failed or ran out of time cleans up, its request is still there, and the refusal is the one for a request that is not done yet. | Wait; `lastOperation` shows the cleanup's step and progress. |
@@ -595,10 +602,16 @@ no interval makes a whole listing fit, and some hosts keep showing
 | `409` `conflict`, the account `is not there; nothing can run its operations` | The host's account does not exist (a host created by hand, or one whose account is being deleted). | Delete the host. |
 | `422` `invalid` for `inspect` or `acquire` | The account has no inspection settings. | [Set up SSH inspection](accounts.md#ssh-inspection). |
 | `422` `invalid`, `confirm: type the host's name to confirm (...)` | An `acquire-rescue` without the host's name, or with another one. | Send the host's object name as `confirm` ([acquiring through the rescue system](hosts.md#acquiring-through-the-rescue-system)). |
-| `422` `invalid`, `acquire-rescue needs the account's SSH key: ...` | The account has no SSH key, or a password only. The rescue system is armed with a key. | Give the account a key; meshi can [make one](accounts.md#1-generate-a-key). It need not be on the server. |
+| `422` `invalid`, `acquire-rescue needs the account's SSH key: ...`, or `install needs the account's SSH key: ...` | The account has no SSH key, or a password only. The rescue system is armed with a key. | Give the account a key; meshi can [make one](accounts.md#1-generate-a-key). It need not be on the server. |
 | `422` `invalid`, `Hetzner Cloud reports no host key for its rescue system: ...` | meshi cannot check that it talks to the rescue system of that server, and the account does not say that the first key counts. | Set `inspection.passwordToNewHostKey: true`, knowing the risk ([security](security.md#ssh-inspection)); no password goes there. |
 | `422` `invalid`, `acquire-rescue needs an IPv4 address ...` | meshi reaches the rescue system at the IPv4 address only. | [Accept the host](hosts.md#accepting-a-host). |
 | `409` `conflict` for `acquire-rescue`, `does not list the server of ...` | The host is `Missing`. | [Hosts are Missing](#hosts-are-missing). |
+| `409` `conflict` for `acquire-rescue`, `the disks of ... may be half-written by an install, and acquire-rescue would start the server from them: install again, or release it first` | The host is held for an install that failed once its installer may have written. `acquire-rescue` ends by starting the server from its disks. `force` does not change that. | [Install again](hosts.md#installing-again), or [release the host](hosts.md#releasing-a-host) once the server may start from what is on its disks. |
+| `409` `conflict` for `install`, `has data, and nobody decided what happens to it` | Something is on the server's disks, and the request names no decision. | [Decide about the disks](hosts.md#what-happens-to-a-servers-disks), then send the decision's hash as `decision`. |
+| `409` `conflict` for `install`, `... decided about ...: install with that decision`, or `decided something else about ...` | The request names no decision, or another one than the one stored now. | Read the decision (`GET .../disks`) and send its hash. |
+| `409` `conflict` for `install`, `the decision about the disks of ... was taken back: decide again`, `the decision is older than 30 days`, or `the disks changed since ... decided` | The decision is gone, ran out, or a later look found what it does not cover. | Look at the disks, decide again, and ask with the new hash. |
+| `409` `conflict`, `an installation is under way on ...: cancel it first` | An install of the host runs, or took the decision; neither the decision nor another install changes now. | Wait for the install, or cancel it and wait for its cleanup. |
+| `422` `invalid` for `install`, `params.profile: ...` | The profile is not there, or meshi cannot install it on this server: its system, its architecture, or what ump's installer takes ([whether a profile can be installed](profiles.md#whether-a-profile-can-be-installed)). | Choose another profile, or fix your own. |
 | `409` `conflict` for `accept`, `needs no accept: ...` | The host does not wait for an acquisition, and none failed or ruled it out; the message says why (the account's acquisition is off, it is acquired, somebody accepted it). | Nothing: the acquisition does not keep the host from being `Available`. |
 | `422` `invalid` for another action | The account's provider lacks the capability (`power` for the power actions, `describe` for `refresh`, `rescue` and `power` for `acquire-rescue`, `rdns` for `set-rdns`); `status.capabilities` of the account lists what it has. | None within meshi; the provider cannot do it. |
 | `422` `invalid` with `params...` | Parameters the action does not take or refuses, or a `set-rdns` `ip` that is not one of the host's public addresses; an `accept` without a `note`, or with one longer than 256 bytes; a `hold` with such a `note`. | Send the parameters the action takes ([setting an entry](hosts.md#setting-an-entry), [accepting a host](hosts.md#accepting-a-host), [held hosts](hosts.md#held-hosts-and-release)). |
@@ -644,7 +657,7 @@ To withdraw a request that has not run yet, see
 
 | Message contains | Cause | Fix |
 |---|---|---|
-| `the operation request cannot be run: operation request: unknown action "restart" (known: refresh, inspect, acquire, acquire-rescue, accept, power-on, power-off, power-off-hard, reboot, reset, set-rdns, hold, release)` | An annotation written by hand with a wrong action, a missing `id` (`id is empty`) or JSON that does not parse. The annotation is removed. | Write the request again ([hosts](hosts.md#with-kubectl-annotate)). |
+| `the operation request cannot be run: operation request: unknown action "restart" (known: refresh, inspect, acquire, acquire-rescue, accept, power-on, power-off, power-off-hard, reboot, reset, set-rdns, install, hold, release)` | An annotation written by hand with a wrong action, a missing `id` (`id is empty`) or JSON that does not parse. The annotation is removed. | Write the request again ([hosts](hosts.md#with-kubectl-annotate)). |
 | `the operation request cannot be run: operation request: params.name: ...` | A request by annotation with `params` the action does not take, without one it requires, or with a value it refuses (a name that is no host name). | Write the request again with the parameters [the action takes](hosts.md#setting-an-entry). |
 | `192.0.2.99 is not one of the host's public addresses (...)` | A `set-rdns` by annotation for an address of another server. | Use one of the addresses the message lists, or one of the host's IPv6 prefix. |
 | `setting the reverse DNS of ... failed: hetzner-cloud: insufficient permissions ...` | The Hetzner Cloud project token has Read permission only. | Use a Read & Write token ([accounts](accounts.md#create-an-api-token)), or set the entry in the Cloud Console. |
@@ -673,6 +686,7 @@ To withdraw a request that has not run yet, see
 | `the server does not hold the account's key SHA256:...` | An `acquire` with a key the server refused. | [Hosts stay Pending](#hosts-stay-pending). |
 | `the host needs no accept: ...` | An `accept` by annotation on a host that does not wait for an acquisition. | Nothing. |
 | `... of acquire-rescue failed: ...` | An acquisition through the rescue system failed. | The table below. |
+| `... of install failed: ...` | An install failed. | [An install failed](#an-install-failed). |
 | `the MeshiHost CRD in the cluster (...) is older than meshi and does not know spec.hold; upgrade meshi's CRDs ...` | A `hold`, and the cluster's CRDs are older than meshi. The host is not held. | Apply the CRDs of meshi's version ([upgrade](install.md#crds-and-new-fields)), then leave the server alone again. |
 | `... left ... alone on ...: it is in use`, `... is claimed by ...: what is on it is the cluster's` | A `hold` by annotation on a host that is held already, or claimed. | Nothing. |
 | `skipped: ...` (the operation `Succeeded`) | meshi asked for an `acquire` by itself, and the host was claimed, left alone, put into maintenance or otherwise no longer due before it ran; or it asked for an `inspect` by itself, and the host was left alone before it ran. meshi did not log in. | Nothing; ask for the `acquire` or the `inspect` if you want it all the same. |
@@ -704,6 +718,39 @@ until a timeout, or an interrupted one, may have reached the ISP: look
 at the server before you repeat a power operation. A rate limit does
 not fail an operation; it waits ([an operation stays
 Pending](#an-operation-stays-pending)).
+
+### An install failed
+
+An `install` names the step that failed, why, and how its cleanup went,
+as `acquire-rescue` does. Where it ended tells what it left
+([how it ends](hosts.md#how-it-ends)): before `take-decision` nothing
+was written and the server runs its old system again; after the
+installer began, the server waits in ump's rescue system and the host
+stays held. What the messages mean:
+
+| Message contains | Cause | Fix |
+|---|---|---|
+| `Nothing was written and ... was not restarted. Since anna decided: ...` | The look before the restart found something the decision does not cover. | Look at the server, [decide again](hosts.md#what-happens-to-a-servers-disks), and ask again. |
+| `Nothing was written. ... starts its old system again. Since anna decided: ...` | The look in ump's rescue system found something the decision does not cover: something new, a disk replaced, another machine, or a disk layout of the profile that does not fit the disks. | As above. A layout that does not fit needs another profile. |
+| `... has data, and nobody decided what happens to it`, `... decided something else about ...`, `the decision about the disks of ... was taken back: nothing was written` | The decision changed, was taken back or ran out between the request and the first write, or a server that looked empty does not any more. | Look at the server, decide, and ask again with the new decision's hash. |
+| `the installer in ump's storage is too old for this: ...` | The storage (`--ump-storage`) has an installer older than this meshi's ump, or no `install/capabilities.json`. Nothing was changed. | Publish ump's installer of the version the message names in your storage, or use ump's own. |
+| `ump's storage could not be read 3 times: ...` | meshi could not reach the storage. Nothing was changed. | Check meshi's way to the storage, then ask again. |
+| `the storage's entry script does not prove its rescue system: publish ump's scripts of v0.11 or newer` | The storage's script that starts ump's rescue system is older than this meshi needs. Nothing was written; the server starts its old system again. | Publish ump's scripts of v0.11 or newer in your storage. |
+| `... has no runner for the installer ...` | The rescue image of `--ump-rescue-version` cannot run the installer detached. Nothing was written. | Set `ump.rescueVersion` to an image whose manifest lists `install-run`, or leave it empty. |
+| `the installer stopped before anything was written to the disks` | The installer refused: an old installer, or a profile it does not take. Nothing was written. | Act on the rest of the message. |
+| `the server could not fetch from the storage`, perhaps with `; the provider said before: ...` | The server could not fetch ump's rescue system, the installer or the image from the storage: its network, or a Robot firewall, does not let it reach the storage or the answers in. On Robot, the message adds what Robot said of the server's firewall before the restart. | Let the server reach the storage ([the storage](profiles.md#the-storage)), then ask again. |
+| `a person must look at the server ...; look at the server, then install again` | ump could not tell what the server did, and does nothing more by itself. | Look at the server, through the ISP's console where it answers nothing; then install again or release the host. |
+| `... (--ump-rescue-version ...)` at `wait-image` | ump's rescue system of that version did not start, or answered otherwise than ump expects: the version is not in the storage, or does not fit this meshi. | Publish that version in your storage, or leave `ump.rescueVersion` empty for the one this meshi was built with. |
+| `Nothing was written. ... stays in ump's rescue system. Since anna decided: ...`, or another failure with `the disks may be half-written` | An install again after one that may have half-written the disks ended before its own installer wrote. It does not start the server from those disks: the server stays in a rescue system, and the host held for the first install. | Act on the rest of the message, then [install again](hosts.md#installing-again), or release the host. |
+| `the profile ... changed during the installation; install again` | The profile was edited, or the storage's copy changed, while the install ran. | Ask again. |
+| `the account's key changed during the operation` | As for `acquire-rescue`: the rescue systems let only the key in they were armed with. | Ask again. |
+| `Writing had begun: ... It waits in the rescue system; cleanup: done; the disks may be half-written: install again, or release` | The installer failed while it wrote: the image could not be fetched to its end, the connection broke for good, or meshi gave up. The old system is gone. The server runs ump's rescue system from memory and starts nothing from its disks. | [Install again](hosts.md#installing-again) with the same decision, or release the host. A restart of the server, by you or the ISP, starts whatever the disks hold now. |
+| `The new system is installed, but ... started the old one from .... Nothing is lost` | The installer wrote, and the firmware started another disk, which holds the old system. | Choose the boot disk in the server's firmware, or decide to erase that disk too, and install again. |
+| `... is installed as ..., but nobody could look at its disks afterwards (...)`, `Installed, but not mounted or not there: ...` | The install went through; the look afterwards could not log in, or found something that was to stay missing. An install cancelled during the look afterwards, or that reached its deadline there, fails, and its entry in `status.installs` says the same. | See what the message names; the data that was to stay is where the decision kept it, or gone. |
+| `the hold on ... was removed during the install` | Somebody removed `spec.hold` with kubectl while the install ran. | Ask again. |
+
+A request by annotation skips the API's checks: the controller ends it
+in `check` with the API's words for what it refuses.
 
 ### power-off succeeded, but the host is still on
 
@@ -798,6 +845,8 @@ key and clear the recorded one once.
 | `the server's answer describes more hardware than meshi keeps of a host` | What the server says it has (disks, interfaces, models, serial numbers) is larger than the 256 KiB meshi records of one host. No real server says that much. meshi records none of it. | Find out why the server answers so: run the script ([what an inspection runs](accounts.md#what-an-inspection-runs)) yourself. |
 | `the host has no IPv4 address to inspect` | meshi logs in at the host's IPv4 address only; an IPv6-only server cannot be inspected. | None within meshi. |
 | `account robot-main has no inspection settings (spec.inspection)` | An `inspect` or `acquire` requested by annotation on an account without inspection (the API refuses such a request with `422`). | [Set up SSH inspection](accounts.md#ssh-inspection). |
+| `... runs a system meshi installed, which lets in ump with the account's key only` | meshi installed the server's system, which lets its administrator in with the account's key only, and the account has a password only ([logging in to an installed server](hosts.md#logging-in-to-an-installed-server)). | Give the account the key the install used. |
+| `logging in as ump: the server refused the key` on a server meshi installed | The account's key changed after the install: meshi puts the new one on no installed server. | Put the account's new public key in the administrator's `authorized_keys` on the server. |
 
 Problems with the key or the password Secret fail every inspection of
 the account:
@@ -880,7 +929,7 @@ the system UUID from `/sys/class/dmi/id`, whose files
 | What you see | Cause | Fix |
 |---|---|---|
 | No `dmi`, no `firmware` and no disk `wwn` on a host inspected before an upgrade of meshi | The facts are from an inspection made before meshi read these. With `auto`, meshi inspects a host only until it has facts from an inspection, so it does not inspect this one again by itself. | Request `inspect` on the host ([operations](hosts.md#operations)). |
-| `status.hardware.dmi` has the maker and model but no `systemSerial`, `systemUUID` or `boardSerial` | The login user (`inspection.user`) is not root. The rest is read as usual. | Nothing, if you keep the dedicated user ([security](security.md#ssh-inspection)); log in as root only where you want these. |
+| `status.hardware.dmi` has the maker and model but no `systemSerial`, `systemUUID` or `boardSerial` | The login user is not root: `inspection.user`, or on a server meshi installed the profile's administrator. The rest is read as usual. | Nothing, if you keep the dedicated user ([security](security.md#ssh-inspection)); log in as root only where you want these. |
 | One field is missing, as root | The maker left a placeholder there (`To Be Filled By O.E.M.`, `Default string`, `Not Specified`, `System Serial Number`, `0123456789`, a UUID of zeros or Fs), which meshi leaves out. | Nothing: the firmware has no value for it. |
 | No `dmi` at all after a recent inspection (`firmware` is there) | The server's firmware has no SMBIOS tables (some virtual and ARM machines), or every value was a placeholder. | Nothing. |
 
@@ -902,7 +951,7 @@ earlier look found stays beside the reason
 | What you see | Cause | Fix |
 |---|---|---|
 | No `status.disks`, and the panel says that nobody has looked yet | No inspection or acquisition has gone through since meshi looks at disks. With `auto`, meshi inspects a host only until it has its hardware, so it does not inspect one again by itself that had it before the upgrade. | Request `inspect`, **Look at the disks** in the panel. |
-| `not root: the look needs root or sudo without a password` | The login user (`inspection.user`) is not root, and `sudo -n` gives it no rights. | Nothing, if you keep the dedicated user ([security](security.md#ssh-inspection)); log in as root where you want to see the disks, or look [through the rescue system](hosts.md#acquiring-through-the-rescue-system). |
+| `not root: the look needs root or sudo without a password` | The login user is not root, and `sudo -n` gives it no rights: `inspection.user`, or on a server meshi installed the profile's administrator. | Nothing, if you keep the dedicated user ([security](security.md#ssh-inspection)); log in as root where you want to see the disks, or look [through the rescue system](hosts.md#acquiring-through-the-rescue-system). |
 | `the look did not end within 60 seconds`, or `3 minutes` in the rescue system | Something on the server does not answer, such as a failing disk. | Look at the server's kernel log, then try again. |
 | `the server refused the look, or the connection to it ended` | The server ran no second command on the connection, or the connection broke. meshi does not repeat what the server said. | Look at the server's `sshd` log, then try again. |
 | `its answer could not be read: section ..., line ...` | A program on the server answers otherwise than ump expects. The reason never repeats what it said. | [Tell us](#asking-for-help) the reason, the server's system and its version. |

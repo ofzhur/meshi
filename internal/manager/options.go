@@ -92,6 +92,9 @@ type Options struct {
 	// profiles; empty: ump's own (profile.DefaultStorage). It is read
 	// without credentials, and has none in it.
 	UmpStorage string
+	// UmpRescueVersion is the version of ump's rescue image an install
+	// loads; empty: controller.DefaultRescueVersion.
+	UmpRescueVersion string
 	// AuthMode is the API's authentication: "token" or "none".
 	AuthMode string
 	// TokensDir holds the token files admin and viewer (auth mode token).
@@ -208,6 +211,7 @@ func (o *Options) BindFlags(fs *flag.FlagSet) {
 	fs.IntVar(&o.MaxAutomaticOperationsPerAccount, "max-automatic-operations-per-account", o.MaxAutomaticOperationsPerAccount, "hosts of an account meshi acquires by itself at once")
 	fs.BoolVar(&o.AcquisitionForNewAccounts, "acquisition-for-new-accounts", o.AcquisitionForNewAccounts, "accounts created over the API or in the UI that do not say have their hosts acquired before they are Available")
 	fs.StringVar(&o.UmpStorage, "ump-storage", o.UmpStorage, "base URL of ump's storage, which publishes the OS profiles, without credentials (default: "+profile.DefaultStorage+")")
+	fs.StringVar(&o.UmpRescueVersion, "ump-rescue-version", o.UmpRescueVersion, "version of ump's rescue image an install loads; its installer must run detached (default: "+controller.DefaultRescueVersion+")")
 	fs.StringVar(&o.AuthMode, "auth-mode", o.AuthMode, "API authentication: token, or none (only behind an authenticating proxy)")
 	fs.StringVar(&o.TokensDir, "tokens-dir", o.TokensDir, "directory of the API token files admin and viewer (auth mode token); may be empty with --auth-config: no shared tokens")
 	fs.StringVar(&o.UIDir, "ui-dir", o.UIDir, "serve the UI from this directory instead of the embedded build (development)")
@@ -337,6 +341,11 @@ func (o Options) validate() error {
 	if o.UmpStorage != "" {
 		if err := osprofile.CheckURL(o.UmpStorage); err != nil {
 			errs = append(errs, fmt.Errorf("--ump-storage: %w", err))
+		}
+	}
+	if o.UmpRescueVersion != "" {
+		if err := controller.CheckRescueVersion(o.UmpRescueVersion); err != nil {
+			errs = append(errs, fmt.Errorf("--ump-rescue-version: %w", err))
 		}
 	}
 	switch o.AuthMode {

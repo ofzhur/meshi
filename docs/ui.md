@@ -1046,7 +1046,8 @@ password can do.
 
 The page **OS profiles** (`/profiles`) lists what a server can become
 when its system is installed ([OS profiles](profiles.md)). meshi lists
-and checks profiles; it installs none yet.
+and checks profiles; the UI installs none yet, and the API does
+([installing an operating system](hosts.md#installing-an-operating-system)).
 
 **Published** shows what ump's storage publishes: the name, the system,
 its family, the architectures and the description.

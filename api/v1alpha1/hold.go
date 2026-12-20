@@ -19,7 +19,7 @@ const (
 	// to be installed on it (the action hold).
 	HoldInUse = "InUse"
 	// HoldInstall: the server runs a system that was installed on it
-	// outside a cluster. meshi writes none yet.
+	// outside a cluster (the action install).
 	HoldInstall = "Install"
 )
 
@@ -106,6 +106,25 @@ func DayText(at, now time.Time) string {
 		return at.Format("2 Jan 2006")
 	}
 	return at.Format("2 Jan")
+}
+
+// AgoText says how long ago something happened, in a sentence: "2
+// minutes ago", "on 17 Dec".
+func AgoText(at, now time.Time) string {
+	d := now.Sub(at)
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < 2*time.Minute:
+		return "a minute ago"
+	case d < time.Hour:
+		return fmt.Sprintf("%d minutes ago", int(d/time.Minute))
+	case d < 2*time.Hour:
+		return "an hour ago"
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%d hours ago", int(d/time.Hour))
+	}
+	return "on " + DayText(at, now)
 }
 
 // HeldText says who holds a host, since when and why, in a sentence

@@ -96,6 +96,9 @@ spec:
             {{- with (.Values.ump | default dict).storage }}
             - --ump-storage={{ . }}
             {{- end }}
+            {{- with (.Values.ump | default dict).rescueVersion }}
+            - --ump-rescue-version={{ . }}
+            {{- end }}
             - --auth-mode={{ $auth.mode }}
             {{- if $tokens }}
             - --tokens-dir=/etc/meshi/tokens

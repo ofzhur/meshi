@@ -69,7 +69,9 @@ spec:
                 description: |-
                   Decision is what may happen to the disks; absent while nobody
                   decided. The API writes it for a person with the right to install;
-                  meshi never writes one by itself.
+                  meshi writes one by itself only for an install that a person asked
+                  for on a server whose disks look empty, and takes away the one an
+                  install used once it looked afterwards.
                 properties:
                   at:
                     description: At is when.
@@ -139,8 +141,9 @@ spec:
                     type: string
                   usedBy:
                     description: |-
-                      UsedBy is the operation that began to write to the disks with the
-                      decision. meshi writes none yet.
+                      UsedBy is the install that took the decision to write to the disks
+                      with it: from then on the API takes it back no more, and once the
+                      install ended, a retry of a half-written one counts it again.
                     maxLength: 64
                     type: string
                 required:
@@ -160,6 +163,41 @@ spec:
           status:
             description: MeshiHostDisksStatus is what meshi saw on the server's disks.
             properties:
+              afterwards:
+                description: |-
+                  Afterwards is the last look after an install: whether what was to
+                  stay is there.
+                properties:
+                  at:
+                    description: At is when.
+                    format: date-time
+                    type: string
+                  missing:
+                    description: |-
+                      Missing say in ump's words what was to stay and is not there: at
+                      most 32 of at most 256 characters.
+                    items:
+                      maxLength: 256
+                      type: string
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  operationID:
+                    description: OperationID is the install.
+                    maxLength: 64
+                    type: string
+                  result:
+                    description: Result is Passed, Failed or NotLooked.
+                    enum:
+                    - Passed
+                    - Failed
+                    - NotLooked
+                    type: string
+                required:
+                - at
+                - operationID
+                - result
+                type: object
               lastCheck:
                 description: |-
                   LastCheck is the last look compared with the decision, or, without
@@ -246,6 +284,88 @@ spec:
                 - from
                 - hash
                 - text
+                type: object
+              written:
+                description: |-
+                  Written is what the install that took the decision may write to:
+                  what a retry of a half-written install counts as its leftover. It
+                  goes with the decision once the install looked afterwards.
+                properties:
+                  at:
+                    description: At is when it took the decision.
+                    format: date-time
+                    type: string
+                  disks:
+                    description: Disks are the disks it writes to, by their identities.
+                    items:
+                      description: |-
+                        WrittenDisk is a disk an install writes to, as ump names it
+                        (pkg/disks' DiskRef).
+                      properties:
+                        ids:
+                          description: 'IDs are its identities: serial numbers, WWIDs.'
+                          items:
+                            description: DiskIdentity is one identity of a disk, as
+                              ump writes it.
+                            properties:
+                              kind:
+                                maxLength: 32
+                                type: string
+                              value:
+                                maxLength: 256
+                                type: string
+                            required:
+                            - kind
+                            - value
+                            type: object
+                          maxItems: 16
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        key:
+                          description: Key is the disk's key in the look the decision
+                            was made from.
+                          maxLength: 64
+                          type: string
+                        model:
+                          description: Model is the disk's model.
+                          maxLength: 256
+                          type: string
+                        size:
+                          description: Size is its size in bytes.
+                          format: int64
+                          type: integer
+                        table:
+                          description: Table is the GUID of its partition table before.
+                          maxLength: 36
+                          type: string
+                        use:
+                          description: Use is system or erase.
+                          maxLength: 16
+                          type: string
+                      required:
+                      - key
+                      - size
+                      - use
+                      type: object
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  operationID:
+                    description: OperationID is the install.
+                    maxLength: 64
+                    type: string
+                  tables:
+                    description: Tables are the GUIDs of the partition tables it makes.
+                    items:
+                      maxLength: 36
+                      type: string
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: atomic
+                required:
+                - at
+                - disks
+                - operationID
                 type: object
             type: object
         type: object

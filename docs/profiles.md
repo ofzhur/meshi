@@ -15,9 +15,10 @@ built on, and whoever installs names a profile instead of answering
 questions.
 
 meshi lists two kinds of profiles and checks them: the ones ump
-publishes, and your own. **It installs none of them yet**: installing
-from meshi is planned
-([roadmap](roadmap.md#os-installs-without-a-cluster)).
+publishes, and your own. It installs one on a server when a person asks
+for it ([installing an operating system](hosts.md#installing-an-operating-system)),
+and says of each profile whether it can
+([whether a profile can be installed](#whether-a-profile-can-be-installed)).
 
 | | Published profiles | Your own |
 |---|---|---|
@@ -69,6 +70,12 @@ says otherwise:
 Read a profile before you use it: **View** shows the file as the
 storage has it, its comments included.
 
+After an install, meshi logs in to the server as the profile's
+administrator (`ump` for the published profiles), on port 22, with the
+account's key only. That user is not `root`, so what only `root` reads
+stays empty in later inspections, such as the machine's serial numbers
+and UUID.
+
 ### The storage
 
 ump's storage is a web folder that holds the profiles, the named entries
@@ -94,6 +101,17 @@ images and the installer from the same place.
 Whoever can change the storage decides what the published profiles say.
 Use ump's or a mirror that you control
 ([security](security.md#the-url-setting-and-outbound-requests)).
+
+An install needs more of the storage than the list does: ump's rescue
+image of the version `--ump-rescue-version` names (`ump.rescueVersion` in
+the chart; empty: the one this meshi was built with), the installer, and
+`install/capabilities.json`, which says what the installer can do. A
+storage of your own must hold an installer at least as new as the ump
+this meshi is built with; an older one is refused before the server is
+touched, with a message that names the version to publish (`the
+installer in ump's storage is too old for this: ...`). The server
+fetches the image and the installer from there itself, so it must reach
+the storage too.
 
 meshi reads the storage when someone lists the published profiles or
 looks at one, and when it checks a profile of your own. Each replica
@@ -241,6 +259,30 @@ stored, and its condition says `Invalid`.
 `Valid` is for display. It says that ump understands the profile, not
 that your script works or that the system suits a server's hardware, and
 whoever may write an object's status in Kubernetes can change it.
+
+### Whether a profile can be installed
+
+A profile that ump understands may still be one that meshi cannot
+install: ump's installation library does not cover every system and
+every layout. The API's lists say it of each profile, published and
+your own: `installable`, and where it is not, the
+`reason` in ump's words, such as `not covered by this version of the
+installation library: FreeBSD (freebsd) installs in two steps, ...`.
+Both are worked out from the profile's YAML on each request, as the
+install checks it, whatever `Valid` says: a profile that ump cannot read
+is not installable, with ump's message. While ump's storage cannot be
+read, a profile counts as installable; the install checks it again.
+
+meshi asks ump's installation library with stand-ins for the server, the
+hostname and the key, so the answer is the same for every server. What
+depends on one server is checked when it is installed:
+
+- a profile for another architecture than the server's is refused at
+  once (`the profile published/debian-13 is for arm64, and worker-07 is
+  amd64`);
+- a disk layout that does not fit the server's disks is found only in
+  ump's rescue system, right before the first write: nothing is written,
+  and the server starts its old system again.
 
 ## See also
 

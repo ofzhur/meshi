@@ -51,6 +51,10 @@ type OSProfile struct {
 	// this YAML.
 	Valid   OSProfileValid `json:"valid"`
 	Checked bool           `json:"checked"`
+	// Installable says whether meshi installs the profile; Reason says
+	// why not.
+	Installable bool   `json:"installable"`
+	Reason      string `json:"reason"`
 }
 
 // OSProfileValid is the condition Valid of a profile: True, False or
@@ -81,6 +85,11 @@ type PublishedProfile struct {
 	// Problem says why meshi, or the ump in it, cannot install the
 	// profile, as far as the catalogue tells; "" when nothing is known.
 	Problem string `json:"problem"`
+	// Installable says whether meshi installs the profile; Reason says
+	// why not: the problem where there is one, else what ump's
+	// installation check says.
+	Installable bool   `json:"installable"`
+	Reason      string `json:"reason"`
 }
 
 // OSProfileCatalogue is the answer of GET /api/v1/osprofile-catalogue.
@@ -169,9 +178,12 @@ func (s *Server) handleListOSProfiles(w http.ResponseWriter, r *http.Request) er
 		}
 		return a.Name < b.Name
 	})
+	// the list waits for ump's storage once, not once per profile
+	ctx, cancel := context.WithTimeout(r.Context(), storageWait)
+	defer cancel()
 	out := OSProfileList{Items: make([]OSProfile, 0, len(l.Items))}
 	for i := range l.Items {
-		out.Items = append(out.Items, NewOSProfile(&l.Items[i]))
+		out.Items = append(out.Items, s.osProfileAnswer(ctx, &l.Items[i]))
 	}
 	writeJSON(w, http.StatusOK, out)
 	return nil
@@ -182,7 +194,9 @@ func (s *Server) handleGetOSProfile(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, NewOSProfile(p))
+	ctx, cancel := context.WithTimeout(r.Context(), storageWait)
+	defer cancel()
+	writeJSON(w, http.StatusOK, s.osProfileAnswer(ctx, p))
 	return nil
 }
 
@@ -222,7 +236,7 @@ func (s *Server) answerCheck(w http.ResponseWriter, r *http.Request, p *v1alpha1
 	ctx, cancel := context.WithTimeout(r.Context(), storageWait)
 	defer cancel()
 	v := osprofile.Check(ctx, s.opts.Profiles, p.Name, p.Spec.YAML)
-	out := NewOSProfile(p)
+	out := s.osProfileAnswer(ctx, p)
 	out.OS, out.Family, out.Archs, out.Description = v.Summary.OS, v.Summary.Family, append([]string{}, v.Summary.Archs...), v.Summary.Description
 	out.Valid = OSProfileValid{Status: string(v.Status), Reason: v.Reason, Message: v.Message}
 	out.Checked = true
@@ -280,7 +294,9 @@ func (s *Server) handleCreateOSProfile(w http.ResponseWriter, r *http.Request) e
 		return nil
 	}
 	s.opts.Log.Info("OS profile created", "profile", in.Namespace+"/"+in.Name, "by", principalOf(r))
-	writeJSON(w, http.StatusCreated, NewOSProfile(obj))
+	answerCtx, answered := context.WithTimeout(r.Context(), storageWait)
+	defer answered()
+	writeJSON(w, http.StatusCreated, s.osProfileAnswer(answerCtx, obj))
 	return nil
 }
 
@@ -315,7 +331,9 @@ func (s *Server) handlePatchOSProfile(w http.ResponseWriter, r *http.Request) er
 		return nil
 	}
 	s.opts.Log.Info("OS profile changed", "profile", ns+"/"+name, "by", principalOf(r))
-	writeJSON(w, http.StatusOK, NewOSProfile(obj))
+	answerCtx, answered := context.WithTimeout(r.Context(), storageWait)
+	defer answered()
+	writeJSON(w, http.StatusOK, s.osProfileAnswer(answerCtx, obj))
 	return nil
 }
 
@@ -395,9 +413,10 @@ func (s *Server) handleOSProfileCatalogue(w http.ResponseWriter, r *http.Request
 		out.Builtin = snap.Catalogue.Builtin
 	}
 	for _, e := range osprofile.Entries(snap.Catalogue) {
+		installable, reason := s.publishedInstallable(ctx, e)
 		out.Profiles = append(out.Profiles, PublishedProfile{
 			Source: profileSourcePublished, Name: e.Name, OS: e.OS, Family: e.Family, Archs: append([]string{}, e.Archs...),
-			Description: e.Description, Offered: e.Offered, Problem: e.Problem,
+			Description: e.Description, Offered: e.Offered, Problem: e.Problem, Installable: installable, Reason: reason,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)

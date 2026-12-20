@@ -347,6 +347,8 @@ func (s *Server) disksAnswer(r *http.Request, h *v1alpha1.MeshiHost, kept *v1alp
 			out.Decision = newDiskDecision(kept.Spec.Decision)
 		}
 		out.LastCheck = newDiskCheck(kept.Status.LastCheck)
+		out.Written = newDisksWritten(kept.Status.Written)
+		out.Afterwards = newDisksAfterwards(kept.Status.Afterwards)
 	}
 	out.Condition = disksFree(h, kept, now)
 	return out
@@ -439,7 +441,8 @@ func nobodyLooked(h *v1alpha1.MeshiHost) string {
 }
 
 // checkDecisionHost refuses a decision, or taking one back, on a host
-// whose disks are not the person's to decide about now.
+// whose disks are not the person's to decide about now. An install under
+// way allows both until it took the decision (checkDecisionTaken).
 func (s *Server) checkDecisionHost(h *v1alpha1.MeshiHost) error {
 	now := s.now()
 	switch {
@@ -447,7 +450,7 @@ func (s *Server) checkDecisionHost(h *v1alpha1.MeshiHost) error {
 		return errConflict("%s is archived: restore it first", v1alpha1.Title(h))
 	case h.Spec.ConsumerRef != nil:
 		return errConflict("%s", v1alpha1.HoldProblem(h, now))
-	case underWay(h) != "":
+	case underWay(h) != "" && !installUnderWay(h):
 		return errConflict("an operation is under way on %s: cancel it first", v1alpha1.Title(h))
 	}
 	return nil
@@ -493,6 +496,9 @@ func (s *Server) handleSaveDecision(w http.ResponseWriter, r *http.Request) erro
 	defer cancel()
 	kept, err := s.getHostDisks(ctx, h)
 	if err != nil {
+		return err
+	}
+	if err := checkDecisionTaken(h, kept); err != nil {
 		return err
 	}
 	survey, rv := storedSurvey(kept)
@@ -600,28 +606,9 @@ func (s *Server) seenOther(h *v1alpha1.MeshiHost, fresh *v1alpha1.MeshiHostDisks
 		if dec, err := hostdisks.ReadDecision(kept); err == nil {
 			words = hostdisks.Way(dec)
 		}
-		return errConflict("%s decided about %s %s: %s. Look at it again", v1alpha1.PersonText(kept.By), title, agoText(kept.At.Time, s.now()), words)
+		return errConflict("%s decided about %s %s: %s. Look at it again", v1alpha1.PersonText(kept.By), title, v1alpha1.AgoText(kept.At.Time, s.now()), words)
 	}
 	return errConflict("what is known of the disks of %s changed since you opened this. Look at it again", title)
-}
-
-// agoText says how long ago something happened, in a sentence: "2
-// minutes ago", "on 17 Dec".
-func agoText(at, now time.Time) string {
-	d := now.Sub(at)
-	switch {
-	case d < time.Minute:
-		return "just now"
-	case d < 2*time.Minute:
-		return "a minute ago"
-	case d < time.Hour:
-		return fmt.Sprintf("%d minutes ago", int(d/time.Minute))
-	case d < 2*time.Hour:
-		return "an hour ago"
-	case d < 24*time.Hour:
-		return fmt.Sprintf("%d hours ago", int(d/time.Hour))
-	}
-	return "on " + v1alpha1.DayText(at, now)
 }
 
 // handleRemoveDecision takes a decision about a server's disks back: the
@@ -648,6 +635,9 @@ func (s *Server) handleRemoveDecision(w http.ResponseWriter, r *http.Request) er
 	}
 	if kept == nil || kept.Spec.Decision == nil {
 		return errNotFound("nobody decided what happens to the disks of %s", v1alpha1.Title(h))
+	}
+	if err := checkDecisionTaken(h, kept); err != nil {
+		return err
 	}
 	if kept.ResourceVersion != rv {
 		return s.seenOther(h, kept, false, nil, "")

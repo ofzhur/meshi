@@ -65,6 +65,8 @@ flags of [the design](design.md#flags-meshi):
 --acquisition-for-new-accounts=true  acquisition.enabledForNewAccounts: accounts added in the UI or through
                                      the API have their hosts acquired unless they say otherwise
 --ump-storage=https://...            ump.storage, when set: where the published OS profiles are read
+--ump-rescue-version=...             ump.rescueVersion, when set: the version of ump's rescue image an
+                                     install loads
 --auth-mode=token                    api.auth.mode
 --tokens-dir=/etc/meshi/tokens       the tokens Secret, mounted read-only (token mode)
 --tokens-dir=                        no shared tokens (api.auth.tokens.enabled false)
@@ -507,7 +509,7 @@ with its type and default; `make chart-docs` writes it from
 | `image.repository`, `image.tag`, `image.digest`, `image.pullPolicy`, `imagePullSecrets` | [The Deployment](#the-deployment) |
 | `replicaCount`, `leaderElection.enabled` | [The Deployment](#the-deployment); the API and the UI run in every replica, the sync worker and the operations in the leader only |
 | `watchNamespaces`, `defaultNamespace`, `multiNamespace`, `defaultSyncInterval`, `maxConcurrentOperations`, `maxAutomaticOperationsPerAccount`, `acquisition.enabledForNewAccounts`, `extraArgs`, `extraEnv` | [The Deployment](#the-deployment) and [Flags](reference.md#flags); acquisition: [ISP accounts](accounts.md#acquisition); `multiNamespace`: [One namespace or several](install.md#one-namespace-or-several) |
-| `ump.storage` | `--ump-storage`: [The storage](profiles.md#the-storage) of the published OS profiles |
+| `ump.storage`, `ump.rescueVersion` | `--ump-storage` and `--ump-rescue-version`: [The storage](profiles.md#the-storage) of the published OS profiles, and the rescue image an [install](hosts.md#installing-an-operating-system) loads from it |
 | `api.auth.mode`, `api.auth.existingSecret`, `api.auth.allowUnrestrictedNone`, `api.auth.proxyUserHeader`, `api.auth.tokens.enabled`, `api.auth.tokens.uiSignIn` | [The API tokens](#the-api-tokens) and [Sign-in methods](authentication.md#sign-in-methods) |
 | `api.allowedHosts`, `api.trustedProxies` | `--allowed-hosts` and `--trusted-proxies`: [The Host check](security.md#the-host-check), [Turning sign-in on](authentication.md#turning-sign-in-on) |
 | `api.auth.publicURL`, `api.auth.existingConfigMap` | [Sign-in](#sign-in) |

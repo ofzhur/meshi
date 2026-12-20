@@ -146,6 +146,10 @@ func startSuite() (*testSuite, error) {
 	ptrSettle, ptrPoll = 3*time.Second, 200*time.Millisecond
 	// so does acquire-rescue for a server
 	rescueWaits = install.Waits{Rescue: 100 * time.Millisecond, Down: 100 * time.Millisecond, Poll: 5 * time.Millisecond}
+	installWaits = install.Waits{
+		Rescue: 100 * time.Millisecond, Down: 100 * time.Millisecond, Image: 100 * time.Millisecond, System: 100 * time.Millisecond,
+		Installer: 100 * time.Millisecond, Poll: 5 * time.Millisecond,
+	}
 	storage := httptest.NewServer(osprofiletest.New())
 	s.storage = storage
 	profiles := osprofile.New(osprofile.Options{URL: storage.URL})

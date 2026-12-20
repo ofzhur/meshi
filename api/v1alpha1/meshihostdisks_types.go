@@ -240,8 +240,9 @@ type DiskDecision struct {
 	// +kubebuilder:validation:Pattern=`^[^\x00-\x1f\x7f-\x9f]*$`
 	// +optional
 	Note string `json:"note,omitempty"`
-	// UsedBy is the operation that began to write to the disks with the
-	// decision. meshi writes none yet.
+	// UsedBy is the install that took the decision to write to the disks
+	// with it: from then on the API takes it back no more, and once the
+	// install ended, a retry of a half-written one counts it again.
 	// +kubebuilder:validation:MaxLength=64
 	// +optional
 	UsedBy string `json:"usedBy,omitempty"`
@@ -296,7 +297,9 @@ type DiskCheck struct {
 type MeshiHostDisksSpec struct {
 	// Decision is what may happen to the disks; absent while nobody
 	// decided. The API writes it for a person with the right to install;
-	// meshi never writes one by itself.
+	// meshi writes one by itself only for an install that a person asked
+	// for on a server whose disks look empty, and takes away the one an
+	// install used once it looked afterwards.
 	// +optional
 	Decision *DiskDecision `json:"decision,omitempty"`
 }
@@ -310,6 +313,111 @@ type MeshiHostDisksStatus struct {
 	// one, with the look before it.
 	// +optional
 	LastCheck *DiskCheck `json:"lastCheck,omitempty"`
+	// Written is what the install that took the decision may write to:
+	// what a retry of a half-written install counts as its leftover. It
+	// goes with the decision once the install looked afterwards.
+	// +optional
+	Written *DisksWritten `json:"written,omitempty"`
+	// Afterwards is the last look after an install: whether what was to
+	// stay is there.
+	// +optional
+	Afterwards *DisksAfterwards `json:"afterwards,omitempty"`
+}
+
+// The most disks and partition tables status.written keeps, and the
+// most identities of a disk.
+const (
+	MaxWrittenDisks = 64
+	MaxDiskIDs      = 16
+)
+
+// DisksWritten is what an install writes to, as ump's installation
+// library found it in its rescue system (Checkpoint.Disks): the disks and
+// the partition tables it makes.
+type DisksWritten struct {
+	// OperationID is the install.
+	// +kubebuilder:validation:MaxLength=64
+	OperationID string `json:"operationID"`
+	// At is when it took the decision.
+	At metav1.Time `json:"at"`
+	// Disks are the disks it writes to, by their identities.
+	// +kubebuilder:validation:MaxItems=64
+	// +listType=atomic
+	Disks []WrittenDisk `json:"disks"`
+	// Tables are the GUIDs of the partition tables it makes.
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MaxLength=36
+	// +listType=atomic
+	// +optional
+	Tables []string `json:"tables,omitempty"`
+}
+
+// WrittenDisk is a disk an install writes to, as ump names it
+// (pkg/disks' DiskRef).
+type WrittenDisk struct {
+	// Key is the disk's key in the look the decision was made from.
+	// +kubebuilder:validation:MaxLength=64
+	Key string `json:"key"`
+	// IDs are its identities: serial numbers, WWIDs.
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=atomic
+	// +optional
+	IDs []DiskIdentity `json:"ids,omitempty"`
+	// Table is the GUID of its partition table before.
+	// +kubebuilder:validation:MaxLength=36
+	// +optional
+	Table string `json:"table,omitempty"`
+	// Model is the disk's model.
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	Model string `json:"model,omitempty"`
+	// Size is its size in bytes.
+	Size int64 `json:"size"`
+	// Use is system or erase.
+	// +kubebuilder:validation:MaxLength=16
+	Use string `json:"use"`
+}
+
+// DiskIdentity is one identity of a disk, as ump writes it.
+type DiskIdentity struct {
+	// +kubebuilder:validation:MaxLength=32
+	Kind string `json:"kind"`
+	// +kubebuilder:validation:MaxLength=256
+	Value string `json:"value"`
+}
+
+// AfterwardsResult is how the look after an install ended.
+//
+// +kubebuilder:validation:Enum=Passed;Failed;NotLooked
+type AfterwardsResult string
+
+const (
+	// AfterwardsPassed: everything that was to stay is there.
+	AfterwardsPassed AfterwardsResult = "Passed"
+	// AfterwardsFailed: something that was to stay is not there, or not
+	// mounted.
+	AfterwardsFailed AfterwardsResult = "Failed"
+	// AfterwardsNotLooked: nobody could look.
+	AfterwardsNotLooked AfterwardsResult = "NotLooked"
+)
+
+// DisksAfterwards is the look after an install compared with the
+// decision (ump's Decision.After).
+type DisksAfterwards struct {
+	// OperationID is the install.
+	// +kubebuilder:validation:MaxLength=64
+	OperationID string `json:"operationID"`
+	// At is when.
+	At metav1.Time `json:"at"`
+	// Result is Passed, Failed or NotLooked.
+	Result AfterwardsResult `json:"result"`
+	// Missing say in ump's words what was to stay and is not there: at
+	// most 32 of at most 256 characters.
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MaxLength=256
+	// +listType=atomic
+	// +optional
+	Missing []string `json:"missing,omitempty"`
 }
 
 // MeshiHostDisks is what meshi saw on the disks of a MeshiHost's server,

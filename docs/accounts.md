@@ -85,6 +85,7 @@ What meshi spends:
 | An inspection | none (SSH to the server) |
 | An acquisition | none (SSH to the server), or 1 for the product catalog when no refresh has read the server's hardware yet |
 | An acquisition through the rescue system | about 10 to 14: the account's keys, the rescue system's state, arming and disarming it, the server's power, two resets |
+| An [install](hosts.md#installing-an-operating-system) | about 9 to 13: the account's keys, the server's firewall, the rescue system's state, arming and disarming it, the server's power, the reset into it, and in a cleanup the reset back; the reboot into the new system is the server's own |
 
 A sync every `syncInterval` costs `(ready servers + 1) × 60 / interval
 in minutes` requests an hour. Keep syncs to about half of the budget, 100
@@ -124,8 +125,8 @@ When a sync hits the limit, the account's `Synced` condition turns
 `False`, its hosts are left as they are, and meshi tries again in 5
 minutes. A refresh, power or `set-rdns` operation that hits it, or an
 `acquire` that has to ask the provider for the hardware, waits 5
-minutes (`Pending`) and runs again; an `acquire-rescue` waits 5 minutes
-at the step it is at. See
+minutes (`Pending`) and runs again; an `acquire-rescue` or `install`
+waits 5 minutes at the step it is at. See
 [troubleshooting](troubleshooting.md#rate-limits).
 
 ### Hardware facts
@@ -160,12 +161,13 @@ One account is one Cloud project. To create its token:
      facts, the reverse DNS entries. Hetzner refuses power operations,
      rescue boots and reverse DNS changes to such a token. Power
      operations and `set-rdns` then fail with Hetzner's error
-     (`insufficient permissions`), `acquire-rescue` with `the account's
-     Hetzner Cloud token has Read permission only: a rescue boot needs a
-     Read & Write token`.
+     (`insufficient permissions`), `acquire-rescue` and `install` with
+     `the account's Hetzner Cloud token has Read permission only: a
+     rescue boot needs a Read & Write token`.
    - **Read & Write** is needed for power operations (power on, power
      off, reboot, reset), for acquiring hosts [through the rescue
-     system](hosts.md#acquiring-through-the-rescue-system) and for
+     system](hosts.md#acquiring-through-the-rescue-system), for
+     [installing](hosts.md#installing-an-operating-system) them and for
      setting reverse DNS (`set-rdns`).
 3. Copy the token; the Console shows it only once.
 
@@ -906,17 +908,22 @@ must have inspection on (`422` otherwise).
   **New key…**): the one whose key went in last wins, and the other
   answers `409` (`the SSH key of meshiaccount default/robot-main changed
   meanwhile; ask again`) and changes nothing on the account.
-- While a host of the account is acquired through the rescue system, or
-  is to be, the key stays: a new key, another key or none answers `409`
-  (`meshiaccount default/robot-main has acquire-rescue under way on
-  robot-main-2345678; wait for it or cancel it`). The rescue system is
-  armed with the key, and no other gets in.
+- While a host of the account is acquired through the rescue system or
+  installed, or is to be, the key stays: a new key, another key or none
+  answers `409` (`meshiaccount default/robot-main has acquire-rescue
+  under way on robot-main-2345678; wait for it or cancel it`). The rescue
+  system is armed with the key, and no other gets in; an install gives
+  the new system's administrator its public half.
+- meshi logs in to a server it installed with the account's key only, as
+  the profile's administrator. After a new key, put its public half on
+  such servers yourself: meshi does not.
 
 ### The key at the ISP
 
 A rescue system is armed with a key that the ISP knows. When somebody
 acquires a host [through the rescue
-system](hosts.md#acquiring-through-the-rescue-system), meshi registers
+system](hosts.md#acquiring-through-the-rescue-system), or
+[installs](hosts.md#installing-an-operating-system) one, meshi registers
 the **public** half of the account's key at the ISP, unless the ISP has
 it already (under whatever name; meshi then uses that one):
 

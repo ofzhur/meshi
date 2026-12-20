@@ -192,7 +192,15 @@ a format that this meshi's ump does not know, or a text that it cannot
 read, counts as not looked at. `status.lastCheck` is the last look
 compared with the decision, or with the look before: `operationID`,
 `at`, `result` (`Same`, `Different` or `Refused`), the hashes of the
-decision and the survey, and up to 32 `differences`.
+decision and the survey, and up to 32 `differences`. `status.written` is
+what an install that took the decision may write to (`operationID`,
+`at`, the `disks` by their identities, the partition `tables`), as ump's
+checkpoint names them; meshi adds each disk's key and model from the
+decision's disk with an identity in common, or the only one of the same
+size and use, and
+`status.afterwards` the look after an install (`operationID`, `at`,
+`result` `Passed`, `Failed` or `NotLooked`, and what is `missing`)
+([OS installs](#os-installs)).
 
 It is a kind of its own because of its size: every list, watch and write
 of a host would carry it otherwise. The host has the summary for those,
@@ -335,8 +343,10 @@ limit), cleanup steps (`CleanupSteps`) and, for several steps, a
 `Deadline`; `Queued` marks an action whose requests by meshi itself are
 counted ([the queue](#the-queue)), `HostOnly` one that changes only the
 MeshiHost ([holds](#holds)), and `SparesHeld` one that never runs on a
-server that somebody left alone. `acquire-rescue` has [steps of its
-own](#acquisition-through-the-rescue-system). Every other action has one
+server that somebody left alone. `acquire-rescue` and `install` have
+steps of their own ([acquisition through the rescue
+system](#acquisition-through-the-rescue-system), [OS
+installs](#os-installs)). Every other action has one
 step named after it, with the limit of 10 minutes (`inspect`: 2 minutes
 15 seconds, `acquire`: 4 minutes 15 seconds, 75 seconds of each for the
 [look at the disks](#what-is-on-the-disks); `accept`, `hold` and
@@ -457,7 +467,7 @@ operation of one step that is running in this process runs to its
 end.
 
 Operations of several steps (an action whose table entry has more than
-one step: `acquire-rescue`; a test action `test-steps` registered only
+one step: `acquire-rescue` and `install`; a test action `test-steps` registered only
 in the controller package's `TestMain` exercises what it does not). The
 code of each step is in `internal/controller/steps.go` (`stepsTable`; a
 unit test checks it against the action table): its run, its resume rule,
@@ -567,12 +577,14 @@ host is archived: ...`) without running.
 one has to ask `IsHeld` first; today that is the queue of acquisitions
 (`notDue`), `inspectionDue` and the start of an inspection meshi asked
 for before the hold, and the CRD's rules stop a claim. `acquire-rescue`
-restarts the server, so nobody runs it on one that is left alone
-(`SparesHeld`): the API and the controller ask `LeftAlone`, which is true
-for every reason but `Install`, where meshi knows what runs. The host
-controller writes it for the actions `hold` and `release`, only for
-a person's request (`internal/controller/hold.go`); meshi asks for
-neither by itself.
+and `install` restart the server, so nobody runs them on one that is
+left alone (`SparesHeld`): the API and the controller ask `LeftAlone`,
+which is true for every reason but `Install`, where meshi knows what
+runs. The host controller writes it for the actions `hold` and
+`release`, only for a person's request (`internal/controller/hold.go`);
+meshi asks for neither by itself. An `install` takes a hold of its own
+in its first step, reason `Install`, keeps the one before in its record,
+and its cleanup puts that back or removes its own.
 
 - **`hold`** (param `note`, optional) sets the reason `InUse`, the
   request's ID, who asked and when, with a merge patch locked to the
@@ -592,8 +604,7 @@ neither by itself.
   of the host is requested or under way, and names who asked for it.
 - **Reasons.** A reason is a word the CRD checks by its form, not a
   list, so a later release can add one without a CRD change and an older
-  meshi still treats such a host as held. `Install` is defined and
-  written by nothing yet.
+  meshi still treats such a host as held. `install` writes `Install`.
 - **The sentences** that say who holds a host, since when and why
   (`HeldText`, `HeldRefusal`, `HoldProblem` in `api/v1alpha1/hold.go`)
   are shared by the API's refusals and the controller's; the UI has the
@@ -946,6 +957,119 @@ or under way (`checkKeyInUse`).
 through `Options.Dial` (nil: a `net.Dialer`): inspections, acquisitions,
 the rescue entry and the host key look-ups. Tests put servers of their
 own behind it.
+
+### OS installs
+
+`install` installs an operating system on a server
+([hosts](hosts.md#installing-an-operating-system)). A person asks for it,
+for one host: no queue, sync or controller writes such a request. The
+installation is ump's `pkg/install`: an `Installation` with the
+account's provider (the wrapper below), the machine, the resolved
+profile with the hostname set, the storage of `--ump-storage`, the
+rescue image of `--ump-rescue-version` (`DefaultRescueVersion` without
+it), the account's key as the signer, the decision about the disks
+(`Disks`, and `Half` after a half-written install), and the settings
+meshi holds to: `RequireProvedImage` (ump's rescue system must show the
+word it was loaded with), `DetachedOnly` (the installer runs detached,
+which the image's runner allows), and the waits. Every step loads the
+key and resolves the profile again; a key or a profile that changed
+midway fails the step. `internal/controller/install.go` has the steps,
+`install_disks.go` the looks and the decision.
+
+| Step | Limit of a run | After a restart of meshi |
+|---|---|---|
+| `hold` | 30 seconds | checks first: its own operation ID in the hold |
+| `check` | 1 minute; ump's storage is asked again after a minute, 3 times | runs again: it only reads, and writes a decision only where there is none |
+| `look` | 90 seconds | runs again: it only reads |
+| `enter-provider-rescue` | 4 minutes; it looks again every 10 seconds, for 15 minutes from the start of its wait | by ump's checkpoint |
+| `load-image` | 10 minutes; one at a time in the process | by ump's checkpoint |
+| `wait-image` | 2 minutes; as `enter-provider-rescue` | by ump's checkpoint |
+| `check-disks` | 4 minutes | runs again: it only reads |
+| `take-decision` | 30 seconds | checks first: `usedBy` and `status.written` name the operation |
+| `run-installer` | 2 minutes, of which one call follows the installer for 45 seconds; it looks again after 15 seconds | follows the run ump's checkpoint names; never a second one |
+| `boot-from-disks`, `reboot`, `verify` | 1, 3 and 2 minutes; `verify` waits as `enter-provider-rescue` | by ump's checkpoint |
+| `look-after` | 90 seconds | ends with `status.afterwards` of the operation where a run before kept it, and looks no second time; else runs again: it only reads |
+
+The whole operation has 90 minutes. Where ump's checkpoint is already
+past meshi's step after a restart, the step goes on at ump's.
+
+**The checkpoint** (`installRecord`) holds the fingerprint of the
+account's key, the hashes of the resolved profile and of the decision,
+the decision's way and what it loses, ump's checkpoint, the hold before the operation, `boot-back`'s
+record and the provider's warnings; after a half-written install, that
+install's `usedBy` and `status.written` (disk identities and sizes, no
+contents). It never holds a survey or a
+decision's text, nor a secret; of the new system's facts only the image
+version.
+
+**The decision.** `check` reads the `MeshiHostDisks` from the API
+reader, not the cache: the request's hash must be the stored decision's,
+which holds and is used by no running operation. A server whose disks
+look empty, with no decision and none asked for, gets one in `check`:
+ump's `Blind` with way `erase`, allow `ifBlank`, `source: Person`, `by`
+the requester. `look` and `check-disks` compare the disks with it, and
+write `status.survey` and `status.lastCheck` before they pass or fail.
+`take-decision` writes `spec.decision.usedBy` once, locked to the
+resourceVersion of a fresh copy whose hash is the checkpoint's, and then
+`status.written` from ump's `Checkpoint.Disks`. From there the API
+refuses to change or take back the decision (`checkDecisionTaken`).
+`look-after` keeps the look and `status.afterwards`, then removes
+`status.written` and the decision it used. The install has succeeded
+once the new system answered: a look that cannot be made or kept says
+so in the message and fails nothing.
+
+**Cleanup**, by the record: without a hold of the operation nothing;
+without an arm `restore-hold`; an arm without a reset `leave-rescue`,
+`restore-hold`; a reset where ump's `MayHaveWritten` is false (and the
+record says nothing was written) `leave-rescue`, `boot-back`,
+`restore-hold`, which also takes away `usedBy` and `status.written` of
+the operation. Where it may have written only `leave-rescue`: the server
+stays in ump's rescue system, the hold, `usedBy` and `status.written`
+stay, and the message adds `the disks may be half-written: install
+again, or release`. Once the new system answered (ump's checkpoint at
+its end with the system), nothing: the install's entry says it is
+installed also where the operation is cancelled or runs out of time in
+`look-after`. `boot-back` takes ump's rescue system for a rescue
+system, also where its host key was never proved; leave-rescue keeps
+where ump's checkpoint was (`leftFrom`), which it moves to its end.
+
+**After a half-written install.** `check` marks the record `earlier`
+where the `MeshiHostDisks` has `status.written` of another operation
+whose entry in `status.installs` did not succeed. Such an install never runs `boot-back`, also where it writes nothing,
+and its message adds the same note. `take-decision` records the earlier
+`usedBy` and `status.written` before it marks the decision, and
+`restore-hold` puts them back, with the earlier install's hold. The
+check that refuses `acquire-rescue` (`HalfWritten`: held for an install
+whose entry did not succeed) is the API's and the host controller's.
+An install that succeeded half-wrote nothing: where it was cancelled or
+ran out of time in `look-after`, its decision and `status.written` stay,
+and neither `earlier` nor the written disks (`useDecision`'s `half`)
+come of them (`installSucceeded`). A later install with that decision
+compares the disks, the new system on them included, with it as with
+any other, and writes nothing where they differ.
+
+**The wrapper** is `rescueProvider`, as for `acquire-rescue`, and passes
+on ump's `Preflight` (the provider's warnings, such as a Robot firewall
+that drops answers) and `DiskBooter` where the provider has them.
+
+**The record.** `status.installs` gets the install's entry, `Running`,
+right before `run-installer` starts the installer, and its end with the
+operation. The history gets `Installed`, and the host's recorded host
+key becomes the new system's: of the keys ump's record lists, the one a
+login with x/crypto's default algorithms is shown, ECDSA before RSA
+before Ed25519 (`loginHostKey`); none where the record lists none. A host whose newest install succeeded with
+an administrator (`RunsInstalledSystem`) is logged in to as that user,
+on port 22, with the account's key only (`loginTarget`), and the rescue
+trip scans port 22 for its system.
+
+**Installable.** The API and the lists ask `osprofile.CheckInstall`:
+ump's `Installation.Check` with a stand-in provider, machine, hostname
+and a process-wide stand-in key, without disks, so the answer holds for
+every server; `installable` and `reason` come from it, computed on each
+request. While the storage cannot be read, a profile counts as
+installable. The API's `checkInstall` adds what depends on the host: the
+account lists it, it is not `Pending` for another reason than its disks,
+the architecture, and the decision rules.
 
 ### OS profiles
 
@@ -1555,6 +1679,7 @@ begins with a word is [a command](#the-commands), with flags of its own
 | `--max-automatic-operations-per-account` | `2` | hosts of an account meshi acquires by itself at once, at least 1 ([the queue](#the-queue)) |
 | `--acquisition-for-new-accounts` | true | accounts created through the API or in the UI that do not say have `spec.acquisition.enabled`; not those of kubectl or the chart |
 | `--ump-storage` | `https://ump.zhurko.de/dl` | base URL of ump's storage, where the published OS profiles are read; `http` or `https`, without an `@` (a user or a password), `?` or `#` |
+| `--ump-rescue-version` | `2026.12.16` (`DefaultRescueVersion`) | the version of ump's rescue image an install loads; letters, digits, dots, hyphens and underscores, at most 64; its installer must run detached |
 | `--auth-mode` | `token` | `token` or `none` |
 | `--tokens-dir` | `/etc/meshi/tokens`; with a database `tokens` beside it, made at the first start | files `admin` and `viewer`; may be empty with `--auth-config`: no shared tokens |
 | `--auth-config` | | path of `auth.yaml` (publicURL, providers, local users, bindings); none: shared tokens only |
