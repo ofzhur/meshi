@@ -1313,6 +1313,9 @@ it is planned.
 - **A cloud controller manager of meshi's own**, for clusters whose
   hosts come from more than one ISP: Hetzner's accepts only its own
   provider IDs.
+- **Roles of one binary.** The API, the UI and the controllers in
+  processes of their own, chosen by a flag of the same binary
+  ([below](#roles-of-one-binary)).
 - **An installer of your own**, for an operating system or a bootstrap
   format meshi does not know: a script that ump runs in the rescue
   system with the bootstrap data as a file, as CAPH's custom
@@ -1442,6 +1445,55 @@ Open:
   defaults leave out
   ([Kyverno](https://github.com/kyverno/website/blob/82cc3559cdfb6637cbfeaf2a41c92920af99df42/src/content/docs/docs/installation/customization.md#L269)), and
   spreads copies of them; meshi's policies make none.
+
+### Roles of one binary
+
+meshi is one binary, and stays one: the controllers, the API and the UI
+in one process ([design](design.md#principles)). That is right for
+SQLite, where the store lives inside that process, and for whoever runs
+meshi from a package or in one container. On Kubernetes the replicas
+already divide the work: every replica serves the API and the UI, and
+only the leader runs the controllers.
+
+The idea, once [PostgreSQL](#soon-a-database-instead-of-kubernetes)
+gives several processes one store: a flag such as
+`--components=api,controllers` (every part by default) picks the parts a
+process runs, and the chart may then deploy the API and the controllers
+apart. What that would buy:
+
+- **Credentials away from the API.** ISP credentials and SSH private
+  keys are used only by the controllers. A process that answers
+  requests from outside need not read them, and with
+  [Vault](#then-secrets-in-vault) only the controllers' role would.
+- **Long operations apart from requests.** Inspections, rescue boots
+  and installs over SSH cannot slow or take down the process that
+  serves people.
+- **Scaling apart.** API replicas by traffic, controllers by the size of
+  the fleet and the ISPs' rate limits; later perhaps the account sync
+  and the host operations each with a lease of their own.
+
+What it would not buy: the UI is static files, and serving them apart
+from the API adds a second origin and versions that can differ, for
+nothing. Cluster API's own providers already run in deployments of
+their own ([step 2](#step-2-provisioning)).
+
+Not planned before there is a need for it. Until then, what keeps it
+possible:
+
+- **The store is the only channel.** The API asks for an operation by
+  writing an object, and the controllers find it there
+  ([principles](design.md#principles)); nothing passes between them in
+  memory. Work that must run once runs as the leader's runnables, so
+  that it already works with an API in another process.
+- **State in memory is per process.** Caches, the event stream and the
+  rate limits are kept by each replica, which works with any number of
+  processes already, the limits counting per process.
+- **What is left to change.** To show an account's public key, the API
+  reads the Secret with the SSH private key and derives the key from it.
+  A split that keeps secrets from the API needs the public key kept
+  apart, in the account's status or in a Secret of its own. The sign-in
+  secrets (the keyring, local users' credentials) stay with the API,
+  which needs them.
 
 ## See also
 

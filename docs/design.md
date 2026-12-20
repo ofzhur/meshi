@@ -42,7 +42,12 @@ how people sign in and what they may do.
 - **One binary.** `meshi` is the controller manager, the inventory API
   and the UI (embedded) in one process. Helm deploys it; with
   `--database` it needs nothing else, and runs as a service from a deb or
-  rpm package, or in one container.
+  rpm package, or in one container. It stays one binary, but its parts
+  are kept separable, so that a later flag can run them as [roles in
+  processes of their own](roadmap.md#roles-of-one-binary): the API and
+  the controllers share nothing but the store, and a controller learns
+  of a request only from an object, never from a call or a channel in
+  the process.
 - **Imperative actions are requests in objects.** The API (and kubectl)
   asks for an operation by annotating a host; the host controller,
   running in the leader only, runs it through ump and records the
