@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -111,6 +112,20 @@ func Summary(s *disks.Survey, at time.Time) *v1alpha1.HostDisks {
 		}
 	}
 	return out
+}
+
+// DropFolders takes the folders out of a survey that ump's script measures
+// only when asked to (disks.Options.Folders), and keeps the known data
+// folders: those that every look measures. Who may not ask for the others
+// does not see them either.
+func DropFolders(survey *disks.Survey) {
+	for i := range survey.Things {
+		t := &survey.Things[i]
+		t.Folders = slices.DeleteFunc(t.Folders, func(f disks.Folder) bool { return !f.Data })
+		if len(t.Folders) == 0 {
+			t.Folders = nil
+		}
+	}
 }
 
 // Cut is a sentence or a reason as status.disks keeps it: at most

@@ -10,6 +10,7 @@ import { HOST_PHASES, NOT_ACQUIRED, type HostPhase, type Summary } from '../../a
 import { Card, Skeleton } from '../../components/ui/misc';
 import { TONE_DOT, TONE_TEXT } from '../../components/ui/tones';
 import { ACQUISITION_LABEL, notAcquiredQuery } from '../../lib/acquisition';
+import { decideQuery } from '../../lib/disks';
 import { formatDiskSize, formatMemory, formatMoney, formatNumber, plural } from '../../lib/format';
 import { withNamespace } from '../../lib/namespace';
 import { PHASE_HELP, PHASE_TONE } from '../../lib/status';
@@ -206,6 +207,20 @@ function HostsByPhase({
           >
             <ShieldQuestionMark className="size-3" aria-hidden />
             <span className="tabular">{formatNumber(notAcquired)}</span> not acquired
+          </Link>
+        )}
+        {summary.hosts.waitDecision > 0 && (
+          <Link
+            to={decideQuery(namespace)}
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-amber-700 hover:bg-surface-2 hover:text-fg dark:text-amber-400"
+            title="Somebody is to decide what happens to their disks: show them"
+            data-testid="decide-link"
+          >
+            <HardDrive className="size-3" aria-hidden />
+            <span>
+              <span className="tabular">{formatNumber(summary.hosts.waitDecision)}</span>{' '}
+              {summary.hosts.waitDecision === 1 ? 'server waits for a decision about its disks' : 'servers wait for a decision about their disks'}
+            </span>
           </Link>
         )}
         {summary.hosts.archived > 0 && (

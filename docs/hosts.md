@@ -11,7 +11,8 @@ created and kept current by meshi's sync worker. This page is about
 working with them: reading the inventory, finding hosts, putting them in
 maintenance, leaving servers alone, describing and labeling them, giving
 them your price and date, running operations, getting hardware facts,
-seeing what is on a server's disks, getting hosts acquired, dealing
+seeing what is on a server's disks and deciding what happens to them,
+getting hosts acquired, dealing
 with hosts that went missing, and
 archiving servers you gave up. How meshi thinks about hosts is in
 [concepts](concepts.md); every field is in the [resource
@@ -321,10 +322,13 @@ needs less. `operator` and `admin` have all three
 
 ### Releasing a host
 
-A release ends the hold and nothing else: the server is not touched, and
-its disks stay as they are. From then on the host is used as every other
-one. In the UI, press **Release…** on the host's page: the dialog says
-whose hold it ends, and what the host's phase is afterwards. With the API:
+A release ends the hold: the server is not touched, and its disks stay as
+they are. From then on the host is used as every other one. In the UI,
+press **Release…** on the host's page: the dialog says whose hold it
+ends, what the host's phase is afterwards, and asks what happens to the
+disks: *Whoever uses it next decides what happens to them* (the
+default), or *They may be erased, by others too, without asking again*
+([releasing, and the disks](#releasing-and-the-disks)). With the API:
 
 ```console
 $ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
@@ -334,7 +338,8 @@ $ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: applicatio
 
 The phase is then what it would be without the hold: `Missing`,
 `Maintenance`, `Pending` or `Available`
-([phases](concepts.md#phases)). Release one host at a time: there is no
+([phases](concepts.md#phases)); `Pending` also while the host [waits for
+a decision](#the-condition-disksfree) about its disks. Release one host at a time: there is no
 release for a selection.
 
 Both work whatever the host's account is, also while it is paused or
@@ -530,7 +535,7 @@ The API refuses a request at once:
 
 | Answer | When |
 |---|---|
-| `403` | the caller lacks `hosts.operate` in the host's namespace, `hosts.update` for `set-rdns`, `accept`, `acquire-rescue` and `hold`, `hosts.install` for `release`, or `hosts.force` for a request with `force`; the answer names the permission and the namespace |
+| `403` | the caller lacks `hosts.operate` in the host's namespace, `hosts.update` for `set-rdns`, `accept`, `acquire-rescue` and `hold`, `hosts.install` for `release` and for an `inspect` with `folders`, or `hosts.force` for a request with `force`; the answer names the permission and the namespace |
 | `404` | the caller may not read the host's namespace: the host is not found, as if it did not exist |
 | `409` | the host has a request that is not done yet (its annotation is there) |
 | `409` | the host cleans up after an operation of several steps that was cancelled (its request is gone) (`... is cleaning up after <action>; wait for it`) |
@@ -541,10 +546,11 @@ The API refuses a request at once:
 | `409` | `hold` on a claimed host (`... is claimed by ...: what is on it is the cluster's`) or one that is held already (`bob left worker-07 alone on 17 Dec: it is in use`) |
 | `409` | `acquire-rescue` on a host that somebody left alone (`bob left worker-07 alone on 17 Dec: it is in use. Release it first`), with `force` too |
 | `409` | `release` on a host that is not held (`... is not held`, and who released it last) |
+| `409` | `release` with `disks=free` on a host whose disks nobody looked at (`nobody has looked at the disks of worker-07: look at it first, or release it with disks=ask`), or whose disks cannot all be erased |
 | `409` | `hold` or `release` while an operation is requested or under way (`an operation is under way on worker-07: cancel it or wait for it`, and which, asked for by whom) |
 | `422` | an action that is not one of the thirteen |
-| `422` | `acquire-rescue` without the host's name in `confirm` (`confirm: type the host's name to confirm (robot-main-2345678)`) |
-| `422` | `params` the action does not take: any for an action other than `set-rdns`, `accept` and `hold`, or another name than theirs; a `set-rdns` without both `ip` and `name`, an `accept` without a `note` |
+| `422` | `acquire-rescue` without the host's name in `confirm` (`confirm: type the host's name to confirm (robot-main-2345678)`), and `release` with `disks=free` without it where something known is lost |
+| `422` | `params` the action does not take: any for an action other than `set-rdns`, `accept`, `hold`, `release` and `inspect`, or another name than theirs; a `set-rdns` without both `ip` and `name`, an `accept` without a `note`; a `release` whose `disks` is neither `ask` nor `free`, an `inspect` whose `folders` is not `true` |
 | `422` | an `accept` or a `hold` whose `note` is longer than 256 bytes, or has control characters |
 | `422` | a `set-rdns` whose `ip` is not one of the host's public addresses, or whose `name` is no host name |
 | `422` | `inspect` or `acquire` on a host whose account has no inspection settings |
@@ -638,7 +644,7 @@ Write the request yourself as the value of the annotation. Its fields:
 | `requestedBy` | no | who asked, free text; it shows in `status.lastOperation`. The API writes the principal's name here (`token:admin`, `user:alice`); a name of your own, such as `kubectl:alice`, keeps the two apart |
 | `requestedAt` | no, but give it | when, in RFC 3339 (`2026-12-12T10:01:00Z`); it shows in `status.lastOperation` |
 | `force` | no | `true` lets a power action through on a `Claimed` host |
-| `params` | for `set-rdns` and `accept`; `hold` may have them | the action's parameters, an object of strings: `{"ip": "192.0.2.17", "name": "mail.example.com"}`, where `name` `""` removes the entry; `{"note": "one drive is known to be missing"}`, also for `hold`. Other actions take none. Never put a secret here: anyone who reads the host reads them, and the API's audit log records those it gets |
+| `params` | for `set-rdns` and `accept`; `hold`, `release` and `inspect` may have them | the action's parameters, an object of strings: `{"ip": "192.0.2.17", "name": "mail.example.com"}`, where `name` `""` removes the entry; `{"note": "one drive is known to be missing"}`, also for `hold`; `{"disks": "free"}` or `{"disks": "ask"}` for `release`; `{"folders": "true"}` for `inspect`. Other actions take none. A `release` with `disks` `free` written here frees the disks without the host's name that the API asks for. Never put a secret here: anyone who reads the host reads them, and the API's audit log records those it gets |
 
 Ready to paste; set the host, the action and your note in the first
 lines:
@@ -1055,8 +1061,10 @@ clear the recorded one as [ISP accounts](accounts.md#host-keys) shows;
 
 Each `inspect`, `acquire` and `acquire-rescue` also looks at what is on
 the server's disks. Looking writes nothing on them, and what it finds
-changes nothing: neither the host's phase nor its acquisition depends on
-it.
+decides nothing by itself: a person [decides what happens to
+them](#what-happens-to-a-servers-disks). Until then a host that an
+acquisition made ready since meshi has decisions is `Pending`; the
+others keep their phase.
 
 The host page shows it in the panel
 [**Disks**](ui.md#the-panels). With kubectl, `status.disks` has it in
@@ -1150,15 +1158,225 @@ $ curl -s -H "Authorization: Bearer $TOKEN" "$API/hosts?disks=has-data,cannot-te
 
 It names the disks with model and serial number, the partitions, arrays
 and volumes with their labels, sizes and mount points, the systems with
-their host names, and the sizes of the folders where data usually is. It
-holds no names or contents of files. Who may read the inventory may read
-it ([security](security.md#what-is-on-the-disks)).
+their host names, and the sizes of the folders where data usually is.
+After an `inspect` with `folders` it also names the 64 largest folders
+up to two levels deep on each system's root, home folders and so user
+names among them. It holds no contents of files and no names of files.
+Who may read the inventory may read it, but the API shows the folders of
+an `inspect` with `folders` only to people with `hosts.install`; whoever
+may `get` the object reads them all ([security](security.md#what-is-on-the-disks)).
 
 The host controller writes the object, makes it with the first look that
 goes through, and deletes it when its host is gone. An archived host
 keeps it. You may delete it yourself: the next look that goes through
 makes it again. Until then the host keeps the short form, but a look
 that fails first leaves it as not looked at.
+
+## What happens to a server's disks
+
+A server with anything on its disks waits for a person. The person sees
+what is there and chooses what may happen to it; the choice is stored as
+the server's **decision**, a list of what may be lost and what must
+stay. A decision starts nothing: meshi installs no operating system yet,
+and the decision is there for what comes. Nothing is erased because of
+it, and no answer of the API about the disks erases anything either.
+
+### Deciding in the UI
+
+The host's page has, under **Disks**, the panel **What happens to its
+disks**. It asks *What should happen to it?*:
+
+- **Erase everything and start over.** Every disk of the server is
+  erased, and a new system may go on any of them. Below it a line says
+  how much that is: `All 3 disks. 7 things are lost, about 772 GB.`
+  Volumes of the provider (a Hetzner volume, for example) stay unless
+  you tick them; USB disks and read-only disks always stay.
+- **Choose disk by disk.** Each disk gets *New system*, *Leave as it
+  is* or *Erase*. A disk with data starts at *Leave as it is*: it stays
+  as it is, and the new system does not mount it. Where a choice cannot
+  be kept, the problem stands at the disk, in ump's words, such as
+  `"md1" lies on nvme0n1 and nvme1n1: choose the same for both`, and
+  *Do that* makes the choice that solves it. When an old system would
+  stay on a disk that is not erased, the panel warns that the server may
+  start that one, and *Erase it too* erases it.
+- **Leave this server alone: it is in use.** That is a
+  [hold](#held-hosts-and-release): nothing is installed on it, whatever
+  else is asked, until someone releases it. It needs the rights to leave
+  a server alone.
+
+Beside the choice, two columns say what is **gone** and what **stays**:
+the systems, volumes and file systems, with how much they hold. A line
+that begins with `!` is a folder with data on a system's own disk, such
+as `/srv`: data that goes with that system, and that people forget. The
+columns come from the API, which asks ump, again 300 ms after the last
+change and whenever a look changed what is kept; only the line under
+*Erase everything* is counted by the page from the look.
+
+Nothing is chosen in advance where there is data or something that
+nobody can tell. For a server with an old system only, *Erase everything*
+is chosen, and one click on **Save the decision** decides. For a server
+whose disks look empty, the panel says `Nothing to decide: its disks look
+empty.`; *Decide anyway* shows the choices.
+
+**Others may use this server without asking again** is off. Turned on,
+the decision frees the server: whoever uses it next, a person or later
+a cluster, may erase what the decision lists without another question.
+When that loses something known, the host's object name is typed to
+confirm, and the button says **They may be erased**.
+
+After saving, the panel says what holds:
+`Decided: erase everything. anna, 17 Dec 19:12. Until 16 January.`,
+with *Change…* and *Take back*, and `It starts nothing.` Deciding needs
+the right to install (`hosts.install`); taking a decision back needs
+`hosts.update`. Whoever may only read sees everything, and no buttons.
+
+### When a decision holds
+
+A decision is checked against every later look at the server
+(`inspect`, `acquire`, `acquire-rescue`), with ump's rules:
+
+- **Something changed.** When a look finds something the decision does
+  not cover, such as a new volume, a file system where nothing was, or
+  much more data, the decision no longer holds. The host's condition
+  `DisksFree` says `Changed`, `status.lastCheck` of the `MeshiHostDisks`
+  lists the differences, and the history gets one entry `DisksChanged`
+  for them; a later look that finds the same again under the same
+  decision adds none. The panel shows it in yellow:
+  `Something changed since anna decided: data/mail (40 GB) is new`, with
+  *Look at it and decide again*. The decision is kept, so that the page
+  shows what it was; when a later look shows no difference again, it
+  holds again.
+- **It runs out.** A decision that loses something known holds 30 days
+  (the line says until when); then the condition says `RunOut` and the
+  history gets `DisksRunOut`. One that loses only an old system, or
+  nothing, does not run out. To renew one, look at the server again and
+  save the same choice.
+- **Taken back.** *Take back*, or a `DELETE` of the API, removes it; the
+  history gets `DisksDecisionRemoved`.
+
+A decision belongs to the machine it was made for. It is in the spec of
+the `MeshiHostDisks`, so an archived host keeps it, and a backup that
+restores the object without its status brings it back: the host counts
+as not looked at until the next look, which the decision then holds for
+again.
+
+### Deciding without a look
+
+Where meshi could not look at the disks, the panel says why, offers to
+look through the rescue system, and has *Decide without looking…*:
+
+> The server is looked at when it is installed, before anything is
+> written. Install only if
+> (o) it is blank,
+> ( ) it is blank or has an old system and nothing else,
+> ( ) whatever is on it. Everything is lost, and nobody will have seen it.
+> If it is not so, nothing is written and the server starts its old system again.
+
+The third choice needs the host's object name typed, and so does a
+decision without a look that frees the server.
+
+### The condition `DisksFree`
+
+The host controller writes the condition `DisksFree` on the host after
+every look and every change of the decision:
+
+| Status | Reason | Message |
+|---|---|---|
+| `True` | `Blank` | its disks look empty |
+| `True` | `Freed` | anna said on 17 Dec that its disks may be erased |
+| `False` | `Undecided` | there is something on its disks: decide what happens to it |
+| `False` | `Decided` | decided by anna: ready to install |
+| `False` | `Changed` | the disks changed since anna decided: data/mail (40 GB) is new |
+| `False` | `RunOut` | the decision is older than 30 days |
+| `Unknown` | `NotLooked` | meshi has not read its disks |
+
+`status.disks` of the host has it in short: `decision` (`None`,
+`Decided`, `Free`, `Changed` or `RunOut`), `way`, `by`, `decidedAt` and
+`gate`.
+
+**The gate.** When an acquisition whose look went through ends well on a
+host of an account with acquisition, and so takes the host out of
+waiting for its acquisition, it sets `status.disks.gate`. From
+then on the host is `Pending` until `DisksFree` is `True`, and its phase
+says why: `there is something on its disks: decide what happens to it`.
+Nothing unsets the gate. It is never set by an `inspect`, nor by an
+`acquire` of a host that is acquired or accepted already, nor for hosts
+of accounts without acquisition, hosts that were `Available` when
+acquisition was turned on, or hosts acquired before meshi had decisions:
+those keep their phase whatever is on their disks, and show the mark
+**Disks: decide** in the hosts table when nobody decided.
+
+To find the hosts that wait for a decision, use the filter *Disks* →
+*waits for a decision about its disks*, or the line `31 servers wait for
+a decision about their disks` of the hosts page's summary. Claimed and
+archived hosts, and servers a person left alone, do not wait. With
+kubectl:
+
+```console
+$ kubectl get mhost -o json | jq -r '.items[]
+    | select(.spec.archive == null and .spec.consumerRef == null and (.spec.hold == null or .spec.hold.reason == "Install"))
+    | .metadata.name as $name | .status.conditions[]?
+    | select(.type == "DisksFree" and (.reason == "Undecided" or .reason == "Changed" or .reason == "RunOut"))
+    | "\($name) \(.reason): \(.message)"'
+robot-main-2345678 Undecided: there is something on its disks: decide what happens to it
+```
+
+### With the API
+
+Ask what a choice does; this stores nothing and reaches no server:
+
+```console
+$ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"way": "erase"}' "$API/hosts/default/robot-main-2345678/disks/plan" \
+    | jq '{hash, resourceVersion, loses, needsName, gone: [.gone[].name]}'
+```
+
+Then save it, with the `hash` and `resourceVersion` of that answer: the
+API makes the decision again from the stored look, and takes it only
+when it is the one you saw.
+
+```console
+$ curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"way": "erase", "hash": "…", "resourceVersion": "48213", "free": false, "note": "for the new shop"}' \
+    "$API/hosts/default/robot-main-2345678/disks/decision" | jq .condition
+$ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
+    "$API/hosts/default/robot-main-2345678/disks/decision?resourceVersion=48214"
+```
+
+When somebody decided or looked meanwhile, the answer is `409` and says
+who and what, for example `bob decided about ax41-05 2 minutes ago: erase
+everything. Look at it again`. The [API](api.md#deciding-about-the-disks)
+has the rest.
+
+### Releasing, and the disks
+
+A [release](#releasing-a-host) says what happens to the disks with the
+parameter `disks`:
+
+- `ask` (the default) takes a decision away: whoever uses the server
+  next decides.
+- `free` decides that everything on the disks then may be erased, by
+  others too (`source: Release`). It needs a look at the server, and,
+  where there is data or something nobody can tell, the host's object
+  name in `confirm`.
+
+```console
+$ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"action": "release", "params": {"disks": "free"}, "confirm": "robot-main-2345678"}' \
+    "$API/hosts/default/robot-main-2345678/actions" | jq .operation.state
+```
+
+### Decisions and kubectl
+
+The decision is `spec.decision` of the host's `MeshiHostDisks`
+([reference](reference.md#diskdecision)); `kubectl get mdisks` shows when
+it was made. Its `text` is ump's decision as JSON. The API writes it;
+whoever may patch `meshihostdisks` in Kubernetes may write one too,
+whatever their role in meshi, and such a decision can allow the loss of
+anything. The typed name and the rule for `free` are the API's, not the
+object's ([security](security.md#deciding-about-the-disks)). A decision
+that meshi cannot read counts as none: the condition says `Undecided`,
+with the reason.
 
 ## Acquisition
 

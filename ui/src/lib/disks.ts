@@ -7,7 +7,7 @@
 // and labels come from the server: they are shown as text, apart from
 // meshi's own words.
 
-import type { DiskGroup, DisksFrom, DisksWord, DiskSurvey, DiskThing, SurveyDisk, SurveyNote } from '../api/types';
+import { DISKS_WORDS, type DiskGroup, type DisksFrom, type DisksWord, type DiskSurvey, type DiskThing, type Host, type SurveyDisk, type SurveyNote } from '../api/types';
 import type { Tone } from '../components/ui/tones';
 import { plural } from './format';
 
@@ -40,6 +40,22 @@ const WORDS: Record<DisksWord, { label: string; tone: Tone; help: string }> = {
   },
 };
 
+/** The values of the hosts list's filter "Disks": the words, and decide for the hosts that wait for a decision. */
+export const DISKS_FILTERS = [...DISKS_WORDS, 'decide'] as const;
+
+/** What the filter decide says. */
+export const DECIDE_LABEL = 'waits for a decision about its disks';
+
+/** A value of the filter "Disks" as people read it. */
+export function disksFilterLabel(value: string): string {
+  return value === 'decide' ? DECIDE_LABEL : disksWordLabel(value);
+}
+
+/** The hosts that wait for a decision about their disks, as a link to the hosts list. */
+export function decideQuery(namespace?: string): string {
+  return `/?${[namespace ? `namespace=${encodeURIComponent(namespace)}` : '', 'disks=decide'].filter(Boolean).join('&')}`;
+}
+
 /** A word as people read it. */
 export function disksWordLabel(word: string): string {
   return WORDS[word as DisksWord]?.label ?? word;
@@ -51,6 +67,17 @@ export function disksWordTone(word: string): Tone {
 
 export function disksWordHelp(word: string): string {
   return WORDS[word as DisksWord]?.help ?? '';
+}
+
+/**
+ * What changes when another look or another decision is known of a
+ * host's disks: the key of what GET …/disks answered. null for a host of
+ * which nothing is known, which asks nothing.
+ */
+export function disksVersion(host: Pick<Host, 'disks'>): string | null {
+  const d = host.disks;
+  if (!d) return null;
+  return [d.at ?? '', d.reason, d.decision, d.decidedAt ?? '', d.free?.reason ?? ''].join('|');
 }
 
 /** Where a look was made from: "while running". */

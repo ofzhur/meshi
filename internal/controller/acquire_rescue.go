@@ -207,11 +207,8 @@ func collectInRescue(ctx context.Context, s *stepRun) stepOutcome {
 	s.progress(ctx, "looking at the disks in the rescue system")
 	disks := s.r.lookInRescue(ctx, s, c, machineUUID(hw))
 	out := stepNext(v1alpha1.StepLeaveRescue).with(checkpoint, "read the hardware: "+oneLine(hardwareSummary(hw)))
-	out.mutate = func(h *v1alpha1.MeshiHost) {
-		if disks != nil {
-			h.Status.Disks = disks.DeepCopy()
-		}
-	}
+	now := s.r.now()
+	out.mutate = func(h *v1alpha1.MeshiHost) { disks.apply(h, now) }
 	return out
 }
 

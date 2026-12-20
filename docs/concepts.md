@@ -233,13 +233,14 @@ states](#operation-states)).
 A host's phase says where it is in its life in the inventory. meshi
 computes it; you change it only through what it is computed from
 (`spec.maintenance`, `spec.hold`, `spec.archive`, the host's
-[acquisition](#acquisition), and in step 2 `spec.consumerRef`).
+[acquisition](#acquisition), the [decision about its
+disks](#what-happens-to-the-disks), and in step 2 `spec.consumerRef`).
 
 ```mermaid
 stateDiagram-v2
   direction LR
   [*] --> Pending: first listed
-  Pending --> Available: details read, and acquired or accepted
+  Pending --> Available: details read, acquired or accepted, and disks free
   Available --> Pending: ruled out
   Pending --> Maintenance: maintenance on
   Available --> Maintenance: maintenance on
@@ -264,14 +265,16 @@ stateDiagram-v2
 Every phase but `Claimed` and `Held` can be archived, and a host that is
 `Pending`, `Missing` or in `Maintenance` can be left alone as well; the
 diagram shows the usual ones. A restored or released host takes whatever
-phase the rest says. "And acquired or accepted" and "ruled out" are for
+phase the rest says. "Acquired or accepted" and "ruled out" are for
 accounts whose acquisition is on; without it a host is `Available` once
-its details were read.
+its details were read. "Disks free" is for hosts acquired since meshi
+has decisions about the disks: such a host stays `Pending` while there
+is something on its disks and nobody decided that it may be erased.
 
 | Phase | Means | Entered when | Left when |
 |---|---|---|---|
-| `Pending` | listed, details not read yet; or not acquired yet, on an account whose acquisition is on | the sync worker creates the host; an acquisition a person asked for rules an `Available` host out; a host that is not acquired comes out of maintenance, is released, listed again or restored | the first `refresh` succeeded (`status.detailsUpdated` is set) and, with the account's acquisition on, the host is acquired or accepted, or acquisition is turned off; maintenance is turned on, a person leaves the server alone or archives the host, or a listing lacks it |
-| `Available` | listed and described, and acquired where the account asks for it; free to be provisioned | the first refresh succeeded, with acquisition on the host is also acquired or accepted; maintenance is turned off; a person or a consumer releases the host; a missing host is listed again; the host is restored | maintenance is turned on, a person leaves the server alone or archives the host, the host is claimed, an acquisition rules it out, or a listing lacks it |
+| `Pending` | listed, details not read yet; or not acquired yet, on an account whose acquisition is on; or acquired since meshi has decisions, and nobody decided yet what may happen to what is on its disks | the sync worker creates the host; an acquisition a person asked for rules an `Available` host out; an acquisition ends well on a server with something on its disks; a decision is taken back, changes or runs out, or a look finds something on disks that looked empty; a host that is not acquired, or that waits for a decision, comes out of maintenance, is released, listed again or restored | the first `refresh` succeeded (`status.detailsUpdated` is set) and, with the account's acquisition on, the host is acquired or accepted, or acquisition is turned off, and its disks are free (condition `DisksFree` is `True`) where it waits for that; maintenance is turned on, a person leaves the server alone or archives the host, or a listing lacks it |
+| `Available` | listed and described, and acquired where the account asks for it; free to be provisioned | the first refresh succeeded, with acquisition on the host is also acquired or accepted; maintenance is turned off; a person or a consumer releases the host; a missing host is listed again; the host is restored | maintenance is turned on, a person leaves the server alone or archives the host, the host is claimed, an acquisition rules it out, or a listing lacks it; for a host with the gate also: its decision is taken back, changes or runs out, or a look finds something on disks that looked empty |
 | `Maintenance` | taken out of provisioning by an operator | you set `spec.maintenance: true`; the host is restored or released | you set it to `false`, a person leaves the server alone or archives the host, or a listing lacks it |
 | `Held` | a person left the server alone: nothing is installed on it, and no cluster claims it | somebody asks for `hold` (`spec.hold` is set); a held host is listed again | somebody releases it (`spec.hold` is removed), or a listing lacks it |
 | `Claimed` | a consumer (in step 2 a `MeshiMachine`) holds the host | `spec.consumerRef` is set | `spec.consumerRef` is cleared, or a listing lacks it |
@@ -285,8 +288,9 @@ The phase is the first of these that applies:
 3. `Claimed` when `spec.consumerRef` is set;
 4. `Held` when `spec.hold` is set;
 5. `Maintenance` when `spec.maintenance` is true;
-6. `Pending` when the details were never read, or when condition
-   `Acquired` is `False`;
+6. `Pending` when the details were never read, when condition
+   `Acquired` is `False`, or when `status.disks.gate` is set and
+   condition `DisksFree` is not `True`;
 7. `Available` otherwise.
 
 So a host that is listed again returns to whatever the rest says
@@ -295,7 +299,9 @@ was left alone), maintenance on a claimed or held host leaves it
 `Claimed` or `Held`, and maintenance on a host that was
 never described, or that is not acquired, is `Maintenance`, then
 `Pending` again when you turn it off. Only a successful listing makes a
-host `Missing`: a sync that fails leaves every host as it was.
+host `Missing`: a sync that fails leaves every host as it was. An upgrade
+of meshi changes no phase: only an acquisition that ends after it sets
+the gate.
 
 meshi writes the phase to `status.phase` whenever it updates the
 host's status and whenever the host's spec changes. The API and the UI
@@ -310,7 +316,9 @@ With it on, meshi logs in to each new host over SSH, with the
 account's inspection settings, reads its hardware and what its disks
 say of their health, and compares what it found with what the provider
 says the server has. The host is `Available` once no check failed, or
-once a person accepted it as it is. Until then it is `Pending`.
+once a person accepted it as it is, and its disks look empty or a person
+decided that they may be erased ([what happens to the
+disks](#what-happens-to-the-disks)). Until then it is `Pending`.
 
 Condition `Acquired` says where a host is, and its message says why:
 
@@ -326,7 +334,10 @@ Condition `Acquired` says where a host is, and its message says why:
 | `RuledOut` | `False` | the last acquisition found something wrong: a disk that fails its health check, fewer disks or less memory than the provider names |
 
 With `False` the host is `Pending`, unless it is archived, missing,
-claimed, held or in maintenance.
+claimed, held or in maintenance. An acquisition that ends well on a
+server with something on its disks leaves the host `Pending` with the
+message of `DisksFree`: `there is something on its disks: decide what
+happens to it`.
 
 - Accounts added in the UI or through the API have acquisition on
   unless you say otherwise (`--acquisition-for-new-accounts`). Accounts
@@ -391,7 +402,9 @@ object, into the host's `meshi.zhurko.de/operation` annotation:
 An action that takes parameters has them in `params`, plain strings
 that are never secrets (`{"ip": "192.0.2.17", "name":
 "mail.example.com"}` for `set-rdns`, `{"note": "..."}` for `accept` and
-`hold`, which may leave it out); the other actions take none.
+`hold`, which may leave it out, `{"disks": "free"}` or `{"disks":
+"ask"}` for `release` and `{"folders": "true"}` for `inspect`, both of
+which may be left out); the other actions take none.
 
 The UI, the API and `kubectl annotate` all do this. Through the UI or
 the API, `requestedBy` is the name of who asked: `token:admin` for the
@@ -598,12 +611,44 @@ group "data" with 5 volumes, at least 772 GB used`. The word and the
 sentence are in the host's `status.disks`; everything that was found is
 in the `MeshiHostDisks` of the host's name.
 
-Looking writes nothing on the disks, and nothing follows from the word:
-a host's phase, its acquisition and its health do not depend on it. It
+Looking writes nothing on the disks, and nothing follows from the word
+by itself: a host's acquisition and its health do not depend on it. It
 says what was there at the time of the look, as the server told it. A
 look that fails leaves the operation as it is, and the host says why it
 failed, beside what an earlier look found. [Hosts](hosts.md#what-is-on-the-disks)
 has the details.
+
+### What happens to the disks
+
+A server with anything on its disks waits for a person, who decides
+what may happen to it: erase everything, choose disk by disk, or leave
+the server alone. The decision is a list of what may be lost and what
+must stay, made by ump's `pkg/disks` from what the last look found. It
+is stored in the `MeshiHostDisks` (`spec.decision`), it can be taken
+back, and it starts nothing.
+
+The host's condition `DisksFree` says whether the disks may be written
+and the server given to others:
+
+| Status | Reason | Means |
+|---|---|---|
+| `True` | `Blank` | the disks look empty, and nobody decided |
+| `True` | `Freed` | a person said that the disks may be erased, by others too |
+| `False` | `Undecided` | there is something on the disks, and nobody decided, or the decision cannot be read |
+| `False` | `Decided` | a person decided for an installation of their own |
+| `False` | `Changed` | a look since the decision found something that it does not cover |
+| `False` | `RunOut` | the decision loses something known and is older than 30 days |
+| `Unknown` | `NotLooked` | meshi has not read the disks |
+
+An acquisition that looked at the disks and ends well, taking the host
+out of waiting for its acquisition, sets the host's
+`status.disks.gate`; from then on the host is `Pending` while
+`DisksFree` is not `True` ([phases](#phases)). Hosts without the gate,
+those acquired before meshi had decisions or never acquired, keep their
+phase; the UI marks them **Disks: decide** when nobody decided.
+After every look meshi checks the decision against what it found, and a
+difference makes it `Changed` until a look shows none again.
+[Hosts](hosts.md#what-happens-to-a-servers-disks) has how to decide.
 
 ## Labels
 
@@ -689,6 +734,12 @@ both: at every sync the account's value replaces the host's.
 - **Leave a server alone, or release it.** Only people do, on an
   operation request or with kubectl. meshi neither inspects nor acquires
   a held host by itself.
+- **Erase a disk, or decide that one may be erased.** meshi erases
+  nothing, and no decision about the disks, no plan the API answers and
+  no release erases anything either. Only a person decides what may
+  happen to a server's disks, through the API or by writing
+  `spec.decision` with kubectl; meshi writes no decision by itself, and
+  a decision starts nothing.
 - **Change a server.** An inspection and an acquisition log in and run
   read-only commands: an inspection only on request or when the
   account's `auto` is set, an acquisition only on request or when the
@@ -773,6 +824,14 @@ both: at every sync the account's value replaces the host's.
   cleanup disarms the rescue system where the operation armed it, and
   where the operation reset the server, resets it back to its disks, or
   switches it off again when it was off.
+- **Check the decision about the disks.** meshi checks every look, its
+  own included, against the decision about the server's disks, and a
+  decision that loses something known runs out 30 days after it was
+  made. A host with the gate is `Pending` again when a look finds what
+  its decision does not cover, or something on disks that looked empty,
+  and when its decision runs out; a freed host is then no longer free
+  ([what happens to the disks](#what-happens-to-the-disks)). Nothing on
+  the server changes.
 
 The three requests it makes by itself, with the look at the disks that
 belongs to two of them, and its reading of ump's storage, change
@@ -812,6 +871,12 @@ What this means for the inventory today:
   and `Claimed` hosts are not claimed either. With acquisition on, a
   host is `Available` only once meshi looked at the server, or somebody
   accepted it.
+- A claim is to need more than `Available`: condition `DisksFree`
+  `True`, that is, disks that look empty or that a person said may be
+  erased by others ([what happens to the
+  disks](#what-happens-to-the-disks)). Step 2 is to claim no host whose
+  disks nobody freed, whatever its phase; today nothing refuses such a
+  claim.
 - A held host is never claimed: Kubernetes refuses a `spec.consumerRef`
   on a host with a `spec.hold`, and a hold on a claimed host, whoever
   writes them ([held hosts](hosts.md#held-hosts-and-release)).

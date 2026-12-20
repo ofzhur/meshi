@@ -9,6 +9,9 @@ import type {
   AccountPatch,
   ActionRequest,
   AuthMethods,
+  DiskDecisionRequest,
+  DiskPlan,
+  DiskPlanRequest,
   EnrollmentConfirmed,
   ErrorBody,
   HostDetail,
@@ -363,6 +366,21 @@ export class ApiClient {
   /** What meshi saw last on the server's disks. */
   getHostDisks(namespace: string, name: string, signal?: AbortSignal) {
     return this.request<HostDisks>('GET', `/hosts/${seg(namespace)}/${seg(name)}/disks`, undefined, signal);
+  }
+
+  /** What a wish would do to the disks; it stores nothing. */
+  planDisks(namespace: string, name: string, wish: DiskPlanRequest, signal?: AbortSignal) {
+    return this.request<DiskPlan>('POST', `/hosts/${seg(namespace)}/${seg(name)}/disks/plan`, wish, signal);
+  }
+
+  /** Saves the decision about the disks; it starts nothing. */
+  saveDiskDecision(namespace: string, name: string, decision: DiskDecisionRequest) {
+    return this.request<HostDisks>('PUT', `/hosts/${seg(namespace)}/${seg(name)}/disks/decision`, decision);
+  }
+
+  /** Takes the decision about the disks back, as it was read (resourceVersion). */
+  removeDiskDecision(namespace: string, name: string, resourceVersion: string) {
+    return this.request<HostDisks>('DELETE', `/hosts/${seg(namespace)}/${seg(name)}/disks/decision?resourceVersion=${seg(resourceVersion)}`);
   }
   patchHost(namespace: string, name: string, patch: HostPatch) {
     return this.request<HostDetail>('PATCH', `/hosts/${seg(namespace)}/${seg(name)}`, patch);

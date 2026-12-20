@@ -688,7 +688,11 @@ spec:
                   Acquired (False while its account's acquisition keeps the host from
                   being Available: it waits, is being acquired, failed or is ruled
                   out; True when it was acquired, accepted by a person, Available
-                  before acquisition was turned on, or when acquisition is off).
+                  before acquisition was turned on, or when acquisition is off),
+                  DisksFree (whether the disks may be written and the server given to
+                  others: True when they look empty or a person freed them, False
+                  while nobody decided or a decision does not hold, Unknown while
+                  meshi has not read them).
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -784,13 +788,18 @@ spec:
               disks:
                 description: |-
                   Disks says in short what is on the server's disks, as the last look
-                  of an acquisition or an inspection found it; absent while nobody
-                  looked. The MeshiHostDisks of the host's name has the whole.
+                  of an acquisition or an inspection found it, and where the decision
+                  about them is; absent while nobody looked or decided. The
+                  MeshiHostDisks of the host's name has the whole.
                 properties:
                   at:
                     description: At is when the look ended that this is from; unset
                       with NotLooked.
                     format: date-time
+                    type: string
+                  by:
+                    description: By is who decided.
+                    maxLength: 256
                     type: string
                   count:
                     description: |-
@@ -798,12 +807,33 @@ spec:
                       under several names counts once.
                     format: int32
                     type: integer
+                  decidedAt:
+                    description: DecidedAt is when.
+                    format: date-time
+                    type: string
+                  decision:
+                    description: |-
+                      Decision is where the decision about the disks is: None (or empty),
+                      Decided, Free, Changed or RunOut.
+                    enum:
+                    - None
+                    - Decided
+                    - Free
+                    - Changed
+                    - RunOut
+                    type: string
                   from:
                     description: 'From is the system the look ran in: Running or Rescue.'
                     enum:
                     - Running
                     - Rescue
                     type: string
+                  gate:
+                    description: |-
+                      Gate says that the host is Pending until the condition DisksFree is
+                      True. An acquisition whose look went through sets it when it ends
+                      well on a host of an account with acquisition; nothing unsets it.
+                    type: boolean
                   reason:
                     description: |-
                       Reason is why the last look failed; empty when it did not. What an
@@ -826,6 +856,12 @@ spec:
                     description: Size is the size of these disks together, in bytes.
                     format: int64
                     type: integer
+                  way:
+                    description: 'Way is the decision''s way, as ump names it: erase
+                      or disks.'
+                    maxLength: 32
+                    pattern: ^[a-z][a-zA-Z]*$
+                    type: string
                   word:
                     description: Word is NotLooked, HasData, CannotTell, OldSystem
                       or Blank.
@@ -1117,7 +1153,8 @@ spec:
                     type:
                       description: |-
                         Type is what happened: Discovered, Phase, Missing, Listed,
-                        Operation, Archived or Restored; later releases add types.
+                        Operation, Archived, Restored, DisksDecided, DisksChanged,
+                        DisksRunOut or DisksDecisionRemoved; later releases add types.
                       maxLength: 32
                       pattern: ^[A-Z][A-Za-z]*$
                       type: string

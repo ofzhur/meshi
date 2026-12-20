@@ -14,9 +14,11 @@ import type {
   AccountCreate,
   AccountList,
   AccountPatch,
+  DiskDecisionRequest,
   Host,
   HostAction,
   HostDetail,
+  HostDisks,
   HostFilters,
   HostList,
   HostPatch,
@@ -154,18 +156,44 @@ export function useHost(namespace: string, name: string) {
 }
 
 /**
- * What the last look at a host's disks found. at is the host's disks.at:
- * with another one the answer is another, so it is asked for again then.
- * Without a look there is nothing to ask for.
+ * What meshi saw last on a host's disks, and what was decided about them.
+ * version changes with either (disksVersion); null asks nothing, as for a
+ * host of which nothing is known.
  */
-export function useHostDisks(namespace: string, name: string, at: string | null) {
+export function useHostDisks(namespace: string, name: string, version: string | null) {
   const api = useApi();
   return useQuery({
-    queryKey: qk.hostDisks(namespace, name, at),
+    queryKey: qk.hostDisks(namespace, name, version),
     queryFn: ({ signal }) => api.getHostDisks(namespace, name, signal),
-    enabled: at !== null,
+    enabled: version !== null,
     // The look before stays until the new one is read; another host's never shows.
     placeholderData: (before, query) => (query?.queryKey[1] === namespace && query.queryKey[2] === name ? before : undefined),
+  });
+}
+
+/**
+ * Saves the decision about a host's disks, or takes it back (decision
+ * null, with the resourceVersion read). The answer is what GET …/disks
+ * says afterwards; the host is read again, as the host controller writes
+ * the condition.
+ */
+export function useDiskDecision() {
+  const api = useApi();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ host, decision, resourceVersion }: { host: HostRef; decision: DiskDecisionRequest | null; resourceVersion?: string }) =>
+      decision ? api.saveDiskDecision(host.namespace, host.name, decision) : api.removeDiskDecision(host.namespace, host.name, resourceVersion ?? ''),
+    // The answer shows at once, also on a host whose summary the host
+    // controller has not written yet, whose query asks nothing.
+    onSuccess: (answer, { host }) => {
+      qc.setQueriesData<HostDisks>({ queryKey: ['host-disks', host.namespace, host.name] }, answer);
+    },
+    onSettled: (_answer, _err, { host }) => {
+      void qc.invalidateQueries({ queryKey: ['host-disks', host.namespace, host.name] });
+      void qc.invalidateQueries({ queryKey: qk.host(host.namespace, host.name) });
+      void qc.invalidateQueries({ queryKey: qk.hostsAll });
+      void qc.invalidateQueries({ queryKey: qk.summaryAll });
+    },
   });
 }
 

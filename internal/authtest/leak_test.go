@@ -701,7 +701,8 @@ func TestLeakAcquisition(t *testing.T) {
 	expect(t, in.bearer(a, in.adminToken, http.MethodPatch, account, map[string]any{
 		"inspection": map[string]any{"password": right, "passwordToNewHostKey": true, "port": sshd.Port},
 	}), http.StatusOK)
-	if h := acquired(52000052, "acquired"); h.Phase != "Available" {
+	// Pending: what is on its disks waits for a person's decision
+	if h := acquired(52000052, "acquired"); h.Phase != "Pending" {
 		t.Errorf("the right password: phase %s, %s", h.Phase, in.mask(h.Acquisition.Message))
 	}
 

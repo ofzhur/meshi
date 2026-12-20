@@ -14,6 +14,8 @@ import type {
   AccountInspection,
   AccountPatch,
   AccountSSH,
+  DiskDecisionRequest,
+  DiskPlanRequest,
   HostDetail,
   HostDisks,
   InspectionInput,
@@ -26,6 +28,7 @@ import type {
 } from '../api/types';
 import { NOT_ACQUIRED, POWER_ACTIONS } from '../api/types';
 import { checkAcceptNote, countsNotAcquired, isAcceptable, isNotAcquired } from '../lib/acquisition';
+import { decisionWay } from '../lib/decision';
 import { checkHoldNote, heldRefusal, heldText, holdDay, holderText } from '../lib/hold';
 import { compareHosts, hostTitle } from '../lib/host';
 import { checkPTRName } from '../lib/rdns';
@@ -45,6 +48,7 @@ import {
   type MockAuth,
   type RecordedRequest,
 } from './mockAuth';
+import { mockDecision, mockFree, mockPlan, noteDisks } from './mockDisks';
 import { createMockProfiles, profileHandlers, type MockProfiles } from './mockProfiles';
 
 export { ADMIN_TOKEN, VIEWER_TOKEN, type RecordedRequest } from './mockAuth';
@@ -69,6 +73,11 @@ export interface MockState {
   profiles: MockProfiles;
   /** meshi's --multi-namespace: info says multiNamespace whatever the namespaces in use. */
   multiNamespace?: boolean;
+  /**
+   * As before the host controller takes up a saved or removed decision:
+   * the host keeps the disks summary it had.
+   */
+  decisionUnnoted?: boolean;
 }
 
 export function createMockState(): MockState {
@@ -135,8 +144,17 @@ export function takeUpOperation(
   }
   if (opState === 'Succeeded' && req.action === 'release') {
     h.hold = null;
+    // As decideOnRelease: ask takes the decision back, free erases what the last look found, for others too.
+    const free = opDisks.get(req) === 'free';
+    const kept = state.disks[key];
+    if (kept && (free || kept.decision)) {
+      const plan = mockPlan(h, kept, { way: 'erase', free: true });
+      const decision = free ? { ...mockDecision(plan, { way: 'erase' }, req.requestedBy, true, '', 'Release'), survey: kept.survey?.hash ?? '' } : null;
+      state.disks[key] = { ...kept, decision, resourceVersion: String(Number(kept.resourceVersion || '0') + 1) };
+    }
+    noteDisks(h, state.disks[key]);
     h.phase = phaseOf(h);
-    op.message = `released: the disks are kept; ${hostTitle(h)} is ${h.phase}`;
+    op.message = `released: ${free ? 'the disks are kept, and may be erased, by others too' : 'the disks are kept'}; ${hostTitle(h)} is ${h.phase}`;
     const { id, action, requestedBy: by, message } = op;
     h.history = [...h.history, { time: now, type: 'Operation', phase: '', action, state: opState, operationID: id, by, message }];
     h.historyAt = now;
@@ -164,6 +182,9 @@ const opParams = new WeakMap<Operation, { ip: string; name: string }>();
 /** The notes of the accept and hold requests waiting, by request. */
 const opNotes = new WeakMap<Operation, string>();
 
+/** What the release requests waiting ask of the disks (ask or free), by request. */
+const opDisks = new WeakMap<Operation, string>();
+
 /** As v1alpha1.CheckParams: the problems of an action's parameters, "field: problem". */
 function paramProblems(action: Operation['action'], params: Record<string, string>): string[] {
   const keys = Object.keys(params).sort();
@@ -172,6 +193,20 @@ function paramProblems(action: Operation['action'], params: Record<string, strin
     return [
       ...keys.filter((k) => k !== 'note').map((k) => `params.${k}: accept takes no parameter ${k} (it takes note)`),
       ...(problem ? [`params.note: ${problem}`] : []),
+    ];
+  }
+  if (action === 'release') {
+    const disks = params.disks ?? 'ask';
+    return [
+      ...keys.filter((k) => k !== 'disks').map((k) => `params.${k}: release takes no parameter ${k} (it takes disks)`),
+      ...(disks !== 'ask' && disks !== 'free' ? [`params.disks: "${disks}" is neither ask nor free`] : []),
+    ];
+  }
+  if (action === 'inspect') {
+    const folders = params.folders ?? 'false';
+    return [
+      ...keys.filter((k) => k !== 'folders').map((k) => `params.${k}: inspect takes no parameter ${k} (it takes folders)`),
+      ...(folders !== 'true' && folders !== 'false' ? [`params.folders: "${folders}" is neither true nor false`] : []),
     ];
   }
   if (action === 'hold') {
@@ -231,6 +266,35 @@ function cleaningUp(h: HostDetail): Response | null {
   const op = h.lastOperation;
   if (!op || !stepsActive(op)) return null;
   return apiError(409, 'conflict', `meshihost ${h.namespace}/${h.name} is cleaning up after ${op.action}; wait for it`);
+}
+
+/** GET …/disks: the survey without the names of folders for those who may not install, the decision, the condition. */
+function disksAnswer(h: HostDetail, kept: HostDisks | undefined, mayInstall: boolean): HostDisks {
+  const out: HostDisks = { host: h.name, resourceVersion: '', survey: null, decision: null, lastCheck: null, ...structuredClone(kept), reason: h.disks?.reason || (kept?.reason ?? ''), condition: mockFree(kept) };
+  if (out.survey && !mayInstall) for (const t of out.survey.things) t.folders = t.folders.filter((f) => f.data);
+  return out;
+}
+
+/** As the API: a decision, or taking one back, on a host whose disks are not the person's to decide about now. */
+function decisionRefusal(h: HostDetail): Response | null {
+  const title = hostTitle(h);
+  if (h.archive) return apiError(409, 'conflict', `${title} is archived: restore it first`);
+  if (h.consumer) return apiError(409, 'conflict', `${title} is claimed by ${h.consumer.kind.toLowerCase()} ${h.consumer.namespace}/${h.consumer.name}: what is on it is the cluster's`);
+  const op = h.lastOperation;
+  if (op && (op.state === 'Running' || op.state === 'Pending')) return apiError(409, 'conflict', `an operation is under way on ${title}: cancel it first`);
+  return null;
+}
+
+/** As the API: the 409 of a person who saw another copy of what is kept than there is now. */
+function seenOther(h: HostDetail, kept: HostDisks | undefined, looked: boolean): string {
+  const title = hostTitle(h);
+  if (looked && kept?.survey) {
+    const diff = kept.lastCheck?.survey === kept.survey.hash ? kept.lastCheck.differences[0] : undefined;
+    return `${title} was looked at again since you opened this: ${diff ? (diff.split('. ')[0] ?? '') : 'what it found is not what you saw'}`;
+  }
+  const d = kept?.decision;
+  if (d) return `${d.by.replace(/^user:/, '') || 'someone'} decided about ${title} just now: ${d.problem ? 'a decision that cannot be read' : decisionWay(d)}. Look at it again`;
+  return `what is known of the disks of ${title} changed since you opened this. Look at it again`;
 }
 
 /** As v1alpha1.RescueProblem: what a host or its account lacks for an acquire-rescue; '' for nothing. */
@@ -307,6 +371,8 @@ function phaseOf(h: HostDetail): HostDetail['phase'] {
   if (h.hold) return 'Held';
   if (h.maintenance) return 'Maintenance';
   if (!h.detailsUpdated || isNotAcquired(h.acquisition.state)) return 'Pending';
+  // As the gate: an acquisition set it, and the disks are not free.
+  if (h.disks?.gate && h.disks.free?.status !== 'True') return 'Pending';
   return 'Available';
 }
 
@@ -384,6 +450,7 @@ function summary(state: MockState, ns: string | null, readable: (ns: string) => 
       archived: 0,
       archivedListed: 0,
       byAcquisition: { waiting: 0, inProgress: 0, failed: 0, ruledOut: 0 },
+      waitDecision: 0,
     },
     capacity: { cores: 0, threads: 0, memoryBytes: 0, diskBytes: 0 },
     monthlyCost: [],
@@ -405,6 +472,7 @@ function summary(state: MockState, ns: string | null, readable: (ns: string) => 
     s.hosts.byPower[h.power]++;
     if (h.phase === 'Missing') continue;
     for (const st of NOT_ACQUIRED) if (h.acquisition.state === st) s.hosts.byAcquisition[st]++;
+    if (h.disks?.waits) s.hosts.waitDecision++;
     if (h.hardware) {
       s.capacity.cores += h.hardware.cpu.cores;
       s.capacity.threads += h.hardware.cpu.threads || h.hardware.cpu.cores;
@@ -630,7 +698,7 @@ export function handlers(state: MockState) {
         if (location && !location.includes(h.location)) continue;
         if (power && !power.includes(h.power)) continue;
         if (acquisition && !acquisition.includes(h.acquisition.state)) continue;
-        if (disks && !disks.includes(h.disks?.word ?? 'not-looked')) continue;
+        if (disks && !disks.includes(h.disks?.word ?? 'not-looked') && !(disks.includes('decide') && h.disks?.waits)) continue;
         if (q) {
           const hay = [h.name, h.serverName, h.serverID, h.ipv4, h.ipv6, h.product, h.location, h.hardware?.cpu.model ?? '', h.description]
             .join('\n')
@@ -663,7 +731,69 @@ export function handlers(state: MockState) {
       const h = findHost(String(params.ns), String(params.name));
       if (!h || !reads(caller)(h.namespace)) return apiError(404, 'not_found', `meshihost ${String(params.ns)}/${String(params.name)} not found`);
       const kept = state.disks[`${h.namespace}/${h.name}`];
-      return HttpResponse.json({ host: h.name, resourceVersion: '', survey: null, ...kept, reason: h.disks?.reason || (kept?.reason ?? '') });
+      return HttpResponse.json(disksAnswer(h, kept, callerCan(caller, 'hosts.install', h.namespace)));
+    }),
+
+    http.post(`${API}/hosts/:ns/:name/disks/plan`, async ({ request, params }) => {
+      const { denied, body, caller } = await accept(request);
+      if (denied) return denied;
+      const h = findHost(String(params.ns), String(params.name));
+      if (!h || !reads(caller)(h.namespace)) return apiError(404, 'not_found', `meshihost ${String(params.ns)}/${String(params.name)} not found`);
+      return HttpResponse.json(mockPlan(h, state.disks[`${h.namespace}/${h.name}`], body as DiskPlanRequest));
+    }),
+
+    http.put(`${API}/hosts/:ns/:name/disks/decision`, async ({ request, params }) => {
+      const { denied, body: raw, caller } = await accept(request);
+      if (denied) return denied;
+      const body = raw as DiskDecisionRequest & Record<string, unknown>;
+      const h = findHost(String(params.ns), String(params.name));
+      if (!h || !reads(caller)(h.namespace)) return apiError(404, 'not_found', `meshihost ${String(params.ns)}/${String(params.name)} not found`);
+      const no = need(caller, 'hosts.install', h.namespace);
+      if (no) return no;
+      // As the API: what is lost is the server's to say, never the body's.
+      for (const k of ['gone', 'stays', 'write', 'text']) if (k in body) return apiError(400, 'bad_request', `json: unknown field "${k}"`);
+      const key = `${h.namespace}/${h.name}`;
+      const refused = decisionRefusal(h);
+      if (refused) return refused;
+      if (h.hold && h.hold.reason !== 'Install') return apiError(409, 'conflict', heldRefusal(h) ?? '');
+      const kept = state.disks[key];
+      const plan = mockPlan(h, kept, body);
+      if ((kept?.resourceVersion ?? '') !== body.resourceVersion) return apiError(409, 'conflict', seenOther(h, kept, plan.hash !== body.hash));
+      const first = plan.problems[0];
+      if (first) return apiError(first.field === 'allow' && !kept?.survey ? 409 : 422, first.field === 'allow' && !kept?.survey ? 'conflict' : 'invalid', first.field && !(first.field === 'allow' && !kept?.survey) ? `${first.field}: ${first.text}` : first.text);
+      if (plan.hash !== body.hash) return apiError(422, 'invalid', 'hash: this is not the decision that the plan showed: ask for the plan again');
+      const needsName = mockPlan(h, kept, { ...body, free: body.free }).needsName;
+      if (needsName && body.confirm !== h.name) return apiError(422, 'invalid', `confirm: type the host's name to confirm (${h.name})`);
+      const next: HostDisks = kept ? structuredClone(kept) : { host: h.name, resourceVersion: '', survey: null, reason: '', decision: null, lastCheck: null, condition: null };
+      next.decision = mockDecision(plan, body, caller.principal.name, body.free, (body.note ?? '').trim());
+      next.decision.survey = next.survey?.hash ?? '';
+      next.resourceVersion = String(Number(next.resourceVersion || '0') + 1);
+      state.disks[key] = next;
+      if (!state.decisionUnnoted) noteDisks(h, next);
+      h.phase = phaseOf(h);
+      return HttpResponse.json(disksAnswer(h, next, true));
+    }),
+
+    http.delete(`${API}/hosts/:ns/:name/disks/decision`, async ({ request, params }) => {
+      const { denied, caller } = await accept(request);
+      if (denied) return denied;
+      const h = findHost(String(params.ns), String(params.name));
+      if (!h || !reads(caller)(h.namespace)) return apiError(404, 'not_found', `meshihost ${String(params.ns)}/${String(params.name)} not found`);
+      const no = need(caller, 'hosts.update', h.namespace);
+      if (no) return no;
+      const rv = new URL(request.url).searchParams.get('resourceVersion') ?? '';
+      if (!rv) return apiError(422, 'invalid', 'resourceVersion: is required: the one of the decision you saw');
+      const refused = decisionRefusal(h);
+      if (refused) return refused;
+      const key = `${h.namespace}/${h.name}`;
+      const kept = state.disks[key];
+      if (!kept?.decision) return apiError(404, 'not_found', `nobody decided what happens to the disks of ${hostTitle(h)}`);
+      if (kept.resourceVersion !== rv) return apiError(409, 'conflict', seenOther(h, kept, false));
+      const next = { ...structuredClone(kept), decision: null, resourceVersion: String(Number(kept.resourceVersion || '0') + 1) };
+      state.disks[key] = next;
+      if (!state.decisionUnnoted) noteDisks(h, next);
+      h.phase = phaseOf(h);
+      return HttpResponse.json(disksAnswer(h, next, callerCan(caller, 'hosts.install', h.namespace)));
     }),
 
     http.patch(`${API}/hosts/:ns/:name`, async ({ request, params }) => {
@@ -805,6 +935,15 @@ export function handlers(state: MockState) {
       if (no) return no;
       const problems = paramProblems(body.action, body.params ?? {});
       if (problems.length) return apiError(422, 'invalid', problems.join('; '));
+      if (body.action === 'release' && body.params?.disks === 'free') {
+        // As the API: freeing the disks needs a look, and the name typed where something known is lost.
+        const kept = state.disks[`${h.namespace}/${h.name}`];
+        if (!kept?.survey) return apiError(409, 'conflict', `nobody has looked at the disks of ${hostTitle(h)}: look at it first, or release it with disks=ask`);
+        const plan = mockPlan(h, kept, { way: 'erase', free: true });
+        if (plan.needsName && body.confirm !== h.name) {
+          return apiError(422, 'invalid', `confirm: type the host's name to confirm (${h.name}): ${mockDecision(plan, { way: 'erase' }, '', true, '').words}`);
+        }
+      }
       if (body.action === 'acquire-rescue' && body.confirm !== h.name) {
         return apiError(422, 'invalid', `confirm: type the host's name to confirm (${h.name})`);
       }
@@ -872,6 +1011,7 @@ export function handlers(state: MockState) {
         opParams.set(op, { ip: body.params.ip ?? '', name: 'name' in checked ? checked.name : '' });
       }
       if (body.action === 'accept' || body.action === 'hold') opNotes.set(op, (body.params?.note ?? '').trim());
+      if (body.action === 'release') opDisks.set(op, body.params?.disks ?? 'ask');
       state.operationRequests[key] = op;
       return HttpResponse.json({ operation: op }, { status: 202 });
     }),

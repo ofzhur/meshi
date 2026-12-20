@@ -216,7 +216,7 @@ func (f *hostFilter) match(h *Host) bool {
 	if len(f.acquired) > 0 && !slices.Contains(f.acquired, h.Acquisition.State) {
 		return false
 	}
-	if len(f.disks) > 0 && !slices.Contains(f.disks, disksWord(h)) {
+	if len(f.disks) > 0 && !slices.ContainsFunc(disksWords(h), func(w string) bool { return slices.Contains(f.disks, w) }) {
 		return false
 	}
 	if f.q != "" {
@@ -737,6 +737,13 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
+	// the names of all folders are for those who may decide about the
+	// disks
+	if in.Action == v1alpha1.ActionInspect && params[v1alpha1.ParamFolders] == "true" {
+		if err := s.require(r, authz.HostsInstall, ns); err != nil {
+			return err
+		}
+	}
 	if len(problems) > 0 {
 		return errInvalid("%s", problems.Error())
 	}
@@ -747,6 +754,11 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
 	h, err := s.getHost(r.Context(), ns, name)
 	if err != nil {
 		return err
+	}
+	if in.Action == v1alpha1.ActionRelease && params[v1alpha1.ParamDisks] == v1alpha1.ReleaseFree {
+		if err := s.checkReleaseFree(r.Context(), h, in.Confirm); err != nil {
+			return err
+		}
 	}
 	req := v1alpha1.OperationRequest{
 		ID:          newOperationID(),

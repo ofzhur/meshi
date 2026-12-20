@@ -56,15 +56,22 @@ func TestActionTable(t *testing.T) {
 		!reflect.DeepEqual(info.ParamNames(), []string{ParamNote}) || info.Params[0].Required {
 		t.Errorf("hold: %+v", info)
 	}
-	if info, _ := LookupAction(ActionRelease); info.Permission != PermissionHostsInstall || !info.HostOnly || len(info.Params) != 0 {
+	// what happens to the disks is said when the server is released
+	if info, _ := LookupAction(ActionRelease); info.Permission != PermissionHostsInstall || !info.HostOnly ||
+		!reflect.DeepEqual(info.ParamNames(), []string{ParamDisks}) || info.Params[0].Required {
 		t.Errorf("release: %+v", info)
+	}
+	// the names of all folders are an option of inspect's
+	if info, _ := LookupAction(ActionInspect); info.Permission != PermissionHostsOperate ||
+		!reflect.DeepEqual(info.ParamNames(), []string{ParamFolders}) || info.Params[0].Required {
+		t.Errorf("inspect: %+v", info)
 	}
 	for _, a := range Actions {
 		if info, _ := LookupAction(a); info.HostOnly != (a == ActionHold || a == ActionRelease) {
 			t.Errorf("%s: HostOnly %v", a, info.HostOnly)
 		}
 	}
-	for _, a := range []string{ActionRefresh, ActionInspect, ActionAcquire, ActionReboot} {
+	for _, a := range []string{ActionRefresh, ActionAcquire, ActionReboot} {
 		if info, _ := LookupAction(a); len(info.Params) != 0 || info.Permission != PermissionHostsOperate {
 			t.Errorf("%s: %+v", a, info)
 		}
@@ -323,7 +330,17 @@ func TestCheckParams(t *testing.T) {
 			want: map[string]string{"note": ""}},
 		{name: "a hold without a note", action: ActionHold},
 		{name: "parameters of release", action: ActionRelease, params: map[string]string{"note": "x"},
-			errs: []string{"params"}, texts: []string{"release takes no parameters"}},
+			errs: []string{"params.note"}, texts: []string{"release takes no parameter note (it takes disks)"}},
+		{name: "release, asking again", action: ActionRelease, params: map[string]string{"disks": "ask"},
+			want: map[string]string{"disks": "ask"}},
+		{name: "release, free", action: ActionRelease, params: map[string]string{"disks": "free"},
+			want: map[string]string{"disks": "free"}},
+		{name: "release, something else", action: ActionRelease, params: map[string]string{"disks": "wipe"},
+			errs: []string{"params.disks"}, texts: []string{"is neither ask nor free"}},
+		{name: "inspect with the folders", action: ActionInspect, params: map[string]string{"folders": "true"},
+			want: map[string]string{"folders": "true"}},
+		{name: "inspect with folders false", action: ActionInspect, params: map[string]string{"folders": "false"},
+			errs: []string{"params.folders"}},
 		{name: "parameters of acquire", action: ActionAcquire, params: map[string]string{"note": "x"},
 			errs: []string{"params"}, texts: []string{"acquire takes no parameters"}},
 	} {

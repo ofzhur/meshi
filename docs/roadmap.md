@@ -27,7 +27,7 @@ wait for them:
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
-| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 10 of 14 [parts](#the-parts-in-order) done, the latest of them leaving a server alone, acquisition through the rescue system, when a person asks for it, and what is on the disks |
+| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 11 of 16 [parts](#the-parts-in-order) done, the latest of them a person deciding what happens to a server's disks, leaving a server alone, and acquisition through the rescue system, when a person asks for it |
 | [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: meshi runs on SQLite on one machine, as a package with a service, with Docker Compose or as one binary, with commands for what needs `kubectl` elsewhere; in releases from v0.1.0-rc.2 on. PostgreSQL comes next |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
@@ -269,9 +269,11 @@ what an inspection records, acquisition through the running system and,
 when a person asks for it, through the rescue system
 ([acquisition](#acquisition-before-available)), the look at what is on
 the disks (there as well), operations of several steps that survive
-restarts (below), OS profiles ([OS profiles](profiles.md)) and leaving a
-server alone ([the hold](#os-installs-without-a-cluster)) are done; the
-rest is not built yet. Four changes to the inventory:
+restarts (below), OS profiles ([OS profiles](profiles.md)), leaving a
+server alone ([the hold](#os-installs-without-a-cluster)) and a person's
+decision about the disks ([what happens to a server's
+disks](hosts.md#what-happens-to-a-servers-disks)) are done; the rest is
+not built yet. Four changes to the inventory:
 
 - a host becomes `Available` only after meshi has examined the server
   itself, its **acquisition**: over SSH on its running system, or
@@ -310,6 +312,8 @@ for a rescue system a person asks for, they are.
 | Rescue boots by meshi itself for hosts that are off, where the account allows it | planned |
 | OS profiles: ump's published ones and your own | done |
 | Leaving a server alone: the hold, and its release | done |
+| A person decides what happens to a server's disks | done |
+| The account's rule for the disks of new servers | planned |
 | OS installs without a cluster: the install, the record | planned |
 | Erasing the disks on release | planned |
 
@@ -384,7 +388,20 @@ What changes:
   ump's `pkg/disks`, and the host says whether there is data, an old
   system only, whether they look empty, or that it cannot tell ([what is
   on the disks](hosts.md#what-is-on-the-disks)). Looking writes nothing.
-  Nothing is decided by it yet: the gate does not ask for it.
+- **A person decides what happens to the disks.** Done. A server with
+  anything on its disks waits for a person, who chooses to erase
+  everything, to choose disk by disk, or to leave the server alone, and
+  sees what is gone and what stays; ump makes the decision and says
+  what goes and stays, meshi says in a line its way and how much is
+  lost, and it starts nothing ([what happens to a server's
+  disks](hosts.md#what-happens-to-a-servers-disks)). An acquisition that
+  ends well on such a server keeps its host `Pending` until the
+  decision lets others use it; hosts acquired before keep their phase.
+  A later look that finds something the decision does not cover stops
+  it from counting, and one that loses data runs out after 30 days.
+- **A rule for new servers.** Planned: an account's rule that decides
+  for its new servers, such as "erase a server that has an old system
+  only", so that not every server waits for a person.
 
 Design points and risks:
 

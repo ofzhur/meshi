@@ -294,9 +294,12 @@ $ kubectl -n default get macct robot-main \
 
 ### Hosts stay Pending
 
-`Pending` means one of two things: the host was listed but its details
-were never read, or its account's [acquisition](accounts.md#acquisition)
-is on and the host is not acquired. Its conditions say which:
+`Pending` means one of three things: the host was listed but its
+details were never read; its account's
+[acquisition](accounts.md#acquisition) is on and the host is not
+acquired; or it was acquired, and there is something on its disks that
+nobody decided about ([below](#a-host-stays-pending-there-is-something-on-its-disks)).
+Its conditions say which:
 
 ```console
 $ kubectl -n default get mhost robot-main-2345680 \
@@ -340,6 +343,37 @@ message say what it waits for, or what went wrong
 After the account's SSH settings change, the hosts that wait are asked
 for with the sync the change starts; those that failed within the hour
 wait for the hour to pass, or for your `acquire`.
+
+### A host stays Pending: there is something on its disks
+
+`Acquired=True`, and the host is `Pending` all the same: its acquisition
+set the gate (`status.disks.gate`), and condition `DisksFree` is not
+`True`. The phase says why when you hover over it, and the host's page
+has the panel **What happens to its disks**
+([hosts](hosts.md#what-happens-to-a-servers-disks)).
+
+```console
+$ kubectl -n default get mhost robot-main-2345678 \
+    -o jsonpath='{.status.disks.gate} {range .status.conditions[?(@.type=="DisksFree")]}{.reason}: {.message}{end}{"\n"}'
+true Undecided: there is something on its disks: decide what happens to it
+```
+
+| `DisksFree` says | Cause | Fix |
+|---|---|---|
+| `Undecided`, `there is something on its disks: decide what happens to it` | Nobody decided. | Decide on the host's page, or with the API. A decision for an installation of your own keeps the host `Pending`; *Others may use this server without asking again* makes it `Available`. |
+| `Undecided`, with a reason the decision cannot be read | A decision written with kubectl, or by a later meshi, that this one cannot read. | Decide again; *Take back* removes it. |
+| `Decided`, `decided by anna: ready to install` | A person decided for their own installation, not for others. | Nothing, if that is what they meant. Otherwise decide again with *Others may use this server without asking again*. |
+| `Changed`, `the disks changed since anna decided: ...` | A look since the decision found something it does not cover. Someone or something wrote to the server. | Look at what changed, then decide again (**Look at it and decide again**). When a later look shows no difference, the decision holds again by itself. |
+| `RunOut`, `the decision is older than 30 days` | A decision that loses something known holds 30 days. | Look at the server again (**Look again**), then save the decision again. |
+| `NotLooked`, `meshi has not read its disks` | The look of the acquisition did not go through, or the `MeshiHostDisks` was deleted or restored without its status. | Ask for `inspect`, or [look through the rescue system](hosts.md#looking-again-and-through-the-rescue-system). |
+| `409` when saving: `... decided about ... Look at it again`, or `... was looked at again since you opened this` | Somebody decided or looked meanwhile. | Read what holds now, then decide again. |
+| `409` `bob left ... alone on 17 Dec: it is in use. Release it first` | The server is held. | Release it first, if it is not in use any more. |
+
+Hosts that were acquired before meshi had decisions, hosts of accounts
+without acquisition, hosts that were only inspected and hosts acquired
+again after they were acquired or accepted have no gate:
+they keep their phase, and the hosts table marks them **Disks: decide**
+when nobody decided.
 
 ### A host left in the rescue system
 
@@ -414,7 +448,7 @@ $ kubectl -n default get mhost robot-main-2345678 -o jsonpath='{.spec.hold}{"\n"
 | The host is `Held`, and the server is not in use any more | Nobody released it. | Ask whoever left it alone, then press **Release…** on its page, or ask for `release` ([releasing a host](hosts.md#releasing-a-host)). What is on its disks stays. |
 | No **Release…** on the page | Releasing needs `hosts.install` and `hosts.operate` in the host's namespace, as the page says. Those who may leave a server alone (`hosts.update`) need not be able to release it. | Ask an `operator` or `admin` of the namespace. |
 | **Release…** is off, or `409` `an operation is under way on ...: cancel it or wait for it` | Another operation of the host is asked for, waits or runs. On a paused account it waits until the account is resumed. | Wait for it, or cancel it, then release the host. |
-| The host is released, and not `Available` | It has the phase it would have had without the hold: `Maintenance`, `Missing`, or `Pending` where it is not acquired yet. | [Hosts stay Pending](#hosts-stay-pending), [Hosts are Missing](#hosts-are-missing), or switch maintenance off. |
+| The host is released, and not `Available` | It has the phase it would have had without the hold: `Maintenance`, `Missing`, or `Pending` where it is not acquired yet, or waits for a decision about its disks. | [Hosts stay Pending](#hosts-stay-pending), [there is something on its disks](#a-host-stays-pending-there-is-something-on-its-disks), [Hosts are Missing](#hosts-are-missing), or switch maintenance off. Releasing with *They may be erased, by others too* frees the disks. |
 | The host is held with a reason other than `InUse` | Somebody wrote `spec.hold` with kubectl, or a later meshi did. Every reason holds the host. | Find out who and why, then release it as any other. |
 | The host was `Held` and is not, and its history has no `release` | `spec.hold` was removed with kubectl; the host was deleted, with kubectl, and came back; or a rollback to a meshi that does not know holds dropped it ([upgrade](install.md#crds-and-new-fields)). | Leave the server alone again. |
 | `409` `Release it first` when archiving or deleting the host, or deleting its account | The host is held. | Release it, if the server is not in use any more. |

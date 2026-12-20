@@ -698,7 +698,7 @@ func TestLooksAtOnce(t *testing.T) {
 		for i := range 8 {
 			r := *d.r
 			wg.Go(func() {
-				if got := r.keepLook(context.Background(), h, fmt.Sprintf("op-%d-%d", round, i), looks[i%2], ""); got == nil || got.Reason != "" {
+				if got := r.keepLook(context.Background(), h, fmt.Sprintf("op-%d-%d", round, i), looks[i%2], ""); got == nil || got.summary.Reason != "" {
 					t.Errorf("look %d: %+v", i, got)
 				}
 			})

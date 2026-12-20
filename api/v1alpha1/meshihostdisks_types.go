@@ -84,7 +84,47 @@ type HostDisks struct {
 	// +kubebuilder:validation:MaxLength=256
 	// +optional
 	Reason string `json:"reason,omitempty"`
+	// Decision is where the decision about the disks is: None (or empty),
+	// Decided, Free, Changed or RunOut.
+	// +optional
+	Decision DisksDecisionState `json:"decision,omitempty"`
+	// Way is the decision's way, as ump names it: erase or disks.
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:Pattern=`^[a-z][a-zA-Z]*$`
+	// +optional
+	Way string `json:"way,omitempty"`
+	// By is who decided.
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	By string `json:"by,omitempty"`
+	// DecidedAt is when.
+	// +optional
+	DecidedAt *metav1.Time `json:"decidedAt,omitempty"`
+	// Gate says that the host is Pending until the condition DisksFree is
+	// True. An acquisition whose look went through sets it when it ends
+	// well on a host of an account with acquisition; nothing unsets it.
+	// +optional
+	Gate bool `json:"gate,omitempty"`
 }
+
+// DisksDecisionState says where the decision about a server's disks is.
+//
+// +kubebuilder:validation:Enum=None;Decided;Free;Changed;RunOut
+type DisksDecisionState string
+
+const (
+	// DecisionNone: nobody decided, or the decision cannot be read.
+	DecisionNone DisksDecisionState = "None"
+	// DecisionDecided: a person decided; it holds.
+	DecisionDecided DisksDecisionState = "Decided"
+	// DecisionFree: a person decided that others may use the server.
+	DecisionFree DisksDecisionState = "Free"
+	// DecisionChanged: a look since showed something that the decision
+	// does not cover.
+	DecisionChanged DisksDecisionState = "Changed"
+	// DecisionRunOut: the decision is older than 30 days and lost data.
+	DecisionRunOut DisksDecisionState = "RunOut"
+)
 
 // DiskSurvey is what a look at a server's disks found, as ump writes it.
 type DiskSurvey struct {
@@ -110,20 +150,173 @@ type DiskSurvey struct {
 	Text string `json:"text"`
 }
 
-// MeshiHostDisksSpec is empty.
-type MeshiHostDisksSpec struct{}
+// MaxDiskDecision is the longest spec.decision.text of a MeshiHostDisks:
+// the CRD's limit, in characters, and ump's (pkg/disks' MaxDecision), in
+// bytes.
+const MaxDiskDecision = 65536
+
+// The longest note and name a decision keeps, in bytes (the CRD's limits
+// are in characters).
+const (
+	MaxDecisionNote = 256
+	MaxDecisionBy   = 256
+)
+
+// The longest difference of a check and how many it keeps.
+const (
+	MaxDiskDifference  = 256
+	MaxDiskDifferences = 32
+)
+
+// DecisionSource says who or what made a decision about a server's disks.
+//
+// +kubebuilder:validation:Enum=Person;Same;Policy;Release
+type DecisionSource string
+
+const (
+	// DecisionByPerson: a person decided about this server.
+	DecisionByPerson DecisionSource = "Person"
+	// DecisionLikeOther: a person decided the same as for another server
+	// (like). meshi writes none yet.
+	DecisionLikeOther DecisionSource = "Same"
+	// DecisionByPolicy: the account's rule for new servers decided
+	// (policy). meshi writes none yet.
+	DecisionByPolicy DecisionSource = "Policy"
+	// DecisionByRelease: a person released the server and said that its
+	// disks may be erased (the action release, disks free).
+	DecisionByRelease DecisionSource = "Release"
+)
+
+// DiskDecision is what a person decided about a server's disks: ump's
+// decision, a list of what may be lost and what must stay. It starts
+// nothing.
+//
+// +kubebuilder:validation:XValidation:rule="!has(self.like) || self.source == 'Same'",message="like is only for a decision made the same as for another server (source Same)"
+// +kubebuilder:validation:XValidation:rule="!has(self.policy) || self.source == 'Policy'",message="policy is only for a decision of the account's rule (source Policy)"
+type DiskDecision struct {
+	// Text is ump's decision as JSON (pkg/disks' Decision), at most 64
+	// KiB. Its fields are ump's, not meshi's.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=65536
+	Text string `json:"text"`
+	// Hash is ump's hash of the decision (Decision.Hash): the API takes a
+	// decision only when it is the one the person saw.
+	// +kubebuilder:validation:Pattern=`^[0-9a-f]{64}$`
+	Hash string `json:"hash"`
+	// Survey is the hash of the survey the decision was made from; absent
+	// for a decision made without a look at the server.
+	// +kubebuilder:validation:Pattern=`^[0-9a-f]{64}$`
+	// +optional
+	Survey string `json:"survey,omitempty"`
+	// Free says that others, and later clusters, may use the server
+	// without another question.
+	// +optional
+	Free bool `json:"free,omitempty"`
+	// Source is who or what decided: Person, Same, Policy or Release.
+	Source DecisionSource `json:"source"`
+	// Like is the host whose decision this one is the same as (source
+	// Same).
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	Like string `json:"like,omitempty"`
+	// Policy is the id of the account's rule that decided (source
+	// Policy).
+	// +kubebuilder:validation:MaxLength=64
+	// +optional
+	Policy string `json:"policy,omitempty"`
+	// By is who decided: the principal's name ("user:anna").
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	By string `json:"by,omitempty"`
+	// At is when.
+	At metav1.Time `json:"at"`
+	// Expires is when the decision runs out: 30 days after At where
+	// something known is lost (ump's Decision.Loses); absent otherwise.
+	// +optional
+	Expires *metav1.Time `json:"expires,omitempty"`
+	// Note says why, in the words of whoever decided: text without control
+	// characters.
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:Pattern=`^[^\x00-\x1f\x7f-\x9f]*$`
+	// +optional
+	Note string `json:"note,omitempty"`
+	// UsedBy is the operation that began to write to the disks with the
+	// decision. meshi writes none yet.
+	// +kubebuilder:validation:MaxLength=64
+	// +optional
+	UsedBy string `json:"usedBy,omitempty"`
+}
+
+// DiskCheckResult is how a check of a decision against a look ended.
+//
+// +kubebuilder:validation:Enum=Same;Different;Refused
+type DiskCheckResult string
+
+const (
+	// DiskCheckSame: the look shows nothing that the decision does not
+	// cover.
+	DiskCheckSame DiskCheckResult = "Same"
+	// DiskCheckDifferent: the look shows something that it does not.
+	DiskCheckDifferent DiskCheckResult = "Different"
+	// DiskCheckRefused: the stored decision could not be read, so the
+	// look could not be checked against it.
+	DiskCheckRefused DiskCheckResult = "Refused"
+)
+
+// DiskCheck is the last look compared with the decision, or, without
+// one, with the look before it.
+type DiskCheck struct {
+	// OperationID is the operation that looked.
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	OperationID string `json:"operationID,omitempty"`
+	// At is when.
+	At metav1.Time `json:"at"`
+	// Result is Same, Different or Refused.
+	Result DiskCheckResult `json:"result"`
+	// Decision is the hash of the decision that was checked; absent when
+	// the look was compared with the one before it.
+	// +kubebuilder:validation:Pattern=`^[0-9a-f]{64}$`
+	// +optional
+	Decision string `json:"decision,omitempty"`
+	// Survey is the hash of the survey of the look.
+	// +kubebuilder:validation:Pattern=`^[0-9a-f]{64}$`
+	// +optional
+	Survey string `json:"survey,omitempty"`
+	// Differences say in ump's words what the decision does not cover: at
+	// most 32 of at most 256 characters.
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MaxLength=256
+	// +listType=atomic
+	// +optional
+	Differences []string `json:"differences,omitempty"`
+}
+
+// MeshiHostDisksSpec is what a person decided about the server's disks.
+type MeshiHostDisksSpec struct {
+	// Decision is what may happen to the disks; absent while nobody
+	// decided. The API writes it for a person with the right to install;
+	// meshi never writes one by itself.
+	// +optional
+	Decision *DiskDecision `json:"decision,omitempty"`
+}
 
 // MeshiHostDisksStatus is what meshi saw on the server's disks.
 type MeshiHostDisksStatus struct {
 	// Survey is what the last look that went through found.
 	// +optional
 	Survey *DiskSurvey `json:"survey,omitempty"`
+	// LastCheck is the last look compared with the decision, or, without
+	// one, with the look before it.
+	// +optional
+	LastCheck *DiskCheck `json:"lastCheck,omitempty"`
 }
 
 // MeshiHostDisks is what meshi saw on the disks of a MeshiHost's server,
-// when it acquired or inspected it. It has the host's name and belongs to
-// it: the host controller writes it, and deletes it once the host is gone.
-// It says what was there at the time of the look, as the server told it.
+// when it acquired or inspected it, and what a person decided about them.
+// It has the host's name and belongs to it: the host controller writes its
+// status, and deletes it once the host is gone. The status says what was
+// there at the time of the look, as the server told it.
 //
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
@@ -131,6 +324,7 @@ type MeshiHostDisksStatus struct {
 // +kubebuilder:metadata:labels="cluster.x-k8s.io/provider=infrastructure-meshi"
 // +kubebuilder:printcolumn:name="Looked",type=date,JSONPath=`.status.survey.at`
 // +kubebuilder:printcolumn:name="From",type=string,JSONPath=`.status.survey.from`
+// +kubebuilder:printcolumn:name="Decided",type=date,JSONPath=`.spec.decision.at`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 type MeshiHostDisks struct {
 	metav1.TypeMeta   `json:",inline"`

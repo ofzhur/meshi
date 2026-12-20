@@ -118,7 +118,7 @@ func TestHoldActions(t *testing.T) {
 		{"release, released before", "s-alice", robotAccount(), robotHost("1", releasedBefore), release, http.StatusConflict, "worker-1 is not held: bob released it on 11 Dec"},
 		{"release, release requested", "s-alice", robotAccount(), robotHost("1", inUse, requested("release", "user:bob")), release, http.StatusConflict,
 			"an operation is under way on worker-1: cancel it or wait for it (release, asked for by bob)"},
-		{"release, with a parameter", "s-alice", robotAccount(), robotHost("1", inUse), map[string]any{"action": "release", "params": map[string]string{"note": "x"}}, http.StatusUnprocessableEntity, "release takes no parameters"},
+		{"release, with a parameter", "s-alice", robotAccount(), robotHost("1", inUse), map[string]any{"action": "release", "params": map[string]string{"note": "x"}}, http.StatusUnprocessableEntity, "release takes no parameter note (it takes disks)"},
 		{"release, viewer", "s-carol", robotAccount(), robotHost("1", inUse), release, http.StatusForbidden, "hosts.operate"},
 
 		// What a person asks of a held host still runs.

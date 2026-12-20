@@ -402,6 +402,15 @@ func TestOpenAPISchemas(t *testing.T) {
 		"DiskThing":    DiskThing{},
 		"DiskGroup":    DiskGroup{},
 		"SurveyNote":   SurveyNote{},
+		// and what was decided about them
+		"DisksFree":    DisksFree{},
+		"DiskPlan":     DiskPlan{},
+		"PlanDisk":     PlanDisk{},
+		"PlanProblem":  PlanProblem{},
+		"DiskItem":     DiskItem{},
+		"DiskLoss":     DiskLoss{},
+		"DiskDecision": DiskDecision{},
+		"DiskCheck":    DiskCheck{},
 	} {
 		if props, got := schemaProperties(t, raw, name), jsonFields(t, v); !slices.Equal(sorted(props), sorted(got)) {
 			t.Errorf("schema %s names %v, the API sends %v", name, props, got)

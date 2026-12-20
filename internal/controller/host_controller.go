@@ -24,7 +24,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -92,22 +91,15 @@ func (r *HostReconciler) SetupWithManager(mgr ctrl.Manager, opts Options) error 
 	if err := indexHosts(context.Background(), mgr.GetFieldIndexer()); err != nil {
 		return err
 	}
+	countHosts(mgr.GetClient())
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("meshihost").
 		For(&v1alpha1.MeshiHost{}, builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
 		Watches(&v1alpha1.MeshiAccount{}, handler.EnqueueRequestsFromMapFunc(r.waitingHosts),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		Watches(&v1alpha1.MeshiHostDisks{}, handler.EnqueueRequestsFromMapFunc(r.withoutHost), builder.WithPredicates(onlyCreated)).
+		Watches(&v1alpha1.MeshiHostDisks{}, r.disksChanged()).
 		WithOptions(controller.Options{MaxConcurrentReconciles: r.Options.MaxConcurrentOperations}).
 		Complete(r)
-}
-
-// onlyCreated passes the objects that appear and those that are there when
-// the watch starts.
-var onlyCreated = predicate.Funcs{
-	UpdateFunc:  func(event.UpdateEvent) bool { return false },
-	DeleteFunc:  func(event.DeleteEvent) bool { return false },
-	GenericFunc: func(event.GenericEvent) bool { return false },
 }
 
 // withoutHost is the name of a MeshiHostDisks that has no host. Where the
@@ -183,11 +175,12 @@ func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		return ctrl.Result{}, nil
 	}
 	if last := cached.Status.LastOperation; cached.Annotations[v1alpha1.AnnotationOperation] == "" && (last == nil || isFinal(last.State)) {
-		if err := r.syncPhase(ctx, &cached); err != nil {
+		res, err := r.syncPhase(ctx, &cached)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
 		r.admitLeft(ctx, req.NamespacedName)
-		return ctrl.Result{}, nil
+		return res, nil
 	}
 	// The cache may not have this controller's last writes yet (the
 	// final status, a step's record, the annotation's removal): decide on
@@ -211,7 +204,7 @@ func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		return r.runSteps(ctx, &h, value)
 	}
 	if value == "" {
-		return ctrl.Result{}, r.syncPhase(ctx, &h)
+		return r.syncPhase(ctx, &h)
 	}
 	opReq, err := v1alpha1.ParseOperationRequest(value)
 	if err != nil {
@@ -225,7 +218,7 @@ func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 				return ctrl.Result{}, err
 			}
 			r.admitNext(ctx, req.NamespacedName, opReq.ID, opReq.Action, opReq.RequestedBy)
-			return ctrl.Result{}, r.syncPhase(ctx, &h)
+			return r.syncPhase(ctx, &h)
 		case last.State == v1alpha1.OperationRunning && !repeatable(opReq.Action):
 			// meshi stopped while it ran, or could not record how it went:
 			// the provider may have taken it, and sending it again would
@@ -278,24 +271,30 @@ func repeatable(action string) bool {
 // operation: it cleans up (runSteps). An archived host loses its
 // account's owner reference, so that deleting the account leaves it:
 // archived with kubectl, or while meshi was away, it may still have one.
-func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) error {
+// It writes what the host's MeshiHostDisks says of the decision about the
+// disks too (noteDisks), and asks to run again when that runs out.
+func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) (ctrl.Result, error) {
 	if isArchived(h) && accountOwned(h) {
 		if err := r.disown(ctx, h); err != nil {
-			return err
+			return ctrl.Result{}, err
 		}
 	}
 	enabled := false
 	if op := h.Status.LastOperation; op != nil && op.Action == v1alpha1.ActionAcquire && !isFinal(op.State) {
 		var err error
 		if enabled, err = r.acquisitionEnabled(ctx, h); err != nil {
-			return err
+			return ctrl.Result{}, err
 		}
+	}
+	disks, err := r.hostDisks(ctx, h)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
 	now := metav1.NewTime(r.now())
 	var closed *v1alpha1.OperationStatus
 	recorded := false
 	var change phaseChange
-	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+	err = patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
 		closed, recorded = nil, false
 		if op := h.Status.LastOperation; op != nil && !isFinal(op.State) && !v1alpha1.StepsActive(h) && h.Annotations[v1alpha1.AnnotationOperation] == "" {
 			msg := msgWithdrawn
@@ -311,14 +310,15 @@ func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) e
 			seedHistory(h)
 			recorded = recordOperation(h, requestOf(op), op.State, msg, now.Time)
 		}
+		noteDisks(h, disks, now.Time, nil)
 		change = setPhase(h, now.Time)
 		h.Status.ObservedGeneration = h.Generation
 	})
 	if apierrors.IsNotFound(err) {
-		return nil
+		return ctrl.Result{}, nil
 	}
 	if err != nil {
-		return err
+		return ctrl.Result{}, err
 	}
 	recordPhaseEvent(r.Recorder, h, change)
 	if closed != nil {
@@ -328,7 +328,7 @@ func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) e
 		}
 		r.admitNext(ctx, client.ObjectKeyFromObject(h), closed.ID, closed.Action, closed.RequestedBy)
 	}
-	return nil
+	return ctrl.Result{RequeueAfter: due(h, disks, r.now())}, nil
 }
 
 // disown removes an archived host's owner references to its account.
@@ -655,7 +655,7 @@ func archOf(hw *v1alpha1.HostHardware) string {
 // inspect logs in to the server over SSH, reads its hardware and looks at
 // its disks.
 func (r *HostReconciler) inspect(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) outcome {
-	in, err := r.logIn(ctx, h, acct, inspect.ModeInspect, opReq.ID)
+	in, err := r.logIn(ctx, h, acct, inspect.ModeInspect, opReq)
 	if err != nil {
 		return r.loginFailed(err)
 	}
@@ -696,7 +696,7 @@ type login struct {
 	hostKey string
 	// disks is what the host's status is to say of the disks; nil: what it
 	// says already.
-	disks *v1alpha1.HostDisks
+	disks *diskNews
 	// summary says what hardware was found, in a line.
 	summary string
 	at      time.Time
@@ -705,9 +705,7 @@ type login struct {
 // record writes what the login read to the host's status.
 func (l *login) record(h *v1alpha1.MeshiHost) {
 	h.Status.Hardware = l.hw.DeepCopy()
-	if l.disks != nil {
-		h.Status.Disks = l.disks.DeepCopy()
-	}
+	l.disks.apply(h, l.at)
 	h.Status.Inspection = &v1alpha1.InspectionStatus{HostKey: l.hostKey, LastInspected: ptrTime(l.at)}
 	setCondition(&h.Status.Conditions, v1alpha1.ConditionInspected, metav1.ConditionTrue, ReasonInspected,
 		l.summary, h.Generation, l.at)
@@ -716,7 +714,7 @@ func (l *login) record(h *v1alpha1.MeshiHost) {
 // logIn logs in to the server over SSH with the account's key, password
 // or both, runs the commands of mode and looks at the disks. What the look
 // found is stored before it returns (keepLook).
-func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, mode inspect.Mode, operationID string) (*login, error) {
+func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, mode inspect.Mode, opReq *v1alpha1.OperationRequest) (*login, error) {
 	spec := acct.Spec.Inspection
 	if spec == nil {
 		return nil, fmt.Errorf("account %s has no inspection settings (spec.inspection)", acct.Name)
@@ -728,7 +726,10 @@ func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct 
 	if spec.SSHKeyRef == nil && spec.PasswordRef == nil {
 		return nil, fmt.Errorf("account %s has neither a key nor a password for inspections (spec.inspection.sshKeyRef, spec.inspection.passwordRef)", acct.Name)
 	}
-	target := inspect.Target{Address: address, Port: int(spec.Port), User: spec.User, PasswordToNewHostKey: spec.PasswordToNewHostKey, Mode: mode, Dial: r.Options.Dial}
+	target := inspect.Target{
+		Address: address, Port: int(spec.Port), User: spec.User, PasswordToNewHostKey: spec.PasswordToNewHostKey, Mode: mode, Dial: r.Options.Dial,
+		Folders: opReq.Params[v1alpha1.ParamFolders] == "true",
+	}
 	if spec.SSHKeyRef != nil {
 		signer, _, err := sshkey.Load(ctx, r.APIReader, acct)
 		if err != nil {
@@ -764,7 +765,7 @@ func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct 
 	}
 	return &login{
 		hw: hw, readings: res.Readings, hostKey: hostKey, summary: oneLine(hardwareSummary(hw)), at: now,
-		disks: r.keepLook(ctx, h, operationID, res.Disks, machineUUID(hw)),
+		disks: r.keepLook(ctx, h, opReq.ID, res.Disks, machineUUID(hw)),
 	}, nil
 }
 

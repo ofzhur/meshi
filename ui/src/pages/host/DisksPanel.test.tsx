@@ -6,7 +6,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import type { DisksSummary, HostDetail } from '../../api/types';
-import { looked, ONE_STEP } from '../../test/fixtures';
+import { looked, NO_DECISION, ONE_STEP } from '../../test/fixtures';
 import { createMockState, mutations, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { renderApp } from '../../test/render';
 
@@ -28,7 +28,7 @@ function lookedState(server: Parameters<typeof looked>[0] = 'data'): MockState {
 /** A state in which no look went through, with the reason of the last one. */
 function failedState(reason: string): MockState {
   const state = createMockState();
-  hostOf(state).disks = { word: 'not-looked', sentence: '', count: 0, size: 0, at: null, from: '', shape: '', reason };
+  hostOf(state).disks = { word: 'not-looked', sentence: '', count: 0, size: 0, at: null, from: '', shape: '', reason, ...NO_DECISION };
   return state;
 }
 
@@ -308,7 +308,7 @@ describe('looking at the disks', () => {
   it('says that another meshi wrote what was found', async () => {
     const state = lookedState();
     const reason = 'what the last look found was written by another version of meshi, and this one cannot read it';
-    state.disks[`default/${ROBOT}`] = { host: ROBOT, resourceVersion: '7', survey: null, reason };
+    state.disks[`default/${ROBOT}`] = { host: ROBOT, resourceVersion: '7', survey: null, reason, decision: null, lastCheck: null, condition: null };
     const { panel } = await openPanel(state);
     expect(await panel.findByText(`Not looked at: ${reason}.`)).toBeInTheDocument();
     expect(panel.getByRole('button', { name: 'Look again' })).toBeEnabled();

@@ -28,8 +28,12 @@ export const qk = {
   hosts: (filters: HostFilters) => ['hosts', filters] as const,
   hostAll: ['host'] as const,
   host: (namespace: string, name: string) => ['host', namespace, name] as const,
-  /** What a look at a host's disks found; the host says when the last one was (disks.at). */
-  hostDisks: (namespace: string, name: string, at: string | null) => ['host-disks', namespace, name, at] as const,
+  /**
+   * What a look at a host's disks found and what was decided about them;
+   * version is the host's word for both (disksVersion), so that another
+   * look or decision is read again.
+   */
+  hostDisks: (namespace: string, name: string, version: string | null) => ['host-disks', namespace, name, version] as const,
   accountsAll: ['accounts'] as const,
   accounts: (namespace: string) => ['accounts', namespace] as const,
   /** The OS profiles of your own. */

@@ -174,12 +174,19 @@ func (c *systemCache) WaitForCacheSync(ctx context.Context) bool {
 	return c.system.WaitForCacheSync(ctx) && main
 }
 
-// withoutSurvey takes the text of the survey out of a MeshiHostDisks
-// before the cache keeps it: up to 256 KiB for each host, which nobody
-// reads there. Objects of other kinds stay as they are.
-func withoutSurvey(obj any) (any, error) {
-	if d, ok := obj.(*v1alpha1.MeshiHostDisks); ok && d.Status.Survey != nil {
+// withoutTexts takes the texts of the survey and of the decision out of a
+// MeshiHostDisks before the cache keeps it: up to 256 and 64 KiB for each
+// host, which nobody reads there. Objects of other kinds stay as they are.
+func withoutTexts(obj any) (any, error) {
+	d, ok := obj.(*v1alpha1.MeshiHostDisks)
+	if !ok {
+		return obj, nil
+	}
+	if d.Status.Survey != nil {
 		d.Status.Survey.Text = ""
+	}
+	if d.Spec.Decision != nil {
+		d.Spec.Decision.Text = ""
 	}
 	return obj, nil
 }

@@ -424,6 +424,18 @@ servers, a refresh reads each one's details, and then the hosts wait,
 5. **Turn acquisition off** in the account's edit dialog. Every host
    whose details were read is `Available` then, unseen.
 
+Then **decide about the disks.** An acquisition also looks at what is on
+each server's disks. A host whose disks look empty is `Available` once
+it is acquired. A host with anything on them stays `Pending` until
+somebody decides what may happen to it: the hosts page's summary says
+`31 servers wait for a decision about their disks` and leads to them,
+and each host's page has the panel **What happens to its disks**. Only a
+decision that lets others use the server without asking again makes the
+host `Available` ([what happens to a server's
+disks](hosts.md#what-happens-to-a-servers-disks)); a server that is in
+use is left alone instead. Hosts that were `Available` before meshi had
+decisions, or before the account's acquisition was turned on, stay so.
+
 Accounts you write yourself, with kubectl, in git or in the chart's
 values, have acquisition off until their `spec.acquisition` turns it
 on: their hosts are `Available` once their details were read.
@@ -1160,6 +1172,10 @@ with `inspect.LookCommand`), and it reads:
   machines and the like in `/var/lib`, and of places where more of the
   system's own file system is mounted; on btrfs, `find` looks for
   subvolumes in them, which `du` leaves out,
+- only for an `inspect` with the parameter `folders`: the sizes of all
+  folders up to two levels deep on each system's root (`du -x -d 2`), of
+  which the names and sizes of the 64 largest leave the server, home
+  folders and so the names of users among them,
 - samples of a disk or partition without a signature, and of a disk with
   a partition table and nothing in it: whether the first and last 4 MiB
   and 64 places between them hold zeros. Of these, only the number of
@@ -1237,8 +1253,10 @@ before the host is `Available`: it logs in over SSH with the
 [inspection settings](#ssh-inspection) above, reads the hardware and
 the health of the disks, and compares them with what the provider says
 the server has. It also looks at [what is on the
-disks](hosts.md#what-is-on-the-disks), which decides nothing. Until
-then the host is `Pending` and says what it waits for. How that looks on
+disks](hosts.md#what-is-on-the-disks), which keeps an acquired host
+`Pending` while something on them waits for [a
+decision](hosts.md#what-happens-to-a-servers-disks). Until then the host
+is `Pending` and says what it waits for. How that looks on
 a host, what is checked, and what to do when a host does not get through
 is in [hosts](hosts.md#acquisition).
 

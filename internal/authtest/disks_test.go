@@ -60,7 +60,10 @@ func TestLeakDisks(t *testing.T) {
 	}), http.StatusCreated)
 	account := "/api/v1/accounts/" + inv + "/disks-cloud"
 
-	type summary struct{ Word, Sentence, Reason string }
+	type summary struct {
+		Word, Sentence, Reason string
+		Gate                   bool
+	}
 	type answer struct {
 		Survey *struct {
 			Word   string
@@ -90,7 +93,8 @@ func TestLeakDisks(t *testing.T) {
 			if got.code == http.StatusOK {
 				got.decode(t, &h)
 			}
-			if h.Phase == "Available" && h.Disks != nil {
+			// acquired: Pending where what it found waits for a decision
+			if h.Disks != nil && (h.Phase == "Available" || h.Phase == "Pending" && h.Disks.Gate) {
 				return nil
 			}
 			expect(t, in.bearer(a, in.adminToken, http.MethodPost, account+"/sync", nil), http.StatusAccepted)
@@ -122,6 +126,46 @@ func TestLeakDisks(t *testing.T) {
 		strings.ContainsFunc(label, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) {
 		t.Errorf("the label is %q", label)
 	}
+
+	t.Log("a decision about the first server's disks, with a note of HTML")
+	first := v1alpha1.HostName("disks-cloud", "52000071")
+	disks := "/api/v1/hosts/" + inv + "/" + first + "/disks"
+	var plan struct {
+		Hash, ResourceVersion string
+		NeedsName             bool
+		Gone                  []struct{ Name string }
+	}
+	got := in.bearer(a, in.adminToken, http.MethodPost, disks+"/plan", map[string]any{"way": "erase", "free": true})
+	expect(t, got, http.StatusOK)
+	got.decode(t, &plan)
+	if plan.Hash == "" || !plan.NeedsName || len(plan.Gone) == 0 {
+		t.Fatalf("the plan: %+v", plan)
+	}
+	// The acquisition's request leaves the host just after its end is
+	// written: until then the host has an operation under way.
+	eventually(t, "the decision saved", time.Minute, func() error {
+		got := in.bearer(a, in.adminToken, http.MethodPut, disks+"/decision", map[string]any{
+			"way": "erase", "hash": plan.Hash, "resourceVersion": plan.ResourceVersion, "free": true,
+			"note": "<img src=x onerror=alert(1)>", "confirm": first,
+		})
+		if got.code == http.StatusConflict && strings.Contains(got.body, "an operation is under way") {
+			return fmt.Errorf("%v", got)
+		}
+		expect(t, got, http.StatusOK)
+		return nil
+	})
+	eventually(t, "the decision on the host", time.Minute, func() error {
+		var h struct {
+			Phase string
+			Disks *struct{ Decision string }
+		}
+		in.bearer(a, in.adminToken, http.MethodGet, "/api/v1/hosts/"+inv+"/"+first, nil).decode(t, &h)
+		if h.Phase == "Available" && h.Disks != nil && h.Disks.Decision == "Free" {
+			return nil
+		}
+		return fmt.Errorf("phase %q, %+v", h.Phase, h.Disks)
+	})
+	expect(t, in.bearer(a, in.adminToken, http.MethodGet, disks, nil), http.StatusOK)
 
 	t.Log("an answer that breaks off")
 	if sum, d = looked(52000072, strings.Replace(inspecttest.DisksData, "\nran\tpvs\t0\n", "\n"+broken+"\t0\n", 1)); sum.Word != "not-looked" ||

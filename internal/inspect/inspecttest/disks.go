@@ -64,6 +64,21 @@ var (
 	DisksNoRoot string
 )
 
+// DisksEmptyRunning (by hand) is DisksEmpty as a system that runs from
+// memory answers it, not a rescue system that meshi started: a server
+// with nothing on its disks for the looks of inspect and acquire.
+var DisksEmptyRunning = strings.Replace(DisksEmpty, "mode\trescue\n", "mode\trunning\n", 1)
+
+// DisksDataMail (by hand) is DisksData after someone made a sixth volume,
+// "mail", of 40 GB in the volume group "data", and filled it: what a look
+// finds that a decision made from DisksData does not cover.
+var DisksDataMail = strings.NewReplacer(
+	disksMarker+" mounts\n", "dev\tdm-5\tdev=253:5\tsize=78125000\tslaves=sda\tvirtual=1\tdm=data-mail\tdmuuid=LVM-qym5BrzkiCQQor1NDYt524MmT7xjSSyXmA1lVolume4NewAbcdEfghIjklMn0pQr\trotational=1\n"+disksMarker+" mounts\n",
+	disksMarker+" volumes\n", "sig\tdm-5\tstatus=0\ttype=ext4\tuuid=3e1d0a4f-1a2b-4c3d-8e4f-5a6b7c8d9e0f\tlabel=mail\n"+disksMarker+" volumes\n",
+	"ran\tlvs\t0\n", "lv\tqym5Br-zkiC-QQor-1NDY-t524-MmT7-xjSSyX\tmA1lVo-lume-4New-Abcd-Efgh-Ijkl-Mn0pQr\t40000000000\tlinear\t\t\tmail\t\t/dev/sda(405315)\nran\tlvs\t0\n",
+	disksMarker+" systems\n", "super\tdm-5\tblocks=9765625\tfree=0\tblock=4096\tmeta=156000000\twritten=Thu\\040Dec\\04017\\04009:30:00\\0402026\n"+disksMarker+" systems\n",
+).Replace(DisksData)
+
 // scriptMarker finds the marker in ump's script.
 var scriptMarker = regexp.MustCompile(`(?m)^m=([0-9a-f]+)`)
 

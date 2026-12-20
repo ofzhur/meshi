@@ -178,17 +178,27 @@ replaces any.
 
 What meshi saw on the disks of a host's server
 ([below](#what-is-on-the-disks)). One for each host that a look went
-through on, with the host's name and the host as its controller owner.
-`spec` is empty. `status.survey` has `format`, `at`, `from` (`Running`
-or `Rescue`), `operationID`, `hash` and `text`, the survey of ump's
-`pkg/disks` as JSON, at most 256 KiB. It is text and not schema, as its
-shape is ump's: a format that this meshi's ump does not know, or a text
-that it cannot read, counts as not looked at.
+through on, with the host's name and the host as its controller owner;
+the API makes one with a decision without a look, for a host that has
+none. `spec.decision` is a person's decision about the disks
+([hosts](hosts.md#what-happens-to-a-servers-disks)): `text`, ump's
+decision as JSON, at most 64 KiB, its `hash`, the `survey` hash it was
+made from, `free`, `source` (`Person`, `Same`, `Policy` or `Release`),
+`like`, `policy`, `by`, `at`, `expires`, `note` and `usedBy`.
+`status.survey` has `format`, `at`, `from` (`Running` or `Rescue`),
+`operationID`, `hash` and `text`, the survey of ump's `pkg/disks` as
+JSON, at most 256 KiB. It is text and not schema, as its shape is ump's:
+a format that this meshi's ump does not know, or a text that it cannot
+read, counts as not looked at. `status.lastCheck` is the last look
+compared with the decision, or with the look before: `operationID`,
+`at`, `result` (`Same`, `Different` or `Refused`), the hashes of the
+decision and the survey, and up to 32 `differences`.
 
 It is a kind of its own because of its size: every list, watch and write
 of a host would carry it otherwise. The host has the summary for those,
 `status.disks`: `word`, `sentence`, `count`, `size`, `at`, `from`,
-`shape` and `reason`.
+`shape` and `reason`, and of the decision `decision`, `way`, `by`,
+`decidedAt` and the `gate`; and the condition `DisksFree`.
 
 ### MeshiOSProfile (`mosp`)
 
@@ -710,13 +720,16 @@ what it mounted after its time ran out.
   Kubernetes the garbage collector does as much; the controller also
   catches an object that was made while its host went. An archived host
   keeps it.
-- **Reading.** The cache holds the objects without `text`
-  (`withoutSurvey` in `internal/manager`), so that a thousand servers do
-  not fill the memory. Whoever needs the survey reads it past the cache:
-  the controller and `GET /api/v1/hosts/{namespace}/{name}/disks`.
-  `internal/hostdisks` is the one place that writes and reads the stored
-  form.
-- **Only for people.** No phase, condition or check reads it.
+- **Reading.** The cache holds the objects without the texts of the
+  survey and of the decision (`withoutTexts` in `internal/manager`), so
+  that a thousand servers do not fill the memory. Whoever needs them
+  reads past the cache: the controller and
+  `GET /api/v1/hosts/{namespace}/{name}/disks`. `internal/hostdisks` is
+  the one place that writes and reads the stored form.
+- **What reads it.** People, and the decision about the disks
+  (docs/hosts.md, "What happens to a server's disks"): the host's
+  condition `DisksFree` is judged from the survey and the decision, and
+  a host whose acquisition set the gate is Pending while it is not True.
 
 ### Acquisition
 
@@ -1356,7 +1369,11 @@ when they change, until somebody has decided about the number; its
 message says how.
 
 Both numbers are 1 so far, so no meshi has changed the database of an
-older one yet. The first that does has to leave a copy beside it before:
+older one yet. The release candidates before v0.1.0 keep the version of
+the objects at 1, new fields too: v0.1.0-rc.2 opens the database of a
+later candidate and drops at its first write of an object the fields it
+does not know, such as the decisions about the disks ([going
+back](install.md#update-and-go-back)). The first that does has to leave a copy beside it before:
 the package starts a new version on the database by itself, and people
 have to be able to go back. `TestNoRewrite` fails until that is there.
 

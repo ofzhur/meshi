@@ -8,6 +8,7 @@ import type {
   Account,
   AccountSSH,
   AcquisitionRecord,
+  DisksFree,
   DisksSummary,
   HistoryEntry,
   HostDetail,
@@ -152,7 +153,26 @@ export interface Looked {
  */
 export function looked(server: 'data' | 'old-system' | 'empty' | 'mixed'): Looked {
   const answers = { data: disksData, 'old-system': disksOldSystem, empty: disksEmpty, mixed: disksMixed };
-  return structuredClone(answers[server]) as Looked;
+  const recorded = structuredClone(answers[server]) as unknown as {
+    summary: Omit<DisksSummary, keyof typeof NO_DECISION>;
+    answer: Omit<HostDisks, 'decision' | 'lastCheck' | 'condition'>;
+  };
+  // As the host controller writes it after an inspection: nobody decided.
+  const free = disksFreeOf(recorded.summary.word);
+  return {
+    summary: { ...recorded.summary, ...NO_DECISION, free, waits: free.status === 'False' },
+    answer: { ...recorded.answer, decision: null, lastCheck: null, condition: free },
+  };
+}
+
+/** The fields of a host's summary of its disks while nobody decided, and without the gate of an acquisition. */
+export const NO_DECISION = { decision: 'None', way: '', by: '', decidedAt: null, gate: false, free: null, waits: false } as const satisfies Partial<DisksSummary>;
+
+/** The condition DisksFree of a host that nobody decided about, by what the last look found. */
+export function disksFreeOf(word: string): DisksFree {
+  if (word === 'blank') return { status: 'True', reason: 'Blank', message: 'its disks look empty' };
+  if (word === 'not-looked') return { status: 'Unknown', reason: 'NotLooked', message: 'meshi has not read its disks' };
+  return { status: 'False', reason: 'Undecided', message: 'there is something on its disks: decide what happens to it' };
 }
 
 export function hosts(): HostDetail[] {

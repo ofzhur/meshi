@@ -653,6 +653,16 @@ const (
 	HistoryArchived = "Archived"
 	// HistoryRestored: the archive was removed; Phase is the phase after.
 	HistoryRestored = "Restored"
+	// HistoryDisksDecided: a person decided what happens to the disks; By
+	// is who, Message the way and what is lost.
+	HistoryDisksDecided = "DisksDecided"
+	// HistoryDisksChanged: a look showed something that the decision does
+	// not cover; Message says what, in ump's words. Once for each survey.
+	HistoryDisksChanged = "DisksChanged"
+	// HistoryDisksRunOut: the decision became older than 30 days.
+	HistoryDisksRunOut = "DisksRunOut"
+	// HistoryDisksDecisionRemoved: the decision was taken back.
+	HistoryDisksDecisionRemoved = "DisksDecisionRemoved"
 )
 
 // MaxHistory is how many entries status.history keeps; the oldest go
@@ -664,7 +674,8 @@ type HistoryEntry struct {
 	// Time is when it happened.
 	Time metav1.Time `json:"time"`
 	// Type is what happened: Discovered, Phase, Missing, Listed,
-	// Operation, Archived or Restored; later releases add types.
+	// Operation, Archived, Restored, DisksDecided, DisksChanged,
+	// DisksRunOut or DisksDecisionRemoved; later releases add types.
 	// +kubebuilder:validation:MaxLength=32
 	// +kubebuilder:validation:Pattern=`^[A-Z][A-Za-z]*$`
 	Type string `json:"type"`
@@ -753,8 +764,9 @@ type MeshiHostStatus struct {
 	Hardware *HostHardware `json:"hardware,omitempty"`
 
 	// Disks says in short what is on the server's disks, as the last look
-	// of an acquisition or an inspection found it; absent while nobody
-	// looked. The MeshiHostDisks of the host's name has the whole.
+	// of an acquisition or an inspection found it, and where the decision
+	// about them is; absent while nobody looked or decided. The
+	// MeshiHostDisks of the host's name has the whole.
 	// +optional
 	Disks *HostDisks `json:"disks,omitempty"`
 
@@ -801,7 +813,11 @@ type MeshiHostStatus struct {
 	// Acquired (False while its account's acquisition keeps the host from
 	// being Available: it waits, is being acquired, failed or is ruled
 	// out; True when it was acquired, accepted by a person, Available
-	// before acquisition was turned on, or when acquisition is off).
+	// before acquisition was turned on, or when acquisition is off),
+	// DisksFree (whether the disks may be written and the server given to
+	// others: True when they look empty or a person freed them, False
+	// while nobody decided or a decision does not hold, Unknown while
+	// meshi has not read them).
 	// +listType=map
 	// +listMapKey=type
 	// +optional

@@ -135,8 +135,9 @@ type OperationRequest struct {
 	// Force lets a power action through on a claimed host.
 	Force bool `json:"force,omitempty"`
 	// Params are the action's parameters, strings by name (set-rdns: ip
-	// and name; accept and hold: note); an action that takes none has
-	// none. They are no secrets: anyone who reads the host reads them.
+	// and name; accept and hold: note; inspect: folders; release: disks);
+	// an action that takes none has none. They are no secrets: anyone who
+	// reads the host reads them.
 	// CheckParams says what an action takes; a meshi older than the field
 	// ignores it.
 	Params map[string]string `json:"params,omitempty"`
@@ -242,9 +243,11 @@ func sanitize(s string) string {
 // says), Missing when the last listing did not have it, then Claimed,
 // Held (spec.hold), Maintenance, Pending until its details were read
 // once, Pending while acquisition keeps it (its Acquired condition is
-// there and False), else Available. A host without that condition is one
-// no sync has seen since meshi has acquisitions: it keeps the phase it
-// had.
+// there and False), Pending while it waits for a decision about its disks
+// (status.disks.gate is set and its DisksFree condition is not True), else
+// Available. A host without the Acquired condition is one no sync has seen
+// since meshi has acquisitions: it keeps the phase it had. A host without
+// the gate keeps its phase whatever is on its disks.
 func ComputePhase(h *MeshiHost) HostPhase {
 	if h.Spec.Archive != nil {
 		return HostArchived
@@ -259,7 +262,7 @@ func ComputePhase(h *MeshiHost) HostPhase {
 		return HostHeld
 	case h.Spec.Maintenance:
 		return HostMaintenance
-	case h.Status.DetailsUpdated == nil, AwaitsAcquisition(h):
+	case h.Status.DetailsUpdated == nil, AwaitsAcquisition(h), DisksGated(h):
 		return HostPending
 	}
 	return HostAvailable

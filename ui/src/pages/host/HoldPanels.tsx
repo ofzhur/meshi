@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Hand, LockOpen } from 'lucide-react';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { ApiError, errorMessage } from '../../api/client';
 import { useHostAction } from '../../api/queries';
 import type { HostDetail } from '../../api/types';
@@ -90,11 +90,21 @@ export function HeldBanner({ host, canRelease }: { host: HostDetail; canRelease:
   );
 }
 
-/** Says which hold a release ends and what the host is then, and releases it. */
+/**
+ * Says which hold a release ends and what the host is then, and releases
+ * it: whoever uses the server next decides about its disks (ask), or they
+ * may be erased, by others too (free), which needs a look and, where data
+ * is lost, the host's name typed.
+ */
 function ReleaseDialog({ host, onClose }: { host: HostDetail; onClose: () => void }) {
   const toast = useToast();
   const release = useHostAction();
-  const { phase, why } = afterRelease(host);
+  const id = useId();
+  const [disks, setDisks] = useState<'ask' | 'free'>('ask');
+  const free = disks === 'free';
+  const { phase, why } = afterRelease(host, free);
+  const looked = !!host.disks?.at;
+  const needsName = free && (host.disks?.word === 'has-data' || host.disks?.word === 'cannot-tell');
   return (
     <ConfirmDialog
       open
@@ -102,10 +112,13 @@ function ReleaseDialog({ host, onClose }: { host: HostDetail; onClose: () => voi
       busy={release.isPending}
       error={release.error ? errorMessage(release.error) : null}
       title={`Release ${hostTitle(host)}?`}
-      confirmLabel="Release"
+      confirmLabel={free ? 'Release, and they may be erased' : 'Release'}
+      danger={free}
+      typeToConfirm={needsName ? host.name : undefined}
+      typeToConfirmWhat="the host's object name"
       onConfirm={() =>
         release.mutate(
-          { host, action: 'release' },
+          { host, action: 'release', ...(free ? { params: { disks }, ...(needsName ? { confirm: host.name } : {}) } : {}) },
           {
             onSuccess: () => {
               toast.success('Release requested', `${hostTitle(host)} is ${phase} in a moment.`);
@@ -124,6 +137,21 @@ function ReleaseDialog({ host, onClose }: { host: HostDetail; onClose: () => voi
         Afterwards the host is <span className="font-medium">{phase}</span>
         {why ? `: ${why}.` : ': a cluster may claim it.'}
       </p>
+      <fieldset className="space-y-1 text-sm" data-testid="release-disks">
+        <legend className="mb-1 font-medium">Its disks</legend>
+        <label className="flex items-start gap-2">
+          <input type="radio" name={`${id}-disks`} checked={!free} onChange={() => setDisks('ask')} className="mt-1 size-3.5" />
+          Whoever uses it next decides what happens to them
+        </label>
+        <label className={looked ? 'flex items-start gap-2' : 'flex items-start gap-2 opacity-60'}>
+          <input type="radio" name={`${id}-disks`} checked={free} disabled={!looked} onChange={() => setDisks('free')} className="mt-1 size-3.5" />
+          <span>
+            They may be erased, by others too, without asking again
+            {!looked && <span className="block text-xs text-muted">Nobody has looked at them: that needs a look first.</span>}
+          </span>
+        </label>
+      </fieldset>
+      {needsName && <p className="text-xs">There is data on them: whoever uses the server next may erase it without asking.</p>}
       <p className="text-xs text-muted">The server is not touched, and its disks are kept as they are.</p>
     </ConfirmDialog>
   );

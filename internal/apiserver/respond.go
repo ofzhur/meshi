@@ -214,6 +214,11 @@ func writeError(w http.ResponseWriter, err error) {
 // must be JSON, the body at most maxBodyBytes, one value, no unknown
 // fields.
 func decodeBody(w http.ResponseWriter, r *http.Request, v any) error {
+	return decodeBodyUpTo(w, r, v, maxBodyBytes)
+}
+
+// decodeBodyUpTo is decodeBody for a body of at most limit bytes.
+func decodeBodyUpTo(w http.ResponseWriter, r *http.Request, v any, limit int64) error {
 	if ct := r.Header.Get("Content-Type"); ct != "" {
 		mt, _, err := mime.ParseMediaType(ct)
 		if err != nil || (mt != "application/json" && !strings.HasSuffix(mt, "+json")) {
@@ -222,7 +227,7 @@ func decodeBody(w http.ResponseWriter, r *http.Request, v any) error {
 	} else {
 		return errBadRequest("Content-Type must be application/json")
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
