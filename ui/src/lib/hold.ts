@@ -70,15 +70,22 @@ export function releasedHold(hold: HostHold, now?: number): string {
   return `This server is held by ${who}${day && ` since ${day}`} (${hold.reason})${note}`;
 }
 
-/** The phase a held host has once it is released, as ComputePhase, and what keeps it from being Available. */
+/**
+ * The phase a held host has once it is released, as ComputePhase, and
+ * what keeps it from being Available. A release takes the decision about
+ * the disks back, unless it frees them (freeDisks): a host that its disks
+ * keep Pending (the gate) stays so where they do not look empty.
+ */
 export function afterRelease(
-  host: Pick<Host, 'phase' | 'removedAt' | 'maintenance' | 'detailsUpdated' | 'acquisition'>,
+  host: Pick<Host, 'phase' | 'removedAt' | 'maintenance' | 'detailsUpdated' | 'acquisition'> & Partial<Pick<Host, 'disks'>>,
+  freeDisks = false,
 ): { phase: LivePhase; why: string } {
   if (host.phase === 'Missing' || host.removedAt !== null) return { phase: 'Missing', why: "its account's last listing did not have it" };
   if (host.maintenance) return { phase: 'Maintenance', why: 'it is in maintenance as well' };
   if (!host.detailsUpdated) return { phase: 'Pending', why: 'its details were not read yet' };
   const { state } = host.acquisition;
   if (isNotAcquired(state)) return { phase: 'Pending', why: ACQUISITION_LABEL[state] };
+  if (host.disks?.gate && !freeDisks && host.disks.word !== 'blank') return { phase: 'Pending', why: 'somebody is to decide what happens to its disks' };
   return { phase: 'Available', why: '' };
 }
 

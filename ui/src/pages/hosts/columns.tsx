@@ -8,7 +8,7 @@ import { Link } from 'react-router';
 import { HOST_PHASES, type Host } from '../../api/types';
 import { CopyValue } from '../../components/CopyButton';
 import { RelativeTime } from '../../components/RelativeTime';
-import { PhaseBadge, PhaseDot, ProviderLabel } from '../../components/status';
+import { DecideMark, PhaseBadge, PhaseDot, ProviderLabel } from '../../components/status';
 import { Checkbox } from '../../components/ui/form';
 import { Spinner } from '../../components/ui/Spinner';
 import { TONE_DOT } from '../../components/ui/tones';
@@ -156,7 +156,12 @@ export function buildHostColumns({ selectable, multi = true }: { selectable: boo
     col.accessor('phase', {
       header: 'Phase',
       sortingFn: (a, b) => phaseOrder(a.original.phase) - phaseOrder(b.original.phase),
-      cell: ({ row }) => <PhaseBadge phase={row.original.phase} acquisition={row.original.acquisition} hold={row.original.hold} />,
+      cell: ({ row }) => (
+        <div className="flex flex-wrap items-center gap-1">
+          <PhaseBadge phase={row.original.phase} acquisition={row.original.acquisition} hold={row.original.hold} disks={row.original.disks} />
+          {row.original.disks?.waits && <DecideMark free={row.original.disks.free} />}
+        </div>
+      ),
     }) as ColumnDef<Host, unknown>,
     col.accessor('power', {
       header: 'Power',

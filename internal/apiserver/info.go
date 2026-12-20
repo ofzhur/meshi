@@ -358,6 +358,9 @@ type HostCounts struct {
 	// Available, neither archived nor Missing: waiting, inProgress, failed
 	// and ruledOut.
 	ByAcquisition map[string]int `json:"byAcquisition"`
+	// WaitDecision counts the hosts that wait for a decision about their
+	// disks (the filter disks=decide), neither archived nor Missing.
+	WaitDecision int `json:"waitDecision"`
 	// Unpriced counts the hosts that count in the monthly cost (those
 	// that are neither archived nor Missing) but have no price: neither
 	// one set by hand nor the provider's. Robot states none.
@@ -474,6 +477,9 @@ func summarize(hosts []v1alpha1.MeshiHost, accounts []v1alpha1.MeshiAccount) Sum
 		}
 		if countsNotAcquired(h) {
 			sum.Hosts.ByAcquisition[dto.Acquisition.State]++
+		}
+		if v1alpha1.WaitsForDecision(h) {
+			sum.Hosts.WaitDecision++
 		}
 		if hw := dto.Hardware; hw != nil {
 			sum.Capacity.Cores += int64(hw.CPU.Cores)

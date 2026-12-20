@@ -98,22 +98,24 @@ func TestSystemCacheRoutes(t *testing.T) {
 	}
 }
 
-// TestWithoutSurvey: the cache keeps that there was a look, not what it
-// found.
-func TestWithoutSurvey(t *testing.T) {
+// TestWithoutTexts: the cache keeps that there was a look and a
+// decision, not what they say.
+func TestWithoutTexts(t *testing.T) {
 	d := &v1alpha1.MeshiHostDisks{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "robot-main-2345678"},
+		Spec:       v1alpha1.MeshiHostDisksSpec{Decision: &v1alpha1.DiskDecision{Hash: "def", Text: "{}"}},
 		Status:     v1alpha1.MeshiHostDisksStatus{Survey: &v1alpha1.DiskSurvey{Format: 1, Hash: "abc", Text: "{}"}},
 	}
-	got, err := withoutSurvey(d)
+	got, err := withoutTexts(d)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := got.(*v1alpha1.MeshiHostDisks); d.Name != "robot-main-2345678" || d.Status.Survey.Hash != "abc" || d.Status.Survey.Text != "" {
+	if d := got.(*v1alpha1.MeshiHostDisks); d.Name != "robot-main-2345678" || d.Status.Survey.Hash != "abc" || d.Status.Survey.Text != "" ||
+		d.Spec.Decision.Hash != "def" || d.Spec.Decision.Text != "" {
 		t.Errorf("%+v", d)
 	}
 	for _, obj := range []any{&v1alpha1.MeshiHostDisks{}, &v1alpha1.MeshiHost{}, "a tombstone"} {
-		if got, err := withoutSurvey(obj); err != nil || got != obj {
+		if got, err := withoutTexts(obj); err != nil || got != obj {
 			t.Errorf("%T became %v, %v", obj, got, err)
 		}
 	}

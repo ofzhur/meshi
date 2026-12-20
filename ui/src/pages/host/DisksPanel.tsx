@@ -16,6 +16,7 @@ import {
   diskBars,
   diskKindLabel,
   diskSerial,
+  disksVersion,
   disksWordHelp,
   disksWordLabel,
   disksWordTone,
@@ -48,7 +49,7 @@ import { ActionConfirm } from './HostActions';
 export function DisksPanel({ host, canOperate, canUpdate }: { host: HostDetail; canOperate: boolean; canUpdate: boolean }) {
   const { disks } = host;
   const at = disks?.at ?? null;
-  const query = useHostDisks(host.namespace, host.name, at);
+  const query = useHostDisks(host.namespace, host.name, disksVersion(host));
   const survey = at === null ? null : (query.data?.survey ?? null);
   // The host's reason is of the last look; the answer's says also why meshi cannot read what it found.
   const reason = disks?.reason || (survey ? '' : (query.data?.reason ?? ''));

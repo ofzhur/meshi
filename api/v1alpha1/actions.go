@@ -70,6 +70,25 @@ const (
 // and of hold (why the server is left alone).
 const ParamNote = "note"
 
+// ParamFolders is the parameter of inspect that measures the folders on a
+// system's root two levels deep as well ("true"). What it finds is shown to
+// those with the right to install only.
+const ParamFolders = "folders"
+
+// ParamDisks is the parameter of release that says what happens to the
+// decision about the disks: ReleaseAsk or ReleaseFree.
+const ParamDisks = "disks"
+
+// The values of ParamDisks.
+const (
+	// ReleaseAsk takes the decision about the disks away: somebody decides
+	// again.
+	ReleaseAsk = "ask"
+	// ReleaseFree decides that everything on the disks may be erased, by
+	// others too.
+	ReleaseFree = "free"
+)
+
 // The limits of an operation request's parameters.
 const (
 	// MaxParams is how many parameters a request may have.
@@ -201,8 +220,12 @@ type ActionInfo struct {
 // acquisition's 3 minutes, the 3 minutes and 15 seconds of the look in a
 // rescue system (RescueLookTimeout) and the time the connection takes.
 var actionTable = map[string]ActionInfo{
-	ActionRefresh:      {Permission: PermissionHostsOperate, Capabilities: []string{CapabilityDescribe}, Steps: oneStep(ActionRefresh, 10*time.Minute)},
-	ActionInspect:      {Permission: PermissionHostsOperate, Steps: oneStep(ActionInspect, 2*time.Minute+15*time.Second)},
+	ActionRefresh: {Permission: PermissionHostsOperate, Capabilities: []string{CapabilityDescribe}, Steps: oneStep(ActionRefresh, 10*time.Minute)},
+	ActionInspect: {
+		Permission: PermissionHostsOperate,
+		Params:     []ActionParam{{Name: ParamFolders, Check: CheckFolders}},
+		Steps:      oneStep(ActionInspect, 2*time.Minute+15*time.Second),
+	},
 	ActionAcquire:      {Permission: PermissionHostsOperate, Steps: oneStep(ActionAcquire, 4*time.Minute+15*time.Second), Queued: true},
 	ActionPowerOn:      {Permission: PermissionHostsOperate, Capabilities: []string{CapabilityPower}, Steps: oneStep(ActionPowerOn, 10*time.Minute)},
 	ActionPowerOff:     {Permission: PermissionHostsOperate, Capabilities: []string{CapabilityPower}, Steps: oneStep(ActionPowerOff, 10*time.Minute)},
@@ -250,7 +273,12 @@ var actionTable = map[string]ActionInfo{
 		Steps:      oneStep(ActionHold, time.Minute),
 		HostOnly:   true,
 	},
-	ActionRelease: {Permission: PermissionHostsInstall, Steps: oneStep(ActionRelease, time.Minute), HostOnly: true},
+	ActionRelease: {
+		Permission: PermissionHostsInstall,
+		Params:     []ActionParam{{Name: ParamDisks, Check: CheckReleaseDisks}},
+		Steps:      oneStep(ActionRelease, time.Minute),
+		HostOnly:   true,
+	},
 }
 
 // oneStep is the step of an action of one step: named after the action.
@@ -493,6 +521,22 @@ func truncateText(s string, n int) string {
 		return s
 	}
 	return s[:n] + "..."
+}
+
+// CheckFolders checks inspect's folders: true, or nothing.
+func CheckFolders(v string) (string, error) {
+	if v != "true" {
+		return "", fmt.Errorf("%q is not true: leave it out not to measure the folders", truncateText(v, 64))
+	}
+	return v, nil
+}
+
+// CheckReleaseDisks checks release's disks: ask or free.
+func CheckReleaseDisks(v string) (string, error) {
+	if v != ReleaseAsk && v != ReleaseFree {
+		return "", fmt.Errorf("%q is neither %s nor %s", truncateText(v, 64), ReleaseAsk, ReleaseFree)
+	}
+	return v, nil
 }
 
 // CheckAddress checks an IP address parameter and returns it in its

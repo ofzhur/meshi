@@ -97,22 +97,37 @@ func TestAcquireRecordings(t *testing.T) {
 			[]string{"the disks' health (the login user is not root)"}},
 		{"a provider that names only a product", inspecttest.AcquireAMDRyzenNVMe, &v1alpha1.HostHardware{Source: v1alpha1.HardwareSourceAPI}, false,
 			[3]string{passed, open, open}, []string{"the provider names no disks", "the provider names no memory"}},
+		{"healthy, with empty disks", inspecttest.AcquireAMDRyzenNVMe, names(64, 2), false, [3]string{passed, passed, passed}, []string{"every check passed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newGate(t, []int{101}, nil, nil)
 			g.discover(101)
 			sshd := startSSH(t, tc.output)
+			// the servers' disks hold an old system, unless they look empty
+			blank := strings.Contains(tc.name, "empty disks")
+			if blank {
+				sshd.SetDisks(inspecttest.DisksEmptyRunning)
+			}
 			g.logsInTo(sshd)
 			g.setHost(101, func(h *v1alpha1.MeshiHost) { h.Status.Acquisition.Expected = tc.expected })
 			g.cloud.ResetRequests()
 			op := g.ask(101, v1alpha1.ActionAcquire, nil)
 			g.run(101)
 
-			phase, reason, result := v1alpha1.HostAvailable, v1alpha1.AcquiredAcquired, v1alpha1.AcquisitionAcquired
+			// an acquired host whose disks hold something waits for a
+			// decision about them
+			phase, reason, result := v1alpha1.HostPending, v1alpha1.AcquiredAcquired, v1alpha1.AcquisitionAcquired
+			free := v1alpha1.DisksFreeUndecided
+			if blank {
+				phase, free = v1alpha1.HostAvailable, v1alpha1.DisksFreeBlank
+			}
 			if tc.ruledOut {
 				phase, reason, result = v1alpha1.HostPending, v1alpha1.AcquiredRuledOut, v1alpha1.AcquisitionRuledOut
 			}
 			h := g.want(101, phase, reason, tc.message...)
+			if d, c := h.Status.Disks, v1alpha1.DisksFreeCondition(h); d == nil || d.Gate == tc.ruledOut || c == nil || c.Reason != free {
+				t.Errorf("disks %+v, condition %+v; want the gate %v and %s", d, c, !tc.ruledOut, free)
+			}
 			rec := h.Status.Acquisition
 			if rec.Result != result || rec.Message != v1alpha1.AcquiredCondition(h).Message || rec.OperationID != op.ID || rec.By != "ops" ||
 				(rec.AcquiredAt != nil) == tc.ruledOut || rec.FailedAt != nil {
@@ -140,6 +155,49 @@ func TestAcquireRecordings(t *testing.T) {
 			}
 			if h.Status.Hardware.Source != v1alpha1.HardwareSourceSSH || h.Status.Inspection.HostKey != sshd.HostKeyFingerprint() {
 				t.Errorf("hardware %+v, inspection %+v", h.Status.Hardware, h.Status.Inspection)
+			}
+		})
+	}
+}
+
+// TestAcquireAgainSetsNoGate: a person's acquire of a host that is in the
+// pool already, grandfathered, accepted, or acquired before this version,
+// leaves it there whatever is on its disks: only the acquisition that
+// takes a host out of waiting sets the gate.
+func TestAcquireAgainSetsNoGate(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		reason string
+		set    func(h *v1alpha1.MeshiHost, now time.Time)
+	}{
+		{"grandfathered", v1alpha1.AcquiredGrandfathered, nil},
+		{"accepted", v1alpha1.AcquiredOverridden, func(h *v1alpha1.MeshiHost, now time.Time) {
+			setAcquired(h, v1alpha1.AcquiredOverridden, "accepted by ops: spare", now)
+		}},
+		{"acquired before this version", v1alpha1.AcquiredAcquired, func(h *v1alpha1.MeshiHost, now time.Time) {
+			setAcquired(h, v1alpha1.AcquiredAcquired, "every check passed", now)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Available while the account's acquisition was off; turned on,
+			// the host counts as acquired
+			g := newGate(t, []int{101}, func(a *v1alpha1.MeshiAccount) { a.Spec.Acquisition = nil }, nil)
+			g.discover(101)
+			g.setAcquisition(true)
+			g.sync()
+			if tc.set != nil {
+				g.setHost(101, func(h *v1alpha1.MeshiHost) { tc.set(h, g.clock.Now()) })
+			}
+			g.want(101, v1alpha1.HostAvailable, tc.reason)
+			// its disks hold an old system
+			sshd := startSSH(t, inspecttest.AcquireAMDRyzenNVMe)
+			g.logsInTo(sshd)
+			g.setHost(101, func(h *v1alpha1.MeshiHost) { acquisitionRecord(h).Expected = names(64, 2) })
+			g.ask(101, v1alpha1.ActionAcquire, nil)
+			g.run(101)
+			h := g.want(101, v1alpha1.HostAvailable, v1alpha1.AcquiredAcquired, "every check passed")
+			if d, c := h.Status.Disks, v1alpha1.DisksFreeCondition(h); d == nil || d.Gate || c == nil || c.Reason != v1alpha1.DisksFreeUndecided {
+				t.Errorf("disks %+v, condition %+v; want no gate, %s", d, c, v1alpha1.DisksFreeUndecided)
 			}
 		})
 	}
@@ -682,6 +740,8 @@ func TestAcquisitionOnServer(t *testing.T) {
 	s := needSuite(t)
 	ns := s.namespace(t)
 	sshd := startSSH(t, inspecttest.AcquireCloudVM)
+	// nothing on their disks to decide about
+	sshd.SetDisks(inspecttest.DisksEmptyRunning)
 	s.secret(t, ns, "inspection-key", map[string]string{v1alpha1.SSHPrivateKey: string(sshd.ClientKeyPEM)})
 	on := &v1alpha1.AcquisitionSpec{Enabled: true}
 	server := func(id int64) fakehetzner.CloudServer {

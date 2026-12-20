@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -35,7 +36,8 @@ var seenDisks = []struct {
 }
 
 // seedDisks waits for the first sync to bring the hosts of seenDisks in,
-// and writes what the looks found as the host controller does.
+// and writes what the looks found as the host controller does: the survey,
+// the summary and the condition DisksFree. Nobody decided about them yet.
 func seedDisks(ctx context.Context, c client.Client, done <-chan error) error {
 	for _, seen := range seenDisks {
 		h, err := syncedHost(ctx, c, v1alpha1.HostName(robotAccount, strconv.Itoa(seen.server)), done)
@@ -65,6 +67,12 @@ func seedDisks(ctx context.Context, c client.Client, done <-chan error) error {
 		}
 		was := h.DeepCopy()
 		h.Status.Disks = hostdisks.Summary(survey, at)
+		// the condition as the host controller writes it after a look: an
+		// inspection, which sets no gate
+		v := hostdisks.Free(h, d, time.Now())
+		meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{
+			Type: v1alpha1.ConditionDisksFree, Status: v.Status, Reason: v.Reason, Message: v.Message, ObservedGeneration: h.Generation,
+		})
 		if err := c.Status().Patch(ctx, h, client.MergeFrom(was)); err != nil {
 			return fmt.Errorf("writing what is on the disks of host %s: %w", h.Name, err)
 		}

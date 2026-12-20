@@ -132,6 +132,16 @@ const (
 	// it ran.
 	OperationCancelled = "operation.cancelled"
 
+	// DisksDecided is a decision about a server's disks that a person
+	// saved through the API, or that a release with disks=free wrote (by
+	// the host controller, with the operation and requestedBy): its way,
+	// source, free, hash, and how many things it loses, how much they hold
+	// and up to 20 of their names; never a folder's name.
+	// DisksDecisionRemoved is one taken back, through the API or by a
+	// release with disks=ask.
+	DisksDecided         = "disks.decided"
+	DisksDecisionRemoved = "disks.decision-removed"
+
 	// What meshi's commands change (internal/command), besides the events
 	// above that they share with the API.
 	//
@@ -163,6 +173,7 @@ var Events = []string{
 	BootstrapCreated, BootstrapUsed, BootstrapExpired,
 	AccessDenied, APIWrite, APIRead,
 	OperationSucceeded, OperationFailed, OperationCancelled,
+	DisksDecided, DisksDecisionRemoved,
 	SecretSet, HostKeyForgotten, DatabaseRestored, DatabaseKeyRotated,
 }
 

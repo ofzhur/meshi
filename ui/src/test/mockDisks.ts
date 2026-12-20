@@ -1,0 +1,251 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+// The decision about a server's disks, as the mock API makes it: a small
+// stand-in for ump's (pkg/disks) plan and decision, enough of it for the
+// UI's tests: what goes and what stays by the uses of the disks, the
+// problem of a group that is split, the warning about an old system that
+// stays, the hash, and the host's summary and condition afterwards.
+
+import type {
+  DiskDecision,
+  DiskItem,
+  DiskPlan,
+  DiskPlanRequest,
+  DisksFree,
+  DiskSurvey,
+  DiskThing,
+  DiskUse,
+  HostDetail,
+  HostDisks,
+  PlanProblem,
+  SurveyNote,
+} from '../api/types';
+import { disksOfThing, fixedDisk, providerVolume } from '../lib/decision';
+import { formatDiskSize, plural } from '../lib/format';
+import { hostTitle } from '../lib/host';
+
+const DAY = 24 * 60 * 60 * 1000;
+
+/** The roles of what a decision loses: no carriers, swap or empty things. */
+const LOST_ROLES = ['system', 'boot', 'data', 'closed'];
+
+/** A hash of 64 hex digits of a text (FNV-1a, eight times with other seeds). */
+export function mockHash(text: string): string {
+  let out = '';
+  for (let seed = 0; seed < 8; seed++) {
+    let h = 0x811c9dc5 ^ seed;
+    for (let i = 0; i < text.length; i++) {
+      h ^= text.charCodeAt(i);
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    out += h.toString(16).padStart(8, '0');
+  }
+  return out;
+}
+
+function item(survey: DiskSurvey, t: DiskThing): DiskItem {
+  return {
+    kind: t.kind,
+    role: t.role,
+    system: t.role === 'system' || t.role === 'boot',
+    name: t.name,
+    disks: disksOfThing(survey, t.key),
+    // As ump words a system's root: the system on it.
+    text: survey.systems.find((y) => y.root === t.key)?.name ?? '',
+    holds: t.holds,
+    closed: t.role === 'closed',
+    size: t.size,
+    used: t.used,
+    mounted: t.mounted,
+    folders: t.role === 'system' ? t.folders.filter((f) => f.data).map((f) => f.path) : [],
+    count: 0,
+  };
+}
+
+const BLIND = ['ifBlank', 'ifOldSystem', 'anything'];
+
+/** What a wish does to the disks of a look (null: nobody looked), as POST …/disks/plan answers it. */
+export function mockPlan(host: HostDetail, kept: HostDisks | undefined, wish: DiskPlanRequest, now: number = Date.now()): DiskPlan {
+  const survey = kept?.survey ?? null;
+  const plan: DiskPlan = {
+    resourceVersion: kept?.resourceVersion ?? '',
+    disks: [],
+    gone: [],
+    stays: [],
+    problems: [],
+    warnings: [],
+    hash: '',
+    loses: false,
+    lost: { count: 0, used: 0 },
+    expires: null,
+    needsName: false,
+  };
+  const problem = (field: string, key: string, text: string) => plan.problems.push({ field, key, text } satisfies PlanProblem);
+  const blind = BLIND.includes(wish.allow ?? '');
+  if (wish.way !== 'erase' && wish.way !== 'disks') problem('way', '', `"${String(wish.way)}" is no way: erase, or disks`);
+  if (blind) {
+    if (plan.problems.length) return plan;
+    if (survey) {
+      problem('allow', '', 'the server was looked at: what may be lost is what that look lists');
+      return plan;
+    }
+    plan.loses = wish.allow === 'anything';
+    plan.hash = mockHash(JSON.stringify(['blind', wish.way, wish.allow, host.name]));
+    plan.expires = plan.loses ? new Date(now + 30 * DAY).toISOString() : null;
+    plan.needsName = (!!wish.free && true) || wish.allow === 'anything';
+    return plan;
+  }
+  if (!survey) {
+    problem('allow', '', `nobody has looked at the disks of ${hostTitle(host)}: look at it first, or decide without looking`);
+    return plan;
+  }
+  if (plan.problems.length) return plan;
+  const uses: Record<string, DiskUse> = {};
+  if (wish.way === 'erase') {
+    for (const d of survey.disks) uses[d.key] = fixedDisk(d) || providerVolume(d) ? 'leave' : 'system';
+    for (const k of wish.volumes ?? []) {
+      const d = survey.disks.find((x) => x.key === k);
+      if (!d || !providerVolume(d)) problem('volumes', k, `${k} is no volume of the provider that can be erased`);
+      else uses[k] = 'system';
+    }
+  } else {
+    for (const w of wish.disks ?? []) uses[w.key] = w.use;
+    for (const d of survey.disks) {
+      if (!uses[d.key]) problem('disks', d.key, `say what happens to ${d.id?.value || d.name}: system, erase or leave`);
+    }
+    if (plan.problems.length) return plan;
+    if (!Object.values(uses).includes('system')) problem('disks', '', 'choose at least one disk for the new system');
+  }
+  const goes = (k: string) => uses[k] === 'system' || uses[k] === 'erase';
+  plan.disks = survey.disks.map((d) => ({
+    key: d.key,
+    use: uses[d.key] ?? '',
+    text: uses[d.key] === 'system' ? 'erased for the new system' : uses[d.key] === 'erase' ? 'erased, not used' : 'stays as it is',
+  }));
+  for (const g of survey.groups) {
+    const gone = g.disks.filter(goes);
+    const stays = g.disks.filter((k) => !goes(k));
+    if (gone.length && stays.length) {
+      const names = g.disks.map((k) => survey.disks.find((d) => d.key === k)?.name ?? k).join(' and ');
+      problem('disks', stays[0] ?? '', `"${g.name}" lies on ${names}: choose the same for ${g.disks.length > 2 ? 'all of them' : 'both'}`);
+    }
+  }
+  for (const t of survey.things) {
+    if (!LOST_ROLES.includes(t.role)) continue;
+    const on = disksOfThing(survey, t.key);
+    if (on.some(goes)) plan.gone.push(item(survey, t));
+    else {
+      plan.stays.push(item(survey, t));
+      if (t.role === 'system') {
+        const where = on.map((k) => survey.disks.find((d) => d.key === k)?.name ?? k).join(' and ');
+        plan.warnings.push({ code: 'old-system', key: t.key, text: `An old system stays on ${where} (${t.name}). The server may start that one` } satisfies SurveyNote);
+      }
+    }
+  }
+  if (plan.problems.length) return plan;
+  plan.loses = plan.gone.some((i) => i.role === 'data' || i.role === 'closed');
+  plan.lost = { count: plan.gone.length, used: plan.gone.reduce((n, i) => n + Math.max(i.used, 0), 0) };
+  plan.hash = mockHash(JSON.stringify([survey.hash, wish.way, survey.disks.map((d) => uses[d.key])]));
+  plan.expires = plan.loses ? new Date(now + 30 * DAY).toISOString() : null;
+  plan.needsName = !!wish.free && plan.loses;
+  return plan;
+}
+
+/** What a decision does, as the API words it (hostdisks.Describe). */
+export function mockWords(d: Pick<DiskDecision, 'way' | 'allow' | 'loses' | 'lost'>): string {
+  switch (d.allow) {
+    case 'ifBlank':
+      return 'without a look: only if it is blank';
+    case 'ifOldSystem':
+      return 'without a look: only if it is blank or has an old system and nothing else';
+    case 'anything':
+      return 'without a look: whatever is on it may be lost';
+  }
+  const way = d.way === 'erase' ? 'erase everything' : 'disk by disk';
+  if (d.lost.count === 0) return `${way}: nothing is lost`;
+  if (!d.loses) return `${way}: an old system is lost, ${formatDiskSize(d.lost.used)} used`;
+  return `${way}: ${plural(d.lost.count, 'thing')} are lost, about ${formatDiskSize(d.lost.used)} used`;
+}
+
+/** A decision as the API keeps it, from the plan it was made of. */
+export function mockDecision(plan: DiskPlan, wish: DiskPlanRequest, by: string, free: boolean, note: string, source = 'Person', now: number = Date.now()): DiskDecision {
+  const at = new Date(Math.floor(now / 1000) * 1000).toISOString().replace('.000Z', 'Z');
+  const d: DiskDecision = {
+    way: wish.way,
+    allow: wish.allow || 'listed',
+    free,
+    source,
+    like: '',
+    policy: '',
+    by,
+    at,
+    expires: plan.loses ? new Date(Date.parse(at) + 30 * DAY).toISOString().replace('.000Z', 'Z') : null,
+    note,
+    disks: plan.disks.filter((d) => d.use === 'system' || d.use === 'erase'),
+    gone: plan.gone,
+    stays: plan.stays,
+    usedBy: '',
+    hash: plan.hash,
+    survey: '',
+    words: '',
+    loses: plan.loses,
+    lost: plan.lost,
+    problem: '',
+  };
+  d.words = mockWords(d);
+  return d;
+}
+
+/** The condition DisksFree of a host, as the host controller judges it (hostdisks.Free). */
+export function mockFree(kept: HostDisks | undefined, now: number = Date.now()): DisksFree {
+  const d = kept?.decision ?? null;
+  const survey = kept?.survey ?? null;
+  const who = (d?.by ?? '').replace(/^user:/, '') || 'someone';
+  if (!d) {
+    if (!survey) return { status: 'Unknown', reason: 'NotLooked', message: 'meshi has not read its disks' };
+    if (survey.word === 'blank') return { status: 'True', reason: 'Blank', message: 'its disks look empty' };
+    return { status: 'False', reason: 'Undecided', message: 'there is something on its disks: decide what happens to it' };
+  }
+  if (d.allow === 'listed' && !survey) return { status: 'Unknown', reason: 'NotLooked', message: 'meshi has not read its disks' };
+  const check = kept?.lastCheck;
+  if (check && check.result !== 'Same' && check.decision === d.hash) {
+    const what = (check.differences[0] ?? 'a look found what the decision does not cover').split('. ')[0];
+    return { status: 'False', reason: 'Changed', message: `the disks changed since ${who} decided: ${what}` };
+  }
+  if (d.expires && Date.parse(d.expires) <= now) return { status: 'False', reason: 'RunOut', message: 'the decision is older than 30 days' };
+  if (d.free) return { status: 'True', reason: 'Freed', message: `${who} said on ${new Date(d.at ?? '').toUTCString().slice(5, 11)} that its disks may be erased` };
+  return { status: 'False', reason: 'Decided', message: `decided by ${who}: ready to install` };
+}
+
+const STATE_OF: Record<string, 'None' | 'Decided' | 'Free' | 'Changed' | 'RunOut'> = {
+  Changed: 'Changed',
+  RunOut: 'RunOut',
+  Freed: 'Free',
+  Decided: 'Decided',
+};
+
+/** Writes what the decision says to the host's summary, as the host controller does (noteDisks). */
+export function noteDisks(h: HostDetail, kept: HostDisks | undefined, now: number = Date.now()) {
+  const free = mockFree(kept, now);
+  const d = kept?.decision ?? null;
+  h.conditions = [
+    ...h.conditions.filter((c) => c.type !== 'DisksFree'),
+    { type: 'DisksFree', status: free.status, reason: free.reason, message: free.message, lastTransitionTime: new Date(now).toISOString() },
+  ];
+  if (!h.disks) {
+    if (!d) return;
+    h.disks = { word: 'not-looked', sentence: '', count: 0, size: 0, at: null, from: '', shape: '', reason: '', decision: 'None', way: '', by: '', decidedAt: null, gate: false, free: null, waits: false };
+  }
+  const waits = ['Undecided', 'Changed', 'RunOut'].includes(free.reason) && !h.consumer && !(h.hold && h.hold.reason !== 'Install') && !h.archive;
+  h.disks = {
+    ...h.disks,
+    decision: d ? (STATE_OF[free.reason] ?? (d.free ? 'Free' : 'Decided')) : 'None',
+    way: d?.way ?? '',
+    by: d?.by ?? '',
+    decidedAt: d?.at ?? null,
+    free,
+    waits,
+  };
+}

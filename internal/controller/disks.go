@@ -39,13 +39,14 @@ const notKept = "meshi could not store what the look found"
 // (the CRD's limit is in characters).
 const maxDisksOperationID = 256
 
-// keepLook writes what a look found to the host's MeshiHostDisks, and
-// returns what the host's status is to say of the disks. A look that
-// failed leaves the survey of the last one that went through, unless uuid,
-// the machine's as the same login read it ("" when it could not), says
-// that this is another machine now. nil, which is nothing new to say,
-// without a look, for a host that is gone, and when ctx is over.
-func (r *HostReconciler) keepLook(ctx context.Context, h *v1alpha1.MeshiHost, operationID string, look *inspect.Look, uuid string) *v1alpha1.HostDisks {
+// keepLook writes what a look found to the host's MeshiHostDisks, with
+// the look compared with the decision about the disks, and returns what
+// the host's status is to say of them. A look that failed leaves the
+// survey of the last one that went through, unless uuid, the machine's as
+// the same login read it ("" when it could not), says that this is
+// another machine now. nil, which is nothing new to say, without a look,
+// for a host that is gone, and when ctx is over.
+func (r *HostReconciler) keepLook(ctx context.Context, h *v1alpha1.MeshiHost, operationID string, look *inspect.Look, uuid string) *diskNews {
 	if look == nil || ctx.Err() != nil {
 		return nil
 	}
@@ -53,15 +54,17 @@ func (r *HostReconciler) keepLook(ctx context.Context, h *v1alpha1.MeshiHost, op
 	reason := look.Reason
 	if look.Survey != nil {
 		at := r.now()
-		kept, err := hostdisks.Encode(look.Survey, at, cutBytes(operationID, maxDisksOperationID))
+		opID := cutBytes(operationID, maxDisksOperationID)
+		kept, err := hostdisks.Encode(look.Survey, at, opID)
+		var news *diskNews
 		if err == nil {
-			err = r.writeSurvey(ctx, h, kept)
+			news, err = r.writeSurvey(ctx, h, kept, look.Survey, opID)
 		}
 		switch {
 		case err == nil:
-			out := hostdisks.Summary(look.Survey, at)
-			log.Info("looked at the disks", "word", out.Word)
-			return out
+			news.summary = hostdisks.Summary(look.Survey, at)
+			log.Info("looked at the disks", "word", news.summary.Word)
+			return news
 		case apierrors.IsNotFound(err) || ctx.Err() != nil:
 			return nil
 		}
@@ -79,7 +82,7 @@ func (r *HostReconciler) keepLook(ctx context.Context, h *v1alpha1.MeshiHost, op
 // disksStatus is what the host's status is to say of the disks by the
 // survey that is stored: its summary, and beside it why the last look
 // failed. nil when it cannot be read now.
-func (r *HostReconciler) disksStatus(ctx context.Context, h *v1alpha1.MeshiHost, reason string) *v1alpha1.HostDisks {
+func (r *HostReconciler) disksStatus(ctx context.Context, h *v1alpha1.MeshiHost, reason string) *diskNews {
 	out := &v1alpha1.HostDisks{Word: v1alpha1.DisksNotLooked}
 	d, err := r.hostDisks(ctx, h)
 	if err != nil {
@@ -94,7 +97,7 @@ func (r *HostReconciler) disksStatus(ctx context.Context, h *v1alpha1.MeshiHost,
 		}
 	}
 	out.Reason = hostdisks.Cut(reason)
-	return out
+	return &diskNews{summary: out, disks: d}
 }
 
 // hostDisks is the MeshiHostDisks that belongs to h, read past the cache;
@@ -115,13 +118,24 @@ func (r *HostReconciler) hostDisks(ctx context.Context, h *v1alpha1.MeshiHost) (
 }
 
 // writeSurvey writes a survey to the host's MeshiHostDisks, which it
-// makes when there is none.
-func (r *HostReconciler) writeSurvey(ctx context.Context, h *v1alpha1.MeshiHost, kept *v1alpha1.DiskSurvey) error {
+// makes when there is none, and in the same write the look compared with
+// the decision about the disks (checkLook).
+func (r *HostReconciler) writeSurvey(ctx context.Context, h *v1alpha1.MeshiHost, kept *v1alpha1.DiskSurvey, survey *umpdisks.Survey, operationID string) (*diskNews, error) {
 	d, err := r.ensureDisks(ctx, h)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return patchStatus(ctx, r.patcher(), d, func(d *v1alpha1.MeshiHostDisks) { d.Status.Survey = kept.DeepCopy() })
+	news := &diskNews{}
+	err = patchStatus(ctx, r.patcher(), d, func(d *v1alpha1.MeshiHostDisks) {
+		before, _ := hostdisks.Decode(d.Status.Survey)
+		d.Status.Survey = kept.DeepCopy()
+		d.Status.LastCheck, news.changed = checkLook(d, before, survey, kept, operationID)
+	})
+	if err != nil {
+		return nil, err
+	}
+	news.disks = d
+	return news, nil
 }
 
 // ensureTries is how often ensureDisks looks again when somebody else
@@ -254,7 +268,7 @@ func quiet(err error) error {
 // lookInRescue looks at the disks from the rescue system that the step
 // logged in to, and keeps what it found, as keepLook does. What is left of
 // the step's time is the look's, but for storeAllowance.
-func (r *HostReconciler) lookInRescue(ctx context.Context, s *stepRun, session inspect.Session, uuid string) *v1alpha1.HostDisks {
+func (r *HostReconciler) lookInRescue(ctx context.Context, s *stepRun, session inspect.Session, uuid string) *diskNews {
 	password, err := r.sshPassword(ctx, s.account)
 	var look *inspect.Look
 	if err != nil {

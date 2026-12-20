@@ -68,13 +68,18 @@ func (r *HostReconciler) runHold(ctx context.Context, h *v1alpha1.MeshiHost, _ *
 }
 
 // runRelease ends a host's hold, whoever took it and for whatever reason:
-// it removes spec.hold. Nothing on the server changes, and the host gets
-// the phase it would have without the hold. A host whose hold is gone
+// it removes spec.hold, and before that does what the param disks asks
+// of the decision about the disks (decideOnRelease). Nothing on the server
+// changes, and the host gets the phase it would have without the hold. A host whose hold is gone
 // already (removed with kubectl, or by this operation before meshi was
 // stopped) is released.
-func (r *HostReconciler) runRelease(ctx context.Context, h *v1alpha1.MeshiHost, _ *v1alpha1.MeshiAccount, _ *v1alpha1.OperationRequest) outcome {
+func (r *HostReconciler) runRelease(ctx context.Context, h *v1alpha1.MeshiHost, _ *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) outcome {
+	d, err := r.decideOnRelease(ctx, h, opReq)
+	if err != nil {
+		return failed(err)
+	}
 	held := false
-	err := changeHold(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+	err = changeHold(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
 		held = v1alpha1.IsHeld(h)
 		h.Spec.Hold = nil
 	})
@@ -85,7 +90,16 @@ func (r *HostReconciler) runRelease(ctx context.Context, h *v1alpha1.MeshiHost, 
 	if !held {
 		what = "not held any more"
 	}
-	return outcome{message: fmt.Sprintf("%s: the disks are kept; %s is %s", what, v1alpha1.Title(h), v1alpha1.ComputePhase(h))}
+	disks := "the disks are kept"
+	if opReq.Params[v1alpha1.ParamDisks] == v1alpha1.ReleaseFree {
+		disks = "the disks are kept, and may be erased, by others too"
+	}
+	// the phase as the host will have it, with what the decision says now
+	now := r.now()
+	note := func(h *v1alpha1.MeshiHost) { noteDisks(h, d, now, nil) }
+	after := h.DeepCopy()
+	note(after)
+	return outcome{message: fmt.Sprintf("%s: %s; %s is %s", what, disks, v1alpha1.Title(h), v1alpha1.ComputePhase(after)), mutate: note}
 }
 
 // changeHold applies mutate to the host in a write locked to the copy it

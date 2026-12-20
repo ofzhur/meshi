@@ -381,6 +381,10 @@ type Target struct {
 	// Mode is what the login runs: ModeInspect (the zero value) or
 	// ModeAcquire.
 	Mode Mode
+	// Folders has the look at the disks measure the folders two levels
+	// deep on each system's root (ump's disks.Options.Folders), not only
+	// the known data folders.
+	Folders bool
 	// Dial opens the TCP connection; nil: a net.Dialer.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
@@ -620,7 +624,7 @@ func run(whole context.Context, t Target) (*Result, error) {
 	if stop() {
 		_ = conn.SetDeadline(time.Time{})
 	}
-	look := LookAtDisks(whole, connection{client: client}, disks.Options{}, t.Password)
+	look := LookAtDisks(whole, connection{client: client}, disks.Options{Folders: t.Folders}, t.Password)
 	return &Result{Hardware: *hw, HostKey: seen, Readings: readings, Disks: look}, nil
 }
 

@@ -28,6 +28,9 @@ spec:
     - jsonPath: .status.survey.from
       name: From
       type: string
+    - jsonPath: .spec.decision.at
+      name: Decided
+      type: date
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -36,9 +39,10 @@ spec:
       openAPIV3Schema:
         description: |-
           MeshiHostDisks is what meshi saw on the disks of a MeshiHost's server,
-          when it acquired or inspected it. It has the host's name and belongs to
-          it: the host controller writes it, and deletes it once the host is gone.
-          It says what was there at the time of the look, as the server told it.
+          when it acquired or inspected it, and what a person decided about them.
+          It has the host's name and belongs to it: the host controller writes its
+          status, and deletes it once the host is gone. The status says what was
+          there at the time of the look, as the server told it.
         properties:
           apiVersion:
             description: |-
@@ -58,11 +62,148 @@ spec:
           metadata:
             type: object
           spec:
-            description: MeshiHostDisksSpec is empty.
+            description: MeshiHostDisksSpec is what a person decided about the server's
+              disks.
+            properties:
+              decision:
+                description: |-
+                  Decision is what may happen to the disks; absent while nobody
+                  decided. The API writes it for a person with the right to install;
+                  meshi never writes one by itself.
+                properties:
+                  at:
+                    description: At is when.
+                    format: date-time
+                    type: string
+                  by:
+                    description: 'By is who decided: the principal''s name ("user:anna").'
+                    maxLength: 256
+                    type: string
+                  expires:
+                    description: |-
+                      Expires is when the decision runs out: 30 days after At where
+                      something known is lost (ump's Decision.Loses); absent otherwise.
+                    format: date-time
+                    type: string
+                  free:
+                    description: |-
+                      Free says that others, and later clusters, may use the server
+                      without another question.
+                    type: boolean
+                  hash:
+                    description: |-
+                      Hash is ump's hash of the decision (Decision.Hash): the API takes a
+                      decision only when it is the one the person saw.
+                    pattern: ^[0-9a-f]{64}$
+                    type: string
+                  like:
+                    description: |-
+                      Like is the host whose decision this one is the same as (source
+                      Same).
+                    maxLength: 253
+                    type: string
+                  note:
+                    description: |-
+                      Note says why, in the words of whoever decided: text without control
+                      characters.
+                    maxLength: 256
+                    pattern: ^[^\x00-\x1f\x7f-\x9f]*$
+                    type: string
+                  policy:
+                    description: |-
+                      Policy is the id of the account's rule that decided (source
+                      Policy).
+                    maxLength: 64
+                    type: string
+                  source:
+                    description: 'Source is who or what decided: Person, Same, Policy
+                      or Release.'
+                    enum:
+                    - Person
+                    - Same
+                    - Policy
+                    - Release
+                    type: string
+                  survey:
+                    description: |-
+                      Survey is the hash of the survey the decision was made from; absent
+                      for a decision made without a look at the server.
+                    pattern: ^[0-9a-f]{64}$
+                    type: string
+                  text:
+                    description: |-
+                      Text is ump's decision as JSON (pkg/disks' Decision), at most 64
+                      KiB. Its fields are ump's, not meshi's.
+                    maxLength: 65536
+                    minLength: 1
+                    type: string
+                  usedBy:
+                    description: |-
+                      UsedBy is the operation that began to write to the disks with the
+                      decision. meshi writes none yet.
+                    maxLength: 64
+                    type: string
+                required:
+                - at
+                - hash
+                - source
+                - text
+                type: object
+                x-kubernetes-validations:
+                - message: like is only for a decision made the same as for another
+                    server (source Same)
+                  rule: '!has(self.like) || self.source == ''Same'''
+                - message: policy is only for a decision of the account's rule (source
+                    Policy)
+                  rule: '!has(self.policy) || self.source == ''Policy'''
             type: object
           status:
             description: MeshiHostDisksStatus is what meshi saw on the server's disks.
             properties:
+              lastCheck:
+                description: |-
+                  LastCheck is the last look compared with the decision, or, without
+                  one, with the look before it.
+                properties:
+                  at:
+                    description: At is when.
+                    format: date-time
+                    type: string
+                  decision:
+                    description: |-
+                      Decision is the hash of the decision that was checked; absent when
+                      the look was compared with the one before it.
+                    pattern: ^[0-9a-f]{64}$
+                    type: string
+                  differences:
+                    description: |-
+                      Differences say in ump's words what the decision does not cover: at
+                      most 32 of at most 256 characters.
+                    items:
+                      maxLength: 256
+                      type: string
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  operationID:
+                    description: OperationID is the operation that looked.
+                    maxLength: 256
+                    type: string
+                  result:
+                    description: Result is Same, Different or Refused.
+                    enum:
+                    - Same
+                    - Different
+                    - Refused
+                    type: string
+                  survey:
+                    description: Survey is the hash of the survey of the look.
+                    pattern: ^[0-9a-f]{64}$
+                    type: string
+                required:
+                - at
+                - result
+                type: object
               survey:
                 description: Survey is what the last look that went through found.
                 properties:

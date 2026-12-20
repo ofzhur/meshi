@@ -521,7 +521,8 @@ paths:
           description: |
             What was seen on the hosts' disks (`disks.word`), comma-separated:
             `has-data`, `cannot-tell`, `old-system`, `blank`, `not-looked`. A
-            host that nobody looked at counts as `not-looked`.
+            host that nobody looked at counts as `not-looked`. `decide` is a
+            host that waits for a decision about its disks (`disks.waits`).
           schema:
             type: string
           example: has-data,cannot-tell
@@ -673,6 +674,13 @@ paths:
         The names in it (of volumes, labels, mount points, systems) come
         from the server: show them as text. The event of the host says when
         there is a newer look: its `disks.at` changes.
+
+        `decision` is what a person decided about the disks, `lastCheck`
+        the last look compared with it (or with the look before), and
+        `condition` the host's condition `DisksFree` as it is at the time of
+        the request. Folders other than the known data folders, which an
+        `inspect` with `folders` measures, are left out for whoever lacks
+        `hosts.install` in the namespace.
       x-meshi-permission: inventory.read
       responses:
         "200":
@@ -685,6 +693,167 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /api/v1/hosts/{namespace}/{name}/disks/plan:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Name"
+    post:
+      operationId: planDisks
+      tags: [hosts]
+      summary: What a wish would do to a host's disks.
+      description: |
+        ump's plan of a wish (the way, what may be lost, each disk's use,
+        the provider's volumes to erase too), made from the survey that is
+        stored: what happens to each disk, what is **gone** and what
+        **stays**, the problems that stand in the way and the warnings, and
+        the `hash` of the decision that saving it would store. It stores
+        nothing, reaches no server and is no write for the audit log.
+
+        A host that nobody looked at has a plan only for a wish without a
+        look (`allow` `ifBlank`, `ifOldSystem` or `anything`); otherwise the
+        plan's problem is about `allow`. With `free` true the answer says
+        whether saving it with `free` needs the host's name (`needsName`).
+        At most 32 KiB; at most 4 plans are made at once in a process, each
+        within 5 seconds (503 otherwise).
+      x-meshi-permission: inventory.read
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DiskPlanRequest"
+      responses:
+        "200":
+          description: The plan; a wish that cannot be fulfilled has problems, and no hash.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiskPlan"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /api/v1/hosts/{namespace}/{name}/disks/decision:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Name"
+    put:
+      operationId: saveDisksDecision
+      tags: [hosts]
+      summary: Decide what happens to a host's disks.
+      description: |
+        Saves a decision about the server's disks in `spec.decision` of the
+        host's MeshiHostDisks: what may be lost when an operating system is
+        installed on it. The server makes the decision again from the
+        stored survey and takes it only when its `hash` is the one the plan
+        showed, on the `resourceVersion` the plan was made from. It starts
+        nothing.
+
+        A list of what is lost is no field of the body: the server makes
+        it, and refuses one with 400 as an unknown field. The host's name
+        is needed (`confirm`) when `free` is true and something known is
+        lost, for a decision without a look with `free`, and for one
+        without a look that allows `anything` (`needsName` of the plan).
+
+        Refused with 409 on an archived host, a claimed one ('ax41-05 is
+        claimed by …: what is on it is the cluster's'), one that somebody
+        left alone ('bob left ax41-05 alone on 17 Dec: it is in use.
+        Release it first'), one with an operation under way ('an operation
+        is under way on ax41-05: cancel it first'), one that nobody looked
+        at for a decision from a look ('nobody has looked at the disks of
+        ax41-05: look at it first, or decide without looking'), and when
+        what is stored changed since the plan: 'ax41-05 was looked at again
+        since you opened this: data/mail (40 GB) is new', 'bob decided about
+        ax41-05 2 minutes ago: erase everything. Look at it again'. With 422
+        for the plan's problems (`disks[2].use: …`), a hash of another
+        decision, a missing name and a note that is too long. The audit log
+        has `disks.decided`.
+      x-meshi-permission: hosts.install
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DiskDecisionRequest"
+      responses:
+        "200":
+          description: Saved; what is on the disks and the decision now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostDisks"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+    delete:
+      operationId: removeDisksDecision
+      tags: [hosts]
+      summary: Take a decision about a host's disks back.
+      description: |
+        Removes `spec.decision` of the host's MeshiHostDisks: the server
+        waits for a decision again. `resourceVersion` is that of what the
+        person saw (`GET .../disks`); 409 when the decision changed since,
+        on an archived or claimed host and while an operation is under way;
+        404 when nobody decided. The audit log has
+        `disks.decision-removed`.
+      x-meshi-permission: hosts.update
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      parameters:
+        - name: resourceVersion
+          in: query
+          required: true
+          description: The `resourceVersion` of `GET .../disks` that the person saw.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Taken back; what is on the disks now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostDisks"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Invalid"
         "500":
           $ref: "#/components/responses/Internal"
   /api/v1/hosts/{namespace}/{name}/actions:
@@ -733,7 +902,12 @@ paths:
 
         `hold` leaves a server alone, as it is in use: the host becomes
         `Held`. `release` ends a hold, whoever took it; what is on the
-        server's disks stays. Both change only the host: they do not read
+        server's disks stays. With `disks` `ask` (the default) the decision
+        about the disks is taken back; with `free` one is written that lets
+        everything that the last look found be erased, by others too: it
+        needs a look (409 otherwise) and, where something known is lost,
+        the host's name in `confirm` (422 otherwise). `inspect` with
+        `folders` needs `hosts.install` too. Both change only the host: they do not read
         its account, so they also run when that is paused or deleted, and
         when the host is `Missing`. `hold` is refused with 409 on a claimed
         host, an archived one, one with an operation under way and one that
@@ -3590,9 +3764,9 @@ components:
       required: [action]
       additionalProperties: false
       description: |
-        An action and, for `set-rdns`, `accept` and `hold`, its parameters.
-        The other actions take none: `params` must then be left out, `null`
-        or `{}`.
+        An action and, for `set-rdns`, `accept`, `hold`, `release` and
+        `inspect`, its parameters. The other actions take none: `params`
+        must then be left out, `null` or `{}`.
       properties:
         action:
           $ref: "#/components/schemas/ActionName"
@@ -3604,7 +3778,8 @@ components:
           type: string
           description: |
             The host's name (its object's, `robot-main-2345678`), for an
-            action that must be confirmed: `acquire-rescue`. Missing or
+            action that must be confirmed: `acquire-rescue`, and `release`
+            with `disks` `free` where something known is lost. Missing or
             another name is refused with 422. The other actions ignore it.
           example: robot-main-2345678
         params:
@@ -3619,6 +3794,8 @@ components:
             - $ref: "#/components/schemas/SetRDNSParams"
             - $ref: "#/components/schemas/AcceptParams"
             - $ref: "#/components/schemas/HoldParams"
+            - $ref: "#/components/schemas/ReleaseParams"
+            - $ref: "#/components/schemas/InspectParams"
             - type: object
               maxProperties: 0
             - type: "null"
@@ -3688,6 +3865,33 @@ components:
             the audit log keep it. At most 256 bytes, spaces at its ends
             trimmed; may be empty.
           example: runs the old shop
+    ReleaseParams:
+      type: object
+      additionalProperties: false
+      description: |
+        The parameter of `release`: what happens to the decision about the
+        disks. It may be left out.
+      properties:
+        disks:
+          type: string
+          enum: [ask, free]
+          default: ask
+          description: |
+            `ask` takes the decision back: whoever uses the server next
+            decides. `free` writes one (`source` `Release`) that lets
+            everything the last look found be erased, by others too.
+    InspectParams:
+      type: object
+      additionalProperties: false
+      description: The parameter of `inspect`. It may be left out.
+      properties:
+        folders:
+          type: string
+          enum: ["true"]
+          description: |
+            Measures the folders two levels deep on each system's root, not
+            only the known data folders. Needs `hosts.install`; only those
+            who hold it see the names.
     PTRRecord:
       type: object
       required: [address, name]
@@ -3900,9 +4104,60 @@ components:
             Why the last look failed; "" when it did not. With an `at` beside
             it, the other fields are of the look before.
           example: "not root: the look needs root or sudo without a password"
+        decision:
+          type: string
+          enum: [None, Decided, Free, Changed, RunOut]
+          description: |
+            Where the decision about the disks is, as the host controller
+            wrote it: nobody decided (or it cannot be read), decided, decided
+            and free for others, changed since (a look found what it does
+            not cover), run out (older than 30 days).
+        way:
+          type: string
+          description: The decision's way, `erase` or `disks`; "" without one.
+        by:
+          type: string
+          description: Who decided; "" without a decision.
+        decidedAt:
+          description: When; null without a decision.
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
+        gate:
+          type: boolean
+          description: |
+            The host is `Pending` until its disks are free (`DisksFree`
+            True). An acquisition whose look went through sets it when it
+            ends well; nothing unsets it.
+        free:
+          description: The host's condition `DisksFree`; null where none was written yet.
+          oneOf:
+            - $ref: "#/components/schemas/DisksFree"
+            - type: "null"
+        waits:
+          type: boolean
+          description: |
+            Somebody is to decide what happens to the disks (the filter
+            `disks=decide`): `DisksFree` says `Undecided`, `Changed` or
+            `RunOut`, and the host is neither claimed, left alone nor
+            archived.
+    DisksFree:
+      type: object
+      required: [status, reason, message]
+      description: The condition `DisksFree` of a host.
+      properties:
+        status:
+          type: string
+          enum: ["True", "False", "Unknown"]
+        reason:
+          type: string
+          enum: [Blank, Freed, Undecided, Decided, Changed, RunOut, NotLooked]
+        message:
+          type: string
+          example: "there is something on its disks: decide what happens to it"
     HostDisks:
       type: object
-      required: [host, resourceVersion, survey, reason]
+      required: [host, resourceVersion, survey, reason, decision, lastCheck, condition]
       properties:
         host:
           type: string
@@ -3918,6 +4173,282 @@ components:
         reason:
           type: string
           description: Why the last look failed, or why what it found cannot be read; "" otherwise.
+        decision:
+          description: What a person decided about the disks; null when nobody did.
+          oneOf:
+            - $ref: "#/components/schemas/DiskDecision"
+            - type: "null"
+        lastCheck:
+          description: |
+            The last look compared with the decision, or, without one, with
+            the look before; null without one.
+          oneOf:
+            - $ref: "#/components/schemas/DiskCheck"
+            - type: "null"
+        condition:
+          $ref: "#/components/schemas/DisksFree"
+    DiskWish:
+      type: object
+      required: [way]
+      description: |
+        ump's wish: what a person asks for. Everything else of a decision
+        comes from the survey.
+      properties:
+        way:
+          type: string
+          enum: [erase, disks]
+        allow:
+          type: string
+          enum: ["", listed, ifBlank, ifOldSystem, anything]
+          description: |
+            `listed` (or "") for a server that was looked at: what the look
+            lists may be lost. Without a look: `ifBlank`, `ifOldSystem` or
+            `anything`, with the way `erase`.
+        disks:
+          type: array
+          description: For the way `disks`, each disk of the survey once.
+          items:
+            type: object
+            required: [key, use]
+            properties:
+              key:
+                type: string
+              use:
+                type: string
+                enum: [system, erase, leave]
+        volumes:
+          type: array
+          description: For the way `erase`, the keys of the provider's volumes to erase too.
+          items:
+            type: string
+    DiskPlanRequest:
+      description: A wish, and whether it would free the server for others.
+      allOf:
+        - $ref: "#/components/schemas/DiskWish"
+        - type: object
+          properties:
+            free:
+              type: boolean
+              default: false
+    DiskDecisionRequest:
+      description: A wish, and what the person saw of it.
+      allOf:
+        - $ref: "#/components/schemas/DiskWish"
+        - type: object
+          required: [hash, resourceVersion]
+          properties:
+            hash:
+              type: string
+              description: The plan's `hash`.
+            resourceVersion:
+              type: string
+              description: The plan's `resourceVersion`; "" for a host without a MeshiHostDisks.
+            free:
+              type: boolean
+              default: false
+              description: Others, and later clusters, may use the server without another question.
+            note:
+              type: string
+              maxLength: 256
+              description: Why; at most 256 bytes without control characters.
+            confirm:
+              type: string
+              description: The host's object name, where the plan says `needsName`.
+    DiskPlan:
+      type: object
+      required: [resourceVersion, disks, gone, stays, problems, warnings, hash, loses, lost, expires, needsName]
+      properties:
+        resourceVersion:
+          type: string
+          description: That of the MeshiHostDisks the plan was made from, for the decision.
+        disks:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlanDisk"
+        gone:
+          type: array
+          items:
+            $ref: "#/components/schemas/DiskItem"
+        stays:
+          type: array
+          items:
+            $ref: "#/components/schemas/DiskItem"
+        problems:
+          type: array
+          description: Why the wish cannot be fulfilled; empty when it can.
+          items:
+            $ref: "#/components/schemas/PlanProblem"
+        warnings:
+          type: array
+          items:
+            $ref: "#/components/schemas/SurveyNote"
+        hash:
+          type: string
+          description: The decision's hash; "" where there are problems.
+        loses:
+          type: boolean
+          description: Something known is lost (ump's `Loses`).
+        lost:
+          $ref: "#/components/schemas/DiskLoss"
+        expires:
+          description: When the decision would run out if it were saved now; null when it would not.
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
+        needsName:
+          type: boolean
+          description: Saving it needs the host's name in `confirm`.
+    PlanDisk:
+      type: object
+      required: [key, use, text]
+      properties:
+        key:
+          type: string
+        use:
+          type: string
+          enum: [system, erase, leave]
+        text:
+          type: string
+    PlanProblem:
+      type: object
+      required: [field, key, text]
+      properties:
+        field:
+          type: string
+          description: The field of the wish, as `disks[2].use`; "" for the whole.
+        key:
+          type: string
+          description: The disk's key; "" when it is about none.
+        text:
+          type: string
+    DiskItem:
+      type: object
+      required: [kind, role, system, name, disks, text, holds, closed, size, used, mounted, folders, count]
+      description: Something on the disks that a decision lists as gone or as staying.
+      properties:
+        kind:
+          type: string
+        role:
+          type: string
+        system:
+          type: boolean
+        name:
+          type: string
+        disks:
+          type: array
+          items:
+            type: string
+        text:
+          type: string
+        holds:
+          type: string
+        closed:
+          type: boolean
+          description: Nobody could look into it.
+        size:
+          type: integer
+          format: int64
+        used:
+          type: integer
+          format: int64
+          description: -1 when it is not known.
+        mounted:
+          type: boolean
+        folders:
+          type: array
+          description: The known data folders on a system's root.
+          items:
+            type: string
+        count:
+          type: integer
+          description: How many things it stands for, when there were too many to list.
+    DiskLoss:
+      type: object
+      required: [count, used]
+      properties:
+        count:
+          type: integer
+        used:
+          type: integer
+          format: int64
+    DiskDecision:
+      type: object
+      required: [way, allow, free, source, like, policy, by, at, expires, note, disks, gone, stays, usedBy, hash, survey, words, loses, lost, problem]
+      properties:
+        way:
+          type: string
+        allow:
+          type: string
+        free:
+          type: boolean
+        source:
+          type: string
+          enum: [Person, Same, Policy, Release]
+        like:
+          type: string
+        policy:
+          type: string
+        by:
+          type: string
+        at:
+          $ref: "#/components/schemas/Time"
+        expires:
+          description: When it runs out; null when it does not.
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
+        note:
+          type: string
+        disks:
+          type: array
+          description: The disks that may be written to, with their use.
+          items:
+            $ref: "#/components/schemas/PlanDisk"
+        gone:
+          type: array
+          items:
+            $ref: "#/components/schemas/DiskItem"
+        stays:
+          type: array
+          items:
+            $ref: "#/components/schemas/DiskItem"
+        usedBy:
+          type: string
+        hash:
+          type: string
+        survey:
+          type: string
+          description: The hash of the survey it was made from; "" without a look.
+        words:
+          type: string
+          example: "erase everything: 5 things are lost, about 772 GB used"
+        loses:
+          type: boolean
+        lost:
+          $ref: "#/components/schemas/DiskLoss"
+        problem:
+          type: string
+          description: Why it cannot be read; "" when it can.
+    DiskCheck:
+      type: object
+      required: [operationID, at, result, decision, survey, differences]
+      properties:
+        operationID:
+          type: string
+        at:
+          $ref: "#/components/schemas/Time"
+        result:
+          type: string
+          enum: [Same, Different, Refused]
+        decision:
+          type: string
+          description: The hash of the decision it was compared with; "" when it was compared with the look before.
+        survey:
+          type: string
+        differences:
+          type: array
+          items:
+            type: string
     DiskSurvey:
       type: object
       required: [at, from, hash, stale, word, sentence, up, machine, systems, disks, things, groups, notes, tooMany]
@@ -5054,6 +5585,11 @@ components:
             `inProgress`, `failed` and `ruledOut`.
           allOf:
             - $ref: "#/components/schemas/Counts"
+        waitDecision:
+          type: integer
+          description: |
+            The hosts, neither archived nor `Missing`, that wait for a
+            decision about their disks (`disks=decide`).
         unpriced:
           type: integer
           description: The hosts that are neither archived nor Missing and have no price, neither one set by hand nor the ISP's.

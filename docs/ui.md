@@ -299,8 +299,11 @@ there are, or how many match the filters (`Matching: 7 hosts`).
   Archived hosts are not counted; `2 archived` after the phases leads
   to the [archive](#the-archive). `3 not acquired` counts the hosts
   their account's [acquisition](hosts.md#acquisition) keeps from being
-  `Available`, and leads to them. `Missing` hosts are not counted, but
-  the list shows them too, with their phase.
+  `Available`, and leads to them. `31 servers wait for a decision about
+  their disks` counts the hosts whose disks somebody is to [decide
+  about](hosts.md#what-happens-to-a-servers-disks), and leads to them.
+  `Missing` hosts are not counted, but the list shows them too, with
+  their phase.
 - **Capacity**: cores, threads, memory and disk of the hosts that are
   neither archived nor `Missing`.
 - **Monthly cost**: the prices of the hosts that are neither archived
@@ -329,7 +332,7 @@ columns:
 
 | Column | Shows |
 |---|---|
-| Phase | `Pending`, `Available`, `Maintenance`, `Held`, `Claimed` or `Missing`; on a [held host](hosts.md#held-hosts-and-release), also one that is `Missing`, hover over it to see who holds it and why; next to `Pending`, where its [acquisition](hosts.md#acquisition) is what keeps the host there: `waiting for acquisition`, `acquiring`, `acquisition failed` or `ruled out`, and why when you hover over it; archived hosts are on the [archive](#the-archive) |
+| Phase | `Pending`, `Available`, `Maintenance`, `Held`, `Claimed` or `Missing`; on a [held host](hosts.md#held-hosts-and-release), also one that is `Missing`, hover over it to see who holds it and why; next to `Pending`, where its [acquisition](hosts.md#acquisition) is what keeps the host there: `waiting for acquisition`, `acquiring`, `acquisition failed` or `ruled out`, and why when you hover over it; a `Pending` host that waits for a decision about its disks says so when you hover over it; the mark **Disks: decide** on every host whose disks somebody is to [decide about](hosts.md#what-happens-to-a-servers-disks), with why when you hover over it; archived hosts are on the [archive](#the-archive) |
 | Power | `on`, `off` or `unknown` |
 | Account | the host's account |
 | Provider | the ISP and its product, `Hetzner Robot` or `Hetzner Cloud`, after the ISP's mark: its initial in a plain badge, `H` for Hetzner |
@@ -364,7 +367,8 @@ The bar above the table narrows the list. Everything combines.
 - **Account**, **Provider**, **Location**, **Phase**, **Power**,
   **Acquisition** and **Disks** each choose one value, or all. **Disks**
   goes by [what is on them](hosts.md#what-is-on-the-disks): `has data`,
-  `cannot tell`, `old system only`, `looks empty` or `not looked at`.
+  `cannot tell`, `old system only`, `looks empty` or `not looked at`,
+  and `waits for a decision about its disks`.
   **Provider** offers
   every provider meshi supports and any other its hosts have, by name
   (`Hetzner Cloud`, `Hetzner Robot`); the page's address keeps the
@@ -396,7 +400,7 @@ address. A link opens the same view, and the browser's Back, or
 | `phase` | `phase=Pending,Missing` | comma-separated for several |
 | `power` | `power=off` | comma-separated for several |
 | `acquisition` | `acquisition=waiting,ruledOut` | comma-separated for several: `waiting`, `inProgress`, `failed`, `ruledOut`, `acquired`, `overridden`, `grandfathered`, `notRequired` |
-| `disks` | `disks=has-data,cannot-tell` | comma-separated for several: `has-data`, `cannot-tell`, `old-system`, `blank`, `not-looked` |
+| `disks` | `disks=has-data,cannot-tell` | comma-separated for several: `has-data`, `cannot-tell`, `old-system`, `blank`, `not-looked`, and `decide` for the hosts that wait for a decision about their disks |
 | `selector` | `selector=role%3Dworker` | a label selector, URL-encoded |
 | `sort` | `sort=-memory` | column IDs, `-` for descending, comma-separated: `account,-memory` |
 | `page` | `page=2` | from 1; none for the first page |
@@ -591,8 +595,12 @@ means. Next to it, those with `hosts.operate` and `hosts.install` have
 **Release…**. Its dialog says whose hold it ends and why that person left
 the server alone, what the host is afterwards (`Available`: a cluster may
 claim it; or `Maintenance`, `Pending` or `Missing`, and why), and that
-the server is not touched and its disks are kept as they are.
-**Release** ends the hold. Everybody else reads that releasing needs the
+the server is not touched and its disks are kept as they are. It asks
+what happens to them: *Whoever uses it next decides what happens to
+them*, or *They may be erased, by others too, without asking again*,
+which needs a look at the disks, and the host's name typed where there
+is data or something nobody can tell; the button then says **Release,
+and they may be erased**. **Release** ends the hold. Everybody else reads that releasing needs the
 permission `hosts.install`.
 
 ### The panels
@@ -658,6 +666,39 @@ permission `hosts.install`.
   rescue…**: it restarts the server, so it asks for the host's name.
   Names of volumes, labels and places come from the server; the page
   shows them as text.
+- **What happens to its disks**, for a host that is not claimed:
+  [the decision about the disks](hosts.md#what-happens-to-a-servers-disks).
+  Where nobody decided, it asks *What should happen to it?*: **Choose
+  disk by disk**, **Erase everything and start over** (with a line such
+  as `All 3 disks. 7 things are lost, about 772 GB.`) or **Leave this
+  server alone: it is in use**, which opens the dialog of **Leave this
+  server alone…**. Nothing is chosen where there is data or something
+  nobody can tell; *Erase everything* is, for an old system only. For a
+  server whose disks look empty it says `Nothing to decide: its disks
+  look empty.`, with **Decide anyway**. Disk by disk, each disk has *New
+  system*, *Leave as it is* and *Erase*; disks with data start at *Leave
+  as it is*. Problems stand at the disk, and **Do that** makes the choice
+  that solves them; a warning of an old system that stays has **Erase it
+  too**. The provider's volumes are listed unticked (`a Hetzner volume,
+  left alone unless you tick it`), USB and read-only disks without a
+  choice. Two columns, **Gone** and **Stays**, say what the choice does,
+  as the API answers 300 ms after the last change; a line with `!` is a
+  folder with data on a system's own disk. **Others may use this server
+  without asking again** frees the server; where that loses something,
+  the host's name is typed and the button says **They may be erased**,
+  else it says **Save the decision**. Where nobody could look,
+  **Decide without looking…** asks under which condition a server may
+  be erased that nobody has seen; the third choice needs the name.
+
+  A saved decision shows as `Decided: erase everything. anna, 17 Dec
+  19:12. Until 16 January.`, what is gone and what stays, and `It
+  starts nothing.`, with **Change…** and **Take back**. When a look since
+  found something it does not cover, a yellow box says `Something
+  changed since anna decided: …`, with **Look at it and decide again**.
+  When somebody decided or looked meanwhile, saving is refused with who
+  and what, and the panel shows what holds now. Deciding needs
+  `hosts.install` and taking back `hosts.update`; everybody else sees
+  everything, no buttons, and `Deciding needs the right to install.`
 - **Provider details**: what the provider reports beyond the listing,
   in its sections (for a Robot server its contract, features and reset
   types), with when it was read.

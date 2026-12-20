@@ -639,6 +639,25 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
   them (`kubectl delete mdisks --all -A`). The older CRDs drop
   `status.disks` at a host's next status write. Nothing is lost that the
   next `inspect` after an upgrade does not find again.
+- **Decisions about the disks and `helm rollback`**: the release with
+  [decisions](hosts.md#what-happens-to-a-servers-disks) added
+  `spec.decision` and `status.lastCheck` to MeshiHostDisks, the
+  condition `DisksFree`, and `decision`, `way`, `by`, `decidedAt` and
+  `gate` to a host's `status.disks`. A release before it ignores
+  decisions and the gate: hosts that wait for a decision about their
+  disks (`Pending` with `DisksFree` not `True`) become `Available`, and
+  its older CRDs drop the decisions and the gate at the next write. The
+  next upgrade does not bring them back. Before you roll back, leave
+  alone (`hold`) the hosts that must not be used, as the older release
+  knows holds, or decide that their disks may be erased; note the
+  decisions you want to keep:
+
+  ```console
+  $ kubectl get mhost -A -o json | jq -r '.items[] | select(.status.disks.gate == true)
+      | select(any(.status.conditions[]?; .type == "DisksFree" and .status != "True"))
+      | "\(.metadata.namespace)/\(.metadata.name)"'
+  $ kubectl get mdisks -A -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,DECIDED:.spec.decision.at,BY:.spec.decision.by,FREE:.spec.decision.free'
+  ```
 - **clusterctl**: `clusterctl upgrade apply` brings the CRDs of the new
   version with it ([clusterctl](#clusterctl)).
 
@@ -1403,6 +1422,17 @@ $ sudo systemctl start meshi
 With dnf the second line is `sudo dnf downgrade
 ./meshi-0.2.0-1.x86_64.rpm`. With Docker Compose, write the older tag into
 `compose.yaml` and run `docker compose up -d`.
+
+An older meshi that opens the database takes no notice of the decisions
+about the disks, and shows the hosts that wait for one as `Available`
+([decisions and rollback](#crds-and-new-fields)). v0.1.0-rc.2 opens the
+database of this version, as both keep objects of version 1, and at its
+first write of an object it drops what it does not know: the decision
+(`spec.decision`), the last check of a look (`status.lastCheck`) and the
+gate (`status.disks.gate`). They do not come back with the next update:
+the decisions are to be made again, and the hosts that waited for one
+stay `Available`. Leave those hosts alone (`hold`) before you go back,
+and decide about their disks again after the update.
 
 When the older meshi refuses the database, restore the backup from before
 the update with it, as above. What has changed since then is lost: new

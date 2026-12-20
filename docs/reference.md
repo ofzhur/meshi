@@ -428,7 +428,7 @@ rest is the operators' and, in step 2, the provisioning controller's.
 | `power` | string | `on`, `off` or `unknown`; see [power](#power). |
 | `price` | [Price](#price) | What the server costs, where the provider says. `spec.price` wins over it. |
 | `hardware` | [HostHardware](#hosthardware) | What meshi knows of the server's hardware. |
-| `disks` | [HostDisks](#hostdisks) | What is on the server's disks, in short; absent while nobody looked. The [MeshiHostDisks](#meshihostdisks) of the host's name has the whole. |
+| `disks` | [HostDisks](#hostdisks) | What is on the server's disks, in short, and where the decision about them is; absent while nobody looked or decided. The [MeshiHostDisks](#meshihostdisks) of the host's name has the whole. |
 | `details` | list of [DetailSection](#detailsection) | The provider's facts of the server (ump's describe), by section, for display. Read by `refresh`. |
 | `firstSeen` | time | When a listing first had the server. Its date (UTC) is the host's "since" unless `spec.since` is set. |
 | `lastSeen` | time | When a listing last had the server. |
@@ -436,7 +436,7 @@ rest is the operators' and, in step 2, the provisioning controller's.
 | `lastOperation` | [OperationStatus](#operationstatus) | The last operation asked of the host and how it went. |
 | `inspection` | [InspectionStatus](#inspectionstatus) | The state of the SSH inspection; unset before the first one. |
 | `acquisition` | [HostAcquisition](#hostacquisition) | The record of the host's acquisitions. The condition `Acquired` says what holds now. |
-| `conditions` | list of [Condition](#conditions) | `Listed`, `Described`, `Inspected`, `Acquired`; one per type. |
+| `conditions` | list of [Condition](#conditions) | `Listed`, `Described`, `Inspected`, `Acquired`, `DisksFree`; one per type. |
 | `history` | list of [HistoryEntry](#historyentry) | The host's life, oldest first: at most 100 entries; the oldest go first. Only meshi's controllers write it. |
 | `observedGeneration` | integer (int64) | The generation of the spec the status is about. |
 
@@ -575,6 +575,10 @@ run of them keeps its first entry, even when the message changes;
 | `Operation` | the host controller | an operation ended, with `action`, `state`, `operationID`, `by` and `message` |
 | `Archived` | either | `spec.archive` was set; `time` is `archivedAt`, `by` and `message` are `archivedBy` and `reason` |
 | `Restored` | either | `spec.archive` was removed; `phase` is the phase after |
+| `DisksDecided` | the host controller | a decision about the disks was made or renewed; `by` is who, `message` meshi's line with the way and how much is lost (`erase everything: 7 things are lost, about 772 GB used`) |
+| `DisksChanged` | the host controller | a look found something the decision does not cover; `message` says what, in ump's words. Once for each difference under a decision: a look that finds it again, after one that did not, adds none |
+| `DisksRunOut` | the host controller | the decision became older than 30 days |
+| `DisksDecisionRemoved` | the host controller | the decision was taken back, or a release with `disks` `ask` took it away |
 
 "Either" is whichever controller writes the host's status first after
 the change.
@@ -667,8 +671,11 @@ found it. An inspection leaves `bmc` empty.
 ### HostDisks
 
 `status.disks`: what is on the server's disks, for lists and filters
-([hosts](hosts.md#what-is-on-the-disks)). An inspection, an acquisition
-and an `acquire-rescue` write it. Nothing in meshi decides by it.
+([hosts](hosts.md#what-is-on-the-disks)), and where the decision about
+them is ([what happens to a server's
+disks](hosts.md#what-happens-to-a-servers-disks)). An inspection, an
+acquisition and an `acquire-rescue` write the first part, the host
+controller the second.
 
 | Field | Type | Validation | Description |
 |---|---|---|---|
@@ -680,6 +687,11 @@ and an `acquire-rescue` write it. Nothing in meshi decides by it.
 | `from` | string | `Running` or `Rescue` | The system the look ran in: the server's own, or the rescue system that meshi started. |
 | `shape` | string | 16 hexadecimal digits | The same for servers whose disks look alike. |
 | `reason` | string | at most 256 characters | Why the last look failed; empty when it did not. The other fields are then of the look before, if there was one. |
+| `decision` | string | `None`, `Decided`, `Free`, `Changed` or `RunOut` | Where the decision is: none, or one that cannot be read; one that holds; one that holds and lets others use the server; one that a later look does not match; one that ran out. Empty counts as `None`. |
+| `way` | string | at most 32 characters | The decision's way, as ump names it: `erase` or `disks`. |
+| `by` | string | at most 256 characters | Who decided. |
+| `decidedAt` | time | | When. |
+| `gate` | boolean | | The host is `Pending` while condition `DisksFree` is not `True`. An acquisition whose look went through sets it when it ends well on a host of an account with acquisition; nothing unsets it. Never set by an `inspect`, by an `acquire` of a host that is acquired or accepted already, for grandfathered hosts, or for hosts acquired before meshi had decisions. |
 
 ### DetailSection
 
@@ -801,11 +813,22 @@ what to do.
 | `Acquired` | `False` | `InProgress` | an `acquire` or an `acquire-rescue` runs |
 | `Acquired` | `False` | `Failed` | the last `acquire` or `acquire-rescue` ended before it could say anything of the server: an error, its time limit, an interruption, a cancel. The message is the operation's |
 | `Acquired` | `False` | `RuledOut` | the last `acquire` or `acquire-rescue` found something wrong; the message names what was found and what was expected |
+| `DisksFree` | `True` | `Blank` | the disks look empty, and nobody decided: `its disks look empty` |
+| `DisksFree` | `True` | `Freed` | a person decided that the disks may be erased, by others too: `anna said on 17 Dec that its disks may be erased` |
+| `DisksFree` | `False` | `Undecided` | there is something on the disks and nobody decided (`there is something on its disks: decide what happens to it`), or the decision cannot be read, with why |
+| `DisksFree` | `False` | `Decided` | a person decided for an installation of their own: `decided by anna: ready to install` |
+| `DisksFree` | `False` | `Changed` | a look since the decision found something it does not cover: `the disks changed since anna decided: data/mail (40 GB) is new` |
+| `DisksFree` | `False` | `RunOut` | the decision loses something known and is older than 30 days: `the decision is older than 30 days` |
+| `DisksFree` | `Unknown` | `NotLooked` | meshi has not read the disks: `meshi has not read its disks` |
 
 A condition appears once it applies: a host that was never inspected
 has no `Inspected` condition. `Acquired` appears with the first sync
 that lists the host; a host without it counts as one whose account's
-acquisition is off.
+acquisition is off. `DisksFree` is on every host that the host
+controller has written since this version, `NotLooked` until a look or a
+decision; it writes it again after every look, every change of the
+decision, when the `MeshiHostDisks` is deleted, and when the decision
+runs out.
 
 ### Phase
 
@@ -819,7 +842,7 @@ that applies:
 | `Claimed` | `spec.consumerRef` is set |
 | `Held` | `spec.hold` is set |
 | `Maintenance` | `spec.maintenance` is `true` |
-| `Pending` | `status.detailsUpdated` is unset: the details were never read; or condition `Acquired` is `False` |
+| `Pending` | `status.detailsUpdated` is unset: the details were never read; or condition `Acquired` is `False`; or `status.disks.gate` is set and condition `DisksFree` is not `True` |
 | `Available` | otherwise |
 
 meshi writes it whenever it updates the host's status and whenever the
@@ -874,10 +897,13 @@ name is refused (`field label not supported`).
 ## MeshiHostDisks
 
 What meshi saw on the disks of a host's server, when it last looked
-([hosts](hosts.md#what-is-on-the-disks)). The object has the host's name
-and belongs to it. The host controller makes it with the first look that
-goes through, writes it, and deletes it once its host is gone; an
-archived host keeps it.
+([hosts](hosts.md#what-is-on-the-disks)), and what a person decided
+about them ([what happens to a server's
+disks](hosts.md#what-happens-to-a-servers-disks)). The object has the
+host's name and belongs to it. The host controller makes it with the
+first look that goes through, writes its status, and deletes it once its
+host is gone; an archived host keeps it. The API makes it for a
+decision without a look.
 
 ```yaml
 apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
@@ -886,7 +912,17 @@ metadata:
   name: robot-main-2345678
   namespace: default
   # ownerReferences: the MeshiHost robot-main-2345678
-spec: {}
+spec:
+  decision:
+    text: '{"format":1,"way":"erase","allow":"listed", ...}'
+    hash: 5a0c4e4bb7a1e0f1c1f3b0a9d6c2e8f7a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d9
+    survey: 87e97baee0f9b94efbb36520b518d7a6f19088c950f1b7b5cc0dcbf544cead00
+    free: false
+    source: Person
+    by: user:anna
+    at: "2026-12-17T19:12:00Z"
+    expires: "2027-01-16T19:12:00Z"
+    note: for the new shop
 status:
   survey:
     format: 1
@@ -895,17 +931,47 @@ status:
     operationID: 6f1c0f3e9b2a4d1e
     hash: 87e97baee0f9b94efbb36520b518d7a6f19088c950f1b7b5cc0dcbf544cead00
     text: '{"format":1,"from":"running","root":true, ...}'
+  lastCheck:
+    operationID: 6f1c0f3e9b2a4d1e
+    at: "2026-12-17T08:14:09Z"
+    result: Same
+    survey: 87e97baee0f9b94efbb36520b518d7a6f19088c950f1b7b5cc0dcbf544cead00
 ```
 
 ### MeshiHostDisks spec
 
-Empty.
+| Field | Type | Description |
+|---|---|---|
+| `decision` | [DiskDecision](#diskdecision) | What may happen to the disks; absent while nobody decided. The API writes it for a person with the right to install; meshi never writes one by itself. |
+
+#### DiskDecision
+
+What a person decided: ump's decision, a list of what may be lost and
+what must stay. It starts nothing. The typed name and the rule for
+`free` are the API's: whoever writes the object directly can allow the
+loss of anything ([security](security.md#deciding-about-the-disks)).
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `text` | string | required; 1 to 65536 characters | ump's decision as JSON (`pkg/disks`' `Decision`); its fields are ump's. One meshi cannot read counts as none. |
+| `hash` | string | required; 64 hexadecimal digits | ump's hash of the decision: the API takes one only when it is the one the person saw. |
+| `survey` | string | 64 hexadecimal digits | The hash of the survey it was made from; absent for a decision without a look. |
+| `free` | boolean | | Others, and later clusters, may use the server without another question: condition `DisksFree` is `True` while the decision holds. |
+| `source` | string | required; `Person`, `Same`, `Policy` or `Release` | Who or what decided: a person; a person, the same as for another server (`like`); the account's rule (`policy`); a release with `disks` `free`. meshi writes `Person` and `Release` today. |
+| `like` | string | at most 253 characters; only with `Same` | The host whose decision this one is the same as. |
+| `policy` | string | at most 64 characters; only with `Policy` | The id of the account's rule that decided. |
+| `by` | string | at most 256 characters | Who decided: the principal's name (`user:anna`). |
+| `at` | time | required | When. |
+| `expires` | time | | When it runs out: 30 days after `at` where something known is lost (ump's `Loses`); absent otherwise. |
+| `note` | string | at most 256 characters, no control characters | Why, in the words of whoever decided. Everybody who reads the inventory reads it. |
+| `usedBy` | string | at most 64 characters | The operation that began to write to the disks with it. meshi writes none yet. |
 
 ### MeshiHostDisks status
 
 | Field | Type | Description |
 |---|---|---|
 | `survey` | [DiskSurvey](#disksurvey) | What the last look found that went through. A look that failed leaves it, unless the hardware it read beside it is another machine's: then it is taken away. |
+| `lastCheck` | [DiskCheck](#diskcheck) | The last look compared with the decision, or, without one, with the look before it. |
 
 #### DiskSurvey
 
@@ -916,7 +982,18 @@ Empty.
 | `from` | string | required; `Running` or `Rescue` | The system the look ran in. |
 | `operationID` | string | at most 256 characters | The operation that looked. |
 | `hash` | string | required; 64 hexadecimal digits | ump's checksum of what is on the disks. Two looks from the same kind of system have the same when nothing came, went or moved. |
-| `text` | string | required; at most 262144 characters | What was found: the JSON of ump's `pkg/disks`, whose fields are ump's. The [API](api.md#what-is-on-the-disks) gives it in meshi's form. It names volumes, labels, mount points, systems and well-known folders, as the server told them; print it as JSON. |
+| `text` | string | required; at most 262144 characters | What was found: the JSON of ump's `pkg/disks`, whose fields are ump's. The [API](api.md#what-is-on-the-disks) gives it in meshi's form. It names volumes, labels, mount points, systems and well-known folders, as the server told them, and after an `inspect` with `folders` the 64 largest folders up to two levels deep on each system's root, home folders among them; print it as JSON. |
+
+#### DiskCheck
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `operationID` | string | at most 256 characters | The operation that looked. |
+| `at` | time | required | When. |
+| `result` | string | required; `Same`, `Different` or `Refused` | The look shows nothing the decision does not cover; it shows something; the check could not be made. |
+| `decision` | string | 64 hexadecimal digits | The hash of the decision that was checked; absent when the look was compared with the one before it. |
+| `survey` | string | 64 hexadecimal digits | The hash of the look's survey. |
+| `differences` | list of strings | at most 32, of at most 256 characters | What the decision does not cover, in ump's words (`data/mail (40 GB) is new. It would be lost`). |
 
 ### MeshiHostDisks printer columns
 
@@ -925,6 +1002,7 @@ Empty.
 | NAME | `metadata.name` | always |
 | LOOKED | `status.survey.at` | always |
 | FROM | `status.survey.from` | always |
+| DECIDED | `spec.decision.at` | always |
 | AGE | `metadata.creationTimestamp` | always |
 
 ## MeshiOSProfile
@@ -1573,7 +1651,7 @@ request in JSON:
 | `requestedBy` | string | | Who asked. |
 | `requestedAt` | time | RFC 3339 when given | When. |
 | `force` | boolean | | Lets a power action through on a `Claimed` host. |
-| `params` | map of strings | at most 16; names of a lower-case letter, then letters and digits, at most 32 characters; values of at most 256 bytes of text without control characters; only those the action takes | The action's parameters. `set-rdns` takes `ip`, one of the host's public addresses, and `name`, a fully qualified host name (one trailing dot is dropped), or `""` to remove the entry; both are required. `accept` takes `note`, required: why the host is taken as it is, 1 to 256 bytes, spaces around it dropped. `hold` takes the same `note`, why the server is left alone, and it may be left out. No other action takes any. Never a secret: anyone who reads the host reads them, and the API records them in its audit log and log. A meshi older than this field ignores it. |
+| `params` | map of strings | at most 16; names of a lower-case letter, then letters and digits, at most 32 characters; values of at most 256 bytes of text without control characters; only those the action takes | The action's parameters. `set-rdns` takes `ip`, one of the host's public addresses, and `name`, a fully qualified host name (one trailing dot is dropped), or `""` to remove the entry; both are required. `accept` takes `note`, required: why the host is taken as it is, 1 to 256 bytes, spaces around it dropped. `hold` takes the same `note`, why the server is left alone, and it may be left out. `release` takes `disks`, what happens to the decision about the disks: `ask` (the default) takes it back, `free` writes one that frees them for others. `inspect` takes `folders`, `"true"`, which measures the largest folders on each system's root and needs `hosts.install` in the API. No other action takes any. Never a secret: anyone who reads the host reads them, and the API records them in its audit log and log. A meshi older than this field ignores it. |
 
 The actions, what each needs and whether it runs again after an
 interruption:
@@ -1581,7 +1659,7 @@ interruption:
 | Action | Permission (API) | Capabilities | Parameters | Runs again after an interruption |
 |---|---|---|---|---|
 | `refresh` | `hosts.operate` | `describe` | | yes |
-| `inspect` | `hosts.operate` | | | yes |
+| `inspect` | `hosts.operate`; with `folders`, `hosts.install` too | | `folders`, optional | yes |
 | `acquire` | `hosts.operate` | | | yes |
 | `acquire-rescue` | `hosts.operate` and `hosts.update` | `rescue` and `power` | | at the step it was at |
 | `accept` | `hosts.operate` and `hosts.update` | | `note` | yes |
@@ -1589,17 +1667,19 @@ interruption:
 | `reboot`, `reset` | `hosts.operate` | `power` | | no |
 | `set-rdns` | `hosts.operate` and `hosts.update` | `rdns` | `ip`, `name` | yes |
 | `hold` | `hosts.operate` and `hosts.update` | | `note`, optional | yes |
-| `release` | `hosts.operate` and `hosts.install` | | | yes |
+| `release` | `hosts.operate` and `hosts.install` | | `disks`, optional | yes |
 
-`hold` and `release` change only the `MeshiHost`: they ask nothing of the
-server, the provider or the account. So they run while the account is
+`hold` changes only the `MeshiHost`, and `release` that and the decision
+in the host's `MeshiHostDisks`: they ask nothing of the server, the
+provider or the account. So they run while the account is
 paused or after it is gone, and on a `Missing` host.
 
 The permissions are the API's. A request written with kubectl bypasses
 meshi's authorization: whoever may patch the host in Kubernetes may ask
 for any action. It skips the host's name too, which the API asks for
-with an `acquire-rescue` (`confirm`, which is not part of the
-annotation). The host controller checks the action, its parameters, the
+with an `acquire-rescue` and with a `release` with `disks=free` where
+something known is lost (`confirm`, which is not part of the
+annotation): such a release frees the disks without it. The host controller checks the action, its parameters, the
 address of a `set-rdns`, whether an `accept` has anything to accept,
 whether a host can be left alone, the capabilities, and for an
 `acquire-rescue` that the host is listed, not claimed and not left
@@ -2129,6 +2209,8 @@ commands have no address as `source` and no `requestID`.
 | `bootstrap.expired` | it expired unused |
 | `access.denied` | a `403`, and a `404` for a namespace the caller cannot read, with permission, namespace and path; CSRF refusals at most 10 per address and minute, then a count |
 | `api.write` | a write to accounts, hosts and OS profiles, done or not: method, path, target, status. An allowed check of a profile (`?dryRun=true`) writes nothing and leaves none, and a profile's event never holds its YAML. An archive's `reason` is the reason the person gave; a refused one has the error code. For a host action, its `action`, `force` and `params` in `details`. For an account's inspection, `sshKey` (`set`, `generated`, `replaced`, `removed`) and `password` (`set`, `replaced`, `removed`) in `details`, never a value; for its acquisition, `acquisition` (`on`, `off`); and `account` (its namespace and name) when it is created with inspection settings. A new key (`POST .../ssh-key`) records `sshKey: rotated` when it replaced the key in `<name>-ssh`, else `sshKey: generated`. |
+| `disks.decided` | a person saved a decision about a server's disks through the API, or a release with `disks=free` wrote one (the actor `meshi:host-controller`, with `operationID` and `requestedBy` in `details`); `details` has `way`, `allow`, `source`, `free`, `hash`, how many things are lost (`lost`), how much they hold (`lostUsed`, bytes) and up to 20 of their names (`lostNames`, then `and 14 more`); never a folder's name, never the note |
+| `disks.decision-removed` | a person took a decision back through the API, or a release with `disks=ask` did (as above); `details` as for `disks.decided`, of the decision taken back |
 | `api.read` | a read, with `audit.reads: true` only |
 | `operation.succeeded` | an operation on a host went through; recorded by the host controller (actor `meshi:host-controller`, kind `System`) when the host's history gets the entry, so not for meshi's own `refresh` and `inspect`, nor for an `acquire` of its own that was no longer due |
 | `operation.failed` | an operation failed, was refused or was interrupted; for meshi's own requests, only the first of failures that repeat |
@@ -2170,6 +2252,8 @@ own.
 | `meshi_auth_keyring_newest_key_age_seconds` | gauge | | the age of the newest key; it drops when the leader adds one |
 | `meshi_auth_provider_ready` | gauge | `provider` | 1 when an identity provider is ready, 0 while its button shows Unavailable |
 | `meshi_auth_provider_client_secret_expiry_timestamp_seconds` | gauge | `provider` | when the client secret expires (`clientSecretExpires`, the end of that day in UTC); absent when not set |
+| `meshi_hosts_disks` | gauge | `word` (`has-data`, `cannot-tell`, `old-system`, `blank`, `not-looked`) | hosts, not archived, by what is on their disks; counted from the cache when Prometheus asks |
+| `meshi_hosts_disks_free` | gauge | `reason` (`Blank`, `Freed`, `Undecided`, `Decided`, `Changed`, `RunOut`, `NotLooked`) | hosts, not archived, by the reason of their condition `DisksFree`; `Undecided`, `Changed` and `RunOut` wait for a person |
 
 With `--database` there are these too:
 

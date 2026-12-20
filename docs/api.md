@@ -230,7 +230,10 @@ session routes); unknown JSON fields are `400`.
   "acquisition": {"state": "acquired", "message": "every check passed"},
   "disks": {"word": "has-data", "sentence": "Debian 13, and a volume group \"data\" with 5 volumes, at least 772 GB used",
             "count": 3, "size": 5025007411200, "at": "2026-12-12T10:00:00Z", "from": "running",
-            "shape": "297e05db314372d9", "reason": ""},
+            "shape": "297e05db314372d9", "reason": "",
+            "decision": "None", "way": "", "by": "", "decidedAt": null, "gate": false,
+            "free": {"status": "False", "reason": "Undecided", "message": "there is something on its disks: decide what happens to it"},
+            "waits": true},
   "archive": null,
   "hold": null,
   "historyAt": "2026-12-12T10:01:04Z",
@@ -321,8 +324,16 @@ session routes); unknown JSON fields are `400`.
   (`running`) or the rescue system (`rescue`) answered (`from`). `shape`
   is the same for servers whose disks look alike. `reason` is why the
   last look failed, `""` when it did not; the other fields are then of
-  the look before. It is `null` when nobody looked yet. The whole is
-  [below](#what-is-on-the-disks).
+  the look before. It is `null` when nobody looked or decided yet. The
+  whole is [below](#what-is-on-the-disks). The rest is about the
+  [decision](#deciding-about-the-disks): `decision` says where it is
+  (`None`, `Decided`, `Free`, `Changed` or `RunOut`), `way`, `by` and
+  `decidedAt` are the decision's, `gate` says that the host is `Pending`
+  until its disks are free (an acquisition set it), `free` is the host's
+  condition `DisksFree` (`null` before meshi wrote one), and `waits` says
+  that somebody is to decide: the condition says `Undecided`, `Changed`
+  or `RunOut`, the host is neither claimed nor archived, and nobody left
+  the server alone.
 - `power`: `on`, `off`, `unknown`.
 - `hardware.source`: `catalog`, `api`, `ssh`.
 - `hardware.memoryBytes` is 1024-based as RAM is sold (64 GB = 64 × 2^30);
@@ -615,7 +626,7 @@ Any principal.
   "hosts": {"total": 20, "byPhase": {"Available": 15, "Pending": 1, "Maintenance": 1, "Held": 1, "Claimed": 0, "Missing": 2},
             "byProvider": {"hetzner-robot": 12, "hetzner-cloud": 8},
             "byLocation": {"fsn1-dc14": 5}, "byPower": {"on": 18, "off": 2, "unknown": 0},
-            "byAcquisition": {"waiting": 1, "inProgress": 0, "failed": 0, "ruledOut": 0}, "unpriced": 3,
+            "byAcquisition": {"waiting": 1, "inProgress": 0, "failed": 0, "ruledOut": 0}, "waitDecision": 1, "unpriced": 3,
             "archived": 4, "archivedListed": 1},
   "capacity": {"cores": 248, "threads": 456, "memoryBytes": 1236950581248, "diskBytes": 30786325577728},
   "monthlyCost": [{"currency": "EUR", "amount": 812.4}],
@@ -627,7 +638,9 @@ Archived hosts count in `hosts.archived` only: not in `total`,
 `byPhase`, `byProvider`, `byLocation`, `byPower`, `byAcquisition`,
 `capacity` or `monthlyCost`. `hosts.byAcquisition` counts the hosts,
 neither archived nor `Missing`, that their account's acquisition keeps
-from being `Available`. `hosts.archivedListed` is how many of them the
+from being `Available`; `hosts.waitDecision` those, neither archived
+nor `Missing`, that wait for a decision about their disks (the filter
+`disks=decide`). `hosts.archivedListed` is how many of them the
 ISP still lists (a cancelled Robot server until its term ends): the ISP
 may still bill them. Those of a deleted account do not count: nothing
 lists them any more. `capacity` and `monthlyCost` count the hosts that
@@ -900,9 +913,12 @@ unavailable` when the storage cannot be read.
 | `GET /api/v1/hosts?namespace=&account=&phase=&provider=&location=&power=&acquisition=&disks=&q=&selector=` | `inventory.read` | | `{"items": [Host], "total": n}` |
 | `GET /api/v1/hosts/{namespace}/{name}` | `inventory.read` | | HostDetail |
 | `GET /api/v1/hosts/{namespace}/{name}/disks` | `inventory.read` | | [HostDisks](#what-is-on-the-disks) |
+| `POST /api/v1/hosts/{namespace}/{name}/disks/plan` | `inventory.read` | DiskWish | [DiskPlan](#deciding-about-the-disks) |
+| `PUT /api/v1/hosts/{namespace}/{name}/disks/decision` | `hosts.install` | DiskDecisionRequest | HostDisks |
+| `DELETE /api/v1/hosts/{namespace}/{name}/disks/decision?resourceVersion=` | `hosts.update` | | HostDisks |
 | `PATCH /api/v1/hosts/{namespace}/{name}` | `hosts.update` | HostPatch | HostDetail |
 | `DELETE /api/v1/hosts/{namespace}/{name}` | `hosts.delete` | | `204`; `409` when claimed or held, or while an operation of several steps is under way or requested |
-| `POST /api/v1/hosts/{namespace}/{name}/actions` | `hosts.operate`; `hosts.update` too for `set-rdns`, `accept`, `acquire-rescue` and `hold`; `hosts.install` too for `release`; `hosts.force` too with `force` | Action | `202` `{"operation": Operation}` |
+| `POST /api/v1/hosts/{namespace}/{name}/actions` | `hosts.operate`; `hosts.update` too for `set-rdns`, `accept`, `acquire-rescue` and `hold`; `hosts.install` too for `release` and for `inspect` with `folders`; `hosts.force` too with `force` | Action | `202` `{"operation": Operation}` |
 | `DELETE /api/v1/hosts/{namespace}/{name}/actions/{id}` | `hosts.operate`; and what the action needs besides (`hosts.update` for `set-rdns`, `accept`, `acquire-rescue` and `hold`, `hosts.install` for `release`) | | `202` `{"operation": Operation}`, as it stood; `404` when the host has no request of that ID; `409` for a cleanup, or a running operation of one step |
 | `POST /api/v1/hosts/{namespace}/{name}/archive` | `hosts.update` | `{"reason": "..."}`, optional | HostDetail |
 | `DELETE /api/v1/hosts/{namespace}/{name}/archive` | `hosts.update` | | HostDetail |
@@ -913,7 +929,8 @@ Filters are exact matches and combine (AND); `phase`, `provider`,
 (`?acquisition=waiting,inProgress,failed,ruledOut` lists the hosts that
 are not acquired), `disks` the words of its `disks.word`
 (`?disks=has-data,cannot-tell` lists the hosts with something to lose;
-a host nobody looked at counts as `not-looked`). The list leaves archived hosts out unless `phase`
+a host nobody looked at counts as `not-looked`), and `decide` for the
+hosts that wait for a decision about their disks (`disks.waits`). The list leaves archived hosts out unless `phase`
 names `Archived`: `?phase=Archived` lists the archive. `q` matches,
 case-insensitively, a substring of the name, server name, server ID,
 IPv4, IPv6, product, location, CPU model or description. `selector` is a
@@ -1019,7 +1036,127 @@ look found that went through. It only reads: `inspect`, `acquire` and
   and as the server's.
 
 A change is an event of the host on the [stream](#get-apiv1events): read
-this again when the host's `disks.at` changes.
+this again when the host's `disks.at`, `disks.decision` or
+`disks.decidedAt` changes.
+
+With the right to install in the namespace, `folders` also holds the
+folders that an `inspect` with the parameter `folders` measured: the 64
+largest up to two levels deep on each system's root, not only the known
+data folders; for others the answer leaves them out.
+
+#### Deciding about the disks
+
+A person decides what may happen to a server's disks
+([hosts](hosts.md#what-happens-to-a-servers-disks)). The decision is
+ump's: the API takes a wish, has ump make the decision from the stored
+look, and words nothing itself. Nothing here reaches a server, and a
+decision starts nothing.
+
+The wish (DiskWish), at most 32 KiB:
+
+```json
+{"way": "disks", "allow": "listed",
+ "disks": [{"key": "d4405e864f0", "use": "system"}, {"key": "d4187e1379f", "use": "system"}, {"key": "dca709b3269", "use": "leave"}],
+ "volumes": []}
+```
+
+- `way` is `erase` (everything, but the provider's volumes, USB and
+  read-only disks) or `disks` (each disk of the look once, with `use`
+  `system`, `erase` or `leave`).
+- `allow` is `listed` (or left out) for a server that was looked at.
+  For one that nobody looked at, a decision without a look: `ifBlank`,
+  `ifOldSystem` or `anything`, with `way` `erase`.
+- `volumes` are the keys of the provider's volumes that are to be erased
+  too.
+
+`POST .../disks/plan` answers what the wish would do, and stores nothing.
+The body may add `free`, to learn whether saving it so needs the name
+(DiskPlan):
+
+```json
+{"resourceVersion": "48213",
+ "disks": [{"key": "d4405e864f0", "use": "system", "text": "erased for the new system: …"}, {"...": "..."}],
+ "gone": [{"kind": "volume", "role": "system", "system": true, "name": "md1", "disks": ["d4405e864f0", "d4187e1379f"],
+           "text": "Debian 13", "holds": "ext4", "closed": false, "size": 510000000000, "used": 12000000000,
+           "mounted": true, "folders": ["/srv"], "count": 0}],
+ "stays": [{"kind": "volume", "role": "data", "name": "data/pg", "...": "..."}],
+ "problems": [], "warnings": [],
+ "hash": "5a0c…", "loses": true, "lost": {"count": 3, "used": 13000000000},
+ "expires": "2027-01-19T10:00:00Z", "needsName": false}
+```
+
+- `problems` say why the wish cannot be fulfilled, each with the `field`
+  of the wish and the `key` of the disk where it is about one, in ump's
+  words: `"md1" lies on nvme0n1 and nvme1n1: choose the same for both`.
+  `hash` is `""` then. `warnings` are ump's too, such as an old system
+  that stays.
+- `loses` says whether anything known is lost; `lost` how many things
+  and how much they hold, as far as that is known. `expires` is when the
+  decision would run out if it were saved now: 30 days where something
+  known is lost, else `null`. `needsName` says that saving it needs the
+  host's object name in `confirm`.
+- A plan takes at most 5 seconds, and a replica makes at most 4 at a
+  time; others wait for their turn within that time, else `503`.
+
+`PUT .../disks/decision` saves it. The body (DiskDecisionRequest) is the
+wish, with the `hash` and `resourceVersion` of the plan the person saw,
+`free`, a `note` (at most 256 bytes of text) and, where `needsName` says
+so, `confirm`:
+
+```json
+{"way": "erase", "hash": "5a0c…", "resourceVersion": "48213", "free": true, "note": "for the new shop", "confirm": "robot-main-2345678"}
+```
+
+The API makes the decision again from the stored look and takes it only
+when its hash is the one the person saw; it writes it locked to that
+`resourceVersion`. A list of what is lost from the client is no field:
+`gone`, `stays` or `text` in the body are `400`. `free` lets others use
+the server without another question. The name is needed when `free` is
+on and something known is lost, and for a decision without a look that
+frees the server or allows `anything`. Saving the same wish after a newer
+look renews a decision. The answer is the HostDisks, with:
+
+```json
+{"decision": {"way": "erase", "allow": "listed", "free": true, "source": "Person", "like": "", "policy": "",
+              "by": "user:anna", "at": "2026-12-20T10:00:00Z", "expires": "2027-01-19T10:00:00Z",
+              "note": "for the new shop", "disks": [{"...": "..."}], "gone": [{"...": "..."}], "stays": [],
+              "usedBy": "", "hash": "5a0c…", "survey": "87e9…", "words": "erase everything: …",
+              "loses": true, "lost": {"count": 7, "used": 772000000000}, "problem": ""},
+ "lastCheck": {"operationID": "6f1c0f3e9b2a4d1e", "at": "2026-12-20T09:58:00Z", "result": "Same",
+               "decision": "", "survey": "87e9…", "differences": []},
+ "condition": {"status": "True", "reason": "Freed", "message": "anna said on 20 Dec that its disks may be erased"}}
+```
+
+- `decision` is `null` while nobody decided. `source` is `Person`, or
+  `Release` for one a release wrote; `Same` and `Policy` come later.
+  `problem` says why meshi cannot read a stored decision; the lists are
+  empty then, and the host counts as undecided.
+- `lastCheck` is the last look compared with the decision (`decision`
+  is its hash), or without one with the look before: `result` `Same`,
+  `Different` or `Refused`, and the `differences` in ump's words.
+- `condition` is the host's condition `DisksFree`, judged again by the
+  clock on every read ([reasons](reference.md#meshihost-conditions)).
+
+`DELETE .../disks/decision?resourceVersion=48214` takes it back, locked to
+that version (`422` without one, `404` when there is no decision).
+
+Refusals:
+
+| Status | Text |
+|---|---|
+| `409` | `bob decided about ax41-05 2 minutes ago: erase everything. Look at it again` |
+| `409` | `ax41-05 was looked at again since you opened this: data/mail (40 GB) is new` |
+| `409` | `an operation is under way on ax41-05: cancel it first` |
+| `409` | `ax41-05 is claimed by …: what is on it is the cluster's` |
+| `409` | `bob left ax41-05 alone on 17 Dec: it is in use. Release it first` |
+| `409` | `nobody has looked at the disks of ax41-05: look at it first, or decide without looking` |
+| `409` | `ax41-05 is archived: restore it first` |
+| `422` | the plan's problem, with its field: `disks[2].use: "data" lies on V1G0AAAA and V1G0BBBB: choose the same for both` |
+| `422` | `hash: this is not the decision that the plan showed: ask for the plan again` |
+| `422` | `confirm: type the host's name to confirm (robot-main-2345678)`: the host's object name |
+
+Saving and taking back are recorded in the audit log as `disks.decided`
+and `disks.decision-removed` ([security](security.md#deciding-about-the-disks)).
 
 #### Archive and restore
 
@@ -1066,14 +1203,16 @@ Action:
 {"action": "acquire-rescue", "confirm": "robot-main-2345678"}
 {"action": "hold", "params": {"note": "runs the old shop"}}
 {"action": "release"}
+{"action": "release", "params": {"disks": "free"}, "confirm": "robot-main-2345678"}
+{"action": "inspect", "params": {"folders": "true"}}
 ```
 
 `action` is one of `refresh`, `inspect`, `acquire`, `acquire-rescue`,
 `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset`,
 `set-rdns`, `hold`, `release`
 ([what each does](hosts.md#what-each-action-does)). `params` are the
-action's parameters, strings by name; only `set-rdns`, `accept` and
-`hold` take any. `accept` takes:
+action's parameters, strings by name; only `set-rdns`, `accept`,
+`hold`, `release` and `inspect` take any. `accept` takes:
 
 - `note`: why the host is taken as it is, one line of 1 to 256 bytes;
   spaces around it are dropped.
@@ -1082,6 +1221,22 @@ action's parameters, strings by name; only `set-rdns`, `accept` and
 
 - `note`: why the server is left alone, one line of at most 256 bytes;
   spaces around it are dropped. It may be `""` or left out.
+
+`release` takes:
+
+- `disks`: what happens to the decision about the disks. `ask` (the
+  default) takes it away: whoever uses the server next decides. `free`
+  decides that everything on the disks may be erased, by others too
+  ([deciding about the disks](#deciding-about-the-disks)); it needs a
+  look at the disks, and, where there is data or something nobody can
+  tell, the host's name in `confirm`.
+
+`inspect` takes:
+
+- `folders`: `true` measures the folders up to two levels deep on each
+  system's root as well (the 64 largest), not only the known data
+  folders, and needs `hosts.install`. Their names are shown only to
+  people with that right.
 
 `set-rdns` takes:
 
@@ -1094,9 +1249,10 @@ action's parameters, strings by name; only `set-rdns`, `accept` and
   A Hetzner Cloud token with Read permission cannot set entries: the
   operation fails with Hetzner's message.
 
-`confirm` is the host's name, for `acquire-rescue` only: it restarts the
+`confirm` is the host's name, for `acquire-rescue`: it restarts the
 server into the ISP's rescue system and back, and whatever runs on it
-stops ([what it does](hosts.md#acquiring-through-the-rescue-system)).
+stops ([what it does](hosts.md#acquiring-through-the-rescue-system));
+and for a `release` with `disks` `free` where something may be lost.
 The other actions ignore it, and a request by annotation has none.
 
 `params` of `{}` or `null` are none. The API writes an
@@ -1112,13 +1268,14 @@ read: that event has only the method, path and status. It answers:
 
 - `403` for `set-rdns`, `accept`, `acquire-rescue` and `hold` when the
   caller lacks `hosts.update` in the host's namespace, for `release`
-  when it lacks `hosts.install`, and with `force` when it lacks
-  `hosts.force`,
+  and for an `inspect` with `folders` when it lacks `hosts.install`, and
+  with `force` when it lacks `hosts.force`,
 - `422` for an `acquire-rescue` whose `confirm` is missing or is not the
   host's name (`confirm: type the host's name to confirm
   (robot-main-2345678)`),
 - `422` for `params` the action does not take (any for an action other
-  than `set-rdns`, `accept` and `hold`, or other names than theirs), a
+  than `set-rdns`, `accept`, `hold`, `release` and `inspect`, or other
+  names than theirs), a
   missing one, or one the action refuses (`params.name:
   "worker_1.example.com" is no host name: ...`), and for an `ip` that is
   not one of the host's public addresses,
@@ -1139,7 +1296,10 @@ read: that event has only the method, path and status. It answers:
   one that is held (`bob left worker-07 alone on 12 Dec: it is in use`),
 - `409` for `release` on a host that is not held (`worker-07 is not
   held`, and where its history knows who released it last `: bob released
-  it on 12 Dec`),
+  it on 12 Dec`), and for one with `disks` `free` whose disks nobody
+  looked at (`nobody has looked at the disks of worker-07: look at it
+  first, or release it with disks=ask`); `422` for one whose `confirm`
+  is missing where it is needed,
 - `409` when the host's account does not exist (`... is not there;
   nothing can run its operations`),
 - `422` for `acquire-rescue` when the account has no SSH key, when it is

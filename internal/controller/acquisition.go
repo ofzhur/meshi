@@ -214,8 +214,13 @@ func startAcquisition(h *v1alpha1.MeshiHost, action string, now time.Time) {
 // meanwhile too) only the record is written, and a host that waited is
 // free. A host nothing keeps from being Available stays as it is then:
 // were it NotRequired, and acquisition turned on again before a sync saw
-// it off, that sync would have an Available host wait.
+// it off, that sync would have an Available host wait. An acquisition
+// that ends well with the account's acquisition on, whose look at the
+// disks went through, and that takes the host out of waiting sets the
+// gate of status.disks; a person's acquire of a host that is acquired,
+// grandfathered or accepted already does not.
 func endAcquisition(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus, checks []v1alpha1.AcquisitionCheck, enabled bool, now time.Time) {
+	awaited := v1alpha1.AwaitsAcquisition(h)
 	rec := acquisitionRecord(h)
 	reason, msg := v1alpha1.AcquiredFailed, op.Message
 	if op.State == v1alpha1.OperationSucceeded {
@@ -249,6 +254,18 @@ func endAcquisition(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus, checks 
 	case reason != v1alpha1.AcquiredFailed || v1alpha1.AwaitsAcquisition(h):
 		setAcquired(h, reason, msg, now)
 	}
+	if enabled && awaited && reason == v1alpha1.AcquiredAcquired && lookedDuring(h, op) {
+		// from now on the host waits for a decision about what is on its
+		// disks, whenever there is something (ComputePhase)
+		h.Status.Disks.Gate = true
+	}
+}
+
+// lookedDuring says whether the host's status.disks is of a look that went
+// through while the operation ran.
+func lookedDuring(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus) bool {
+	d := h.Status.Disks
+	return d != nil && d.Reason == "" && d.Word != v1alpha1.DisksNotLooked && d.At != nil && op.StartedAt != nil && !d.At.Before(op.StartedAt)
 }
 
 // endLostAcquisition ends an acquisition nobody will: the host says one
@@ -311,7 +328,7 @@ func (r *HostReconciler) skipAcquire(acct *v1alpha1.MeshiAccount, why string) ou
 // the provider says the server has. finish writes the record and the
 // condition from the checks (endAcquisition).
 func (r *HostReconciler) runAcquire(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) outcome {
-	in, err := r.logIn(ctx, h, acct, inspect.ModeAcquire, opReq.ID)
+	in, err := r.logIn(ctx, h, acct, inspect.ModeAcquire, opReq)
 	if err != nil {
 		return r.loginFailed(err)
 	}

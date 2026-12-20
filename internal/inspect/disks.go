@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +17,8 @@ import (
 
 	"github.com/ofzhur/ump/pkg/disks"
 	"golang.org/x/crypto/ssh"
+
+	"github.com/ofzhur/meshi/internal/hostdisks"
 )
 
 // lookGrace is how much longer than ump's script may take the look at the
@@ -94,22 +95,10 @@ func LookAtDisks(ctx context.Context, s Session, o disks.Options, password strin
 		return lookFailed("not root: the look needs root or sudo without a password")
 	}
 	if !o.Folders {
-		dropFolders(survey)
+		// a server that names them all the same says what nobody asked it
+		hostdisks.DropFolders(survey)
 	}
 	return &Look{Survey: survey}
-}
-
-// dropFolders takes the folders out of a survey that ump's script measures
-// only when asked to (disks.Options.Folders): a server that names them
-// all the same says what nobody asked it.
-func dropFolders(survey *disks.Survey) {
-	for i := range survey.Things {
-		t := &survey.Things[i]
-		t.Folders = slices.DeleteFunc(t.Folders, func(f disks.Folder) bool { return !f.Data })
-		if len(t.Folders) == 0 {
-			t.Folders = nil
-		}
-	}
 }
 
 // inWords is a limit of a look for people.

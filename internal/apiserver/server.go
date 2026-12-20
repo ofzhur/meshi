@@ -39,7 +39,7 @@ import (
 
 // The API's needs of the Kubernetes API.
 // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshiaccounts;meshihosts;meshiosprofiles,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshihostdisks,verbs=get
+// +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=meshihostdisks,verbs=get;create;patch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;create;update;patch;delete
 
 // Defaults of Options.
@@ -320,6 +320,9 @@ var apiRoutes = []route{
 	apiRoute(http.MethodPatch, "/api/v1/hosts/{namespace}/{name}", authz.HostsUpdate, func(s *Server) apiHandler { return s.handlePatchHost }),
 	apiRoute(http.MethodDelete, "/api/v1/hosts/{namespace}/{name}", authz.HostsDelete, func(s *Server) apiHandler { return s.handleDeleteHost }),
 	apiRoute(http.MethodGet, "/api/v1/hosts/{namespace}/{name}/disks", authz.InventoryRead, func(s *Server) apiHandler { return s.handleHostDisks }),
+	apiRoute(http.MethodPost, "/api/v1/hosts/{namespace}/{name}/disks/plan", authz.InventoryRead, func(s *Server) apiHandler { return s.handleDisksPlan }),
+	apiRoute(http.MethodPut, "/api/v1/hosts/{namespace}/{name}/disks/decision", authz.HostsInstall, func(s *Server) apiHandler { return s.handleSaveDecision }),
+	apiRoute(http.MethodDelete, "/api/v1/hosts/{namespace}/{name}/disks/decision", authz.HostsUpdate, func(s *Server) apiHandler { return s.handleRemoveDecision }),
 	apiRoute(http.MethodPost, "/api/v1/hosts/{namespace}/{name}/actions", authz.HostsOperate, func(s *Server) apiHandler { return s.handleAction }),
 	apiRoute(http.MethodDelete, "/api/v1/hosts/{namespace}/{name}/actions/{id}", authz.HostsOperate, func(s *Server) apiHandler { return s.handleCancelOperation }),
 	apiRoute(http.MethodPost, "/api/v1/hosts/{namespace}/{name}/archive", authz.HostsUpdate, func(s *Server) apiHandler { return s.handleArchiveHost }),

@@ -11,7 +11,7 @@ import type { HostDetail, Operation } from '../../api/types';
 import { useAuth } from '../../auth/auth-context';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { Mascot } from '../../components/Mascot';
-import { PhaseBadge, PhaseDot, PowerBadge, ProviderLabel } from '../../components/status';
+import { DecideMark, PhaseBadge, PhaseDot, PowerBadge, ProviderLabel } from '../../components/status';
 import { Button } from '../../components/ui/Button';
 import { Card, EmptyState, Panel, Skeleton } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
@@ -22,6 +22,7 @@ import { hostsListPath, useMultiNamespace, useNamespace, withNamespace } from '.
 import { ACTION_LABEL, ACTION_PERMISSION, stepsActive } from '../../lib/status';
 import { AcquisitionPanel } from './AcquisitionPanel';
 import { ArchivedBanner, ArchivePanel } from './ArchivePanels';
+import { DisksDecision } from './DisksDecision';
 import { DisksPanel } from './DisksPanel';
 import { HistoryPanel } from './HistoryPanel';
 import { HeldBanner } from './HoldPanels';
@@ -149,7 +150,8 @@ function HostView({ host }: { host: HostDetail }) {
               <h1 ref={titleRef} tabIndex={-1} className="truncate text-xl font-semibold tracking-tight focus:outline-none">
                 {title}
               </h1>
-              <PhaseBadge phase={host.phase} acquisition={host.acquisition} hold={host.hold} />
+              <PhaseBadge phase={host.phase} acquisition={host.acquisition} hold={host.hold} disks={host.disks} />
+              {host.disks?.waits && <DecideMark free={host.disks.free} />}
               <PowerBadge power={host.power} />
               <StatusBadges host={host} />
               {readOnly && <ReadOnlyBadge what="hosts" namespace={host.namespace} />}
@@ -206,6 +208,9 @@ function HostView({ host }: { host: HostDetail }) {
           <HardwarePanel host={host} />
           <AcquisitionPanel host={host} canOperate={canOperate} canUpdate={canUpdate} />
           <DisksPanel host={host} canOperate={canOperate} canUpdate={canUpdate} />
+          {!host.consumer && !archived && (
+            <DisksDecision host={host} canInstall={can('hosts.install', host.namespace)} canUpdate={canUpdate} canHold={canOperate && canUpdate} />
+          )}
           <ProviderDetailsPanel host={host} />
           <HistoryPanel host={host} />
           <ConditionsPanel host={host} />

@@ -403,6 +403,29 @@ export interface DisksSummary {
   shape: string;
   /** Why the last look failed; "" when it did not. */
   reason: string;
+  /** Where the decision about the disks is, as the host controller wrote it. */
+  decision: DecisionState;
+  /** The decision's way, who made it and when; "" and null without one. */
+  way: string;
+  by: string;
+  decidedAt: string | null;
+  /** The host is Pending until its disks are free: an acquisition set it. */
+  gate: boolean;
+  /** The host's condition DisksFree; null where meshi wrote none yet. */
+  free: DisksFree | null;
+  /** Somebody is to decide what happens to the disks: the host shows "Disks: decide". */
+  waits: boolean;
+}
+
+/** Where a decision about a server's disks is. */
+export type DecisionState = 'None' | 'Decided' | 'Free' | 'Changed' | 'RunOut';
+
+/** The host's condition DisksFree: whether its disks may be written, and given to somebody else. */
+export interface DisksFree {
+  status: 'True' | 'False' | 'Unknown';
+  /** Blank, Freed, Undecided, Decided, Changed, RunOut or NotLooked. */
+  reason: string;
+  message: string;
 }
 
 /** A name by which a disk, or what is on it, is known again: the kind ("serial-nvme", "fs") and the value. */
@@ -519,6 +542,142 @@ export interface HostDisks {
   survey: DiskSurvey | null;
   /** Why the last look failed, or why meshi cannot read what it found; "" otherwise. */
   reason: string;
+  /** The decision about the disks; null when nobody decided. */
+  decision: DiskDecision | null;
+  /** The last look compared with the decision, or with the look before; null without one. */
+  lastCheck: DiskCheck | null;
+  /** The condition DisksFree as it is now. */
+  condition: DisksFree | null;
+}
+
+/** How the disks are written: everything erased, or each disk by its use. */
+export type DecisionWay = 'erase' | 'disks';
+/** What may be lost: what the look listed, or for a server nobody looked at, what the check before the first write may find. */
+export type DecisionAllow = 'listed' | 'ifBlank' | 'ifOldSystem' | 'anything';
+/** The use of a disk: the new system, erased and not used, or left as it is. */
+export type DiskUse = 'system' | 'erase' | 'leave';
+
+/** What a person asks for; everything else of a decision comes from the survey. */
+export interface DiskWish {
+  way: DecisionWay;
+  /** "" or listed for a server that was looked at. */
+  allow?: DecisionAllow | '';
+  /** For the way disks: each disk of the survey once. */
+  disks?: { key: string; use: DiskUse }[];
+  /** For the way erase: the provider's volumes that are erased as well. */
+  volumes?: string[];
+}
+
+/** POST …/disks/plan. */
+export interface DiskPlanRequest extends DiskWish {
+  /** Whether the decision would free the server for others: needsName says then whether the name is typed. */
+  free?: boolean;
+}
+
+/** PUT …/disks/decision. */
+export interface DiskDecisionRequest extends DiskWish {
+  /** The plan's hash: the decision that the person saw. */
+  hash: string;
+  /** The plan's resourceVersion. */
+  resourceVersion: string;
+  free: boolean;
+  note?: string;
+  /** The host's object name, where the plan says needsName. */
+  confirm?: string;
+}
+
+/** A disk and what happens to it. */
+export interface PlanDisk {
+  key: string;
+  use: DiskUse | '';
+  text: string;
+}
+
+/** Why a wish cannot be fulfilled: the field of the wish and the disk, where it is about one. */
+export interface PlanProblem {
+  field: string;
+  key: string;
+  text: string;
+}
+
+/** Something that a decision lists as gone or as staying. */
+export interface DiskItem {
+  kind: string;
+  role: string;
+  system: boolean;
+  name: string;
+  disks: string[];
+  text: string;
+  holds: string;
+  closed: boolean;
+  size: number;
+  /** -1 when it is not known. */
+  used: number;
+  mounted: boolean;
+  /** The known data folders on a system's root: the loss that people forget. */
+  folders: string[];
+  /** How many things it stands for, when there were too many to list. */
+  count: number;
+}
+
+export interface DiskLoss {
+  count: number;
+  used: number;
+}
+
+/** POST …/disks/plan: what a wish would do. */
+export interface DiskPlan {
+  resourceVersion: string;
+  disks: PlanDisk[];
+  gone: DiskItem[];
+  stays: DiskItem[];
+  problems: PlanProblem[];
+  warnings: SurveyNote[];
+  /** The decision's hash; "" where there are problems. */
+  hash: string;
+  loses: boolean;
+  lost: DiskLoss;
+  /** When the decision would run out if it were saved now; null when it would not. */
+  expires: string | null;
+  /** Saving it needs the host's name typed. */
+  needsName: boolean;
+}
+
+/** The decision about a server's disks. */
+export interface DiskDecision {
+  way: DecisionWay | '';
+  allow: DecisionAllow | '';
+  free: boolean;
+  /** Person, Same, Policy or Release. */
+  source: string;
+  like: string;
+  policy: string;
+  by: string;
+  at: string | null;
+  expires: string | null;
+  note: string;
+  disks: PlanDisk[];
+  gone: DiskItem[];
+  stays: DiskItem[];
+  usedBy: string;
+  hash: string;
+  survey: string;
+  /** What it does, in a line. */
+  words: string;
+  loses: boolean;
+  lost: DiskLoss;
+  /** Why it cannot be read; "" when it can. */
+  problem: string;
+}
+
+/** The last look compared with the decision, or with the look before. */
+export interface DiskCheck {
+  operationID: string;
+  at: string | null;
+  result: 'Same' | 'Different' | 'Refused';
+  decision: string;
+  survey: string;
+  differences: string[];
 }
 
 export interface HostDetail extends Host {
@@ -848,6 +1007,8 @@ export interface Summary {
     archivedListed: number;
     /** Hosts neither archived nor Missing that their acquisition keeps from being Available, by its state. */
     byAcquisition: Record<NotAcquired, number>;
+    /** Hosts neither archived nor Missing that wait for a decision about their disks (the filter disks=decide). */
+    waitDecision: number;
   };
   capacity: { cores: number; threads: number; memoryBytes: number; diskBytes: number };
   monthlyCost: { currency: string; amount: number }[];
@@ -1017,7 +1178,7 @@ export interface ActionRequest {
   force?: boolean;
   /** The host's object name, typed by whoever asks: acquire-rescue needs it. */
   confirm?: string;
-  /** The action's parameters: set-rdns takes ip and name (empty removes the entry), accept a note, hold one that may be left out; the others none. */
+  /** The action's parameters: set-rdns takes ip and name (empty removes the entry), accept a note, hold one that may be left out, release disks (ask or free), inspect folders; the others none. */
   params?: Record<string, string>;
 }
 

@@ -52,6 +52,10 @@ start](#quick-start) begins with the choice.
   the partitions, volumes and file systems and says in one sentence
   whether there is data, an old system only, whether they look empty, or
   that it cannot tell. It writes nothing.
+- **Asks a person what may happen to the disks.** A server with anything
+  on its disks waits until somebody decides: erase everything, choose
+  disk by disk, or leave it alone, seeing what is gone and what stays.
+  The decision is stored and can be taken back; it starts nothing.
 - **Looks before it says `Available`.** With an account's acquisition
   on, meshi logs in to each new server, checks its disks and its memory
   against what the provider says, and keeps the host out until it

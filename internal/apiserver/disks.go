@@ -5,6 +5,7 @@
 package apiserver
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -47,6 +48,24 @@ type DisksSummary struct {
 	Shape string `json:"shape"`
 	// Reason is why the last look failed; "" when it did not.
 	Reason string `json:"reason"`
+	// Decision is where the decision about the disks is: None, Decided,
+	// Free, Changed or RunOut, as the host controller wrote it.
+	Decision string `json:"decision"`
+	// Way is the decision's way (erase, disks), By who made it and
+	// DecidedAt when; empty without one.
+	Way       string     `json:"way"`
+	By        string     `json:"by"`
+	DecidedAt *time.Time `json:"decidedAt"`
+	// Gate says that the host is Pending until its disks are free (an
+	// acquisition set it).
+	Gate bool `json:"gate"`
+	// Free is the host's condition DisksFree; null where the host
+	// controller wrote none yet.
+	Free *DisksFree `json:"free"`
+	// Waits says that somebody is to decide what happens to the disks:
+	// the condition says Undecided, Changed or RunOut, and the host is
+	// neither claimed, left alone nor archived.
+	Waits bool `json:"waits"`
 }
 
 // HostDisks is the answer of GET /api/v1/hosts/{namespace}/{name}/disks.
@@ -61,6 +80,13 @@ type HostDisks struct {
 	// Reason is why the last look failed, or why this meshi cannot read
 	// what it found; "" otherwise.
 	Reason string `json:"reason"`
+	// Decision is the decision about the disks; null when nobody decided.
+	Decision *DiskDecision `json:"decision"`
+	// LastCheck is the last look compared with the decision, or with the
+	// look before; null without one.
+	LastCheck *DiskCheck `json:"lastCheck"`
+	// Condition is the host's condition DisksFree as it is now.
+	Condition *DisksFree `json:"condition"`
 }
 
 // DiskSurvey is ump's survey of a server's disks (pkg/disks), which says
@@ -179,52 +205,55 @@ type SurveyNote struct {
 	Key string `json:"key"`
 }
 
-// newDisksSummary converts a host's status.disks; nil when nobody looked.
+// newDisksSummary converts a host's status.disks and its condition
+// DisksFree; nil when nobody looked and nobody decided.
 func newDisksSummary(h *v1alpha1.MeshiHost) *DisksSummary {
 	d := h.Status.Disks
 	if d == nil {
 		return nil
 	}
-	return &DisksSummary{
+	out := &DisksSummary{
 		Word: hostdisks.WordOf(d.Word), Sentence: d.Sentence, Count: d.Count, Size: d.Size,
 		At: timePtr(d.At), From: strings.ToLower(string(d.From)), Shape: d.Shape, Reason: d.Reason,
+		Decision: cmp.Or(string(d.Decision), string(v1alpha1.DecisionNone)), Way: d.Way, By: d.By, DecidedAt: timePtr(d.DecidedAt),
+		Gate: d.Gate, Waits: v1alpha1.WaitsForDecision(h),
 	}
+	if c := v1alpha1.DisksFreeCondition(h); c != nil {
+		out.Free = &DisksFree{Status: string(c.Status), Reason: c.Reason, Message: c.Message}
+	}
+	return out
 }
 
-// disksWord is the word that the filter "disks" goes by: a host that
-// nobody looked at counts as not-looked.
-func disksWord(h *Host) string {
+// disksDecide is the value of the filter "disks" for the hosts that wait
+// for a decision about their disks.
+const disksDecide = "decide"
+
+// disksWords are the values of the filter "disks" that a host matches:
+// its word (not-looked for a host that nobody looked at), and decide
+// when it waits for a decision.
+func disksWords(h *Host) []string {
 	if h.Disks == nil {
-		return disks.NotLooked
+		return []string{disks.NotLooked}
 	}
-	return h.Disks.Word
+	if h.Disks.Waits {
+		return []string{h.Disks.Word, disksDecide}
+	}
+	return []string{h.Disks.Word}
 }
 
-// handleHostDisks answers what meshi saw last on a server's disks. It
-// reads the survey past the cache, which keeps no texts of them
-// (internal/manager).
+// handleHostDisks answers what meshi saw last on a server's disks, and
+// what was decided about them. It reads past the cache, which keeps no
+// texts of them (internal/manager).
 func (s *Server) handleHostDisks(w http.ResponseWriter, r *http.Request) error {
 	h, err := s.getHost(r.Context(), r.PathValue("namespace"), r.PathValue("name"))
 	if err != nil {
 		return err
 	}
-	out := HostDisks{Host: h.Name}
-	if d := h.Status.Disks; d != nil {
-		out.Reason = d.Reason
-	}
 	kept, err := s.getHostDisks(r.Context(), h)
 	if err != nil {
 		return err
 	}
-	if kept != nil {
-		out.ResourceVersion = kept.ResourceVersion
-		if survey, ok := hostdisks.Decode(kept.Status.Survey); ok {
-			out.Survey = newDiskSurvey(kept.Status.Survey, survey, s.now())
-		} else if kept.Status.Survey != nil && out.Reason == "" {
-			out.Reason = notReadable
-		}
-	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, s.disksAnswer(r, h, kept))
 	return nil
 }
 

@@ -103,7 +103,7 @@ func TestHostDisks(t *testing.T) {
 	// the summary on the host, in its detail and in the list
 	want := DisksSummary{
 		Word: "has-data", Sentence: survey.Sentence(), Count: 3, Size: 2*1000215216*512 + 7814037168*512,
-		At: s.At, From: "running", Shape: survey.Shape(),
+		At: s.At, From: "running", Shape: survey.Shape(), Decision: "None",
 	}
 	detail := decode[HostDetail](t, e.admin(http.MethodGet, strings.TrimSuffix(disksPath, "/disks"), nil)).Disks
 	list := decode[HostList](t, e.admin(http.MethodGet, "/api/v1/hosts", nil)).Items[0].Disks
