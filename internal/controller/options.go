@@ -6,8 +6,8 @@
 // (AccountReconciler), which lists each MeshiAccount's servers through ump
 // and keeps a MeshiHost per server, and the host controller
 // (HostReconciler), which runs the operations asked of hosts (refresh,
-// inspect, acquire, acquire-rescue, accept, power, reverse DNS) and
-// records their outcome. Both run in the leader only.
+// inspect, acquire, acquire-rescue, accept, power, reverse DNS, install)
+// and records their outcome. Both run in the leader only.
 //
 // The two write different fields of a host's status, each with a merge
 // patch of only what it changed, locked to the resourceVersion it read
@@ -55,6 +55,11 @@ const (
 	DefaultMaxConcurrentSyncs      = 2
 
 	DefaultMaxAutomaticOperationsPerAccount = 2
+
+	// DefaultRescueVersion is the version of ump's rescue image an install
+	// loads when Options.RescueVersion names none: the first published one
+	// whose installer runs detached (its manifest lists install-run).
+	DefaultRescueVersion = "2026.12.16"
 )
 
 const (
@@ -178,10 +183,16 @@ type Options struct {
 	// events operation.succeeded, operation.failed and
 	// operation.cancelled); nil records nothing.
 	Audit audit.Recorder
-	// Profiles reads ump's storage for the checks of the OS profiles;
-	// nil: a cache on ump's own storage.
+	// Profiles reads ump's storage for the checks of the OS profiles and
+	// the installs; nil: a cache on ump's own storage.
 	Profiles *osprofile.Cache
+	// RescueVersion is the version of ump's rescue image an install loads
+	// (--ump-rescue-version); DefaultRescueVersion when empty.
+	RescueVersion string
 
+	// loads lets one install at a time load ump's rescue image; nil: a new
+	// one.
+	loads *loadSlot
 	// queue admits the acquisitions meshi asks for by itself; nil: a new
 	// one. The account's and the host's reconciler must share it (Setup
 	// has them do so).
@@ -213,6 +224,12 @@ func (o Options) withDefaults(mgr ctrl.Manager) Options {
 	}
 	if o.queue == nil {
 		o.queue = &acquisitionQueue{}
+	}
+	if o.RescueVersion == "" {
+		o.RescueVersion = DefaultRescueVersion
+	}
+	if o.loads == nil {
+		o.loads = &loadSlot{}
 	}
 	if o.Profiles == nil {
 		o.Profiles = osprofile.New(osprofile.Options{})

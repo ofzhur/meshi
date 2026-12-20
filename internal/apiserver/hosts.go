@@ -637,7 +637,7 @@ var lookupAction = v1alpha1.LookupAction
 // the ISP, acquire-rescue what it boots and the keys there, accept makes a
 // host Available and hold leaves a server alone, as a change of the host
 // needs hosts.update; release frees a held host for what erases its disks,
-// so it needs hosts.install.
+// and install writes to them, so they need hosts.install.
 func actionPermission(action string) authz.Permission {
 	info, _ := lookupAction(action)
 	return authz.Permission(info.Permission)
@@ -701,6 +701,9 @@ func (s *Server) checkAction(ctx context.Context, h *v1alpha1.MeshiHost, in *act
 	if acct.Spec.Paused {
 		return errConflict("%s is paused; its hosts take no operations until it is resumed", accountRef(acct.Namespace, acct.Name))
 	}
+	if in.Action == v1alpha1.ActionInstall {
+		return s.checkInstall(ctx, h, &acct, in.Params)
+	}
 	return nil
 }
 
@@ -725,8 +728,9 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
 	}
 	// The route needs hosts.operate whatever the action; an action may
 	// need a permission of its own too (set-rdns, accept, acquire-rescue
-	// and hold: hosts.update; release: hosts.install), and force needs
-	// hosts.force, whatever the action and whether the host is claimed.
+	// and hold: hosts.update; install and release: hosts.install), and
+	// force needs hosts.force, whatever the action and whether the host
+	// is claimed.
 	if perm := actionPermission(in.Action); perm != authz.HostsOperate {
 		if err := s.require(r, perm, ns); err != nil {
 			return err

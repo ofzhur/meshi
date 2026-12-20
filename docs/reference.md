@@ -158,7 +158,7 @@ well](accounts.md#a-password-instead-of-a-key-or-as-well)).
 |---|---|---|---|---|
 | `sshKeyRef` | [SecretReference](#secretreference) | none: no key | `sshKeyRef` or `passwordRef` required | A Secret in the account's namespace holding the private key under `ssh-privatekey` ([SSH key Secret](#ssh-key-secret)). |
 | `passwordRef` | [SecretReference](#secretreference) | none: no password | `sshKeyRef` or `passwordRef` required | A Secret in the account's namespace holding the login password under `password` ([SSH password Secret](#ssh-password-secret)). meshi sends it only to a server whose host key an inspection or an acquisition has recorded (`status.inspection.hostKey` of its host), unless `passwordToNewHostKey` is set. |
-| `passwordToNewHostKey` | boolean | `false` | | Send the password also to a server whose host key meshi has not recorded yet, trusting the first key it presents (and recording it). A risk: someone between meshi and the server at that first connection gets the password. Off, such a server gets no password: meshi tries the key alone, or, with a password only, does not connect (`HostKeyUnknown`). On a `hetzner-cloud` account it also lets meshi trust the first host key a rescue system shows, which Hetzner Cloud does not report: an `acquire-rescue` needs it there, and sends no password ([accounts](accounts.md#a-password-instead-of-a-key-or-as-well)). |
+| `passwordToNewHostKey` | boolean | `false` | | Send the password also to a server whose host key meshi has not recorded yet, trusting the first key it presents (and recording it). A risk: someone between meshi and the server at that first connection gets the password. Off, such a server gets no password: meshi tries the key alone, or, with a password only, does not connect (`HostKeyUnknown`). On a `hetzner-cloud` account it also lets meshi trust the first host key a rescue system shows, which Hetzner Cloud does not report: an `acquire-rescue` or an `install` needs it there, and sends no password ([accounts](accounts.md#a-password-instead-of-a-key-or-as-well)). |
 | `user` | string | `root` | the API takes at most 64 characters without spaces | The login name. |
 | `port` | integer | `22` | 1 to 65535 | The SSH port. |
 | `auto` | boolean | `false` | | Inspect, without being asked, every host of the account that is listed, on, has an IPv4 address, has had its details read, has no hardware from an inspection yet, is not archived, is not claimed, is not held, is not kept `Pending` by its acquisition and has no operation request. The account's syncs ask for these inspections. A host whose last inspection failed is tried again after an hour. Acquisitions do not depend on it. |
@@ -186,7 +186,7 @@ acquisition is off.
 | `lastSyncError` | string | The error of the last sync (the provider could not be built, the listing failed, hosts could not be updated), cut to 4096 bytes (ending `...`; the `Synced` condition's message keeps up to 32 KiB); empty after a sync that went through. |
 | `lastSyncRequest` | string | The value of the [sync-requested](#meshizhurkodesync-requested) annotation that the last sync answered. |
 | `hosts` | integer | The number of servers the last successful listing found. |
-| `capabilities` | list of strings | What ump says the account's provider can do: `inventory`, `describe`, `rename`, `rdns`, `power`, `rescue`, `hardware`. meshi checks `describe` before a `refresh`, `power` before a power action, `rescue` and `power` before an `acquire-rescue` and `rdns` before a `set-rdns`, and reads the reverse DNS at a `refresh` only with `rdns`. |
+| `capabilities` | list of strings | What ump says the account's provider can do: `inventory`, `describe`, `rename`, `rdns`, `power`, `rescue`, `hardware`. meshi checks `describe` before a `refresh`, `power` before a power action, `rescue` and `power` before an `acquire-rescue` or an `install`, and `rdns` before a `set-rdns`, and reads the reverse DNS at a `refresh` only with `rdns`. |
 | `ssh` | [AccountSSH](#accountssh) | The public half of the key `spec.inspection.sshKeyRef` names, or why meshi cannot use it. Absent without `sshKeyRef`. |
 | `acquisition` | object | `enabledSince` (time): when a sync first found acquisition on and brought every listed host in line with it; from then on a host without an acquisition waits for one. Absent while acquisition is off, and until such a sync went through. |
 | `keysAtISP` | list of [KeyAtISP](#keyatisp) | The public keys meshi registered at the ISP, oldest first, at most 16; the oldest go. |
@@ -196,8 +196,8 @@ acquisition is off.
 An entry of `status.keysAtISP` of a `MeshiAccount`: a public key meshi
 registered at the ISP, which arms a rescue system with it
 ([the key at the ISP](accounts.md#the-key-at-the-isp)). The host
-controller writes it when an `acquire-rescue` registered the account's
-key; a key the ISP had already is not listed. meshi removes no key at
+controller writes it when an `acquire-rescue` or an `install` registered
+the account's key; a key the ISP had already is not listed. meshi removes no key at
 the ISP and no entry here, and does not look whether the key is still
 there.
 
@@ -413,7 +413,7 @@ rest is the operators' and, in step 2, the provisioning controller's.
 | `description` | string | `""` | at most 1024 characters, in Kubernetes and the API; characters, not bytes (`é` is one) | Free text for the operators. |
 | `price` | [PriceSpec](#pricespec) | | all three fields required | The price you pay for the server, set by hand. It wins over `status.price` in the UI, the API and the summary's monthly cost. meshi never writes it. |
 | `since` | string | | a date, `YYYY-MM-DD`, that exists; at most 10 characters | The day the server came to you, set by hand, from your order or contract. It wins over the date of `status.firstSeen`. meshi never writes it. |
-| `hold` | [HostHold](#hosthold) | | not with `consumerRef` (`a held host cannot be claimed; release it first`) or `archive` (`a held host cannot be archived; release it first`) | Keeps the host as it is: nothing is installed on the server, no cluster claims the host, and meshi neither inspects nor acquires it by itself, until somebody releases it. Phase `Held`. The host controller sets it for the action `hold` and removes it for `release`; meshi does neither by itself. See [held hosts](hosts.md#held-hosts-and-release). |
+| `hold` | [HostHold](#hosthold) | | not with `consumerRef` (`a held host cannot be claimed; release it first`) or `archive` (`a held host cannot be archived; release it first`) | Keeps the host as it is: nothing is installed on the server, no cluster claims the host, and meshi neither inspects nor acquires it by itself, until somebody releases it. Phase `Held`. The host controller sets it for the actions `hold` and `install` and removes it for `release`; meshi does neither by itself. See [held hosts](hosts.md#held-hosts-and-release). |
 | `consumerRef` | ObjectReference | | not with `archive` or `hold` | The object that claimed the host for a cluster (a `MeshiMachine`), with `apiVersion`, `kind`, `namespace`, `name`, `uid`, `resourceVersion` and `fieldPath`; replaced as a whole. Set and cleared by step 2's provisioning controller; phase `Claimed`. |
 | `archive` | [HostArchive](#hostarchive) | | not with `consumerRef` (`an archived host cannot be claimed`) or `hold` | Set when a person archives the host: a server you gave up. Phase `Archived`; meshi runs no operations on the host and counts it nowhere. Removing it restores the host. See [archiving a host](hosts.md#archiving-a-host). |
 
@@ -436,6 +436,7 @@ rest is the operators' and, in step 2, the provisioning controller's.
 | `lastOperation` | [OperationStatus](#operationstatus) | The last operation asked of the host and how it went. |
 | `inspection` | [InspectionStatus](#inspectionstatus) | The state of the SSH inspection; unset before the first one. |
 | `acquisition` | [HostAcquisition](#hostacquisition) | The record of the host's acquisitions. The condition `Acquired` says what holds now. |
+| `installs` | list of [HostInstall](#hostinstall) | The installs of an operating system on the server, oldest first: at most 10; the oldest go first. An install gets its entry, `Running`, right before its installer starts; one that ends before has none. Only the host controller writes it. |
 | `conditions` | list of [Condition](#conditions) | `Listed`, `Described`, `Inspected`, `Acquired`, `DisksFree`; one per type. |
 | `history` | list of [HistoryEntry](#historyentry) | The host's life, oldest first: at most 100 entries; the oldest go first. Only meshi's controllers write it. |
 | `observedGeneration` | integer (int64) | The generation of the spec the status is about. |
@@ -513,12 +514,12 @@ rules and answers 422 with the field's path. See
 ### HostHold
 
 `spec.hold`: who holds the host, since when and why. The host controller
-writes it when somebody asks for `hold`; with kubectl you write it
-yourself (see [holds and kubectl](hosts.md#holds-and-kubectl)).
+writes it when somebody asks for `hold` or `install`; with kubectl you
+write it yourself (see [holds and kubectl](hosts.md#holds-and-kubectl)).
 
 | Field | Type | Validation | Description |
 |---|---|---|---|
-| `reason` | string | required; a capital letter, then letters, at most 32 characters | Why the host is held. `InUse`: a person left the server alone. `Install` is for a server that runs a system installed on it outside a cluster; meshi writes no such hold yet. Later releases may add reasons; any reason holds the host. |
+| `reason` | string | required; a capital letter, then letters, at most 32 characters | Why the host is held. `InUse`: a person left the server alone; an install is refused. `Install`: an [install](hosts.md#installing-an-operating-system) took it, from its first step on, and the server runs, or is to run, the system it installed; it may be installed again. Later releases may add reasons; any reason holds the host. |
 | `operationID` | string | at most 64 characters | The ID of the operation that took the hold. |
 | `by` | string | at most 256 characters | Who: the principal's name of the request (`user:alice`, `token:admin`). |
 | `at` | time | | Since when. |
@@ -544,6 +545,31 @@ kubectl you write it yourself (see
 The API keeps `price` and `since` in step when you correct
 `spec.price` or `spec.since` of an archived host.
 
+### HostInstall
+
+One entry of `status.installs`: what meshi installed on the server, with
+which versions, who asked, and how it ended
+([installing an operating system](hosts.md#installing-an-operating-system)).
+It is meshi's record, not a credential.
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `operationID` | string | required; at most 64 characters | The install's operation ID. |
+| `profile` | string | required; at most 253 characters | The OS profile's name. |
+| `profileSource` | string | required; `published` or `own` | Where the profile is: ump's storage, or a `MeshiOSProfile` in the host's namespace. |
+| `hostname` | string | required; at most 253 characters | The new system's hostname. |
+| `system` | string | at most 256 characters | What the new system says it is (`Debian GNU/Linux 13`); empty until it answered. |
+| `admin` | string | at most 64 characters | The user meshi logs in as on the new system, on port 22 and with the account's key only. Once the newest install has succeeded with one, inspections and acquisitions log in as this user. |
+| `rescueVersion` | string | at most 64 characters | The version of ump's rescue image the install ran in. |
+| `imageVersion` | string | at most 64 characters | The version of the OS image the installer wrote. |
+| `way` | string | at most 32 characters | The way of the decision about the disks: `erase` or `disks`. |
+| `decision` | string | 64 hexadecimal digits | The hash of the decision about the disks. |
+| `by` | string | at most 256 characters | Who asked for the install. |
+| `startedAt` | time | | When the installer was started. |
+| `finishedAt` | time | | When the install ended. |
+| `state` | string | required; `Running`, `Succeeded` or `Failed` | How it stands. `Succeeded` once the new system answered, also where the operation was cancelled or ran out of time while it looked at the disks afterwards. |
+| `message` | string | at most 1024 characters | How it ended: the operation's message, or, for an install whose operation did not end `Succeeded` after the new system answered, that it is installed and why nobody looked at its disks afterwards. |
+
 ### HistoryEntry
 
 One entry of `status.history`. The sync worker and the host controller
@@ -562,9 +588,9 @@ run of them keeps its first entry, even when the message changes;
 | `phase` | string | The phase after it: `Phase`, `Listed` and `Restored` entries. |
 | `action` | string | The operation's action: `Operation` entries. At most 32 characters. |
 | `state` | string | How the operation ended, `Succeeded` or `Failed`: `Operation` entries. At most 32 characters. |
-| `operationID` | string | The operation request's ID: `Operation` entries. At most 64 characters. |
+| `operationID` | string | The operation request's ID: `Operation` and `Installed` entries. At most 64 characters. |
 | `by` | string | Who asked for the operation, or who archived the host. At most 256 characters. |
-| `message` | string | The operation's message (its first 512 bytes), or the reason the host was archived. At most 1024 characters. |
+| `message` | string | The operation's message (its first 512 bytes), the reason the host was archived, or what an install installed. At most 1024 characters. |
 
 | Type | Written by | When |
 |---|---|---|
@@ -579,6 +605,7 @@ run of them keeps its first entry, even when the message changes;
 | `DisksChanged` | the host controller | a look found something the decision does not cover; `message` says what, in ump's words. Once for each difference under a decision: a look that finds it again, after one that did not, adds none |
 | `DisksRunOut` | the host controller | the decision became older than 30 days |
 | `DisksDecisionRemoved` | the host controller | the decision was taken back, or a release with `disks` `ask` took it away |
+| `Installed` | the host controller | an install went through; `by` is who asked, `message` the system, the hostname, the profile and the new system's host key (`Debian GNU/Linux 13 as web-01.example.com, profile published/debian-13; host key SHA256:…`) |
 
 "Either" is whichever controller writes the host's status first after
 the change.
@@ -718,7 +745,7 @@ A DetailField:
 | Field | Type | Validation | Description |
 |---|---|---|---|
 | `id` | string | required | The operation request's ID. |
-| `action` | string | required | `refresh`, `inspect`, `acquire`, `acquire-rescue`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset`, `set-rdns`, `hold` or `release`. |
+| `action` | string | required | `refresh`, `inspect`, `acquire`, `acquire-rescue`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset`, `set-rdns`, `install`, `hold` or `release`. |
 | `state` | string | required; `Pending`, `Running`, `Succeeded` or `Failed` | Where the operation is. `Pending`: not started, or put back: it waits while the account is paused (but a `hold` or a `release` runs, and an `acquire` meshi asked for by itself ends, `skipped: the account is paused`), and a `refresh`, power or `set-rdns` operation that hit the provider's rate limit (or an `acquire` that had to ask the provider for the hardware) runs again 5 minutes later; the message says which. `Running`: running; an operation of several steps stays `Running` from its first step to its end, between its steps, while a step waits (also for the rate limit) and through its cleanup. `Succeeded`, `Failed`: done; `Failed` also for a request that was cancelled (`cancelled: ...`) or interrupted (`interrupted: ...`, see [the operation annotation](#meshizhurkodeoperation)), and for an operation of several steps that cleaned up. |
 | `message` | string | | What happened; the error when it failed. |
 | `requestedBy` | string | | Who asked: the name of the person or token that asked through the API (`user:alice`, `user:github-octocat`, `token:admin`, `proxy:alice@example.com` in auth mode `none` behind a proxy that names people, `anonymous` without one), `meshi` for the requests meshi makes by itself, or the note of a request written with kubectl. Hosts operated before this version show the role alone (`admin`). |
@@ -734,11 +761,16 @@ A DetailField:
 | `progress` | string | at most 1024 characters | An operation of several steps only: the last progress line a step wrote, or why a step waits; never a secret. Emptied when the operation ends: `message` says how it ended. |
 | `cleanup` | [OperationCleanup](#operationcleanup) | | An operation of several steps only: its cleanup, once its forward steps ended without success. |
 
-`acquire-rescue` is the one action of several steps: `check`,
-`enter-rescue`, `collect`, `leave-rescue` and `boot-back`, with the
-cleanup steps `leave-rescue` and `boot-back`
-([hosts](hosts.md#acquiring-through-the-rescue-system)). Every other
-action has one step, and no step fields.
+`acquire-rescue` and `install` are the actions of several steps.
+`acquire-rescue` has `check`, `enter-rescue`, `collect`, `leave-rescue`
+and `boot-back`, with the cleanup steps `leave-rescue` and `boot-back`
+([hosts](hosts.md#acquiring-through-the-rescue-system)). `install` has
+`hold`, `check`, `look`, `enter-provider-rescue`, `load-image`,
+`wait-image`, `check-disks`, `take-decision`, `run-installer`,
+`boot-from-disks`, `reboot`, `verify` and `look-after`, with the cleanup
+steps `leave-rescue`, `boot-back` and `restore-hold`, and a deadline of
+90 minutes ([hosts](hosts.md#installing-an-operating-system)). Every
+other action has one step, and no step fields.
 
 #### OperationCleanup
 
@@ -756,7 +788,7 @@ writes it too.
 
 | Field | Type | Description |
 |---|---|---|
-| `hostKey` | string | The SHA256 fingerprint of the SSH host key the first inspection saw (`SHA256:...`; of a host certificate, the certificate's key, so a renewed certificate is the same server). Later inspections refuse a server that answers with another key. It is the key of the server's own system; an `acquire-rescue` tells that system from the rescue system by it, and does not change it. Hosts recorded before meshi pinned a certificate by its key get one `HostKeyMismatch`; clear the field once ([how](accounts.md#host-keys)). |
+| `hostKey` | string | The SHA256 fingerprint of the SSH host key the first inspection saw (`SHA256:...`; of a host certificate, the certificate's key, so a renewed certificate is the same server). Later inspections refuse a server that answers with another key. It is the key of the server's own system; an `acquire-rescue` tells that system from the rescue system by it, and does not change it. An `install` sets it to the new system's key, which its installer reported (of its keys, the one a login is shown: ECDSA where there is one), or clears it where the installer reported none: the next inspection then trusts the first key it is shown. Hosts recorded before meshi pinned a certificate by its key get one `HostKeyMismatch`; clear the field once ([how](accounts.md#host-keys)). |
 | `lastInspected` | time | When an inspection or an acquisition's login last went through. |
 | `lastError` | string | The error of the last inspection or acquisition's login; empty when it went through. |
 
@@ -942,7 +974,7 @@ status:
 
 | Field | Type | Description |
 |---|---|---|
-| `decision` | [DiskDecision](#diskdecision) | What may happen to the disks; absent while nobody decided. The API writes it for a person with the right to install; meshi never writes one by itself. |
+| `decision` | [DiskDecision](#diskdecision) | What may happen to the disks; absent while nobody decided. The API writes it for a person with the right to install. meshi writes one by itself only for an install that a person asked for on a server whose disks look empty (blank disks only, `source` `Person`, `by` who asked), and takes away the one an install used once it looked at the new system. |
 
 #### DiskDecision
 
@@ -964,7 +996,7 @@ loss of anything ([security](security.md#deciding-about-the-disks)).
 | `at` | time | required | When. |
 | `expires` | time | | When it runs out: 30 days after `at` where something known is lost (ump's `Loses`); absent otherwise. |
 | `note` | string | at most 256 characters, no control characters | Why, in the words of whoever decided. Everybody who reads the inventory reads it. |
-| `usedBy` | string | at most 64 characters | The operation that began to write to the disks with it. meshi writes none yet. |
+| `usedBy` | string | at most 64 characters | The install that took the decision to write to the disks with it ([installing an operating system](hosts.md#installing-an-operating-system)). While that install runs, the API neither changes the decision nor takes it back; after an install that failed while writing, a retry counts it again. The host controller writes it. |
 
 ### MeshiHostDisks status
 
@@ -972,6 +1004,8 @@ loss of anything ([security](security.md#deciding-about-the-disks)).
 |---|---|---|
 | `survey` | [DiskSurvey](#disksurvey) | What the last look found that went through. A look that failed leaves it, unless the hardware it read beside it is another machine's: then it is taken away. |
 | `lastCheck` | [DiskCheck](#diskcheck) | The last look compared with the decision, or, without one, with the look before it. |
+| `written` | [DisksWritten](#diskswritten) | What the install that took the decision may write to, as ump found it in its rescue system: what a retry of a half-written install counts as its own. It goes with the decision once the install looked afterwards, and with an install that ended before its installer began. |
+| `afterwards` | [DisksAfterwards](#disksafterwards) | The last look after an install: whether what was to stay is there. |
 
 #### DiskSurvey
 
@@ -995,6 +1029,35 @@ loss of anything ([security](security.md#deciding-about-the-disks)).
 | `survey` | string | 64 hexadecimal digits | The hash of the look's survey. |
 | `differences` | list of strings | at most 32, of at most 256 characters | What the decision does not cover, in ump's words (`data/mail (40 GB) is new. It would be lost`). |
 
+#### DisksWritten
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `operationID` | string | required; at most 64 characters | The install. |
+| `at` | time | required | When it took the decision. |
+| `disks` | list of [WrittenDisk](#writtendisk) | required; at most 64 | The disks it writes to. |
+| `tables` | list of strings | at most 64, of at most 36 characters | The GUIDs of the partition tables it makes. |
+
+#### WrittenDisk
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `key` | string | required; at most 64 characters | The disk's key in the look the decision was made from: of the disk there with an identity in common, else of the only one of the same size and use; empty where neither tells. |
+| `ids` | list of objects | at most 16 | Its identities, each a `kind` (at most 32 characters) and a `value` (at most 256): serial numbers, WWIDs, as ump names them. |
+| `table` | string | at most 36 characters | The GUID of its partition table before. |
+| `model` | string | at most 256 characters | The disk's model. |
+| `size` | integer (int64) | required | Its size in bytes. |
+| `use` | string | required; at most 16 characters | `system` or `erase`. |
+
+#### DisksAfterwards
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `operationID` | string | required; at most 64 characters | The install. |
+| `at` | time | required | When. |
+| `result` | string | required; `Passed`, `Failed` or `NotLooked` | Everything that was to stay is there; something is not there, or not mounted; nobody could look. |
+| `missing` | list of strings | at most 32, of at most 256 characters | What was to stay and is not there, in ump's words. |
+
 ### MeshiHostDisks printer columns
 
 | Column | Field | Shown |
@@ -1009,7 +1072,7 @@ loss of anything ([security](security.md#deciding-about-the-disks)).
 
 An OS profile of your own: what a server becomes when its system is
 installed ([OS profiles](profiles.md)). meshi checks it and installs
-none yet. The object's name is the profile's name. The profiles ump
+it with the action `install`. The object's name is the profile's name. The profiles ump
 publishes are not objects.
 
 ```yaml
@@ -1642,16 +1705,17 @@ request in JSON:
 {"id": "0a9e7c41d2b35f68", "action": "set-rdns", "requestedBy": "user:alice", "requestedAt": "2026-12-12T10:05:00Z", "params": {"ip": "192.0.2.17", "name": "mail.example.com"}}
 {"id": "5d2b8f60c3a94e17", "action": "accept", "requestedBy": "user:alice", "requestedAt": "2026-12-12T10:07:00Z", "params": {"note": "hardware RAID, both drives are there"}}
 {"id": "c41b7e90f2d85a36", "action": "hold", "requestedBy": "user:bob", "requestedAt": "2026-12-17T10:00:00Z", "params": {"note": "runs the old shop"}}
+{"id": "8e3f19a2c7b04d65", "action": "install", "requestedBy": "user:anna", "requestedAt": "2026-12-20T10:00:00Z", "params": {"profile": "debian-13", "hostname": "web-01.example.com", "decision": "5a0c4e4bb7a1e0f1c1f3b0a9d6c2e8f7a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d9"}}
 ```
 
 | Field | Type | Validation | Description |
 |---|---|---|---|
 | `id` | string | required, not empty | Identifies the request; a new request needs a new ID. The API uses 16 random hexadecimal digits. |
-| `action` | string | required; `refresh`, `inspect`, `acquire`, `acquire-rescue`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset`, `set-rdns`, `hold` or `release` | The operation. |
+| `action` | string | required; `refresh`, `inspect`, `acquire`, `acquire-rescue`, `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset`, `set-rdns`, `install`, `hold` or `release` | The operation. |
 | `requestedBy` | string | | Who asked. |
 | `requestedAt` | time | RFC 3339 when given | When. |
 | `force` | boolean | | Lets a power action through on a `Claimed` host. |
-| `params` | map of strings | at most 16; names of a lower-case letter, then letters and digits, at most 32 characters; values of at most 256 bytes of text without control characters; only those the action takes | The action's parameters. `set-rdns` takes `ip`, one of the host's public addresses, and `name`, a fully qualified host name (one trailing dot is dropped), or `""` to remove the entry; both are required. `accept` takes `note`, required: why the host is taken as it is, 1 to 256 bytes, spaces around it dropped. `hold` takes the same `note`, why the server is left alone, and it may be left out. `release` takes `disks`, what happens to the decision about the disks: `ask` (the default) takes it back, `free` writes one that frees them for others. `inspect` takes `folders`, `"true"`, which measures the largest folders on each system's root and needs `hosts.install` in the API. No other action takes any. Never a secret: anyone who reads the host reads them, and the API records them in its audit log and log. A meshi older than this field ignores it. |
+| `params` | map of strings | at most 16; names of a lower-case letter, then letters and digits, at most 32 characters; values of at most 256 bytes of text without control characters; only those the action takes | The action's parameters. `set-rdns` takes `ip`, one of the host's public addresses, and `name`, a fully qualified host name (one trailing dot is dropped), or `""` to remove the entry; both are required. `accept` takes `note`, required: why the host is taken as it is, 1 to 256 bytes, spaces around it dropped. `hold` takes the same `note`, why the server is left alone, and it may be left out. `release` takes `disks`, what happens to the decision about the disks: `ask` (the default) takes it back, `free` writes one that frees them for others. `inspect` takes `folders`, `"true"`, which measures the largest folders on each system's root and needs `hosts.install` in the API. `install` takes `profile`, required, the name of an OS profile (a DNS subdomain name); `profileSource`, `published` (the default) or `own`, a `MeshiOSProfile` in the host's namespace; `hostname`, required, the new system's (lower-case letters, digits and hyphens, labels of at most 63 characters joined by dots, at most 253 in all); and `decision`, the hash of the decision about the disks that the person saw (64 lower-case hexadecimal digits), left out only for a server whose disks look empty and that nobody decided about. No other action takes any. Never a secret: anyone who reads the host reads them, and the API records them in its audit log and log. A meshi older than this field ignores it. |
 
 The actions, what each needs and whether it runs again after an
 interruption:
@@ -1666,6 +1730,7 @@ interruption:
 | `power-on`, `power-off`, `power-off-hard` | `hosts.operate` | `power` | | yes |
 | `reboot`, `reset` | `hosts.operate` | `power` | | no |
 | `set-rdns` | `hosts.operate` and `hosts.update` | `rdns` | `ip`, `name` | yes |
+| `install` | `hosts.operate` and `hosts.install` | `rescue` and `power` | `profile`, `hostname`; `profileSource`, `decision`, optional | at the step it was at |
 | `hold` | `hosts.operate` and `hosts.update` | | `note`, optional | yes |
 | `release` | `hosts.operate` and `hosts.install` | | `disks`, optional | yes |
 
@@ -1677,15 +1742,25 @@ paused or after it is gone, and on a `Missing` host.
 The permissions are the API's. A request written with kubectl bypasses
 meshi's authorization: whoever may patch the host in Kubernetes may ask
 for any action. It skips the host's name too, which the API asks for
-with an `acquire-rescue` and with a `release` with `disks=free` where
-something known is lost (`confirm`, which is not part of the
-annotation): such a release frees the disks without it. The host controller checks the action, its parameters, the
+with an `acquire-rescue`, an `install` and a `release` with
+`disks=free` where something known is lost (`confirm`, which is not part
+of the annotation): such a release frees the disks without it, and such
+an install writes without it, within what the decision about the disks
+allows. The host controller checks the action, its parameters, the
 address of a `set-rdns`, whether an `accept` has anything to accept,
 whether a host can be left alone, the capabilities, and for an
 `acquire-rescue` that the host is listed, not claimed and not left
 alone, whatever `force` says, that the account has an SSH key (on
 Hetzner Cloud also `passwordToNewHostKey`), and that the host has an
-IPv4 address.
+IPv4 address. For an `install` it checks the same, the profile, the
+decision about the disks against the request's `decision`, and the disks
+against the decision twice, the second time right before the first
+write; none of that can be skipped. The one exception: while the
+decision is marked as used by an install that ended, the disks that the
+`MeshiHostDisks`' `status.written` names count as that install's
+half-written leftovers and are not compared, and whoever may patch
+`meshihostdisks/status` can write that field
+([security](security.md#what-rights-on-meshis-objects-mean)).
 
 The host controller runs the request, records it in
 `status.lastOperation` and removes the annotation. Until the controller
@@ -1704,8 +1779,8 @@ annotation stays. If meshi stops while an operation runs (a rolling
 upgrade, a lost leader lease, a crash), or cannot record how it went,
 the annotation stays too, and the request is taken up again: `refresh`,
 `inspect`, `acquire`, `accept`, `power-on`, `power-off`,
-`power-off-hard`, `set-rdns`, `hold` and `release` run again; an `acquire-rescue` goes on
-at the step it was at; every
+`power-off-hard`, `set-rdns`, `hold` and `release` run again; an
+`acquire-rescue` or `install` goes on at the step it was at; every
 other action is not sent again. A `reboot`
 or `reset`, which may already
 have reached the provider, ends `Failed` with `interrupted: meshi
@@ -2068,6 +2143,7 @@ meshi is the server.
 | `--max-automatic-operations-per-account` | `2` | hosts of an account meshi acquires by itself at once; at least `1` ([acquisition](accounts.md#acquisition)) |
 | `--acquisition-for-new-accounts` | `true` | accounts created through the API or in the UI that do not say have their hosts acquired before they are `Available` |
 | `--ump-storage` | `https://ump.zhurko.de/dl` | the base URL of ump's storage, where meshi reads the published [OS profiles](profiles.md#the-storage) and the entries profiles name: `http` or `https`, with a host, and without an `@` (a user or a password), `?` or `#`. meshi starts without it; it is read at the first use: a look at the published profiles, or the check of a profile of your own |
+| `--ump-rescue-version` | `2026.12.16` | the version of ump's rescue image an [install](hosts.md#installing-an-operating-system) loads from that storage: letters, digits, dots, hyphens and underscores, at most 64. Its installer must run detached (its manifest lists `install-run`); an image without that is refused before anything is written |
 | `--auth-mode` | `token` | `token`, or `none` (every request is an admin's; only behind an authenticating proxy) |
 | `--tokens-dir` | `/etc/meshi/tokens`; with `--database` the directory `tokens` beside the database | the directory of the shared token files `admin` and `viewer` (auth mode `token`); empty with `--auth-config`: no shared tokens. With `--database` the first start makes both files, unless this flag, `--auth-config` or `--auth-mode none` is given |
 | `--auth-config` | none | the path of [`auth.yaml`](#authyaml); none: shared tokens only. A directory is refused; a missing file means shared tokens only until it appears |
@@ -2227,7 +2303,10 @@ For an operation of several steps, `details.step` is the step it ended
 at and `details.cleanup` how its cleanup went: `none` (it succeeded),
 `done`, `did not finish at <step>`, `did not start` (the action's
 cleanup named steps it does not have, or too many) or `unknown action`
-(the action no longer runs in steps, as after a downgrade).
+(the action no longer runs in steps, as after a downgrade). An `install`
+that reached the decision about the disks adds `decision` (its hash),
+`way`, and how many things it loses (`lost`) and how much they hold
+(`lostUsed`, bytes).
 
 ## Metrics
 

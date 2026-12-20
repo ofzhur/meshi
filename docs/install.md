@@ -78,7 +78,8 @@ what it renders and why.
   (`robot-ws.your-server.de`, `api.hetzner.cloud`) and to ump's storage
   (`ump.zhurko.de`, or what `ump.storage` names) for the published [OS
   profiles](profiles.md), and SSH to your servers if you use [hardware
-  inspection](accounts.md).
+  inspection](accounts.md) or [install](hosts.md#installing-an-operating-system)
+  on them. Servers that are installed fetch from the storage themselves.
 - Nodes for `linux/amd64` or `linux/arm64`.
 
 ## Install with Helm
@@ -155,6 +156,7 @@ identity provider or as local users with two-factor authentication, see
 | `acquisition.enabledForNewAccounts` | `true` | Accounts added in the UI or through the API have meshi log in to each server and check it before its host is `Available`, unless they say otherwise ([acquisition](accounts.md#acquisition)). |
 | `maxAutomaticOperationsPerAccount` | `2` | Hosts of an account meshi acquires by itself at once. |
 | `ump.storage` | ump's own, `https://ump.zhurko.de/dl` | Where meshi reads the published OS profiles: a mirror of ump's storage, for example ([OS profiles](profiles.md#the-storage)). |
+| `ump.rescueVersion` | the version this meshi was built with | The version of ump's rescue image an [install](hosts.md#installing-an-operating-system) loads from that storage; its installer must run detached. |
 | `api.auth.mode` | `token` | `none` only behind an authenticating proxy ([below](#behind-an-authenticating-proxy)); the chart then wants `networkPolicy.apiFrom` or `api.auth.allowUnrestrictedNone`. |
 | `api.auth.existingSecret` | | Your own Secret with the keys `admin` and `viewer`, instead of the chart's. Needed where the chart is rendered without the cluster (`helm template`, Argo CD). |
 | `api.auth.publicURL` | | meshi's address in people's browsers; turns on sign-in sessions, identity providers and local users ([below](#production-sign-in-for-people)). |
@@ -658,6 +660,26 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
       | "\(.metadata.namespace)/\(.metadata.name)"'
   $ kubectl get mdisks -A -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,DECIDED:.spec.decision.at,BY:.spec.decision.by,FREE:.spec.decision.free'
   ```
+- **OS installs and `helm rollback`**: the release with
+  [installs](hosts.md#installing-an-operating-system) added the action
+  `install`, `status.installs` to MeshiHost, and `status.written` and
+  `status.afterwards` to MeshiHostDisks. A release before it does not
+  know the action: an install that is under way when you roll back ends
+  `Failed` without its cleanup, and the server may stay in a rescue
+  system, its rescue system armed, with disks that may be half-written.
+  So let installs end, or cancel them and wait for their cleanup, before
+  you roll back. This lists them:
+
+  ```console
+  $ kubectl get mhost -A -o json | jq -r '.items[]
+      | select(.status.lastOperation.action == "install" and .status.lastOperation.state == "Running")
+      | "\(.metadata.namespace)/\(.metadata.name)"'
+  ```
+
+  The older CRDs drop the three fields at the next write. The hosts an
+  install held stay held, with the reason `Install`, as the older release
+  knows holds; logins to installed servers then use the account's port,
+  user and password again, which those servers do not take.
 - **clusterctl**: `clusterctl upgrade apply` brings the CRDs of the new
   version with it ([clusterctl](#clusterctl)).
 
@@ -1433,6 +1455,15 @@ gate (`status.disks.gate`). They do not come back with the next update:
 the decisions are to be made again, and the hosts that waited for one
 stay `Available`. Leave those hosts alone (`hold`) before you go back,
 and decide about their disks again after the update.
+
+Let installs end, or cancel them and wait for their cleanup, before you
+go back: v0.1.0-rc.2 does not know the action, ends an install under
+way `Failed` without its cleanup, and may leave the server in a rescue
+system with disks that may be half-written. It drops the installs
+(`status.installs`), and what an install writes to and found afterwards
+(`status.written`, `status.afterwards`). The hosts an install held stay
+held, and its logins to the servers meshi installed use the account's
+port, user and password again, which those servers do not take.
 
 When the older meshi refuses the database, restore the backup from before
 the update with it, as above. What has changed since then is lost: new

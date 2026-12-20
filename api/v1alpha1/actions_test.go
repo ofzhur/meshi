@@ -29,7 +29,7 @@ func TestActionTable(t *testing.T) {
 		if IsPowerAction(a) && !reflect.DeepEqual(info.Capabilities, []string{CapabilityPower}) {
 			t.Errorf("power action %s needs the capabilities %q", a, info.Capabilities)
 		}
-		if asks := a == ActionAcquireRescue; info.Confirm != asks || info.Unclaimed != asks {
+		if asks := a == ActionAcquireRescue || a == ActionInstall; info.Confirm != asks || info.Unclaimed != asks {
 			t.Errorf("%s: confirm %v, unclaimed %v", a, info.Confirm, info.Unclaimed)
 		}
 	}
@@ -148,8 +148,8 @@ func TestActionSteps(t *testing.T) {
 		if err := info.Check(); err != nil {
 			t.Errorf("%s: %v", a, err)
 		}
-		if a == ActionAcquireRescue {
-			continue // TestAcquireRescueAction
+		if a == ActionAcquireRescue || a == ActionInstall {
+			continue // TestAcquireRescueAction, TestInstallAction
 		}
 		want := 10 * time.Minute
 		switch a {

@@ -180,6 +180,7 @@ grep -A1 -x '  acquisition:' "$work/robot-main.yaml" | has '    enabled: true' -
 	fail "full: want robot-main's acquisition enabled"
 args "$work/full.yaml" >"$work/args"
 has '--ump-storage=https://storage.example.com/ump/dl' "$work/args" || fail "full: want --ump-storage with ump.storage"
+has '--ump-rescue-version=2026.12.16' "$work/args" || fail "full: want --ump-rescue-version with ump.rescueVersion"
 has "$want_hosts,meshi.example.com" "$work/args" || fail "full: want the Ingress host in --allowed-hosts"
 has '--multi-namespace' "$work/args" || fail "full: want --multi-namespace (multiNamespace)"
 has '--max-automatic-operations-per-account=3' "$work/args" || fail "full: want --max-automatic-operations-per-account=3"
@@ -312,6 +313,8 @@ refuse "/ump/storage" --set ump.storage=ftp://storage.example.com
 refuse "/ump/storage" --set ump.storage=https://ops@storage.example.com/dl
 refuse "/ump/storage" --set 'ump.storage=https://ops:12345/x@storage.example.com/dl'
 refuse "/ump/storage" --set 'ump.storage=https://storage.example.com/dl?a=b'
+refuse "/ump/rescueVersion" --set 'ump.rescueVersion=2026/12/16'
+refuse "/ump/rescueVersion" --set 'ump.rescueVersion=..'
 refuse "api.auth.mode none makes every request to meshi's API port an admin's" --set api.auth.mode=none
 refuse "api.auth.mode none makes every request to meshi's API port an admin's" --set api.auth.mode=none --set networkPolicy.enabled=true
 refuse "api.auth.mode none makes every request to meshi's API port an admin's" --set api.auth.mode=none \
@@ -430,6 +433,6 @@ if args "$work/out.yaml" | grep -q -- '--acquisition-for-new-accounts\|--max-aut
 fi
 # What helm upgrade --reuse-values renders after a release without ump.
 render "values of a release before OS profiles" --set ump=null
-if grep -q -- '--ump-storage' <(args "$work/out.yaml"); then fail "ump=null: want no --ump-storage"; fi
+if grep -q -- '--ump-storage\|--ump-rescue-version' <(args "$work/out.yaml"); then fail "ump=null: want no --ump-storage, no --ump-rescue-version"; fi
 
 echo "chart-check: ok"

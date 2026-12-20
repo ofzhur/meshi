@@ -251,6 +251,8 @@ func (r *HostReconciler) runForwardStep(ctx context.Context, h *v1alpha1.MeshiHo
 		return end(v1alpha1.CleanupTimedOut, "%s of %s did not finish within %s: %v", step, action, limit, out.err)
 	case out.err != nil && refusedForRateLimit(out.err):
 		return r.stepRateLimited(ctx, s)
+	case out.err != nil && worded(out.err) != "":
+		return end(v1alpha1.CleanupFailed, "%s", worded(out.err))
 	case out.err != nil:
 		return end(v1alpha1.CleanupFailed, "%s of %s failed: %v", step, action, out.err)
 	case out.after > 0:
@@ -279,6 +281,16 @@ func refusedForRateLimit(err error) bool {
 func isCheckpointError(err error) bool {
 	var ce *checkpointError
 	return errors.As(err, &ce)
+}
+
+// worded is the whole message of a step's error that says it all itself
+// (endMessage); "" for another error.
+func worded(err error) string {
+	var em *endMessage
+	if errors.As(err, &em) {
+		return em.text
+	}
+	return ""
 }
 
 // maxForwardMessage is the longest message of why the forward steps of an
@@ -552,6 +564,18 @@ func (r *HostReconciler) finishSteps(ctx context.Context, h *v1alpha1.MeshiHost,
 		}
 	}
 	now := metav1.NewTime(r.now())
+	ends := stepsTable[op0.Action].ends
+	var details map[string]string
+	if ends != nil {
+		if note := ends.note; note != nil && state == v1alpha1.OperationFailed {
+			if n := note(op0); n != "" {
+				msg += "; " + n
+			}
+		}
+		if ends.audit != nil {
+			details = ends.audit(op0)
+		}
+	}
 	msg = truncate(msg, 4096)
 	var change phaseChange
 	var ended *v1alpha1.OperationStatus
@@ -566,6 +590,9 @@ func (r *HostReconciler) finishSteps(ctx context.Context, h *v1alpha1.MeshiHost,
 		}
 		op := h.Status.LastOperation
 		op.State, op.Message, op.FinishedAt = state, msg, now.DeepCopy()
+		if ends != nil && ends.record != nil {
+			ends.record(h, op, now.Time)
+		}
 		// the progress line told where it was going; the message says how
 		// it ended
 		op.StepStartedAt, op.Checkpoint, op.Progress = nil, "", ""
@@ -602,7 +629,7 @@ func (r *HostReconciler) finishSteps(ctx context.Context, h *v1alpha1.MeshiHost,
 		r.event(h, nil, corev1.EventTypeWarning, EventOperationFailed, ended.Action, "%s failed: %s", ended.Action, msg)
 	}
 	if recorded {
-		r.auditOperation(ctx, h, ended, cleanup)
+		r.auditOperation(ctx, h, ended, cleanup, details)
 	}
 	if done != nil {
 		if err := r.labelArch(ctx, h, done.arch); err != nil {
@@ -632,8 +659,8 @@ func requestOf(op *v1alpha1.OperationStatus) *v1alpha1.OperationRequest {
 // its history entry: operation.succeeded, operation.failed or
 // operation.cancelled, by meshi's host controller (a kubectl request's
 // requestedBy is whatever was written). cleanup says how the cleanup of
-// an operation of several steps went.
-func (r *HostReconciler) auditOperation(ctx context.Context, h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus, cleanup string) {
+// an operation of several steps went; extra are details its action adds.
+func (r *HostReconciler) auditOperation(ctx context.Context, h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus, cleanup string, extra map[string]string) {
 	event, outcome := audit.OperationFailed, audit.Failure
 	switch {
 	case op.State == v1alpha1.OperationSucceeded:
@@ -657,6 +684,11 @@ func (r *HostReconciler) auditOperation(ctx context.Context, h *v1alpha1.MeshiHo
 		details["cleanup"] = cleanup
 		if cleanup == "" {
 			details["cleanup"] = "none"
+		}
+	}
+	for k, v := range extra {
+		if _, ok := details[k]; !ok {
+			details[k] = v
 		}
 	}
 	r.Options.Audit.Record(ctx, audit.Event{

@@ -102,6 +102,8 @@ func TestHoldActions(t *testing.T) {
 			"an operation is under way on worker-1: cancel it or wait for it (reboot, asked for by bob)"},
 		{"hold, held", "s-alice", robotAccount(), robotHost("1", inUse), hold, http.StatusConflict, "bob left worker-1 alone on 12 Dec: it is in use"},
 		{"hold, held after an install", "s-alice", robotAccount(), robotHost("1", installed), hold, http.StatusConflict, "worker-1 is held after an install by bob"},
+		{"hold, an install under way", "s-alice", robotAccount(), robotHost("1", installed, running(v1alpha1.ActionInstall, v1alpha1.StepRunInstaller)), hold, http.StatusConflict,
+			"an operation is under way on worker-1: cancel it or wait for it (install, asked for by alice)"},
 		{"hold, a long note", "s-alice", robotAccount(), robotHost("1"), note(strings.Repeat("n", 257)), http.StatusUnprocessableEntity, "params.note: is longer than 256 bytes"},
 		{"hold, a note with a control character", "s-alice", robotAccount(), robotHost("1"), note("two\nlines"), http.StatusUnprocessableEntity, "params.note: must be text without control characters"},
 		{"hold, another parameter", "s-alice", robotAccount(), robotHost("1"), map[string]any{"action": "hold", "params": map[string]string{"reason": "Install"}}, http.StatusUnprocessableEntity, "hold takes no parameter reason (it takes note)"},
@@ -110,6 +112,8 @@ func TestHoldActions(t *testing.T) {
 
 		{"release", "s-alice", robotAccount(), robotHost("1", inUse), release, http.StatusAccepted, ""},
 		{"release, after an install", "s-alice", robotAccount(), robotHost("1", installed), release, http.StatusAccepted, ""},
+		{"release, an install under way", "s-alice", robotAccount(), robotHost("1", installed, running(v1alpha1.ActionInstall, v1alpha1.StepRunInstaller)), release, http.StatusConflict,
+			"an operation is under way on worker-1: cancel it or wait for it (install, asked for by alice)"},
 		{"release, set with kubectl", "s-alice", robotAccount(), robotHost("1", func(h *v1alpha1.MeshiHost) { h.Spec.Hold = &v1alpha1.HostHold{Reason: "InUse"} }), release, http.StatusAccepted, ""},
 		{"release, Missing", "s-alice", robotAccount(), robotHost("1", missing, inUse), release, http.StatusAccepted, ""},
 		{"release, a paused account", "s-alice", paused, robotHost("1", inUse), release, http.StatusAccepted, ""},

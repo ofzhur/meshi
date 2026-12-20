@@ -771,7 +771,9 @@ paths:
         claimed by …: what is on it is the cluster's'), one that somebody
         left alone ('bob left ax41-05 alone on 17 Dec: it is in use.
         Release it first'), one with an operation under way ('an operation
-        is under way on ax41-05: cancel it first'), one that nobody looked
+        is under way on ax41-05: cancel it first'; an install allows it
+        until it took the decision, and then answers 'an installation is
+        under way on ax41-05: cancel it first'), one that nobody looked
         at for a decision from a look ('nobody has looked at the disks of
         ax41-05: look at it first, or decide without looking'), and when
         what is stored changed since the plan: 'ax41-05 was looked at again
@@ -822,8 +824,9 @@ paths:
         Removes `spec.decision` of the host's MeshiHostDisks: the server
         waits for a decision again. `resourceVersion` is that of what the
         person saw (`GET .../disks`); 409 when the decision changed since,
-        on an archived or claimed host and while an operation is under way;
-        404 when nobody decided. The audit log has
+        on an archived or claimed host and while an operation is under way
+        (an install allows it until it took the decision: it then ends with
+        nothing written); 404 when nobody decided. The audit log has
         `disks.decision-removed`.
       x-meshi-permission: hosts.update
       security:
@@ -872,14 +875,36 @@ paths:
         controller records it; its `requestedBy` is the caller's principal
         (`user:alice`, `token:admin`). Needs `hosts.operate` for every
         action, `set-rdns`, `accept`, `acquire-rescue` and `hold` also
-        `hosts.update`, `release` also `hosts.install`, and with `force`
-        also `hosts.force` (403 otherwise).
+        `hosts.update`, `install` and `release` also `hosts.install`, and
+        with `force` also `hosts.force` (403 otherwise).
 
         `acquire-rescue` restarts the server, hard, into the provider's
         rescue system and from its disks again afterwards: the request must
         name the host in `confirm`, else it is refused with 422. It never
         runs on a claimed host or on one that somebody left alone, whatever
         `force` says (409).
+
+        `install` installs an operating system on the server: it writes
+        the disks that the decision about them names (`decision`, its
+        hash), or, without one, only a server whose disks look empty. The
+        request must name the host in `confirm` (422). Before anything is
+        written, and without asking the ISP or the server, it is refused
+        with 409 on a claimed host, whatever `force` says, on a host that
+        somebody left alone ('bob left ax41-05 alone on 17 Dec: it is in
+        use. Release it first'), on a `Missing` host, on a `Pending` one
+        but for its disks ('acquire or accept it first', 'its details are
+        not read yet: refresh it first'), on a server with something on its
+        disks that nobody decided about ('ax41-05 has data, and nobody
+        decided what happens to it'), when the decision has changed or run
+        out (the message of the condition `DisksFree`), when it is another
+        than `decision` ('anna decided something else about ax41-05 2
+        minutes ago'), and when an installation that runs took it; with 422
+        when the account has no SSH key, when it is of Hetzner Cloud and
+        its `inspection.passwordToNewHostKey` is off, when the host has no
+        IPv4 address, for a profile that is not there, one whose
+        architectures lack the server's, and one that ump's installer does
+        not take (FreeBSD, ZFS layouts, keep-data, no administrator). A
+        held host whose hold is an earlier install's is installed again.
 
         Refused with 409 when the host has a
         request that is not done yet, while it cleans up after an operation
@@ -3758,15 +3783,15 @@ components:
     ActionName:
       type: string
       enum: [refresh, inspect, acquire, acquire-rescue, accept, power-on, power-off, power-off-hard, reboot, reset, set-rdns,
-        hold, release]
+        install, hold, release]
     Action:
       type: object
       required: [action]
       additionalProperties: false
       description: |
-        An action and, for `set-rdns`, `accept`, `hold`, `release` and
-        `inspect`, its parameters. The other actions take none: `params`
-        must then be left out, `null` or `{}`.
+        An action and, for `set-rdns`, `accept`, `install`, `hold`,
+        `release` and `inspect`, its parameters. The other actions take
+        none: `params` must then be left out, `null` or `{}`.
       properties:
         action:
           $ref: "#/components/schemas/ActionName"
@@ -3778,8 +3803,8 @@ components:
           type: string
           description: |
             The host's name (its object's, `robot-main-2345678`), for an
-            action that must be confirmed: `acquire-rescue`, and `release`
-            with `disks` `free` where something known is lost. Missing or
+            action that must be confirmed: `acquire-rescue`, `install`, and
+            `release` with `disks` `free` where something known is lost. Missing or
             another name is refused with 422. The other actions ignore it.
           example: robot-main-2345678
         params:
@@ -3793,6 +3818,7 @@ components:
           anyOf:
             - $ref: "#/components/schemas/SetRDNSParams"
             - $ref: "#/components/schemas/AcceptParams"
+            - $ref: "#/components/schemas/InstallParams"
             - $ref: "#/components/schemas/HoldParams"
             - $ref: "#/components/schemas/ReleaseParams"
             - $ref: "#/components/schemas/InspectParams"
@@ -3849,6 +3875,47 @@ components:
             Why the host is accepted; the host's record, its history and the
             audit log keep it. 1 to 256 bytes, spaces at its ends trimmed.
           example: checked by hand
+    InstallParams:
+      type: object
+      required: [profile, hostname]
+      additionalProperties: false
+      description: |
+        The parameters of `install`, which installs an operating system on
+        the server through ump: meshi holds the host, looks at its disks,
+        restarts the server into the provider's rescue system and from
+        there into ump's, compares the disks with the decision once more
+        right before the first write, installs, starts the new system and
+        looks at its disks again. Needs `hosts.install` and an account
+        whose provider has the `rescue` and `power` capabilities. The host
+        stays `Held` until someone releases it.
+      properties:
+        profile:
+          type: string
+          maxLength: 253
+          description: |
+            The OS profile: a published one, or a MeshiOSProfile in the
+            host's namespace (`profileSource`).
+          example: debian-13
+        profileSource:
+          type: string
+          enum: [published, own]
+          default: published
+          description: Where the profile is.
+        hostname:
+          type: string
+          maxLength: 253
+          description: |
+            The new system's hostname: labels of lower-case letters, digits
+            and hyphens joined by dots, no trailing dot.
+          example: web-01
+        decision:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: |
+            The hash of the decision about the disks that the person saw
+            (`GET .../disks`, `decision.hash`). Left out only for a server
+            whose disks look empty and that nobody decided about: the
+            install then decides itself to write only while they are.
     HoldParams:
       type: object
       additionalProperties: false
@@ -4157,7 +4224,7 @@ components:
           example: "there is something on its disks: decide what happens to it"
     HostDisks:
       type: object
-      required: [host, resourceVersion, survey, reason, decision, lastCheck, condition]
+      required: [host, resourceVersion, survey, reason, decision, lastCheck, written, afterwards, condition]
       properties:
         host:
           type: string
@@ -4185,8 +4252,71 @@ components:
           oneOf:
             - $ref: "#/components/schemas/DiskCheck"
             - type: "null"
+        written:
+          description: |
+            What the install that took the decision may write to: a retry
+            of a half-written install counts it as its own. It goes with the
+            decision once the install looked afterwards; null without one.
+          oneOf:
+            - $ref: "#/components/schemas/DisksWritten"
+            - type: "null"
+        afterwards:
+          description: The last look after an install; null without one.
+          oneOf:
+            - $ref: "#/components/schemas/DisksAfterwards"
+            - type: "null"
         condition:
           $ref: "#/components/schemas/DisksFree"
+    DisksWritten:
+      type: object
+      required: [operationID, at, disks]
+      properties:
+        operationID:
+          type: string
+          description: The install.
+        at:
+          $ref: "#/components/schemas/Time"
+        disks:
+          type: array
+          items:
+            $ref: "#/components/schemas/WrittenDisk"
+    WrittenDisk:
+      type: object
+      required: [key, model, size, use]
+      properties:
+        key:
+          type: string
+          description: >-
+            The disk's key in the look the decision was made from; `""`
+            where meshi cannot tell which disk there it is.
+        model:
+          type: string
+        size:
+          type: integer
+          format: int64
+        use:
+          type: string
+          enum: [system, erase]
+    DisksAfterwards:
+      type: object
+      required: [operationID, at, result, missing]
+      properties:
+        operationID:
+          type: string
+          description: The install.
+        at:
+          $ref: "#/components/schemas/Time"
+        result:
+          type: string
+          enum: [Passed, Failed, NotLooked]
+          description: |
+            `Passed`: everything that was to stay is there; `Failed`:
+            something is not there or not mounted (`missing`); `NotLooked`:
+            nobody could look.
+        missing:
+          type: array
+          items:
+            type: string
     DiskWish:
       type: object
       required: [way]
@@ -4864,9 +4994,11 @@ components:
           pattern: "^[A-Z][A-Za-z]*$"
           maxLength: 32
           description: |
-            `InUse`: a person left the server alone. `Install`: it runs a
-            system that was installed on it outside a cluster; meshi writes
-            none yet. A later release may add one.
+            `InUse`: a person left the server alone; an install is refused.
+            `Install`: an install took it, from its first step on, and the
+            server runs, or is to run, the system it installed; it may be
+            installed again. Later releases may add reasons; any reason
+            holds the host.
           example: InUse
         operationID:
           type: string
@@ -4901,8 +5033,8 @@ components:
           type: string
           description: |
             What happened: Discovered, Phase, Missing, Listed, Operation,
-            Archived or Restored. Later releases add types (Claimed and
-            Released with clusters, Installed with OS installs).
+            Archived, Restored or Installed (an install went through). Later
+            releases add types (Claimed and Released with clusters).
           example: Archived
         phase:
           type: string
@@ -4956,7 +5088,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/Host"
         - type: object
-          required: [details, reverseDNS, inspection, accountCapabilities, inspectionConfigured, acquisitionRecord, accountExists, history]
+          required: [details, reverseDNS, inspection, accountCapabilities, inspectionConfigured, acquisitionRecord, accountExists, history, installs]
           properties:
             details:
               type: array
@@ -4999,6 +5131,71 @@ components:
                 go). Only in the host's detail, not in lists and events.
               items:
                 $ref: "#/components/schemas/HistoryEntry"
+            installs:
+              type: array
+              description: |
+                The installs of an operating system on the host, oldest first,
+                at most 10 (the oldest go; `status.installs`). An install that
+                ended before its installer ran has none.
+              items:
+                $ref: "#/components/schemas/HostInstall"
+    HostInstall:
+      type: object
+      required: [operationID, profile, profileSource, hostname, system, admin, rescueVersion, imageVersion, way, decision, by, startedAt, finishedAt, state, message]
+      description: |
+        One install of an operating system: what meshi installed, with which
+        versions and which decision about the disks, who asked, and how it
+        ended. meshi's record of what it installed, not a credential.
+      properties:
+        operationID:
+          type: string
+        profile:
+          type: string
+          example: debian-13
+        profileSource:
+          type: string
+          enum: [published, own]
+        hostname:
+          type: string
+          example: web-01
+        system:
+          type: string
+          description: What the new system says it is; "" until it answered.
+          example: Debian GNU/Linux 13 (trixie)
+        admin:
+          type: string
+          description: The user meshi logs in as on the new system, with the account's key only.
+          example: ump
+        rescueVersion:
+          type: string
+          description: The version of ump's rescue image the install ran in.
+        imageVersion:
+          type: string
+          description: The version of the OS image the installer wrote.
+        way:
+          type: string
+          description: The way of the decision about the disks.
+          enum: [erase, disks]
+        decision:
+          type: string
+          description: The hash of the decision about the disks.
+        by:
+          type: string
+          description: Who asked for the install.
+        startedAt:
+          description: When the installer was started.
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
+        finishedAt:
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
+        state:
+          type: string
+          enum: [Running, Succeeded, Failed]
+        message:
+          type: string
     HostList:
       type: object
       required: [items, total]
@@ -5379,7 +5576,7 @@ components:
         `description` and `valid` are what meshi's last check found, and
         `checked` says that it was of this YAML. `source` and `name` name the
         profile among the published ones and those of its namespace.
-      required: [source, namespace, name, yaml, os, family, archs, description, valid, checked]
+      required: [source, namespace, name, yaml, os, family, archs, description, valid, checked, installable, reason]
       properties:
         source:
           type: string
@@ -5410,6 +5607,17 @@ components:
         checked:
           type: boolean
           description: meshi has checked this YAML; false for a moment after a write.
+        installable:
+          type: boolean
+          description: |
+            meshi installs the profile, as far as is known without a server:
+            ump's installation check passes with stand-ins for the server and
+            the account's key. While ump's storage cannot be read, nothing is
+            known against it: the install checks it again.
+        reason:
+          type: string
+          description: Why meshi does not install it; "" when it does.
+          example: "not covered by this version of the installation library: FreeBSD (freebsd) installs in two steps, ..."
     OSProfileValid:
       type: object
       description: |
@@ -5463,7 +5671,7 @@ components:
     PublishedProfile:
       type: object
       description: A profile of the storage's catalogue.
-      required: [source, name, os, family, archs, description, offered, problem]
+      required: [source, name, os, family, archs, description, offered, problem, installable, reason]
       properties:
         source:
           type: string
@@ -5487,6 +5695,17 @@ components:
         problem:
           type: string
           description: Why this meshi cannot install it, as far as the catalogue tells; "" when nothing is known.
+        installable:
+          type: boolean
+          description: |
+            meshi installs the profile, as far as is known without a server:
+            ump's installation check passes with stand-ins for the server and
+            the account's key. While ump's storage cannot be read, nothing is
+            known against it: the install checks it again.
+        reason:
+          type: string
+          description: 'Why meshi does not install it, `problem` where there is one; "" when it does.'
+          example: "not covered by this version of the installation library: FreeBSD (freebsd) installs in two steps, ..."
     OSProfileCatalogue:
       type: object
       required: [storage, builtin, fetchedAt, error, profiles]

@@ -336,7 +336,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "storage": { "type": "string", "pattern": "^(https?://[^/?#@\\s]+(/[^?#@\\s]*)?)?$" }
+        "storage": { "type": "string", "pattern": "^(https?://[^/?#@\\s]+(/[^?#@\\s]*)?)?$" },
+        "rescueVersion": { "type": "string", "pattern": "^([A-Za-z0-9._-]{1,64})?$", "not": { "enum": [".", ".."] } }
       }
     },
     "extraArgs": { "type": "array", "items": { "type": "string" } },

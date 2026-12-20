@@ -27,7 +27,7 @@ wait for them:
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
-| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 11 of 16 [parts](#the-parts-in-order) done, the latest of them a person deciding what happens to a server's disks, leaving a server alone, and acquisition through the rescue system, when a person asks for it |
+| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 12 of 16 [parts](#the-parts-in-order) done, the latest of them OS installs on hosts outside any cluster through the API (their UI comes next), a person deciding what happens to a server's disks, and leaving a server alone |
 | [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: meshi runs on SQLite on one machine, as a package with a service, with Docker Compose or as one binary, with commands for what needs `kubectl` elsewhere; in releases from v0.1.0-rc.2 on. PostgreSQL comes next |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
@@ -270,9 +270,11 @@ when a person asks for it, through the rescue system
 ([acquisition](#acquisition-before-available)), the look at what is on
 the disks (there as well), operations of several steps that survive
 restarts (below), OS profiles ([OS profiles](profiles.md)), leaving a
-server alone ([the hold](#os-installs-without-a-cluster)) and a person's
+server alone ([the hold](#os-installs-without-a-cluster)), a person's
 decision about the disks ([what happens to a server's
-disks](hosts.md#what-happens-to-a-servers-disks)) are done; the rest is
+disks](hosts.md#what-happens-to-a-servers-disks)) and OS installs
+through the API ([installing an operating
+system](hosts.md#installing-an-operating-system)) are done; the rest is
 not built yet. Four changes to the inventory:
 
 - a host becomes `Available` only after meshi has examined the server
@@ -284,7 +286,9 @@ not built yet. Four changes to the inventory:
 - SSH with a **user and a password**, besides a key, for that
   examination (done: [SSH with a password](#ssh-with-a-password));
 - **installing an operating system** on a host from the UI or the API,
-  for servers that are to run outside any cluster;
+  for servers that are to run outside any cluster (done through the API
+  and annotations: [OS installs](#os-installs-without-a-cluster); the UI
+  comes next);
 - the **reverse DNS** of a host's addresses, from the UI or the API
   (done: [reverse DNS](#reverse-dns)).
 
@@ -294,7 +298,7 @@ system and installs also change what step 1 promises ([what meshi never
 does by itself](concepts.md#what-meshi-never-does-by-itself)): a rescue
 system means a restart of the server, and an installation erases its
 disks. Those promises are rewritten together with the code, not before;
-for a rescue system a person asks for, they are.
+for a rescue system and an install a person asks for, they are.
 
 ### The parts, in order
 
@@ -314,12 +318,13 @@ for a rescue system a person asks for, they are.
 | Leaving a server alone: the hold, and its release | done |
 | A person decides what happens to a server's disks | done |
 | The account's rule for the disks of new servers | planned |
-| OS installs without a cluster: the install, the record | planned |
+| OS installs without a cluster: the install, the record | done, but for its UI |
 | Erasing the disks on release | planned |
 
 What ump adds for these parts is in its releases v0.11.0 and v0.11.1.
 The installs also need ump's rescue image, which is published as version
-2026.12.16.
+2026.12.16; meshi loads that version unless `--ump-rescue-version` names
+another.
 
 ### Acquisition before `Available`
 
@@ -501,8 +506,10 @@ a password is for getting in the first time.
 
 ### OS installs without a cluster
 
-Today meshi's thirteen operations install nothing
-([operations](hosts.md#operations)). ump installs with `ump server
+Done, but for the UI: the operation `install` puts a system from an OS
+profile on a server, through the API or an annotation ([installing an
+operating system](hosts.md#installing-an-operating-system)); the host
+page offers it next. ump installs with `ump server
 reinstall`: it brings the server into ump's rescue system, runs its
 installer with a profile (operating system, disk layout, users and
 their keys, userdata, firewall), reboots and checks that the new system
@@ -519,10 +526,11 @@ What changes:
 - **An install operation** on a host, from the host page, the API or an
   annotation, with an OS profile: the operating system, the disk layout,
   users and their keys, the hostname. For servers that are to run
-  outside any cluster.
-- **One installation for both.** The standalone install comes first,
-  and step 2 calls the same code with bootstrap data, so it is built and
-  tested once.
+  outside any cluster. Done through the API and annotations; the host
+  page comes next.
+- **One installation for both.** The standalone install comes first
+  (done), and step 2 calls the same code with bootstrap data, so it is
+  built and tested once.
 - **A held host.** Done: the hold and its release ([held
   hosts](hosts.md#held-hosts-and-release)). Whoever knows that a server
   is in use leaves it alone (`hold`, with a note that says why): its
@@ -530,12 +538,12 @@ What changes:
   deleted through the UI or the API, and meshi starts nothing on it by
   itself. Someone with `hosts.install` releases it (`release`), and the
   disks stay as they are.
-- **The host is held while it installs.** No `MeshiMachine` may claim
-  it then, and it stays held afterwards, while it runs the new system
-  for you, until someone with the right to install releases it. No
-  install may touch a server that was left alone, until it is released.
-  A release keeps the disks; the choice to erase them comes after the
-  install.
+- **The host is held while it installs.** Done, with the reason
+  `Install`. No `MeshiMachine` may claim it then, and it stays held
+  afterwards, while it runs the new system for you, until someone with
+  the right to install releases it. No install may touch a server that
+  was left alone, until it is released. A release keeps the disks; the
+  choice to erase them comes later.
 - **A key meshi makes, where you give none.** Done, through the API
   and the UI ([SSH inspection](accounts.md#1-generate-a-key)): an
   account added with SSH on and no key of your own gets an Ed25519 key
@@ -544,41 +552,43 @@ What changes:
   shown, logged or downloadable; its public half and fingerprints are
   on the account's card and in `status.ssh`. A new key comes only when
   someone asks for one. Accounts in GitOps and in the Helm chart name a
-  Secret of their own, and a key you give always wins. Installations
-  will put the public half on the installed system like a key you
-  give.
-- **Guarded more than a reset.** An installation erases every disk
-  ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/concepts.md#L150)).
-  It needs a permission of its own, `hosts.install`, which `operator`
-  and `admin` hold per namespace (it exists, and releases held hosts);
-  the UI asks for the host's object name typed out, as for `reset`; it
-  is refused on a `Claimed` host and on one that was left alone; and it
-  is recorded
+  Secret of their own, and a key you give always wins. An install puts
+  the account's public half on the new system, for its administrator.
+- **Guarded more than a reset.** Done. An installation erases every disk
+  ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/concepts.md#L150))
+  unless it is told which: meshi's install writes only to the disks a
+  person's [decision](hosts.md#what-happens-to-a-servers-disks) names,
+  and compares them with it right before the first write. It needs a
+  permission of its own, `hosts.install`, which `operator` and `admin`
+  hold per namespace; the API asks for the host's object name, as for
+  `acquire-rescue`; it is refused on a `Claimed` host and on one that
+  was left alone; and it is recorded
   like every operation, with who asked, when and how it went, on the
   host and in the audit log ([safety
   rails](security.md#operations-blast-radius-and-safety-rails)). ump's
   library asks for no confirmation; the program that calls it has to
   ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/library.md#L125-L129)).
-- **Progress and restarts.** An installation can outlast the 10 minutes
-  an operation of one step has. Steps, progress and resuming after a
-  restart exist now (`step`, `progress` and the checkpoint of
-  `status.lastOperation`, [many steps](#acquisition-before-available));
-  the installation will use them.
+- **Progress and restarts.** Done. An installation can outlast the 10
+  minutes an operation of one step has: the install is an operation of
+  13 steps, with its progress, that goes on after meshi restarts (`step`,
+  `progress` and the checkpoint of `status.lastOperation`, [many
+  steps](#acquisition-before-available)).
 - **OS profiles in meshi.** Done ([OS profiles](profiles.md)): the UI
   and the API list the profiles ump publishes, six of which meshi
   offers (Ubuntu 26.04 and 24.04, Debian 13 and 12, NixOS 25.11, Arch
   Linux), and profiles of your own, a kind of their own,
-  `MeshiOSProfile`. meshi checks yours with ump. Installing with them
-  comes with the install operation. Talos joins the offered ones once ump installs it.
-- **What meshi installed, and when.** Each host keeps a record of its
-  installations: when, which profile and system, who asked, and the
+  `MeshiOSProfile`. meshi checks yours with ump. The install operation
+  installs both, and the lists say which ump's installer covers
+  (`installable`). Talos joins the offered ones once ump installs it.
+- **What meshi installed, and when.** Done: each host keeps a record of
+  its last 10 installations (`status.installs`): when, which profile and
+  system, the versions, the decision about the disks, who asked, and the
   operation. The image fields the ISP reports matter less then.
 
 What ump adds for it: the installation library meshi can call, already
 on step 2's list. It is `pkg/install`
 ([ump](https://github.com/ofzhur/ump/blob/26d538b33e14ce1841291d57cf65607cb600aa86/docs/library.md#the-installation)),
-in the ump version meshi uses; so far meshi calls only its way into the
-rescue system and back.
+in the ump version meshi uses, and meshi's install runs it.
 The server must reach ump's storage for the installer and the image.
 
 ### Reverse DNS
@@ -643,18 +653,19 @@ parts](#the-parts-in-order).
   It is still to come, and only for a key meshi generated.
 - **After a standalone install**: answered: held until someone with the
   right to install releases it; the disks stay as they are unless that
-  person chooses to erase them. The hold and the release are built, for
-  servers that are in use; the install and the choice to erase are not.
+  person chooses to erase them. The hold, the release and the install
+  are built; the choice to erase on release is not.
 - **Keys meshi generates**: answered: one Ed25519 key per account, a
   new key only when someone asks for one (**New key…**, `POST
   .../ssh-key`), and no download of the private half: only meshi uses
   it ([SSH inspection](accounts.md#1-generate-a-key)).
 - **Who may install**: answered: a permission of its own,
-  `hosts.install`, held by `operator` and `admin` per namespace. The
-  permission is there, and allows the release of held hosts so far.
-- **Attached volumes**: open. An installation erases every whole disk
-  the rescue system sees, so Hetzner Cloud Volumes attached to the
-  server too. Is it enough to say so, or should volumes be left alone?
+  `hosts.install`, held by `operator` and `admin` per namespace. It
+  allows the install, the decision about the disks and the release of
+  held hosts.
+- **Attached volumes**: answered: an install writes to the provider's
+  volumes, such as Hetzner Cloud Volumes, only where the decision about
+  the disks names them, and never to USB or read-only disks.
 
 ## Soon: a database instead of Kubernetes
 

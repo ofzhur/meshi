@@ -133,6 +133,9 @@ type HostDetail struct {
 	AccountExists bool `json:"accountExists"`
 	// History is the host's life, oldest first (status.history).
 	History []HistoryEntry `json:"history"`
+	// Installs are the installs of an operating system on the host,
+	// oldest first (status.installs).
+	Installs []HostInstall `json:"installs"`
 }
 
 // PTRRecord is the reverse DNS entry of one address; name "" when it
@@ -482,6 +485,7 @@ func NewHostDetail(h *v1alpha1.MeshiHost, account *v1alpha1.MeshiAccount) HostDe
 		AcquisitionRecord:   newAcquisitionRecord(h.Status.Acquisition),
 		AccountExists:       account != nil,
 		History:             newHistory(h),
+		Installs:            newInstalls(h),
 	}
 	for _, s := range h.Status.Details {
 		sec := DetailSection{Name: s.Name, Fields: []DetailField{}}

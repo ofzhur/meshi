@@ -100,8 +100,13 @@ type rescueHost struct {
 	beforeWrite func()
 	// checkpoints are the checkpoints written, for the search for secrets.
 	checkpoints []string
-	// cleanupWrite is the number of the write that began the cleanup.
-	cleanupWrite int
+	// cleanupWrite is the number of the write that began the cleanup, and
+	// cleanupEffects the number of side effects the server had seen then.
+	cleanupWrite, cleanupEffects int
+	// diskWrites counts the writes of the host's MeshiHostDisks (an
+	// installHost's), and stopDiskWrite stops meshi right after the n-th;
+	// usedBy counts the writes that marked its decision as an operation's.
+	diskWrites, stopDiskWrite, usedBy int
 	// log is the host controller's log; the zero value logs nothing.
 	log logr.Logger
 }
@@ -328,7 +333,7 @@ func (d *rescueHost) patched(ctx context.Context, c client.Client, sub string, o
 	}
 	d.writes++
 	if op := h.Status.LastOperation; d.cleanupWrite == 0 && op != nil && op.Cleanup != nil {
-		d.cleanupWrite = d.writes
+		d.cleanupWrite, d.cleanupEffects = d.writes, len(d.srv.Effects())
 	}
 	if !d.stopped && d.cancel != nil && (d.writes == d.stopWrite || d.stopRecord != nil && d.stopRecord(cp)) {
 		d.stopped, d.stoppedAt = true, cp

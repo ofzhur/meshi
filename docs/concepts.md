@@ -39,7 +39,8 @@ the choice between the two.
 
 The OS profiles ump publishes are no objects: meshi reads them from
 ump's storage ([OS profiles](profiles.md)). meshi lists and checks
-profiles; it installs none yet.
+profiles, and installs one on a server when a person asks for it
+([installing an operating system](hosts.md#installing-an-operating-system)).
 
 Who may do what through the UI and the API is meshi's own matter. By
 default two shared tokens give `admin` or `viewer` in every namespace.
@@ -111,10 +112,12 @@ The spec is intent, the status is observation:
   ([your price and your date](hosts.md#your-price-and-your-date)).
   `spec.archive` archives a server you gave up
   ([archiving a host](hosts.md#archiving-a-host)).
-- `spec.hold` says that the server is left alone, and by whom: nothing is
-  installed on it and no cluster claims it until someone releases it
+- `spec.hold` says that the server is left alone, or runs a system that
+  meshi installed, and by whom: no cluster claims it until someone
+  releases it, and nothing is installed on a server left alone
   ([held hosts](hosts.md#held-hosts-and-release)). The host controller
-  writes it when somebody asks for `hold`, and removes it for `release`.
+  writes it when somebody asks for `hold` or `install`, and removes it
+  for `release`.
 - `spec.consumerRef` belongs to the provisioning controller of
   [step 2](#step-2-hosts-for-clusters).
 - `status` is meshi's: what the provider's listing says (server name,
@@ -246,7 +249,7 @@ stateDiagram-v2
   Available --> Maintenance: maintenance on
   Maintenance --> Available: maintenance off
   Maintenance --> Pending: maintenance off, details never read or not acquired
-  Available --> Held: left alone
+  Available --> Held: left alone, or install
   Held --> Available: released
   Available --> Claimed: consumerRef set (step 2)
   Claimed --> Available: consumerRef cleared
@@ -276,7 +279,7 @@ is something on its disks and nobody decided that it may be erased.
 | `Pending` | listed, details not read yet; or not acquired yet, on an account whose acquisition is on; or acquired since meshi has decisions, and nobody decided yet what may happen to what is on its disks | the sync worker creates the host; an acquisition a person asked for rules an `Available` host out; an acquisition ends well on a server with something on its disks; a decision is taken back, changes or runs out, or a look finds something on disks that looked empty; a host that is not acquired, or that waits for a decision, comes out of maintenance, is released, listed again or restored | the first `refresh` succeeded (`status.detailsUpdated` is set) and, with the account's acquisition on, the host is acquired or accepted, or acquisition is turned off, and its disks are free (condition `DisksFree` is `True`) where it waits for that; maintenance is turned on, a person leaves the server alone or archives the host, or a listing lacks it |
 | `Available` | listed and described, and acquired where the account asks for it; free to be provisioned | the first refresh succeeded, with acquisition on the host is also acquired or accepted; maintenance is turned off; a person or a consumer releases the host; a missing host is listed again; the host is restored | maintenance is turned on, a person leaves the server alone or archives the host, the host is claimed, an acquisition rules it out, or a listing lacks it; for a host with the gate also: its decision is taken back, changes or runs out, or a look finds something on disks that looked empty |
 | `Maintenance` | taken out of provisioning by an operator | you set `spec.maintenance: true`; the host is restored or released | you set it to `false`, a person leaves the server alone or archives the host, or a listing lacks it |
-| `Held` | a person left the server alone: nothing is installed on it, and no cluster claims it | somebody asks for `hold` (`spec.hold` is set); a held host is listed again | somebody releases it (`spec.hold` is removed), or a listing lacks it |
+| `Held` | a person left the server alone, and nothing is installed on it; or meshi installs or installed a system on it. No cluster claims it | somebody asks for `hold` or `install` (`spec.hold` is set); a held host is listed again | somebody releases it (`spec.hold` is removed), or a listing lacks it |
 | `Claimed` | a consumer (in step 2 a `MeshiMachine`) holds the host | `spec.consumerRef` is set | `spec.consumerRef` is cleared, or a listing lacks it |
 | `Missing` | the account's last successful listing did not have the server | a successful sync does not list it (`Listed=False`); the host is restored | a later sync lists it again, you archive or delete the host |
 | `Archived` | a person decommissioned the server; counted nowhere, no operations | `spec.archive` is set | `spec.archive` is removed (restore) |
@@ -384,6 +387,7 @@ used (`accept`, `hold`, `release`):
 | `reboot` | asks the operating system to reboot (ACPI) |
 | `reset` | resets the server (hard) |
 | `set-rdns` | sets or removes the reverse DNS entry of one of the server's addresses at the ISP; takes the parameters `ip` and `name` |
+| `install` | installs an operating system from an [OS profile](profiles.md) through the ISP's rescue system and ump's, writing only to the disks the decision about them names; the host is `Held` afterwards until someone releases it; takes the parameters `profile`, `profileSource`, `hostname` and `decision` ([hosts](hosts.md#installing-an-operating-system)) |
 | `hold` | leaves the server alone: the host is `Held`, and nothing is installed on it and no cluster claims it until someone releases it; takes the parameter `note`, why, which may be left out; asks neither the server nor the provider anything |
 | `release` | ends the hold; the server and its disks stay as they are; asks neither the server nor the provider anything |
 
@@ -404,7 +408,9 @@ that are never secrets (`{"ip": "192.0.2.17", "name":
 "mail.example.com"}` for `set-rdns`, `{"note": "..."}` for `accept` and
 `hold`, which may leave it out, `{"disks": "free"}` or `{"disks":
 "ask"}` for `release` and `{"folders": "true"}` for `inspect`, both of
-which may be left out); the other actions take none.
+which may be left out, and `{"profile": "debian-13", "hostname":
+"web-01.example.com", "decision": "5a0c…"}` for `install`); the other
+actions take none.
 
 The UI, the API and `kubectl annotate` all do this. Through the UI or
 the API, `requestedBy` is the name of who asked: `token:admin` for the
@@ -412,8 +418,8 @@ admin token, `user:alice` for a person who signed in, `proxy:<name>`
 behind an authenticating proxy; meshi's own requests say `meshi`. With
 `kubectl annotate` it is whatever you write. The host controller, which
 runs in the elected leader only, picks the request up, runs it through
-ump (or over SSH for `inspect` and `acquire`; `acquire-rescue` takes
-both), records how it went in
+ump (or over SSH for `inspect` and `acquire`; `acquire-rescue` and
+`install` take both), records how it went in
 the host's `status.lastOperation`, and removes the annotation.
 
 This keeps operations out of HTTP handlers: any replica of the API can
@@ -474,10 +480,12 @@ The rules:
   several steps records each step before it starts it, and resumes at
   that step: a step that is safe to repeat runs again, a step that can
   check whether it went through checks first, and a step that can do
-  neither ends the operation as interrupted and runs its cleanup. An `acquire-rescue`
-  records what it sends to the ISP before it goes out, and looks at the
-  server before it sends anything again: a restart of meshi does not arm
-  the rescue system a second time, nor repeat a reset that went through.
+  neither ends the operation as interrupted and runs its cleanup. An
+  `acquire-rescue` or an `install` records what it sends to the ISP
+  before it goes out, and looks at the server before it sends anything
+  again: a restart of meshi does not arm the rescue system a second
+  time, nor repeat a reset that went through, nor start an installer
+  again that was started.
 - **Cancelling.** Cancel on the host page, the API's `DELETE
   /api/v1/hosts/{namespace}/{name}/actions/{id}`, or removing the
   annotation with kubectl cancels an operation. A request that has not
@@ -503,7 +511,10 @@ The rules:
   acquisition, failed it or is ruled out; `acquire-rescue` needs a host
   that is listed, not claimed and not left alone, whatever `force` says,
   an IPv4 address, the account's SSH key, on Hetzner Cloud its
-  `passwordToNewHostKey`, and the host's name to confirm; `hold` needs a
+  `passwordToNewHostKey`, and the host's name to confirm; `install`
+  needs the same, the parameters `profile` and `hostname`, a profile
+  meshi can install on the server, and a decision about the disks that
+  lets it, or disks that look empty; `hold` needs a
   host that is neither claimed nor held and has no other operation under
   way, `release` a held one; `refresh` needs the provider's `describe`
   capability, the power actions its `power` capability, `acquire-rescue`
@@ -518,7 +529,7 @@ The rules:
 - **Permissions.** The API checks each action's permission:
   `hosts.operate` for every action, `hosts.update` too for `set-rdns`,
   `accept`, `acquire-rescue` and `hold`, and `hosts.install` too for
-  `release`. Cancelling an operation needs `hosts.operate` and the
+  `install` and `release`. Cancelling an operation needs `hosts.operate` and the
   action's own permission, not `hosts.force`, also for a request that
   had `force`. A
   request written or removed with kubectl bypasses meshi's
@@ -625,7 +636,9 @@ what may happen to it: erase everything, choose disk by disk, or leave
 the server alone. The decision is a list of what may be lost and what
 must stay, made by ump's `pkg/disks` from what the last look found. It
 is stored in the `MeshiHostDisks` (`spec.decision`), it can be taken
-back, and it starts nothing.
+back, and it starts nothing. An [install](hosts.md#installing-an-operating-system)
+that a person asks for writes only what it allows, and compares the
+disks with it once more right before the first write.
 
 The host's condition `DisksFree` says whether the disks may be written
 and the server given to others:
@@ -730,16 +743,20 @@ both: at every sync the account's value replaces the host's.
   restore one: only people do.
 - **Switch power.** A sync only reads the power state. Power changes
   only on an operation request that someone made: a power action, or an
-  `acquire-rescue`, which restarts the server twice.
+  `acquire-rescue` or `install`, each of which restarts the server
+  twice.
 - **Leave a server alone, or release it.** Only people do, on an
-  operation request or with kubectl. meshi neither inspects nor acquires
-  a held host by itself.
+  operation request or with kubectl. An `install` that a person asked
+  for holds its host, and only a person releases it. meshi neither
+  inspects nor acquires a held host by itself.
 - **Erase a disk, or decide that one may be erased.** meshi erases
-  nothing, and no decision about the disks, no plan the API answers and
-  no release erases anything either. Only a person decides what may
-  happen to a server's disks, through the API or by writing
-  `spec.decision` with kubectl; meshi writes no decision by itself, and
-  a decision starts nothing.
+  nothing by itself, and no decision about the disks, no plan the API
+  answers and no release erases anything either. Only a person decides
+  what may happen to a server's disks, through the API or by writing
+  `spec.decision` with kubectl, and a decision starts nothing. meshi
+  writes a decision only for an `install` that a person asked for on a
+  server whose disks look empty: one that lets it write to blank disks
+  only.
 - **Change a server.** An inspection and an acquisition log in and run
   read-only commands: an inspection only on request or when the
   account's `auto` is set, an acquisition only on request or when the
@@ -756,24 +773,32 @@ both: at every sync the account's value replaces the host's.
   either. To see what is on them it starts arrays and volumes read-only
   and mounts file systems read-only there, and takes all of it back.
   It does so only in a rescue system that this very operation started.
+  An `install` writes a new system to a server only on a person's
+  request, and on that request only to the disks that a decision names.
+  A server with anything on its disks is refused without one. Right
+  before the first write the disks are compared with the decision once
+  more, and any difference stops the installation with nothing written
+  ([installing an operating system](hosts.md#installing-an-operating-system)).
 - **Change anything at the ISP unless asked.** A sync and a refresh
   only read. meshi changes something at the ISP only on an operation
   request someone made: the power actions; `set-rdns`, which sets or
   removes the reverse DNS entry of one of the host's addresses; and
-  `acquire-rescue`, which registers the account's public key there if
-  the ISP does not have it, arms the rescue system, resets the server
-  into it, disarms it, and resets the server back or switches it off
-  again. The key stays at the ISP: meshi removes none
-  ([accounts](accounts.md#the-key-at-the-isp)). Renaming, reinstalling
-  and cancelling it does not do.
+  `acquire-rescue` and `install`, which register the account's public
+  key there if the ISP does not have it, arm the rescue system, reset
+  the server into it, disarm it, and reset the server back, switch it
+  off again or, after an install, start it from its disks. The key stays
+  at the ISP: meshi removes none
+  ([accounts](accounts.md#the-key-at-the-isp)). Renaming and cancelling
+  it does not do.
 - **Boot a server into a rescue system.** It does so only for an
-  `acquire-rescue` that someone asked for, on that host. No setting of
-  an account has it do so by itself, and it leaves a rescue system alone
-  that somebody else armed.
+  `acquire-rescue` or an `install` that someone asked for, on that host.
+  No setting of an account has it do so by itself, and it leaves a
+  rescue system alone that somebody else armed.
 - **Make or replace an SSH key.** meshi makes a key for an account only
   when someone turns SSH on for it through the API or the UI without a
   key of their own, and a new key only when someone asks for one. It
-  never puts a key on a server's disks or takes one off
+  puts a key on a server's disks only in an `install`, whose new system
+  lets the account's key in, and takes none off
   ([SSH inspection](accounts.md#1-generate-a-key)).
 - **Touch what is yours.** Your labels, descriptions and maintenance
   flags, and Secrets you created, are left as they are. The one
@@ -820,10 +845,17 @@ both: at every sync the account's value replaces the host's.
   of several steps that someone asked for fails, runs out of time, is
   cancelled, or its host is archived, meshi runs that action's cleanup
   without a new request, and only for the steps that started: it undoes
-  what they left behind. `acquire-rescue` is the one such action. Its
-  cleanup disarms the rescue system where the operation armed it, and
-  where the operation reset the server, resets it back to its disks, or
-  switches it off again when it was off.
+  what they left behind. `acquire-rescue` and `install` are such
+  actions. Their cleanup disarms the rescue system where the operation
+  armed it, and where the operation reset the server, resets it back to
+  its disks, or switches it off again when it was off. An install's
+  cleanup also takes its hold away, or puts back the one before it. Once
+  its installer may have begun to write, an install's cleanup only
+  disarms: the server stays in ump's rescue system, and the host stays
+  held, so that nothing starts disks that may be half-written. An
+  install again on such a host never starts them either, also where it
+  ends before its own installer writes, and an `acquire-rescue` is
+  refused there.
 - **Check the decision about the disks.** meshi checks every look, its
   own included, against the decision about the server's disks, and a
   decision that loses something known runs out 30 days after it was
@@ -831,18 +863,19 @@ both: at every sync the account's value replaces the host's.
   its decision does not cover, or something on disks that looked empty,
   and when its decision runs out; a freed host is then no longer free
   ([what happens to the disks](#what-happens-to-the-disks)). Nothing on
-  the server changes.
+  the server changes. After an install that went through, meshi takes
+  away the decision it used.
 
 The three requests it makes by itself, with the look at the disks that
 belongs to two of them, and its reading of ump's storage, change
 nothing. The cleanup changes a server only after an operation
 that someone asked for, and only to undo what that operation started.
 
-Step 2 changes servers: it boots a host into a rescue system by itself,
-writes a new operating system over its disks and restarts it. It is
-planned to do that only to a host that a `MeshiMachine` of one of your
-clusters has claimed, and a host that is held or in maintenance is never
-claimed. Nothing of this is to run while the cluster is paused, and a
+An install changes a server only when a person asks for it. Step 2 is
+to change servers by itself: boot a host into a rescue system, write a
+new operating system over its disks and restart it. It is planned to do
+that only to a host that a `MeshiMachine` of one of your clusters has
+claimed, and a host that is held or in maintenance is never claimed. Nothing of this is to run while the cluster is paused, and a
 host whose machine has gone is not to be released by itself.
 
 ## Step 2: hosts for clusters
@@ -853,8 +886,9 @@ the objects Cluster API works with. A `MeshiMachine` claims an
 server's optimistic concurrency, so that two machines cannot claim the
 same host; the host becomes `Claimed`. ump installs the operating
 system that the machine template names, Talos or Ubuntu for example,
-and meshi hands over the bootstrap data that the cluster's bootstrap
-provider wrote, whichever provider that is. Machines find
+with the installation that [`install`](hosts.md#installing-an-operating-system)
+runs today, and meshi hands over the bootstrap data that the cluster's
+bootstrap provider wrote, whichever provider that is. Machines find
 hosts with label selectors on the hosts' labels: the system labels
 (`meshi.zhurko.de/location`, `/product`, `/arch`, ...), the accounts'
 `hostLabels` and your own.

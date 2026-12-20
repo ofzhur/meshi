@@ -98,8 +98,9 @@ func TestAcquireRescueOwnPermission(t *testing.T) {
 }
 
 // TestAcquireRescueRefused: a request without the host's name, for a
-// claimed host or a server somebody left alone, whatever force says, and
-// for a host or an account that lacks what the rescue system needs.
+// claimed host, a server somebody left alone or one whose disks an install
+// may have half-written, whatever force says, and for a host or an account
+// that lacks what the rescue system needs.
 func TestAcquireRescueRefused(t *testing.T) {
 	claimed := func(h *v1alpha1.MeshiHost) {
 		h.Spec.ConsumerRef = &corev1.ObjectReference{Kind: "MeshiMachine", Namespace: "clusters", Name: "md-0-abc"}
@@ -107,6 +108,14 @@ func TestAcquireRescueRefused(t *testing.T) {
 	held := func(reason string) func(*v1alpha1.MeshiHost) {
 		return func(h *v1alpha1.MeshiHost) {
 			h.Spec.Hold = &v1alpha1.HostHold{Reason: reason, By: "user:bob"}
+		}
+	}
+	// halfWritten: the install the host is held for failed once its
+	// installer may have written; succeeded: it is done
+	installed := func(state v1alpha1.InstallState) func(*v1alpha1.MeshiHost) {
+		return func(h *v1alpha1.MeshiHost) {
+			h.Spec.Hold = &v1alpha1.HostHold{Reason: v1alpha1.HoldInstall, OperationID: "0123456789abcdef", By: "user:bob"}
+			h.Status.Installs = []v1alpha1.HostInstall{{OperationID: "0123456789abcdef", Profile: "ubuntu-24.04", State: state}}
 		}
 	}
 	forced := rescueBody("robot-main-1")
@@ -133,6 +142,11 @@ func TestAcquireRescueRefused(t *testing.T) {
 		{"left alone, with force", robotAccount(rescueKey), []func(*v1alpha1.MeshiHost){held(v1alpha1.HoldInUse)}, forced, http.StatusConflict, "bob left worker-1 alone: it is in use. Release it first"},
 		{"held for a reason of a later version", robotAccount(rescueKey), []func(*v1alpha1.MeshiHost){held("Rented")}, rescueBody("robot-main-1"), http.StatusConflict, "worker-1 is held by bob (Rented); release it first"},
 		{"held after an install", robotAccount(rescueKey), []func(*v1alpha1.MeshiHost){held(v1alpha1.HoldInstall)}, rescueBody("robot-main-1"), http.StatusAccepted, ""},
+		{"held after an install that is done", robotAccount(rescueKey), []func(*v1alpha1.MeshiHost){installed(v1alpha1.InstallSucceeded)}, rescueBody("robot-main-1"), http.StatusAccepted, ""},
+		{
+			"held after an install that may have half-written the disks", robotAccount(rescueKey), []func(*v1alpha1.MeshiHost){installed(v1alpha1.InstallFailed)}, forced, http.StatusConflict,
+			"the disks of worker-1 may be half-written by an install, and acquire-rescue would start the server from them: install again, or release it first",
+		},
 		{"missing", robotAccount(rescueKey), []func(*v1alpha1.MeshiHost){func(h *v1alpha1.MeshiHost) { h.Status.Conditions[0].Status = metav1.ConditionFalse }}, rescueBody("robot-main-1"), http.StatusConflict, "meshiaccount default/robot-main does not list the server of meshihost default/robot-main-1; acquire-rescue needs it listed"},
 		{"archived", robotAccount(rescueKey), []func(*v1alpha1.MeshiHost){archived("returned")}, rescueBody("robot-main-1"), http.StatusConflict, "archived"},
 		{"another operation", robotAccount(rescueKey), []func(*v1alpha1.MeshiHost){request(v1alpha1.ActionRefresh)}, rescueBody("robot-main-1"), http.StatusConflict, "refresh"},

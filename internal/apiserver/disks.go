@@ -85,6 +85,11 @@ type HostDisks struct {
 	// LastCheck is the last look compared with the decision, or with the
 	// look before; null without one.
 	LastCheck *DiskCheck `json:"lastCheck"`
+	// Written is what the install that took the decision may write to;
+	// null without one.
+	Written *DisksWritten `json:"written"`
+	// Afterwards is the last look after an install; null without one.
+	Afterwards *DisksAfterwards `json:"afterwards"`
 	// Condition is the host's condition DisksFree as it is now.
 	Condition *DisksFree `json:"condition"`
 }

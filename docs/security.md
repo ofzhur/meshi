@@ -21,11 +21,12 @@ sign-in; this page has what protects it. To report a vulnerability, see
 | ISP credentials (Robot web service users, Cloud API tokens) in Secrets | meshi's ServiceAccount reads them; anyone who can read Secrets in the account's namespace; anyone who may create or update `meshiaccounts` there could name a Secret with a `password` key as an account's SSH password, which meshi sends in clear to the servers it inspects: meshi refuses a Secret that an account of the namespace names as its credentials ([rights on meshi's objects](#what-rights-on-meshis-objects-mean)) |
 | Power operations on every server of every account | whoever holds `hosts.operate` in the host's namespace (`hosts.force` for claimed hosts); the shared `admin` token; anyone who may patch `MeshiHost` objects |
 | A server's boot into the ISP's rescue system and back (`acquire-rescue`), which stops what runs on it | whoever holds `hosts.operate` and `hosts.update` in the host's namespace; the shared `admin` token; anyone who may patch `MeshiHost` objects |
+| Installing an operating system on a server (`install`): it restarts the server twice and writes over what the decision about its disks lets go | whoever holds `hosts.operate` and `hosts.install` in the host's namespace; the shared `admin` token; every request in auth mode `none`; anyone who may patch `MeshiHost` objects, without the typed name. What may be lost is what a decision allows: whoever holds `hosts.install`, or may write `MeshiHostDisks` objects, decides that |
 | The reverse DNS entries of every server's addresses at the ISP | whoever holds `hosts.operate` and `hosts.update` in the host's namespace; the shared `admin` token; anyone who may patch `MeshiHost` objects |
 | SSH keys and passwords for inspection, which log in to the servers | meshi's ServiceAccount; anyone who can read Secrets in the account's namespace; for a password, also whoever runs the server an inspection reaches: anyone who may patch `meshihosts/status` and request an inspection can set a host's IPv4 address and recorded host key to a server of their own and receive the password ([SSH inspection](#ssh-inspection)) |
 | The inventory: addresses, prices, hardware with serial numbers, contract details | whoever holds `inventory.read` in the namespace; both shared tokens; anyone who may read `MeshiHost` objects |
 | What is on the servers' disks: names of volumes, labels, mount points, systems and their host names, and how much is used; after an `inspect` with `folders`, the names of the largest folders on each system's root; no names or contents of files | whoever holds `inventory.read` in the namespace, the names of those folders only with `hosts.install`; both shared tokens, those names only the `admin` token; anyone who may read `MeshiHostDisks` objects, those names included, and in short whoever may read `MeshiHost` objects |
-| OS profiles of your own: the users, the keys and the scripts run as root before the first boot that servers are to get (meshi installs none yet) | read whole by whoever holds `inventory.read` in the namespace, or may read `MeshiOSProfile` objects; written by whoever holds `accounts.write` there, the shared `admin` token, and anyone who may write `MeshiOSProfile` objects |
+| OS profiles of your own: the users, the keys and the scripts run as root before the first boot that servers get when one is installed | read whole by whoever holds `inventory.read` in the namespace, or may read `MeshiOSProfile` objects; written by whoever holds `accounts.write` there, the shared `admin` token, and anyone who may write `MeshiOSProfile` objects |
 | Outbound HTTPS to each account's API URL, outbound SSH to the hosts | whoever can create accounts or write their Secrets decides where to |
 | Outbound HTTPS to ump's storage | whoever sets meshi's flag `--ump-storage` decides where to; whoever can change that storage decides what the published OS profiles say |
 | Who may do what in meshi: users, role bindings, `auth.yaml` | user-admins (`access.manage`) through the API; anyone who may write `MeshiRoleBinding` or `MeshiUser` objects, or the ConfigMap `meshi-auth`, in `meshi-system` |
@@ -209,7 +210,7 @@ namespace ([Role bindings](authentication.md#role-bindings)).
 | `hosts.operate` | host actions without `force`: refresh, inspect, acquire, power operations; every action needs it |
 | `hosts.update` | change a host: labels, settings, its price and date; archive and restore it; with `hosts.operate`, set the reverse DNS of its addresses (`set-rdns`), accept a host that is not acquired (`accept`), acquire it through the ISP's rescue system, which restarts the server (`acquire-rescue`), and leave a server alone (`hold`); take a decision about a server's disks back (`DELETE .../disks/decision`) |
 | `accounts.sync` | start an account's sync |
-| `hosts.install` | save a decision about a server's disks (`PUT .../disks/decision`), one that lets others erase them too; with `hosts.operate`, release a held host (`release`), and with `disks=free` free its disks for others, and ask for an `inspect` with `folders`, which measures the largest folders on its systems' roots. It is the permission for whoever installs systems and decides about disks; meshi installs none yet |
+| `hosts.install` | save a decision about a server's disks (`PUT .../disks/decision`), one that lets others erase them too; with `hosts.operate`, install an operating system on a server (`install`), release a held host (`release`), and with `disks=free` free its disks for others, and ask for an `inspect` with `folders`, which measures the largest folders on its systems' roots. It is the permission for whoever installs systems and decides about disks |
 | `hosts.force` | operations on hosts a cluster machine has claimed (with `hosts.operate`) |
 | `hosts.delete` | delete hosts, archived ones too |
 | `accounts.write` | create, change and delete accounts, set and rotate their credentials; create, change and delete OS profiles |
@@ -812,16 +813,16 @@ such:
 |---|---|
 | `get`, `list` `meshihosts`, `meshiaccounts` | read the inventory and the accounts' settings (not their credentials) |
 | `get`, `list` `meshihostdisks` | read what is on the servers' disks: volumes, labels, mount points, systems, sizes; after an `inspect` with `folders`, also the names of the 64 largest folders on each system's root, home folders and so user names among them, which the API shows only to people with `hosts.install` |
-| `patch` `meshihostdisks/status` | change what the host page and the API show of a server's disks, until the next look, and so what a decision is made from: a forged look can make a server's disks look empty, and the server free to be erased |
-| `create`, `patch`, `update` `meshihostdisks` | write or remove the decision about a server's disks (`spec.decision`), and with `create` write one for a host that has no `MeshiHostDisks` yet: allow the loss of anything on it, for others too (`free`), without the typed name the API asks for and without a trace in meshi's audit log |
+| `patch` `meshihostdisks/status` | change what the host page and the API show of a server's disks, until the next look, and so what a decision is made from: a forged look can make a server's disks look empty, and the server free to be erased; set `status.written`: where the decision is marked as used by an install that ended (one that may have half-written the disks), the next install with that decision counts the disks and partition tables named there as that install's leftovers, and does not compare them with the decision before its first write |
+| `create`, `patch`, `update` `meshihostdisks` | write or remove the decision about a server's disks (`spec.decision`), and with `create` write one for a host that has no `MeshiHostDisks` yet: allow the loss of anything on it, for others too (`free`), without the typed name the API asks for and without a trace in meshi's audit log. The next install on that server writes by it |
 | `get`, `list` `meshiosprofiles` | read the OS profiles of your own whole, their scripts included |
-| `patch`, `update` `meshihosts` | request any operation by annotating a host, power operations on claimed hosts included (with `force`), `set-rdns` and `acquire-rescue` (not on a claimed host, nor on a server left alone while its hold is there), past meshi's own permissions and without the host's name to confirm; hold and release a host, whoever held it, by annotation or, without a trace in meshi's audit log, in its `spec.hold`; archive a host, which takes it out of the counts and out of its account's ownership |
+| `patch`, `update` `meshihosts` | request any operation by annotating a host, power operations on claimed hosts included (with `force`), `set-rdns`, `acquire-rescue` and `install` (not on a claimed host, nor on a server left alone while its hold is there), past meshi's own permissions and without the host's name to confirm, an install too within what the decision about the disks allows; hold and release a host, whoever held it, by annotation or, without a trace in meshi's audit log, in its `spec.hold`; archive a host, which takes it out of the counts and out of its account's ownership |
 | `patch` `meshihosts/status` | set or clear a host's address and recorded SSH host key: the next inspection or acquisition goes to the server and key they choose, and for an account with a password it sends that server the password, without `passwordToNewHostKey`; set the condition `Acquired`, and so make a host `Available` that meshi ruled out; set `status.disks`: clear its `gate`, or set its `word` to `Blank` until the next look, and so make a host that waits for a decision about its disks `Available`, its disks counted as free to be erased (`DisksFree` `True`); write an operation under way (`status.lastOperation`), whose cleanup meshi then runs: so they can have meshi reset a server or switch it off, a claimed one too, without a request and past meshi's own permissions |
 | `patch` `meshiaccounts/status` | set an account's `status.ssh` to a public key of their own: the card and the API show it as the account's key until the account controller reads the key again (at the account's next reconcile; a paused account's only when it is changed or resumed). The API works the fingerprints out of that key itself, shows only a single key, and never marks one made by meshi that the account's annotation does not name, so the fingerprint shown is that of their key. Whoever puts that key into `authorized_keys` lets them in; [check a key against its Secret](accounts.md#2-authorize-it-on-the-servers) before you do. |
 | `create`, `update` `meshiaccounts` | make meshi read any Secret of the namespace by name (except meshi's own), use it as ISP credentials or as an SSH key or password, and inspect servers with it: as `passwordRef`, any Secret with a `password` key, whose value meshi sends in clear to the servers the account inspects (meshi refuses one that an account of the namespace names as its credentials); let the password go to servers whose host key meshi has not recorded, and trust the first host key of a Hetzner Cloud rescue system (`passwordToNewHostKey`); turn acquisition on, which has meshi log in to every new host by itself, or off, which makes every host that waits or is ruled out `Available` |
 | `create`, `update` `secrets` in an account's namespace | change where meshi sends that account's requests ([the `url` setting](#the-url-setting-and-outbound-requests)) |
 | `delete` `meshiaccounts` | remove an account and all its hosts from the inventory |
-| `create`, `update` `meshiosprofiles` | write OS profiles for the hosts of the namespace: users with sudo, their keys, and scripts that run as root before the first boot. meshi installs none yet; give this right only to people who may log in to the namespace's servers as root |
+| `create`, `update` `meshiosprofiles` | write OS profiles for the hosts of the namespace: users with sudo, their keys, and scripts that run as root before the first boot of every server installed with them; give this right only to people who may log in to the namespace's servers as root |
 | `patch` `meshiosprofiles/status` | change what the lists show of a profile, such as whether it is valid, until meshi checks it again |
 | `get` `secrets` in `meshi-system` | read the API tokens, the keyring, password hashes, TOTP seeds and temporary passwords |
 | create pods or `pods/exec` in `meshi-system` | act as meshi's ServiceAccount |
@@ -1085,8 +1086,8 @@ published profiles and its errors, is shown to everyone who holds
 
 An OS profile decides who may log in to a server once it is installed,
 and what runs in it as root before its first boot
-([OS profiles](profiles.md)). meshi lists and checks profiles; it
-installs none yet. Still, treat them as what they are to become:
+([OS profiles](profiles.md)). meshi lists and checks profiles, and
+installs one on a server when a person asks for it:
 
 - **Who writes them.** Changing a profile of your own needs
   `accounts.write`, which `admin` holds and `operator` does not. With
@@ -1109,6 +1110,10 @@ installs none yet. Still, treat them as what they are to become:
   asks no SSH agent for one, whatever the profile says
   ([keys of users](profiles.md#keys-of-users)).
 - **`Valid` is no approval.** It says that ump understands the profile.
+- **What an install puts on a server.** The profile's users, keys and
+  scripts, and the public half of the account's SSH key for the
+  administrator meshi logs in as afterwards. The private key stays in
+  meshi, which signs its logins with it, and never goes to the server.
 
 ## SSH inspection
 
@@ -1151,7 +1156,11 @@ fingerprint with the server's keys (`ssh-keygen -lf
 /etc/ssh/ssh_host_ed25519_key.pub` and the others, on the server through
 a channel you trust). When a server is reinstalled, its key changes;
 clear the recorded one only after you checked the new key
-([how](accounts.md#host-keys)). Who may patch `meshihosts/status` may
+([how](accounts.md#host-keys)). An `install` by meshi records the new
+system's key itself, the one its installer reported over the
+connection that the rescue system's proved key protects; where the
+installer reported none, it clears the recorded key, and the next
+inspection trusts the first key it is shown. Who may patch `meshihosts/status` may
 clear or set it (without Kubernetes, who may run meshi's commands may
 clear it), and with the host's address, point the next
 inspection at a server of their own, which receives the account's
@@ -1397,9 +1406,10 @@ removed. The UI shows every name as text, apart from its own words.
 ### Deciding about the disks
 
 What may happen to a server's disks is a person's decision
-([hosts](hosts.md#what-happens-to-a-servers-disks)). meshi writes none by
-itself, and a decision starts nothing: meshi erases nothing and installs
-nothing yet.
+([hosts](hosts.md#what-happens-to-a-servers-disks)). A decision starts
+nothing; an install that a person asks for writes only what it allows.
+meshi writes a decision by itself only for such an install on a server
+whose disks look empty, and that decision allows blank disks only.
 
 **Who may decide.** Saving a decision needs `hosts.install`, taking one
 back `hosts.update`, and asking what a choice would do (the plan)
@@ -1416,8 +1426,11 @@ of what is lost that a client sends is refused as an unknown field. A
 decision that frees the server for others where something known is
 lost, and any decision without a look that frees the server or allows
 whatever is on it, needs the host's object name typed (`confirm`). A
-decision is refused on a claimed, held or archived host, and while an
-operation is under way. A plan takes at most 5 seconds, and a replica
+decision is refused on a claimed or archived host, on a server somebody
+left alone, and while an operation other than an install is under way.
+Once an install took the
+decision (`usedBy`), the API neither changes it nor takes it back until
+the install ended. A plan takes at most 5 seconds, and a replica
 makes at most 4 at a time; a wish has at most 32 KiB, a decision 64 KiB,
 a note 256 bytes.
 
@@ -1427,7 +1440,22 @@ are the API's, not the object's. Whoever may `create`, `patch` or
 the loss of anything,
 `free` included, without a trace in meshi's audit log
 ([what rights on meshi's objects mean](#what-rights-on-meshis-objects-mean)).
-The CRD checks only the form: hashes, lengths, the source.
+The CRD checks only the form: hashes, lengths, the source. An install
+asked for by annotation, or a decision written with a patch, skips the
+typed name and `hosts.install`, but **not** the check before the first
+write: in ump's rescue system meshi compares the disks with the decision
+once more, and any difference stops the install with nothing written.
+Who may patch `meshihostdisks` can allow the loss all the same. One
+exception to that check: what `status.written` names, while the
+decision is marked as used by an install that ended, counts as that
+install's half-written leftovers and is not compared; who may patch
+`meshihostdisks/status` can write it.
+
+**"Looks empty" is no proof.** An install needs no decision for a
+server whose disks look empty. Where meshi recognises nothing, it reads
+samples and finds zeros there; data without a signature that lies
+between the samples is not seen. Where that may be so, decide about the
+server before you install.
 
 **What is recorded.** `disks.decided`: the way, the source, `free`, the
 hash, how many things are lost and how much they hold, and up to 20 of
@@ -1435,15 +1463,19 @@ their names, then `and 14 more`; never a folder's name and never the
 note. `disks.decision-removed`: one taken back. A release records them
 too, by the host controller with the operation and who asked for it:
 `disks.decided` with the source `Release` for `disks=free`, and
-`disks.decision-removed` for `disks=ask` where there was a decision. The host's history has
-`DisksDecided`, `DisksChanged`, `DisksRunOut` and
-`DisksDecisionRemoved`. The note is in the decision, which whoever may
+`disks.decision-removed` for `disks=ask` where there was a decision.
+The event of an install's end (`operation.succeeded`, `operation.failed`
+or `operation.cancelled`) has the hash and the way of the decision it
+used, and how many things it lost and how much they held. The host's
+history has `DisksDecided`, `DisksChanged`, `DisksRunOut`,
+`DisksDecisionRemoved` and `Installed`. The note is in the decision, which whoever may
 read the inventory reads: write no secret there.
 
 ## Operations: blast radius and safety rails
 
-`power-off`, `power-off-hard`, `reboot`, `reset` and `acquire-rescue`,
-which resets the server twice, are an outage of a production server.
+`power-off`, `power-off-hard`, `reboot`, `reset`, `acquire-rescue`,
+which resets the server twice, and `install`, which resets it twice and
+writes a new system, are an outage of a production server.
 Bulk actions in the UI can switch or reboot many hosts at once; they do
 not offer `power-off-hard`, `reset` and `acquire-rescue`. meshi's safety
 rails:
@@ -1452,14 +1484,15 @@ rails:
   servers that vanish from a listing become `Missing`, they are not
   deleted; inspections and the acquisitions meshi asks for only read,
   also when they look at [what is on the disks](#what-is-on-the-disks).
-  meshi boots no server into a rescue system unless somebody asked for
-  that operation on that host.
+  meshi boots no server into a rescue system, and installs no system,
+  unless somebody asked for that operation on that host.
 - **Claimed hosts need `force`.** A power operation on a host that a
   cluster machine holds is refused unless the request says `force`: the
   API answers `409`, and a request by annotation fails without
   touching the server. `force` needs the permission `hosts.force`,
-  which only `admin` holds. An `acquire-rescue` is refused on a claimed
-  host, with `force` or without: its machine runs there.
+  which only `admin` holds. An `acquire-rescue` or an `install` is
+  refused on a claimed host, with `force` or without: its machine runs
+  there.
 - **A server left alone stays alone.** Somebody who knows that a server
   is in use says so, and its host is `Held`: nothing is installed on it,
   and no cluster claims it, until somebody releases it. meshi never holds
@@ -1472,13 +1505,22 @@ rails:
   `meshihosts` in Kubernetes can remove `spec.hold`, and a held host that
   kubectl deletes comes back without its hold
   ([held hosts](hosts.md#held-hosts-and-release)). Power actions stay
-  allowed, and the UI's dialogs say first who left the server alone.
+  allowed, and the UI's dialogs say first who left the server alone. An
+  install holds its host too, with the reason `Install`, from its first
+  step until somebody releases it.
+- **Half-written disks start nothing.** Once an install's installer may
+  have written, nothing meshi does starts the server from its disks: the
+  install's cleanup leaves it in ump's rescue system, an install again
+  that ends before its own installer writes leaves it there too, and an
+  `acquire-rescue`, which ends by starting the server from its disks, is
+  refused while the host is held for such an install. A person who
+  restarts the server, or releases the host, decides otherwise.
 - **Confirmation in the UI.** The UI asks before it switches a server
   off or reboots it, and for `power-off-hard`, `reset` and
   `acquire-rescue` you type the host's object name, which is unique, not
   the server's name it shows as the title, which may repeat. For
-  `acquire-rescue` the API checks the name too (`confirm`; `422` without
-  it); for the others only the UI asks. It asks before every bulk power
+  `acquire-rescue` and `install` the API checks the name too (`confirm`;
+  `422` without it); for the others only the UI asks. It asks before every bulk power
   action, and before it sends `force` for a claimed host. The dialogs
   that switch off or reboot open with the focus on **Cancel**, so a
   stray Enter closes them instead of confirming.
@@ -1495,6 +1537,20 @@ rails:
   somebody else armed it leaves alone, and fails. What it leaves behind
   at the ISP is the [account's public
   key](accounts.md#the-key-at-the-isp).
+- **Writing only what was decided.** An `install` writes to the disks
+  that the decision about them names, and on a server without a
+  decision only to blank ones. It compares the disks with the decision
+  before it restarts the server and once more in ump's rescue system
+  right before the first write; any difference ends it with nothing
+  written, and the server starts its old system again. From the moment
+  it marks the decision as used, the API takes it back no more. Once the
+  installer may have begun to write, a failure or a cancel leaves the
+  server in ump's rescue system and the host held: meshi never starts a
+  server from disks it may have written half
+  ([installing an operating system](hosts.md#installing-an-operating-system)).
+  It loads ump's rescue image of `--ump-rescue-version` only, and a
+  rescue system that does not prove its host key, or whose installer
+  cannot run detached, is refused before anything is written.
 - **No second reboot.** An operation that meshi was running when it
   stopped runs again under the next leader only if its action is on a
   list of those that do no harm the second time: `refresh`, `inspect`,
@@ -1506,16 +1562,18 @@ rails:
   resumes at that step. It repeats a step that may have reached the ISP
   only if the step is safe to repeat, or checks first whether it went
   through; a step that can do neither ends the operation as interrupted,
-  and its cleanup runs.
+  and its cleanup runs. An install never starts its installer a second
+  time: it follows the one that runs.
 - **Roles.** `viewer` cannot request anything; `operator` can switch
-  servers but not delete hosts, force claimed ones or change accounts.
-  Bind `operator` and `admin` per namespace, only to people who may
-  switch those servers.
+  servers, decide about their disks and install them, which erases what
+  a decision allows, but not delete hosts, force claimed ones or change
+  accounts. Bind `operator` and `admin` per namespace, only to people
+  who may erase those servers.
 - **Each action's own permission.** Every action needs `hosts.operate`;
   an action that changes a setting at the ISP, or what meshi says of the
   host, needs what changing the host needs too: `set-rdns`, `accept`,
-  `acquire-rescue` and `hold` need `hosts.update`, and `release` needs
-  `hosts.install`. Cancelling an operation needs `hosts.operate` and the
+  `acquire-rescue` and `hold` need `hosts.update`, and `install` and
+  `release` need `hosts.install`. Cancelling an operation needs `hosts.operate` and the
   action's own permission, not `hosts.force`, also for a request that
   had `force`. A table in the API types names each action's permission,
   capabilities, parameters and steps, whether it asks for the host's
@@ -1552,16 +1610,17 @@ rails:
   Kubernetes audit log too, where your cluster keeps one (as made by
   meshi's ServiceAccount when it came through the API).
 - **The ISP's rights.** A Hetzner Cloud token with Read permission makes
-  power operations, `acquire-rescue` and `set-rdns` impossible for that
-  account: give an account the least it needs. A Read token is enough
+  power operations, `acquire-rescue`, `install` and `set-rdns`
+  impossible for that account: give an account the least it needs. A Read token is enough
   for an inventory that meshi only reads
   ([accounts](accounts.md#create-an-api-token)).
 
 Rights that bypass the confirmation, such as `patch` on `meshihosts`
 (the operation annotation, which also skips the name `acquire-rescue`
-asks for) and `patch` on `meshihosts/status` (an operation under way,
-whose cleanup can reset a server), deserve the same care as the `admin`
-role.
+and `install` ask for, and `hosts.install`: with it an install erases
+what the decision about the disks allows) and `patch` on
+`meshihosts/status` (an operation under way, whose cleanup can reset a
+server), deserve the same care as the `admin` role. Restrict them.
 
 ### Archiving
 

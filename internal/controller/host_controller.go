@@ -324,7 +324,7 @@ func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) (
 	if closed != nil {
 		r.event(h, nil, corev1.EventTypeWarning, EventOperationFailed, closed.Action, "%s failed: %s", closed.Action, closed.Message)
 		if recorded {
-			r.auditOperation(ctx, h, closed, "")
+			r.auditOperation(ctx, h, closed, "", nil)
 		}
 		r.admitNext(ctx, client.ObjectKeyFromObject(h), closed.ID, closed.Action, closed.RequestedBy)
 	}
@@ -491,12 +491,16 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 // hostRefuses says why a claimed host, or one that somebody left alone,
 // refuses an operation: an action that never runs on such a host
 // (ActionInfo.Unclaimed, SparesHeld), whatever force says, or a power
-// action without force on a claimed one.
+// action without force on a claimed one. An acquisition through the rescue
+// system, which ends by starting the server from its disks, does not run
+// where an install may have half-written them.
 func hostRefuses(h *v1alpha1.MeshiHost, opReq *v1alpha1.OperationRequest, info v1alpha1.ActionInfo, now time.Time) error {
 	c := h.Spec.ConsumerRef
 	switch {
 	case info.SparesHeld && v1alpha1.LeftAlone(h):
 		return errors.New(v1alpha1.HeldRefusal(h, now))
+	case opReq.Action == v1alpha1.ActionAcquireRescue && v1alpha1.HalfWritten(h):
+		return errors.New(v1alpha1.HalfWrittenRefusal(h, opReq.Action))
 	case c == nil:
 		return nil
 	case info.Unclaimed:
@@ -715,34 +719,11 @@ func (l *login) record(h *v1alpha1.MeshiHost) {
 // or both, runs the commands of mode and looks at the disks. What the look
 // found is stored before it returns (keepLook).
 func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, mode inspect.Mode, opReq *v1alpha1.OperationRequest) (*login, error) {
-	spec := acct.Spec.Inspection
-	if spec == nil {
-		return nil, fmt.Errorf("account %s has no inspection settings (spec.inspection)", acct.Name)
-	}
-	address := h.Status.Addresses.IPv4
-	if address == "" {
-		return nil, errors.New("the host has no IPv4 address to inspect")
-	}
-	if spec.SSHKeyRef == nil && spec.PasswordRef == nil {
-		return nil, fmt.Errorf("account %s has neither a key nor a password for inspections (spec.inspection.sshKeyRef, spec.inspection.passwordRef)", acct.Name)
-	}
-	target := inspect.Target{
-		Address: address, Port: int(spec.Port), User: spec.User, PasswordToNewHostKey: spec.PasswordToNewHostKey, Mode: mode, Dial: r.Options.Dial,
-		Folders: opReq.Params[v1alpha1.ParamFolders] == "true",
-	}
-	if spec.SSHKeyRef != nil {
-		signer, _, err := sshkey.Load(ctx, r.APIReader, acct)
-		if err != nil {
-			return nil, err
-		}
-		target.Signer = signer
-	}
-	password, err := r.sshPassword(ctx, acct)
+	target, err := r.loginTarget(ctx, h, acct, mode)
 	if err != nil {
 		return nil, err
 	}
-	target.Password = password
-	target.KnownHostKey = recordedHostKey(h)
+	target.Folders = opReq.Params[v1alpha1.ParamFolders] == "true"
 	known := target.KnownHostKey
 	res, err := r.Options.Inspect(ctx, target)
 	if err != nil {
@@ -767,6 +748,54 @@ func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct 
 		hw: hw, readings: res.Readings, hostKey: hostKey, summary: oneLine(hardwareSummary(hw)), at: now,
 		disks: r.keepLook(ctx, h, opReq.ID, res.Disks, machineUUID(hw)),
 	}, nil
+}
+
+// loginTarget is the login to the system a server runs, with the
+// account's key, password or both, to the host key inspections recorded. A
+// system meshi installed (v1alpha1.RunsInstalledSystem) lets in the
+// install's administrator, on port 22, with the account's key only: what
+// only root reads stays empty there.
+func (r *HostReconciler) loginTarget(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, mode inspect.Mode) (inspect.Target, error) {
+	spec := acct.Spec.Inspection
+	if spec == nil {
+		return inspect.Target{}, fmt.Errorf("account %s has no inspection settings (spec.inspection)", acct.Name)
+	}
+	address := h.Status.Addresses.IPv4
+	if address == "" {
+		return inspect.Target{}, errors.New("the host has no IPv4 address to inspect")
+	}
+	target := inspect.Target{
+		Address: address, Port: int(spec.Port), User: spec.User, PasswordToNewHostKey: spec.PasswordToNewHostKey, Mode: mode, Dial: r.Options.Dial,
+		KnownHostKey: recordedHostKey(h),
+	}
+	if v1alpha1.RunsInstalledSystem(h) {
+		admin := v1alpha1.LatestInstall(h).Admin
+		if spec.SSHKeyRef == nil {
+			return inspect.Target{}, fmt.Errorf("%s runs a system meshi installed, which lets in %s with the account's key only", v1alpha1.Title(h), admin)
+		}
+		signer, _, err := sshkey.Load(ctx, r.APIReader, acct)
+		if err != nil {
+			return inspect.Target{}, err
+		}
+		target.Port, target.User, target.Signer, target.PasswordToNewHostKey = 22, admin, signer, false
+		return target, nil
+	}
+	if spec.SSHKeyRef == nil && spec.PasswordRef == nil {
+		return inspect.Target{}, fmt.Errorf("account %s has neither a key nor a password for inspections (spec.inspection.sshKeyRef, spec.inspection.passwordRef)", acct.Name)
+	}
+	if spec.SSHKeyRef != nil {
+		signer, _, err := sshkey.Load(ctx, r.APIReader, acct)
+		if err != nil {
+			return inspect.Target{}, err
+		}
+		target.Signer = signer
+	}
+	password, err := r.sshPassword(ctx, acct)
+	if err != nil {
+		return inspect.Target{}, err
+	}
+	target.Password = password
+	return target, nil
 }
 
 // machineUUID is the machine's UUID as its firmware says it; "" when it is
@@ -998,7 +1027,7 @@ func (r *HostReconciler) finish(ctx context.Context, h *v1alpha1.MeshiHost, valu
 		r.event(h, nil, corev1.EventTypeWarning, EventOperationFailed, opReq.Action, "%s failed: %s", opReq.Action, msg)
 	}
 	if recorded {
-		r.auditOperation(ctx, h, ended, "")
+		r.auditOperation(ctx, h, ended, "", nil)
 	}
 	if err := removeOperation(ctx, r.Client, h, value); err != nil {
 		return ctrl.Result{}, err

@@ -491,7 +491,7 @@ const (
 
 // Actions are every operation action, in display order. LookupAction
 // says what each needs and takes.
-var Actions = []string{ActionRefresh, ActionInspect, ActionAcquire, ActionAcquireRescue, ActionAccept, ActionPowerOn, ActionPowerOff, ActionPowerOffHard, ActionReboot, ActionReset, ActionSetRDNS, ActionHold, ActionRelease}
+var Actions = []string{ActionRefresh, ActionInspect, ActionAcquire, ActionAcquireRescue, ActionAccept, ActionPowerOn, ActionPowerOff, ActionPowerOffHard, ActionReboot, ActionReset, ActionSetRDNS, ActionInstall, ActionHold, ActionRelease}
 
 // PowerActions are the actions that change a host's power.
 var PowerActions = []string{ActionPowerOn, ActionPowerOff, ActionPowerOffHard, ActionReboot, ActionReset}
@@ -513,8 +513,8 @@ type OperationStatus struct {
 	// ID is the operation request's ID.
 	ID string `json:"id"`
 	// Action is one of refresh, inspect, acquire, acquire-rescue, accept,
-	// power-on, power-off, power-off-hard, reboot, reset, set-rdns, hold,
-	// release.
+	// power-on, power-off, power-off-hard, reboot, reset, set-rdns,
+	// install, hold, release.
 	Action string `json:"action"`
 	// State is Pending, Running, Succeeded or Failed.
 	State OperationState `json:"state"`
@@ -629,8 +629,7 @@ type OperationCleanup struct {
 }
 
 // History entry types. Later stages add their own (Claimed and Released
-// with clusters, Installed with OS installs): the CRD checks a type's
-// form, not a list.
+// with clusters): the CRD checks a type's form, not a list.
 const (
 	// HistoryDiscovered: a listing first had the server (at firstSeen).
 	HistoryDiscovered = "Discovered"
@@ -663,6 +662,9 @@ const (
 	HistoryDisksRunOut = "DisksRunOut"
 	// HistoryDisksDecisionRemoved: the decision was taken back.
 	HistoryDisksDecisionRemoved = "DisksDecisionRemoved"
+	// HistoryInstalled: an install went through; By is who asked, Message
+	// the system, the hostname, the profile and the host key.
+	HistoryInstalled = "Installed"
 )
 
 // MaxHistory is how many entries status.history keeps; the oldest go
@@ -675,7 +677,8 @@ type HistoryEntry struct {
 	Time metav1.Time `json:"time"`
 	// Type is what happened: Discovered, Phase, Missing, Listed,
 	// Operation, Archived, Restored, DisksDecided, DisksChanged,
-	// DisksRunOut or DisksDecisionRemoved; later releases add types.
+	// DisksRunOut, DisksDecisionRemoved or Installed; later releases add
+	// types.
 	// +kubebuilder:validation:MaxLength=32
 	// +kubebuilder:validation:Pattern=`^[A-Z][A-Za-z]*$`
 	Type string `json:"type"`
@@ -798,6 +801,15 @@ type MeshiHostStatus struct {
 	// condition says whether the host waits for one.
 	// +optional
 	Acquisition *HostAcquisition `json:"acquisition,omitempty"`
+
+	// Installs are the installs of an operating system on the server,
+	// oldest first, at most 10 (the oldest go; MaxInstalls). An install
+	// gets its entry, Running, right before its installer starts; one that
+	// ends before has none. Only the host controller writes it.
+	// +kubebuilder:validation:MaxItems=10
+	// +listType=atomic
+	// +optional
+	Installs []HostInstall `json:"installs,omitempty"`
 
 	// History is the host's life, oldest first, at most 100 entries (the
 	// oldest go; MaxHistory): when it was discovered, its phases, the

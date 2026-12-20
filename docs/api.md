@@ -95,7 +95,8 @@ Each route needs a permission. Roles hold permissions per namespace
   `hosts.force` for a forced action, `hosts.update` for an action that
   changes a setting at the ISP (`set-rdns`, `acquire-rescue`), takes a
   host as it is (`accept`) or leaves a server alone (`hold`),
-  `hosts.install` for one that frees a held host (`release`).
+  `hosts.install` for one that writes a new system to a server
+  (`install`) or frees a held host (`release`).
 - Lists, the summary and the event stream hold only the namespaces
   where the caller holds `inventory.read`. `?namespace=` of a namespace
   the caller cannot read finds nothing.
@@ -293,9 +294,10 @@ session routes); unknown JSON fields are `400`.
    "at": "2026-12-12T11:00:00Z", "note": "runs the old shop"}
   ```
 
-  `reason` is `InUse` (a person left the server alone), `Install` (the
-  server runs a system installed on it outside a cluster; meshi writes
-  none yet) or one a later release adds: show a reason you do not know as
+  `reason` is `InUse` (a person left the server alone), `Install` (an
+  install runs, or ran, on the server: it runs a system meshi installed
+  outside a cluster, [installing](hosts.md#installing-an-operating-system))
+  or one a later release adds: show a reason you do not know as
   a hold like any other. `operationID`, `by` and `note` are `""`, and
   `at` is `null`, where a hold written with kubectl leaves them out. A
   `Missing` host may be held too: ask `hold`, not `phase`, whether a host
@@ -397,6 +399,13 @@ session routes); unknown JSON fields are `400`.
      "message": "acquired: AMD Ryzen 5 3600 6-Core Processor, 6 cores, 64 GB RAM, 2 disks; every check passed"},
     {"time": "2026-12-12T10:01:04Z", "type": "Operation", "phase": "", "action": "reboot", "state": "Succeeded",
      "operationID": "6f1c0f3e9b2a4d1e", "by": "token:admin", "message": ""}
+  ],
+  "installs": [
+    {"operationID": "9d2e7a41c0b35f68", "profile": "debian-13", "profileSource": "published",
+     "hostname": "web-01.example.com", "system": "Debian GNU/Linux 13", "admin": "ump",
+     "rescueVersion": "2026.12.16", "imageVersion": "2026.12.16", "way": "erase", "decision": "5a0c…",
+     "by": "user:anna", "startedAt": "2026-12-12T11:00:00Z", "finishedAt": "2026-12-12T11:09:00Z",
+     "state": "Succeeded", "message": "Debian GNU/Linux 13 is installed as web-01.example.com. Held until someone releases it"}
   ]
 }
 ```
@@ -416,8 +425,13 @@ address without one. `accountExists` is
 `false` when the host's account is gone: an archived host outlives it.
 `history` is `status.history`, oldest first, at most 100 entries; the
 [types](reference.md#historyentry) are `Discovered`, `Phase`,
-`Missing`, `Listed`, `Operation`, `Archived` and `Restored`, and later
-releases add more.
+`Missing`, `Listed`, `Operation`, `Archived`, `Restored` and
+`Installed`, and later releases add more. `installs` is
+`status.installs` ([HostInstall](reference.md#hostinstall)), oldest
+first, at most 10: the installs that reached the installer, with the
+profile, the versions, the decision's way and hash, who asked and how
+each ended (`Running`, `Succeeded` or `Failed`); `[]` without any.
+`system` is `""` until the new system answered.
 
 The record's `via` is where that acquisition read the hardware:
 `running`, the system the server runs, or `rescue`, the ISP's rescue
@@ -489,8 +503,8 @@ two apart.
   the account's hosts that are `waiting`, `inProgress`, `failed` or
   `ruledOut`, archived and `Missing` ones left out.
 - `keysAtISP` are the public keys meshi registered at the ISP for an
-  `acquire-rescue`, oldest first, at most 16; `[]` before the first.
-  They stay at the ISP when the account gets another key
+  `acquire-rescue` or an `install`, oldest first, at most 16; `[]`
+  before the first. They stay at the ISP when the account gets another key
   ([accounts](accounts.md#the-key-at-the-isp)); meshi does not look
   whether they are still there.
 - `message` is the message of the first condition that is not True,
@@ -513,7 +527,9 @@ profiles](profiles.md#profiles-of-your-own)):
   "archs": ["amd64", "arm64"],
   "description": "",
   "valid": {"status": "True", "reason": "Valid", "message": "ump takes the profile"},
-  "checked": true
+  "checked": true,
+  "installable": true,
+  "reason": ""
 }
 ```
 
@@ -526,6 +542,13 @@ profiles](profiles.md#profiles-of-your-own)):
   [condition](reference.md#meshiosprofile-conditions).
 - `archs` are the architectures the storage's list names for the system;
   empty when it names none or could not be read.
+- `installable` says whether meshi can [install](hosts.md#installing-an-operating-system)
+  the profile; `reason` says why not, in ump's words, and is `""` when it
+  can. Both are worked out from `yaml` on each request, as `install`
+  checks it, whatever `valid` says: a `yaml` that ump cannot read is not
+  installable, with ump's message. While the storage cannot be read, a
+  profile counts as installable ([whether a profile can be
+  installed](profiles.md#whether-a-profile-can-be-installed)).
 
 ### PublishedProfile
 
@@ -541,7 +564,9 @@ profiles](profiles.md#published-profiles)):
   "archs": ["amd64", "arm64"],
   "description": "Debian 13 on every disk as one linear volume group; ...",
   "offered": true,
-  "problem": ""
+  "problem": "",
+  "installable": true,
+  "reason": ""
 }
 ```
 
@@ -550,6 +575,9 @@ profiles](profiles.md#published-profiles)):
 - `problem`: why meshi, or the ump in it, cannot use it, as far as the
   list tells: "this meshi's ump does not know the family ...", "meshi
   does not install Talos yet". Empty when nothing is known.
+- `installable` and `reason`: as for a profile of your own. `reason` is
+  the `problem` where there is one, else what ump's installation library
+  says of the profile's file.
 
 `source` and `name` together name a profile: a published one and one of
 your own may have the same name.
@@ -787,10 +815,11 @@ default/robot-main changed meanwhile; ask again`): the annotation names
 the key that went in last.
 
 A patch that changes the account's key, or takes it away (`inspection:
-null` too), is `409` while an `acquire-rescue` of one of the account's
-hosts is requested or under way (`meshiaccount default/robot-main has
-acquire-rescue under way on robot-main-2345678; wait for it or cancel
-it`): the rescue system is armed with the key.
+null` too), is `409` while an `acquire-rescue` or an `install` of one
+of the account's hosts is requested or under way (`meshiaccount
+default/robot-main has acquire-rescue under way on robot-main-2345678;
+wait for it or cancel it`): the rescue system is armed with the key, and
+an install gives its public half to the new system.
 
 Deleting an account deletes its hosts but the archived ones, so it is
 `409` while one of them is claimed (`consumerRef`) or held
@@ -818,8 +847,8 @@ Secret stays as it is. The answer is the Account with the new key's
   with advice; and when another key went into `<name>-ssh` before the
   account named the new one (`the SSH key of meshiaccount
   default/robot-main changed meanwhile; ask again`), which leaves the
-  account as it was; and while an `acquire-rescue` of one of the
-  account's hosts is requested or under way, as for a patch.
+  account as it was; and while an `acquire-rescue` or an `install` of
+  one of the account's hosts is requested or under way, as for a patch.
 - `403` without `accounts.write` in the namespace, `404` for an account
   that is not there or that the caller may not read.
 - The audit event `api.write` records `sshKey: rotated` when the key
@@ -918,8 +947,8 @@ unavailable` when the storage cannot be read.
 | `DELETE /api/v1/hosts/{namespace}/{name}/disks/decision?resourceVersion=` | `hosts.update` | | HostDisks |
 | `PATCH /api/v1/hosts/{namespace}/{name}` | `hosts.update` | HostPatch | HostDetail |
 | `DELETE /api/v1/hosts/{namespace}/{name}` | `hosts.delete` | | `204`; `409` when claimed or held, or while an operation of several steps is under way or requested |
-| `POST /api/v1/hosts/{namespace}/{name}/actions` | `hosts.operate`; `hosts.update` too for `set-rdns`, `accept`, `acquire-rescue` and `hold`; `hosts.install` too for `release` and for `inspect` with `folders`; `hosts.force` too with `force` | Action | `202` `{"operation": Operation}` |
-| `DELETE /api/v1/hosts/{namespace}/{name}/actions/{id}` | `hosts.operate`; and what the action needs besides (`hosts.update` for `set-rdns`, `accept`, `acquire-rescue` and `hold`, `hosts.install` for `release`) | | `202` `{"operation": Operation}`, as it stood; `404` when the host has no request of that ID; `409` for a cleanup, or a running operation of one step |
+| `POST /api/v1/hosts/{namespace}/{name}/actions` | `hosts.operate`; `hosts.update` too for `set-rdns`, `accept`, `acquire-rescue` and `hold`; `hosts.install` too for `install`, `release` and `inspect` with `folders`; `hosts.force` too with `force` | Action | `202` `{"operation": Operation}` |
+| `DELETE /api/v1/hosts/{namespace}/{name}/actions/{id}` | `hosts.operate`; and what the action needs besides (`hosts.update` for `set-rdns`, `accept`, `acquire-rescue` and `hold`, `hosts.install` for `install` and `release`) | | `202` `{"operation": Operation}`, as it stood; `404` when the host has no request of that ID; `409` for a cleanup, or a running operation of one step |
 | `POST /api/v1/hosts/{namespace}/{name}/archive` | `hosts.update` | `{"reason": "..."}`, optional | HostDetail |
 | `DELETE /api/v1/hosts/{namespace}/{name}/archive` | `hosts.update` | | HostDetail |
 
@@ -984,8 +1013,8 @@ meanwhile is read again and checked again.
 #### What is on the disks
 
 `GET /api/v1/hosts/{namespace}/{name}/disks` answers everything the last
-look found that went through. It only reads: `inspect`, `acquire` and
-`acquire-rescue` look.
+look found that went through. It only reads: `inspect`, `acquire`,
+`acquire-rescue` and `install` look.
 
 ```json
 {
@@ -1136,6 +1165,23 @@ look renews a decision. The answer is the HostDisks, with:
   `Different` or `Refused`, and the `differences` in ump's words.
 - `condition` is the host's condition `DisksFree`, judged again by the
   clock on every read ([reasons](reference.md#meshihost-conditions)).
+- `written` is `null` unless an install took the decision: then it is
+  what that install may write to, `{"operationID", "at", "disks":
+  [{"key", "model", "size", "use"}]}`, `use` being `system` or `erase`
+  and `key` the disk's in the look the decision was made from (`""`
+  where meshi cannot tell which disk there it is). A retry of a
+  half-written install counts these disks as its own.
+- `afterwards` is `null` until an install looked at its new system:
+  `{"operationID", "at", "result", "missing"}`, `result` `Passed`,
+  `Failed` (`missing` says what was to stay and is not there) or
+  `NotLooked`.
+- `lastCheck.operationID` is the operation whose look it was; an install
+  stores its second look there before it goes on or ends.
+
+While an install under way has not yet taken the decision (`usedBy` is
+`""`), the decision can still be changed or taken back: the install then
+ends with nothing written. Once it took it, both are `409` until the
+install ended.
 
 `DELETE .../disks/decision?resourceVersion=48214` takes it back, locked to
 that version (`422` without one, `404` when there is no decision).
@@ -1146,7 +1192,8 @@ Refusals:
 |---|---|
 | `409` | `bob decided about ax41-05 2 minutes ago: erase everything. Look at it again` |
 | `409` | `ax41-05 was looked at again since you opened this: data/mail (40 GB) is new` |
-| `409` | `an operation is under way on ax41-05: cancel it first` |
+| `409` | `an operation is under way on ax41-05: cancel it first`: an operation other than an install |
+| `409` | `an installation is under way on ax41-05: cancel it first`: an install took the decision |
 | `409` | `ax41-05 is claimed by …: what is on it is the cluster's` |
 | `409` | `bob left ax41-05 alone on 17 Dec: it is in use. Release it first` |
 | `409` | `nobody has looked at the disks of ax41-05: look at it first, or decide without looking` |
@@ -1205,14 +1252,16 @@ Action:
 {"action": "release"}
 {"action": "release", "params": {"disks": "free"}, "confirm": "robot-main-2345678"}
 {"action": "inspect", "params": {"folders": "true"}}
+{"action": "install", "params": {"profile": "debian-13", "hostname": "web-01.example.com", "decision": "5a0c…"},
+ "confirm": "robot-main-2345678"}
 ```
 
 `action` is one of `refresh`, `inspect`, `acquire`, `acquire-rescue`,
 `accept`, `power-on`, `power-off`, `power-off-hard`, `reboot`, `reset`,
-`set-rdns`, `hold`, `release`
+`set-rdns`, `install`, `hold`, `release`
 ([what each does](hosts.md#what-each-action-does)). `params` are the
 action's parameters, strings by name; only `set-rdns`, `accept`,
-`hold`, `release` and `inspect` take any. `accept` takes:
+`hold`, `release`, `inspect` and `install` take any. `accept` takes:
 
 - `note`: why the host is taken as it is, one line of 1 to 256 bytes;
   spaces around it are dropped.
@@ -1246,13 +1295,31 @@ action's parameters, strings by name; only `set-rdns`, `accept`,
 - `name`: the name the address is to point to, a fully qualified host
   name (one trailing dot is dropped); `""` removes the entry, and
   Hetzner Cloud then gives an IPv4 address its default name again.
+
+`install` takes ([installing an operating
+system](hosts.md#installing-an-operating-system)):
+
+- `profile`: the OS profile's name. Required.
+- `profileSource`: `published` (the default), a profile ump's storage
+  publishes, or `own`, a `MeshiOSProfile` in the host's namespace.
+- `hostname`: the new system's hostname: labels of lower-case letters,
+  digits and hyphens, 1 to 63 characters each, that neither start nor
+  end with a hyphen, joined by dots; at most 253 characters, no dot at
+  the end. Required.
+- `decision`: the `hash` of the [decision about the
+  disks](#deciding-about-the-disks) the caller saw, 64 lower-case
+  hexadecimal digits. Left out only for a server whose disks look empty
+  and that nobody decided about: meshi then decides in the caller's name
+  to write only to blank disks.
   A Hetzner Cloud token with Read permission cannot set entries: the
   operation fails with Hetzner's message.
 
 `confirm` is the host's name, for `acquire-rescue`: it restarts the
 server into the ISP's rescue system and back, and whatever runs on it
 stops ([what it does](hosts.md#acquiring-through-the-rescue-system));
-and for a `release` with `disks` `free` where something may be lost.
+for `install`, which restarts it twice and writes a new system to its
+disks; and for a `release` with `disks` `free` where something may be
+lost.
 The other actions ignore it, and a request by annotation has none.
 
 `params` of `{}` or `null` are none. The API writes an
@@ -1267,15 +1334,16 @@ not. A caller without `hosts.operate` is refused before the body is
 read: that event has only the method, path and status. It answers:
 
 - `403` for `set-rdns`, `accept`, `acquire-rescue` and `hold` when the
-  caller lacks `hosts.update` in the host's namespace, for `release`
-  and for an `inspect` with `folders` when it lacks `hosts.install`, and
+  caller lacks `hosts.update` in the host's namespace, for `install`,
+  `release` and an `inspect` with `folders` when it lacks
+  `hosts.install`, and
   with `force` when it lacks `hosts.force`,
-- `422` for an `acquire-rescue` whose `confirm` is missing or is not the
-  host's name (`confirm: type the host's name to confirm
+- `422` for an `acquire-rescue` or `install` whose `confirm` is missing
+  or is not the host's name (`confirm: type the host's name to confirm
   (robot-main-2345678)`),
 - `422` for `params` the action does not take (any for an action other
-  than `set-rdns`, `accept`, `hold`, `release` and `inspect`, or other
-  names than theirs), a
+  than `set-rdns`, `accept`, `hold`, `release`, `inspect` and `install`,
+  or other names than theirs), a
   missing one, or one the action refuses (`params.name:
   "worker_1.example.com" is no host name: ...`), and for an `ip` that is
   not one of the host's public addresses,
@@ -1285,10 +1353,32 @@ read: that event has only the method, path and status. It answers:
   (`... is cleaning up after <action>; wait for it`),
 - `409` when the host is archived,
 - `409` for a power action on a claimed host without `force`, and for an
-  `acquire-rescue` on a claimed host or on a server somebody left alone
-  (`hold`), whatever `force` says,
+  `acquire-rescue` or `install` on a claimed host or on a server
+  somebody left alone (`hold`), whatever `force` says,
+- `409` for `acquire-rescue` on a host held for an install that did not
+  succeed, whatever `force` says: its disks may be half-written, and
+  `acquire-rescue` would start the server from them (`the disks of
+  worker-07 may be half-written by an install, and acquire-rescue would
+  start the server from them: install again, or release it first`),
 - `409` for `acquire-rescue` when the account does not list the host's
-  server (`Missing`),
+  server (`Missing`), and for `install` (`meshiaccount
+  default/robot-main does not list the server of worker-07; install
+  needs it listed`),
+- `409` for `install` on a host that is `Pending` for another reason
+  than its disks (`worker-07 is Pending: acquire or accept it first`),
+  or whose details nobody read yet (`worker-07 is Pending: its details
+  are not read yet: refresh it first`),
+- `409` for `install` where the [decision about the
+  disks](#deciding-about-the-disks) does not let it: a server with
+  data that nobody decided about (`worker-07 has data, and nobody
+  decided what happens to it`), no `decision` while there is one (`anna
+  decided about worker-07 2 minutes ago: install with that decision`),
+  another one than there is (`anna decided something else about
+  worker-07 2 minutes ago`), one taken back (`the decision about the
+  disks of worker-07 was taken back: decide again`), one that no longer
+  holds (the message of `Changed` or `RunOut`), and one another install
+  has taken (`an installation is under way on worker-07: cancel it
+  first`),
 - `409` for `accept` unless the host's acquisition is `waiting`,
   `failed` or `ruledOut` (`... needs no accept: it is acquired`),
 - `409` for `hold` on a claimed host (`worker-07 is claimed by
@@ -1302,13 +1392,20 @@ read: that event has only the method, path and status. It answers:
   is missing where it is needed,
 - `409` when the host's account does not exist (`... is not there;
   nothing can run its operations`),
-- `422` for `acquire-rescue` when the account has no SSH key, when it is
-  a Hetzner Cloud account whose `passwordToNewHostKey` is off, and when
-  the host has no IPv4 address,
+- `422` for `acquire-rescue` and `install` when the account has no SSH
+  key, when it is a Hetzner Cloud account whose `passwordToNewHostKey`
+  is off, and when the host has no IPv4 address,
+- `422` for an `install` whose profile cannot be installed on the
+  host: one the storage does not publish or the namespace does not have,
+  one that does not resolve, one for another architecture than the
+  server's (`params.profile: the profile published/debian-13 is for
+  arm64, and worker-07 is amd64`), and one ump's installer does not
+  cover (its `reason`, [OSProfile](#osprofile)). While the storage does
+  not answer, the profile is checked by the install only,
 - `422` for `inspect` and `acquire` when the account has no inspection,
   or an action whose capability the account's provider lacks (`power`
   for the power actions, `describe` for `refresh`, `rescue` and `power`
-  for `acquire-rescue`, `rdns` for `set-rdns`); an account that has not
+  for `acquire-rescue` and `install`, `rdns` for `set-rdns`); an account that has not
   synced yet has no capabilities, and then the host controller checks,
 - `409` when the account is paused.
 
@@ -1328,7 +1425,7 @@ Operation:
 ```
 
 `step`, `stepIndex`, `stepCount`, `progress` and `cleanup` are for an
-operation of several steps, which only `acquire-rescue` is. `step` is
+operation of several steps, which `acquire-rescue` and `install` are. `step` is
 the step under way, forward or of its cleanup, or the one it ended at.
 While it runs, `stepIndex` is the step's place (from 1) among the
 action's steps, or among the cleanup's steps while `cleanup` is `true`,
@@ -1353,7 +1450,7 @@ request only once the controller takes it up. A `refresh`, power or
 the request from the annotation, with a patch locked to the host it
 read, after the action's own permission checks: `hosts.operate`, and
 `hosts.update` too for `set-rdns`, `accept`, `acquire-rescue` and
-`hold`, `hosts.install` for `release` (`403` otherwise). It does not
+`hold`, `hosts.install` for `install` and `release` (`403` otherwise). It does not
 need `hosts.force`, also for a request that had `force`. A request the controller holds `Pending`
 ends `Failed` (`cancelled: ...`); one it never took up is gone, and
 `lastOperation` shows the operation before it again. An operation of

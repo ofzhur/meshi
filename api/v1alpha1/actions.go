@@ -279,6 +279,43 @@ var actionTable = map[string]ActionInfo{
 		Steps:      oneStep(ActionRelease, time.Minute),
 		HostOnly:   true,
 	},
+	// An install waits for the server for a part of a step's limit and
+	// looks again later, as acquire-rescue does; run-installer starts the
+	// installer and follows it for 45 seconds at a time.
+	ActionInstall: {
+		Permission:   PermissionHostsInstall,
+		Capabilities: []string{CapabilityRescue, CapabilityPower},
+		Confirm:      true,
+		Unclaimed:    true,
+		SparesHeld:   true,
+		Params: []ActionParam{
+			{Name: ParamProfile, Required: true, Check: CheckProfileName},
+			{Name: ParamProfileSource, Check: CheckProfileSource},
+			{Name: ParamHostname, Required: true, Check: CheckHostname},
+			{Name: ParamDecision, Check: CheckDecisionHash},
+		},
+		Steps: []ActionStep{
+			{Name: StepHold, Limit: 30 * time.Second},
+			{Name: StepCheck, Limit: time.Minute},
+			{Name: StepLook, Limit: 90 * time.Second},
+			{Name: StepEnterProviderRescue, Limit: 4 * time.Minute},
+			{Name: StepLoadImage, Limit: 10 * time.Minute},
+			{Name: StepWaitImage, Limit: 2 * time.Minute},
+			{Name: StepCheckDisks, Limit: 4 * time.Minute},
+			{Name: StepTakeDecision, Limit: 30 * time.Second},
+			{Name: StepRunInstaller, Limit: 2 * time.Minute},
+			{Name: StepBootFromDisks, Limit: time.Minute},
+			{Name: StepReboot, Limit: 3 * time.Minute},
+			{Name: StepVerify, Limit: 2 * time.Minute},
+			{Name: StepLookAfter, Limit: 90 * time.Second},
+		},
+		CleanupSteps: []ActionStep{
+			{Name: StepLeaveRescue, Limit: time.Minute},
+			{Name: StepBootBack, Limit: 2 * time.Minute},
+			{Name: StepRestoreHold, Limit: 30 * time.Second},
+		},
+		Deadline: 90 * time.Minute,
+	},
 }
 
 // oneStep is the step of an action of one step: named after the action.
