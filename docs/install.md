@@ -37,7 +37,7 @@ it does the same to your servers.
 > the binaries are in the
 > [releases](https://github.com/ofzhur/meshi/releases) from v0.1.0-rc.2
 > on; v0.1.0-rc.1 runs on Kubernetes only. All are pre-releases, which
-> Helm takes only by their version: add `--version 0.1.0-rc.3`, the newest, to the
+> Helm takes only by their version: add `--version 0.1.0-rc.4`, the newest, to the
 > `helm` commands that name the chart `oci://ghcr.io/ofzhur/charts/meshi`.
 
 On Kubernetes, the two tools install the same objects, one Deployment
