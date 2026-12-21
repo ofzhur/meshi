@@ -173,11 +173,12 @@ yet, or back
 changes adds the accounts again. meshi finds the servers again, but the
 labels, the notes, the prices and the history of the hosts stay behind.
 
-> **Which release?** v0.1.0-rc.2, a pre-release, is the first one with the
-> packages, the files for Docker Compose and the binaries
-> ([releases](https://github.com/ofzhur/meshi/releases)); v0.1.0-rc.1 runs
-> on Kubernetes only. Helm takes a pre-release only by its version: add
-> `--version 0.1.0-rc.2` to the command below. You can also
+> **Which release?** The newest is v0.1.0-rc.3, a pre-release, the first
+> that installs operating systems. The packages, the files for Docker
+> Compose and the binaries are in the
+> [releases](https://github.com/ofzhur/meshi/releases) from v0.1.0-rc.2 on;
+> v0.1.0-rc.1 runs on Kubernetes only. Helm takes a pre-release only by its
+> version: add `--version 0.1.0-rc.3` to the command below. You can also
 > [build all of it yourself](docs/install.md#build-them-yourself).
 
 ### With Helm
