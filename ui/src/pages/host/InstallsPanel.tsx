@@ -8,6 +8,7 @@ import { RelativeTime } from '../../components/RelativeTime';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Panel } from '../../components/ui/misc';
+import { plural } from '../../lib/format';
 import { holderText } from '../../lib/hold';
 import { latestInstall } from '../../lib/install';
 import { ptrOf, sameName } from '../../lib/rdns';
@@ -93,6 +94,19 @@ function Install({ install: i }: { install: HostInstall }) {
               {i.imageVersion && (
                 <>
                   image <bdi>{i.imageVersion}</bdi>
+                </>
+              )}
+            </dd>
+          </>
+        )}
+        {i.way === 'keep' && (
+          <>
+            <dt className="text-muted">Data kept</dt>
+            <dd className="break-all" data-testid="install-kept">
+              {plural(i.kept, 'volume')}
+              {i.keptRoot && (
+                <>
+                  , and the old system&apos;s files in <bdi className="font-mono">{i.keptRoot}</bdi>
                 </>
               )}
             </dd>

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ofzhur/ump/pkg/disks"
 	"github.com/ofzhur/ump/pkg/profile"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
@@ -35,10 +36,15 @@ type HostInstall struct {
 	Admin         string `json:"admin"`
 	RescueVersion string `json:"rescueVersion"`
 	ImageVersion  string `json:"imageVersion"`
-	// Way is the way of the decision about the disks (erase or disks),
-	// and Decision its hash.
-	Way        string     `json:"way"`
-	Decision   string     `json:"decision"`
+	// Way is the way of the decision about the disks (erase, disks or
+	// keep), and Decision its hash.
+	Way      string `json:"way"`
+	Decision string `json:"decision"`
+	// Kept is how many volumes and partitions with data the way keep left
+	// as they are, KeptRoot the folder the old system's files are in, where
+	// they were kept too.
+	Kept       int32      `json:"kept"`
+	KeptRoot   string     `json:"keptRoot"`
 	By         string     `json:"by"`
 	StartedAt  *time.Time `json:"startedAt"`
 	FinishedAt *time.Time `json:"finishedAt"`
@@ -84,7 +90,7 @@ func newInstalls(h *v1alpha1.MeshiHost) []HostInstall {
 		out = append(out, HostInstall{
 			OperationID: in.OperationID, Profile: in.Profile, ProfileSource: in.ProfileSource, Hostname: in.Hostname,
 			System: in.System, Admin: in.Admin, RescueVersion: in.RescueVersion, ImageVersion: in.ImageVersion,
-			Way: in.Way, Decision: in.Decision, By: in.By, StartedAt: timePtr(in.StartedAt), FinishedAt: timePtr(in.FinishedAt),
+			Way: in.Way, Decision: in.Decision, Kept: in.Kept, KeptRoot: in.KeptRoot, By: in.By, StartedAt: timePtr(in.StartedAt), FinishedAt: timePtr(in.FinishedAt),
 			State: string(in.State), Message: in.Message,
 		})
 	}
@@ -165,16 +171,9 @@ func (s *Server) checkInstallProfile(ctx context.Context, h *v1alpha1.MeshiHost,
 		}
 		p = f.Profile
 	} else {
-		var own v1alpha1.MeshiOSProfile
-		if err := s.opts.Client.Get(ctx, types.NamespacedName{Namespace: h.Namespace, Name: name}, &own); err != nil {
-			if apierrors.IsNotFound(err) {
-				return errInvalid("%s: namespace %s has no MeshiOSProfile %s", field, h.Namespace, name)
-			}
-			return fmt.Errorf("reading %s: %w", osProfileRef(h.Namespace, name), err)
-		}
 		var err error
-		if p, err = osprofile.Parse(name, own.Spec.YAML); err != nil {
-			return errInvalid("%s: %s", field, err)
+		if p, err = s.ownProfile(ctx, h.Namespace, name, field); err != nil {
+			return err
 		}
 		archs = osprofile.Summarize(ctx, s.opts.Profiles, p).Archs
 	}
@@ -187,6 +186,22 @@ func (s *Server) checkInstallProfile(ctx context.Context, h *v1alpha1.MeshiHost,
 		return nil
 	}
 	return errInvalid("%s: %s", field, err)
+}
+
+// ownProfile is a profile of your own, read; field names it in a refusal.
+func (s *Server) ownProfile(ctx context.Context, ns, name, field string) (*profile.Profile, error) {
+	var own v1alpha1.MeshiOSProfile
+	if err := s.opts.Client.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &own); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, errInvalid("%s: namespace %s has no MeshiOSProfile %s", field, ns, name)
+		}
+		return nil, fmt.Errorf("reading %s: %w", osProfileRef(ns, name), err)
+	}
+	p, err := osprofile.Parse(name, own.Spec.YAML)
+	if err != nil {
+		return nil, errInvalid("%s: %s", field, err)
+	}
+	return p, nil
 }
 
 // hostArch is the server's architecture: the one a login read, else the
@@ -232,8 +247,76 @@ func (s *Server) checkInstallDisks(ctx context.Context, h *v1alpha1.MeshiHost, p
 	case dec.UsedBy != "" && installTakes(h, dec.UsedBy):
 		return errConflict("an installation is under way on %s: cancel it first", title)
 	}
+	if v.Way == disks.WayKeep {
+		return s.checkKeepProfile(ctx, h, params)
+	}
 	return nil
 }
+
+// checkKeepProfile refuses a profile whose system cannot take the place of
+// another one while the data stays, in ump's words. A storage that does not
+// answer refuses nothing here: the install's check asks again.
+func (s *Server) checkKeepProfile(ctx context.Context, h *v1alpha1.MeshiHost, params map[string]string) error {
+	needs, err := s.profileNeeds(ctx, h.Namespace, params[v1alpha1.ParamProfile], v1alpha1.ProfileSourceOf(params), "params.")
+	if err != nil {
+		return err
+	}
+	if why := needs.NoKeep(); why != "" {
+		return errInvalid("params.%s: %s", v1alpha1.ParamProfile, why)
+	}
+	return nil
+}
+
+// planNeeds is what the profile of a plan's request asks of a decision;
+// empty without one.
+func (s *Server) planNeeds(ctx context.Context, ns, name, source string) (disks.Needs, error) {
+	if source == "" {
+		source = v1alpha1.ProfilePublished
+	}
+	switch {
+	case source != v1alpha1.ProfilePublished && source != v1alpha1.ProfileOwn:
+		return disks.Needs{}, errInvalid("%s: must be %s or %s", v1alpha1.ParamProfileSource, v1alpha1.ProfilePublished, v1alpha1.ProfileOwn)
+	case name == "":
+		return disks.Needs{}, nil
+	}
+	return s.profileNeeds(ctx, ns, name, source, "")
+}
+
+// profileNeeds is what a profile asks of a decision about the disks: its
+// system and that one's family. They are empty where ump's storage does not
+// answer within storageWait. prefix stands before the name of the field in
+// a refusal.
+func (s *Server) profileNeeds(ctx context.Context, ns, name, source, prefix string) (disks.Needs, error) {
+	ctx, cancel := context.WithTimeout(ctx, storageWait)
+	defer cancel()
+	field := prefix + v1alpha1.ParamProfile
+	if source == v1alpha1.ProfileOwn {
+		p, err := s.ownProfile(ctx, ns, name, field)
+		if err != nil {
+			return disks.Needs{}, err
+		}
+		return needsOf(p.OS), nil
+	}
+	if snap := s.opts.Profiles.Catalogue(ctx); snap.Catalogue != nil {
+		e, ok := snap.Lookup(name)
+		if !ok {
+			return disks.Needs{}, errInvalid("%s: ump's storage publishes no profile %s", field, name)
+		}
+		return disks.Needs{OS: e.OS, Family: e.Family}, nil
+	}
+	f, err := s.opts.Profiles.Profile(ctx, name)
+	switch {
+	case errors.Is(err, osprofile.ErrNotFound), errors.Is(err, osprofile.ErrUnreadable):
+		return disks.Needs{}, errInvalid("%s: %s", field, err)
+	case err != nil:
+		return disks.Needs{}, nil
+	}
+	return needsOf(f.Profile.OS), nil
+}
+
+// needsOf is what a system, named as profiles name it, asks of a decision
+// about the disks.
+func needsOf(os string) disks.Needs { return disks.Needs{OS: os, Family: profile.Family(os)} }
 
 // installTakes says whether operation id is under way on the host, forward
 // or cleaning up: an install that took the decision about the disks keeps
@@ -284,6 +367,7 @@ func (s *Server) osProfileAnswer(ctx context.Context, p *v1alpha1.MeshiOSProfile
 		return out
 	}
 	out.Installable, out.Reason = installable(ctx, s.opts.Profiles, parsed)
+	out.KeepReason = needsOf(parsed.OS).NoKeep()
 	return out
 }
 

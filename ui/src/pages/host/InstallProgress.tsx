@@ -19,6 +19,7 @@ import {
   installOf,
   installProblem,
   mayHaveWritten,
+  mustDecideAgain,
   START_ORDER_HELP,
   systemTitle,
   WRITTEN_GROUP,
@@ -32,9 +33,10 @@ import { InstallDialog } from './InstallDialog';
  * Where an installation is, in the steps as people follow them, and the
  * line from which the disks are written: before it nothing has been
  * written yet, unless an earlier install wrote (before); past it, since
- * when it writes.
+ * when it writes. One that keeps the data (keeps) writes the new system
+ * alone.
  */
-export function InstallProgress({ host, op, before }: { host: HostDetail; op: Operation; before: boolean }) {
+export function InstallProgress({ host, op, before, keeps }: { host: HostDetail; op: Operation; before: boolean; keeps: boolean }) {
   const current = op.cleanup ? -1 : installGroup(op.step);
   const written = mayHaveWritten(op);
   const entry = installOf(host, op.id);
@@ -77,7 +79,9 @@ export function InstallProgress({ host, op, before }: { host: HostDetail; op: Op
       <p data-testid="install-written" className={cn('font-medium', written || before ? 'text-rose-700 dark:text-rose-300' : 'text-fg')}>
         {written
           ? op.cleanup
-            ? 'The disks are half-written.'
+            ? keeps
+              ? 'The new system may be half-written. What was to stay is not touched.'
+              : 'The disks are half-written.'
             : since
               ? `Writing since ${since}.`
               : 'Writing has begun.'
@@ -92,15 +96,17 @@ export function InstallProgress({ host, op, before }: { host: HostDetail; op: Op
 const HEADINGS: Record<Exclude<InstallEndKind, 'installed'>, string> = {
   'not-installed': 'Not installed.',
   'half-written': 'Failed while writing.',
+  'not-seen': 'Written, but meshi did not see the new system run.',
   'old-system': 'Installed, but the old system started.',
   missing: 'Installed, but not everything that was to stay is there.',
 };
 
 /**
  * How an installation ended, and the next step: look at the disks and
- * decide again where they changed, install again (with the same profile
- * and decision where writing had begun, by this install or an earlier
- * one), how to change the start order,
+ * decide again where they changed or where no install with the decision
+ * gets further, install again (with the same profile and decision where
+ * writing had begun, by this install or an earlier one), how to change
+ * the start order,
  * or release the host. The operation's message stands in the strip.
  * canInstall says whether the principal holds hosts.operate and
  * hosts.install in the host's namespace.
@@ -115,7 +121,8 @@ export function InstallEnd({ host, op, canInstall }: { host: HostDetail; op: Ope
   const entry = installOf(host, op.id);
   const profile = useProfile(host.namespace, entry ? { profile: entry.profile, profileSource: entry.profileSource } : null);
   const reason = disks.data?.condition?.reason ?? '';
-  const changed = reason === 'Changed' || reason === 'RunOut';
+  const again = mustDecideAgain(op);
+  const changed = again || reason === 'Changed' || reason === 'RunOut';
   if (!kind) return null;
   const after = afterwardsText(afterwards, entry);
   const heldByIt = host.hold?.reason === 'Install';
@@ -140,7 +147,7 @@ export function InstallEnd({ host, op, canInstall }: { host: HostDetail; op: Ope
         </p>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        {canInstall && (kind === 'not-installed' || kind === 'half-written') && (
+        {canInstall && (kind === 'not-installed' || kind === 'half-written' || kind === 'not-seen') && (
           <>
             <Button size="sm" onClick={() => setDialog('install')} disabled={problem !== null} title={problem ?? undefined}>
               {changed ? 'Look at it and decide again' : 'Install again…'}
@@ -162,13 +169,13 @@ export function InstallEnd({ host, op, canInstall }: { host: HostDetail; op: Ope
             How to change the start order <ExternalLink className="size-3" aria-hidden />
           </a>
         )}
-        {canInstall && heldByIt && (kind === 'installed' || kind === 'missing' || kind === 'old-system') && (
+        {canInstall && heldByIt && (kind === 'installed' || kind === 'missing' || kind === 'old-system' || kind === 'not-seen') && (
           <Button size="sm" icon={<LockOpen className="size-3.5" />} onClick={() => setDialog('release')}>
             Release…
           </Button>
         )}
       </div>
-      {dialog === 'install' && <InstallDialog host={host} again={installAgainFrom(op, host, kind)} onClose={() => setDialog(null)} />}
+      {dialog === 'install' && <InstallDialog host={host} again={installAgainFrom(op, host, kind)} decideAgain={again} onClose={() => setDialog(null)} />}
       {dialog === 'release' && <ReleaseDialog host={host} onClose={() => setDialog(null)} />}
     </div>
   );

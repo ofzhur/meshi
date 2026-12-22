@@ -1,0 +1,495 @@
+{
+  "summary": {
+    "word": "has-data",
+    "sentence": "Debian 13 with data in /srv, and a volume group \"data\" with 5 volumes, at least 772 GB used",
+    "count": 3,
+    "size": 5025007411200,
+    "at": "2026-12-12T09:48:00Z",
+    "from": "running",
+    "shape": "297e05db314372d9",
+    "reason": ""
+  },
+  "answer": {
+    "host": "robot-main-2345678",
+    "resourceVersion": "1",
+    "survey": {
+      "at": "2026-12-12T09:48:00Z",
+      "from": "running",
+      "hash": "fa3fdd6bff6d4f5a14aaf3caaf3a862dade4e4c526a168979d8ab383444c9c84",
+      "stale": false,
+      "word": "has-data",
+      "sentence": "Debian 13 with data in /srv, and a volume group \"data\" with 5 volumes, at least 772 GB used",
+      "up": 18523400,
+      "machine": {
+        "vendor": "ASUSTeK COMPUTER INC.",
+        "product": "",
+        "serial": "AX41-TEST-0001",
+        "uuid": "3f2504e0-4f89-41d3-9a0c-0305e82c3301"
+      },
+      "systems": [
+        {
+          "name": "Debian 13",
+          "id": "debian",
+          "version": "13",
+          "hostName": "ax41-01",
+          "root": "t14",
+          "running": true
+        }
+      ],
+      "disks": [
+        {
+          "key": "d4405e864f0",
+          "name": "nvme0n1",
+          "model": "SAMSUNG MZVL2512HCJQ-00B00",
+          "id": {
+            "kind": "serial-nvme",
+            "value": "s4gena0m100001"
+          },
+          "size": 512110190592,
+          "kind": "nvme",
+          "readOnly": false,
+          "seenAs": [],
+          "unusable": "",
+          "word": "has-data"
+        },
+        {
+          "key": "d4187e1379f",
+          "name": "nvme1n1",
+          "model": "SAMSUNG MZVL2512HCJQ-00B00",
+          "id": {
+            "kind": "serial-nvme",
+            "value": "s4gena0m100002"
+          },
+          "size": 512110190592,
+          "kind": "nvme",
+          "readOnly": false,
+          "seenAs": [],
+          "unusable": "",
+          "word": "has-data"
+        },
+        {
+          "key": "dca709b3269",
+          "name": "sda",
+          "model": "HGST-HUS726T4",
+          "id": {
+            "kind": "serial-vpd",
+            "value": "v1g0aaaa"
+          },
+          "size": 4000787030016,
+          "kind": "hdd",
+          "readOnly": false,
+          "seenAs": [],
+          "unusable": "",
+          "word": "has-data"
+        }
+      ],
+      "things": [
+        {
+          "key": "t1",
+          "on": [
+            "d4405e864f0"
+          ],
+          "kind": "partition",
+          "name": "nvme0n1p3",
+          "id": {
+            "kind": "part",
+            "value": "0b5a7f3e-51c4-4c0a-8d37-6a3f1c2e9b01"
+          },
+          "holds": "bytes",
+          "label": "",
+          "start": 17408,
+          "size": 1031168,
+          "used": -1,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "boot",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t2",
+          "on": [
+            "d4405e864f0"
+          ],
+          "kind": "partition",
+          "name": "nvme0n1p1",
+          "id": {
+            "kind": "md",
+            "value": "11111111663799d2891d8860eaed027c"
+          },
+          "holds": "linux_raid_member",
+          "label": "rescue:0",
+          "start": 1048576,
+          "size": 1073741824,
+          "used": -1,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "carrier",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t3",
+          "on": [
+            "d4405e864f0"
+          ],
+          "kind": "partition",
+          "name": "nvme0n1p2",
+          "id": {
+            "kind": "md",
+            "value": "22222222663799d2891d8860eaed027c"
+          },
+          "holds": "linux_raid_member",
+          "label": "rescue:1",
+          "start": 1074790400,
+          "size": 511035383296,
+          "used": -1,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "carrier",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t4",
+          "on": [
+            "d4187e1379f"
+          ],
+          "kind": "partition",
+          "name": "nvme1n1p3",
+          "id": {
+            "kind": "part",
+            "value": "0b5a7f3e-51c4-4c0a-8d37-6a3f1c2e9b02"
+          },
+          "holds": "bytes",
+          "label": "",
+          "start": 17408,
+          "size": 1031168,
+          "used": -1,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "boot",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t5",
+          "on": [
+            "d4187e1379f"
+          ],
+          "kind": "partition",
+          "name": "nvme1n1p1",
+          "id": {
+            "kind": "md",
+            "value": "11111111663799d2891d8860eaed027c"
+          },
+          "holds": "linux_raid_member",
+          "label": "rescue:0",
+          "start": 1048576,
+          "size": 1073741824,
+          "used": -1,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "carrier",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t6",
+          "on": [
+            "d4187e1379f"
+          ],
+          "kind": "partition",
+          "name": "nvme1n1p2",
+          "id": {
+            "kind": "md",
+            "value": "22222222663799d2891d8860eaed027c"
+          },
+          "holds": "linux_raid_member",
+          "label": "rescue:1",
+          "start": 1074790400,
+          "size": 511035383296,
+          "used": -1,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "carrier",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t7",
+          "on": [
+            "dca709b3269"
+          ],
+          "kind": "whole-disk",
+          "name": "sda",
+          "id": {
+            "kind": "pv",
+            "value": "6yflxh-2ynu-gtul-hfwj-ni9z-fd28-3he0t8"
+          },
+          "holds": "LVM2_member",
+          "label": "",
+          "start": 0,
+          "size": 4000787030016,
+          "used": -1,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "carrier",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t8",
+          "on": [
+            "t7"
+          ],
+          "kind": "volume",
+          "name": "data/pg",
+          "id": {
+            "kind": "lv",
+            "value": "w0rurb-k39w-dtnl-hx2j-meml-vowm-kvftsd"
+          },
+          "holds": "xfs",
+          "label": "pgdata",
+          "start": 0,
+          "size": 499999834112,
+          "used": 280000000000,
+          "at": [
+            "/var/lib/postgresql"
+          ],
+          "mounted": true,
+          "written": -1,
+          "role": "data",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t9",
+          "on": [
+            "t7"
+          ],
+          "kind": "volume",
+          "name": "data/backup",
+          "id": {
+            "kind": "lv",
+            "value": "jmklre-odbw-ji6c-kkpk-qpna-bnag-fuaglj"
+          },
+          "holds": "ext4",
+          "label": "backup",
+          "start": 0,
+          "size": 999999668224,
+          "used": 450000000000,
+          "at": [
+            "/srv/backup"
+          ],
+          "mounted": true,
+          "written": -1,
+          "role": "data",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t10",
+          "on": [
+            "t7"
+          ],
+          "kind": "volume",
+          "name": "data/media",
+          "id": {
+            "kind": "lv",
+            "value": "4c1vrd-xr3l-emcv-v6cr-d7qv-rqp2-7pomei"
+          },
+          "holds": "ext4",
+          "label": "media",
+          "start": 0,
+          "size": 100000595968,
+          "used": 9610596992,
+          "at": [],
+          "mounted": false,
+          "written": 3864667,
+          "role": "data",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t11",
+          "on": [
+            "t7"
+          ],
+          "kind": "volume",
+          "name": "data/vault",
+          "id": {
+            "kind": "lv",
+            "value": "ozc7l5-ueua-uxvq-gvtj-c2o3-avmx-wgnkgt"
+          },
+          "holds": "crypto_LUKS",
+          "label": "",
+          "start": 0,
+          "size": 50000297984,
+          "used": -1,
+          "at": [],
+          "mounted": false,
+          "written": -1,
+          "role": "closed",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t12",
+          "on": [
+            "t7"
+          ],
+          "kind": "volume",
+          "name": "data/vm1",
+          "id": {
+            "kind": "lv",
+            "value": "cdcjzi-9jeb-r3pq-gjwc-d96o-ztjf-jjdpbl"
+          },
+          "holds": "ext4",
+          "label": "",
+          "start": 0,
+          "size": 50000297984,
+          "used": 19805296960,
+          "at": [],
+          "mounted": false,
+          "written": 16841,
+          "role": "data",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t13",
+          "on": [
+            "t2",
+            "t5"
+          ],
+          "kind": "array",
+          "name": "md0",
+          "id": {
+            "kind": "md",
+            "value": "11111111663799d2891d8860eaed027c"
+          },
+          "holds": "ext4",
+          "label": "",
+          "start": 0,
+          "size": 1072693248,
+          "used": 98304000,
+          "at": [
+            "/boot"
+          ],
+          "mounted": true,
+          "written": -1,
+          "role": "boot",
+          "needs": [],
+          "folders": []
+        },
+        {
+          "key": "t14",
+          "on": [
+            "t3",
+            "t6"
+          ],
+          "kind": "array",
+          "name": "md1",
+          "id": {
+            "kind": "md",
+            "value": "22222222663799d2891d8860eaed027c"
+          },
+          "holds": "ext4",
+          "label": "",
+          "start": 0,
+          "size": 510899781632,
+          "used": 12000000000,
+          "at": [
+            "/"
+          ],
+          "mounted": true,
+          "written": -1,
+          "role": "system",
+          "needs": [],
+          "folders": [
+            {
+              "data": true,
+              "path": "/srv",
+              "size": 96468992
+            }
+          ]
+        }
+      ],
+      "groups": [
+        {
+          "kind": "md",
+          "name": "md0",
+          "uuid": "11111111663799d2891d8860eaed027c",
+          "level": "raid1",
+          "size": 1072693248,
+          "free": -1,
+          "disks": [
+            "d4405e864f0",
+            "d4187e1379f"
+          ],
+          "members": [
+            "t13",
+            "t2",
+            "t5"
+          ],
+          "missing": 0
+        },
+        {
+          "kind": "md",
+          "name": "md1",
+          "uuid": "22222222663799d2891d8860eaed027c",
+          "level": "raid1",
+          "size": 510899781632,
+          "free": -1,
+          "disks": [
+            "d4405e864f0",
+            "d4187e1379f"
+          ],
+          "members": [
+            "t14",
+            "t3",
+            "t6"
+          ],
+          "missing": 0
+        },
+        {
+          "kind": "lvm",
+          "name": "data",
+          "uuid": "qym5br-zkic-qqor-1ndy-t524-mmt7-xjssyx",
+          "level": "",
+          "size": 4000783007744,
+          "free": 2300737454080,
+          "disks": [
+            "dca709b3269"
+          ],
+          "members": [
+            "t7",
+            "t8",
+            "t9",
+            "t10",
+            "t11",
+            "t12"
+          ],
+          "missing": 0
+        }
+      ],
+      "notes": [
+        {
+          "code": "locked",
+          "text": "\"data/vault\" is encrypted and locked",
+          "key": "t11"
+        }
+      ],
+      "tooMany": 0
+    },
+    "reason": ""
+  }
+}

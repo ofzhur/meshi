@@ -227,6 +227,14 @@ spec:
                     description: OperationID is the operation that looked.
                     maxLength: 256
                     type: string
+                  plan:
+                    description: |-
+                      Plan is what ump's installer said it would write, as JSON, at most
+                      128 KiB, where the decision keeps the data (way keep): what it
+                      formats, what stays, and where that is mounted. Its fields are ump's,
+                      not meshi's; it holds no secret.
+                    maxLength: 131072
+                    type: string
                   result:
                     description: Result is Same, Different or Refused.
                     enum:
@@ -305,8 +313,9 @@ spec:
                         ids:
                           description: 'IDs are its identities: serial numbers, WWIDs.'
                           items:
-                            description: DiskIdentity is one identity of a disk, as
-                              ump writes it.
+                            description: |-
+                              DiskIdentity is one identity of a disk, a partition or a volume, as ump
+                              writes it.
                             properties:
                               kind:
                                 maxLength: 32
@@ -353,6 +362,39 @@ spec:
                   operationID:
                     description: OperationID is the install.
                     maxLength: 64
+                    type: string
+                  places:
+                    description: |-
+                      Places are the partitions and volumes it formats, by their
+                      identities, where the decision keeps the data (way keep): a retry
+                      knows the old root by them once it is formatted.
+                    items:
+                      description: |-
+                        DiskIdentity is one identity of a disk, a partition or a volume, as ump
+                        writes it.
+                      properties:
+                        kind:
+                          maxLength: 32
+                          type: string
+                        value:
+                          maxLength: 256
+                          type: string
+                      required:
+                      - kind
+                      - value
+                      type: object
+                    maxItems: 256
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  run:
+                    description: |-
+                      Run is how far the install came, as JSON, where the decision keeps
+                      the data and the install did not go through once it may have written:
+                      ump's checkpoint, the new system's administrator and the host keys of
+                      the rescue systems that the server was left in. A retry goes on from
+                      it while the server still runs the same rescue system, and knows the
+                      server by it. It holds no secret.
+                    maxLength: 16384
                     type: string
                   tables:
                     description: Tables are the GUIDs of the partition tables it makes.

@@ -20,7 +20,8 @@ async function renderPicker({
   namespace = 'default',
   state = createMockState(),
   value = null as ProfileRef | null,
-}: { arch?: string; namespace?: string; state?: MockState; value?: ProfileRef | null } = {}) {
+  keeps = false,
+}: { arch?: string; namespace?: string; state?: MockState; value?: ProfileRef | null; keeps?: boolean } = {}) {
   server.use(...handlers(state));
   const onChange = vi.fn<(v: ProfileRef) => void>();
   function Host() {
@@ -30,6 +31,7 @@ async function renderPicker({
         namespace={namespace}
         arch={arch}
         value={v}
+        keeps={keeps}
         onChange={(next) => {
           onChange(next);
           setV(next);
@@ -93,6 +95,23 @@ describe('ProfilePicker', () => {
     expect(radio('web')).toBeDisabled();
     expect(radio('web')).toHaveAccessibleDescription(expect.stringContaining('its layout keeps data'));
     expect(radio('debian-13')).toBeEnabled();
+  });
+
+  it('disables, where the data is kept, the systems that cannot take an old one\'s place, with the reason', async () => {
+    const { user, onChange } = await renderPicker({ keeps: true });
+    await screen.findByRole('radio', { name: 'web' });
+    for (const [name, system] of [
+      ['archlinux', 'Arch Linux'],
+      ['arch', 'Arch Linux'],
+      ['cachyos', 'CachyOS'],
+    ] as const) {
+      expect(radio(name)).toBeDisabled();
+      expect(radio(name)).toHaveAccessibleDescription(expect.stringContaining(`${system} cannot be put into existing partitions yet: choose disk by disk`));
+    }
+    // why it cannot be installed at all goes first
+    expect(radio('freebsd-15.1')).toHaveAccessibleDescription(expect.stringContaining('FreeBSD (freebsd-15.1) installs in two steps'));
+    await user.click(radio('debian-13'));
+    expect(onChange).toHaveBeenLastCalledWith({ profileSource: 'published', profile: 'debian-13' });
   });
 
   it('disables what is not valid, not checked or unknown to ump, with the reason', async () => {

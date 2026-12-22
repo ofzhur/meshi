@@ -410,6 +410,7 @@ func TestOpenAPISchemas(t *testing.T) {
 		"PlanDisk":     PlanDisk{},
 		"PlanProblem":  PlanProblem{},
 		"DiskItem":     DiskItem{},
+		"DiskMount":    DiskMount{},
 		"DiskLoss":     DiskLoss{},
 		"DiskDecision": DiskDecision{},
 		"DiskCheck":    DiskCheck{},
@@ -462,6 +463,8 @@ func TestOpenAPISchemas(t *testing.T) {
 		"InspectionInput": inspectionInput{},
 		"OSProfileCreate": osProfileCreate{},
 		"OSProfilePatch":  osProfilePatch{},
+		"DiskWish":        DiskWish{},
+		"DiskWishKeep":    DiskWishKeep{},
 
 		"AcquisitionInput": acquisitionInput{},
 	} {

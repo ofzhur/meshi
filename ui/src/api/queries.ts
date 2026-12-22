@@ -5,6 +5,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useApi } from '../auth/auth-context';
 import { historyBehind } from '../lib/archive';
+import { KEEP_ALL, keepWish } from '../lib/keep';
 import { isOperationActive } from '../lib/status';
 import { ApiError, isAuthUnavailable } from './client';
 import { qk } from './keys';
@@ -167,6 +168,22 @@ export function useHostDisks(namespace: string, name: string, version: string | 
     queryFn: ({ signal }) => api.getHostDisks(namespace, name, signal),
     enabled: version !== null,
     // The look before stays until the new one is read; another host's never shows.
+    placeholderData: (before, query) => (query?.queryKey[1] === namespace && query.queryKey[2] === name ? before : undefined),
+  });
+}
+
+/**
+ * What replacing the one old system of a host would keep and lose, or why
+ * that is not possible: a plan of the way keep with nothing more
+ * formatted. It belongs to the copy it was made from (resourceVersion), so
+ * it is asked once for each.
+ */
+export function useKeepPlan(namespace: string, name: string, resourceVersion: string) {
+  const api = useApi();
+  return useQuery({
+    queryKey: qk.keepPlan(namespace, name, resourceVersion),
+    queryFn: ({ signal }) => api.planDisks(namespace, name, keepWish(KEEP_ALL), signal),
+    staleTime: Infinity,
     placeholderData: (before, query) => (query?.queryKey[1] === namespace && query.queryKey[2] === name ? before : undefined),
   });
 }

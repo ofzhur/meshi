@@ -115,6 +115,44 @@ type rescueBack struct {
 	// HostKey is the host key the rescue system showed, where the way into
 	// it pinned none (it never let meshi in).
 	HostKey string `json:"hostKey,omitempty"`
+	// Quiet is how long the server has answered nothing, and Unsure how long
+	// it has answered without showing which system it runs, where the data on
+	// its disks is to stay (rescueTrip.keep); nil while neither holds. For a
+	// server that is to be off, Quiet says that nothing answered at the look
+	// before the last request.
+	Quiet  *stretch `json:"quiet,omitempty"`
+	Unsure *stretch `json:"unsure,omitempty"`
+}
+
+// A stretch is the time over which each look at a server came to the same.
+// Looks that lie far apart say nothing of the time between them: the server
+// may have been started, or been in reach, while meshi was away or waited for
+// the provider's rate limit.
+type stretch struct {
+	Since metav1.Time `json:"since"`
+	Last  metav1.Time `json:"last"`
+}
+
+// stretchGap is how far apart two looks may lie. It is less than any stretch
+// that something is done after (downQuiet, backLimit), so that two looks alone
+// never make one.
+const stretchGap = 45 * time.Second
+
+// next is the stretch after a look now that came to the same, or did not.
+func (st *stretch) next(same bool, now time.Time) *stretch {
+	switch {
+	case !same:
+		return nil
+	case st == nil || now.After(st.Last.Add(stretchGap)):
+		return &stretch{Since: metav1.NewTime(now), Last: metav1.NewTime(now)}
+	}
+	return &stretch{Since: st.Since, Last: metav1.NewTime(now)}
+}
+
+// lasted says whether the stretch, which the last look is a part of, is as
+// long as d.
+func (st *stretch) lasted(d time.Duration) bool {
+	return st != nil && !st.Last.Time.Before(st.Since.Add(d))
 }
 
 // cleanup says what is left to undo, as the cleanup steps that do it:
@@ -158,6 +196,23 @@ type rescueTrip struct {
 	// the server, which an install loads from the provider's; nil for an
 	// action that never loads it.
 	image func() bool
+	// keep is set where data on the server's disks is to stay. Somebody may
+	// have started the server from them meanwhile, and that system has the
+	// data mounted: neither a look without an answer nor a host key that meshi
+	// does not know is then a reason to cut it off.
+	keep *keptDisks
+}
+
+// keptDisks is what the way back needs to know where data on the server's
+// disks is to stay.
+type keptDisks struct {
+	// knows says whether a host key is one that the server showed before.
+	knows func(ssh.PublicKey) bool
+	// signer is the account's key, which the rescue systems were given.
+	signer func(context.Context) (ssh.Signer, error)
+	// left writes to the operation's record how the server is left (leftOther
+	// and the like); "" where nothing is to be said of it.
+	left func(how string)
 }
 
 // save records the checkpoint, before a side effect.
@@ -324,10 +379,10 @@ func (t *rescueTrip) bootBack(ctx context.Context) stepOutcome {
 // keeps nothing on the disks. A server that never let meshi in there, or
 // shows another system since, may have started from its disks instead: it
 // is asked to shut down first, and switched off hard where it is still on
-// after backLimit, also where the provider refused to ask it. The power the
-// provider tells may lag behind the reset that switched the server on, so
-// that off counts at once only for a server that was seen in the rescue
-// system.
+// after backLimit, also where the provider refused to ask it. Where the data
+// on its disks is to stay, it is not (switchOffKept). The power the provider
+// tells may lag behind the reset that switched the server on, so that off
+// counts at once only for a server that was seen in the rescue system.
 func (t *rescueTrip) switchOff(ctx context.Context, p *rescueProvider) stepOutcome {
 	m := ispclient.Machine(t.s.host)
 	state, err := p.PowerState(ctx, m)
@@ -338,7 +393,15 @@ func (t *rescueTrip) switchOff(ctx context.Context, p *rescueProvider) stepOutco
 		if t.rec.Rescue.HostKeys.Rescue == "" && !passed(t.rec.ResetAt, resetTakes, t.s.r.now()) {
 			return t.lookAgain("waiting until the power the provider tells is newer than the reset")
 		}
-		return stepDone(outcome{message: "the server is switched off again", mutate: func(h *v1alpha1.MeshiHost) { notePower(h, state) }})
+		done := stepDone(outcome{message: "the server is switched off again", mutate: func(h *v1alpha1.MeshiHost) { notePower(h, state) }})
+		if t.keep != nil {
+			t.keep.left("")
+			done = done.with(t.checkpoint(), "")
+		}
+		return done
+	}
+	if t.keep != nil {
+		return t.switchOffKept(ctx, p, state)
 	}
 	back := t.rec.Back
 	switch back.next(t.s.r.now(), t.s.cleaning) {
@@ -357,6 +420,40 @@ func (t *rescueTrip) switchOff(ctx context.Context, p *rescueProvider) stepOutco
 	return t.lookAgain("waiting until the server is off")
 }
 
+// switchOffKept is switchOff for a server that is on, where the data on its
+// disks is to stay: a system that was started from them has that data mounted.
+// So the power is cut only where a look right before finds the server in the
+// rescue system. Any other is asked to shut down, and asked again where the
+// provider refused that or did not say that it took it, or where nothing
+// answered at the request and something does now: a system that boots takes no
+// notice. One that is still on backLimit after the provider took it is left
+// on, and the operation says so, as it does where the cleanup's time ends
+// before.
+func (t *rescueTrip) switchOffKept(ctx context.Context, p *rescueProvider, state provider.PowerState) stepOutcome {
+	m, back := ispclient.Machine(t.s.host), t.rec.Back
+	if back.next(t.s.r.now(), t.s.cleaning) == lookOn {
+		return t.lookAgain("waiting until the server is off")
+	}
+	seen, _ := t.look(ctx)
+	booted := back.Quiet != nil && seen != systemNone
+	back.Quiet = back.Quiet.next(seen == systemNone, t.s.r.now())
+	switch {
+	case seen == systemInRescue:
+		t.keep.left("")
+		back.Soft = false
+		return t.send(ctx, "switching the server off again", func(ctx context.Context) error { return p.PowerOff(ctx, m, true) })
+	case seen == systemDisks:
+		t.keep.left(leftOn)
+	default:
+		t.keep.left(leftOnUnseen)
+	}
+	if back.Soft && back.Accepted && !booted {
+		return stepDone(outcome{message: "the server was not switched off", mutate: func(h *v1alpha1.MeshiHost) { notePower(h, state) }}).with(t.checkpoint(), "")
+	}
+	back.Soft = true
+	return t.send(ctx, "shutting the server down again", func(ctx context.Context) error { return p.PowerOff(ctx, m, false) })
+}
+
 // mayRunDisks says whether the server may run the system on its disks.
 func (t *rescueTrip) mayRunDisks(ctx context.Context) bool {
 	if t.rec.Rescue.HostKeys.Rescue == "" {
@@ -371,12 +468,16 @@ func (t *rescueTrip) mayRunDisks(ctx context.Context) bool {
 // once the reset into the rescue system had its time, unless the server
 // was seen there. A server that answers nothing may still be on its way
 // into the rescue system: it is reset backLimit after the reset into it.
-// One that did not show all the host keys it was asked for may run either
-// system: meshi looks again. After the reset back, a server that answers
-// nothing counts as started from its disks where the provider took that
-// reset. Where the provider did not say so, it may run the rescue system
-// still, and nothing but its own answer tells: a person has to look when
-// none comes.
+// Where data on its disks is to stay, it may as well be on its way back to
+// them, or out of reach for a moment: it is reset once it answered nothing
+// for backLimit, and a refused connection is an answer. One that answers for
+// so long and does not show which system it runs is left alone then, and the
+// operation says so. One that did not show all the host keys it was asked for
+// may run either system: meshi looks again. After the reset back, a server
+// that answers nothing counts as started from its disks where the provider
+// took that reset. Where the provider did not say so, it may run the rescue
+// system still, and nothing but its own answer tells: a person has to look
+// when none comes.
 func (t *rescueTrip) bootDisks(ctx context.Context, p *rescueProvider) stepOutcome {
 	m := ispclient.Machine(t.s.host)
 	back, now := t.rec.Back, t.s.r.now()
@@ -387,6 +488,16 @@ func (t *rescueTrip) bootDisks(ctx context.Context, p *rescueProvider) stepOutco
 		})
 	}
 	seen, key := t.look(ctx)
+	down := passed(t.rec.ResetAt, backLimit, now)
+	if t.keep != nil {
+		at := sightSilent
+		if seen == systemNone {
+			at = t.sight(ctx).seen
+		}
+		back.Quiet = back.Quiet.next(seen == systemNone && at == sightSilent, now)
+		back.Unsure = back.Unsure.next(seen == systemUnknown || at == sightRefused || at == sightOpen, now)
+		down = back.Quiet.lasted(backLimit)
+	}
 	switch {
 	case seen == systemDisks:
 		if back.SentAt == nil && t.rec.Rescue.HostKeys.Rescue == "" && !passed(t.rec.ResetAt, resetTakes, now) {
@@ -401,10 +512,13 @@ func (t *rescueTrip) bootDisks(ctx context.Context, p *rescueProvider) stepOutco
 			return stepFailed(fmt.Errorf("the provider did not say whether it took the reset of server %s back to its disks, and the server does not show which system it runs: it may still be the rescue system", m.ID))
 		}
 		return t.lookAgain("waiting for the server to start from its disks")
+	case t.keep != nil && back.Unsure.lasted(backLimit):
+		t.keep.left(leftOther)
+		return stepDone(outcome{message: "the server was not reset back"}).with(t.checkpoint(), "")
 	case seen == systemUnknown:
 		return t.lookAgain("waiting for the server to show its host keys")
 	case seen == systemNone:
-		if passed(t.rec.ResetAt, backLimit, now) {
+		if down {
 			return reset()
 		}
 		return t.lookAgain("waiting for the server to answer, to reset it back to its disks")
@@ -503,18 +617,23 @@ const (
 	// systemUnknown: a system meshi knows no host key of, after a reset
 	// back to the disks the provider did not say it took; or one that
 	// showed a key meshi does not know and then no other, so that the
-	// recorded one may be among those it did not show.
+	// recorded one may be among those it did not show; or, where data on the
+	// disks is to stay, any that nothing proves to be the rescue system.
 	systemUnknown
 )
 
 // look says which system the server shows, and the host key it showed. It
-// logs in to nothing. The host key an inspection recorded is a fingerprint
+// logs in to nothing, but for a rescue system that has to be proved
+// (stranger). The host key an inspection recorded is a fingerprint
 // of a key of any type, so that a server which shows neither system's key
 // is asked for one of each type. ump's rescue system, which an install
 // loads from the provider's, counts as a rescue system: it runs from
 // memory as well.
 func (t *rescueTrip) look(ctx context.Context) (rescueSystem, ssh.PublicKey) {
 	cp, back, addr := t.rec.Rescue, t.rec.Back, t.address()
+	if back == nil {
+		back = &rescueBack{}
+	}
 	running, recorded := parseHostKey(cp.HostKeys.Running), recordedHostKey(t.s.host)
 	rescue, image := parseHostKey(cp.HostKeys.Rescue), parseHostKey(cp.HostKeys.Image)
 	if rescue == nil {
@@ -549,6 +668,12 @@ func (t *rescueTrip) look(ctx context.Context) (rescueSystem, ssh.PublicKey) {
 	switch {
 	case shown == nil:
 		return systemNone, nil
+	case t.keep != nil && (!back.Accepted || t.rec.Power == v1alpha1.PowerOff):
+		// (a server that was off is switched off: that starts no system; and
+		// no look before the install says that its system still has the
+		// recorded key)
+		notOld := running != nil || recorded != "" && t.rec.Power != v1alpha1.PowerOff
+		return t.stranger(ctx, shown, !partial && notOld, rescue == nil, image == nil), shown
 	case image == nil && !back.Accepted && t.image != nil && t.image():
 		// ump's rescue system, whose host key nothing proved: until a
 		// reset back took, nothing else shows a key meshi does not know
@@ -561,6 +686,55 @@ func (t *rescueTrip) look(ctx context.Context) (rescueSystem, ssh.PublicKey) {
 		return systemInRescue, shown
 	}
 	return systemUnknown, shown
+}
+
+// stranger says which system shows a host key that meshi does not know, where
+// data on the disks is to stay: it may be the old system, started from them
+// again, or another program at the rescue system's port, and a reset would cut
+// off what has the data mounted. It is the provider's rescue system where the
+// provider reported that key. Else it is one of the two rescue systems where
+// meshi has not seen its key yet, and it lets root in with the account's key,
+// which both were given: noRescue and noImage say that no key is known of the
+// provider's and of ump's. The old system may let root in with it as well, so
+// that this proves nothing unless meshi knows the key that the old system had
+// when the install began and this one is not it (notOld).
+func (t *rescueTrip) stranger(ctx context.Context, key ssh.PublicKey, notOld, noRescue, noImage bool) rescueSystem {
+	var reported []provider.HostKeyFingerprint
+	if r := t.rec.Rescue.Rescue; r != nil {
+		reported = r.HostKeyFingerprints
+	}
+	switch {
+	case len(reported) > 0 && provider.CheckHostKey(reported, key) == nil:
+		return systemInRescue
+	case t.keep.knows(key):
+		return systemDisks
+	case notOld && (noRescue && len(reported) == 0 || noImage && t.image != nil && t.image()) && t.letsRootIn(ctx, key):
+		return systemInRescue
+	}
+	return systemUnknown
+}
+
+// letsRootIn says whether the system that shows this host key at the rescue
+// systems' port lets root in with the account's key. Nothing runs there.
+func (t *rescueTrip) letsRootIn(ctx context.Context, key ssh.PublicKey) bool {
+	signer, err := t.keep.signer(ctx)
+	if err != nil {
+		logf.FromContext(ctx).Info("no key to tell the rescue system by", "error", err.Error())
+		return false
+	}
+	c, err := install.Dial(ctx, install.Target{
+		Address: net.JoinHostPort(t.address(), strconv.Itoa(rescuePort)), User: "root", Signers: []ssh.Signer{signer},
+		HostKeyCallback:   ssh.FixedHostKey(key),
+		HostKeyAlgorithms: hostKeyAlgorithms(key.Type()),
+		Timeout:           scanTimeout,
+		KeepAlive:         -1,
+		Dial:              t.s.r.Options.Dial,
+	})
+	if err != nil {
+		return false
+	}
+	_ = c.Close()
+	return true
 }
 
 // errHostKeyRead ends a connection once it showed its host key.

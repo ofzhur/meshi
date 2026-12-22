@@ -79,6 +79,25 @@ var DisksDataMail = strings.NewReplacer(
 	disksMarker+" systems\n", "super\tdm-5\tblocks=9765625\tfree=0\tblock=4096\tmeta=156000000\twritten=Thu\\040Dec\\04017\\04009:30:00\\0402026\n"+disksMarker+" systems\n",
 ).Replace(DisksData)
 
+// biosBoot is the type of the partition that GRUB lies in on a disk with a
+// GPT where the server starts with BIOS.
+const biosBoot = "21686148-6449-6e6f-744e-656564454649"
+
+// DisksKeep (by hand) is DisksData as a server whose system can be replaced
+// while its data stays: it starts with BIOS and has room for the boot
+// loader on both SSDs. Its fstab and crypttab name the encrypted volume as
+// well, whose passphrase somebody types, and 96 MB in /srv lie on the root.
+var DisksKeep = strings.NewReplacer(
+	"firmware\tuefi\n", "firmware\tbios\n",
+	"dev\tmd0\t", "dev\tnvme0n1p3\tdev=259:6\tsize=2014\tparent=nvme0n1\tpart=3\tstart=34\n"+
+		"dev\tnvme1n1p3\tdev=259:7\tsize=2014\tparent=nvme1n1\tpart=3\tstart=34\ndev\tmd0\t",
+	"sig\tmd0\t", "sig\tnvme0n1p3\tstatus=2\tscheme=gpt\tparttype="+biosBoot+"\tpart=0b5a7f3e-51c4-4c0a-8d37-6a3f1c2e9b01\n"+
+		"sig\tnvme1n1p3\tstatus=2\tscheme=gpt\tparttype="+biosBoot+"\tpart=0b5a7f3e-51c4-4c0a-8d37-6a3f1c2e9b02\nsig\tmd0\t",
+	disksMarker+" samples\n", "fstab\t/dev/mapper/vault\t/srv/vault\text4\tdefaults,nofail\n"+
+		"crypt\tvault\tUUID=efb08dc6-5317-46c8-94d6-0d086b61214f\t\t\n"+disksMarker+" samples\n",
+	"folder\t/srv\t8\n", "folder\t/srv\t94208\n",
+).Replace(DisksData)
+
 // scriptMarker finds the marker in ump's script.
 var scriptMarker = regexp.MustCompile(`(?m)^m=([0-9a-f]+)`)
 

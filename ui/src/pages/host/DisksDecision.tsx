@@ -6,9 +6,9 @@ import { useQueryClient } from '@tanstack/react-query';
 import { CircleAlert, Hand, TriangleAlert } from 'lucide-react';
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type RefObject, type ReactNode } from 'react';
 import { ApiError, errorMessage } from '../../api/client';
-import { useDiskDecision, useHostDisks } from '../../api/queries';
+import { useDiskDecision, useHostDisks, useKeepPlan } from '../../api/queries';
 import { useApi } from '../../auth/auth-context';
-import type { DiskDecision, DiskItem, DiskPlan, DiskPlanRequest, DiskSurvey, DiskUse, DiskWish, HostDetail, HostDisks, SurveyDisk } from '../../api/types';
+import type { DiskDecision, DiskItem, DiskPlan, DiskPlanRequest, DiskSurvey, DiskUse, DiskWish, DiskWishKeep, HostDetail, HostDisks, SurveyDisk } from '../../api/types';
 import { Button } from '../../components/ui/Button';
 import { fieldAria } from '../../components/ui/field';
 import { Checkbox, Field, Input } from '../../components/ui/form';
@@ -22,10 +22,12 @@ import {
   fixedDisk,
   groupDisks,
   isGroupProblem,
+  isUsed,
   preselected,
   preselectedUses,
   providerVolume,
   USE_LABEL,
+  USED_DECISION,
   whatChanged,
   wishOf,
   type Choice,
@@ -34,9 +36,12 @@ import { diskKindLabel, diskSerial, disksVersion } from '../../lib/disks';
 import { formatDiskSize } from '../../lib/format';
 import { holderText } from '../../lib/hold';
 import { hostTitle } from '../../lib/host';
+import { asksWhichSystem, KEEP_ALL, keepImpossible, keepPreselected } from '../../lib/keep';
 import { providerInfo } from '../../lib/providers';
 import { cn } from '../../lib/util';
 import { HoldDialog } from './HoldPanels';
+import { KeepColumns } from './KeepColumns';
+import { KeepHelp, KeepProblems, KeepRootChoice, WhichSystem } from './KeepData';
 
 /**
  * Says that a save or a take back was refused because the decision or the
@@ -193,6 +198,7 @@ function Decided({
           {decisionLine(d)}
         </p>
         {d.free && <p data-testid="decision-free">Others may use this server without asking again.</p>}
+        {reason === 'KeepsData' && <p data-testid="decision-keeps">It can be installed, and no cluster claims it: its data is to be kept.</p>}
         {d.note && (
           <p className="break-words text-muted">
             <bdi>{d.note}</bdi>
@@ -205,7 +211,11 @@ function Decided({
           <p className="flex items-start gap-2">
             <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
             <span>
-              Something changed since {who} decided: {difference ? <bdi>{whatChanged(difference)}</bdi> : 'a look found what the decision does not cover'}
+              {isUsed(answer.condition) ? (
+                USED_DECISION
+              ) : (
+                <>Something changed since {who} decided: {difference ? <bdi>{whatChanged(difference)}</bdi> : 'a look found what the decision does not cover'}</>
+              )}
             </span>
           </p>
           {canInstall && (
@@ -225,7 +235,7 @@ function Decided({
           The decision cannot be read: {d.problem}. Decide again.
         </p>
       )}
-      {(d.gone.length > 0 || d.stays.length > 0) && <GoneAndStays gone={d.gone} stays={d.stays} />}
+      {(d.gone.length > 0 || d.stays.length > 0) && <DecisionColumns decision={d} />}
       {remove.error && !refusals.conflict && (
         <p role="alert" className="text-rose-600 dark:text-rose-400">
           {errorMessage(remove.error)}
@@ -265,6 +275,11 @@ function Decided({
   );
 }
 
+/** What a saved decision loses and keeps: with the way keep also where the new system has it. */
+export function DecisionColumns({ decision: d }: { decision: DiskDecision }) {
+  return d.way === 'keep' ? <KeepColumns gone={d.gone} stays={d.stays} keepRoot={d.keepRoot} /> : <GoneAndStays gone={d.gone} stays={d.stays} />;
+}
+
 /**
  * A plan asked for 300 ms after the last change, one request at a time:
  * the latest wish waits for the request under way. A plan belongs to the
@@ -272,7 +287,7 @@ function Decided({
  * resourceVersion): a new look, or anything else that changes the copy,
  * asks for it again.
  */
-function usePlan(host: HostDetail, request: DiskPlanRequest | null, version: string): { plan: DiskPlan | null; stale: boolean; error: string | null } {
+function usePlan(host: HostDetail, request: DiskPlanRequest | null, version: string): Planned {
   const api = useApi();
   const key = request ? JSON.stringify({ request, version }) : null;
   const [got, setGot] = useState<{ key: string; plan: DiskPlan } | null>(null);
@@ -317,7 +332,16 @@ function usePlan(host: HostDetail, request: DiskPlanRequest | null, version: str
   const current = got !== null && got.key === key;
   // While the next plan is asked for, the last one stays, greyed and not
   // to be saved (stale), so that the columns do not jump.
-  return { plan: key !== null ? (got?.plan ?? null) : null, stale: key !== null && !current, error: error && error.key === key ? error.text : null };
+  const of = got !== null ? (JSON.parse(got.key) as { request: DiskPlanRequest }).request.way : null;
+  return { plan: key !== null ? (got?.plan ?? null) : null, way: of, stale: key !== null && !current, error: error && error.key === key ? error.text : null };
+}
+
+/** A plan, the way it is of, whether another one is on its way, and why that could not be asked for. */
+interface Planned {
+  plan: DiskPlan | null;
+  way: DiskWish['way'] | null;
+  stale: boolean;
+  error: string | null;
 }
 
 /** The choices, the plan of the one chosen, and saving it. */
@@ -392,13 +416,35 @@ function Chooser({
 }) {
   const id = useId();
   const step = useContext(InstallStepContext);
-  const [choice, setChoice] = useState<Choice | null>(() => preselected(survey));
+  // Whether the data can be kept is known only once the API said so: until
+  // then nothing is chosen where there is data, unless the person does.
+  const possible = useKeepPlan(host.namespace, host.name, answer.resourceVersion);
+  const [picked, setChoice] = useState<Choice | null>(null);
+  const choice = picked ?? (possible.data && keepPreselected(survey, possible.data) ? 'keep' : preselected(survey));
+  const [keep, setKeep] = useState<DiskWishKeep>(KEEP_ALL);
   const [uses, setUses] = useState<Record<string, DiskUse>>(() => preselectedUses(survey));
   const [volumes, setVolumes] = useState<string[]>([]);
   const [free, setFree] = useState(false);
   const [holding, setHolding] = useState(false);
-  const wish = wishOf(choice, survey, uses, volumes);
-  const { plan, stale, error } = usePlan(host, wish ? { ...wish, free } : null, answer.resourceVersion);
+  // A person who changes something of what is preselected has chosen it.
+  const changeKeep = (next: Partial<DiskWishKeep>) => {
+    setChoice('keep');
+    setKeep({ ...keep, ...next });
+  };
+  const wish = wishOf(choice, survey, uses, volumes, keep);
+  // The plan that says whether the data can be kept is the plan of the wish as it starts.
+  const asIs = choice === 'keep' && keep.root === '' && !keep.keepRoot && keep.format.length === 0;
+  // A server whose data is kept is not for others.
+  const others = choice !== 'keep' && free;
+  const asked = usePlan(host, wish && !asIs ? { ...wish, free: others } : null, answer.resourceVersion);
+  const first: Planned = {
+    plan: possible.data ?? null,
+    way: 'keep',
+    stale: possible.isPlaceholderData,
+    error: possible.error ? errorMessage(possible.error) : null,
+  };
+  // While the first plan of a change is asked for, the one before it stays, greyed.
+  const { plan, stale, error } = asIs ? first : choice === 'keep' && asked.way !== 'keep' ? { ...asked, plan: first.plan, stale: true } : asked;
   const isp = providerInfo(host.provider).isp?.name ?? 'provider';
   const volumeDisks = survey.disks.filter(providerVolume);
   const fixed = survey.disks.filter(fixedDisk);
@@ -406,6 +452,14 @@ function Chooser({
     <div className="space-y-4">
       <fieldset className="space-y-2" disabled={!canInstall}>
         <legend className="mb-1 font-medium">What should happen to it?</legend>
+        <Radio
+          name={`${id}-choice`}
+          checked={choice === 'keep'}
+          disabled={!possible.data || keepImpossible(possible.data) !== ''}
+          onChange={() => setChoice('keep')}
+          label="Keep the data, replace the system"
+          help={<KeepHelp survey={survey} keep={keep} plan={possible.data ?? null} now={choice === 'keep' ? plan : null} error={first.error} />}
+        />
         <Radio name={`${id}-choice`} checked={choice === 'disks'} onChange={() => setChoice('disks')} label="Choose disk by disk" />
         <Radio
           name={`${id}-choice`}
@@ -466,6 +520,10 @@ function Chooser({
         <DiskByDisk survey={survey} uses={uses} plan={plan} canInstall={canInstall} onUses={(next) => setUses({ ...uses, ...next })} />
       )}
 
+      {choice === 'keep' && possible.data && (asksWhichSystem(possible.data.problems) || keep.root !== '') && (
+        <WhichSystem survey={survey} root={keep.root} canInstall={canInstall} onRoot={(root) => changeKeep({ root, format: [] })} />
+      )}
+
       {wish && (
         <PlanView
           host={host}
@@ -474,11 +532,12 @@ function Chooser({
           plan={plan}
           stale={stale}
           error={error}
-          free={free}
-          onFree={setFree}
+          free={others}
+          onFree={choice === 'keep' ? null : setFree}
           canInstall={canInstall}
           onDone={onDone}
           showProblems={choice !== 'disks'}
+          keep={choice === 'keep' ? { survey, wish: keep, onChange: changeKeep } : undefined}
         />
       )}
       {editing && !step && (
@@ -490,10 +549,24 @@ function Chooser({
   );
 }
 
-function Radio({ name, checked, onChange, label, help }: { name: string; checked: boolean; onChange: () => void; label: ReactNode; help?: ReactNode }) {
+function Radio({
+  name,
+  checked,
+  disabled = false,
+  onChange,
+  label,
+  help,
+}: {
+  name: string;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: () => void;
+  label: ReactNode;
+  help?: ReactNode;
+}) {
   return (
-    <label className="flex cursor-pointer items-start gap-2">
-      <input type="radio" name={name} checked={checked} onChange={onChange} className="mt-1 size-3.5 accent-[var(--c-accent)]" />
+    <label className={cn('flex items-start gap-2', disabled ? 'cursor-not-allowed opacity-70' : 'cursor-pointer')}>
+      <input type="radio" name={name} checked={checked} disabled={disabled} onChange={onChange} className="mt-1 size-3.5 accent-[var(--c-accent)]" />
       <span>
         {label}
         {help && <span className="block text-xs text-muted">{help}</span>}
@@ -658,6 +731,7 @@ function PlanView({
   canInstall,
   onDone,
   showProblems,
+  keep,
 }: {
   host: HostDetail;
   answer: HostDisks | null;
@@ -666,10 +740,13 @@ function PlanView({
   stale: boolean;
   error: string | null;
   free: boolean;
-  onFree: (free: boolean) => void;
+  /** null where others may not use the server: its data is kept. */
+  onFree: ((free: boolean) => void) | null;
   canInstall: boolean;
   onDone: () => void;
   showProblems: boolean;
+  /** The wish of the way keep, with the look it is made from: its lists can be switched. */
+  keep?: { survey: DiskSurvey; wish: DiskWishKeep; onChange: (next: Partial<DiskWishKeep>) => void };
 }) {
   const id = useId();
   const toast = useToast();
@@ -732,14 +809,36 @@ function PlanView({
           Could not ask what it would do: {error}
         </p>
       )}
-      {showProblems &&
+      {keep && shown && <KeepProblems survey={keep.survey} problems={shown.problems} keep={keep.wish} canInstall={canInstall} onChange={keep.onChange} />}
+      {!keep &&
+        showProblems &&
         shown?.problems.map((p, i) => (
           <p key={i} className="flex items-center gap-2 text-xs text-rose-700 dark:text-rose-300" data-testid="decision-problem">
             <CircleAlert className="size-3.5 shrink-0" aria-hidden />
             <bdi>{p.text}</bdi>
           </p>
         ))}
-      {shown && shown.problems.length === 0 && (
+      {keep && shown && shown.problems.length === 0 && (
+        <div className={cn(stale && 'opacity-60')} aria-busy={stale || undefined}>
+          <KeepColumns
+            gone={shown.gone}
+            stays={shown.stays}
+            keepRoot={keep.wish.keepRoot}
+            warnings={shown.warnings}
+            survey={keep.survey}
+            change={
+              canInstall
+                ? {
+                    format: keep.wish.format,
+                    onFormat: (key, erase) => keep.onChange({ format: erase ? [...keep.wish.format, key] : keep.wish.format.filter((k) => k !== key) }),
+                  }
+                : undefined
+            }
+          />
+        </div>
+      )}
+      {keep && <KeepRootChoice survey={keep.survey} plan={shown} keep={keep.wish} canInstall={canInstall} onChange={keep.onChange} />}
+      {!keep && shown && shown.problems.length === 0 && (
         <div className={cn(stale && 'opacity-60')} aria-busy={stale || undefined}>
           {(shown.gone.length > 0 || shown.stays.length > 0) && <GoneAndStays gone={shown.gone} stays={shown.stays} />}
           {showProblems &&
@@ -759,7 +858,7 @@ function PlanView({
           }}
         >
           <div className="space-y-2">
-            {!step && (
+            {!step && onFree && (
               <label className="flex items-center gap-2">
                 <Checkbox checked={free} onChange={(e) => onFree(e.target.checked)} />
                 Others may use this server without asking again

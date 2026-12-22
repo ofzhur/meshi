@@ -18,6 +18,7 @@ var disksFreeReasons = map[string]metav1.ConditionStatus{
 	DisksFreeFreed:     metav1.ConditionTrue,
 	DisksFreeUndecided: metav1.ConditionFalse,
 	DisksFreeDecided:   metav1.ConditionFalse,
+	DisksFreeKeepsData: metav1.ConditionFalse,
 	DisksFreeChanged:   metav1.ConditionFalse,
 	DisksFreeRunOut:    metav1.ConditionFalse,
 	DisksFreeNotLooked: metav1.ConditionUnknown,
@@ -27,7 +28,9 @@ var disksFreeReasons = map[string]metav1.ConditionStatus{
 // Available Pending while DisksFree is not True, after the acquisition's
 // rule and below a hold, maintenance, a claim, a missing server and the
 // archive. Without the gate DisksFree changes no phase: hosts of an
-// earlier meshi, and hosts nobody acquired, stay as they were.
+// earlier meshi, and hosts nobody acquired, stay as they were; but for one
+// whose data a person decided to keep, which is Pending whatever became of
+// that decision since.
 func TestComputePhaseWithDisks(t *testing.T) {
 	now := metav1.Now()
 	for _, tt := range []struct {
@@ -66,11 +69,17 @@ func TestComputePhaseWithDisks(t *testing.T) {
 					g.Status.Conditions = append(g.Status.Conditions, metav1.Condition{Type: ConditionDisksFree, Status: disksFreeReasons[reason], Reason: reason})
 				}
 				want := tt.without
-				if gate && disksFreeReasons[reason] != metav1.ConditionTrue {
+				if (gate || reason == DisksFreeKeepsData) && disksFreeReasons[reason] != metav1.ConditionTrue {
 					want = tt.gated
 				}
 				if got := ComputePhase(g); got != want {
 					t.Errorf("%s, gate %v, DisksFree %q: %s, want %s", tt.name, gate, reason, got, want)
+				}
+				if g.Status.Disks.Way = DisksWayKeep; disksFreeReasons[reason] != metav1.ConditionTrue {
+					want = tt.gated
+				}
+				if got := ComputePhase(g); got != want {
+					t.Errorf("%s, gate %v, DisksFree %q, its data to be kept: %s, want %s", tt.name, gate, reason, got, want)
 				}
 			}
 		}

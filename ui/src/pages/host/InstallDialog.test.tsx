@@ -242,7 +242,7 @@ describe('installing an operating system', () => {
     const state = lookedState('data');
     decided(state, { way: 'erase', allow: 'listed', volumes: [] });
     const kept = state.disks[KEY]!;
-    kept.lastCheck = { operationID: '', at: null, result: 'Different', decision: kept.decision!.hash, survey: kept.survey!.hash, differences: ['"data/mail" (40 GB) is new'] };
+    kept.lastCheck = { operationID: '', at: null, result: 'Different', decision: kept.decision!.hash, survey: kept.survey!.hash, differences: ['"data/mail" (40 GB) is new'], plan: '' };
     noteDisks(hostOf(state), kept);
     const { dialog } = await openDialog(state);
     expect(await dialog.findByTestId('install-decide-again')).toHaveTextContent(

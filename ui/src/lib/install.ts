@@ -10,6 +10,7 @@
 
 import type { Account, DiskDecision, DiskItem, DisksAfterwards, DiskSurvey, DisksWritten, HostDetail, HostDisks, HostInstall, Operation } from '../api/types';
 import { ACQUISITION_LABEL, byteLength, isNotAcquired } from './acquisition';
+import { isUsed, USED_DECISION } from './decision';
 import { formatDiskSize, plural } from './format';
 import { heldRefusal, holderText } from './hold';
 import { PROJECT_URL } from './project';
@@ -80,11 +81,24 @@ export function mayHaveWritten(op: Operation): boolean {
   return installGroup(op.step) >= WRITTEN_GROUP;
 }
 
-/** The words the host controller adds to the message of a failed install that may have written. */
-const HALF_WRITTEN = 'the disks may be half-written';
+/**
+ * The words the host controller adds to the message of a failed install
+ * that may have written; of one that keeps the data only the new system
+ * can be half-written.
+ */
+const HALF_WRITTEN = /the (?:disks|new system) may be half-written/;
 
 /** The note that carries HALF_WRITTEN, as the host controller appends it to an operation's message. */
 const HALF_WRITTEN_NOTE = '; the disks may be half-written: install again, or release';
+
+/** What it adds where the installer no longer knows the old system it was to replace: no install with the decision gets further. */
+const DECIDE_AGAIN = 'the new system may be half-written: decide about its disks again, disk by disk, or release';
+
+/**
+ * What it adds to an install that keeps the data and ended between its
+ * installer and the new system's first answer.
+ */
+const NOT_SEEN = 'the new system is written completely, but meshi did not see it run: look at the server; to install again, decide about its disks again; or release';
 
 /**
  * The host controller cuts a host's entry of an install to this many
@@ -94,10 +108,13 @@ const ENTRY_CUT = 1024;
 
 /**
  * The host controller cuts an operation's message to 4096 bytes after it
- * appended HALF_WRITTEN_NOTE: a message longer than this may have lost
- * the note, and a shorter one without it had none.
+ * appended the note: a message longer than this may have lost it, and a
+ * shorter one without it had none. The longest note of an install that
+ * keeps the data is NOT_SEEN.
  */
-const OPERATION_CUT = 4096 - HALF_WRITTEN_NOTE.length;
+function operationCut(keeps: boolean): number {
+  return 4096 - (keeps ? `; ${NOT_SEEN}`.length : HALF_WRITTEN_NOTE.length);
+}
 
 /**
  * Whether the message of a host's entry of a failed install says that it
@@ -105,12 +122,31 @@ const OPERATION_CUT = 4096 - HALF_WRITTEN_NOTE.length;
  * before those words, for it then cannot tell that nothing was.
  */
 function entrySaysWritten(message: string): boolean {
-  return message.includes(HALF_WRITTEN) || [...message].length >= ENTRY_CUT;
+  return HALF_WRITTEN.test(message) || message.includes(NOT_SEEN) || [...message].length >= ENTRY_CUT;
 }
 
 /** The same for the message of the operation, which is cut later and by bytes. */
-function operationSaysWritten(message: string): boolean {
-  return message.includes(HALF_WRITTEN) || byteLength(message) > OPERATION_CUT;
+function operationSaysWritten(message: string, keeps = false): boolean {
+  return HALF_WRITTEN.test(message) || byteLength(message) > operationCut(keeps);
+}
+
+/**
+ * Whether an install failed in a way that no other one with the same
+ * decision gets past: what the installer saved of the old system went with
+ * the rescue system it was in, and somebody has to decide again, disk by
+ * disk; or the new system stands in the old one's place already.
+ */
+export function mustDecideAgain(op: Operation): boolean {
+  return op.action === 'install' && (op.message.includes(DECIDE_AGAIN) || op.message.includes(NOT_SEEN));
+}
+
+/**
+ * Whether an install keeps the data and replaces the system alone: its
+ * entry says so once the installer started, and before that the decision
+ * that it takes.
+ */
+export function installKeeps(host: Pick<HostDetail, 'installs'>, op: Operation, decision: Pick<DiskDecision, 'way'> | null | undefined): boolean {
+  return (installOf(host, op.id)?.way ?? decision?.way) === 'keep';
 }
 
 /**
@@ -144,10 +180,27 @@ export function installCancelLabel(op: Operation, before: boolean): string {
   return mayHaveWritten(op) || before ? 'Cancel…' : 'Cancel: the old system starts again…';
 }
 
-/** The sentence the cancel dialog adds for an install. */
-export function installCancelSentence(op: Operation, before: boolean): string {
+/**
+ * Whether an install that keeps the data may still be before the reset
+ * into the rescue system: it shuts the server down first, and one that is
+ * cancelled there leaves it shut down where an earlier install half-wrote
+ * its disks, for meshi starts nothing from them.
+ */
+function mayShutDown(op: Operation): boolean {
+  return !op.cleanup && INSTALL_STEPS.findIndex((s) => s === op.step) <= INSTALL_STEPS.indexOf('enter-provider-rescue');
+}
+
+/** The sentence the cancel dialog adds for an install; keeps for one that keeps the data. */
+export function installCancelSentence(op: Operation, before: boolean, keeps = false): string {
+  if (keeps && mayHaveWritten(op)) {
+    return 'The new system may be half-written, and what was to stay is not touched: the server stays in the rescue system until you install again, decide about its disks again, or release it.';
+  }
   if (mayHaveWritten(op)) return 'The disks are half-written: the server stays in the rescue system until you install again or release it.';
+  if (keeps && before && mayShutDown(op)) {
+    return 'An earlier install wrote to the disks. The server stays as it is, and may stay shut down where this install shut it down: the message says so then.';
+  }
   if (before) return 'An earlier install wrote to the disks: the server stays in the rescue system until you install again or release it.';
+  if (keeps) return 'Nothing has been written yet: the old system starts again. A server that hangs while it shuts down is not reset: the message says so then.';
   return 'Nothing has been written yet: the old system starts again.';
 }
 
@@ -233,10 +286,12 @@ export function systemTitle(os: string): string {
 
 /**
  * What the install button says it does: the number of disks the decision
- * erases; Install alone where nothing is erased that anybody saw.
+ * erases, or that it keeps the data; Install alone where nothing is
+ * erased that anybody saw.
  */
-export function installLabel(decision: Pick<DiskDecision, 'allow' | 'disks'> | null): string {
+export function installLabel(decision: Pick<DiskDecision, 'allow' | 'disks'> & Partial<Pick<DiskDecision, 'way'>> | null): string {
   if (!decision || decision.allow === 'ifBlank') return 'Install';
+  if (decision.way === 'keep') return 'Replace the system, keep the data';
   if (decision.allow === 'ifOldSystem' || decision.allow === 'anything') return 'Erase the disks and install';
   const n = decision.disks.length;
   return n === 0 ? 'Install' : `Erase ${plural(n, 'disk')} and install`;
@@ -324,6 +379,7 @@ export function changedMeanwhile(answer: HostDisks | null, chosen: DiskDecision 
     if (answer.decision?.hash !== chosen.hash) {
       return answer.decision ? `${holderText(answer.decision.by)} decided something else meanwhile.` : 'The decision was taken back meanwhile.';
     }
+    if (isUsed(answer.condition)) return USED_DECISION;
     if (reason === 'Changed') return 'A new look found what the decision does not cover.';
     if (reason === 'RunOut') return 'The decision ran out meanwhile.';
     return '';
@@ -337,8 +393,10 @@ export function changedMeanwhile(answer: HostDisks | null, chosen: DiskDecision 
 export type InstallEndKind =
   /** Nothing was written: it stopped before the restart, or in the rescue system. */
   | 'not-installed'
-  /** Writing had begun, and it failed: the server waits in the rescue system. */
+  /** Writing had begun, and it failed: the server waits in the rescue system. Where the data was to be kept, only the new system is half-written. */
   | 'half-written'
+  /** The new system is written completely, and nobody saw it run: the installation ended before. */
+  | 'not-seen'
   /** The new system is installed, but the server started the old one. */
   | 'old-system'
   /** Installed, but something that was to stay is not there. */
@@ -365,19 +423,20 @@ export function installEnd(op: Operation, host: Pick<HostDetail, 'installs'>, af
   }
   if (!entry) return 'not-installed';
   if (OLD_SYSTEM.test(op.message)) return 'old-system';
-  return operationSaysWritten(op.message) ? 'half-written' : 'not-installed';
+  if (op.message.includes(NOT_SEEN)) return 'not-seen';
+  return operationSaysWritten(op.message, entry.way === 'keep') ? 'half-written' : 'not-installed';
 }
 
 /**
  * The install whose profile and host name Install again… fills in: the
- * operation's own where it failed while writing; for one that ended
+ * operation's own where it failed while writing, or later; for one that ended
  * before its installer, after an earlier install may have half-written
  * the disks (its message says so), the latest install, which is that
  * one. Undefined where the person starts afresh.
  */
 export function installAgainFrom(op: Operation, host: Pick<HostDetail, 'installs'>, kind: InstallEndKind | null): HostInstall | undefined {
   const entry = installOf(host, op.id);
-  if (kind === 'half-written') return entry;
+  if (kind === 'half-written' || kind === 'not-seen') return entry;
   if (kind === 'not-installed' && !entry && operationSaysWritten(op.message)) return latestInstall(host);
   return undefined;
 }
@@ -391,7 +450,7 @@ export function installAgainFrom(op: Operation, host: Pick<HostDetail, 'installs
 export function afterwardsText(afterwards: DisksAfterwards | null | undefined, entry: HostInstall | undefined): { text: string; missing: string[] } {
   const none = { text: '', missing: [] };
   if (!afterwards || !entry || afterwards.operationID !== entry.operationID) return none;
-  const kept = entry.way === 'disks';
+  const kept = entry.way === 'disks' || entry.way === 'keep';
   switch (afterwards.result) {
     case 'Passed':
       return kept ? { text: 'Everything that was to stay is there.', missing: [] } : none;

@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -107,6 +108,12 @@ type rescueHost struct {
 	// installHost's), and stopDiskWrite stops meshi right after the n-th;
 	// usedBy counts the writes that marked its decision as an operation's.
 	diskWrites, stopDiskWrite, usedBy int
+	// restarted is what the server ran at each request to its provider that
+	// restarts or switches it, with the request ("reset: running").
+	restarted []string
+	// writeSteps is the step the operation was at with each write of the
+	// host's status, "cleanup" once it cleans up.
+	writeSteps []string
 	// log is the host controller's log; the zero value logs nothing.
 	log logr.Logger
 }
@@ -136,10 +143,10 @@ func (s *testSuite) rescueHost(t *testing.T, setup rescueSetup) *rescueHost {
 	if d.typ == cloudType {
 		d.cloud = fakehetzner.NewDefaultCloud(stepsSecret)
 		d.cloud.SetActionDuration(0)
-		credentials = map[string]string{"token": stepsSecret, "url": newServer(t, d.cloud)}
+		credentials = map[string]string{"token": stepsSecret, "url": newServer(t, d.watched(d.cloud))}
 	} else {
 		d.robot = fakehetzner.NewDefaultRobot("#ws+meshitest", stepsSecret)
-		credentials = map[string]string{"login": "#ws+meshitest", "password": stepsSecret, "url": newServer(t, d.robot)}
+		credentials = map[string]string{"login": "#ws+meshitest", "password": stepsSecret, "url": newServer(t, d.watched(d.robot))}
 	}
 	s.secret(t, ns, "rescue-credentials", credentials)
 	d.setKey(ns, true)
@@ -158,6 +165,24 @@ func (s *testSuite) rescueHost(t *testing.T, setup rescueSetup) *rescueHost {
 	d.disks = &recording
 	d.addHost(setup)
 	return d
+}
+
+// watched is the provider's API, which keeps what the server runs when a
+// request comes that restarts or switches it.
+func (d *rescueHost) watched(api http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		what := path.Base(req.URL.Path)
+		if strings.HasPrefix(req.URL.Path, "/reset/") {
+			what = "reset"
+		}
+		if req.Method == http.MethodPost && slices.Contains([]string{"reset", "reboot", "poweron", "poweroff", "shutdown"}, what) && d.srv != nil {
+			ran := d.srv.System()
+			d.mu.Lock()
+			d.restarted = append(d.restarted, what+": "+ran)
+			d.mu.Unlock()
+		}
+		api.ServeHTTP(w, req)
+	})
 }
 
 // setKey writes an SSH key meshi would make to the account's Secret.
@@ -332,6 +357,14 @@ func (d *rescueHost) patched(ctx context.Context, c client.Client, sub string, o
 		}
 	}
 	d.writes++
+	switch op := h.Status.LastOperation; {
+	case op == nil:
+		d.writeSteps = append(d.writeSteps, "")
+	case op.Cleanup != nil:
+		d.writeSteps = append(d.writeSteps, "cleanup")
+	default:
+		d.writeSteps = append(d.writeSteps, op.Step)
+	}
 	if op := h.Status.LastOperation; d.cleanupWrite == 0 && op != nil && op.Cleanup != nil {
 		d.cleanupWrite, d.cleanupEffects = d.writes, len(d.srv.Effects())
 	}
@@ -385,10 +418,12 @@ func (d *rescueHost) run(step string) *v1alpha1.MeshiHost {
 // until has the operation go on until there says that it is where the test
 // wants it (what names that; "" for the operation's end), each reconcile
 // after the wait the last one asked for; a wait for the server that takes
-// many looks goes by faster.
+// many looks goes by faster. The server shuts down in real time, and the
+// test's clock stands still for that once meshi has seen it stopping.
 func (d *rescueHost) until(what string, there func(*v1alpha1.MeshiHost) bool) *v1alpha1.MeshiHost {
 	d.t.Helper()
 	for i := range 300 {
+		stopping := d.srv.System() == installtest.SystemStopping
 		res := d.once()
 		h := d.host()
 		if op := h.Status.LastOperation; op != nil && (isFinal(op.State) || there(h)) {
@@ -397,6 +432,9 @@ func (d *rescueHost) until(what string, there func(*v1alpha1.MeshiHost) bool) *v
 			}
 			return h
 		}
+		if stopping {
+			d.awaitShutdown()
+		}
 		d.clock.Add(res.RequeueAfter)
 		if op := h.Status.LastOperation; i > 10 && op != nil && op.Step == v1alpha1.StepEnterRescue && res.RequeueAfter == rescueLook {
 			d.clock.Add(2 * time.Minute)
@@ -404,6 +442,19 @@ func (d *rescueHost) until(what string, there func(*v1alpha1.MeshiHost) bool) *v
 	}
 	d.t.Fatalf("the operation did not get there: %+v", d.host().Status.LastOperation)
 	return nil
+}
+
+// awaitShutdown waits until the server is down, unless its system hangs in
+// the shutdown.
+func (d *rescueHost) awaitShutdown() {
+	d.t.Helper()
+	hangs := false
+	d.srv.Configure(func(o *installtest.Options) { hangs = o.ShutdownTime < 0 })
+	for end := time.Now().Add(waitTimeout); !hangs && d.srv.System() == installtest.SystemStopping; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			d.t.Fatal("the server did not shut down")
+		}
+	}
 }
 
 // expectServer checks what the server runs and that its rescue system is

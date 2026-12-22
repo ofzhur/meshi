@@ -88,7 +88,7 @@ type HostDisks struct {
 	// Decided, Free, Changed or RunOut.
 	// +optional
 	Decision DisksDecisionState `json:"decision,omitempty"`
-	// Way is the decision's way, as ump names it: erase or disks.
+	// Way is the decision's way, as ump names it: erase, disks or keep.
 	// +kubebuilder:validation:MaxLength=32
 	// +kubebuilder:validation:Pattern=`^[a-z][a-zA-Z]*$`
 	// +optional
@@ -102,7 +102,8 @@ type HostDisks struct {
 	DecidedAt *metav1.Time `json:"decidedAt,omitempty"`
 	// Gate says that the host is Pending until the condition DisksFree is
 	// True. An acquisition whose look went through sets it when it ends
-	// well on a host of an account with acquisition; nothing unsets it.
+	// well on a host of an account with acquisition, and an install that
+	// keeps the data sets it once it may have written; nothing unsets it.
 	// +optional
 	Gate bool `json:"gate,omitempty"`
 }
@@ -167,6 +168,10 @@ const (
 	MaxDiskDifference  = 256
 	MaxDiskDifferences = 32
 )
+
+// MaxDiskPlan is the longest status.lastCheck.plan of a MeshiHostDisks: the
+// CRD's limit, in characters, and ump's (pkg/disks' MaxKeepPlan), in bytes.
+const MaxDiskPlan = 131072
 
 // DecisionSource says who or what made a decision about a server's disks.
 //
@@ -291,6 +296,13 @@ type DiskCheck struct {
 	// +listType=atomic
 	// +optional
 	Differences []string `json:"differences,omitempty"`
+	// Plan is what ump's installer said it would write, as JSON, at most
+	// 128 KiB, where the decision keeps the data (way keep): what it
+	// formats, what stays, and where that is mounted. Its fields are ump's,
+	// not meshi's; it holds no secret.
+	// +kubebuilder:validation:MaxLength=131072
+	// +optional
+	Plan string `json:"plan,omitempty"`
 }
 
 // MeshiHostDisksSpec is what a person decided about the server's disks.
@@ -324,11 +336,14 @@ type MeshiHostDisksStatus struct {
 	Afterwards *DisksAfterwards `json:"afterwards,omitempty"`
 }
 
-// The most disks and partition tables status.written keeps, and the
-// most identities of a disk.
+// The most disks and partition tables status.written keeps, the most
+// identities of a disk, the most places it formats, and the longest record
+// of how far the installer came, in bytes.
 const (
-	MaxWrittenDisks = 64
-	MaxDiskIDs      = 16
+	MaxWrittenDisks  = 64
+	MaxDiskIDs       = 16
+	MaxWrittenPlaces = 256
+	MaxWrittenRun    = 16384
 )
 
 // DisksWritten is what an install writes to, as ump's installation
@@ -350,6 +365,22 @@ type DisksWritten struct {
 	// +listType=atomic
 	// +optional
 	Tables []string `json:"tables,omitempty"`
+	// Places are the partitions and volumes it formats, by their
+	// identities, where the decision keeps the data (way keep): a retry
+	// knows the old root by them once it is formatted.
+	// +kubebuilder:validation:MaxItems=256
+	// +listType=atomic
+	// +optional
+	Places []DiskIdentity `json:"places,omitempty"`
+	// Run is how far the install came, as JSON, where the decision keeps
+	// the data and the install did not go through once it may have written:
+	// ump's checkpoint, the new system's administrator and the host keys of
+	// the rescue systems that the server was left in. A retry goes on from
+	// it while the server still runs the same rescue system, and knows the
+	// server by it. It holds no secret.
+	// +kubebuilder:validation:MaxLength=16384
+	// +optional
+	Run string `json:"run,omitempty"`
 }
 
 // WrittenDisk is a disk an install writes to, as ump names it
@@ -378,7 +409,8 @@ type WrittenDisk struct {
 	Use string `json:"use"`
 }
 
-// DiskIdentity is one identity of a disk, as ump writes it.
+// DiskIdentity is one identity of a disk, a partition or a volume, as ump
+// writes it.
 type DiskIdentity struct {
 	// +kubebuilder:validation:MaxLength=32
 	Kind string `json:"kind"`

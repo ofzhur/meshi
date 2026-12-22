@@ -129,7 +129,7 @@ func (r *HostReconciler) writeSurvey(ctx context.Context, h *v1alpha1.MeshiHost,
 	err = patchStatus(ctx, r.patcher(), d, func(d *v1alpha1.MeshiHostDisks) {
 		before, _ := hostdisks.Decode(d.Status.Survey)
 		d.Status.Survey = kept.DeepCopy()
-		d.Status.LastCheck, news.changed = checkLook(d, before, survey, kept, operationID)
+		d.Status.LastCheck, news.changed = checkLook(h, d, before, survey, kept, operationID)
 	})
 	if err != nil {
 		return nil, err

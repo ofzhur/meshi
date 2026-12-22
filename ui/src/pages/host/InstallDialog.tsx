@@ -16,12 +16,13 @@ import { fieldAria } from '../../components/ui/field';
 import { Field, Input } from '../../components/ui/form';
 import { Skeleton } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
-import { decisionLine, whatChanged } from '../../lib/decision';
+import { decisionLine, isUsed, USED_DECISION, whatChanged } from '../../lib/decision';
 import { disksVersion } from '../../lib/disks';
 import { holderText } from '../../lib/hold';
 import { hostTitle } from '../../lib/host';
 import { changedMeanwhile, checkHostname, defaultHostname, goneSummary, installLabel, staysNames, systemTitle, writtenBefore } from '../../lib/install';
-import { DecideForInstall, GoneAndStays, type InstallStep } from './DisksDecision';
+import { showsStaying } from '../../lib/keep';
+import { DecideForInstall, DecisionColumns, type InstallStep } from './DisksDecision';
 
 type Page = 'disks' | 'system' | 'confirm';
 
@@ -31,12 +32,23 @@ type Page = 'disks' | 'system' | 'confirm';
  * disks, Deciding in DisksDecision.tsx, inside the dialog: Next saves
  * it), the system and the host name, and what is gone and stays with the
  * host's name typed. again fills in an earlier installation's profile and
- * host name. A refusal (409) keeps the dialog open: it says why and offers
- * to look again.
+ * host name; decideAgain chooses afresh over the decision there is, which
+ * no installation gets further with. A refusal (409) keeps the dialog
+ * open: it says why and offers to look again.
  *
  * Everything the server named is text in a <bdi> of its own.
  */
-export function InstallDialog({ host, again, onClose }: { host: HostDetail; again?: HostInstall; onClose: () => void }) {
+export function InstallDialog({
+  host,
+  again,
+  decideAgain = false,
+  onClose,
+}: {
+  host: HostDetail;
+  again?: HostInstall;
+  decideAgain?: boolean;
+  onClose: () => void;
+}) {
   const qc = useQueryClient();
   const toast = useToast();
   const install = useHostAction();
@@ -45,13 +57,15 @@ export function InstallDialog({ host, again, onClose }: { host: HostDetail; agai
   const known = host.disks !== null;
   const answer = known ? (query.data ?? null) : null;
   const [page, setPage] = useState<Page>('disks');
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(decideAgain);
   // The decision the person saw when they went on; null for disks that look empty, undecided.
   const [chosen, setChosen] = useState<DiskDecision | null>(null);
   const [refused, setRefused] = useState<string | null>(null);
   const [profile, setProfile] = useState<ProfileRef | null>(again ? { profile: again.profile, profileSource: again.profileSource } : null);
   const [hostname, setHostname] = useState(again?.hostname ?? defaultHostname(host));
   const [typed, setTyped] = useState('');
+
+  const keeps = chosen?.way === 'keep';
 
   // The decision's own Next: what the choice inside says, and how it saves.
   const [stepState, setStepState] = useState<{ ready: boolean; busy: boolean } | null>(null);
@@ -159,6 +173,7 @@ export function InstallDialog({ host, again, onClose }: { host: HostDetail; agai
             onProfile={setProfile}
             hostname={hostname}
             onHostname={setHostname}
+            keeps={keeps}
             onBack={() => setPage('disks')}
             onNext={() => setPage('confirm')}
           />
@@ -271,7 +286,7 @@ function DisksPage({
             </p>
           )}
         </div>
-        {(d.gone.length > 0 || d.stays.length > 0) && <GoneAndStays gone={d.gone} stays={d.stays} />}
+        {(d.gone.length > 0 || d.stays.length > 0) && <DecisionColumns decision={d} />}
         <Button size="sm" onClick={() => onEdit(true)}>
           Change…
         </Button>
@@ -337,6 +352,8 @@ function NoLongerHolds({ answer, decision: d }: { answer: HostDisks; decision: D
             <>The decision cannot be read: {d.problem}. Look at it and decide again.</>
           ) : reason === 'RunOut' ? (
             'The decision is older than 30 days: look at the disks again, and decide again.'
+          ) : isUsed(answer.condition) ? (
+            <>{USED_DECISION} Look at it and decide again.</>
           ) : (
             <>
               Something changed since {holderText(d.by)} decided:{' '}
@@ -349,13 +366,14 @@ function NoLongerHolds({ answer, decision: d }: { answer: HostDisks; decision: D
   );
 }
 
-/** The system to install and the new system's host name. */
+/** The system to install and the new system's host name; keeps where it takes the old one's place and the data stays. */
 function SystemPage({
   host,
   profile,
   onProfile,
   hostname,
   onHostname,
+  keeps,
   onBack,
   onNext,
 }: {
@@ -364,6 +382,7 @@ function SystemPage({
   onProfile: (p: ProfileRef) => void;
   hostname: string;
   onHostname: (name: string) => void;
+  keeps: boolean;
   onBack: () => void;
   onNext: () => void;
 }) {
@@ -373,7 +392,8 @@ function SystemPage({
   const shown = tried || hostname !== '' ? problem : null;
   // A profile filled in from an earlier installation may be one that cannot be installed now.
   const picked = useProfile(host.namespace, profile);
-  const usable = !!picked && picked.installable !== false && !('problem' in picked && picked.problem);
+  const unfit = keeps && picked ? picked.keepReason : '';
+  const usable = !!picked && picked.installable !== false && !('problem' in picked && picked.problem) && !unfit;
   return (
     <form
       noValidate
@@ -384,10 +404,10 @@ function SystemPage({
         if (usable && problem === null) onNext();
       }}
     >
-      <ProfilePicker namespace={host.namespace} arch={host.arch || host.hardware?.arch || ''} value={profile} onChange={onProfile} />
+      <ProfilePicker namespace={host.namespace} arch={host.arch || host.hardware?.arch || ''} value={profile} onChange={onProfile} keeps={keeps} />
       {profile && picked && !usable && (
         <p role="alert" className="text-rose-600 dark:text-rose-400" data-testid="install-profile-problem">
-          <bdi className="font-mono">{profile.profile}</bdi> cannot be installed: {picked.reason || ('problem' in picked ? picked.problem : '')}
+          <bdi className="font-mono">{profile.profile}</bdi> cannot be installed: {picked.reason || ('problem' in picked ? picked.problem : '') || unfit}
         </p>
       )}
       <Field
@@ -449,6 +469,7 @@ function ConfirmPage({
 }) {
   const id = useId();
   const changed = changedMeanwhile(answer, chosen);
+  const keeps = chosen?.way === 'keep';
   const ok = typed === host.name && !changed;
   // after an install that wrote, a check that stops this one brings no old system back
   const before = writtenBefore(host, '', answer?.written);
@@ -466,23 +487,34 @@ function ConfirmPage({
         <h3 className="font-medium">What happens now</h3>
         <ol className="list-decimal space-y-1 pl-5">
           <li>meshi looks at the disks again.</li>
-          <li>The server restarts into a rescue system. What runs on it stops.</li>
+          {keeps ? (
+            <KeepShutdown before={before} />
+          ) : (
+            <li>The server restarts into a rescue system. What runs on it stops.</li>
+          )}
           <li>
             {chosen?.allow === 'anything'
               ? 'There nothing on the disks stops it: whatever is on them is lost, and nobody will have seen it.'
               : before
                 ? 'There it is checked once more. An earlier install wrote to the disks already: if anything else would be lost, nothing more is written, and the server stays in the rescue system.'
                 : chosen
-                  ? 'There it is checked once more. If anything else would be lost, nothing is written and the old system starts again.'
+                  ? `There it is checked once more${keeps ? ', and so is what the installer says it would write' : ''}. If anything else would be lost, nothing is written and the old system starts again.`
                   : 'There it is checked once more. If its disks are not empty after all, nothing is written and the server starts as before.'}
           </li>
           <li>
-            <bdi>{system}</bdi> is installed, and the server starts it.
+            <bdi>{system}</bdi> is installed{keeps && (chosen.keepRoot ? " beside the old system's files" : " in the old root's place")}, and the server starts it.
+            {keeps && ' What stays is mounted where the old system had it.'}
           </li>
         </ol>
         <p>Afterwards the server is held until someone releases it.</p>
         <p className="text-muted">meshi registers the account&apos;s key at the ISP if it is not there, and replaces a rescue system someone else armed.</p>
-        {chosen && <p className="font-medium">Stop your databases first: the restart ends them, ready or not.</p>}
+        {keeps ? (
+          <p className="font-medium" data-testid="install-keeps">
+            Stop your databases first: the shutdown ends them, ready or not. Keeping data is no backup.
+          </p>
+        ) : (
+          chosen && <p className="font-medium">Stop your databases first: the restart ends them, ready or not.</p>
+        )}
       </div>
       {changed && (
         <div role="alert" className="rounded-md bg-amber-50 px-3 py-2 text-amber-900 dark:bg-amber-500/10 dark:text-amber-200" data-testid="install-changed">
@@ -527,6 +559,29 @@ function ConfirmPage({
   );
 }
 
+/**
+ * How a server whose data is kept comes into the rescue system: its system
+ * is shut down first, for the volumes that stay are in use while it runs.
+ * After an install that failed while it wrote (before) there is no system
+ * left to shut down.
+ */
+function KeepShutdown({ before }: { before: boolean }) {
+  if (before) {
+    return (
+      <li>
+        The install goes on in the rescue system where the server waits. If something else runs there by now, that is shut down first; where it cannot be, nothing more is
+        written.
+      </li>
+    );
+  }
+  return (
+    <>
+      <li>The system on the server is shut down, and what runs on it stops. If it is not down after 5 minutes, it is not reset, and nothing is written.</li>
+      <li>The server restarts into a rescue system.</li>
+    </>
+  );
+}
+
 /** What a decision taken without a look may lose, by what it allows: nobody saw what that is. */
 const BLIND_GONE: Partial<Record<DecisionAllow, string>> = {
   anything: 'whatever is on its disks: nobody looked at them',
@@ -546,7 +601,11 @@ function GoneStays({ chosen, survey }: { chosen: DiskDecision | null; survey: Di
   }
   const blind = chosen.allow ? BLIND_GONE[chosen.allow] : undefined;
   const { data, systems } = goneSummary(chosen.gone, survey);
-  const stays = staysNames(chosen.stays);
+  const keeps = chosen.way === 'keep';
+  // the old root's files stay in a folder: only its boot partition goes
+  const aside = keeps && chosen.keepRoot;
+  const folders = keeps ? chosen.gone.flatMap((i) => i.folders) : [];
+  const stays = staysNames(keeps ? chosen.stays.filter((i) => showsStaying(i) && i.at !== '/') : chosen.stays);
   const names = systems.map((s, i) => (
     <span key={s}>
       {i > 0 ? ', ' : ''}“<bdi>{s}</bdi>”
@@ -558,12 +617,22 @@ function GoneStays({ chosen, survey }: { chosen: DiskDecision | null; survey: Di
         <span className="mr-2 text-[11px] font-semibold tracking-wide text-rose-700 uppercase dark:text-rose-300">Gone</span>
         {blind ? (
           blind
+        ) : aside && chosen.gone.length > 0 && chosen.gone.every((i) => i.role === 'boot') ? (
+          "the old system's boot partition"
         ) : data || names.length > 0 ? (
           <>
             {data}
             {data && names.length > 0 ? ', and ' : ''}
             {names}
+            {folders.map((f, i) => (
+              <span key={f}>
+                {i > 0 ? ', ' : ', with '}
+                <bdi className="font-mono">{f}</bdi>
+              </span>
+            ))}
           </>
+        ) : aside ? (
+          'nothing'
         ) : (
           'nothing anybody saw'
         )}
@@ -571,12 +640,13 @@ function GoneStays({ chosen, survey }: { chosen: DiskDecision | null; survey: Di
       <p data-testid="install-stays">
         <span className="mr-2 text-[11px] font-semibold tracking-wide text-muted uppercase">Stays</span>
         {stays.length === 0
-          ? 'nothing'
+          ? !aside && 'nothing'
           : stays.map((s, i) => (
               <span key={i}>
                 {i > 0 ? ', ' : ''}“<bdi>{s}</bdi>”
               </span>
             ))}
+        {aside && `${stays.length > 0 ? ', and ' : ''}the old system's files, in /old-root-DATE`}
       </p>
     </div>
   );

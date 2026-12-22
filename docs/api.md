@@ -331,11 +331,12 @@ session routes); unknown JSON fields are `400`.
   [decision](#deciding-about-the-disks): `decision` says where it is
   (`None`, `Decided`, `Free`, `Changed` or `RunOut`), `way`, `by` and
   `decidedAt` are the decision's, `gate` says that the host is `Pending`
-  until its disks are free (an acquisition set it), `free` is the host's
-  condition `DisksFree` (`null` before meshi wrote one), and `waits` says
-  that somebody is to decide: the condition says `Undecided`, `Changed`
-  or `RunOut`, the host is neither claimed nor archived, and nobody left
-  the server alone.
+  until its disks are free (an acquisition set it, or an install that
+  kept the data; with the `way` `keep` it is `Pending` without it too),
+  `free` is the host's condition `DisksFree` (`null` before meshi wrote
+  one), and `waits` says that somebody is to decide: the condition says
+  `Undecided`, `Changed` or `RunOut`, the host is neither claimed nor
+  archived, and nobody left the server alone.
 - `power`: `on`, `off`, `unknown`.
 - `hardware.source`: `catalog`, `api`, `ssh`.
 - `hardware.memoryBytes` is 1024-based as RAM is sold (64 GB = 64 × 2^30);
@@ -404,6 +405,7 @@ session routes); unknown JSON fields are `400`.
     {"operationID": "9d2e7a41c0b35f68", "profile": "debian-13", "profileSource": "published",
      "hostname": "web-01.example.com", "system": "Debian GNU/Linux 13", "admin": "ump",
      "rescueVersion": "2026.12.16", "imageVersion": "2026.12.16", "way": "erase", "decision": "5a0c…",
+     "kept": 0, "keptRoot": "",
      "by": "user:anna", "startedAt": "2026-12-12T11:00:00Z", "finishedAt": "2026-12-12T11:09:00Z",
      "state": "Succeeded", "message": "Debian GNU/Linux 13 is installed as web-01.example.com. Held until someone releases it"}
   ]
@@ -431,7 +433,10 @@ address without one. `accountExists` is
 first, at most 10: the installs that reached the installer, with the
 profile, the versions, the decision's way and hash, who asked and how
 each ended (`Running`, `Succeeded` or `Failed`); `[]` without any.
-`system` is `""` until the new system answered.
+`system` is `""` until the new system answered. With the way `keep`,
+`kept` is how many volumes and partitions with data stayed, and
+`keptRoot` the folder with the old system's files, where they were kept
+too.
 
 The record's `via` is where that acquisition read the hardware:
 `running`, the system the server runs, or `rescue`, the ISP's rescue
@@ -529,7 +534,8 @@ profiles](profiles.md#profiles-of-your-own)):
   "valid": {"status": "True", "reason": "Valid", "message": "ump takes the profile"},
   "checked": true,
   "installable": true,
-  "reason": ""
+  "reason": "",
+  "keepReason": ""
 }
 ```
 
@@ -549,6 +555,10 @@ profiles](profiles.md#profiles-of-your-own)):
   installable, with ump's message. While the storage cannot be read, a
   profile counts as installable ([whether a profile can be
   installed](profiles.md#whether-a-profile-can-be-installed)).
+- `keepReason` says why the profile's system cannot take an old one's
+  place [while the data stays](hosts.md#keeping-the-data), in ump's
+  words (`NixOS cannot be put into existing partitions yet: choose disk
+  by disk`); `""` when it can, and for a system that ump does not know.
 
 ### PublishedProfile
 
@@ -566,7 +576,8 @@ profiles](profiles.md#published-profiles)):
   "offered": true,
   "problem": "",
   "installable": true,
-  "reason": ""
+  "reason": "",
+  "keepReason": ""
 }
 ```
 
@@ -577,7 +588,8 @@ profiles](profiles.md#published-profiles)):
   does not install Talos yet". Empty when nothing is known.
 - `installable` and `reason`: as for a profile of your own. `reason` is
   the `problem` where there is one, else what ump's installation library
-  says of the profile's file.
+  says of the profile's file. `keepReason` too is as for a profile of
+  your own.
 
 `source` and `name` together name a profile: a published one and one of
 your own may have the same name.
@@ -1090,28 +1102,36 @@ The wish (DiskWish), at most 32 KiB:
 ```
 
 - `way` is `erase` (everything, but the provider's volumes, USB and
-  read-only disks) or `disks` (each disk of the look once, with `use`
-  `system`, `erase` or `leave`).
+  read-only disks), `disks` (each disk of the look once, with `use`
+  `system`, `erase` or `leave`) or `keep` ([keep the data, replace the
+  system](hosts.md#keeping-the-data)).
 - `allow` is `listed` (or left out) for a server that was looked at.
   For one that nobody looked at, a decision without a look: `ifBlank`,
   `ifOldSystem` or `anything`, with `way` `erase`.
 - `volumes` are the keys of the provider's volumes that are to be erased
   too.
+- `keep` is for the way `keep`, and may be left out: `{"root": "",
+  "keepRoot": false, "format": []}`. `root` is the key of the thing with
+  the old root, needed where there are two old systems; `keepRoot` keeps
+  the old system's files in a folder of the new one; `format` are the
+  keys of further volumes to format.
 
 `POST .../disks/plan` answers what the wish would do, and stores nothing.
-The body may add `free`, to learn whether saving it so needs the name
-(DiskPlan):
+The body may add `free`, to learn whether saving it so needs the name,
+and `profile` with `profileSource`, as an `install` takes them, to learn
+whether that system can be installed so (DiskPlan):
 
 ```json
 {"resourceVersion": "48213",
  "disks": [{"key": "d4405e864f0", "use": "system", "text": "erased for the new system: …"}, {"...": "..."}],
- "gone": [{"kind": "volume", "role": "system", "system": true, "name": "md1", "disks": ["d4405e864f0", "d4187e1379f"],
+ "gone": [{"key": "t14", "kind": "volume", "role": "system", "system": true, "name": "md1", "disks": ["d4405e864f0", "d4187e1379f"],
+           "at": "", "mounts": [], "canErase": false,
            "text": "Debian 13", "holds": "ext4", "closed": false, "size": 510000000000, "used": 12000000000,
            "mounted": true, "folders": ["/srv"], "count": 0}],
  "stays": [{"kind": "volume", "role": "data", "name": "data/pg", "...": "..."}],
  "problems": [], "warnings": [],
  "hash": "5a0c…", "loses": true, "lost": {"count": 3, "used": 13000000000},
- "expires": "2027-01-19T10:00:00Z", "needsName": false}
+ "kept": 5, "expires": "2027-01-19T10:00:00Z", "needsName": false}
 ```
 
 - `problems` say why the wish cannot be fulfilled, each with the `field`
@@ -1119,8 +1139,22 @@ The body may add `free`, to learn whether saving it so needs the name
   words: `"md1" lies on nvme0n1 and nvme1n1: choose the same for both`.
   `hash` is `""` then. `warnings` are ump's too, such as an old system
   that stays.
+- With the way `keep`, a problem with the `field` `way` says that it is
+  not possible on this server, or not with that `profile`; one with
+  `keep.root`, that there are two old systems and which one goes is to be
+  chosen; one with `keep.format[0]`, that this volume cannot be
+  formatted. The `hash` does not depend on `profile`.
+- `key` of an item is the thing's in `survey.things`, `""` where it
+  stands for more than one, and in a saved decision. `disks` is `[]` for
+  something nobody can say the disk of: it counts as gone. The rest is of
+  the way `keep`: `at` is where the old system has what goes (`/` for its
+  root), `mounts` where the new system mounts what stays (`{"at": "/var.old",
+  "was": "/var", "needs": ""}`, `was` where that is another place than
+  before, `needs` `unlock` where somebody has to give a passphrase), and
+  `canErase` that the wish may name it in `keep.format`.
 - `loses` says whether anything known is lost; `lost` how many things
-  and how much they hold, as far as that is known. `expires` is when the
+  and how much they hold, as far as that is known. `kept` is how many
+  volumes and partitions with data stay. `expires` is when the
   decision would run out if it were saved now: 30 days where something
   known is lost, else `null`. `needsName` says that saving it needs the
   host's object name in `confirm`.
@@ -1142,17 +1176,18 @@ when its hash is the one the person saw; it writes it locked to that
 `gone`, `stays` or `text` in the body are `400`. `free` lets others use
 the server without another question. The name is needed when `free` is
 on and something known is lost, and for a decision without a look that
-frees the server or allows `anything`. Saving the same wish after a newer
-look renews a decision. The answer is the HostDisks, with:
+frees the server or allows `anything`. `free` is refused for a decision
+that leaves data on a disk it writes to, as the way `keep` does. Saving
+the same wish after a newer look renews a decision. The answer is the HostDisks, with:
 
 ```json
 {"decision": {"way": "erase", "allow": "listed", "free": true, "source": "Person", "like": "", "policy": "",
               "by": "user:anna", "at": "2026-12-20T10:00:00Z", "expires": "2027-01-19T10:00:00Z",
               "note": "for the new shop", "disks": [{"...": "..."}], "gone": [{"...": "..."}], "stays": [],
               "usedBy": "", "hash": "5a0c…", "survey": "87e9…", "words": "erase everything: …",
-              "loses": true, "lost": {"count": 7, "used": 772000000000}, "problem": ""},
+              "loses": true, "lost": {"count": 7, "used": 772000000000}, "kept": 0, "keepRoot": false, "problem": ""},
  "lastCheck": {"operationID": "6f1c0f3e9b2a4d1e", "at": "2026-12-20T09:58:00Z", "result": "Same",
-               "decision": "", "survey": "87e9…", "differences": []},
+               "decision": "", "survey": "87e9…", "differences": [], "plan": ""},
  "condition": {"status": "True", "reason": "Freed", "message": "anna said on 20 Dec that its disks may be erased"}}
 ```
 
@@ -1162,7 +1197,10 @@ look renews a decision. The answer is the HostDisks, with:
   empty then, and the host counts as undecided.
 - `lastCheck` is the last look compared with the decision (`decision`
   is its hash), or without one with the look before: `result` `Same`,
-  `Different` or `Refused`, and the `differences` in ump's words.
+  `Different` or `Refused`, and the `differences` in ump's words. `plan`
+  is what ump's installer said it would write, as its JSON, where an
+  install with the way `keep` asked it; it can name folders of the old
+  system, so it is `""` for those without `hosts.install`.
 - `condition` is the host's condition `DisksFree`, judged again by the
   clock on every read ([reasons](reference.md#meshihost-conditions)).
 - `written` is `null` unless an install took the decision: then it is
@@ -1197,8 +1235,10 @@ Refusals:
 | `409` | `ax41-05 is claimed by …: what is on it is the cluster's` |
 | `409` | `bob left ax41-05 alone on 17 Dec: it is in use. Release it first` |
 | `409` | `nobody has looked at the disks of ax41-05: look at it first, or decide without looking` |
+| `409` | `an install wrote to the disks of ax41-05 after this look: look at the server first`: a decision that keeps the data, from a look older than the last install that wrote. Where that install did not go through: `...: install again as it was decided then, or look at the server first`; the decision that it had is taken again |
 | `409` | `ax41-05 is archived: restore it first` |
 | `422` | the plan's problem, with its field: `disks[2].use: "data" lies on V1G0AAAA and V1G0BBBB: choose the same for both` |
+| `422` | `free: a server whose data is kept is not for others` |
 | `422` | `hash: this is not the decision that the plan showed: ask for the plan again` |
 | `422` | `confirm: type the host's name to confirm (robot-main-2345678)`: the host's object name |
 
@@ -1278,7 +1318,8 @@ action's parameters, strings by name; only `set-rdns`, `accept`,
   decides that everything on the disks may be erased, by others too
   ([deciding about the disks](#deciding-about-the-disks)); it needs a
   look at the disks, and, where there is data or something nobody can
-  tell, the host's name in `confirm`.
+  tell, the host's name in `confirm`; `422` while a decision keeps the
+  server's data.
 
 `inspect` takes:
 
@@ -1399,9 +1440,11 @@ read: that event has only the method, path and status. It answers:
   host: one the storage does not publish or the namespace does not have,
   one that does not resolve, one for another architecture than the
   server's (`params.profile: the profile published/debian-13 is for
-  arm64, and worker-07 is amd64`), and one ump's installer does not
-  cover (its `reason`, [OSProfile](#osprofile)). While the storage does
-  not answer, the profile is checked by the install only,
+  arm64, and worker-07 is amd64`), one ump's installer does not
+  cover (its `reason`, [OSProfile](#osprofile)), and, where the decision
+  has the way `keep`, one whose system cannot take the old one's place
+  (its `keepReason`). While the storage does not answer, the profile is
+  checked by the install only,
 - `422` for `inspect` and `acquire` when the account has no inspection,
   or an action whose capability the account's provider lacks (`power`
   for the power actions, `describe` for `refresh`, `rescue` and `power`

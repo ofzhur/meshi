@@ -169,7 +169,7 @@ describe('how an installation ends', () => {
   it('not installed, the disks changed: look at it and decide again', async () => {
     const state = stateWith(ended('Failed', 'Nothing was written and worker-07 was not restarted. Since anna decided: "data/mail" (40 GB) is new'));
     const kept = state.disks[KEY]!;
-    kept.lastCheck = { operationID: ID, at: null, result: 'Different', decision: kept.decision!.hash, survey: kept.survey!.hash, differences: ['"data/mail" (40 GB) is new'] };
+    kept.lastCheck = { operationID: ID, at: null, result: 'Different', decision: kept.decision!.hash, survey: kept.survey!.hash, differences: ['"data/mail" (40 GB) is new'], plan: '' };
     noteDisks(hostOf(state), kept);
     const { user } = await openRobot(state);
     expect(await screen.findByTestId('install-end-heading')).toHaveTextContent('Not installed.');

@@ -12,6 +12,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/ofzhur/ump/pkg/disks"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -55,6 +56,10 @@ type OSProfile struct {
 	// why not.
 	Installable bool   `json:"installable"`
 	Reason      string `json:"reason"`
+	// KeepReason says why the profile's system cannot take the place of
+	// another one while the data stays (the way keep), in ump's words; ""
+	// when it can.
+	KeepReason string `json:"keepReason"`
 }
 
 // OSProfileValid is the condition Valid of a profile: True, False or
@@ -90,6 +95,10 @@ type PublishedProfile struct {
 	// installation check says.
 	Installable bool   `json:"installable"`
 	Reason      string `json:"reason"`
+	// KeepReason says why the profile's system cannot take the place of
+	// another one while the data stays (the way keep), in ump's words; ""
+	// when it can.
+	KeepReason string `json:"keepReason"`
 }
 
 // OSProfileCatalogue is the answer of GET /api/v1/osprofile-catalogue.
@@ -417,6 +426,7 @@ func (s *Server) handleOSProfileCatalogue(w http.ResponseWriter, r *http.Request
 		out.Profiles = append(out.Profiles, PublishedProfile{
 			Source: profileSourcePublished, Name: e.Name, OS: e.OS, Family: e.Family, Archs: append([]string{}, e.Archs...),
 			Description: e.Description, Offered: e.Offered, Problem: e.Problem, Installable: installable, Reason: reason,
+			KeepReason: disks.Needs{OS: e.OS, Family: e.Family}.NoKeep(),
 		})
 	}
 	writeJSON(w, http.StatusOK, out)

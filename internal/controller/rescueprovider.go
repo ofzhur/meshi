@@ -34,6 +34,7 @@ var (
 	_ provider.Power                 = (*rescueProvider)(nil)
 	_ provider.RescueHostKeyReporter = (*rescueProvider)(nil)
 	_ provider.KeylessRescue         = (*rescueProvider)(nil)
+	_ provider.RescueRebooter        = (*rescueProvider)(nil)
 	_ provider.Preflight             = (*rescueProvider)(nil)
 	_ provider.DiskBooter            = (*diskBootingProvider)(nil)
 )
@@ -71,6 +72,14 @@ func (p *rescueProvider) ReportsRescueHostKeys(m provider.Machine) bool {
 func (p *rescueProvider) RescueTakesNoKey(m provider.Machine) bool {
 	k, ok := p.account.Provider.(provider.KeylessRescue)
 	return ok && k.RescueTakesNoKey(m)
+}
+
+// RescueReboots says whether the provider restarts a server as it arms its
+// rescue system (OVHcloud's instances): an install that keeps data shuts
+// the server down before that. False for a provider that does not say.
+func (p *rescueProvider) RescueReboots(m provider.Machine) bool {
+	r, ok := p.account.Provider.(provider.RescueRebooter)
+	return ok && r.RescueReboots(m)
 }
 
 func (p *rescueProvider) RescueEnabled(ctx context.Context, m provider.Machine) (bool, error) {

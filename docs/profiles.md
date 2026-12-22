@@ -273,6 +273,10 @@ install checks it, whatever `Valid` says: a profile that ump cannot read
 is not installable, with ump's message. While ump's storage cannot be
 read, a profile counts as installable; the install checks it again.
 
+`keepReason` says why the profile's system cannot take an old one's
+place while [the data stays](hosts.md#keeping-the-data). Today Ubuntu
+and Debian can, and it is empty for them.
+
 meshi asks ump's installation library with stand-ins for the server, the
 hostname and the key, so the answer is the same for every server. What
 depends on one server is checked when it is installed:

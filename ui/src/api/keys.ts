@@ -34,6 +34,8 @@ export const qk = {
    * look or decision is read again.
    */
   hostDisks: (namespace: string, name: string, version: string | null) => ['host-disks', namespace, name, version] as const,
+  /** Whether a host's data can be kept while its system is replaced, by the copy of what is known of its disks (resourceVersion). */
+  keepPlan: (namespace: string, name: string, resourceVersion: string) => ['keep-plan', namespace, name, resourceVersion] as const,
   accountsAll: ['accounts'] as const,
   accounts: (namespace: string) => ['accounts', namespace] as const,
   /** The OS profiles of your own. */

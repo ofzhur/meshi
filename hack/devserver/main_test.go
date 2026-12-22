@@ -549,7 +549,7 @@ func TestSeedInstall(t *testing.T) {
 	}
 }
 
-// TestSeedDisks: the three hosts have what a recorded look found, in the
+// TestSeedDisks: the four hosts have what a recorded look found, in the
 // host's status and in the MeshiHostDisks that belongs to it.
 func TestSeedDisks(t *testing.T) {
 	scheme, err := manager.NewScheme()
@@ -559,7 +559,8 @@ func TestSeedDisks(t *testing.T) {
 	ctx := context.Background()
 	b := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1alpha1.MeshiHost{}, &v1alpha1.MeshiHostDisks{})
 	words := map[string]v1alpha1.DisksWord{
-		"robot-demo-2345602": v1alpha1.DisksHasData, "robot-demo-2345605": v1alpha1.DisksOldSystem, "robot-demo-2345610": v1alpha1.DisksBlank,
+		"robot-demo-2345602": v1alpha1.DisksHasData, "robot-demo-2345604": v1alpha1.DisksHasData,
+		"robot-demo-2345605": v1alpha1.DisksOldSystem, "robot-demo-2345610": v1alpha1.DisksBlank,
 	}
 	for name := range words {
 		b.WithObjects(&v1alpha1.MeshiHost{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, UID: types.UID("uid-" + name)}})

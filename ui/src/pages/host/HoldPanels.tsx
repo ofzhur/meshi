@@ -97,7 +97,8 @@ export function HeldBanner({ host, canRelease }: { host: HostDetail; canRelease:
  * Says which hold a release ends and what the host is then, and releases
  * it: whoever uses the server next decides about its disks (ask), or they
  * may be erased, by others too (free), which needs a look and, where data
- * is lost, the host's name typed.
+ * is lost, the host's name typed. A server whose data a person decided to
+ * keep is not for others.
  */
 export function ReleaseDialog({ host, onClose }: { host: HostDetail; onClose: () => void }) {
   const toast = useToast();
@@ -107,6 +108,12 @@ export function ReleaseDialog({ host, onClose }: { host: HostDetail; onClose: ()
   const free = disks === 'free';
   const { phase, why } = afterRelease(host, free);
   const looked = !!host.disks?.at;
+  const kept = host.disks?.way === 'keep' || host.disks?.free?.reason === 'KeepsData';
+  const notFree = kept
+    ? 'Somebody decided to keep its data: take that decision back first.'
+    : looked
+      ? ''
+      : 'Nobody has looked at them: that needs a look first.';
   const needsName = free && (host.disks?.word === 'has-data' || host.disks?.word === 'cannot-tell');
   return (
     <ConfirmDialog
@@ -146,11 +153,11 @@ export function ReleaseDialog({ host, onClose }: { host: HostDetail; onClose: ()
           <input type="radio" name={`${id}-disks`} checked={!free} onChange={() => setDisks('ask')} className="mt-1 size-3.5" />
           Whoever uses it next decides what happens to them
         </label>
-        <label className={looked ? 'flex items-start gap-2' : 'flex items-start gap-2 opacity-60'}>
-          <input type="radio" name={`${id}-disks`} checked={free} disabled={!looked} onChange={() => setDisks('free')} className="mt-1 size-3.5" />
+        <label className={notFree ? 'flex items-start gap-2 opacity-60' : 'flex items-start gap-2'}>
+          <input type="radio" name={`${id}-disks`} checked={free} disabled={notFree !== ''} onChange={() => setDisks('free')} className="mt-1 size-3.5" />
           <span>
             They may be erased, by others too, without asking again
-            {!looked && <span className="block text-xs text-muted">Nobody has looked at them: that needs a look first.</span>}
+            {notFree && <span className="block text-xs text-muted">{notFree}</span>}
           </span>
         </label>
       </fieldset>

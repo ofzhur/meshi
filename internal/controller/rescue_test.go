@@ -456,7 +456,7 @@ func TestRescueProviderForwards(t *testing.T) {
 	if p.Type() != string(robotType) || p.Account() != "robot-main" || !slices.Equal(p.Capabilities(), a.Provider.Capabilities()) {
 		t.Errorf("%s %s %v", p.Type(), p.Account(), p.Capabilities())
 	}
-	if !p.ReportsRescueHostKeys(m) || p.RescueTakesNoKey(m) {
+	if !p.ReportsRescueHostKeys(m) || p.RescueTakesNoKey(m) || p.RescueReboots(m) {
 		t.Error("the wrapper hides what Robot reports")
 	}
 
@@ -472,6 +472,11 @@ func TestRescueProviderForwards(t *testing.T) {
 		p, err := newRescueProvider(a)
 		if err != nil {
 			t.Fatal(err)
+		}
+		for _, reboots := range []bool{true, false} {
+			if isp.ArmReboots = reboots; p.RescueReboots(srv.Listed()) != reboots {
+				t.Errorf("the wrapper hides whether the arm reboots the server (%v)", reboots)
+			}
 		}
 		private, _, err := sshkey.Generate("meshi-test", "robot-main")
 		if err != nil {

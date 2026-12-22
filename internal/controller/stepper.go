@@ -220,7 +220,7 @@ func (r *HostReconciler) runForwardStep(ctx context.Context, h *v1alpha1.MeshiHo
 	}
 
 	s := &stepRun{r: r, host: h, account: acct, id: op.ID, action: action, step: step, resumed: resumed}
-	limit := limits.Timeout()
+	limit := sc.limitOf(op, limits.Timeout())
 	stepCtx, cancel := context.WithTimeout(ctx, limit)
 	out, verdict := stepOutcome{}, checkNotDone
 	if resumed && sc.resume == resumeCheck && sc.check != nil {
@@ -420,6 +420,10 @@ func (r *HostReconciler) runCleanupStep(ctx context.Context, h *v1alpha1.MeshiHo
 	case out.done != nil:
 		if idx+1 < len(cl.Steps) {
 			return r.stepTo(ctx, s, out, cl.Steps[idx+1])
+		}
+		if out.checkpoint != nil {
+			// the message says how this step left things too
+			h.Status.LastOperation.Checkpoint = *out.checkpoint
 		}
 		return r.finishSteps(ctx, h, value, v1alpha1.OperationFailed, cl.Message+"; cleanup: done", out.done, "done")
 	}

@@ -51,19 +51,19 @@ test('lists the hosts of Hetzner Robot and Hetzner Cloud accounts', async ({ pag
 });
 
 test('filters the hosts by what is on their disks', async ({ page }) => {
-  // The dev server has had a look at three hosts.
-  for (const [option, word, title, sentence] of [
-    ['has data', 'has-data', 'fsn-worker-02', 'Debian 13, and a volume group "data" with 5 volumes'],
-    ['old system only', 'old-system', 'hel-ci-01', 'Debian 12 only, 3.1 GB used'],
-    ['looks empty', 'blank', 'auction-01', '2 disks, all look empty'],
+  // The dev server has had a look at four hosts.
+  for (const [option, word, titles, sentence] of [
+    ['has data', 'has-data', ['fsn-worker-02', 'nbg-app-01'], 'Debian 13, and a volume group "data" with 5 volumes'],
+    ['old system only', 'old-system', ['hel-ci-01'], 'Debian 12 only, 3.1 GB used'],
+    ['looks empty', 'blank', ['auction-01'], '2 disks, all look empty'],
   ] as const) {
     await page.goto('/');
     await settled(page);
     await filterHosts(page, 'Disks', word);
     await expect(page).toHaveURL((u) => u.searchParams.get('disks') === word);
     await expect(page.getByRole('button', { name: `Remove filter Disks ${option}` })).toBeVisible();
-    await expect(hostLinks(page)).toHaveText([title]);
-    await expect(page.getByTestId('disks-sentence')).toContainText(sentence);
+    await expect(hostLinks(page)).toHaveText([...titles]);
+    await expect(page.getByTestId('disks-sentence').first()).toContainText(sentence);
   }
   await filterHosts(page, 'Disks', 'not-looked');
   await expect(hostLinks(page).filter({ hasText: 'fsn-worker-01' })).toHaveCount(1);

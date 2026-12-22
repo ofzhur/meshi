@@ -17,6 +17,8 @@ export interface ProfilePickerProps {
   arch: string;
   value: ProfileRef | null;
   onChange: (v: ProfileRef) => void;
+  /** The system takes an old one's place and the data stays: only some systems can. */
+  keeps?: boolean;
 }
 
 /** A profile to pick; disabled says why it cannot be, note what to know about one that can. */
@@ -32,7 +34,7 @@ interface Choice extends ProfileRef {
  * that cannot be installed on the host is disabled and says why; an
  * architecture nobody knows is a note only.
  */
-export function ProfilePicker({ namespace, arch, value, onChange }: ProfilePickerProps) {
+export function ProfilePicker({ namespace, arch, value, onChange, keeps = false }: ProfilePickerProps) {
   const group = useId();
   const own = useOSProfiles(namespace);
   const catalogue = useOSProfileCatalogue();
@@ -44,6 +46,7 @@ export function ProfilePicker({ namespace, arch, value, onChange }: ProfilePicke
   };
   // The API says of each profile whether meshi installs it, and why not.
   const uninstallable = (reason: string): Pick<Choice, 'disabled'> => ({ disabled: reason || 'meshi cannot install it' });
+  const fits = (p: { archs: readonly string[]; keepReason: string }) => (keeps && p.keepReason ? { disabled: p.keepReason } : archNote(p.archs));
   const ownChoices: Choice[] = (own.data?.items ?? []).map((p) => ({
     profileSource: 'own',
     profile: p.name,
@@ -54,7 +57,7 @@ export function ProfilePicker({ namespace, arch, value, onChange }: ProfilePicke
         ? { disabled: `${p.valid.status === 'False' ? 'not valid' : 'not checked'}: ${p.valid.message}` }
         : !p.installable
           ? uninstallable(p.reason)
-          : archNote(p.archs)),
+          : fits(p)),
   }));
   const published = (offered: boolean): Choice[] =>
     (catalogue.data?.profiles ?? [])
@@ -63,7 +66,7 @@ export function ProfilePicker({ namespace, arch, value, onChange }: ProfilePicke
         profileSource: 'published',
         profile: p.name,
         description: p.description,
-        ...(p.problem ? { disabled: p.problem } : !p.installable ? uninstallable(p.reason) : archNote(p.archs)),
+        ...(p.problem ? { disabled: p.problem } : !p.installable ? uninstallable(p.reason) : fits(p)),
       }));
   const others = published(false);
   const list = (choices: Choice[]) =>

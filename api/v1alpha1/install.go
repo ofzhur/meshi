@@ -200,10 +200,20 @@ type HostInstall struct {
 	// +kubebuilder:validation:MaxLength=64
 	// +optional
 	ImageVersion string `json:"imageVersion,omitempty"`
-	// Way is the way of the decision about the disks: erase or disks.
+	// Way is the way of the decision about the disks: erase, disks or keep.
 	// +kubebuilder:validation:MaxLength=32
 	// +optional
 	Way string `json:"way,omitempty"`
+	// Kept is how many volumes and partitions with data the decision left
+	// as they are, with the way keep.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	Kept int32 `json:"kept,omitempty"`
+	// KeptRoot is the folder the old system's files are in, where the
+	// decision kept them too: /old-root-20261217-113000.
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	KeptRoot string `json:"keptRoot,omitempty"`
 	// Decision is the hash of the decision about the disks.
 	// +kubebuilder:validation:Pattern=`^[0-9a-f]{64}$`
 	// +optional
@@ -231,6 +241,17 @@ type HostInstall struct {
 func LatestInstall(h *MeshiHost) *HostInstall {
 	if n := len(h.Status.Installs); n > 0 {
 		return &h.Status.Installs[n-1]
+	}
+	return nil
+}
+
+// InstallOf is the entry of an operation in a host's status.installs; nil
+// without one.
+func InstallOf(h *MeshiHost, operationID string) *HostInstall {
+	for i := range h.Status.Installs {
+		if h.Status.Installs[i].OperationID == operationID {
+			return &h.Status.Installs[i]
+		}
 	}
 	return nil
 }

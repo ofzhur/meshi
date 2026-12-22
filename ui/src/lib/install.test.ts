@@ -20,9 +20,11 @@ import {
   installCancelSentence,
   installEnd,
   installGroup,
+  installKeeps,
   installLabel,
   installProblem,
   mayHaveWritten,
+  mustDecideAgain,
   staysNames,
   systemTitle,
   WRITTEN_GROUP,
@@ -70,13 +72,18 @@ function decision(over: Partial<DiskDecision> = {}): DiskDecision {
     words: '',
     loses: true,
     lost: { count: 0, used: 0 },
+    kept: 0,
+    keepRoot: false,
     problem: '',
     ...over,
   };
 }
 
 function item(over: Partial<DiskItem>): DiskItem {
-  return { kind: 'volume', role: 'data', system: false, name: '', disks: [], text: '', holds: 'ext4', closed: false, size: 0, used: -1, mounted: false, folders: [], count: 0, ...over };
+  return {
+    key: '', kind: 'volume', role: 'data', system: false, name: '', disks: [], at: '', mounts: [], canErase: false, text: '', holds: 'ext4', closed: false,
+    size: 0, used: -1, mounted: false, folders: [], count: 0, ...over,
+  };
 }
 
 const disk = (key: string, use: 'system' | 'erase' = 'erase') => ({ key, use, text: '' });
@@ -409,4 +416,95 @@ describe('why a host takes no install', () => {
       else expect(got).toBeNull();
     });
   }
+});
+
+describe('an install that keeps the data', () => {
+  // the messages as the host controller words them
+  const begun = 'Writing had begun: mkfs.ext4 failed. The old root is gone. "system" (1 volume) and "data" (2 volumes) were not touched; cleanup: done; ';
+  const HALF = begun + 'the new system may be half-written: install again, or release; the server stays in the rescue system';
+  const STARTED =
+    'Writing may have begun: the rescue system does not let the installation in. The old root may be gone. "data" (2 volumes) was not touched; cleanup: done; the new system may be half-written: install again, or release; the server was started from its disks meanwhile, and its system runs';
+  const LOST = begun + 'the new system may be half-written: decide about its disks again, disk by disk, or release';
+  const failed = (message: string) => op({ state: 'Failed', step: '', stepIndex: 0, stepCount: 0, message });
+
+  it('is known by its entry, and before the installer starts by the decision it takes', () => {
+    expect(installKeeps({ installs: [] }, op(), decision({ way: 'keep' }))).toBe(true);
+    expect(installKeeps({ installs: [] }, op(), decision())).toBe(false);
+    expect(installKeeps({ installs: [] }, op(), null)).toBe(false);
+    // somebody decided something else after it had ended
+    expect(installKeeps({ installs: [installEntry({ operationID: ID, way: 'keep' })] }, op(), decision())).toBe(true);
+    expect(installKeeps({ installs: [installEntry({ operationID: ID, way: 'disks' })] }, op(), decision({ way: 'keep' }))).toBe(false);
+  });
+
+  it('has a button that says so, whatever disks it writes to', () => {
+    expect(installLabel(decision({ way: 'keep', disks: [disk('a', 'system'), disk('b', 'system')] }))).toBe('Replace the system, keep the data');
+  });
+
+  it('says what Cancel leaves, and that a server that hangs is not reset', () => {
+    expect(installCancelSentence(op({ step: 'look' }), false, true)).toBe(
+      'Nothing has been written yet: the old system starts again. A server that hangs while it shuts down is not reset: the message says so then.',
+    );
+    expect(installCancelSentence(op({ step: 'run-installer' }), false, true)).toBe(
+      'The new system may be half-written, and what was to stay is not touched: the server stays in the rescue system until you install again, decide about its disks again, or release it.',
+    );
+  });
+
+  it('does not say after an earlier install that wrote that the server is in the rescue system, as long as it may be shut down', () => {
+    const inRescue = 'An earlier install wrote to the disks: the server stays in the rescue system until you install again or release it.';
+    for (const step of ['', 'look', 'enter-provider-rescue']) {
+      expect(installCancelSentence(op({ step }), true, true)).toBe(
+        'An earlier install wrote to the disks. The server stays as it is, and may stay shut down where this install shut it down: the message says so then.',
+      );
+      // an install that erases shuts nothing down
+      expect(installCancelSentence(op({ step }), true)).toBe(inRescue);
+    }
+    for (const step of ['load-image', 'check-disks', 'take-decision']) {
+      expect(installCancelSentence(op({ step }), true, true)).toBe(inRescue);
+    }
+    expect(installCancelSentence(op({ step: 'run-installer' }), true, true)).toMatch(/^The new system may be half-written/);
+  });
+
+  it('keeps the note of half-written disks where the message goes on about the server', () => {
+    const down = 'cancelled: the request was removed while install ran; cleanup: done; the new system may be half-written: install again, or release; the server may be shut down: switch it off at its provider before you install again';
+    const installs = [installEntry({ operationID: 'op-0', state: 'Failed', way: 'keep', message: HALF })];
+    expect(installEnd(failed(down), { installs }, null)).toBe('not-installed');
+    expect(installAgainFrom(failed(down), { installs }, 'not-installed')).toBe(installs[0]);
+    const written =
+      'cancelled: the request was removed while install ran; cleanup: done; the new system is written completely, but meshi did not see it run: look at the server; to install again, decide about its disks again; or release; the server may be shut down: look at it at its provider, and reset it there if nothing runs';
+    expect(mustDecideAgain(failed(written))).toBe(true);
+    const waits =
+      'cancelled: the request was removed while install ran; cleanup: done; the new system is written completely, but meshi did not see it run: look at the server; to install again, decide about its disks again; or release; the server stays in the rescue system: a reset starts the new system';
+    expect(installEnd(failed(waits), { installs: [installEntry({ operationID: ID, state: 'Failed', way: 'keep', message: waits })] }, null)).toBe('not-seen');
+    expect(mustDecideAgain(failed(waits))).toBe(true);
+  });
+
+  it('ended half-written by the words for the new system alone, and by a message cut before them', () => {
+    const installs = [installEntry({ operationID: ID, state: 'Failed', way: 'keep', message: HALF })];
+    expect(installEnd(failed(HALF), { installs }, null)).toBe('half-written');
+    expect(installEnd(failed(LOST), { installs }, null)).toBe('half-written');
+    expect(installEnd(failed(STARTED), { installs }, null)).toBe('half-written');
+    expect(installEnd(failed('run-installer failed: the installer stopped before anything was written to the disks; cleanup: done'), { installs }, null)).toBe('not-installed');
+    expect(writtenBefore({ installs }, 'op-2', null)).toBe(true);
+    // the note of an install that keeps the data is longer: what may have lost it is shorter
+    const longest = '; the new system is written completely, but meshi did not see it run: look at the server; to install again, decide about its disks again; or release';
+    const cut = 'x'.repeat(4096 - longest.length + 1);
+    expect(installEnd(failed(cut), { installs }, null)).toBe('half-written');
+    expect(installEnd(failed(cut), { installs: [installEntry({ operationID: ID, state: 'Failed' })] }, null)).toBe('not-installed');
+  });
+
+  it('is written completely where it ended after its installer: another decision replaces the new system', () => {
+    const done =
+      'cancelled: the request was removed while install ran; cleanup: done; the new system is written completely, but meshi did not see it run: look at the server; to install again, decide about its disks again; or release';
+    const installs = [installEntry({ operationID: ID, state: 'Failed', way: 'keep', message: done })];
+    expect(installEnd(failed(done), { installs }, null)).toBe('not-seen');
+    expect(mustDecideAgain(failed(done))).toBe(true);
+    expect(installAgainFrom(failed(done), { installs }, 'not-seen')).toBe(installs[0]);
+    expect(writtenBefore({ installs }, 'op-2', null)).toBe(true);
+  });
+
+  it('needs another decision where the installer no longer knows the old system', () => {
+    expect(mustDecideAgain(failed(LOST))).toBe(true);
+    expect(mustDecideAgain(failed(HALF))).toBe(false);
+    expect(mustDecideAgain({ ...failed(LOST), action: 'reboot' })).toBe(false);
+  });
 });
