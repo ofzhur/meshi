@@ -1085,7 +1085,7 @@ Once the first targets work:
   create and delete cloud instances
   ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/roadmap.md#L155-L156)).
   This also decides whether the cluster autoscaler can add nodes
-  beyond the inventory.
+  beyond the inventory ([servers from the ISP](#servers-from-the-isp)).
 - **Claims across namespaces.** A host lives in its account's
   namespace, a `MeshiMachine` in its cluster's: a `Machine`'s
   reference to it names no namespace
@@ -1354,6 +1354,9 @@ it is planned.
 - **Roles of one binary.** The API, the UI and the controllers in
   processes of their own, chosen by a flag of the same binary
   ([below](#roles-of-one-binary)).
+- **Servers from the ISP.** Ordering, creating, deleting and cancelling
+  servers through the ISP's API, with ump's library making the calls
+  ([below](#servers-from-the-isp)).
 - **An installer of your own**, for an operating system or a bootstrap
   format meshi does not know: a script that ump runs in the rescue
   system with the bootstrap data as a file, as CAPH's custom
@@ -1532,6 +1535,41 @@ possible:
   apart, in the account's status or in a Secret of its own. The sign-in
   secrets (the keyring, local users' credentials) stay with the API,
   which needs them.
+
+### Servers from the ISP
+
+Today meshi creates and orders no servers: they come from you, and
+meshi finds them at the next sync. The idea: meshi orders, creates,
+deletes and cancels servers through the ISP's API where it allows that.
+ump's library makes the calls, as it does for rescue systems and
+installs, and ump's command line offers the same.
+
+- **Cloud servers**: created and deleted on Hetzner Cloud, and with
+  [step 3](#step-3-more-providers) on DigitalOcean, Linode, Vultr and
+  OVHcloud's Public Cloud; AWS EC2 and GCP once ump has their providers.
+- **Bare metal**, where the API sells it: Hetzner Robot (new servers
+  and the server auction), OVHcloud's dedicated servers, Vultr bare
+  metal, Scaleway Elastic Metal. An order can take hours or days; a
+  cancellation ends with the term the ISP bills.
+- **Where it leads**: a new server comes into the inventory through
+  acquisition and may wait there ready to install. Cluster API's
+  machines, and the cluster autoscaler, may then add servers beyond the
+  inventory ("Servers on demand" in [step 2](#step-2-provisioning)).
+
+What it needs before it is built:
+
+- **Money**: a limit per account (a number of servers, a sum a month),
+  a permission of its own for ordering, and perhaps a second person's
+  approval.
+- **Never twice**: an order or a create goes out once, also when meshi
+  stops midway; the ISP's order or server ID is recorded first.
+- **Nothing lost by accident**: deleting a cloud server, or cancelling
+  a dedicated one, loses its disks. The rules for the disks hold: a
+  decision covers what is on them, and a server left alone stays.
+- **Audit**: every order, create, delete and cancellation is in the
+  audit log, with its price.
+
+Later; not specified yet.
 
 ## See also
 
