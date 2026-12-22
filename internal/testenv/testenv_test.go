@@ -55,3 +55,16 @@ func TestDatabaseLog(t *testing.T) {
 		t.Errorf("the log has %q", got)
 	}
 }
+
+// TestNewName: as many names as many suites make, and none twice. Of five
+// random characters alone some would be the same.
+func TestNewName(t *testing.T) {
+	seen := map[string]bool{}
+	for range 20000 {
+		name := newName("meshi-test-")
+		if seen[name] {
+			t.Fatalf("%s came twice", name)
+		}
+		seen[name] = true
+	}
+}

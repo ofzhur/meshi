@@ -188,6 +188,11 @@ type harness struct {
 	svc      *Service
 	handler  http.Handler
 
+	// beforePatch and beforeDelete, when set, run before a MeshiUser is
+	// patched and deleted, on a client that does not run them: what
+	// somebody else writes at that moment.
+	beforePatch, beforeDelete func(c client.Client, key client.ObjectKey) error
+
 	// secrets must never be in a log line or an audit event.
 	mu      sync.Mutex
 	secrets []string
@@ -265,6 +270,22 @@ func newHarness(t *testing.T, o options) *harness {
 		WithIndex(&authv1alpha1.MeshiUser{}, ExternalIndex, ExternalValues).
 		WithIndex(&authv1alpha1.MeshiUser{}, PinnedEmailIndex, PinnedEmailValues).
 		WithInterceptorFuncs(interceptor.Funcs{
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if _, ok := obj.(*authv1alpha1.MeshiUser); ok && h.beforePatch != nil {
+					if err := h.beforePatch(c, client.ObjectKeyFromObject(obj)); err != nil {
+						return err
+					}
+				}
+				return c.Patch(ctx, obj, patch, opts...)
+			},
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if _, ok := obj.(*authv1alpha1.MeshiUser); ok && h.beforeDelete != nil {
+					if err := h.beforeDelete(c, client.ObjectKeyFromObject(obj)); err != nil {
+						return err
+					}
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
 			// The API server gives every object a UID and a creation
 			// time; the fake does not.
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {

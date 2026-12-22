@@ -6,6 +6,7 @@ package httpauth
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -360,6 +361,93 @@ func TestAdminUsers(t *testing.T) {
 	}
 }
 
+// TestDeleteUserMeanwhile: meshi itself writes to a user at any time (the
+// access summary what the user may do, within ten seconds of a change of
+// roles; a sign-in when it was), and that alone refuses no deletion. One
+// that somebody changes all the time is refused in the end, and one that
+// was made again under the name is not deleted.
+func TestDeleteUserMeanwhile(t *testing.T) {
+	const path = "/api/v1/users/nina?reason=left+the+team"
+	// times is a write to the user's status, n times.
+	times := func(h *harness, n int) func(client.Client, client.ObjectKey) error {
+		return func(c client.Client, key client.ObjectKey) error {
+			if n == 0 {
+				return nil
+			}
+			n--
+			u := &authv1alpha1.MeshiUser{}
+			if err := c.Get(h.ctx, key, u); err != nil {
+				return err
+			}
+			u.Status.Access = fmt.Sprintf("written meanwhile, %d to go", n)
+			return c.Status().Update(h.ctx, u)
+		}
+	}
+	setup := func(t *testing.T) (*harness, *browser) {
+		h := newAdminHarness(t)
+		root := h.person("root")
+		h.person("nina")
+		return h, root
+	}
+	expectDeleted := func(t *testing.T, h *harness) {
+		t.Helper()
+		if u := h.user("nina"); u == nil || u.DeletionTimestamp == nil || u.Annotations[controllers.AnnotationDeletedBy] != "user:root" {
+			t.Errorf("nina after the delete: %+v", u)
+		}
+		if n := len(h.events(audit.UserDeleted)); n != 1 {
+			t.Errorf("%d user.deleted events", n)
+		}
+	}
+
+	t.Run("before it is marked", func(t *testing.T) {
+		h, root := setup(t)
+		h.beforePatch = times(h, 1)
+		expectStatus(t, root.del(path), http.StatusNoContent)
+		expectDeleted(t, h)
+	})
+	t.Run("before it is deleted", func(t *testing.T) {
+		h, root := setup(t)
+		h.beforeDelete = times(h, 1)
+		expectStatus(t, root.del(path), http.StatusNoContent)
+		expectDeleted(t, h)
+	})
+	t.Run("all the time", func(t *testing.T) {
+		h, root := setup(t)
+		h.beforePatch = times(h, 1000)
+		errorOf(t, root.del(path), http.StatusConflict, codeConflict)
+		if u := h.user("nina"); u == nil || u.DeletionTimestamp != nil || len(h.events(audit.UserDeleted)) != 0 {
+			t.Errorf("nina after the refused delete: %+v", u)
+		}
+	})
+	t.Run("made again", func(t *testing.T) {
+		h, root := setup(t)
+		h.beforePatch = func(c client.Client, key client.ObjectKey) error {
+			h.beforePatch = nil
+			u := &authv1alpha1.MeshiUser{}
+			if err := c.Get(h.ctx, key, u); err != nil {
+				return err
+			}
+			u.Finalizers = nil
+			if err := c.Update(h.ctx, u); err != nil {
+				return err
+			}
+			if err := c.Delete(h.ctx, u); err != nil {
+				return err
+			}
+			// from h.api, which gives it a UID of its own
+			return h.api.Create(h.ctx, &authv1alpha1.MeshiUser{
+				ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name},
+				Spec:       authv1alpha1.MeshiUserSpec{Type: authv1alpha1.UserLocal, DisplayName: "Another Nina"},
+			})
+		}
+		// the first attempt patches a user that is gone or another one
+		errorOf(t, root.del(path), http.StatusConflict, codeConflict)
+		if u := h.user("nina"); u == nil || u.DeletionTimestamp != nil || u.Spec.DisplayName != "Another Nina" {
+			t.Errorf("the other nina after the delete: %+v", u)
+		}
+	})
+}
+
 func TestAdminUserActions(t *testing.T) {
 	h := newAdminHarness(t)
 	root := h.person("root") // user-admin, nothing else
@@ -649,6 +737,67 @@ func TestAdminLastUserAdmin(t *testing.T) {
 	// vera is the last now.
 	errorOf(t, alice.patch("/api/v1/users/vera", map[string]any{"disabled": true, "reason": "left the team"}), http.StatusConflict, authz.CodeLastUserAdmin)
 	expectStatus(t, alice.del("/api/v1/rolebindings/ua-root"), http.StatusNoContent)
+}
+
+// TestAdminLastUserAdminMeanwhile: root and vera are the user-admins, and
+// while alice disables or deletes root, vera stops being one and root
+// changes. The attempt after that looks at the users and at the role
+// bindings again, and is refused.
+func TestAdminLastUserAdminMeanwhile(t *testing.T) {
+	meanwhile := map[string]func(t *testing.T, h *harness, c client.Client) error{
+		"vera is disabled": func(_ *testing.T, h *harness, c client.Client) error {
+			vera := &authv1alpha1.MeshiUser{}
+			if err := c.Get(h.ctx, client.ObjectKey{Namespace: testNS, Name: "vera"}, vera); err != nil {
+				return err
+			}
+			vera.Spec.Disabled = true
+			return c.Update(h.ctx, vera)
+		},
+		"vera's binding goes": func(t *testing.T, h *harness, _ client.Client) error {
+			expectStatus(t, h.signIn("root").del("/api/v1/rolebindings/ua-vera"), http.StatusNoContent)
+			return nil
+		},
+	}
+	change := map[string]func(b *browser) *httptest.ResponseRecorder{
+		"disable": func(b *browser) *httptest.ResponseRecorder {
+			return b.patch("/api/v1/users/root", map[string]any{"disabled": true, "reason": "left the team"})
+		},
+		"delete": func(b *browser) *httptest.ResponseRecorder {
+			return b.del("/api/v1/users/root?reason=left+the+team")
+		},
+	}
+	for what, ask := range change {
+		for name, happens := range meanwhile {
+			t.Run(what+" while "+name, func(t *testing.T) {
+				h := newAdminHarness(t)
+				h.withoutUserAdmins()
+				// alice's group does not count, see TestAdminLastUserAdmin
+				h.bind("ua-groups", authz.RoleUserAdmin, []string{"*"}, authv1alpha1.Subject{Kind: authv1alpha1.SubjectGroup, Provider: "corp", Name: "meshi-admins"})
+				for _, n := range []string{"root", "vera"} {
+					h.localUser(n, passwordOf(n))
+					h.bind("ua-"+n, authz.RoleUserAdmin, []string{"*"}, userSubject(n))
+				}
+				alice := h.browser()
+				redirect(t, alice.providerSignIn("corp", "alice", ""))
+				h.beforePatch = func(c client.Client, key client.ObjectKey) error {
+					h.beforePatch = nil
+					if err := happens(t, h, c); err != nil {
+						return err
+					}
+					root := &authv1alpha1.MeshiUser{}
+					if err := c.Get(h.ctx, key, root); err != nil {
+						return err
+					}
+					root.Status.Access = "written meanwhile"
+					return c.Status().Update(h.ctx, root)
+				}
+				errorOf(t, ask(alice), http.StatusConflict, authz.CodeLastUserAdmin)
+				if u := h.user("root"); u == nil || u.Spec.Disabled || u.DeletionTimestamp != nil {
+					t.Errorf("root after the refusal: %+v", u)
+				}
+			})
+		}
+	}
 }
 
 func TestAdminBindingList(t *testing.T) {

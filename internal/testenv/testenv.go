@@ -24,6 +24,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -227,9 +228,26 @@ func CreateNamespace(ctx context.Context, c client.Client, ns *corev1.Namespace)
 		return err
 	}
 	if ns.Name == "" {
-		ns.Name = ns.GenerateName + rand.String(5)
+		ns.Name = newName(ns.GenerateName)
 	}
 	return nil
+}
+
+// madeUp are the names newName gave out in this process, which has its
+// databases for itself.
+var madeUp sync.Map
+
+// newName is prefix with five random characters, as an API server makes
+// it, and never the same name twice. An API server looks whether a name is
+// taken; without that two tests of a suite with some 700 namespaces share
+// one in about one run of sixty.
+func newName(prefix string) string {
+	for {
+		name := prefix + rand.String(5)
+		if _, taken := madeUp.LoadOrStore(name, true); !taken {
+			return name
+		}
+	}
 }
 
 // readFiles is a file system of the files at paths, and of the YAML files
