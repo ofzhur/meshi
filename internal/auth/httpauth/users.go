@@ -248,9 +248,10 @@ type userPatch struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-// patchAttempts is how often a change of a user is tried when the user
-// changes meanwhile (a sign-in writes its status).
-const patchAttempts = 3
+// userAttempts is how often a change of a user, or its deletion, is tried
+// when the user changes meanwhile (a sign-in and the access summary write
+// its status). Every attempt reads the user and the role bindings again.
+const userAttempts = 3
 
 // handlePatchUser answers PATCH /api/v1/users/{name}: the display name,
 // a local user's email, and whether the user is disabled (with a
@@ -284,12 +285,12 @@ func (s *Service) handlePatchUser(w http.ResponseWriter, r *http.Request) error 
 	if err := checkContact(in.DisplayName, in.Email); err != nil {
 		return err
 	}
-	snap, err := s.bindingsSnapshot()
-	if err != nil {
-		return err
-	}
 	ctx := r.Context()
 	for attempt := 1; ; attempt++ {
+		snap, err := s.bindingsSnapshot()
+		if err != nil {
+			return err
+		}
 		before, err := s.liveUser(ctx, name)
 		if err != nil {
 			return err
@@ -329,7 +330,7 @@ func (s *Service) handlePatchUser(w http.ResponseWriter, r *http.Request) error 
 		}
 		after := before.DeepCopy()
 		err = s.client.Patch(ctx, after, client.RawPatch(types.MergePatchType, body), ownWrite)
-		if apierrors.IsConflict(err) && attempt < patchAttempts {
+		if apierrors.IsConflict(err) && attempt < userAttempts {
 			continue
 		}
 		if err != nil {
@@ -413,7 +414,8 @@ func (s *Service) checkUsersChange(ctx context.Context, snap *authz.Snapshot, ta
 
 // handleDeleteUser answers DELETE /api/v1/users/{name}?reason=: the
 // user goes, with its credentials (local's finalizer). Deleting the last
-// enabled user with access.manage answers 409 last_user_admin. Its
+// enabled user with access.manage answers 409 last_user_admin. A user
+// that changes meanwhile is read and checked again, as for a change. Its
 // sessions are refused at once (user_deleted). It records user.deleted.
 func (s *Service) handleDeleteUser(w http.ResponseWriter, r *http.Request) error {
 	p, err := caller(r)
@@ -425,24 +427,36 @@ func (s *Service) handleDeleteUser(w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return err
 	}
-	snap, err := s.bindingsSnapshot()
-	if err != nil {
-		return err
-	}
 	ctx := r.Context()
-	u, err := s.liveUser(ctx, name)
-	if err != nil {
-		return err
-	}
-	if u == nil {
-		return errNotFound("no user %s", name)
-	}
-	now := metav1.NewTime(s.now())
-	if err := s.checkUsersChange(ctx, snap, u, func(x *authv1alpha1.MeshiUser) { x.DeletionTimestamp = &now }); err != nil {
-		return err
-	}
-	if err := s.deleteMarked(ctx, u, p.Name); err != nil {
-		return writeFailed(err, "user", name)
+	var u *authv1alpha1.MeshiUser
+	var uid types.UID
+	for attempt := 1; ; attempt++ {
+		snap, err := s.bindingsSnapshot()
+		if err != nil {
+			return err
+		}
+		if u, err = s.liveUser(ctx, name); err != nil {
+			return err
+		}
+		if u == nil {
+			return errNotFound("no user %s", name)
+		}
+		if uid == "" {
+			uid = u.UID
+		}
+		if u.UID != uid {
+			return errConflict("user %s is another one now, made since it was read; read it again", name)
+		}
+		now := metav1.NewTime(s.now())
+		if err := s.checkUsersChange(ctx, snap, u, func(x *authv1alpha1.MeshiUser) { x.DeletionTimestamp = &now }); err != nil {
+			return err
+		}
+		if err = s.deleteMarked(ctx, u, p.Name); err == nil {
+			break
+		}
+		if !apierrors.IsConflict(err) || attempt == userAttempts {
+			return writeFailed(err, "user", name)
+		}
 	}
 	details := map[string]string{"type": string(u.Spec.Type)}
 	if ext := u.Spec.External; ext != nil && u.Spec.Type == authv1alpha1.UserExternal {
