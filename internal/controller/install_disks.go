@@ -380,7 +380,7 @@ func checkDisks(ctx context.Context, s *stepRun) stepOutcome {
 	before := rec.Rescue.Step
 	cp := *rec.Rescue
 	err = install.CheckDisks(ctx, in, &cp)
-	rec.keep(cp)
+	rec.keep(cp, r.now())
 	var changed *install.DisksChanged
 	if errors.As(err, &changed) {
 		r.noteNews(ctx, s, keeper.news)

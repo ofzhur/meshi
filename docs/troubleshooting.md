@@ -291,6 +291,37 @@ $ kubectl -n default get macct robot-main \
   `kubectl annotate` without `--overwrite` fails when the annotation is
   already there; give it `--overwrite` and a new value.
 
+### The key is not at the ISP
+
+With `registerKey`, each sync looks for the account's key at the ISP and
+registers it when it is not there ([the key at the
+ISP](accounts.md#the-key-at-the-isp)). The account's card shows the key's
+name there, or why it is not. With kubectl:
+
+```console
+$ kubectl -n default get macct cloud-main -o jsonpath='{.status.ssh.atISP}{"\n"}'
+```
+
+| `message` | Cause | Fix |
+|---|---|---|
+| `the account's Hetzner Cloud token has Read permission only, so meshi cannot add the key: ...` | A Read token may look for the key, but not add one. | Add the public key from the card to the project yourself, under **Security → SSH keys** and any name: the next sync finds it. Or give the account a Read & Write token ([rotating credentials](accounts.md#rotating-credentials)). |
+| `the ISP did not take the key: ...` | The ISP refused the key; its error follows. | Put right what the error says. An ISP may not take every type of key: **New key…** makes an Ed25519 key. |
+| `the ISP's request limit is reached; meshi looks for the key again at the next sync` | The account's [request limit](#rate-limits). | Wait for the next sync. If it comes back, give the account a longer `syncInterval`. |
+| `meshi could not ask the ISP for the key: ...; it tries again at the next sync` | The ISP did not answer, or failed. | Wait for the next sync. If it stays, see [network](#network). |
+
+- **A name beside the message** is the last that meshi knows of: an
+  earlier sync found the key under it, or meshi registered it so. The key
+  is most likely still there.
+- **Nothing at all**, neither a name nor a message: `registerKey` is off,
+  the account is paused, its syncs fail ([Synced is
+  False](#synced-is-false)), or meshi cannot read the key
+  ([below](#the-account-shows-no-ssh-key-or-says-why-not)).
+- **The key came back** after somebody removed it at the ISP: that is
+  what `registerKey` is for. Turn it off first, then remove the key.
+- **Several keys have the account's name**: each key the account ever had
+  is there. The present one is the one on the card; the digits at the end
+  of its name are the first of its MD5 fingerprint.
+
 ## Hosts
 
 ### Hosts stay Pending
@@ -339,7 +370,7 @@ message say what it waits for, or what went wrong
 | `Waiting`, `the server is left alone, as it is in use: it waits until it is released` | Somebody [left the server alone](hosts.md#held-hosts-and-release) (`spec.hold`), so meshi does not log in to it by itself. Its phase is `Held`, not `Pending`. | Nothing, as long as it is in use. Ask for `acquire` if you want its checks all the same: it only reads. |
 | `Waiting`, the host is claimed, in maintenance, archived, or the account does not list it | Such a host is not `Pending`; it keeps its place and is acquired once it is released, out of maintenance, restored or listed again. | Nothing. |
 | `InProgress` | An acquisition runs. | Wait: it takes a little over 4 minutes at most, one through the rescue system some minutes, and at most half an hour before it cleans up; when it has to ask the provider for the hardware and hits the rate limit, it waits 5 minutes first (the host's `lastOperation` says so). |
-| `Failed`, `the server does not hold the account's key SHA256:...: add the account's public key ...` | The server refused the key: it is not in the `authorized_keys` of the user the message names. A server that was ordered before the account's key existed does not have it. | Add the public key (the account's card, `status.ssh.publicKey`) to the server, then ask for `acquire`; or, where you have a user and a password for the server, give it [a login of its own](hosts.md#a-server-with-a-login-of-its-own); or acquire the host [through the rescue system](hosts.md#acquiring-through-the-rescue-system), which restarts the server. |
+| `Failed`, `the server does not hold the account's key SHA256:...: add the account's public key ...` | The server refused the key: it is not in the `authorized_keys` of the user the message names. A server that was ordered without the account's key, or with one that the account had before, does not have it. | Add the public key (the account's card, `status.ssh.publicKey`) to the server, then ask for `acquire`; or, where you have a user and a password for the server, give it [a login of its own](hosts.md#a-server-with-a-login-of-its-own); or acquire the host [through the rescue system](hosts.md#acquiring-through-the-rescue-system), which restarts the server. |
 | `Failed`, `the server does not take the private key of this host's login for root: set the login again` | The server refused the private key of its own login. | [The login of one server does not work](#the-login-of-one-server-does-not-work). |
 | `Failed`, another message | The login or the script failed, as an [inspection](#the-inspection-fails) can. | Fix the cause, then ask for `acquire`; meshi tries again by itself after an hour, but not on a server that was there before. A server without a system, or with one nobody can log in to: [acquire it through the rescue system](hosts.md#acquiring-through-the-rescue-system). |
 | `Failed`, `reading the hardware of server ... from the provider failed: ...` | The login went through, and the provider did not answer what hardware the server has. | Ask for `refresh`, then for `acquire`. |
@@ -406,7 +437,7 @@ system on purpose: [an install failed](#an-install-failed).
 | The message says | What may be left |
 |---|---|
 | `did not finish at leave-rescue`: `the rescue system may still be armed, and the server may still run it` | The next restart of the server starts the rescue system, and the server may be in it now. |
-| `did not finish at boot-back`: `the server may still run the rescue system, or be on although it was off` | The rescue system is disarmed; the server was not seen to leave it, or the ISP did not say whether it took the reset and the server answers nothing. |
+| `did not finish at boot-back`: `the server may still run the rescue system, or be on although it was off` | The rescue system is disarmed; the server was not seen to leave it, or the ISP did not say whether it took the reset and the server answers nothing. Or meshi had more than about 20 hosts to wait for at once and looked at this one too seldom: ask for fewer at a time, or raise `--max-concurrent-operations`. |
 | `did not finish at restore-hold`: `the host may still be held for the install, and its decision about the disks marked as used by it` | An install's cleanup could not give back the hold and the decision: the host may be `Held` with the reason `Install`, and the decision's `usedBy` names the install, so that the decision cannot be changed and another install is refused. | [Release the host](hosts.md#releasing-a-host) where it is held for that install; then look at the decision (`spec.decision.usedBy` of the `MeshiHostDisks`) and decide again if it is still marked. |
 
 Put it right by hand, in this order:
@@ -515,6 +546,10 @@ rollback`. Apply the CRDs of meshi's version
 `kubectl patch` is refused with `unknown field` or, depending on the
 kubectl version and its `--validate`, succeeds and drops the fields.
 Check with `kubectl get mhost <name> -o jsonpath='{.spec.price}'`.
+
+Adding an account with a key answers the same of the MeshiAccount CRD and
+`spec.inspection.registerKey`, and so does turning [the registration of
+its key](accounts.md#the-key-at-the-isp) on.
 
 A price or date that was there and is gone was most likely dropped by
 a rollback to CRDs without the fields; set it again after the upgrade.
@@ -723,9 +758,11 @@ nothing. What the messages mean:
 |---|---|---|
 | `a rescue system is armed already; meshi leaves it: ...` | Somebody armed the server's rescue system, at the ISP or with a tool, and has not restarted the server yet. meshi did not touch it, nor the server. | Ask whoever armed it; or disarm it at the ISP, then ask again. |
 | `the account's Hetzner Cloud token has Read permission only: ...` | The token may not arm a rescue system. | Use a Read & Write token ([accounts](accounts.md#create-an-api-token)). |
-| `the rescue system did not let meshi in within 15m0s of the server's reset: ...` | The server did not come up in the rescue system, or meshi cannot reach it. The end of the message says what meshi met last. `connection refused` or `i/o timeout`: the server hangs before it boots (a RAID controller or the firmware waits for a key), does not boot from the network first, or a firewall keeps meshi out (Robot's firewall and a Cloud Firewall hold in the rescue system too). Something about the host key: whoever answers is not the rescue system the ISP armed. | Look at the server's console (a KVM console at Hetzner Robot, the Console at Hetzner Cloud). Check the order in which the firmware boots, and let meshi's addresses reach port 22. |
-| `the server still runs the system it ran before, 15m0s after its reset into the rescue system` | The ISP took the reset, and the server did not restart. | Reset the server at the ISP by hand; at Hetzner Robot, ask for a manual reset when the hardware reset does nothing. Then ask again. |
-| `after its reset the server runs another system than the provider's rescue system` | The server restarted from its disks: its firmware does not boot from the network first, or somebody disarmed the rescue system before the restart. meshi read nothing there. | Put booting from the network first in the server's firmware, and see that nobody else works on the server; then ask again. |
+| `the rescue system did not let meshi in within 15m0s of the server's reset: ...` | The server did not come up in the rescue system, or meshi cannot reach it. The end of the message says what meshi met last. `connection refused` or `i/o timeout`: the server hangs before it boots (a RAID controller or the firmware waits for a key), does not boot from the network first, or a firewall keeps meshi out (Robot's firewall and a Cloud Firewall hold in the rescue system too). Something about the host key, or `the server refused the login`: whoever answers is not the rescue system the ISP armed, and meshi could not tell what it is. It most likely is a system on the server's disks, so meshi [does not reset it](#a-server-that-started-its-own-system). `the server was shut down for that reset, which may not have gone out`: an install that keeps the data shut the server down, and nothing has answered there since. | Look at the server's console (a KVM console at Hetzner Robot, the Console at Hetzner Cloud). Check the order in which the firmware boots, and let meshi's addresses reach port 22. |
+| `... started from its own disks again, not into the rescue system: ... Nothing was written or changed there, and it runs on. ...` | The ISP armed the rescue system and took the reset, and the server's own system answers: its firmware starts from the disks before the network, or somebody disarmed the rescue system before the restart. meshi knows that system by its host key, or it says itself that it runs from a disk. meshi waits a minute and a half after the reset, looks twice, and sends the server nothing more: no reset, no shutdown. The rescue system is disarmed. A server that was off before is on now, and [the message says so](#a-server-that-started-its-own-system). | Look at the server's console. Put booting from the network first in the server's firmware, and see that nobody else works on the server; then ask again. |
+| the same with `, or the reset did not restart it` | The server was on before the reset, and its own system answers after it: it started from its disks, or it did not restart at all. | See on the server how long it has been up (`uptime`). Where it did not restart, reset it at the ISP by hand; at Hetzner Robot, ask for a manual reset when the hardware reset does nothing. Where it did, do as above. |
+| `after its reset the server runs another system than the provider's rescue system` | The server showed the host key of its own system as well, and answered nothing any more when meshi looked again. | As above. |
+| `the server started from its own disks again, not into the rescue system, and nothing was changed there` at the end of a message | The same, and the operation ended for another reason, such as a cancel. | As above, before you ask again. |
 | `reading the power of server ... failed: ...` | The ISP did not say whether the server is on. In `check`, nothing was changed. A Robot server without a reset option fails like this every time (`RESET_NOT_AVAILABLE`). | Ask again. For a server without a reset option: order or enable the reset at the ISP; or put meshi's key on the server's own system and ask for `acquire`; or [accept the host](hosts.md#accepting-a-host). |
 | `the provider took the reset of server ... back to its disks, and the rescue system still answers after 5m0s` | The ISP took the reset, and the server did not restart. The cleanup resets it again. | Nothing when the message ends in `; cleanup: done`. When the cleanup did not finish: [a host left in the rescue system](#a-host-left-in-the-rescue-system). |
 | `the provider took the switch-off of server ..., and its power still reads ... after 5m0s` | The same for a server that was off before: it is still on. The cleanup switches it off again. | As above. |
@@ -733,6 +770,7 @@ nothing. What the messages mean:
 | `the account's key changed during the operation` | Somebody changed the key in the account's Secret with kubectl, or gave the account another one. The rescue system lets only the key in that it was armed with. | Ask again: the next one uses the new key. |
 | `meshi stopped while it armed the rescue system, and does not arm it a second time: ask for the operation again` | meshi restarted at that moment and cannot tell whether the ISP took the request. The cleanup disarmed the rescue system; the server was not restarted. | Ask again. |
 | `logging in to the rescue system: ...`, or an error of the acquisition script | The rescue system let meshi in before, and no longer did, or the commands failed there. | Ask again; if it repeats, log in to the rescue system yourself and see what it says. |
+| `whether the server runs the rescue system or its own cannot be told, so meshi read nothing there` | meshi was updated while the operation ran, and the version before did not ask the system that let it in what it runs from. The new one asked, and got no answer. | Ask again. Where the message ends in `it runs a system that meshi does not know, ...`, [look at the server](#a-server-that-started-its-own-system) first. |
 | `the server's answer describes more hardware than meshi keeps while an operation runs (...)` | What the server says it has does not fit into the operation's record (64 KiB). | Put meshi's key on the server's own system and ask for `acquire`, which takes 256 KiB; or [accept the host](hosts.md#accepting-a-host). |
 | `account robot-main does not list server 2345678` | A request by annotation on a host that is `Missing`. | [Hosts are Missing](#hosts-are-missing). |
 
@@ -741,6 +779,21 @@ until a timeout, or an interrupted one, may have reached the ISP: look
 at the server before you repeat a power operation. A rate limit does
 not fail an operation; it waits ([an operation stays
 Pending](#an-operation-stays-pending)).
+
+#### A server that started its own system
+
+Where the server started its own system in place of the rescue system,
+the cleanup leaves it as it runs: somebody may work with that system
+again, and its disks are in use. A server that was off before is on then.
+The end of the message says so, after `; cleanup: done`, for an
+`acquire-rescue` as for an `install`:
+
+| The message says | What to do |
+|---|---|
+| `the server was off before, and its system still runs: meshi does not cut its power; log in there and shut it down` | As it says, or leave it on. |
+| `the server was off before, and is still on: its system may run, so meshi does not cut its power; look at it, and switch it off at its provider unless its system runs` | meshi could not tell which system runs: it knows no host key of the server, and the system does not let the account's key in, which the rescue system does; or the server took no connection as far as a host key. Look at the provider's console. Where the server's own system runs, log in there and shut it down. Else switch it off (`power-off-hard`). |
+| `it runs a system that meshi does not know, which may be the provider's rescue system: look at it, and reset it if it is` | For 5 minutes the server showed no system that meshi knows, and did not let the account's key in, which the rescue system does. Or it refused the connections, or took them and showed no host key, also where the rescue system had let meshi in before: the server may have restarted since; or meshi had no way there. Or meshi took what answers for the rescue system, and it runs on 5 minutes after the reset. meshi sends it nothing more. Look at the provider's console. Where the rescue system runs, a `reset` starts the server from its disks again. Where a system of the server's own runs, it is another one than meshi knows: somebody installed it since, or a second one is on the disks. |
+| `the server may be shut down: look at it at its provider, and reset it there if nothing runs` | The server's own system answered after the reset, and nothing did for 5 minutes since. Look at the provider's console. |
 
 ### An install failed
 
@@ -785,6 +838,7 @@ decision stays.
 | `... has no runner for the installer (ump-install-run) ...; meshi loads the rescue image of --ump-rescue-version (...)` | The rescue image that `--ump-rescue-version` names cannot run the installer detached. Nothing was written. | Set `ump.rescueVersion` (`--ump-rescue-version`) to an image whose manifest lists `install-run`, or leave it empty for the one this meshi was built with. |
 | `the installer stopped before anything was written to the disks` | The installer refused: an old installer, a profile it does not take, or its own check found that a disk is another one now. Nothing was written, although the host has the install's entry under **Installs**. | Act on the rest of the message, then install again. |
 | `the server could not fetch from the storage`, perhaps with `; the provider said before: ...` | The server could not fetch ump's rescue system, the installer or the image from the storage: its network, or a Robot firewall, does not let it reach the storage or the answers in. On Robot, the message adds what Robot said of the server's firewall before the restart. | Let the server reach the storage ([the storage](profiles.md#the-storage)), at Hetzner Robot through the server's firewall too; then ask again. |
+| `... did not say what it runs from; nothing was changed: ...` | Before an install loads ump's rescue system, it asks the ISP's once more what it runs from, so that it never does so in the server's own system. It got no answer, although it asked again. Nothing was written; the server starts its old system again. | Ask again. |
 | `a person must look at the server ...; look at the server, then install again` | ump could not tell what the server did, and does nothing more by itself: the server may still run its old system, or a rescue system may be armed. | Look at the server at the ISP and on its console, where it answers nothing; then install again or release the host. |
 | `... (--ump-rescue-version 2026.12.16)` at `wait-image` | ump's rescue system of that version could not be loaded, did not start, or answered otherwise than ump expects: the version is not in the storage, or does not fit this meshi. | Publish that version in your storage, or leave `ump.rescueVersion` empty for the one this meshi was built with. |
 | `the account's Hetzner Cloud token has Read permission only: a rescue boot needs a Read & Write token` | The token may not arm a rescue system. | Use a Read & Write token ([accounts](accounts.md#create-an-api-token)). |
@@ -851,7 +905,7 @@ written, and the hold goes.
 | `ax41-05 does not answer any more, and nothing says that its system took the command to shut down. ...; the server may be shut down: look at it at its provider, and reset it there if nothing runs` | meshi was restarted while the server shut down, or lost the connection, and came back once nothing answered. The server is most likely down, but it may also be out of reach with its volumes in use. Look at the provider's console. Where nothing runs, [start it again](#start-a-halted-server), then install again. |
 | another message with `the server may be shut down: look at it at its provider, and reset it there if nothing runs` | meshi could not find out whether the server runs. Do the same. |
 | `it runs the rescue system: a reset starts it from its disks again` | Somebody started the server while the install shut it down, and it came up in the rescue system that was armed. Nothing was written. `reset` the server: it starts its old system. |
-| `the server was off before, and its system still runs: meshi does not cut its power; log in there and shut it down` | The server was off when the install began. Somebody started it from its disks while the install was in the rescue system, and it did not shut down when it was asked to. The data that was to stay is mounted there. Log in and shut it down, or leave it on. |
+| `the server was off before, and its system still runs: meshi does not cut its power; log in there and shut it down` | The server was off when the install began. It started from its disks and not into the rescue system, and meshi [sends its system nothing](#a-server-that-started-its-own-system). Or somebody started it from its disks while the install was in the rescue system, and it did not shut down when it was asked to. The data that was to stay is mounted there. Log in and shut it down, or leave it on. |
 | `the server was off before, and is still on: its system may run, so meshi does not cut its power; look at it, and switch it off at its provider unless its system runs` | The same, but the server does not show what it runs. Look at the provider's console. Where its own system runs, log in there and shut it down. Else switch it off (`power-off-hard`). A rescue system that meshi had not got into yet reads the same on Hetzner Cloud, which reports no host key of it. |
 | `... may be half-written: install again, or release; the server may be shut down: switch it off at its provider before you install again` | An install after one that failed while it wrote shut the server down, and ended before the restart, or the provider did not answer the request for it. meshi starts nothing from half-written disks. Do as it says once nothing has answered there for 2 minutes, or the provider's console shows that nothing runs, and do not `reset` the server: that would start what is half-written. |
 | `... may be half-written: install again, or release; the server runs a system that meshi does not know: look at it before you install again` | The same, and somebody started the server since. Look at the provider's console. Where its own system runs, shut it down there; then switch the server off, and install again. |

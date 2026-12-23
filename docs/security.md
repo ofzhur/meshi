@@ -214,7 +214,7 @@ namespace ([Role bindings](authentication.md#role-bindings)).
 | `hosts.install` | save a decision about a server's disks (`PUT .../disks/decision`), one that lets others erase them too; with `hosts.operate`, install an operating system on a server (`install`), release a held host (`release`), and with `disks=free` free its disks for others, and ask for an `inspect` with `folders`, which measures the largest folders on its systems' roots. It is the permission for whoever installs systems and decides about disks |
 | `hosts.force` | operations on hosts a cluster machine has claimed (with `hosts.operate`) |
 | `hosts.delete` | delete hosts, archived ones too |
-| `accounts.write` | create, change and delete accounts, set and rotate their credentials; create, change and delete OS profiles |
+| `accounts.write` | create, change and delete accounts, set and rotate their credentials, choose their SSH key and have it registered at the ISP; create, change and delete OS profiles |
 | `access.read` | read users, bindings, sessions, identity providers and the settings |
 | `access.manage` | create and change users and bindings, reset credentials, end other people's sessions, run test sign-ins |
 
@@ -559,11 +559,12 @@ named `audit`, always, in auth mode `none` too, and whatever
 Every event has `time` (UTC), `event`, `outcome`, `actor` (name, kind,
 method, provider, session), `source` (the client address), the
 `requestID` that error pages show, and where it applies `target` (kind,
-namespace, name), `reason` (a code, the reason a person gave, or a command's name)
-and `details`. Events that meshi's controllers record (`operation.*`) have
-no `source` and no `requestID`: no request of a client made them.
-Collect the lines with your log pipeline (`logger` is `audit`) and keep
-them where meshi's administrators cannot change them.
+namespace, name), `reason` (a code, the reason a person gave, or a
+command's name) and `details`. Events that meshi's controllers record
+(`operation.*`, `account.key.registered`) have no `source` and no
+`requestID`: no request of a client made them. Collect the lines with
+your log pipeline (`logger` is `audit`) and keep them where meshi's
+administrators cannot change them.
 
 ### Events
 
@@ -589,12 +590,13 @@ them where meshi's administrators cannot change them.
 | `binding.created`, `binding.updated`, `binding.deleted` | role bindings, before and after |
 | `keyring.created`, `keyring.rotated`, `keyring.replaced` | the keyring, with key IDs only; `keyring.replaced` is `meshi keyring rotate`, which ends every session |
 | `secret.set` | `meshi secret set` wrote a value into a Secret of meshi's namespace: the Secret and the key, never the value |
+| `account.key.registered` | a sync [registered the public half of an account's key](#what-meshi-leaves-at-the-isp) at the ISP, with its name there and its fingerprint; the actor is `meshi:account-controller` |
 | `host.key.forgotten` | `meshi host forget-key` removed a server's recorded SSH host keys, with their fingerprints |
 | `database.key.rotated`, `database.restored` | a new key for [meshi's database](#meshis-database), with key IDs only; a backup put in its place, with where the database until then is kept |
 | `bootstrap.created`, `bootstrap.used`, `bootstrap.expired` | the first administrator's password |
 | `access.denied` | every `403`, and every `404` for a namespace the person cannot read |
 | `disks.decided`, `disks.decision-removed` | a decision about a server's disks saved or taken back through the API, with the person as the actor, or by a release (`disks=free`, `disks=ask`), recorded by the host controller with the actor `meshi:host-controller`, `operationID` and `requestedBy` ([deciding about the disks](#deciding-about-the-disks)) |
-| `api.write` | every change to accounts, hosts and OS profiles, done or not (an allowed check of a profile, `?dryRun=true`, changes nothing and leaves none, and a profile's event does not hold its YAML); for a host action, its `action`, `force` and `params` in `details`; for a cancel, the operation's `id` and `action`; for a host's own login, what it does to it (`login`: `set`, `replaced`, `removed`) and the new one's kind, user, port and host key (`loginAuth`, `loginUser`, `loginPort`, `hostKey`; never the password or the key); for an account, what it did to the inspection's key and password (`sshKey`: `set`, `generated`, `replaced`, `rotated`, `removed`; `password`: `set`, `replaced`, `removed`; never a value) and whether it turned its acquisition `on` or `off` (`acquisition`), and `account` when it is created with inspection settings |
+| `api.write` | every change to accounts, hosts and OS profiles, done or not (an allowed check of a profile, `?dryRun=true`, changes nothing and leaves none, and a profile's event does not hold its YAML); for a host action, its `action`, `force` and `params` in `details`; for a cancel, the operation's `id` and `action`; for a host's own login, what it does to it (`login`: `set`, `replaced`, `removed`) and the new one's kind, user, port and host key (`loginAuth`, `loginUser`, `loginPort`, `hostKey`; never the password or the key); for an account, what it did to the inspection's key and password (`sshKey`: `set`, `generated`, `replaced`, `rotated`, `removed`; `password`: `set`, `replaced`, `removed`; never a value), whether it turned its acquisition `on` or `off` (`acquisition`) and the registration of its key at the ISP (`registerKey`), and `account` when it is created with inspection settings |
 | `api.read` | every read, with `api.auth.audit.reads: true` only |
 | `operation.succeeded`, `operation.failed`, `operation.cancelled` | an operation on a host ended (`cancelled`: it was cancelled, or a waiting request was withdrawn), recorded by the host controller with the actor `meshi:host-controller` (kind `System`), never the requester, as a kubectl request's `requestedBy` is not checked. `details` has `action`, `operationID`, `requestedBy`, `force`, `params` as JSON, the `message` cut to 256 characters and, for an operation of several steps, the `step` it ended at and the `cleanup`'s result, and `login` (`removed`) where the host's own login was removed as it ended. Recorded exactly when the host's history gets the entry: not for meshi's own `refresh` and `inspect` that went through, nor for its own `acquire` that was no longer due, and once for automatic failures that repeat. |
 
@@ -820,7 +822,7 @@ such:
 | `patch`, `update` `meshihosts` | request any operation by annotating a host, power operations on claimed hosts included (with `force`), `set-rdns`, `acquire-rescue` and `install` (not on a claimed host, nor on a server left alone while its hold is there), past meshi's own permissions and without the host's name to confirm, an install too within what the decision about the disks allows; hold and release a host, whoever held it, by annotation or, without a trace in meshi's audit log, in its `spec.hold`; archive a host, which takes it out of the counts and out of its account's ownership; remove a [host's own login](#a-login-of-the-servers-own), or break it by changing it, but not redirect its password or key: the login's Secret names the user, the port and the host key it is for; have meshi log in to a host with the account's key as another user and on another port |
 | `patch` `meshihosts/status` | set or clear a host's address and recorded SSH host key: the next inspection or acquisition goes to the server and key they choose, and for an account with a password it sends that server the password, without `passwordToNewHostKey` (a password of the [host's own login](#a-login-of-the-servers-own) still goes only to the host key that somebody confirmed in its `spec`); set the condition `Acquired`, and so make a host `Available` that meshi ruled out; set `status.disks`: clear its `gate`, or set its `word` to `Blank` until the next look, and so make a host that waits for a decision about its disks `Available`, its disks counted as free to be erased (`DisksFree` `True`); write an operation under way (`status.lastOperation`), whose cleanup meshi then runs: so they can have meshi reset a server or switch it off, a claimed one too, without a request and past meshi's own permissions |
 | `patch` `meshiaccounts/status` | set an account's `status.ssh` to a public key of their own: the card and the API show it as the account's key until the account controller reads the key again (at the account's next reconcile; a paused account's only when it is changed or resumed). The API works the fingerprints out of that key itself, shows only a single key, and never marks one made by meshi that the account's annotation does not name, so the fingerprint shown is that of their key. Whoever puts that key into `authorized_keys` lets them in; [check a key against its Secret](accounts.md#2-authorize-it-on-the-servers) before you do. |
-| `create`, `update` `meshiaccounts` | make meshi read any Secret of the namespace by name (except meshi's own), use it as ISP credentials or as an SSH key or password, and inspect servers with it: as `passwordRef`, any Secret with a `password` key, whose value meshi sends in clear to the servers the account inspects (meshi refuses one that an account of the namespace names as its credentials, and one that it made for a [host's own login](#a-login-of-the-servers-own)); let the password go to servers whose host key meshi has not recorded, and trust the first host key of a Hetzner Cloud rescue system (`passwordToNewHostKey`); turn acquisition on, which has meshi log in to every new host by itself, or off, which makes every host that waits or is ruled out `Available` |
+| `create`, `update` `meshiaccounts` | make meshi read any Secret of the namespace by name (except meshi's own), use it as ISP credentials or as an SSH key or password, and inspect servers with it: as `passwordRef`, any Secret with a `password` key, whose value meshi sends in clear to the servers the account inspects (meshi refuses one that an account of the namespace names as its credentials, and one that it made for a [host's own login](#a-login-of-the-servers-own)); let the password go to servers whose host key meshi has not recorded, and trust the first host key of a Hetzner Cloud rescue system (`passwordToNewHostKey`); turn acquisition on, which has meshi log in to every new host by itself, or off, which makes every host that waits or is ruled out `Available`; have the public half of the key registered at the ISP (`registerKey`) |
 | `create`, `update` `secrets` in an account's namespace | change where meshi sends that account's requests ([the `url` setting](#the-url-setting-and-outbound-requests)), and what meshi logs in to a host with that has a login of its own |
 | `delete` `meshiaccounts` | remove an account and all its hosts from the inventory |
 | `create`, `update` `meshiosprofiles` | write OS profiles for the hosts of the namespace: users with sudo, their keys, and scripts that run as root before the first boot of every server installed with them; give this right only to people who may log in to the namespace's servers as root |
@@ -905,11 +907,11 @@ records the person.
   and with the host. Secrets you create are never changed or deleted by meshi.
 - **Least privilege at the ISP.** For Hetzner Cloud accounts that only
   need the inventory, use a token with Read permission: power
-  operations, rescue boots (`acquire-rescue`) and reverse DNS changes
-  (`set-rdns`) through meshi are then impossible, whatever happens to
-  meshi. A Robot web service user has the rights of the web service,
-  resets, the rescue system and reverse DNS entries included. See [ISP
-  accounts](accounts.md).
+  operations, rescue boots (`acquire-rescue`), reverse DNS changes
+  (`set-rdns`) and new SSH keys in the project through meshi are then
+  impossible, whatever happens to meshi. A Robot web service user has
+  the rights of the web service, resets, the rescue system and reverse
+  DNS entries included. See [ISP accounts](accounts.md).
 - **TOTP seeds** are stored as they are, since meshi needs them to check
   codes; passwords and recovery codes only as hashes. Encryption at rest
   for Secrets ([above](#what-meshis-serviceaccount-may-do)) protects the
@@ -1202,15 +1204,19 @@ anything is armed, unless the account has `passwordToNewHostKey` on.
 With it, meshi trusts the first host key the rescue system shows and
 holds the rest of the operation to it. It does not trust a server that
 also shows the recorded key: that one started from its own disks, and
-meshi runs nothing there. Without a recorded key, a server that started
-from its disks and lets the account's key in as `root` passes for the
-rescue system: meshi only reads there too, and cuts its power at the end
-where it was off before. Someone between meshi and the
-server at that moment can then answer in the server's place. They get no
-password and no private key, but they can make up the hardware and the
-health of the disks that meshi records, and so make a host `Available`.
-The key is in the operation's checkpoint only; the recorded key of the
-server's own system stays as it is.
+meshi runs nothing there. A server that started from its disks and has no
+recorded key may let the account's key in as `root` as well. So the first
+thing that meshi does in there is to ask what the system runs from, which
+changes nothing. One that runs from a disk is not taken for the rescue
+system: meshi does not keep its key, and neither resets it nor switches it
+off ([hosts](hosts.md#where-the-server-starts-its-own-system)). Nor does
+it do so to one that shows a host key nobody knows and refuses the
+account's key, nor to one that refuses the connection. One that cannot tell passes for the rescue system. Someone
+between meshi and the server at that moment can then answer in the
+server's place. They get no password and no private key, but they can make
+up the hardware and the health of the disks that meshi records, and so
+make a host `Available`. The key is in the operation's checkpoint only;
+the recorded key of the server's own system stays as it is.
 
 **The rescue system's password.** Hetzner Cloud answers the request that
 arms its rescue system with a root password. meshi neither uses nor
@@ -1579,14 +1585,17 @@ Bulk actions in the UI can switch or reboot many hosts at once; they do
 not offer `power-off-hard`, `reset`, `acquire-rescue` and `install`.
 meshi's safety rails:
 
-- **Nothing destructive by itself.** A sync never switches power;
-  servers that vanish from a listing become `Missing`, they are not
-  deleted; inspections and the acquisitions meshi asks for only read,
-  also when they look at [what is on the disks](#what-is-on-the-disks).
-  To a server that was there before the account's acquisition was turned
-  on meshi does not even log in before somebody asked for it.
-  meshi boots no server into a rescue system, and installs no system,
-  unless somebody asked for that operation on that host.
+- **Nothing destructive by itself.** A sync never switches power and
+  changes no server. The one thing it adds at the ISP is the public half
+  of the account's key, for an account with `registerKey` ([what stays
+  at the ISP](#what-meshi-leaves-at-the-isp)); servers that vanish from
+  a listing become `Missing`, they are not deleted; inspections and the
+  acquisitions meshi asks for only read, also when they look at [what is
+  on the disks](#what-is-on-the-disks). To a server that was there
+  before the account's acquisition was turned on meshi does not even log
+  in before somebody asked for it. meshi boots no server into a rescue
+  system, and installs no system, unless somebody asked for that
+  operation on that host.
 - **Claimed hosts need `force`.** A power operation on a host that a
   cluster machine holds is refused unless the request says `force`: the
   API answers `409`, and a request by annotation fails without
@@ -1635,10 +1644,15 @@ meshi's safety rails:
   on the server's disks: what it starts and mounts there to see what is
   on them is read-only. It disarms the rescue system when it is done,
   when it fails and when it is cancelled, and starts the server from its
-  disks again, or switches it off when it was off. A rescue system
-  somebody else armed it leaves alone, and fails. What it leaves behind
-  at the ISP is the [account's public
-  key](accounts.md#the-key-at-the-isp).
+  disks again, or switches it off when it was off. Where the server
+  started its own system in place of the rescue system, it asks that
+  system at most what it runs from, and neither resets it nor shuts it
+  down. It does the same with a system that shows an unknown host key and
+  does not let meshi in, or refuses its connections, and says so. A
+  server that answers nothing at all for 5 minutes is reset. A rescue
+  system somebody else armed it leaves alone, and fails. What it leaves
+  behind at the ISP is the [account's public
+  key](#what-meshi-leaves-at-the-isp).
 - **Writing only what was decided.** An `install` writes to the disks
   that the decision about them names, and on a server without a
   decision only to blank ones. It compares the disks with the decision
@@ -1673,10 +1687,12 @@ meshi's safety rails:
   `passwordToNewHostKey` on. After a cancel later on, meshi may log in as
   `root`, with the account's key and never a password, to a system on
   port 22 whose host key it does not know: a rescue system was given that
-  key and lets it in. It runs nothing there. A system that does not let
-  it in is not reset. A server that was off before the install has its
+  key and lets it in. It only asks there what the system runs from, which
+  changes nothing. A system that does not let it in, or that runs from a
+  disk, is not reset. A server that was off before the install has its
   power cut only while it shows that it is in the rescue system; else it
-  is asked to shut down.
+  is asked to shut down, but not where its own system started in place of
+  the rescue system: that one stays on.
 - **No second reboot.** An operation that meshi was running when it
   stopped runs again under the next leader only if its action is on a
   list of those that do no harm the second time: `refresh`, `inspect`,
@@ -1736,10 +1752,10 @@ meshi's safety rails:
   Kubernetes audit log too, where your cluster keeps one (as made by
   meshi's ServiceAccount when it came through the API).
 - **The ISP's rights.** A Hetzner Cloud token with Read permission makes
-  power operations, `acquire-rescue`, `install` and `set-rdns`
-  impossible for that account: give an account the least it needs. A Read token is enough
-  for an inventory that meshi only reads
-  ([accounts](accounts.md#create-an-api-token)).
+  power operations, `acquire-rescue`, `install`, `set-rdns` and the
+  registration of the account's key impossible for that account: give an
+  account the least it needs. A Read token is enough for an inventory
+  that meshi only reads ([accounts](accounts.md#create-an-api-token)).
 
 Rights that bypass the confirmation, such as `patch` on `meshihosts`
 (the operation annotation, which also skips the name `acquire-rescue`
@@ -1747,6 +1763,40 @@ and `install` ask for, and `hosts.install`: with it an install erases
 what the decision about the disks allows) and `patch` on
 `meshihosts/status` (an operation under way, whose cleanup can reset a
 server), deserve the same care as the `admin` role. Restrict them.
+
+### What meshi leaves at the ISP
+
+The public half of an account's key, in the ISP's key management. A sync
+registers it for an account with `registerKey`, an `acquire-rescue` and
+an `install` for any account ([the key at the
+ISP](accounts.md#the-key-at-the-isp)). meshi removes none: not when the
+account gets a new key, nor when the account is deleted. The private half
+never goes there.
+
+- **It opens nothing by itself.** Whoever holds the private half gets
+  into a server only when somebody chose the key as they ordered it,
+  armed a rescue system with it or installed a system with it. Whoever
+  can read the account's key Secret can log in as root to every server
+  that was ordered with the key.
+- **After a key leaked**, make a new one, remove the old one at the ISP
+  by its name or fingerprint, and take it out of `authorized_keys` on
+  the servers. As long as the old one is at the ISP, somebody may choose
+  it for the next server.
+- **Who decides which key goes there.** Whoever may change accounts
+  (`accounts.write`, or `create` or `update` on `meshiaccounts`): they
+  can give the account a key of their own, and have a sync register its
+  public half. The ISP puts it on a server only when somebody chooses it.
+  Its name says which account it is of, and the 8 digits at the end say
+  which key; compare them with the fingerprint on the account's card.
+  What meshi registers is the key in the Secret, whatever `status.ssh`
+  says.
+- **It is recorded.** For a key that a sync registered,
+  `account.key.registered` in the [audit log](#the-audit-log) has its
+  name and fingerprint. A key that an `acquire-rescue` or an `install`
+  registered makes no such event: the operation is in the audit log, and
+  the key is in the account's `status.keysAtISP`, with those of the
+  syncs. `api.write` says who turned `registerKey` on or off, or changed
+  the key.
 
 ### Archiving
 

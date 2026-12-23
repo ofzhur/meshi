@@ -1007,18 +1007,11 @@ func (c *Cloud) sshKeys(w http.ResponseWriter, req *http.Request, rest []string)
 			cloudInvalid(w, "public_key", "invalid public key")
 			return
 		}
-		fp := ssh.FingerprintLegacyMD5(pub)
-		for _, k := range c.keys {
-			if k.Name == body.Name || k.Fingerprint == fp {
-				cloudError(w, http.StatusConflict, "uniqueness_error", "SSH key with the same name or fingerprint already exists")
-				return
-			}
+		if !c.addKey(body.Name, pub, body.PublicKey, body.Labels) {
+			cloudError(w, http.StatusConflict, "uniqueness_error", "SSH key with the same name or fingerprint already exists")
+			return
 		}
-		k := cloudKey{ID: c.nextKey, Name: body.Name, Fingerprint: fp, PublicKey: strings.TrimSpace(body.PublicKey),
-			Labels: copyLabels(body.Labels), Created: c.now().UTC().Format(time.RFC3339)}
-		c.nextKey++
-		c.keys = append(c.keys, k)
-		writeJSON(w, http.StatusCreated, map[string]any{"ssh_key": k})
+		writeJSON(w, http.StatusCreated, map[string]any{"ssh_key": c.keys[len(c.keys)-1]})
 	default:
 		cloudError(w, http.StatusMethodNotAllowed, "", "")
 	}

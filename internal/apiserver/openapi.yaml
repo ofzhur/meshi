@@ -227,6 +227,14 @@ paths:
         `acquisition` left out takes the server's default for new accounts
         (`acquisitionDefault` of `/api/v1/info`). The audit event `api.write`
         records `acquisition: on` or `acquisition: off`.
+
+        `inspection.registerKey` left out is on for settings with a key: the
+        first sync that goes through registers its public half at the ISP.
+        The audit event `api.write` records `registerKey: on` or
+        `registerKey: off`, with `inspection`. When the MeshiAccount CRD in
+        the cluster does not know the field, a request that turns it on, also
+        by leaving it out, is 500 and leaves nothing behind; one with
+        `registerKey: false` goes through.
       x-meshi-permission: accounts.write
       security:
         - bearer: []
@@ -325,6 +333,17 @@ paths:
         `enabled` false or `null` turns it off, and no host waits any more.
         The audit event `api.write` records `acquisition: on` or
         `acquisition: off`.
+
+        `inspection.registerKey` true has each sync register the public half
+        of the account's key at the ISP when it is not there; the change
+        starts a sync. Left out, it stays as it is, but the fields `user`,
+        `port`, `auto` and `passwordToNewHostKey` go back to their defaults
+        when they are left out. The audit event `api.write` records
+        `registerKey: on` or `registerKey: off` when a request changes it.
+        When the MeshiAccount CRD in the cluster does not know the field, a
+        request that turns it on is 500 and changes nothing of the account.
+
+        New `credentials` start a sync, as `POST .../sync` does.
       x-meshi-permission: accounts.write
       security:
         - bearer: []
@@ -5712,7 +5731,7 @@ components:
     AccountInspection:
       type: object
       description: The inspection settings; the key and the password themselves are never in an answer.
-      required: [sshKeySecret, passwordSet, passwordToNewHostKey, user, port, auto]
+      required: [sshKeySecret, passwordSet, passwordToNewHostKey, user, port, auto, registerKey]
       properties:
         sshKeySecret:
           type: string
@@ -5738,10 +5757,15 @@ components:
             meshi inspects each host once by itself; one whose
             `acquisition.arrival` is `Before` only after somebody has
             looked at it.
+        registerKey:
+          type: boolean
+          description: |
+            Whether each sync registers the public half of the account's key
+            at the ISP when it is not there. Without a key it does nothing.
     AccountSSH:
       type: object
       description: The public half of the account's SSH key and its fingerprints, or why it could not be read; never the private half.
-      required: [publicKey, fingerprintSHA256, fingerprintMD5, generated, message]
+      required: [publicKey, fingerprintSHA256, fingerprintMD5, generated, message, atISP]
       properties:
         publicKey:
           type: string
@@ -5760,6 +5784,33 @@ components:
         message:
           type: string
           description: Why the key could not be read (its Secret is not there, is one meshi writes for itself, has no ssh-privatekey, or holds no usable key); "" when it was read.
+        atISP:
+          description: |
+            What the last sync found out about this key at the ISP. null
+            while no sync has looked (in the answer to a request that wrote
+            the key too), and with `inspection.registerKey` off.
+          oneOf:
+            - $ref: "#/components/schemas/SSHKeyAtISP"
+            - type: "null"
+    SSHKeyAtISP:
+      type: object
+      description: |
+        An account's key at its ISP. A `name` alone: the key is there. A
+        `message` alone: the ISP refused it, or never answered. Both: it was
+        there, and the last look got no answer.
+      required: [name, message]
+      properties:
+        name:
+          type: string
+          description: |
+            The name the ISP has for the key: `meshi-<namespace>-<account>-`
+            and the first 8 hex digits of its MD5 fingerprint where meshi
+            registered it, or the one somebody else gave it; "" when the ISP
+            does not have the key, as far as meshi knows.
+          example: meshi-default-robot-main-0fd0d53a
+        message:
+          type: string
+          description: Why the last look or the registration failed; "" when it went through.
     Account:
       type: object
       required: [namespace, name, type, description, paused, syncInterval, credentialsSecret, hostLabels, inspection, ssh,
@@ -5838,10 +5889,12 @@ components:
           description: |
             The public keys meshi registered at the ISP (Robot's key
             management, a Hetzner Cloud project's SSH keys), oldest first, the
-            last 16: an `acquire-rescue` registers the account's key where
-            the ISP does not have it. They stay there when the account gets
-            another key; whether one was removed at the ISP, meshi does not
-            look.
+            last 16. A sync registers the account's key with
+            `inspection.registerKey`, and an `acquire-rescue` or an `install`
+            without it too, where the ISP does not have it. They stay there
+            when the account gets another key; whether one was removed at the
+            ISP, meshi does not look here (`ssh.atISP` says it of the
+            account's key).
           items:
             $ref: "#/components/schemas/KeyAtISP"
     KeyAtISP:
@@ -5858,12 +5911,10 @@ components:
         name:
           type: string
           description: |
-            The name meshi asked the ISP to give it,
-            `meshi-<namespace>-<account>`. Hetzner Cloud takes a name
-            once: there a further key of the account has the first 8
-            digits of its MD5 fingerprint after that, which this name does
-            not show.
-          example: meshi-default-robot-main
+            The key's name at the ISP, `meshi-<namespace>-<account>-` and
+            the first 8 hex digits of its MD5 fingerprint. A key that meshi
+            registered before its names had the digits is without them.
+          example: meshi-default-robot-main-0fd0d53a
         registeredAt:
           description: When meshi recorded it.
           oneOf:
@@ -5955,6 +6006,16 @@ components:
         auto:
           type: boolean
           default: false
+        registerKey:
+          type: [boolean, "null"]
+          description: |
+            Keep the public half of the account's key at the ISP (Robot's key
+            management, a Hetzner Cloud project's SSH keys), so that it can be
+            chosen for a new server: each sync registers it when it is not
+            there. Left out, it is on for new settings with a key (create, or
+            a patch that adds `inspection`), stays as it is in a patch of
+            settings that are there, and is off for settings that end without
+            a key. null is off.
     AccountCreate:
       type: object
       required: [name, type]

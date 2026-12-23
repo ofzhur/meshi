@@ -48,7 +48,7 @@ describe('accounts page', () => {
     expect(screen.getAllByTestId('account-card')).toHaveLength(3);
     const robot = card('robot-main');
     expect(within(robot).getByTestId('account-state')).toHaveTextContent('Synced');
-    expect(within(robot).getByText('Hetzner Robot', { exact: false })).toBeInTheDocument();
+    expect(within(robot).getByText(/^Hetzner Robot/)).toBeInTheDocument();
     expect(within(robot).getByTestId('provider-mark')).toHaveTextContent('H');
     expect(within(robot).getByRole('link', { name: '2 hosts of robot-main' })).toHaveAttribute(
       'href',
@@ -107,8 +107,8 @@ describe('accounts page', () => {
           type: 'hetzner-cloud',
           hostLabels: { env: 'staging' },
           credentials: { token: 'example-cloud-token' },
-          // SSH on, with a key meshi makes: no key in the request.
-          inspection: { user: 'root', port: 22, auto: false },
+          // SSH on, with a key meshi makes and keeps at the ISP: no key in the request.
+          inspection: { user: 'root', port: 22, auto: false, registerKey: true },
           acquisition: { enabled: true },
         },
       },
@@ -201,7 +201,7 @@ describe('accounts page', () => {
       name: 'robot-two',
       type: 'hetzner-robot',
       existingSecret: 'robot-two-secret',
-      inspection: { user: 'root', port: 2222, auto: true, sshPrivateKey: `${EXAMPLE_KEY}\n` },
+      inspection: { user: 'root', port: 2222, auto: true, sshPrivateKey: `${EXAMPLE_KEY}\n`, registerKey: true },
       acquisition: { enabled: true },
     });
   });
@@ -242,7 +242,7 @@ describe('accounts page', () => {
       acquisition: { enabled: true },
     });
     const acct = state.accounts.find((a) => a.name === 'cloud-pw');
-    expect(acct?.inspection).toEqual({ sshKeySecret: '', passwordSet: true, passwordToNewHostKey: true, user: 'root', port: 22, auto: false });
+    expect(acct?.inspection).toEqual({ sshKeySecret: '', passwordSet: true, passwordToNewHostKey: true, user: 'root', port: 22, auto: false, registerKey: false });
     expect(JSON.stringify(state.accounts)).not.toContain('pw example 1');
     await waitFor(() => expect(within(card('cloud-pw')).getByText(/root, port 22, password/)).toBeInTheDocument());
   });
@@ -277,7 +277,7 @@ describe('accounts page', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Save' }));
     await screen.findByText('Account saved');
     // The key is kept: left out of the request.
-    expect(mutations(state)[0]?.body).toEqual({ inspection: { user: 'root', port: 22, auto: false, password: 'pw-example-3' } });
+    expect(mutations(state)[0]?.body).toEqual({ inspection: { user: 'root', port: 22, auto: false, password: 'pw-example-3', registerKey: true } });
     expect(JSON.stringify(state.accounts)).not.toContain('pw-example-3');
 
     // Opened again: "set", the field empty, the password kept unless asked.
@@ -292,7 +292,7 @@ describe('accounts page', () => {
     await user.click(within(dialog).getByRole('checkbox', { name: /Inspect automatically/ }));
     await user.click(within(dialog).getByRole('button', { name: 'Save' }));
     await screen.findAllByText('Account saved');
-    expect(mutations(state)[1]?.body).toEqual({ inspection: { user: 'root', port: 22, auto: true } });
+    expect(mutations(state)[1]?.body).toEqual({ inspection: { user: 'root', port: 22, auto: true, registerKey: true } });
     expect(state.accounts.find((a) => a.name === 'robot-main')?.inspection?.passwordSet).toBe(true);
   });
 
@@ -318,7 +318,7 @@ describe('accounts page', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Save' }));
     await screen.findByText('Account saved');
     expect(mutations(state)[0]?.body).toEqual({
-      inspection: { user: 'root', port: 22, auto: false, password: 'pw-example-4', passwordToNewHostKey: true },
+      inspection: { user: 'root', port: 22, auto: false, password: 'pw-example-4', passwordToNewHostKey: true, registerKey: true },
     });
 
     // Without a key, the password cannot go.
@@ -334,7 +334,7 @@ describe('accounts page', () => {
     await user.click(within(dialog).getByRole('radio', { name: 'Keep the current key' }));
     await user.click(within(dialog).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(mutations(state)).toHaveLength(2));
-    expect(mutations(state)[1]?.body).toEqual({ inspection: { user: 'root', port: 22, auto: false, password: null } });
+    expect(mutations(state)[1]?.body).toEqual({ inspection: { user: 'root', port: 22, auto: false, password: null, registerKey: true } });
     await waitFor(() => expect(state.accounts.find((a) => a.name === 'robot-main')?.inspection?.passwordSet).toBe(false));
   });
 
@@ -368,7 +368,7 @@ describe('accounts page', () => {
     ]);
     expect(within(keyChoices).getByRole('radio', { name: 'meshi makes a key' })).toBeChecked();
     expect(within(dialog).getByTestId('generate-key-help')).toHaveTextContent(
-      "meshi makes a key for the account and shows its public half on the account's card: put it in the servers' authorized_keys.",
+      "meshi makes a key for the account and shows its public half on the account's card. Put it in the authorized_keys of the servers you have. With Inspect automatically off, meshi inspects a host only when someone asks.",
     );
     await user.type(within(dialog).getByLabelText(/^Name\*?$/), 'cloud-keyed');
     await user.type(within(dialog).getByLabelText(/API token/), 'example-token');
@@ -419,9 +419,9 @@ describe('accounts page', () => {
   it("shows why meshi cannot use a key, and that it is still reading one", async () => {
     const state = createMockState();
     const robot = state.accounts.find((a) => a.name === 'robot-main')!;
-    robot.ssh = { publicKey: '', fingerprintSHA256: '', fingerprintMD5: '', generated: false, message: 'secret robot-main-ssh is not there' };
+    robot.ssh = { publicKey: '', fingerprintSHA256: '', fingerprintMD5: '', generated: false, message: 'secret robot-main-ssh is not there', atISP: null };
     const lab = state.accounts.find((a) => a.name === 'robot-lab')!;
-    lab.inspection = { sshKeySecret: 'lab-key', passwordSet: false, passwordToNewHostKey: false, user: 'root', port: 22, auto: false };
+    lab.inspection = { sshKeySecret: 'lab-key', passwordSet: false, passwordToNewHostKey: false, user: 'root', port: 22, auto: false, registerKey: false };
     await openAccounts({ state });
     const key = within(card('robot-main')).getByRole('group', { name: 'SSH key' });
     expect(within(key).getByRole('alert')).toHaveTextContent('secret robot-main-ssh is not there');
@@ -524,7 +524,7 @@ describe('accounts page', () => {
   it("lets a Hetzner Cloud account with a key only trust a rescue system's first host key", async () => {
     const state = createMockState();
     const cloud = state.accounts.find((a) => a.name === 'cloud-main')!;
-    cloud.inspection = { sshKeySecret: 'cloud-main-ssh', passwordSet: false, passwordToNewHostKey: false, user: 'root', port: 22, auto: false };
+    cloud.inspection = { sshKeySecret: 'cloud-main-ssh', passwordSet: false, passwordToNewHostKey: false, user: 'root', port: 22, auto: false, registerKey: false };
     cloud.ssh = fakeSSH('first', 'default', 'cloud-main', true);
     const { user } = await openAccounts({ state });
     await user.click(within(card('cloud-main')).getByRole('button', { name: 'Edit' }));
@@ -542,7 +542,9 @@ describe('accounts page', () => {
     await user.clear(within(dialog).getByLabelText(/^SSH password/));
     await user.click(within(dialog).getByRole('button', { name: 'Save' }));
     await waitFor(() =>
-      expect(mutations(state)[0]?.body).toEqual({ inspection: { user: 'root', port: 22, auto: false, passwordToNewHostKey: true } }),
+      expect(mutations(state)[0]?.body).toEqual({
+        inspection: { user: 'root', port: 22, auto: false, passwordToNewHostKey: true, registerKey: false },
+      }),
     );
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     await user.click(within(card('cloud-main')).getByRole('button', { name: 'Edit' }));
@@ -556,7 +558,7 @@ describe('accounts page', () => {
     function withCloudKey(passwordSet = false): MockState {
       const state = createMockState();
       const cloud = state.accounts.find((a) => a.name === 'cloud-main')!;
-      cloud.inspection = { sshKeySecret: 'cloud-main-ssh', passwordSet, passwordToNewHostKey: false, user: 'root', port: 22, auto: false };
+      cloud.inspection = { sshKeySecret: 'cloud-main-ssh', passwordSet, passwordToNewHostKey: false, user: 'root', port: 22, auto: false, registerKey: false };
       cloud.ssh = fakeSSH('first', 'default', 'cloud-main', true);
       return state;
     }
@@ -581,7 +583,7 @@ describe('accounts page', () => {
       await screen.findByText('Account saved');
       // Only the setting is sent: the key and the credentials stay.
       expect(mutations(state).map((m) => m.body)).toEqual([
-        { inspection: { user: 'root', port: 22, auto: false, passwordToNewHostKey: true } },
+        { inspection: { user: 'root', port: 22, auto: false, passwordToNewHostKey: true, registerKey: false } },
       ]);
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
       await waitFor(() => expect(router.state.location.search).toBe(''));
@@ -639,7 +641,7 @@ describe('accounts page', () => {
       await user.click(within(dialog).getByRole('button', { name: 'Save' }));
       await screen.findByText('Account saved');
       expect(mutations(state).map((m) => m.body)).toEqual([
-        { inspection: { user: 'debian', port: 2222, auto: false, passwordToNewHostKey: true } },
+        { inspection: { user: 'debian', port: 2222, auto: false, passwordToNewHostKey: true, registerKey: false } },
       ]);
     });
 
@@ -718,7 +720,7 @@ describe('accounts page', () => {
     expect(within(dialog).getByRole('radio', { name: 'No key (password only)' })).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Save' }));
     await screen.findByText('Account saved');
-    expect(mutations(state)[0]?.body).toEqual({ inspection: { user: 'root', port: 22, auto: false } });
+    expect(mutations(state)[0]?.body).toEqual({ inspection: { user: 'root', port: 22, auto: false, registerKey: true } });
     await waitFor(() =>
       expect(within(card('cloud-main')).getByTestId('ssh-public-key')).toHaveTextContent(`${FAKE_KEYS.first.key} meshi:default/cloud-main`),
     );
@@ -778,7 +780,7 @@ describe('accounts page', () => {
     await screen.findByText('Account saved');
     expect(mutations(state)[0]?.body).toEqual({
       credentials: { login: 'example-login', password: 'example-password' },
-      inspection: { user: 'root', port: 22, auto: true },
+      inspection: { user: 'root', port: 22, auto: true, registerKey: true },
     });
   });
 

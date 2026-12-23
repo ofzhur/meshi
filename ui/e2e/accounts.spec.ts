@@ -344,6 +344,115 @@ test('an account gets a key meshi makes: its public half on the card, a new key 
   }
 });
 
+// The key of a new account is at the ISP as soon as its first sync went
+// through, so that somebody can choose it for the next server. The dev
+// server's fake Cloud project keeps the keys.
+test("a new account's key is at the ISP by the name on the card, and so is a new key", async ({ page, request }) => {
+  await signIn(page, undefined, '/accounts');
+  const name = `e2e-isp-${Date.now().toString(36)}`;
+  const api = `/api/v1/accounts/default/${name}`;
+  const card = page.getByRole('region', { name: `Account ${name}` });
+  const atISP = card.getByTestId('ssh-key-at-isp');
+  const md5 = card.getByTestId('ssh-fingerprint-md5');
+  /** The name meshi gives a key: it ends with the first 8 digits of the fingerprint. */
+  const keyName = (fingerprint: string) => `meshi-default-${name}-${fingerprint.replaceAll(':', '').slice(0, 8)}`;
+
+  try {
+    await page.getByRole('button', { name: 'Add account' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('radio', { name: /Hetzner Cloud/ }).check();
+    await dialog.getByRole('button', { name: 'Next' }).click();
+    await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
+    await dialog.getByLabel('API token').fill(CLOUD_TOKEN);
+    await expect(dialog.getByRole('checkbox', { name: 'Register the key at Hetzner Cloud' })).toBeChecked();
+    // The fake's servers answer no SSH: meshi need not try to acquire them.
+    await dialog.getByRole('checkbox', { name: 'Acquire hosts before they are Available' }).uncheck();
+    await dialog.getByRole('button', { name: 'Add account' }).click();
+    await expect(dialog).toBeHidden();
+
+    await expect(atISP).toContainText('At Hetzner Cloud as ', { timeout: 30_000 });
+    const firstMD5 = (await md5.textContent()) ?? '';
+    expect(firstMD5).toMatch(/^([0-9a-f]{2}:){15}[0-9a-f]{2}$/);
+    const first = keyName(firstMD5);
+    await expect(atISP).toContainText(`At Hetzner Cloud as ${first} `);
+    await expect(atISP.getByRole('button', { name: "Copy the key's name" })).toBeVisible();
+    await expect(atISP).toContainText('Acquisition is off for this account');
+    await atISP.getByRole('button', { name: 'Edit account' }).click();
+    const edit = page.getByRole('dialog', { name: `Edit ${name}` });
+    await expect(edit.getByTestId('ssh-key-at-isp')).toContainText(first);
+    await edit.getByRole('button', { name: 'Cancel' }).click();
+
+    // A new key: the question names the old one, and a sync that starts at
+    // once registers the new one, long before the next is due.
+    await card.getByRole('button', { name: 'New key…' }).click();
+    const confirm = page.getByRole('dialog', { name: `New SSH key for ${name}?` });
+    await expect(confirm.getByTestId('old-key-stays')).toContainText(`The old key stays at Hetzner Cloud as ${first}.`);
+    await confirm.getByRole('button', { name: 'Make a new key' }).click();
+    await expect(confirm).toBeHidden();
+    await expect(md5).not.toHaveText(firstMD5);
+    const second = keyName((await md5.textContent()) ?? '');
+    await expect(atISP).toContainText(`At Hetzner Cloud as ${second} `, { timeout: 30_000 });
+
+    // Both stay there when the account goes, and the question says so.
+    await card.getByRole('button', { name: 'Delete' }).click();
+    const gone = page.getByRole('dialog', { name: `Delete account ${name}?` });
+    await expect(gone.getByTestId('keys-stay')).toContainText(`stay there: ${first}, ${second}.`);
+    await gone.getByRole('button', { name: 'Cancel' }).click();
+  } finally {
+    const account = await request.delete(api, { headers });
+    expect([204, 404]).toContain(account.status());
+    // Its hosts go with it: the next tests count the seeded ones.
+    await expect
+      .poll(async () => ((await (await request.get(`/api/v1/hosts?account=${name}`, { headers })).json()) as { total: number }).total, {
+        timeout: 30_000,
+      })
+      .toBe(0);
+  }
+});
+
+// An account from before an update, or from git, has the registration off:
+// nothing goes to the ISP until somebody presses the button on its card.
+test('the button on the card has meshi register the key of an account that did not ask for it', async ({ page, request }) => {
+  const name = `e2e-reg-${Date.now().toString(36)}`;
+  const api = `/api/v1/accounts/default/${name}`;
+  const made = await request.post('/api/v1/accounts', {
+    headers,
+    data: {
+      namespace: 'default',
+      name,
+      type: 'hetzner-cloud',
+      credentials: { token: CLOUD_TOKEN },
+      inspection: { user: 'admin', port: 2222, registerKey: false },
+      acquisition: { enabled: false },
+    },
+  });
+  expect(made.status()).toBe(201);
+  try {
+    await signIn(page, undefined, '/accounts');
+    const card = page.getByRole('region', { name: `Account ${name}` });
+    const atISP = card.getByTestId('ssh-key-at-isp');
+    await expect(card.getByTestId('account-state')).toHaveText('Synced', { timeout: 30_000 });
+    await expect(atISP).toContainText('meshi does not register the key at Hetzner Cloud by itself.');
+    expect(await (await request.get(api, { headers })).json()).toMatchObject({ inspection: { registerKey: false }, ssh: { atISP: null }, keysAtISP: [] });
+
+    await atISP.getByRole('button', { name: 'Register it at Hetzner Cloud' }).click();
+    await expect(atISP).toContainText(`At Hetzner Cloud as meshi-default-${name}-`, { timeout: 30_000 });
+    await expect(atISP).toContainText('This account logs in as admin, port 2222');
+    // The other settings stay as they were.
+    expect(await (await request.get(api, { headers })).json()).toMatchObject({
+      inspection: { user: 'admin', port: 2222, auto: false, passwordToNewHostKey: false, registerKey: true },
+    });
+  } finally {
+    const account = await request.delete(api, { headers });
+    expect([204, 404]).toContain(account.status());
+    await expect
+      .poll(async () => ((await (await request.get(`/api/v1/hosts?account=${name}`, { headers })).json()) as { total: number }).total, {
+        timeout: 30_000,
+      })
+      .toBe(0);
+  }
+});
+
 // Hetzner Cloud reports no host key for its rescue system, so an account
 // with a key alone keeps a host's rescue system shut until somebody turns
 // the checkbox on. Nothing is asked of a server here: the fake's servers

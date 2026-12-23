@@ -22,10 +22,12 @@ import (
 	"github.com/ofzhur/ump/pkg/install"
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/resourceversion"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -55,6 +57,7 @@ var (
 type testSuite struct {
 	env    *testenv.Environment
 	c      client.Client // reads and writes the store directly
+	cached client.Reader // what the suite's controllers read from; nil without any
 	cancel context.CancelFunc
 	done   chan error
 	// audit holds the audit events of the suite's manager.
@@ -144,15 +147,17 @@ func startSuite() (*testSuite, error) {
 	// set-rdns waits for Hetzner Cloud's change a short while only; set
 	// before the controllers run
 	ptrSettle, ptrPoll = 3*time.Second, 200*time.Millisecond
-	// so does acquire-rescue for a server
-	rescueWaits = install.Waits{Rescue: 100 * time.Millisecond, Down: 100 * time.Millisecond, Poll: 5 * time.Millisecond}
+	// so does acquire-rescue for a server; each try takes connections, of
+	// which a system has only so many
+	rescueWaits = install.Waits{Rescue: 100 * time.Millisecond, Down: 100 * time.Millisecond, Poll: 20 * time.Millisecond}
 	installWaits = install.Waits{
 		Rescue: 100 * time.Millisecond, Down: 100 * time.Millisecond, Image: 100 * time.Millisecond, System: 100 * time.Millisecond,
-		Installer: 100 * time.Millisecond, Poll: 5 * time.Millisecond, Shutdown: 5 * time.Second, Quiet: 25 * time.Millisecond,
+		Installer: 100 * time.Millisecond, Poll: 10 * time.Millisecond, Shutdown: 5 * time.Second, Quiet: 25 * time.Millisecond,
 	}
 	storage := httptest.NewServer(osprofiletest.New())
 	s.storage = storage
 	profiles := osprofile.New(osprofile.Options{URL: storage.URL})
+	s.cached = mgr.GetCache()
 	if err := Setup(mgr, Options{DefaultSyncInterval: time.Hour, MaxConcurrentOperations: 6, Audit: s.audit, Profiles: profiles}); err != nil {
 		storage.Close()
 		return fail(err)
@@ -251,6 +256,7 @@ func (s *testSuite) account(t *testing.T, ns, name string, typ v1alpha1.Provider
 	if err := s.c.Create(context.Background(), acct); err != nil {
 		t.Fatalf("creating meshiaccount %s: %v", name, err)
 	}
+	s.waitCached(t, acct.DeepCopy())
 	return acct
 }
 
@@ -322,13 +328,15 @@ func (s *testSuite) getHost(ns, name string) (*v1alpha1.MeshiHost, error) {
 	return &h, err
 }
 
-// change reads obj, changes it and writes it. The suite's controllers may
-// write the object in between: then it does so again, on a fresh copy.
-func change[T client.Object](t *testing.T, c client.Client, obj T, mutate func(T)) {
+// change reads obj, changes it and writes it, and returns it as written. The
+// suite's controllers may write the object in between: then it does so again,
+// on a fresh copy.
+func change[T client.Object](t *testing.T, c client.Client, obj T, mutate func(T)) T {
 	t.Helper()
 	key := client.ObjectKeyFromObject(obj)
+	var fresh T
 	if err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-		fresh := obj.DeepCopyObject().(T)
+		fresh = obj.DeepCopyObject().(T)
 		if err := c.Get(context.Background(), key, fresh); err != nil {
 			return err
 		}
@@ -337,18 +345,49 @@ func change[T client.Object](t *testing.T, c client.Client, obj T, mutate func(T
 	}); err != nil {
 		t.Fatalf("changing %T %s: %v", obj, key, err)
 	}
+	return fresh
+}
+
+// waitCached waits until the cache that the suite's controllers read from has
+// obj as it was written, or as somebody wrote it since. They read the account
+// of an operation from there: one that is asked for right after a change of the
+// account would run with the account as it was before. Nothing waits for an
+// object that the cache leaves out (labelDirect), or that is gone again.
+func (s *testSuite) waitCached(t *testing.T, obj client.Object) {
+	t.Helper()
+	if _, direct := obj.GetLabels()[labelDirect]; direct || s.cached == nil {
+		return
+	}
+	ctx, key, written := context.Background(), client.ObjectKeyFromObject(obj), obj.GetResourceVersion()
+	eventually(t, fmt.Sprintf("%T %s in the controllers' cache", obj, key), func() error {
+		cached := obj.DeepCopyObject().(client.Object)
+		err := s.cached.Get(ctx, key, cached)
+		if apierrors.IsNotFound(err) && apierrors.IsNotFound(s.c.Get(ctx, key, cached)) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		order, err := resourceversion.CompareResourceVersion(cached.GetResourceVersion(), written)
+		if err == nil && order < 0 {
+			err = fmt.Errorf("resource version %s, written is %s", cached.GetResourceVersion(), written)
+		}
+		return err
+	})
 }
 
 func (s *testSuite) changeAccount(t *testing.T, ns, name string, mutate func(*v1alpha1.MeshiAccount)) {
 	t.Helper()
-	change(t, s.c, &v1alpha1.MeshiAccount{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}, mutate)
+	s.waitCached(t, change(t, s.c, &v1alpha1.MeshiAccount{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}, mutate))
 }
 
 func (s *testSuite) changeHost(t *testing.T, ns, name string, mutate func(*v1alpha1.MeshiHost)) {
 	t.Helper()
-	change(t, s.c, &v1alpha1.MeshiHost{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}, mutate)
+	s.waitCached(t, change(t, s.c, &v1alpha1.MeshiHost{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}, mutate))
 }
 
+// changeSecret needs no wait: the controllers read Secrets from the store, and
+// have none of them in their cache.
 func (s *testSuite) changeSecret(t *testing.T, ns, name string, mutate func(*corev1.Secret)) {
 	t.Helper()
 	change(t, s.c, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}, mutate)

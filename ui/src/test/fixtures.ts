@@ -16,6 +16,7 @@ import type {
   HostHold,
   HostInstall,
   Info,
+  KeyAtISP,
   ProviderType,
 } from '../api/types';
 import disksData from './recordings/disks-data.json';
@@ -504,7 +505,23 @@ export const FAKE_KEYS = {
 /** An account's ssh as the API shows it: the line ends in meshi:<namespace>/<account>. */
 export function fakeSSH(which: keyof typeof FAKE_KEYS, namespace: string, name: string, generated: boolean): AccountSSH {
   const k = FAKE_KEYS[which];
-  return { publicKey: `${k.key} meshi:${namespace}/${name}`, fingerprintSHA256: k.sha256, fingerprintMD5: k.md5, generated, message: '' };
+  return { publicKey: `${k.key} meshi:${namespace}/${name}`, fingerprintSHA256: k.sha256, fingerprintMD5: k.md5, generated, message: '', atISP: null };
+}
+
+/** The name meshi gives an account's key at the ISP. */
+export function fakeKeyName(which: keyof typeof FAKE_KEYS, namespace: string, name: string): string {
+  return `meshi-${namespace}-${name}-${FAKE_KEYS[which].md5.replaceAll(':', '').slice(0, 8)}`;
+}
+
+/** An entry of an account's keysAtISP: the key under the name meshi gives it, or keyName. */
+export function fakeKeyAtISP(
+  which: keyof typeof FAKE_KEYS,
+  namespace: string,
+  name: string,
+  keyName = fakeKeyName(which, namespace, name),
+): KeyAtISP {
+  const k = FAKE_KEYS[which];
+  return { fingerprintMD5: k.md5, fingerprintSHA256: k.sha256, name: keyName, registeredAt: '2026-12-01T09:00:05Z' };
 }
 
 export function accounts(): Account[] {
@@ -544,8 +561,9 @@ export function accounts(): Account[] {
       type: 'hetzner-robot',
       hosts: 2,
       description: 'Dedicated servers of the main project',
-      inspection: { sshKeySecret: 'robot-main-ssh', passwordSet: false, passwordToNewHostKey: false, user: 'root', port: 22, auto: false },
-      ssh: fakeSSH('first', 'default', 'robot-main', true),
+      inspection: { sshKeySecret: 'robot-main-ssh', passwordSet: false, passwordToNewHostKey: false, user: 'root', port: 22, auto: false, registerKey: true },
+      ssh: { ...fakeSSH('first', 'default', 'robot-main', true), atISP: { name: fakeKeyName('first', 'default', 'robot-main'), message: '' } },
+      keysAtISP: [fakeKeyAtISP('first', 'default', 'robot-main')],
     }),
     acct({
       namespace: 'lab',

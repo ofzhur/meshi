@@ -181,7 +181,8 @@ type Options struct {
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// Audit records the operations that end in the audit log (the
 	// events operation.succeeded, operation.failed and
-	// operation.cancelled); nil records nothing.
+	// operation.cancelled), and the keys that a sync registers at an ISP
+	// (account.key.registered); nil records nothing.
 	Audit audit.Recorder
 	// Profiles reads ump's storage for the checks of the OS profiles and
 	// the installs; nil: a cache on ump's own storage.

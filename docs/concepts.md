@@ -144,7 +144,12 @@ account:
    or `ListFailed`) and the error in `status.lastSyncError`, and its
    hosts are left exactly as they are. Refused credentials (HTTP 401)
    make `Ready=False` with reason `AuthenticationFailed` as well.
-3. For every server in the listing, creates its host if there is none,
+3. With `spec.inspection.registerKey`, looks at the ISP for the
+   account's SSH key and registers its public half when it is not there
+   ([the key at the ISP](accounts.md#the-key-at-the-isp)). A failure
+   shows in `status.ssh.atISP` and stops nothing: the sync goes on, and
+   the next one tries again.
+4. For every server in the listing, creates its host if there is none,
    with the system labels, the account's `hostLabels` and an owner
    reference to the account. It then updates the host: its system
    labels and `hostLabels` (a key the account dropped, or whose value
@@ -160,10 +165,10 @@ account:
    `acquire` request ([below](#requests-meshi-makes-by-itself)). An
    archived host gets its status updated as well, but no owner reference
    and no request.
-4. For every host of the account that the listing did not have: sets
+5. For every host of the account that the listing did not have: sets
    condition `Listed=False` (reason `NotListed`) and phase `Missing`,
    or keeps `Archived`. The host is not deleted.
-5. Records the sync in the account's status: `Synced=True` (reason
+6. Records the sync in the account's status: `Synced=True` (reason
    `Synced`), `lastSyncTime`, `lastSyncAttempt`, `hosts` (the number
    of servers listed), `capabilities`, `acquisition.enabledSince` (with
    acquisition on), and `observedGeneration`, the generation of the spec
@@ -173,13 +178,17 @@ A host you delete while its account syncs does not fail the sync; the
 next sync creates it again. At most two accounts sync at the same
 time.
 
-A sync only reads. Power comes from the server's status in the listing:
+A sync changes no server. All that it can change at the ISP is the
+account's key there, with `registerKey`; else it only reads. Power comes
+from the server's status in the listing:
 `running` is `on`, `off` is `off`, anything else is `unknown`.
 
 The sync worker records Kubernetes events on the account when a sync
 fails (with the condition's reason), when it finds new servers
 (`HostsDiscovered`) and when servers are no longer listed
-(`HostsMissing`), and on each host that goes missing (`NotListed`).
+(`HostsMissing`), when it registered the account's key at the ISP
+(`KeyRegistered`) or could not (`KeyNotRegistered`), and on each host
+that goes missing (`NotListed`).
 Archived hosts are left out of `HostsMissing` and get no `NotListed`.
 The [resource reference](reference.md#events) lists every event meshi
 records.
@@ -192,6 +201,7 @@ records.
 | A sync request | at once, when the account's `meshi.zhurko.de/sync-requested` annotation gets a new value, even during the wait after a rate limit |
 | A change to the account's spec | at once; resuming a paused account is such a change. A change made while a sync runs starts another sync as soon as that one ends. |
 | A failed sync | after a backoff: 10 seconds after the first failure, doubling with each further one, at most the sync interval; 5 minutes after a rate limit (HTTP 429, or Robot's `RATE_LIMIT_EXCEEDED`) |
+| A new key, with `spec.inspection.registerKey` | at once after the last sync went through, when the account got a key that no sync has looked for at the ISP yet; after a failed sync, with its next try |
 | A paused account | never; the account shows `Synced=False` with reason `Paused` until you resume it |
 
 The account's status keeps when the last sync ran
@@ -218,11 +228,12 @@ you can tell whether your request has been served.
 
 Each sync costs requests at the ISP. Hetzner Robot allows 200 requests
 an hour per account, and a Robot listing costs one request plus one per
-ready server: at the default 15 minutes, an account with 40 servers
-spends 164 requests an hour on listings alone. Refreshes and power operations
-spend Robot requests too, a few each. Give large Robot accounts a
-longer `syncInterval`; [ISP accounts](accounts.md#rate-limit-and-sync-interval)
-has the numbers per provider.
+ready server, and one more with `registerKey`: at the default 15
+minutes, an account with 40 servers spends 164 requests an hour on
+listings alone. Refreshes and power operations spend Robot requests too,
+a few each. Give large Robot accounts a longer `syncInterval`; [ISP
+accounts](accounts.md#rate-limit-and-sync-interval) has the numbers per
+provider.
 
 meshi also runs at most two ISP calls of one account at a time, so a
 burst of operations does not use up a limit in a moment. A `refresh`,
@@ -867,14 +878,18 @@ both: at every sync the account's value replaces the host's.
   Where the decision keeps the data, what the installer says it would
   write is compared with it too.
 - **Change anything at the ISP unless asked.** A sync and a refresh
-  only read. meshi changes something at the ISP only on an operation
-  request someone made: the power actions; `set-rdns`, which sets or
-  removes the reverse DNS entry of one of the host's addresses; and
-  `acquire-rescue` and `install`, which register the account's public
-  key there if the ISP does not have it, arm the rescue system, reset
-  the server into it, disarm it, and reset the server back, switch it
-  off again or, after an install, start it from its disks. The key stays
-  at the ISP: meshi removes none
+  change no server. With `spec.inspection.registerKey`, a sync also
+  registers the public half of the account's key at the ISP when it is
+  not there, so that you can choose it for a new server. It is on for
+  accounts added in the UI or through the API with a key, and off for
+  all others until you turn it on. Everything else meshi changes there
+  only on an operation request someone made: the power actions;
+  `set-rdns`, which sets or removes the reverse DNS entry of one of the
+  host's addresses; and `acquire-rescue` and `install`, which register
+  the account's public key there if the ISP does not have it, arm the
+  rescue system, reset the server into it, disarm it, and reset the
+  server back, switch it off again or, after an install, start it from
+  its disks. The key stays at the ISP: meshi removes none
   ([accounts](accounts.md#the-key-at-the-isp)). Renaming and cancelling
   it does not do.
 - **Boot a server into a rescue system.** It does so only for an
@@ -897,6 +912,12 @@ both: at every sync the account's value replaces the host's.
 
 ### What meshi does by itself, and when
 
+- **Register the account's key, with `registerKey`.** When an account's
+  `spec.inspection.registerKey` is set, every sync looks for the
+  account's key at the ISP and adds its public half when it is not
+  there, also when somebody removed it. It changes and removes no key,
+  and touches no server ([the key at the
+  ISP](accounts.md#the-key-at-the-isp)).
 - **Refresh new hosts.** The sync worker asks for a `refresh` of a host
   whose details were never read: when it creates the host, and at every
   sync until a refresh goes through
@@ -934,28 +955,31 @@ both: at every sync the account's value replaces the host's.
   it reads the storage only to check the profiles of your own that
   exist; without any, it reads nothing until someone looks
   ([OS profiles](profiles.md#the-storage)).
-- **Clean up after an operation of several steps.** When an operation
-  of several steps that someone asked for fails, runs out of time, is
+- **Clean up after an operation of several steps.** When an operation of
+  several steps that someone asked for fails, runs out of time, is
   cancelled, or its host is archived, meshi runs that action's cleanup
   without a new request, and only for the steps that started: it undoes
   what they left behind. `acquire-rescue` and `install` are such
   actions. Their cleanup disarms the rescue system where the operation
   armed it, and where the operation reset the server, resets it back to
-  its disks, or switches it off again when it was off. Where the data is
-  to stay and the server may run the system on its disks, it is only asked
-  to shut down, and left on where it does not. A server that an
-  install shut down and did not reset is started again once it is down;
-  one that still runs, that runs a system meshi does not know, or of
-  which nobody can say, is left as it is, and the message says so. An
-  install's cleanup also takes its hold away, or puts back the one before
-  it. Once its installer may have begun to
-  write, an install's cleanup only
-  disarms: the server stays in ump's rescue system, and the host stays
-  held, so that nothing starts disks that may be half-written. An
-  install again on such a host never starts them either, also where it
-  ends before its own installer writes, and an `acquire-rescue` is
-  refused there. Only a system that was written completely, and that the
-  next install shut down, is started again like any other.
+  its disks, or switches it off again when it was off. A server that
+  started its own system in place of the rescue system is left as it
+  runs, also when it was off before, and so is one that answers with a
+  system meshi does not know and cannot log in to, or refuses its
+  connections. Where the data is to stay and the server may run the
+  system on its disks, it is only asked to shut down, and left on where
+  it does not. A server that an install shut down and did not reset is
+  started again once it is down; one that still runs, that runs a system
+  meshi does not know, or of which nobody can say, is left as it is, and
+  the message says so. An install's cleanup also takes its hold away, or
+  puts back the one before it. Once its installer may have begun to
+  write, an install's cleanup only disarms:
+  the server stays in ump's rescue system, and the host stays held, so
+  that nothing starts disks that may be half-written. An install again
+  on such a host never starts them either, also where it ends before its
+  own installer writes, and an `acquire-rescue` is refused there. Only a
+  system that was written completely, and that the next install shut
+  down, is started again like any other.
 - **Check the decision about the disks.** meshi checks every look, its
   own included, against the decision about the server's disks, and a
   decision that loses something known runs out 30 days after it was
@@ -977,8 +1001,9 @@ both: at every sync the account's value replaces the host's.
 
 The three requests it makes by itself, with the look at the disks that
 belongs to two of them, and its reading of ump's storage, change
-nothing. The cleanup changes a server only after an operation
-that someone asked for, and only to undo what that operation started.
+nothing. Registering the key adds one public key at the ISP and changes
+no server. The cleanup changes a server only after an operation that
+someone asked for, and only to undo what that operation started.
 
 An install changes a server only when a person asks for it. Step 2 is
 to change servers by itself: boot a host into a rescue system, write a

@@ -98,7 +98,11 @@ func TestKeepWaits(t *testing.T) {
 	}{
 		{"a service's stop, the silence before the reset into the rescue system", service, w.Quiet},
 		{"a service's stop, the silence before the reset back", service, downQuiet},
-		{"the gap between two looks, the silence they are to show", stretchGap, downQuiet},
+		{"what counts of the gap between two looks, the silence they are to show", stretchGap, downQuiet},
+		{"what counts of the gap between two looks, the longest gap", stretchGap, stretchAway},
+		{"the longest gap between two looks, a wait for the provider's rate limit", stretchAway, RateLimitDelay},
+		{"the wait for a look, one that tries both ports and asks the system what it runs from, the time that an answer of the rescue system holds",
+			rescueLook + 2*scanTimeout + askTimeout, answerHolds},
 		{"the silence, the time for the shutdown", w.Quiet, w.Shutdown},
 		{"a system that still answers after a restart of meshi, the way in, the shutdown, another arm, the reset and a look, a run of the step",
 			w.Shutdown + w.Down + w.Shutdown + w.Quiet + w.Quiet + w.Down + w.Down + w.Rescue, keepEnterLimit},

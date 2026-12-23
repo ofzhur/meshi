@@ -102,8 +102,10 @@ var strangeKeys = map[string]string{
 // TestInstallKeepStrangeSystem: the server was off, and meshi does not know the
 // host key of its system. While the install waits for a rescue system, somebody
 // starts the server from its disks. Its old system lets the account's key in,
-// and nothing says that it is a rescue system, a recorded key that is not its
-// own neither: it is asked to shut down, and its power is not cut.
+// and says that it runs from a disk; a recorded key that is not its own says
+// nothing. Where the rescue system never answered, that system is left on, and
+// the message says so. Where it did, somebody started the server since: its
+// system is asked to shut down, and its power is not cut.
 func TestInstallKeepStrangeSystem(t *testing.T) {
 	s := needSuite(t)
 	for _, typ := range bothTypes {
@@ -124,10 +126,14 @@ func TestInstallKeepStrangeSystem(t *testing.T) {
 					d.startFromDisks(installtest.SystemRunning)
 					d.restarted = nil
 					h := d.run("")
-					d.expectFailed(h, "")
+					note, system, asked := "", installtest.SystemOff, 1
+					if at == v1alpha1.StepEnterProviderRescue {
+						note, system, asked = stillRuns, installtest.SystemRunning, 0
+					}
+					d.expectFailed(h, note)
 					d.expectNoHardCut()
-					d.expectServer(installtest.SystemOff)
-					if len(d.restarted) != 1 {
+					d.expectServer(system)
+					if len(d.restarted) != asked {
 						t.Errorf("the provider was asked for %q", d.restarted)
 					}
 					d.expectNotHeld(h)
@@ -632,7 +638,8 @@ func TestInstallKeepLooksFarApart(t *testing.T) {
 }
 
 // TestStretch: looks count as one stretch only while they come one after the
-// other.
+// other. Of the time before one that comes late, as meshi's workers were busy,
+// only a part counts.
 func TestStretch(t *testing.T) {
 	now := time.Date(2026, 12, 22, 18, 0, 0, 0, time.UTC)
 	var st *stretch
@@ -647,8 +654,21 @@ func TestStretch(t *testing.T) {
 	if look(0, true).lasted(time.Second) || !look(30*time.Second, true).lasted(30*time.Second) || !look(stretchGap, true).lasted(time.Minute) {
 		t.Errorf("three looks: %+v", st)
 	}
-	if look(stretchGap+time.Second, true).lasted(time.Second) {
-		t.Errorf("after a gap: %+v", st)
+	if look(stretchAway+time.Second, true).lasted(time.Second) {
+		t.Errorf("after a long gap: %+v", st)
+	}
+	if look(stretchAway, true); st.lasted(stretchGap+time.Second) || !st.lasted(stretchGap) {
+		t.Errorf("after one late look: %+v", st)
+	}
+	if look(rescueLook, true); st.lasted(stretchGap+rescueLook+time.Second) || !st.lasted(stretchGap+rescueLook) {
+		t.Errorf("after another one in time: %+v", st)
+	}
+	if look(stretchAway, true); st.lasted(backLimit) {
+		t.Errorf("after two late looks: %+v", st)
+	}
+	look(stretchAway, true)
+	if look(stretchAway, true); !st.lasted(backLimit) {
+		t.Errorf("after four late looks: %+v", st)
 	}
 	if look(rescueLook, false) != nil || look(rescueLook, true).Since != metav1.NewTime(now) {
 		t.Errorf("after an answer: %+v", st)

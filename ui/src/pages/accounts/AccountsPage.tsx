@@ -15,7 +15,9 @@ import { Button } from '../../components/ui/Button';
 import { Card, EmptyState, Skeleton } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
 import { plural } from '../../lib/format';
+import { ispKeyName } from '../../lib/ispKey';
 import { useMultiNamespace, useNamespace } from '../../lib/namespace';
+import { providerLabel } from '../../lib/providers';
 import { NEW_HOST_KEY_SETTING } from '../../lib/rescue';
 import { ACCOUNT_WRITE_PERMISSIONS, canInList, readOnlyHere } from '../hosts/permissions';
 import { ReadOnlyBadge } from '../hosts/ReadOnlyBadge';
@@ -131,7 +133,7 @@ export function AccountsPage() {
           />
         </Card>
       ) : (
-        <div className="grid gap-4 xl:grid-cols-2" data-testid="accounts-list">
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2" data-testid="accounts-list">
           {items.map((a) => (
             <AccountCard
               key={`${a.namespace}/${a.name}`}
@@ -186,8 +188,9 @@ export function AccountsPage() {
 
 /**
  * What deleting an account takes with it: its hosts go, its archived
- * hosts stay (they have no owner). Until the counts are read, the
- * account's last listing says how many hosts it has.
+ * hosts stay (they have no owner), and so do the keys meshi registered at
+ * the ISP. Until the counts are read, the account's last listing says how
+ * many hosts it has.
  */
 function DeleteAccountText({ account }: { account: Account }) {
   const of = { namespace: account.namespace, account: account.name };
@@ -204,6 +207,13 @@ function DeleteAccountText({ account }: { account: Account }) {
           ? `Its ${plural(archived, 'archived host')} ${archived === 1 ? 'stays' : 'stay'} in the archive, without an account.`
           : 'Archived hosts would stay in the archive.'}
       </p>
+      {account.keysAtISP.length > 0 && (
+        <p className="mt-2 wrap-anywhere" data-testid="keys-stay">
+          Keys that meshi registered at {providerLabel(account.type)} stay there:{' '}
+          <span className="font-mono">{account.keysAtISP.map((k) => ispKeyName(k.name, k.fingerprintMD5)).join(', ')}</span>. Remove
+          them there when you no longer need them.
+        </p>
+      )}
     </>
   );
 }

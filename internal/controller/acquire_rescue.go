@@ -53,6 +53,13 @@ var acquireRescueCode = actionCode{
 		}
 		return cp.cleanup()
 	},
+	ends: &actionEnds{note: rescueNote(func(op *v1alpha1.OperationStatus) string {
+		cp, err := readRescueAcquisition(op.Checkpoint)
+		if err != nil {
+			return ""
+		}
+		return leftText(cp.Left)
+	})},
 }
 
 // checkpointReserve is how much of a checkpoint what the server says of
@@ -92,7 +99,13 @@ func (cp *rescueAcquisition) String() string {
 
 // trip is the part of a step's run that is about the rescue system.
 func (cp *rescueAcquisition) trip(s *stepRun) *rescueTrip {
-	return &rescueTrip{s: s, rec: &cp.rescueRecord, checkpoint: cp.String}
+	return &rescueTrip{
+		s: s, rec: &cp.rescueRecord, checkpoint: cp.String,
+		signer: func(ctx context.Context) (ssh.Signer, error) {
+			signer, _, err := cp.key(ctx, s)
+			return signer, err
+		},
+	}
 }
 
 // resumeRescue reads the checkpoint of a step after check.
@@ -110,6 +123,10 @@ func resumeRescue(s *stepRun) (*rescueAcquisition, *rescueTrip, error) {
 // errKeyChanged is why a step does not go on with another key than the
 // rescue system was armed with.
 var errKeyChanged = errors.New("the account's key changed during the operation")
+
+// errNotTold is why nothing is read on a server that does not show whether it
+// runs the rescue system.
+var errNotTold = errors.New("whether the server runs the rescue system or its own cannot be told, so meshi read nothing there")
 
 // key reads the account's key again, and refuses another than check read.
 func (cp *rescueAcquisition) key(ctx context.Context, s *stepRun) (ssh.Signer, sshkey.Public, error) {
@@ -174,7 +191,7 @@ func enterRescue(ctx context.Context, s *stepRun) stepOutcome {
 // rescue system itself, so nothing on the disks is in use. What it found is
 // the host's at once, however the operation ends.
 func collectInRescue(ctx context.Context, s *stepRun) stepOutcome {
-	cp, _, err := resumeRescue(s)
+	cp, trip, err := resumeRescue(s)
 	if err != nil {
 		return stepFailed(err)
 	}
@@ -182,32 +199,48 @@ func collectInRescue(ctx context.Context, s *stepRun) stepOutcome {
 	if err != nil {
 		return stepFailed(err)
 	}
+	if !cp.Asked {
+		// a meshi before this one took it for the rescue system
+		switch seen, _ := trip.look(ctx); seen {
+		case systemInRescue:
+			cp.Asked, cp.Answered = true, ptrTime(s.r.now())
+		case systemDisks:
+			return stepFailed(trip.recordOwn(ctx, errOtherSystem))
+		default:
+			return stepFailed(errNotTold)
+		}
+	}
 	target, err := cp.Rescue.RescueTarget(signer)
 	if err != nil {
 		return stepFailed(err)
 	}
-	target.Dial = s.r.Options.Dial
+	trip.at, target.Dial = sightSilent, trip.dial
 	s.progress(ctx, "reading the hardware in the rescue system")
-	c, err := install.Dial(ctx, target)
+	conn, err := install.Dial(ctx, target)
 	if err != nil {
+		if !trip.showedNoKey(err) {
+			trip.answered(ctx, nil)
+		}
 		return stepFailed(fmt.Errorf("logging in to the rescue system: %w", quoting(err)))
 	}
-	defer c.Close()
+	defer conn.Close()
+	c := &rescueSession{Session: conn}
 	res, err := inspect.Collect(ctx, c, inspect.ModeAcquire)
 	if err != nil {
+		trip.answered(ctx, c.until(s.r.now()))
 		return stepFailed(quoting(err))
 	}
 	hw := res.Hardware.DeepCopy()
 	hw.Source, hw.CollectedAt = v1alpha1.HardwareSourceSSH, ptrTime(s.r.now())
 	cp.Hardware, cp.Readings = hw, &res.Readings
-	checkpoint := cp.String()
-	if most := MaxCheckpoint - checkpointReserve; len(checkpoint) > most {
-		return stepFailed(fmt.Errorf("the server's answer describes more hardware than meshi keeps while an operation runs (%d bytes, at most %d)", len(checkpoint), most))
+	if size, most := len(cp.String()), MaxCheckpoint-checkpointReserve; size > most {
+		return stepFailed(fmt.Errorf("the server's answer describes more hardware than meshi keeps while an operation runs (%d bytes, at most %d)", size, most))
 	}
 	s.progress(ctx, "looking at the disks in the rescue system")
 	disks := s.r.lookInRescue(ctx, s, c, machineUUID(hw))
-	out := stepNext(v1alpha1.StepLeaveRescue).with(checkpoint, "read the hardware: "+oneLine(hardwareSummary(hw)))
 	now := s.r.now()
+	cp.Answered = c.until(now)
+	out := stepNext(v1alpha1.StepLeaveRescue).with(cp.String(), "read the hardware: "+oneLine(hardwareSummary(hw)))
 	out.mutate = func(h *v1alpha1.MeshiHost) { disks.apply(h, now) }
 	return out
 }

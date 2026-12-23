@@ -55,7 +55,9 @@ how people sign in and what they may do.
   an HTTP handler.
 - **Nothing destructive by itself.** A server that disappears from a
   listing becomes `Missing`; meshi never deletes it, and only a person
-  archives or deletes it. Power is never switched by a sync; an SSH
+  archives or deletes it. Power is never switched by a sync, which
+  changes no server and adds at most the account's public key at the ISP
+  ([the key at the ISP](#the-key-at-the-isp)); an SSH
   inspection only reads; a server boots into a rescue system only when a
   person asked for that.
 
@@ -74,13 +76,13 @@ immutable), `spec.credentialsRef` (a Secret in the same namespace whose
 data keys are ump's settings of the type: `login` and `password` for
 Robot, `token` for Cloud, optional `url`, an absolute http or https URL
 that only the Secret sets: the API refuses ump's hidden settings),
-`syncInterval` (default 15m; a Go duration of at least 1m, which the
-CRD enforces), `paused`, `description`, `hostLabels` (at most 64; the
-CRD refuses keys under `meshi.zhurko.de`), and optional `inspection`
-(an SSH key Secret, a password Secret or both, `passwordToNewHostKey`,
-user, port, `auto`) and `acquisition` (`enabled`: the hosts are acquired
-before they are `Available`, [below](#acquisition)). Both CRDs require
-`spec`.
+`syncInterval` (default 15m; a Go duration of at least 1m, which the CRD
+enforces), `paused`, `description`, `hostLabels` (at most 64; the CRD
+refuses keys under `meshi.zhurko.de`), and optional `inspection` (an SSH
+key Secret, a password Secret or both, `passwordToNewHostKey`, user,
+port, `auto`, `registerKey`) and `acquisition` (`enabled`: the hosts are
+acquired before they are `Available`, [below](#acquisition)). Both CRDs
+require `spec`.
 
 Status: conditions `Ready` (credentials read, provider built, and the
 provider took the credentials: a listing refused with HTTP 401 makes it
@@ -90,10 +92,11 @@ False) and `Synced` (last listing went through), `observedGeneration`
 `lastSyncRequest`, `hosts`, `capabilities` (what ump says the provider
 can do), `ssh` (the public half of the key `sshKeyRef` names, its
 fingerprints, whether meshi made it, or why meshi cannot use it; never
-the private half), `acquisition.enabledSince` (when a sync first brought
+the private half; and `atISP`, what the last sync found of this key at
+the ISP), `acquisition.enabledSince` (when a sync first brought
 every listed host in line with `spec.acquisition`), `keysAtISP` (the
-public keys meshi registered at the ISP for a rescue boot, the last
-`MaxKeysAtISP` = 16; the host controller writes it). The annotation
+public keys meshi registered at the ISP, the last `MaxKeysAtISP` = 16;
+the sync worker and the host controller write it). The annotation
 `meshi.zhurko.de/ssh-key` (`generated SHA256:...` or `given
 SHA256:...`), which the API writes with each key it puts into
 `<account>-ssh`, says who made that key. The condition reasons are
@@ -284,6 +287,8 @@ the reconciler loads the key with `sshkey.Load` through the API reader
 (no cache, no Secret watch, no new RBAC) and describes it; a problem
 with the Secret becomes `status.ssh.message`, an error reading it
 leaves `status.ssh` as it was. Without `sshKeyRef`, `status.ssh` goes.
+`status.ssh.atISP` stays while the key has the same SHA256 fingerprint
+and `registerKey` is on, and goes in every other case.
 It is patched only when it changed, before the paused and not-due
 checks (a paused account's in its Paused patch), and touches no sync
 field. A change to the account's ssh-key annotation wakes the
@@ -297,7 +302,9 @@ reconciler, so a new key from the API shows at once. Then:
    `lastSyncError`, requeue with backoff (5m for rate limits, HTTP 429
    or Robot's `RATE_LIMIT_EXCEEDED`); HTTP 401 also sets
    Ready=False/AuthenticationFailed; hosts are left as they are.
-4. For every machine: create the MeshiHost if missing (spec, system
+4. With `inspection.registerKey`, keep the account's key at the ISP
+   ([below](#the-key-at-the-isp)).
+5. For every machine: create the MeshiHost if missing (spec, system
    labels, hostLabels, owner reference) and patch its status: provider
    info, addresses, power (from the machine's status: running -> on,
    off -> off, else unknown), price, lastSeen, firstSeen, Listed=True,
@@ -316,12 +323,12 @@ reconciler, so a new key from the API shows at once. Then:
    owner reference, refresh or inspect. A host without an owner is
    adopted with a patch locked to its resourceVersion, so one archived
    during the sync is not owned again.
-5. Every host of the account the listing did not have: Listed=False
+6. Every host of the account the listing did not have: Listed=False
    (reason NotListed), phase Missing (an archived host stays Archived,
    with no NotListed event, and is not counted in HostsMissing). meshi
    never deletes it. A listing that says it left kinds of servers out
    (ump's `Partial`) makes none Missing.
-6. Status: Synced=True, lastSyncTime, hosts, capabilities,
+7. Status: Synced=True, lastSyncTime, hosts, capabilities,
    `acquisition.enabledSince` (only once every host update went
    through), and `observedGeneration` the generation the sync started
    from: a spec that changed during the sync is synced again at once.
@@ -331,6 +338,54 @@ to write, no error in the log and no other sync. The account's status is
 written only to the account that was synced (`patchAccount` compares the
 UID): one that somebody made anew under the same name meanwhile begins
 with a sync of its own.
+
+#### The key at the ISP
+
+`syncKey` (`internal/controller/account_key.go`) runs in every sync whose
+listing went through, for an account with `registerKey`, `sshKeyRef` and
+a key that meshi can read, before the hosts are written: a host that
+cannot be updated does not keep the key from the ISP. One look in each
+sync costs one request, and needs no rule about when a look is due and no
+record of the last answer. A failed try, new credentials, a key that
+somebody removed and a restart of meshi all heal at the next sync.
+
+- All of it runs in `ispclient.Account.Change`, as a rescue boot arms with
+  it: two of one account at once would both find the key missing.
+- It reads the account once more past the cache, and stops when the
+  setting is off by now or the account is paused, deleted or another one
+  of the same name: the listing, and the wait for another change of the
+  account, may have taken minutes.
+- It loads the key with `sshkey.Load`, not from `status.ssh`, and calls
+  ump's `provider.KeyRegistrar`. ump looks for the key by its fingerprint
+  and adds it when it is not there. When the ISP answers that the key, or
+  its name, is there already (HTTP 409), another account or another meshi
+  has just added the same key: a second call finds it.
+- The name is `keyName(account, md5)`: `meshi-<namespace>-<account>-` and
+  the first 8 digits of the MD5 fingerprint, which both ISPs show. So two
+  keys have two names, also after an account was deleted and added again
+  under its name. Rescue boots and installs use the same function. A key
+  that is there under another name keeps it.
+- One status patch, locked to the resourceVersion and with a context that
+  outlives the sync, writes `keysAtISP` (a key that this call added, or
+  one that has exactly meshi's name for it, as after a stop of meshi
+  before the write) and `ssh.atISP`, the latter only while `status.ssh`
+  still has this key and the setting is on.
+- A failure is `atISP.message`, the event `KeyNotRegistered` and a log
+  line, each only when the message is new. It never changes `Synced`,
+  never ends the sync and never moves the next one. The name of an
+  earlier look stays when the ISP did not say anything about the key: a
+  rate limit, a 5xx, no answer. Without an earlier look, the setting
+  having just been turned on, it is the one in `keysAtISP`. When the
+  sync's own context ended and no key was added, nothing is written.
+- A key that was added is the event `KeyRegistered` and the audit event
+  `account.key.registered`, recorded before the status is written.
+
+"New key…" changes the Secret and an annotation, not the generation. So
+after a sync that went through, `nextSync` is now when `registerKey` is
+on, `status.ssh` has a key and `atISP` is absent. This does not loop: a
+reconcile follows a change of the spec or the annotations, or the
+interval, never a status patch. The API writes `sync-requested` with new
+credentials, as a changed Secret wakes nobody.
 
 ### Host controller (MeshiHost reconciler)
 
@@ -1003,70 +1058,168 @@ library sees it: each call takes one of the account's two slots
 (`ispclient.Account.Do`). Arming goes through `Change`, as it may
 register the account's key, and two arms of one account at once would
 both find it missing. It passes on what the library asks a provider
-about: whether it reports the rescue system's host keys, and whether its
-rescue system takes a key at all.
+about: whether it reports the rescue system's host keys, whether its
+rescue system takes a key at all, whether arming it restarts the server,
+and whether the server runs a rescue system that lies on a disk of the
+provider's (`InDiskRescue`), which looks like the server's own system
+from inside.
 
 | Step | Limit of a run | After a restart of meshi |
 |---|---|---|
 | `check` | 1 minute | runs again: it only reads |
-| `enter-rescue` | 4 minutes; it looks again every 10 seconds until 15 minutes after the reset | by ump's checkpoint: what may have gone out is not sent again |
+| `enter-rescue` | 4 minutes; it looks again every 15 seconds until 15 minutes after the reset, or until [the server's own system](#the-servers-own-system-answers) answers | by ump's checkpoint: what may have gone out is not sent again |
 | `collect` | 6 minutes 30 seconds, of which the look at the disks has 3 minutes 15 seconds | runs again: it only reads |
 | `leave-rescue` | 1 minute | runs again: it disarms what is still armed |
-| `boot-back` | 2 minutes; it looks again every 10 seconds | by its own record |
+| `boot-back` | 2 minutes; it looks again every 15 seconds | by its own record |
 
 The whole operation has 30 minutes, its cleanup 30 more.
 
 **The checkpoint** (`rescueAcquisition`) holds the SHA256 fingerprint of
 the account's key, the power the server had, when the reset into the
 rescue system went out, ump's checkpoint (the arm, the keys it
-registered, both host keys), `boot-back`'s record, and what `collect`
-read. It holds no secret. Every step that logs in reads the key again
-and fails when it is another one: the rescue system lets only that key
-in that it was armed with. Hardware that leaves the checkpoint less than
-2 KiB fails `collect`.
+registered, both host keys), whether the system behind the rescue
+system's key was asked what it runs from (`asked`), when it last
+answered (`answered`), the host keys that the server showed last
+(`shown`, `notAsked`), the server's own system where it answered instead
+(`own`), `boot-back`'s record, and what `collect` read. It holds no
+secret. Every step that logs in reads the key again and fails when it is
+another one: the rescue system lets only that key in that it was armed
+with. Hardware that leaves the checkpoint less than 2 KiB fails
+`collect`.
 
 **The host key.** Robot reports the fingerprints of the rescue system's
-host keys when it arms it, and ump holds the login to them. Hetzner Cloud
-reports none; there the first key counts if the account's
+host keys when it arms it, and ump holds the login to them. Hetzner
+Cloud reports none; there the first key counts if the account's
 `passwordToNewHostKey` is on, and ump refuses the entry before the arm
 if it is off. A server that also shows a key known of its own system
-(`HostKeys`) started from its disks, as it does when
-somebody disarmed the rescue system before the reset: meshi asks for one
-key of each type before it trusts the first one (`notDisks`), and fails
-the step. The rescue system's key is in the checkpoint as long as the
-operation runs. The keys in `status.inspection` are those of the system on
-the disks and stay.
+(`HostKeys`) started from its disks, as it does when somebody disarmed
+the rescue system before the reset: meshi asks for one key of each type,
+once, before it trusts the first one (`notDisks`). And whatever key it is, ump
+asks the system what its root file system is on before it keeps the key:
+one on a disk is not the rescue system. The rescue system's key is in
+the checkpoint as long as the operation runs. The keys in
+`status.inspection` are those of the system on the disks and stay.
+
+<a id="the-servers-own-system-answers"></a>
+**The server's own system answers.** The firmware may start the disks
+although the rescue system is armed. ump waits on in that case, for the
+system that ran before may only be on its way down. meshi ends the step
+sooner (`ownRuns`, `rescue_own.go`), as somebody may want that system
+again. After each wait in vain it looks which system answers (`look`):
+by its host key where that one is known, and else by what it says itself
+(`asks`), which is one login with ump's question (`install.AskRoot`). A
+provider whose rescue system runs from a disk of its own is asked
+whether that one runs (`InDiskRescue`); where it does not say, nothing
+is known. Where the look tells nothing, ump's own answer counts
+(`ErrOwnSystem`). meshi counts what it sees from 90 seconds after the
+reset on, or at once for a server that was off. The first look that
+finds the server's own system records it (`own`), and the second one,
+after another wait, ends the operation. From then on nothing goes out to
+the server: `leave-rescue` disarms the rescue system, but not at a
+provider that restarts the server for that, and `boot-back` leaves the
+server as it runs, also one that was off before, which the message says.
+A cancel in between changes nothing of this. `boot-back` looks once
+more, though: somebody may have restarted the server into the armed
+rescue system by then, and that one is left as below. Where the look
+finds neither, it looks for 5 minutes and leaves the server.
+
+A meshi before ump v0.13.0 did not ask, and may have kept the host key
+of the server's own system as the rescue system's. So where `asked` is
+not in the record, `collect`, ump's `LoadImage` and `boot-back` ask
+first, and `collect` reads only where the answer is the rescue system.
+`asked` is written with the key itself, and not for a key that was in
+the record before.
+
+**Few connections.** A system that refuses the account's key may shut
+meshi out for that: OpenSSH since 9.8 drops the connections of an address
+whose logins it refused too often, or that connects without a login
+(`PerSourcePenalties`), and a firewall may take only so many in a while
+(`ufw limit` refuses the sixth within 30 seconds). meshi would then no
+longer see which system answers. So a run of the step that begins after
+the reset tries half as often, every 10 seconds (`enter`). And as reading
+a host key takes a connection for each type of key, meshi asks a system
+once for each type (`hostKeys`), over several looks where it does not
+take that many connections. It keeps the keys (`shown`) and knows the
+system again by any one of them. A look then takes two connections: one
+for a host key, and one login for the question what the system runs from.
+In all that makes about 8 connections a minute.
 
 **Back to the disks.** `boot-back` finds out which system the server
-runs before it sends anything. It reads the host key the server shows,
-at the rescue system's port and at that of the server's own system
-(`LoginPort`), without logging in, and compares it with the rescue
-system's and the known ones. The rescue
-system answers: it resets the server. The system on the disks answers,
-or nothing does 90 seconds after a reset the provider took: it is done.
-Nothing answers before it sent one: it resets the server 5 minutes after
-the reset into the rescue system. What it sends is recorded before it
-goes out. It is sent again only when the provider did not say that it
-took it and the server shows 90 seconds later that it did nothing, or,
-in a cleanup, when the rescue system still answers 5 minutes after the
-provider took it. Where the provider did not say so, and for 5 minutes
-the server answers nothing, or with a key meshi cannot place, the step
-fails: the rescue system may still run, and a second reset could hit the
-server's own system. Where no host key of the rescue system is known, as
-meshi never got in, nothing tells the two systems apart for certain: a
-reset the provider took is then the only one. Before it, a server that
-showed one key and then no other is looked at again: the recorded key may
-be one it did not show. The step does not wait for the server's own
-system, which may have none.
+runs before it sends anything (`lookBack`). It reads the host key the
+server shows, at the rescue system's port and at that of the server's
+own system (`LoginPort`), and compares it with the rescue system's and
+the known ones. A system on port 22 with a key that is none of them is
+asked what it runs from (`stranger`).
+
+| The server | `boot-back` |
+|---|---|
+| shows the rescue system | resets it |
+| shows the system on its disks | is done |
+| answers nothing | resets it once that has lasted for 5 minutes, and is done where it sent a reset before: 90 seconds after it, if the provider took it |
+| shows a system that nobody can ask, refuses the connection, or takes it and shows no host key; or meshi has no way there | looks for 5 minutes and leaves it then, and the message says so. But where the rescue system let meshi in and the server was on before, meshi waits for the way to come back |
+
+A system that nobody can ask, as it refuses the account's key, counts as
+unknown also where the server's own system is known to have another key:
+a rescue system was given the account's key, and the reset may have
+started another system from the disks than the one that ran before. One
+exception: the account has another key by now, so that meshi has none to
+ask with, and an install had started ump's rescue system from the
+provider's. That one is reset.
+
+The provider's rescue system that let meshi in, and said what it runs
+from, may hang later: it refuses connections, or takes them and shows no
+host key. The server's own system behind a firewall looks the same, and
+runs there if the server restarted meanwhile. So the record has when the
+rescue system last answered (`answered`). A look within 45 seconds after
+that finds the same system still, and so does each one within 45 seconds
+after a look that came to the same. The server is then reset 5 minutes
+after the reset that started the rescue system. (Not where data on the
+disks is to stay: that [needs proof](#installs-that-keep-the-data).) A
+look that finds no way there from meshi's side says nothing, and is made
+again; for a server that was on before, for as long as the cleanup may
+take, as nobody else brings it back to its disks. In every other case the table above holds, and a server that shows no host key is
+left: after a longer gap, as where meshi was away or a step took its
+time; after a lost connection, a moment of silence or another host key,
+which may be a restart; and once ump's rescue system may have been
+started, since a jump that fails may end in a restart.
+
+The 5 minutes are counted from look to look (`stretch`). A look is due 15
+seconds after the one before. It comes later while all of meshi's workers
+are busy with other hosts: with the default of four, by about ten seconds
+for each host that waits for its server too. The server may have answered
+in between, so of the time between two looks at most 75 seconds count,
+and the wait takes longer: 12 minutes with looks 3 minutes apart.
+After a gap of more than 4 minutes, as where meshi was away or waited for
+the provider's rate limit, the count begins again. Where more than about
+20 hosts wait at once, the 30 minutes of the cleanup may therefore end
+first, and the message says that the server may still run the rescue
+system.
+
+What `boot-back` sends is recorded before it goes out. It is sent again
+only when the provider did not say that it took it and the server shows
+90 seconds later that it did nothing, or, in a cleanup, when the rescue
+system still answers 5 minutes after the provider took it. Where the
+provider did not say so, and for 5 minutes nothing shows which system the
+server runs, the step fails: the rescue system may still run, and a
+second reset could hit the server's own system. Where meshi never got
+into the rescue system and the provider did not report the host key, a
+system that runs from memory, or cannot tell what it runs from, is reset
+too, but only once: a server that shows the same key 5 minutes after the
+provider took that reset is left, and the message says so. The step does
+not wait for the server's own system, which may have none.
 
 A server that was off is switched off instead, by the power the provider
 tells. In the rescue system, which keeps nothing on the disks, its power
-is cut. A server that never let meshi in there, or shows its own system,
-may have started from its disks: it is asked to shut down, and its power
-is cut when it is still on 5 minutes later, also when the provider
-refused to ask it. A refusal for the rate limit does not count: the
-system is asked again. A server whose reset was never recorded is left
-as it is.
+is cut, also where that system hangs as above, and at once then. A
+server that shows its own system where meshi never got into the rescue
+system is left on: the reset started it. So is one that shows for 5
+minutes nothing that anybody can place (`leaveUnsure`). A server that
+answers nothing for 5 minutes, or that somebody started from its disks
+since, is asked to shut down, and its power is cut when it is still on 5
+minutes later, also when the provider refused to ask it, unless its own
+system answers then, or one that nobody can place. A refusal for the
+rate limit does not count: the system is asked again. A server whose
+reset was never recorded is left as it is.
 
 **Cleanup.** The steps are chosen from the checkpoint: none while no arm
 of the operation may have gone out, so that somebody else's arm stays;
@@ -1074,9 +1227,12 @@ of the operation may have gone out, so that somebody else's arm stays;
 reset may have gone out. An arm that was under way when meshi stopped
 ends the operation and is disarmed.
 
-**The key at the ISP.** After every run of `enter-rescue`, also one that
-failed or was stopped, the keys ump registered are added to the account's
-`status.keysAtISP`. meshi removes none. The API refuses to change the
+**The key at the ISP.** ump registers the account's key where the ISP
+does not have it, also for an account without
+[`registerKey`](#the-key-at-the-isp), and by the same name. After every
+run of `enter-rescue`, also one that failed or was stopped, the keys ump
+registered are added to the account's `status.keysAtISP`. meshi removes
+none. The API refuses to change the
 account's key while an `acquire-rescue` of one of its hosts is requested
 or under way (`checkKeyInUse`).
 
@@ -1275,37 +1431,40 @@ rescue system went out, the way back is that of `acquire-rescue`, but the
 server may have been started from its disks since, with the volumes that
 stay mounted. `boot-back` is more careful then (`rescueTrip.keep`):
 
-- It counts the 5 minutes of silence from the first look without an
-  answer, not from that reset, and begins again after each answer. A
-  refused connection is an answer: a kernel runs there. So does a gap: two
-  looks more than 45 seconds apart say nothing of the time between them,
-  in which meshi may have been away (`stretch`).
+- A rescue system that let meshi in and answers nothing any more is reset
+  only after 5 minutes of silence as well. They count from the first look
+  without an answer, and begin again after each answer. A refused
+  connection is an answer: a kernel runs there. Of the time between two
+  looks at most 75 seconds count, and after a gap of more than 4 minutes
+  they begin again: meshi may have been away (`stretch`).
 - It takes an unknown host key for a rescue system only with proof
-  (`stranger`): the provider reported the key, or meshi has not seen the
-  key of the rescue system yet, knows one of the old system that this one
-  is not, and the system lets `root` in with the account's key, which the
-  rescue systems were given. That login runs nothing. The recorded key of
-  a server that was off before is no such key: nobody logged in to it
-  since, and its system may have another one by now. Nor is one that
-  somebody confirmed for the host's own login and that no login saw
-  (`seenOwnKey`).
+  (`strangerKept`): the provider reported the key, or meshi has not seen
+  the key of the rescue system yet, knows one of the old system that
+  this one is not, and the system lets `root` in with the account's key,
+  which the rescue systems were given, and does not say that it runs
+  from a disk. That login only reads. The recorded key of a server that
+  was off before is no such key: nobody logged in to it since, and its
+  system may have another one by now. Nor is one that somebody confirmed
+  for the host's own login and that no login saw (`seenOwnKey`).
 - A server that answers for 5 minutes and proves nothing is left, and the
   message says that it runs a system meshi does not know. One look that
   fails at the old system's port, while another program answers on port
   22, is therefore no reason for a reset.
 - A server that was off before has its power cut only where a look right
   before shows that it is in the rescue system (`switchOffKept`). Any
-  other is asked to shut down. `acquire-rescue` cuts the power 5 minutes
-  later; an install that keeps the data never does. A request that the
-  provider refused goes out again with the cleanup's next try, and one
-  that it did not answer after 5 minutes. So does one that the provider
-  took while nothing answered, where something answers now: a system that
-  boots takes no notice. On Hetzner Cloud that is the way of an install
-  that is cancelled before meshi got into the rescue system. A server that
-  is still on 5 minutes after the provider took it is left on, and the
-  message says so. The record has when the request went out, whether
-  anything answered then and whether the provider took it, so that a
-  restart of meshi changes nothing of this.
+  other is asked to shut down, but not the server's own system that
+  answers in place of the rescue system. `acquire-rescue` cuts the power
+  of one that answers nothing 5 minutes later; an install that keeps the
+  data never does. A request that the provider refused goes out again
+  with the cleanup's next try, and one that it did not answer after 5
+  minutes. So does one that the provider took while nothing answered,
+  where something answers now: a system that boots takes no notice. On
+  Hetzner Cloud that is the way of an install that is cancelled before
+  meshi got into the rescue system. A server that is still on 5 minutes
+  after the provider took it is left on, and the message says so. The
+  record has when the request went out, whether anything answered then
+  and whether the provider took it, so that a restart of meshi changes
+  nothing of this.
 
 The same holds at the other end. Before `reboot` meshi looks at the host
 key on port 22 (`rebootInstalled`): where it is not that of ump's rescue

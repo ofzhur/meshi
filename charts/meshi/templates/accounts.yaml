@@ -5,8 +5,11 @@ SPDX-License-Identifier: Apache-2.0
 
 Accounts from values (GitOps). Each names a credentials Secret that
 exists, and for SSH inspection a key Secret, a password Secret or both.
-Its hosts are acquired only when it says so (acquisition): the default
-for new accounts (acquisition.enabledForNewAccounts) is the API's.
+Its hosts are acquired only when it says so (acquisition), and its key is
+registered at the ISP only then (inspection.registerKey): the defaults for
+new accounts are the API's. registerKey is written as the values have it,
+false too: helm changes no field that the chart leaves out, and the UI may
+have turned it on.
 Rendered only when the cluster serves the MeshiAccount API: Helm cannot
 create objects of a CRD it installs in the same release, so on a first
 install that brings the CRDs the accounts come with the next upgrade
@@ -62,6 +65,9 @@ spec:
     user: {{ .user | default "root" }}
     port: {{ .port | default 22 }}
     auto: {{ .auto | default false }}
+    {{- if hasKey . "registerKey" }}
+    registerKey: {{ .registerKey }}
+    {{- end }}
   {{- end }}
   {{- with .acquisition }}
   acquisition:

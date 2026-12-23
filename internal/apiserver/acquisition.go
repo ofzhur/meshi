@@ -106,9 +106,9 @@ func (in *acquisitionInput) spec() *v1alpha1.AcquisitionSpec {
 	return &v1alpha1.AcquisitionSpec{Enabled: *in.Enabled}
 }
 
-// onOff is an acquisition setting in the audit log.
-func onOff(spec *v1alpha1.AcquisitionSpec) string {
-	if spec != nil && spec.Enabled {
+// onOff is a setting in the audit log.
+func onOff(on bool) string {
+	if on {
 		return "on"
 	}
 	return "off"

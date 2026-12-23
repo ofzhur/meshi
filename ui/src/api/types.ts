@@ -866,6 +866,11 @@ export interface AccountInspection {
   user: string;
   port: number;
   auto: boolean;
+  /**
+   * Whether each sync registers the public half of the account's key at
+   * the ISP when it is not there. Without a key it does nothing.
+   */
+  registerKey: boolean;
 }
 
 export interface AccountSSH {
@@ -879,15 +884,33 @@ export interface AccountSSH {
   generated: boolean;
   /** Why meshi cannot use the key; "" when it can. */
   message: string;
+  /** What the last sync found out about this key at the ISP; null while none has looked, and with registerKey off. */
+  atISP: SSHKeyAtISP | null;
 }
 
-/** A public key meshi registered at the ISP for a rescue system: its fingerprints, never the key. */
+/**
+ * An account's key at its ISP. A name alone: the key is there. A message
+ * alone: the ISP refused it, or never answered. Both: it was there, and
+ * the last look got no answer.
+ */
+export interface SSHKeyAtISP {
+  /** The name the ISP has for the key; "" when it does not have the key, as far as meshi knows. */
+  name: string;
+  /** Why the last look or the registration failed; "" when it went through. */
+  message: string;
+}
+
+/** A public key meshi registered at the ISP: its fingerprints, never the key. */
 export interface KeyAtISP {
   /** The legacy MD5 form, "0f:d0:...", by which Hetzner knows the key. */
   fingerprintMD5: string;
   /** "SHA256:..."; "" when unknown. */
   fingerprintSHA256: string;
-  /** The key's name there: meshi-<namespace>-<account>. */
+  /**
+   * The key's name there: meshi-<namespace>-<account>- and the first 8
+   * digits of its MD5 fingerprint. One that meshi registered before its
+   * names had the digits is without them.
+   */
   name: string;
   registeredAt: string | null;
 }
@@ -1283,6 +1306,12 @@ export interface InspectionInput {
   user?: string;
   port?: number;
   auto?: boolean;
+  /**
+   * Have each sync keep the public half of the key at the ISP. Left out, a
+   * patch of settings that are there keeps what they say, new settings
+   * with a key turn it on, and settings that end without a key turn it off.
+   */
+  registerKey?: boolean;
 }
 
 /** The acquisition setting of a request. */

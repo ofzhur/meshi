@@ -6,6 +6,7 @@ package authtest
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -114,6 +115,7 @@ type installation struct {
 	replicas []*replica
 	secrets  []secretValue
 	answers  []string
+	ispGot   []string // of recordRequests
 }
 
 // secretValue is a value that must never be in a log, an answer or an
@@ -270,6 +272,30 @@ func (in *installation) fakeCloudWith(cloud *fakehetzner.Cloud) {
 	srv := httptest.NewServer(cloud)
 	in.t.Cleanup(srv.Close)
 	in.providerURLs = map[v1alpha1.ProviderType]string{v1alpha1.ProviderHetznerCloud: srv.URL}
+}
+
+// recordRequests serves isp and keeps the path, the query and the body of
+// each request for the leak check; the token belongs in a header alone. It
+// calls seen with the method and the path, and with the body, and returns
+// the server's URL.
+func (in *installation) recordRequests(isp http.Handler, seen func(req, body string)) string {
+	in.t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		what := r.Method + " " + r.URL.Path
+		in.mu.Lock()
+		in.ispGot = append(in.ispGot, what+"?"+r.URL.RawQuery+"\n"+string(body))
+		in.mu.Unlock()
+		seen(what, string(body))
+		isp.ServeHTTP(w, r)
+	}))
+	in.t.Cleanup(srv.Close)
+	return srv.URL
 }
 
 // createAccount creates a hetzner-cloud account and its Secret in ns.
@@ -584,10 +610,11 @@ func (in *installation) leakSources() map[string]string {
 	ctx := context.Background()
 	in.mu.Lock()
 	rs := append([]*replica(nil), in.replicas...)
-	answers := strings.Join(in.answers, "\n")
+	answers, ispGot := strings.Join(in.answers, "\n"), strings.Join(in.ispGot, "\n")
 	in.mu.Unlock()
 	src := map[string]string{
 		"the API's answers":   answers,
+		"what the ISP got":    ispGot,
 		"the process log":     processLog.String(),
 		"the Kubernetes data": "",
 	}

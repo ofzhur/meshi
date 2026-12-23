@@ -265,7 +265,7 @@ func TestAsideFolder(t *testing.T) {
 			t.Errorf("%q: %q, want %q", aside, got, want)
 		}
 		rec := installRecord{Way: umpdisks.WayKeep}
-		rec.keep(install.Checkpoint{Step: install.StepReboot, Recorded: &install.Recorded{Facts: map[string]string{"aside": aside}}})
+		rec.keep(install.Checkpoint{Step: install.StepReboot, Recorded: &install.Recorded{Facts: map[string]string{"aside": aside}}}, time.Now())
 		if rec.KeptRoot != want || want != "" && rec.newSystem("Debian 13").keptRoot != want {
 			t.Errorf("%q: the record has %q", aside, rec.KeptRoot)
 		}

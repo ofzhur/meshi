@@ -575,7 +575,8 @@
               "passwordToNewHostKey": { "type": "boolean" },
               "user": { "type": "string", "minLength": 1 },
               "port": { "$ref": "#/definitions/port" },
-              "auto": { "type": "boolean" }
+              "auto": { "type": "boolean" },
+              "registerKey": { "type": "boolean" }
             },
             "anyOf": [
               { "required": ["existingSecret"] },

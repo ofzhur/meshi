@@ -320,6 +320,7 @@ accounts:
       user: root
       port: 22
       auto: false
+      registerKey: true         # keep the public key at the ISP; default: false
     acquisition:                # optional: look at each server before its host is Available
       enabled: true
     keep: false
@@ -357,6 +358,20 @@ Things to know:
   only with its own `acquisition: {enabled: true}`
   ([acquisition](accounts.md#acquisition)). To the servers the account
   has then, meshi logs in only when somebody asks for it.
+- **The key is registered at the ISP only when an account says so.** With
+  `inspection.registerKey: true`, each sync registers the public half of
+  the key when it is not there, so that you can choose it when you order
+  a server; without it a sync of an account from values changes nothing
+  at the ISP ([the key at the ISP](accounts.md#the-key-at-the-isp)). The
+  UI's button turns it on in the object, and an upgrade leaves that as it
+  is while the values do not name `registerKey`. Turn it off in the UI
+  again, or write `registerKey: false` into the values. With Helm 3 the
+  next upgrade then turns it off. With Helm 4, for a release that it
+  installed itself, that upgrade ends with a conflict that names the
+  field, until you give it `--force-conflicts`. Where the values already
+  said `registerKey: false` before somebody pressed the button, a
+  client-side upgrade (Helm 3's way) leaves it on, because it writes only
+  what changed in the values: turn it off in the UI then.
 - **They come with the second render.** Helm checks every object of a
   release against the cluster's APIs before it creates any, so it
   cannot create a `MeshiAccount` in the release that installs the

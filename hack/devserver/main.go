@@ -68,6 +68,7 @@ import (
 	"github.com/ofzhur/meshi/internal/fakehetzner"
 	"github.com/ofzhur/meshi/internal/manager"
 	"github.com/ofzhur/meshi/internal/osprofile/osprofiletest"
+	"github.com/ofzhur/meshi/internal/sshkey"
 	"github.com/ofzhur/meshi/internal/version"
 )
 
@@ -549,7 +550,8 @@ func writeTokens(dir, admin, viewer string) error {
 }
 
 // seed creates the namespace and the demo accounts with their Secrets,
-// pointing at the fakes.
+// pointing at the fakes. cloud-demo has a key as meshi makes one, which its
+// first sync registers at the fake Cloud project.
 func seed(ctx context.Context, c client.Client, robotURL, cloudURL, existingURL string) error {
 	if err := createNamespace(ctx, c, namespace); err != nil {
 		return err
@@ -559,6 +561,8 @@ func seed(ctx context.Context, c client.Client, robotURL, cloudURL, existingURL 
 		secret  map[string]string
 		account v1alpha1.MeshiAccountSpec
 		name    string
+		// registersKey gives the account a key and has meshi keep it at the ISP.
+		registersKey bool
 	}{
 		{
 			name:   robotAccount,
@@ -574,9 +578,10 @@ func seed(ctx context.Context, c client.Client, robotURL, cloudURL, existingURL 
 			secret: map[string]string{"token": CloudToken, "url": cloudURL},
 			account: v1alpha1.MeshiAccountSpec{
 				Type: v1alpha1.ProviderHetznerCloud, SyncInterval: interval,
-				Description: "A project of the fake Cloud API (dev server)",
+				Description: "A project of the fake Cloud API, where meshi registers its key (dev server)",
 				HostLabels:  map[string]string{"pool": "cloud"},
 			},
+			registersKey: true,
 		},
 		{
 			name:   existingAccount,
@@ -602,9 +607,39 @@ func seed(ctx context.Context, c client.Client, robotURL, cloudURL, existingURL 
 		spec := a.account
 		spec.CredentialsRef = v1alpha1.SecretReference{Name: secretName}
 		acct := &v1alpha1.MeshiAccount{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: a.name}, Spec: spec}
+		if a.registersKey {
+			if err := seedKey(ctx, c, acct); err != nil {
+				return err
+			}
+		}
 		if err := c.Create(ctx, acct); err != nil {
 			return fmt.Errorf("creating account %s/%s: %w", namespace, a.name, err)
 		}
+	}
+	return nil
+}
+
+// seedKey gives an account that is not created yet a new key in the Secret
+// that meshi's API would make for it, and has its syncs keep it at the ISP.
+func seedKey(ctx context.Context, c client.Client, acct *v1alpha1.MeshiAccount) error {
+	priv, pub, err := sshkey.Generate(acct.Namespace, acct.Name)
+	if err != nil {
+		return fmt.Errorf("making the key of account %s: %w", acct.Name, err)
+	}
+	sec := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: acct.Namespace, Name: acct.Name + "-ssh",
+			Labels: map[string]string{v1alpha1.LabelManagedBy: v1alpha1.ManagedByMeshi, v1alpha1.LabelAccount: v1alpha1.LabelValue(acct.Name)},
+		},
+		Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{v1alpha1.SSHPrivateKey: priv},
+	}
+	if err := c.Create(ctx, sec); err != nil {
+		return fmt.Errorf("creating secret %s/%s: %w", sec.Namespace, sec.Name, err)
+	}
+	acct.Annotations = map[string]string{v1alpha1.AnnotationSSHKey: sshkey.Annotation(true, pub)}
+	acct.Spec.Inspection = &v1alpha1.InspectionSpec{
+		SSHKeyRef: &v1alpha1.SecretReference{Name: sec.Name}, User: "root", Port: 22, RegisterKey: true,
 	}
 	return nil
 }
@@ -715,15 +750,16 @@ meshi (version %s) is running, with %s and fake Hetzner APIs.
   audit log     %s
 
 Accounts robot-demo, cloud-demo, existing-demo and takeover-demo sync every
-%s. Two hosts of robot-demo are Held: somebody left nbg-backup-01 alone, and
-meshi installed a system on fsn-arm-01 (recorded: its servers and those of
-cloud-demo answer no SSH). What is on the disks was seen on four hosts:
-fsn-worker-02 has data that only a decision disk by disk keeps, nbg-app-01
-data that stays when its system is replaced, hel-ci-01 an old system only,
-and those of auction-01 look empty. Accounts you add talk to the fakes: a
-Hetzner Cloud account with the token above lists the fake project's
-servers, a Robot account with the login and password above the fake
-dedicated servers. Nothing reaches a real ISP or a real server.
+%s. The key of cloud-demo is registered at the fake project. Two hosts of
+robot-demo are Held: somebody left nbg-backup-01 alone, and meshi installed a
+system on fsn-arm-01 (recorded: its servers and those of cloud-demo answer no
+SSH). What is on the disks was seen on four hosts: fsn-worker-02 has data that
+only a decision disk by disk keeps, nbg-app-01 data that stays when its system
+is replaced, hel-ci-01 an old system only, and those of auction-01 look empty.
+Accounts you add talk to the fakes: a Hetzner Cloud account with the token
+above lists the fake project's servers, a Robot account with the login and
+password above the fake dedicated servers. Nothing reaches a real ISP or a
+real server.
 `, robotURL, RobotLogin, RobotPassword, cloudURL, CloudToken, storageURL, auditLog, syncInterval)
 	logins.printLogins(w)
 	logins.printTakeover(w)

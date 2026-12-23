@@ -240,12 +240,25 @@ function EditAccount({ account, atNewHostKey, onClose }: { account: Account; atN
           <SSHKeyBlock
             account={account}
             canWrite
+            inDialog
             // The public key's one line is cut, not the texts below it.
             className="min-w-0"
-            onNewKey={() =>
-              // The account has a key now: "No key" would take it away.
-              setInsp((f) => (f.keySaved ? f : { ...f, keySaved: true, keyMode: f.keyMode === 'none' ? 'keep' : f.keyMode }))
+            onNewKey={(acct) =>
+              // The account has a key now: "No key" would take it away, and
+              // the box for the ISP shows what is saved for it.
+              setInsp((f) =>
+                f.keySaved
+                  ? f
+                  : {
+                      ...f,
+                      keySaved: true,
+                      keyMode: f.keyMode === 'none' ? 'keep' : f.keyMode,
+                      registerKey: acct.inspection?.registerKey ?? false,
+                    },
+              )
             }
+            // Saving a change must not turn it off again.
+            onKept={() => setInsp((f) => ({ ...f, registerKey: true }))}
           />
           <RadioRow
             name={`${id}-insp`}

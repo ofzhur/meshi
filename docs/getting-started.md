@@ -168,9 +168,10 @@ credential is an API token of that project.
 1. In the Hetzner Cloud Console, open the project, then **Security →
    API tokens**, and generate a token.
 2. Choose the permission. **Read** is enough for this tutorial and for
-   the inventory: listing, refreshes, hardware facts, reverse DNS
-   names. Power operations and reverse DNS changes need **Read &
-   Write**; with a Read token they are refused by Hetzner.
+   the inventory: listing, refreshes, hardware facts, reverse DNS names.
+   Power operations, reverse DNS changes and registering meshi's SSH key
+   in the project need **Read & Write**; with a Read token they are
+   refused by Hetzner.
 3. Copy the token. The Console shows it only once.
 
 ### Add the account
@@ -197,6 +198,11 @@ credential is an API token of that project.
    inspection is on with a key meshi makes, and inspects nothing until
    you ask: the account's card shows the key's public half for the
    servers' `authorized_keys` ([SSH inspection](accounts.md#ssh-inspection)).
+   **Register the key at Hetzner Cloud** is ticked: with a Read & Write
+   token meshi adds the key to the project, and you can choose it when
+   you create a server ([the key at the
+   ISP](accounts.md#the-key-at-the-isp)). With a Read token the card says
+   that meshi cannot; everything else in this tutorial works.
 
 The UI stores the token in a Secret `cloud-main-credentials` and
 creates the `MeshiAccount` `cloud-main` that refers to it, both in the
@@ -578,8 +584,11 @@ $ ssh-keygen -t ed25519 -N '' -C meshi:default/robot-main -f robot-main-key
 
 On the card of `robot-main`, choose **Edit**, turn **SSH inspection**
 on, choose **Paste a private key**, paste the content of
-`robot-main-key` and save. meshi registers the public half at Robot
-when it needs it ([the key at the ISP](accounts.md#the-key-at-the-isp)).
+`robot-main-key` and save. **Register the key at Hetzner Robot** is
+ticked there: meshi registers the public half at Robot at once, and the
+card shows its name, `meshi-default-robot-main-` and 8 digits. From then
+on you can choose the key when you order a server ([the key at the
+ISP](accounts.md#the-key-at-the-isp)).
 [ISP accounts](accounts.md#ssh-inspection) has the other ways to give
 an account a key.
 
@@ -661,8 +670,10 @@ If you only tried meshi:
    one with its new system.
 2. Revoke the credentials at Hetzner: delete the Cloud token in the
    project's **Security → API tokens**, and set a new password for the
-   Robot web service user. After step 11, delete the key
-   `meshi-default-robot-main` in Robot's key management too.
+   Robot web service user. Delete the keys that meshi registered:
+   `meshi-default-cloud-main-...` in the project's **Security → SSH
+   keys** if the token could write, and after step 11
+   `meshi-default-robot-main-...` in Robot's key management.
 3. Uninstall meshi with `helm uninstall meshi -n meshi-system`;
    [installation](install.md) says what stays behind. A kind cluster
    goes with `kind delete cluster --name meshi`.

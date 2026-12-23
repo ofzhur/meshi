@@ -336,8 +336,8 @@ type Account struct {
 	KeysAtISP []KeyAtISP `json:"keysAtISP"`
 }
 
-// KeyAtISP is a public key meshi registered at an account's ISP for a
-// rescue boot; its fingerprints and name, not the key.
+// KeyAtISP is a public key meshi registered at an account's ISP; its
+// fingerprints and name, not the key.
 type KeyAtISP struct {
 	FingerprintMD5 string `json:"fingerprintMD5"`
 	// FingerprintSHA256 is "" for a key that is not the account's.
@@ -356,6 +356,7 @@ type AccountInspection struct {
 	User                 string `json:"user"`
 	Port                 int32  `json:"port"`
 	Auto                 bool   `json:"auto"`
+	RegisterKey          bool   `json:"registerKey"`
 }
 
 // AccountSSH is the public half of an account's SSH key and its
@@ -366,6 +367,16 @@ type AccountSSH struct {
 	FingerprintMD5    string `json:"fingerprintMD5"`
 	Generated         bool   `json:"generated"`
 	Message           string `json:"message"`
+	// AtISP is null while no sync has looked for the key at the ISP, and
+	// with registerKey off.
+	AtISP *SSHKeyAtISP `json:"atISP"`
+}
+
+// SSHKeyAtISP is what the last sync found out about an account's key at the
+// ISP: its name there, and why the look or the registration failed.
+type SSHKeyAtISP struct {
+	Name    string `json:"name"`
+	Message string `json:"message"`
 }
 
 // Defaults of an account's inspection.
@@ -548,7 +559,7 @@ func NewAccount(a *v1alpha1.MeshiAccount, defaultSyncInterval time.Duration) Acc
 	if in := a.Spec.Inspection; in != nil {
 		out.Inspection = &AccountInspection{
 			SSHKeySecret: refName(in.SSHKeyRef), PasswordSet: in.PasswordRef != nil,
-			PasswordToNewHostKey: in.PasswordToNewHostKey, User: in.User, Port: in.Port, Auto: in.Auto,
+			PasswordToNewHostKey: in.PasswordToNewHostKey, User: in.User, Port: in.Port, Auto: in.Auto, RegisterKey: in.RegisterKey,
 		}
 		if out.Inspection.User == "" {
 			out.Inspection.User = defaultInspectionUser
@@ -584,7 +595,16 @@ func statusSSH(a *v1alpha1.MeshiAccount, st *v1alpha1.AccountSSH) *AccountSSH {
 		return nil
 	}
 	d := sshkey.Describe(pub, a.Namespace, a.Name)
-	return &AccountSSH{PublicKey: d.Line, FingerprintSHA256: d.SHA256, FingerprintMD5: d.MD5, Generated: st.Generated}
+	return &AccountSSH{PublicKey: d.Line, FingerprintSHA256: d.SHA256, FingerprintMD5: d.MD5, Generated: st.Generated, AtISP: newSSHKeyAtISP(a)}
+}
+
+// newSSHKeyAtISP is what the account's status says of its key at the ISP;
+// nil with the setting off, whatever an older status says.
+func newSSHKeyAtISP(a *v1alpha1.MeshiAccount) *SSHKeyAtISP {
+	if st := a.Status.SSH; registersKey(a.Spec.Inspection) && st != nil && st.AtISP != nil {
+		return &SSHKeyAtISP{Name: st.AtISP.Name, Message: st.AtISP.Message}
+	}
+	return nil
 }
 
 // staleGeneratedKey says whether pub, the key of a status.ssh that says

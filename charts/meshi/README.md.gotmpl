@@ -99,6 +99,10 @@ exposing the UI and clusterctl.
   server whose host key meshi has not recorded only with
   `inspection.passwordToNewHostKey: true`, which a Hetzner Cloud account
   also needs to acquire hosts through the rescue system.
+  `inspection.registerKey: true` has each sync register the public half
+  of the key at the ISP when it is not there, so that you can choose it
+  when you order a server; without the value the chart leaves the
+  setting alone, which is off until somebody turns it on in the UI.
   `acquisition.enabled: true`
   has each server of the account looked at before its host is
   `Available`: those that are there already when somebody asks for it,

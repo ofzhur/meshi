@@ -90,7 +90,7 @@ var installCode = actionCode{
 		}
 		return rec.cleanup(slices.Contains(op.Started, v1alpha1.StepHold))
 	},
-	ends: &actionEnds{note: installNote, record: endInstall, audit: installAudit, systemGone: oldSystemGone},
+	ends: &actionEnds{note: rescueNote(installNote), record: endInstall, audit: installAudit, systemGone: oldSystemGone},
 }
 
 // installLook is how soon a step that waits for the server looks again;
@@ -231,10 +231,6 @@ type installRecord struct {
 	BackSince *metav1.Time `json:"backSince,omitempty"`
 	Quiet     *stretch     `json:"quiet,omitempty"`
 	Gone      bool         `json:"gone,omitempty"`
-	// Left is how the cleanup left the server (leftRuns and the like), for
-	// the message; "" where nothing is to be said of it, or the cleanup did
-	// not come to it.
-	Left string `json:"left,omitempty"`
 }
 
 // readInstallRecord reads a checkpoint; "" is an empty one.
@@ -343,17 +339,15 @@ func (rec *installRecord) imageMayRun() bool {
 
 // trip is the way through the rescue system of a step with this record.
 func (rec *installRecord) trip(s *stepRun) *rescueTrip {
-	t := &rescueTrip{s: s, rec: &rec.rescueRecord, checkpoint: rec.String, image: rec.imageMayRun}
+	t := &rescueTrip{
+		s: s, rec: &rec.rescueRecord, checkpoint: rec.String, image: rec.imageMayRun,
+		signer: func(ctx context.Context) (ssh.Signer, error) {
+			signer, _, err := rec.key(ctx, s)
+			return signer, err
+		},
+	}
 	if rec.keeps() {
-		t.keep = &keptDisks{
-			knows: rec.knows,
-			port:  rec.Port,
-			signer: func(ctx context.Context) (ssh.Signer, error) {
-				signer, _, err := rec.key(ctx, s)
-				return signer, err
-			},
-			left: func(how string) { rec.Left = how },
-		}
+		t.keep = &keptDisks{knows: rec.knows, port: rec.Port, wrote: rec.mayHaveWritten}
 	}
 	return t
 }
@@ -361,7 +355,11 @@ func (rec *installRecord) trip(s *stepRun) *rescueTrip {
 // keep takes ump's checkpoint into the record, with the facts of the new
 // system cut to its image's version: nothing reads the rest, and a profile
 // may put anything there.
-func (rec *installRecord) keep(cp install.Checkpoint) {
+func (rec *installRecord) keep(cp install.Checkpoint, now time.Time) {
+	if !rec.sawRescue() && cp.HostKeys.Rescue != "" {
+		// ump asks a system what it runs from before it keeps its key
+		rec.Asked, rec.Answered, rec.Own = true, ptrTime(now), nil
+	}
 	if rec.keeps() && cp.Recorded != nil {
 		if folder := asideFolder(cp.Recorded.Facts["aside"]); folder != "" {
 			rec.KeptRoot = cutRunes(folder, 256)
@@ -629,7 +627,7 @@ func (run *installRun) lastLine() string {
 // progress line; while a system that took the shutdown goes down, with what
 // is waited for then, which ump's line does not say.
 func (run *installRun) save(ctx context.Context, cp install.Checkpoint) error {
-	run.rec.keep(cp)
+	run.rec.keep(cp, run.s.r.now())
 	run.rec.noteReset(run.s.r.now())
 	run.rec.noteShutdown(run.s.r.now())
 	line := run.lastLine()
@@ -650,7 +648,7 @@ func (run *installRun) installation(ctx context.Context, p *rescueProvider) *ins
 		Disks: run.decision, Half: run.half,
 		Storage: s.r.Options.Profiles.URL(), RescueVersion: s.r.Options.RescueVersion,
 		Signers:            []ssh.Signer{run.signer},
-		Keys:               []provider.PublicKey{{Name: keyName(s.account), Data: run.pub.Line}},
+		Keys:               []provider.PublicKey{{Name: keyName(s.account, run.pub.MD5), Data: run.pub.Line}},
 		RequireProvedImage: true, DetachedOnly: true,
 		Progress: run.note,
 		Record:   func(ctx context.Context, cp install.Checkpoint) error { return run.save(ctx, cp) },
@@ -839,7 +837,10 @@ func (run *installRun) call(ctx context.Context, step string, call func(context.
 	}
 	in := run.installation(ctx, p)
 	before := run.rec.Rescue.Step
-	entering := step == v1alpha1.StepEnterProviderRescue
+	entering, reset := step == v1alpha1.StepEnterProviderRescue, run.rec.ResetAt != nil
+	if entering && reset {
+		in.Waits.Poll *= 2 // (as rescueTrip.enter)
+	}
 	if run.rec.WaitSince == nil && (step == v1alpha1.StepWaitImage || step == v1alpha1.StepVerify || entering && run.rec.keeps()) {
 		run.rec.WaitSince = ptrTime(run.s.r.now())
 	}
@@ -848,15 +849,26 @@ func (run *installRun) call(ctx context.Context, step string, call func(context.
 		keeper = &lookKeeper{run: run, use: run.use}
 		keeper.into(ctx, in)
 	}
+	if step == v1alpha1.StepLoadImage {
+		in.Dial = run.trip.dial
+	}
 	cp := *run.rec.Rescue
 	err = call(ctx, in, &cp)
-	run.rec.keep(cp)
+	run.rec.keep(cp, run.s.r.now())
 	run.rec.noteReset(run.s.r.now())
 	run.rec.noteShutdown(run.s.r.now())
+	if step == v1alpha1.StepLoadImage && err != nil && run.rec.Answered != nil && !run.trip.showedNoKey(err) {
+		run.trip.answered(ctx, nil)
+	}
 	if entering {
 		run.trip.recordKeys(ctx, run.pub)
 		if err != nil {
 			run.keepDown(ctx)
+		}
+		if err != nil && reset {
+			if out, own := run.trip.ownRuns(ctx, err); own {
+				return out
+			}
 		}
 	}
 	out := run.after(ctx, step, before, err)
@@ -950,7 +962,12 @@ func (run *installRun) after(ctx context.Context, step string, before install.St
 		}
 		rec.WaitSince, rec.Drops = nil, 0
 		return stepNext(next).with(rec.String(), oneLine(err.Error()))
-	case err != nil && (errors.Is(err, install.ErrWaited) || errors.Is(err, install.ErrStillRunning)):
+	case step == v1alpha1.StepLoadImage && errors.Is(err, install.ErrOwnSystem):
+		// the system that a meshi before this one took for the rescue system;
+		// a look brings what it says of itself
+		_, _ = run.trip.look(ctx)
+		return stepFailed(run.trip.recordOwn(ctx, err))
+	case err != nil && (waited(err) || errors.Is(err, install.ErrStillRunning)):
 		if run.waitOver(step) {
 			if step == v1alpha1.StepEnterProviderRescue && rec.keeps() && rec.ResetAt == nil {
 				return stepFailed(notShut(s.host, err))
@@ -961,9 +978,12 @@ func (run *installRun) after(ctx context.Context, step string, before install.St
 			return again(installerLook, nonEmpty(run.lastLine(), "the installer runs"))
 		}
 		return again(installLook, "waiting for the server: "+lastSeen(err).Error())
-	case err != nil && errors.Is(err, install.ErrConnectionLost):
+	case err != nil && (errors.Is(err, install.ErrConnectionLost) || step == v1alpha1.StepLoadImage && errors.Is(err, install.ErrNoAnswer)):
 		if rec.Drops++; rec.Drops > maxDrops {
 			return stepFailed(run.failed(step, err))
+		}
+		if !errors.Is(err, install.ErrConnectionLost) {
+			return again(installLook, "the rescue system did not say what it runs from; meshi asks again")
 		}
 		return again(installLook, "the connection to the server ended; meshi looks again")
 	case err != nil:
@@ -1003,8 +1023,8 @@ func (run *installRun) failed(step string, err error) error {
 	switch {
 	case errors.As(err, &gone):
 		return gone
-	case errors.Is(err, errOtherSystem):
-		return errOtherSystem
+	case step == v1alpha1.StepEnterProviderRescue && waited(err):
+		return run.trip.failed(err)
 	case step == v1alpha1.StepWaitImage && errors.Is(err, install.ErrNoHostKey):
 		return fmt.Errorf("the storage's entry script does not prove its rescue system: publish ump's scripts of v0.11 or newer: %w", quoting(err))
 	case errors.Is(err, install.ErrLookAtServer) && !errors.Is(err, install.ErrWaited):

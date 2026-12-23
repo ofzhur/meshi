@@ -6,6 +6,7 @@ package controller
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -160,11 +161,22 @@ func (s *testSuite) directAccounts(t *testing.T, funcs interceptor.Funcs, record
 		t.Fatal(err)
 	}
 	// The hosts of an account are found with an index of the manager's
-	// cache, which a client without a cache does not have.
+	// cache, which a client without a cache does not have: they are picked
+	// from all of the namespace here.
 	funcs.List = func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 		var o client.ListOptions
 		o.ApplyOptions(opts)
-		return c.List(ctx, list, client.InNamespace(o.Namespace))
+		if err := c.List(ctx, list, client.InNamespace(o.Namespace)); err != nil {
+			return err
+		}
+		hosts, ok := list.(*v1alpha1.MeshiHostList)
+		if !ok || o.FieldSelector == nil {
+			return nil
+		}
+		if account, ok := o.FieldSelector.RequiresExactMatch(IndexHostAccount); ok {
+			hosts.Items = slices.DeleteFunc(hosts.Items, func(h v1alpha1.MeshiHost) bool { return h.Spec.AccountRef.Name != account })
+		}
+		return nil
 	}
 	c := interceptor.NewClient(direct, funcs)
 	opts := Options{Cache: ispclient.New(c, ispclient.Options{})}.withDefaults(nil)

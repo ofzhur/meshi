@@ -340,24 +340,27 @@ crds:
 # -- Accounts to create with the release, for GitOps. Each names a Secret
 # that exists in its namespace: `{name, namespace, type, existingSecret,
 # description, syncInterval, paused, hostLabels, inspection:
-# {existingSecret, existingPasswordSecret, passwordToNewHostKey, user,
-# port, auto}, acquisition: {enabled}, keep}`. `type` is `hetzner-robot`
-# or `hetzner-cloud`; `namespace` defaults to the default namespace;
-# `keep: true` leaves the account (and its hosts) in place when it is
-# removed from this list or the release is uninstalled. `acquisition:
+# {existingSecret, existingPasswordSecret, passwordToNewHostKey, user, port,
+# auto, registerKey}, acquisition: {enabled}, keep}`. `type` is
+# `hetzner-robot` or `hetzner-cloud`; `namespace` defaults to the default
+# namespace; `keep: true` leaves the account (and its hosts) in place when
+# it is removed from this list or the release is uninstalled. `acquisition:
 # {enabled: true}` has the account's hosts acquired before they are
 # Available; without `acquisition` they are not, whatever
 # `acquisition.enabledForNewAccounts` says. `inspection` needs a key Secret
 # (`existingSecret`, key `ssh-privatekey`), a password Secret
-# (`existingPasswordSecret`, key `password`) or both; with both meshi
-# tries the key first. `passwordToNewHostKey: true` lets the password go
-# to a server whose host key no inspection has recorded yet: someone
-# between meshi and the server at that first connection gets the password
+# (`existingPasswordSecret`, key `password`) or both; with both meshi tries
+# the key first. `passwordToNewHostKey: true` lets the password go to a
+# server whose host key no inspection has recorded yet: someone between
+# meshi and the server at that first connection gets the password
 # (docs/security.md). It also trusts the first host key a Hetzner Cloud
 # rescue system shows, which acquiring a host through it needs; no password
-# goes there. Accounts are rendered once the cluster serves the CRDs: on a
-# first install that also installs them, run `helm upgrade` once more
-# (NOTES says so).
+# goes there. `registerKey: true` has each sync register the public half of
+# the account's key at the ISP when it is not there, so that you can choose
+# it when you order a server; without it the chart leaves the setting alone,
+# which is off until somebody turns it on in the UI. Accounts are rendered
+# once the cluster serves the CRDs: on a first install that also installs
+# them, run `helm upgrade` once more (NOTES says so).
 accounts: []
 # - name: robot-main
 #   namespace: default
@@ -371,6 +374,7 @@ accounts: []
 #     user: root
 #     port: 22
 #     auto: false
+#     registerKey: true
 #   acquisition:
 #     enabled: true
 # - name: cloud-main

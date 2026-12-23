@@ -24,7 +24,8 @@ remove every account, host, OS profile and user){{ end }}.{{ else }}not installe
 charts/meshi/files/crds/*.yaml of this version yourself, on an upgrade before the release:
 without the CRD of MeshiHostDisks (mdisks) or MeshiOSProfile (mosp) meshi stops two minutes
 after each start, and with older CRDs the API refuses a host's own price and date and archiving (spec.price, spec.since,
-spec.archive).{{ end }}
+spec.archive), and an account that registers its key at the ISP (spec.inspection.registerKey), as a new account with a
+key does unless you say otherwise.{{ end }}
 
 {{- if and $token $auth.publicURL }}
 {{- $url := trimSuffix "/" $auth.publicURL }}
