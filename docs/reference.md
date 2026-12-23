@@ -226,7 +226,7 @@ and show nothing for a `publicKey` that is not exactly one key.
 | `fingerprintSHA256` | string | `SHA256:...`, as `ssh-keygen -l` shows it. |
 | `fingerprintMD5` | string | The older form (`0f:d0:d5:...`), as Robot's key management shows it. |
 | `generated` | boolean | Whether meshi made the key: `sshKeyRef` names `<name>-ssh`, a Secret the API made, and the account's [ssh-key annotation](#meshizhurkodessh-key) says `generated` with this key's fingerprint. |
-| `message` | string | Why meshi cannot use the key; the other fields are empty then. `secret robot-main-ssh is not there`; `... is one meshi writes for itself (label meshi.zhurko.de/system-secret); an account cannot use it`; `... has no ssh-privatekey`; `the ssh-privatekey of secret robot-main-ssh is protected by a passphrase; meshi needs a key without one`; `... is no private key meshi can read (OpenSSH or PEM; ed25519, ECDSA or RSA)`. When the Secret cannot be read at all (no right, the API server away), `status.ssh` stays as it was. |
+| `message` | string | Why meshi cannot use the key; the other fields are empty then. `secret robot-main-ssh is not there`; `... is one meshi writes for itself (label meshi.zhurko.de/system-secret); an account cannot use it`; `... is the one of a host's own login (label meshi.zhurko.de/host); an account cannot use it`; `... has no ssh-privatekey`; `the ssh-privatekey of secret robot-main-ssh is protected by a passphrase; meshi needs a key without one`; `... is no private key meshi can read (OpenSSH or PEM; ed25519, ECDSA or RSA)`. When the Secret cannot be read at all (no right, the API server away), `status.ssh` stays as it was. |
 
 ### MeshiAccount conditions
 
@@ -237,7 +237,7 @@ and show nothing for a `publicKey` that is not exactly one key.
 | `Ready` | `False` | `UnsupportedType` | the type is not one this version of meshi takes (CRDs newer than the running meshi) |
 | `Ready` | `False` | `SecretNotFound` | the credentials Secret does not exist in the account's namespace |
 | `Ready` | `False` | `SecretUnreadable` | reading the Secret failed, for example because meshi may not read Secrets in the namespace |
-| `Ready` | `False` | `SecretNotAllowed` | the credentials Secret is one meshi writes for itself (it carries the label `meshi.zhurko.de/system-secret`, [below](#labels-and-annotations-of-meshis-own-secrets)); an account never reads such a Secret, and its data is not read |
+| `Ready` | `False` | `SecretNotAllowed` | the credentials Secret is one meshi writes for itself (it carries the label `meshi.zhurko.de/system-secret`, [below](#labels-and-annotations-of-meshis-own-secrets)), or one it made for a host's own login (label `meshi.zhurko.de/host`); an account never uses such a Secret |
 | `Ready` | `False` | `InvalidSecret` | a required key is missing, empty or only whitespace (the message names it), or `url` is not an absolute http or https URL with a host (`url must be an http or https URL (e.g. https://proxy.example:8443)`, `url has no host`, `url is no valid URL`; the value is not repeated) |
 | `Ready` | `False` | `BuildFailed` | ump could not build the provider from the settings |
 | `Synced` | `True` | `Synced` | the last listing went through; the message says how many servers it had |
@@ -414,6 +414,7 @@ rest is the operators' and, in step 2, the provisioning controller's.
 | `price` | [PriceSpec](#pricespec) | | all three fields required | The price you pay for the server, set by hand. It wins over `status.price` in the UI, the API and the summary's monthly cost. meshi never writes it. |
 | `since` | string | | a date, `YYYY-MM-DD`, that exists; at most 10 characters | The day the server came to you, set by hand, from your order or contract. It wins over the date of `status.firstSeen`. meshi never writes it. |
 | `hold` | [HostHold](#hosthold) | | not with `consumerRef` (`a held host cannot be claimed; release it first`) or `archive` (`a held host cannot be archived; release it first`) | Keeps the host as it is: nothing is installed on the server, no cluster claims the host, and meshi neither inspects nor acquires it by itself, until somebody releases it. Phase `Held`. The host controller sets it for the actions `hold` and `install` and removes it for `release`; meshi does neither by itself. See [held hosts](hosts.md#held-hosts-and-release). |
+| `login` | [HostLogin](#hostlogin) | | with `auth: Password` only with a `hostKey` | A login for this one server, which meshi uses instead of the account's SSH settings. The UI and the API ([a login for one server](api.md#a-login-for-one-server)) write it together with its [Secret](#host-login-secret). meshi removes it once an install has taken the server's old system away, and when the host is archived. |
 | `consumerRef` | ObjectReference | | not with `archive` or `hold` | The object that claimed the host for a cluster (a `MeshiMachine`), with `apiVersion`, `kind`, `namespace`, `name`, `uid`, `resourceVersion` and `fieldPath`; replaced as a whole. Set and cleared by step 2's provisioning controller; phase `Claimed`. |
 | `archive` | [HostArchive](#hostarchive) | | not with `consumerRef` (`an archived host cannot be claimed`) or `hold` | Set when a person archives the host: a server you gave up. Phase `Archived`; meshi runs no operations on the host and counts it nowhere. Removing it restores the host. See [archiving a host](hosts.md#archiving-a-host). |
 
@@ -524,6 +525,23 @@ write it yourself (see [holds and kubectl](hosts.md#holds-and-kubectl)).
 | `by` | string | at most 256 characters | Who: the principal's name of the request (`user:alice`, `token:admin`). |
 | `at` | time | | Since when. |
 | `note` | string | at most 256 characters, no control characters | Why, in the words of whoever left the server alone; may be empty. Never a secret: whoever reads the host reads it. |
+
+### HostLogin
+
+`spec.login`: how to log in to the server's own system where that is not
+as the account's `inspection` says ([a server with a login of its
+own](hosts.md#a-server-with-a-login-of-its-own)). It counts as a whole: a field that is
+left out has its default, not the account's value. The password or the
+private key is no field of the host, as everybody who reads the host would
+read it. It is in the Secret [`<host>-login`](#host-login-secret), whose
+name is fixed.
+
+| Field | Type | Default | Validation | Description |
+|---|---|---|---|---|
+| `user` | string | `root` | 1 to 64 characters, no white space, no control characters | The login name. |
+| `port` | integer (int32) | `22` | 1 to 65535 | The SSH port. |
+| `auth` | string | `AccountKey` | `AccountKey`, `Password` or `Key` | What to log in with. `AccountKey`: the account's key, with this user and port. `Password`: a password of this server; the account's key, where there is one, is tried first. `Key`: a private key for this server, and never the account's. |
+| `hostKey` | string | `""` | empty, or `SHA256:` and 43 characters of base64; required with `auth: Password` (`a password needs hostKey: it goes only to a host key that somebody confirmed`) | The SHA256 fingerprint of the server's SSH host key that somebody confirmed for this login; of a host certificate, the certificate's key. The login goes to no server that shows another one. Without it, a login with a key goes to the host key that a login saw before, or else trusts the first one it is shown. |
 
 ### HostArchive
 
@@ -790,7 +808,8 @@ writes it too.
 
 | Field | Type | Description |
 |---|---|---|
-| `hostKey` | string | The SHA256 fingerprint of the SSH host key the first inspection saw (`SHA256:...`; of a host certificate, the certificate's key, so a renewed certificate is the same server). Later inspections refuse a server that answers with another key. It is the key of the server's own system; an `acquire-rescue` tells that system from the rescue system by it, and does not change it. An `install` sets it to the new system's key, which its installer reported (of its keys, the one a login is shown: ECDSA where there is one), or clears it where the installer reported none: the next inspection then trusts the first key it is shown. Hosts recorded before meshi pinned a certificate by its key get one `HostKeyMismatch`; clear the field once ([how](accounts.md#host-keys)). |
+| `hostKey` | string | The SHA256 fingerprint of the SSH host key that the first inspection with the account's login saw (`SHA256:...`; of a host certificate, the certificate's key, so a renewed certificate is the same server). Later inspections refuse a server that answers with another key. It is the key of the server's own system; an `acquire-rescue` tells that system from the rescue system by it, and does not change it. An `install` sets it to the new system's key, which its installer reported (of its keys, the one a login is shown: ECDSA where there is one), or clears it where the installer reported none: the next inspection then trusts the first key it is shown. Hosts recorded before meshi pinned a certificate by its key get one `HostKeyMismatch`; clear the field once ([how](accounts.md#host-keys)). |
+| `loginHostKey` | string | The fingerprint of the SSH host key that the host's own login (`spec.login`) saw last. It is kept apart from `hostKey`: the account's password goes to that key, and never to this one. It goes when an inspection with the account's login goes through, and when an `install` sets or clears `hostKey`. |
 | `lastInspected` | time | When an inspection or an acquisition's login last went through. |
 | `lastError` | string | The error of the last inspection or acquisition's login; empty when it went through. |
 
@@ -834,11 +853,11 @@ what to do.
 | `Described` | `True` | `Described` | a `refresh` read the provider's details; the message says what it read |
 | `Described` | `False` | `DescribeFailed` | the refresh of a host that was never described failed; the message has the error. A later failed refresh leaves the condition `True` and shows only in `status.lastOperation`. |
 | `Inspected` | `True` | `Inspected` | an SSH inspection, or the login of an acquisition, went through; the message sums up the hardware |
-| `Inspected` | `False` | `InspectionFailed` | it failed; the message and `status.inspection.lastError` have the error |
-| `Inspected` | `False` | `HostKeyMismatch` | the server answered with another SSH host key than the recorded one; meshi offered it neither the key nor the password |
-| `Inspected` | `False` | `HostKeyUnknown` | the account has a password only, the host has no recorded host key, and the account's `inspection.passwordToNewHostKey` is off: meshi did not connect |
-| `Inspected` | `False` | `LoginRefused` | the server let meshi in by none of its ways: it refused the key, the password or both, or takes none of them; the message names the ways tried, never the password |
-| `Inspected` | `False` | `SecretNotAllowed` | the account's `inspection.sshKeyRef` or `inspection.passwordRef` names a Secret meshi writes for itself, or `inspection.passwordRef` names a Secret that an account of the namespace uses as its credentials (`credentialsRef`), whose password meshi does not send over SSH; it is not read |
+| `Inspected` | `False` | `InspectionFailed` | it failed; the message and `status.inspection.lastError` have the error. A [Secret of the host's login](#host-login-secret) that is missing, or is for another login, is one |
+| `Inspected` | `False` | `HostKeyMismatch` | the server answered with another SSH host key than the recorded one, or than the one confirmed for the host's own login; meshi offered it neither the key nor the password |
+| `Inspected` | `False` | `HostKeyUnknown` | the host has no login of its own, the account has a password only, the host has no recorded host key, and the account's `inspection.passwordToNewHostKey` is off: meshi did not connect |
+| `Inspected` | `False` | `LoginRefused` | the server let meshi in by none of its ways: it refused the key, the password or both, or takes none of them. Or it let meshi in with the password and wants that changed before it runs anything. The message says which, and names the ways tried, never the password |
+| `Inspected` | `False` | `SecretNotAllowed` | the account's `inspection.sshKeyRef` or `inspection.passwordRef` names a Secret meshi writes for itself, or `inspection.passwordRef` names a Secret that an account of the namespace uses as its credentials (`credentialsRef`), whose password meshi does not send over SSH; or one of them names the Secret of a host's own login. Also when `<host>-login` is one meshi writes for itself |
 | `Acquired` | `True` | `NotRequired` | the account's acquisition is off |
 | `Acquired` | `True` | `Grandfathered` | the host was `Available` when the account's acquisition was turned on; the message adds `ruled out before: ...` when an earlier acquisition ruled it out |
 | `Acquired` | `True` | `Acquired` | an acquisition logged in and no check failed; the message says what could not be checked |
@@ -1648,10 +1667,16 @@ inspection when its product is not in Robot's catalog.
 | Label | Value |
 |---|---|
 | `meshi.zhurko.de/managed-by` | `meshi` |
-| `meshi.zhurko.de/account` | the account's name |
+| `meshi.zhurko.de/account` | the account's name, on the Secrets of an account |
+| `meshi.zhurko.de/host` | the host's name, cut to 63 characters, on the Secret of a host's login |
 
 They mark the credentials, SSH key and SSH password Secrets the API
-(and so the UI) created for an account; see [Secrets](#secrets).
+(and so the UI) created for an account, and the login Secrets it created
+for hosts; see [Secrets](#secrets). An account that names a Secret with
+the `host` label is refused: `422` from the API, and `SecretNotAllowed`
+on the account or the host's `Inspected` condition. A Secret that you made
+for a host's login yourself does not have the label, unless you give it
+one.
 
 ### Labels and annotations of meshi's own Secrets
 
@@ -1664,9 +1689,10 @@ They mark the [sign-in Secrets](#sign-in-secrets) meshi writes for
 itself in its namespace. meshi uses a Secret of one of these names only
 when it carries both, for the right item; a Secret of that name made by
 someone else is neither read nor overwritten. Such a Secret never
-carries the account labels above. An account that names a Secret with
+carries the labels above. An account that names a Secret with
 the `system-secret` label is refused: `422` from the API, and
 `SecretNotAllowed` on the account or the host's `Inspected` condition.
+A host's login does not use one either.
 
 ### Labels of the CRDs
 
@@ -1995,29 +2021,73 @@ stringData:
   password: "<the login password>"
 ```
 
+### Host login Secret
+
+A host whose [`spec.login`](#hostlogin) has the `auth` `Password` or `Key`
+has the password or the private key in the Secret `<host>-login`, in the
+host's namespace (a name beyond 253 characters is cut as a host's
+[name](#names) is). No field can name another Secret. Otherwise whoever
+may change a host could have any Secret of the namespace sent to its
+server.
+
+| Key | Holds |
+|---|---|
+| `password` | with `auth: Password`, the password; one line break at its end is dropped |
+| `ssh-privatekey` | with `auth: Key`, the private key, in OpenSSH or PEM form and without a passphrase |
+| `login` | which login the Secret is for: `auth`, `user`, `port` and `hostKey` with one space between them, the last one only where the login has it |
+
+meshi uses the Secret only while `login` says what `spec.login` says, with
+its defaults written out. So whoever may change the host, but not its
+Secret, cannot have the password sent to another user, port or host key.
+The API writes both. With kubectl you write both
+([how](hosts.md#setting-the-login-with-kubectl)), and a Secret that you
+made is never changed or deleted by meshi:
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: robot-main-2345678-login
+  namespace: default
+type: Opaque
+stringData:
+  login: "Password root 22 SHA256:pFYxIHsPxiuI6Mr1Jv8yD1aZbGQ5vYk7mCq0nLxWt2E"
+  password: "<the login password>"
+```
+
 ### Secrets the API creates
 
 When an account is created or changed through the API or the UI with
 the credentials, the key or the password themselves, or with inspection
-and no key (meshi makes one), the API creates the Secrets:
+and no key (meshi makes one), or a host gets a [login of its
+own](api.md#a-login-for-one-server) with a password or a key, the API
+creates the Secrets:
 
 | Secret | Type | Holds |
 |---|---|---|
 | `<account>-credentials` | `Opaque` | the credentials |
 | `<account>-ssh` | `kubernetes.io/ssh-auth` | the SSH private key: one you sent, or an Ed25519 key meshi made, in OpenSSH form, with the comment `meshi:<namespace>/<account>` |
 | `<account>-ssh-password` | `kubernetes.io/basic-auth` | the SSH password, under `password` |
+| `<host>-login` | `Opaque` | the password or the private key of the host's login, and under `login` which login it is for ([above](#host-login-secret)) |
 
 All are labeled as [above](#labels-of-secrets-the-api-creates) and
-owned by the account. Changing the credentials through the API
-replaces the settings it sends in `<account>-credentials` and keeps a
-`url` set there with kubectl; a new key or password replaces the data
-of `<account>-ssh` or `<account>-ssh-password`, and so does a new key
+owned by the account, `<host>-login` by the host. Changing the
+credentials through the API replaces the settings it sends in
+`<account>-credentials` and keeps a `url` set there with kubectl; a new
+key or password replaces the data of `<account>-ssh` or
+`<account>-ssh-password`, and so does a new key
 (`POST /api/v1/accounts/<namespace>/<name>/ssh-key`). Removing or moving the
 inspection settings, the key or the password deletes `<account>-ssh`
 or `<account>-ssh-password`, the Secrets the API made, and never the
 credentials Secret, even when the inspection named it. An account that
 names an existing Secret instead keeps it as it is, and the API refuses
 to write over a Secret of those names that it did not make (`409`).
+
+A new login of a host replaces all the data of `<host>-login`. The Secret
+goes with the login: when somebody removes it or sets one with the
+account's key, when the host is archived, and after an install that
+removed the login. Where the API does not get to it, the host controller
+deletes it, at the latest when meshi starts.
 
 ### Sign-in Secrets
 
@@ -2046,7 +2116,8 @@ the `system-secret` label.
 | `MeshiHost` | its `MeshiAccount` | yes, with `blockOwnerDeletion` | deletes the host |
 | archived `MeshiHost` | none | | leaves it |
 | `MeshiHostDisks` | its `MeshiHost` | yes, with `blockOwnerDeletion` | deletes it |
-| Secret the API created | the `MeshiAccount` | no | deletes the Secret |
+| Secret the API created for an account | the `MeshiAccount` | no | deletes the Secret |
+| `<host>-login` the API created | the `MeshiHost` | no | deletes the Secret |
 | Secret you created | none | | leaves it |
 | `meshi-auth-users-<uid>`, `meshi-auth-resets-<uid>` | the `MeshiUser` | no | deletes the Secret |
 | `meshi-auth-keyring`, `meshi-auth-bootstrap` | none | | |
@@ -2199,7 +2270,7 @@ or not. Where meshi runs on Kubernetes, a command refuses and prints the
 | `meshi user reset-password NAME --reason WHY` | gives a local user a new one-time password and prints it, ends the user's sessions, and a lockout too ([resets](authentication.md#resets)). With `--reset-mfa` it also removes TOTP and the recovery codes | always |
 | `meshi user enable NAME` | lets a disabled or inactive user sign in again ([user states](authentication.md#user-states)) | |
 | `meshi secret set NAME KEY` | writes a value from the standard input, of at most 1 MiB, into a Secret of meshi's own namespace, for the `clientSecretRef` of an [identity provider](authentication.md#identity-providers). One line break at the end does not count. meshi uses it within 5 minutes. meshi's own Secrets and those of accounts are refused | when the key has another value |
-| `meshi host forget-key NAMESPACE/NAME` | removes a server's recorded SSH host key, after it has said which one it is; the next login records the key that it finds ([host keys](accounts.md#host-keys)). Refused while an operation on the host runs or waits | always |
+| `meshi host forget-key NAMESPACE/NAME` | removes a server's recorded SSH host key, after it has said which one it is, and the one that the server's own login saw; the next login records the key that it finds ([host keys](accounts.md#host-keys)). Refused while an operation on the host runs or waits, and while the [server's own login](#hostlogin) names a host key: set that login again | always |
 | `meshi keyring rotate` | makes new session keys and ends every session ([rotating the keyring](authentication.md#rotating-the-keyring)) | always |
 | `meshi database backup FILE` | writes a copy of the database to a new file, as it is at that moment, with mode `0600`. The key and the tokens are not in it: it says which key it needs and where they are. While a `rotate-key` is under way it waits for the end, 10 seconds at most. It ends with 1, with the backup written, when the key file does not have the key ([back up and restore](install.md#back-up-and-restore)) | |
 | `meshi database restore FILE` | puts a backup in the place of the database, after it has checked the backup, its version and the key file. Only while meshi is stopped. The database until then is kept as `<database>.before-<time>`, and so is a write-ahead log that lies there without its database | when there is a database |
@@ -2240,7 +2311,7 @@ shows a line and says what is never recorded.
 | `requestID` | the request's ID, 16 hexadecimal digits; error pages show it as the reference |
 | `target` | `kind` (`MeshiUser`, `MeshiRoleBinding`, `MeshiSession`, `MeshiAccount`, `MeshiHost`, `MeshiOSProfile`, `Secret`, `Provider`, `Token`, `Database`), `namespace`, `name` |
 | `reason` | a code, or the reason a person gave; for a command without one, its name, such as `meshi token rotate` |
-| `details` | more facts, never a secret: `method`, `provider`, `count`, a binding before and after; for `api.write`, a host action's `action`, `force` and `params`, a cancel's `id` and `action`, and an account's `sshKey` (`set`, `generated`, `replaced`, `rotated`, `removed`) and `password` (`set`, `replaced`, `removed`) and `account`; for `operation.*`, the operation's `action`, `operationID`, `requestedBy`, `force`, `params`, `message`, and `step` and `cleanup` for several steps |
+| `details` | more facts, never a secret: `method`, `provider`, `count`, a binding before and after; for `api.write`, a host action's `action`, `force` and `params`, a cancel's `id` and `action`, and an account's `sshKey` (`set`, `generated`, `replaced`, `rotated`, `removed`) and `password` (`set`, `replaced`, `removed`) and `account`, and a host's `login` (`set`, `replaced`, `removed`), `loginAuth`, `loginUser`, `loginPort` and `hostKey`; for `operation.*`, the operation's `action`, `operationID`, `requestedBy`, `force`, `params`, `message`, and `step` and `cleanup` for several steps, and `login` (`removed`) where the host's own login was removed as the operation ended |
 
 Events that meshi's controllers record (`operation.*`) and those of
 commands have no address as `source` and no `requestID`.
@@ -2290,7 +2361,7 @@ commands have no address as `source` and no `requestID`.
 | `bootstrap.used` | it was used |
 | `bootstrap.expired` | it expired unused |
 | `access.denied` | a `403`, and a `404` for a namespace the caller cannot read, with permission, namespace and path; CSRF refusals at most 10 per address and minute, then a count |
-| `api.write` | a write to accounts, hosts and OS profiles, done or not: method, path, target, status. An allowed check of a profile (`?dryRun=true`) writes nothing and leaves none, and a profile's event never holds its YAML. An archive's `reason` is the reason the person gave; a refused one has the error code. For a host action, its `action`, `force` and `params` in `details`. For an account's inspection, `sshKey` (`set`, `generated`, `replaced`, `removed`) and `password` (`set`, `replaced`, `removed`) in `details`, never a value; for its acquisition, `acquisition` (`on`, `off`); and `account` (its namespace and name) when it is created with inspection settings. A new key (`POST .../ssh-key`) records `sshKey: rotated` when it replaced the key in `<name>-ssh`, else `sshKey: generated`. |
+| `api.write` | a write to accounts, hosts and OS profiles, done or not: method, path, target, status. An allowed check of a profile (`?dryRun=true`) writes nothing and leaves none, and a profile's event never holds its YAML. An archive's `reason` is the reason the person gave; a refused one has the error code. For a host action, its `action`, `force` and `params` in `details`. For a host's own login, what the request does to it (`login`: `set`, `replaced`, `removed`), and for one that is set `loginAuth`, `loginUser`, `loginPort` and `hostKey` (a fingerprint), never the password or the key. For an account's inspection, `sshKey` (`set`, `generated`, `replaced`, `removed`) and `password` (`set`, `replaced`, `removed`) in `details`, never a value; for its acquisition, `acquisition` (`on`, `off`); and `account` (its namespace and name) when it is created with inspection settings. A new key (`POST .../ssh-key`) records `sshKey: rotated` when it replaced the key in `<name>-ssh`, else `sshKey: generated`. |
 | `disks.decided` | a person saved a decision about a server's disks through the API, or a release with `disks=free` wrote one (the actor `meshi:host-controller`, with `operationID` and `requestedBy` in `details`); `details` has `way`, `allow`, `source`, `free`, `hash`, how many things are lost (`lost`), how much they hold (`lostUsed`, bytes) and up to 20 of their names (`lostNames`, then `and 14 more`); never a folder's name, never the note |
 | `disks.decision-removed` | a person took a decision back through the API, or a release with `disks=ask` did (as above); `details` as for `disks.decided`, of the decision taken back |
 | `api.read` | a read, with `audit.reads: true` only |
@@ -2298,7 +2369,7 @@ commands have no address as `source` and no `requestID`.
 | `operation.failed` | an operation failed, was refused or was interrupted; for meshi's own requests, only the first of failures that repeat |
 | `operation.cancelled` | an operation was cancelled, or a waiting request withdrawn |
 | `secret.set` | `meshi secret set` wrote a value into a Secret; `details` has the `key`, and as `change` what it did, never the value |
-| `host.key.forgotten` | `meshi host forget-key` removed a host's recorded SSH host key; `details.hostKey` is its fingerprint |
+| `host.key.forgotten` | `meshi host forget-key` removed a host's recorded SSH host keys; `details.hostKey` is the fingerprint of the one that the account's login recorded, `details.loginHostKey` of the one that the host's own login saw, each where there was one |
 | `database.key.rotated` | `meshi database rotate-key` made a new key for the secrets in the database; key IDs only |
 | `database.restored` | `meshi database restore` put a backup in the place of the database; `details` has `from`, and as `kept` the file with the database until then |
 
@@ -2312,7 +2383,10 @@ cleanup named steps it does not have, or too many) or `unknown action`
 (the action no longer runs in steps, as after a downgrade). An `install`
 that reached the decision about the disks adds `decision` (its hash),
 `way`, and how many things it loses (`lost`) and how much they hold
-(`lostUsed`, bytes).
+(`lostUsed`, bytes). An `install` that removed the host's own login adds
+`login`: `removed`. Where meshi was stopped right after it removed the
+login, the event does not say so. The login of a host that somebody
+archived with kubectl goes without an audit event; meshi's log says it.
 
 ## Metrics
 
@@ -2379,7 +2453,7 @@ Every error of the API is `{"error": {"code", "message"}}`, with
 | `csrf_header_missing` | 403 | a change without a bearer token and without `X-Meshi-CSRF: 1` |
 | `not_found` | 404 | no such object, or one in a namespace the caller cannot read; a sign-in route while sessions are off |
 | `method_not_allowed` | 405 | a known path, another method; `Allow` names the methods it takes |
-| `conflict` | 409 | already exists, a stale `resourceVersion`, a configuration binding, an operation request that is not done, a claimed or a held host (or, for a release, one that is not held), an archived host (or, for a restore, one that is not archived), a paused or missing account, a Secret that is not meshi's, an expired TOTP set-up |
+| `conflict` | 409 | already exists, a stale `resourceVersion`, a configuration binding, an operation request that is not done, a claimed or a held host (or, for a release, one that is not held), an archived host (or, for a restore, one that is not archived), a host whose account does not list its server any more, a paused or missing account, a Secret that is not meshi's, an expired TOTP set-up |
 | `last_user_admin` | 409 | the change would leave no enabled user with `access.manage` |
 | `misdirected_host` | 421 | a `Host` meshi does not answer (`--allowed-hosts`) |
 | `invalid` | 422 | validation; the message names the field |
@@ -2388,7 +2462,7 @@ Every error of the API is `{"error": {"code", "message"}}`, with
 | `too_many_failures` | 429 | the throttle of the client address or of the user name; `Retry-After` |
 | `too_many_streams` | 429 | an event stream cap (10 per session, 50 per token role or address, 500 per replica); `Retry-After: 30` |
 | `internal` | 500 | anything else; meshi's log has the details under the request's ID |
-| `unavailable` | 503 | the event stream is not served on this server; ump's storage could not be read for a published OS profile; with `--database`, the database does not answer or cannot store anything, such as with a full disk |
+| `unavailable` | 503 | the event stream is not served on this server; ump's storage could not be read for a published OS profile; with `--database`, the database does not answer or cannot store anything, such as with a full disk; more plans for disks, or more host keys being read, at once than the replica takes (`Retry-After: 1`) |
 | `auth_unavailable` | 503 | the keyring or the secret store cannot be read for now, or a session made a moment ago on another replica cannot be read yet, or more password checks run at once than the replica takes (`Retry-After: 2`); `Retry-After`. The session stays |
 
 ### Session end reasons

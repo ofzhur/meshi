@@ -5,7 +5,8 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
-import type { DisksSummary, HostDetail } from '../../api/types';
+import type { DisksSummary, HostDetail, Permission, Session } from '../../api/types';
+import { newHostKeyLabel } from '../../lib/rescue';
 import { looked, NO_DECISION, ONE_STEP } from '../../test/fixtures';
 import { createMockState, mutations, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { renderApp } from '../../test/render';
@@ -37,6 +38,17 @@ async function openPanel(state: MockState, opts: Parameters<typeof renderApp>[0]
   const panel = await screen.findByTestId('disks-panel');
   return { ...r, panel: within(panel), element: panel };
 }
+
+/** A session that holds exactly these permissions in the namespace default. */
+const holding = (...permissions: Permission[]) =>
+  http.get('*/api/v1/session', () =>
+    HttpResponse.json<Session>({
+      principal: { name: 'token:op', kind: 'Token', method: 'token', mfa: false, authTime: null },
+      session: null,
+      permissions: { default: ['inventory.read', ...permissions] },
+      roles: [],
+    }),
+  );
 
 const bars = (el: HTMLElement) =>
   within(el)
@@ -291,6 +303,19 @@ describe('looking at the disks', () => {
     expect(panel.getByRole('button', { name: RESCUE })).toBeDisabled();
   });
 
+  it.each([
+    ['who may write the account what to turn on', 'accounts.write', 'turn on'],
+    ['others that an admin can', 'hosts.install', 'an admin can turn on'],
+  ] as const)('tells %s where Hetzner Cloud reports no host key for its rescue system', async (_, permission, words) => {
+    const state = createMockState();
+    state.accounts.find((a) => a.name === 'robot-main')!.type = 'hetzner-cloud';
+    const { panel } = await openPanel(state, { overrides: [holding('hosts.operate', 'hosts.update', permission)] });
+    await waitFor(() => expect(panel.getByRole('button', { name: RESCUE })).toBeDisabled());
+    expect(
+      panel.getByText(`Hetzner Cloud reports no host key for its rescue system: ${words} "${newHostKeyLabel(false)}" in the account's SSH settings`, { exact: false }),
+    ).toBeInTheDocument();
+  });
+
   it('keeps what the look before found beside why the last one failed', async () => {
     const state = lookedState();
     hostOf(state).disks!.reason = 'the server gave no answer within 1m0s';
@@ -321,17 +346,7 @@ describe('looking at the disks', () => {
     viewer.unmount();
 
     const operator = failedState('no');
-    const { panel } = await openPanel(operator, {
-      overrides: [
-        http.get('*/api/v1/session', () =>
-          HttpResponse.json({
-            principal: { name: 'op', displayName: 'op', method: 'token' },
-            session: null,
-            permissions: { default: ['inventory.read', 'hosts.operate'] },
-          }),
-        ),
-      ],
-    });
+    const { panel } = await openPanel(operator, { overrides: [holding('hosts.operate')] });
     expect(await panel.findByRole('button', { name: 'Look at the disks' })).toBeEnabled();
     expect(panel.queryByRole('button', { name: RESCUE })).not.toBeInTheDocument();
   });

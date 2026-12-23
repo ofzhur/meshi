@@ -198,7 +198,9 @@ test('a test sign-in at a provider shows the result and signs nobody in', async 
   await expect(adminPage).toHaveURL(/\/admin\/identity-providers\/google$/);
 
   const popupPromise = adminPage.waitForEvent('popup');
-  await adminPage.getByRole('link', { name: 'Test sign-in' }).click();
+  // The list has such a link for each provider ("Details and test sign-in of
+  // …") and may still show when the address has changed.
+  await adminPage.getByRole('link', { name: 'Test sign-in', exact: true }).click();
   const popup = await popupPromise;
   await popup.getByRole('button', { name: 'carol', exact: true }).click();
   await popup.waitForURL((u) => u.origin === AUTH_URL && u.pathname === '/admin/identity-providers/google');

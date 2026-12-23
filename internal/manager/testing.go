@@ -12,10 +12,11 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/local/password"
 )
 
-// Testing are settings for tests of other packages that run meshi's
-// manager in their own process, as internal/authtest runs several
-// replicas against one envtest. meshi's flags never set them, and
-// cmd/meshi and hack/devserver leave them at their zero values.
+// Testing are settings for programs that run meshi's manager in their own
+// process: tests of other packages, as internal/authtest runs several
+// replicas against one envtest, and hack/devserver, whose fake servers are
+// behind its Dial. meshi's flags never set them, and cmd/meshi leaves them
+// at their zero values.
 type Testing struct {
 	// SkipNameValidation lets several managers run in one process:
 	// controller-runtime allows each controller name once per process.
@@ -26,8 +27,8 @@ type Testing struct {
 	// PasswordHash are the parameters of local users' password hashes;
 	// the zero value is the default (Argon2id, m=19456 KiB, t=2, p=1).
 	PasswordHash password.Options
-	// Dial opens the host controller's connections to the servers; nil is
-	// a net.Dialer.
+	// Dial opens the connections to the servers: the host controller's
+	// logins, and the API's reading of a host key. nil is a net.Dialer.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 

@@ -22,7 +22,7 @@ the API group `infrastructure.cluster.x-k8s.io`, version `v1alpha1`:
 | Kind | Short name | One per | Created by | Holds |
 |---|---|---|---|---|
 | `MeshiAccount` | `macct` | ISP account | you: kubectl, GitOps, the UI or the API | the provider type, the credentials Secret's name, the sync interval, labels for its hosts, SSH inspection settings, whether its hosts are acquired before they are Available |
-| `MeshiHost` | `mhost` | server of an account | meshi's sync worker | what the provider says of the server, its hardware, its phase, its last operation; your labels, maintenance flag, description, price and date |
+| `MeshiHost` | `mhost` | server of an account | meshi's sync worker | what the provider says of the server, its hardware, its phase, its last operation; your labels, maintenance flag, description, price and date, and a login of the server's own, where it has one |
 | `MeshiHostDisks` | `mdisks` | host whose disks meshi looked at | meshi's host controller | what is on the server's disks, as the last look that went through saw it |
 | `MeshiOSProfile` | `mosp` | OS profile of your own | you: the UI, the API, kubectl or GitOps | what a server becomes when its system is installed, as one ump profile in YAML; whether ump takes it |
 
@@ -319,7 +319,8 @@ compute it from the object when they answer, so right after you change
 An account can have meshi look at each server before its host is
 `Available`: that is the account's acquisition, `spec.acquisition`.
 With it on, meshi logs in to each new host over SSH, with the
-account's inspection settings, reads its hardware and what its disks
+account's inspection settings or with [a login of the server's
+own](hosts.md#a-server-with-a-login-of-its-own), reads its hardware and what its disks
 say of their health, and compares what it found with what the provider
 says the server has. The host is `Available` once no check failed, or
 once a person accepted it as it is, and its disks look empty or a person
@@ -509,15 +510,15 @@ The rules:
   its cleanup; Cancel stops it.
 - **Checks.** The host's account must exist, except for `hold` and
   `release`; a power action on a `Claimed` host needs `force`;
-  `inspect` and `acquire` need inspection settings on the account and an
-  IPv4 address on the host; `accept` needs a host that waits for its
-  acquisition, failed it or is ruled out; `acquire-rescue` needs a host
-  that is listed, not claimed and not left alone, whatever `force` says,
-  an IPv4 address, the account's SSH key, on Hetzner Cloud its
-  `passwordToNewHostKey`, and the host's name to confirm; `install`
-  needs the same, the parameters `profile` and `hostname`, a profile
-  meshi can install on the server, and a decision about the disks that
-  lets it, or disks that look empty; `hold` needs a
+  `inspect` and `acquire` need inspection settings on the account, or a
+  login of the server's own, and an IPv4 address on the host; `accept`
+  needs a host that waits for its acquisition, failed it or is ruled
+  out; `acquire-rescue` needs a host that is listed, not claimed and not
+  left alone, whatever `force` says, an IPv4 address, the account's SSH
+  key, on Hetzner Cloud its `passwordToNewHostKey`, and the host's name
+  to confirm; `install` needs the same, the parameters `profile` and
+  `hostname`, a profile meshi can install on the server, and a decision
+  about the disks that lets it, or disks that look empty; `hold` needs a
   host that is neither claimed nor held and has no other operation under
   way, `release` a held one; `refresh` needs the provider's `describe`
   capability, the power actions its `power` capability, `acquire-rescue`
@@ -560,7 +561,8 @@ request waiting:
   host that waits for its acquisition, or whose last one failed more
   than an hour ago, and that is listed, on, has an IPv4 address and has
   had its details read, is neither claimed, held nor in maintenance, and
-  that the account's SSH settings can reach. It runs read-only commands,
+  that meshi has something to log in to with: a login of the server's
+  own, or SSH settings of the account that fit it. It runs read-only commands,
   and looks at [what is on the disks](#what-is-on-the-disks), as each
   `inspect` does.
   The accounts take turns. Within an account, the hosts that wait for
@@ -588,7 +590,7 @@ when they were collected, and their source:
 |---|---|---|---|
 | `catalog` | the provider's product catalog | `hetzner-robot` | the CPU model and cores, the memory, a disk per drive with size and type, the architecture (`arm64` for the RX line, else `amd64`), the product's description lines |
 | `api` | the provider's API | `hetzner-cloud` | the server type's vCPUs and their type (`shared`, `dedicated`), the memory, the architecture, the local disk (NVMe, at the size of the server's primary disk); Hetzner names no CPU model |
-| `ssh` | an SSH inspection or an [acquisition](#acquisition) of the server | any account with inspection settings | the architecture, the CPU model, cores and threads, the memory installed, every disk with its kernel name, size, type, model, serial, World Wide Name and firmware revision, the physical network interfaces with MAC address and link speed, the DMI facts (the system's maker, model, serial number and UUID, the board's and the BIOS's; the serials and the UUID only when logged in as root), and whether the server booted by UEFI or BIOS |
+| `ssh` | an SSH inspection or an [acquisition](#acquisition) of the server | any account with inspection settings, any host with a login of its own | the architecture, the CPU model, cores and threads, the memory installed, every disk with its kernel name, size, type, model, serial, World Wide Name and firmware revision, the physical network interfaces with MAC address and link speed, the DMI facts (the system's maker, model, serial number and UUID, the board's and the BIOS's; the serials and the UUID only when logged in as root), and whether the server booted by UEFI or BIOS |
 
 The sources rank `ssh` over `api` over `catalog`. A `refresh` never
 replaces facts of a higher source; an inspection or an acquisition
@@ -737,19 +739,22 @@ both: at every sync the account's value replaces the host's.
 - The Secrets the API or the UI created for an account
   (`<account>-credentials`, `<account>-ssh`, `<account>-ssh-password`, labeled
   `meshi.zhurko.de/managed-by: meshi` and `meshi.zhurko.de/account`)
-  are owned by the account and go with it. Secrets you created
-  yourself stay.
+  are owned by the account and go with it. The one with the password or
+  the key of a [server's own
+  login](hosts.md#a-server-with-a-login-of-its-own) (`<host>-login`) is
+  owned by the host and goes with that. Secrets you created yourself
+  stay.
 - Nothing changes at the ISP: the servers keep running, the
   credentials stay valid. To stop syncing for a while without losing
   the inventory, pause the account instead.
 - Deleting a single host removes it from the inventory, nothing more.
   If its account still lists the server, the next sync creates the
   host again, as a new object: `Pending`, without your labels,
-  description, maintenance flag and hold, its last operation and its
-  recorded SSH host key. The API and the UI refuse to delete a host
-  while it is claimed or held, or while an operation of several steps is
-  under way on it or requested (`409`); kubectl does not check. See
-  [hosts](hosts.md#removing-a-host).
+  description, maintenance flag and hold, a login of the server's own,
+  its last operation and its recorded SSH host keys. The API and the UI
+  refuse to delete a host while it is claimed or held, or while an
+  operation of several steps is under way on it or requested (`409`);
+  kubectl does not check. See [hosts](hosts.md#removing-a-host).
 - meshi puts no finalizers on its objects in step 1; deleting an
   account or a host is not held up by meshi.
 
@@ -787,7 +792,9 @@ both: at every sync the account's value replaces the host's.
   allows the first one. A recorded key is only as trustworthy as the
   first login that recorded it, one with the account's key included, and
   meshi sends the password to the address and key in the host's status
-  ([security](security.md#ssh-inspection)). An `acquire-rescue`
+  ([security](security.md#ssh-inspection)). The password of a server's
+  own login goes only to a host key that a person confirmed for it. An
+  `acquire-rescue`
   interrupts what runs on the server, and writes nothing on its disks
   either. To see what is on them it starts arrays and volumes read-only
   and mounts file systems read-only there, and takes all of it back.
@@ -824,9 +831,10 @@ both: at every sync the account's value replaces the host's.
   lets the account's key in, and takes none off
   ([SSH inspection](accounts.md#1-generate-a-key)).
 - **Touch what is yours.** Your labels, descriptions and maintenance
-  flags, and Secrets you created, are left as they are. The one
-  exception is a label whose key the account's `hostLabels` also sets:
-  the account's value wins.
+  flags, and Secrets you created, are left as they are. There are two
+  exceptions: a label whose key the account's `hostLabels` also sets,
+  where the account's value wins, and a server's own login, which goes
+  with the system it was for ([below](#what-meshi-does-by-itself-and-when)).
 
 ### What meshi does by itself, and when
 
@@ -898,6 +906,12 @@ both: at every sync the account's value replaces the host's.
   whose data a person decided to keep stays `Pending` through that. Nothing on
   the server changes. After an install that went through, meshi takes
   away the decision it used.
+- **Remove a server's own login that is of no use any more.** After an
+  install that took the server's old system away, and when somebody
+  archives the host, meshi removes the login that somebody gave the
+  server, and the password or key that it keeps for it. A Secret that you
+  made yourself stays ([when meshi removes the
+  login](hosts.md#when-meshi-removes-the-login)).
 
 The three requests it makes by itself, with the look at the disks that
 belongs to two of them, and its reading of ump's storage, change

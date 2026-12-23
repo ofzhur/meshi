@@ -284,7 +284,7 @@ func permissionNames() []string {
 
 func TestOpenAPISchemas(t *testing.T) {
 	doc, raw := loadOpenAPI(t)
-	for _, name := range []string{"Host", "HostDetail", "Hardware", "Disk", "HostDMI", "HostBMC", "Account", "AccountSSH", "KeyAtISP", "AccountCreate", "AccountPatch", "HostPatch", "PriceInput", "Price", "HostArchive", "HostHold", "HistoryEntry", "ArchiveRequest", "Action", "SetRDNSParams", "AcceptParams", "InstallParams", "HoldParams", "HostInstall", "HostAcquisition", "AcquisitionRecord", "AccountAcquisition", "AcquisitionInput", "PTRRecord", "OSProfile", "OSProfileValid", "OSProfileList", "OSProfileCreate", "OSProfilePatch", "OSProfileCatalogue", "PublishedProfile", "PublishedProfileFile", "Operation", "Summary", "HostCounts", "Info", "InfoAuth", "PrincipalInfo", "ProviderType", "Error"} {
+	for _, name := range []string{"Host", "HostDetail", "Hardware", "Disk", "HostDMI", "HostBMC", "Account", "AccountSSH", "KeyAtISP", "AccountCreate", "AccountPatch", "HostPatch", "PriceInput", "Price", "HostArchive", "HostHold", "HostLogin", "HostLoginInput", "HostKeyRequest", "HostKeyAnswer", "HistoryEntry", "ArchiveRequest", "Action", "SetRDNSParams", "AcceptParams", "InstallParams", "HoldParams", "HostInstall", "HostAcquisition", "AcquisitionRecord", "AccountAcquisition", "AcquisitionInput", "PTRRecord", "OSProfile", "OSProfileValid", "OSProfileList", "OSProfileCreate", "OSProfilePatch", "OSProfileCatalogue", "PublishedProfile", "PublishedProfileFile", "Operation", "Summary", "HostCounts", "Info", "InfoAuth", "PrincipalInfo", "ProviderType", "Error"} {
 		if doc.Components.Schemas[name] == nil {
 			t.Errorf("schema %s is missing", name)
 		}
@@ -377,9 +377,11 @@ func TestOpenAPISchemas(t *testing.T) {
 	if props, got := schemaProperties(t, raw, "AccountSSH"), jsonFields(t, AccountSSH{}); !slices.Equal(sorted(props), sorted(got)) {
 		t.Errorf("schema AccountSSH names %v, the API sends %v", props, got)
 	}
-	// So are a host's hold and installs, and a host's and an account's
-	// acquisition.
+	// So are a host's hold, login and installs, and a host's and an
+	// account's acquisition.
 	for name, v := range map[string]any{
+		"HostLogin":           HostLogin{},
+		"HostKeyAnswer":       HostKeyAnswer{},
 		"HostHold":            HostHold{},
 		"HostInstall":         HostInstall{},
 		"HostAcquisition":     HostAcquisition{},
@@ -434,6 +436,9 @@ func TestOpenAPISchemas(t *testing.T) {
 	if got := enumOf(t, raw, "components", "schemas", "HostAcquisition", "properties", "state"); !slices.Equal(sorted(got), sorted(states)) {
 		t.Errorf("openapi.yaml names the acquisition states %v, the API %v", got, states)
 	}
+	if got := enumOf(t, raw, "components", "schemas", "HostLoginAuth"); !slices.Equal(got, loginAuths) {
+		t.Errorf("openapi.yaml names the kinds of login %v, the API takes %v", got, loginAuths)
+	}
 	if got := enumOf(t, raw, "components", "schemas", "ActionName"); !slices.Equal(got, v1alpha1.Actions) {
 		t.Errorf("openapi.yaml names the actions %v, the API takes %v", got, v1alpha1.Actions)
 	}
@@ -465,6 +470,8 @@ func TestOpenAPISchemas(t *testing.T) {
 		"OSProfilePatch":  osProfilePatch{},
 		"DiskWish":        DiskWish{},
 		"DiskWishKeep":    DiskWishKeep{},
+		"HostLoginInput":  loginRequest{},
+		"HostKeyRequest":  hostKeyRequest{},
 
 		"AcquisitionInput": acquisitionInput{},
 	} {

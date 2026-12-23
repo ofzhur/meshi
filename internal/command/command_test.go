@@ -459,6 +459,55 @@ func TestHostForgetKey(t *testing.T) {
 				t.Errorf("the host's inspection is %+v", i)
 			}
 		})
+
+		// a host with a login of its own: that one's key goes as well, but
+		// not while the login names a key
+		const seen, confirmed = "SHA256:5fQ0000000000000000000000000000000000000000", "SHA256:6fQ0000000000000000000000000000000000000000"
+		spec := func(login *v1alpha1.HostLogin) {
+			t.Helper()
+			s.store(func(c client.Client) {
+				var h v1alpha1.MeshiHost
+				if err := c.Get(t.Context(), at, &h); err != nil {
+					t.Fatal(err)
+				}
+				h.Spec.Login = login
+				if err := c.Update(t.Context(), &h); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+		inspection := func(hostKey, loginHostKey string) {
+			t.Helper()
+			change(func(h *v1alpha1.MeshiHost) {
+				h.Status.Inspection.HostKey, h.Status.Inspection.LoginHostKey = hostKey, loginHostKey
+			})
+		}
+		expect := func(hostKey, loginHostKey string) {
+			t.Helper()
+			s.store(func(c client.Client) {
+				var h v1alpha1.MeshiHost
+				if err := c.Get(t.Context(), at, &h); err != nil {
+					t.Fatal(err)
+				}
+				if i := h.Status.Inspection; i == nil || i.HostKey != hostKey || i.LoginHostKey != loginHostKey || !i.LastInspected.Equal(&now) {
+					t.Errorf("the host's inspection is %+v", i)
+				}
+			})
+		}
+		inspection(key, seen)
+		spec(&v1alpha1.HostLogin{Auth: v1alpha1.LoginPassword, HostKey: confirmed})
+		forget(1, "", `the login of default/robot-main-2345678 names its host key: set the login again with the new key, or remove it`, at.String(), "--yes")
+		expect(key, seen)
+		spec(&v1alpha1.HostLogin{User: "debian"})
+		both := regexp.QuoteMeta(seen + " and " + key)
+		forget(1, "", `With --yes, meshi forgets the SSH host keys `+both+` of default/robot-main-2345678`, at.String())
+		forget(0, `meshi has forgotten the SSH host keys `+both+` of default/robot-main-2345678\.\n.*`,
+			`"event":"host.key.forgotten","outcome":"success",`+byWhom+`.*"hostKey":"`+regexp.QuoteMeta(key)+`","loginHostKey":"`+regexp.QuoteMeta(seen)+`"`, at.String(), "--yes")
+		expect("", "")
+		inspection("", seen)
+		forget(0, `meshi has forgotten the SSH host key `+regexp.QuoteMeta(seen)+` of default/robot-main-2345678\.\n.*`,
+			`"event":"host.key.forgotten","outcome":"success",`+byWhom+`.*"loginHostKey":"`+regexp.QuoteMeta(seen)+`"`, at.String(), "--yes")
+		expect("", "")
 		forget(1, "", `^meshi host forget-key: there is no host default/nowhere\n$`, "default/nowhere")
 		forget(2, "", `names no host`, "robot-main-2345678")
 	})

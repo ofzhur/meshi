@@ -219,8 +219,9 @@ paths:
         there), never the private half, and the answer never holds the
         password. A Secret of one of those names that is there is 409. Refused with 422: an
         `existingSecret` or `inspection.existingSecret` that names a Secret
-        meshi writes for itself (label `meshi.zhurko.de/system-secret`),
-        and, while sign-in sessions are on, an account in meshi's own
+        meshi writes for itself (label `meshi.zhurko.de/system-secret`) or
+        the one it made for a host's own login (label
+        `meshi.zhurko.de/host`), and, while sign-in sessions are on, an account in meshi's own
         namespace.
 
         `acquisition` left out takes the server's default for new accounts
@@ -300,7 +301,8 @@ paths:
         records `sshKey` as `set`, `generated`, `replaced` or `removed` and
         `password` as `set`, `replaced` or `removed`,
         never a value. An `inspection.existingSecret` that names a Secret
-        meshi writes for itself is refused with 422. A Secret of those
+        meshi writes for itself or made for a host's own login is refused
+        with 422. A Secret of those
         names (or the credentials Secret) that the API did not make is
         409, checked before the request writes any Secret, so a 409
         changes nothing. A new `password` for an account whose
@@ -871,6 +873,198 @@ paths:
           $ref: "#/components/responses/Invalid"
         "500":
           $ref: "#/components/responses/Internal"
+  /api/v1/hosts/{namespace}/{name}/login/host-key:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Name"
+    post:
+      operationId: readHostKey
+      tags: [hosts]
+      summary: Read the host key a host's server shows.
+      description: |
+        For a person who sets a login of the host's own: a password goes
+        only to a host key that somebody confirmed. meshi connects to the
+        host's own IPv4 address on `port`, and to nothing else, lets the
+        server show its key and ends the connection before SSH sends a user
+        name, a key or a password. It changes nothing and is no write for
+        the audit log.
+
+        A server that shows no key is no error: `hostKey` is "" and
+        `problem` says why, in meshi's words: 'the host has no IPv4
+        address', 'nothing answered on port 22 within 10 seconds', 'the
+        server refuses connections on port 22', 'what answers on port 22 did
+        not show an SSH host key'.
+
+        The key is what the server shows at this moment. Somebody between
+        meshi and the server could show one of their own: compare it with
+        the one in the server's console.
+
+        Refused with 409 on an archived host and on one that its account
+        does not list any more (`Missing`): the address may be another
+        server's by now. At most 4 keys are read at once in a process; a
+        request that finds no place within 5 seconds is a 503.
+      x-meshi-permission: hosts.update
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostKeyRequest"
+      responses:
+        "200":
+          description: The key the server shows, or why it shows none.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostKeyAnswer"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          description: Too many host keys are being read at once (code unavailable).
+          headers:
+            Retry-After:
+              $ref: "#/components/headers/RetryAfter"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/hosts/{namespace}/{name}/login:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Name"
+    put:
+      operationId: setHostLogin
+      tags: [hosts]
+      summary: Set how meshi logs in to one host.
+      description: |
+        Sets a login of the host's own (`spec.login`), or replaces the whole
+        of it: what the body leaves out has its default, and nothing of the
+        login before stays. meshi then logs in to this server with it, and
+        the account's SSH settings do not count. The password or the private
+        key goes into the Secret `<host>-login` and into nothing else; no
+        answer has it. It comes with every request: there is no way to keep
+        the one before. It starts nothing: ask for `acquire` or `inspect`
+        afterwards.
+
+        `auth` `Password` needs `password` and `hostKey`: the password goes
+        to that host key only, whatever the account's
+        `passwordToNewHostKey` says. Sending the host key is the consent to
+        it; `POST .../login/host-key` reads the one the server shows. `Key`
+        needs `sshPrivateKey`. `AccountKey` is the account's key with this
+        user and port, and takes neither. For both of these `hostKey` is
+        optional: without one, meshi trusts the key it saw before, or else
+        the first one.
+
+        Refused before anything is written. With 422, naming every field
+        that is wrong: a wrong `user`, `port`, `auth` or `hostKey`, a
+        credential that is missing or does not belong to `auth`, a private
+        key that meshi cannot read, and `AccountKey` where the account has
+        no key ("auth: the host's login uses the account's key, and the
+        account has none"). With 409 on an archived host ('worker-07 is
+        archived: restore it first'), on one its account does not list any
+        more ('worker-07 is not listed by its account any more, and its
+        address may be another server's by now'), while an operation is
+        requested or under way ('worker-07 has inspect, asked for by bob;
+        wait for it'), and when somebody made the Secret by hand ('the
+        Secret robot-main-2345678-login was not made by meshi: change it
+        there, or delete it'). Claimed and held hosts and those in
+        maintenance take it.
+
+        The host is written first and the Secret right after. When another
+        request sets or removes the login at the same time, the answer may
+        be a 409 ('the login of worker-07 changed meanwhile; ask again');
+        when the Secret cannot be written, it is a 500 ('the login of
+        worker-07 is stored, its password is not: ask again'). meshi sends
+        nothing to the server that was not given for the login the host
+        has: where only the password is a new one, the one before stays in
+        use. The same request again sets the login. Written with field
+        validation Strict: a MeshiHost CRD older than meshi is a 500 that
+        names it.
+
+        The `api.write` audit event has the details `login` (`set` or
+        `replaced`), `loginAuth`, `loginUser`, `loginPort` and `hostKey`.
+      x-meshi-permission: hosts.update
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostLoginInput"
+      responses:
+        "200":
+          description: The host with its login.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostDetail"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        "500":
+          $ref: "#/components/responses/Internal"
+    delete:
+      operationId: removeHostLogin
+      tags: [hosts]
+      summary: Remove a host's own login.
+      description: |
+        Removes `spec.login` and the Secret that meshi made for it: meshi
+        logs in with the account's SSH settings again. A Secret that
+        somebody made by hand stays. A host without a login of its own is
+        answered as it is. Refused with 409 while an operation is requested
+        or under way on a host that has one; a host its account does not
+        list any more takes it. The `api.write` audit event has the detail
+        `login` `removed`.
+      x-meshi-permission: hosts.update
+      security:
+        - bearer: []
+        - session: []
+          csrf: []
+      responses:
+        "200":
+          description: The host without a login of its own.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/Internal"
   /api/v1/hosts/{namespace}/{name}/actions:
     parameters:
       - $ref: "#/components/parameters/Namespace"
@@ -928,7 +1122,10 @@ paths:
         archived host, when the account is paused, for `accept` unless
         the host's acquisition is `waiting`, `failed` or `ruledOut` ('<host>
         needs no accept: ...'), and for `acquire-rescue` of a host the
-        account does not list (`Missing`); with 422 for `inspect` and `acquire` when the account has no inspection,
+        account does not list (`Missing`); with 422 for `inspect` and `acquire` when meshi has nothing to log in
+        with ('action: acquire needs something to log in with: the account
+        has no inspection settings (a key or a password for SSH), and the
+        host has no login of its own'),
         for `acquire-rescue` when the account has no SSH key, when it is of
         Hetzner Cloud and its `inspection.passwordToNewHostKey` is off, and
         when the host has no IPv4 address,
@@ -1058,13 +1255,15 @@ paths:
         (`archivedBy`, the caller's principal), when, and the host's
         effective price and date at this moment, and removes the account's
         owner reference in the same write, so that the archived host
-        outlives its account. The host's phase becomes `Archived`: it leaves
-        the hosts list, the capacity, the monthly cost and the host counts;
-        the sync keeps recording what the listing says of it, and meshi runs
-        no operations on it. A host the ISP still lists (a cancelled Robot
-        server) may be archived. The reason goes into the `api.write` audit
-        event. The body may be left out, or be empty whatever the
-        Content-Type says.
+        outlives its account. A login of the host's own (`spec.login`) goes
+        in that write too, and after it the Secret that meshi made for that
+        login: a restored host needs a new one. The host's phase becomes
+        `Archived`: it leaves the hosts list, the capacity, the monthly cost
+        and the host counts; the sync keeps recording what the listing says
+        of it, and meshi runs no operations on it. A host the ISP still
+        lists (a cancelled Robot server) may be archived. The reason goes
+        into the `api.write` audit event. The body may be left out, or be
+        empty whatever the Content-Type says.
 
         Refused with 409 when the host is archived already, is claimed or
         held, has an operation request that is not done yet, or cleans up after
@@ -4982,7 +5181,7 @@ components:
         message:
           type: string
           description: Why; what a host that waits is waiting for.
-          example: "the account has no SSH settings: give it a key or a password, or accept the host"
+          example: "the account has no SSH settings: give it a key or a password, enter this server's own login, or accept the host"
     AcquisitionRecord:
       type: object
       required: [expected, result, message, operationID, via, by, at, checks, acquiredAt, failedAt, grandfatheredAt, override]
@@ -5199,16 +5398,128 @@ components:
       properties:
         hostKey:
           type: string
-          description: SHA256 fingerprint of the host key the first inspection saw.
+          description: |
+            SHA256 fingerprint of the host key that the server must show at a
+            login: with a login of the host's own the one somebody confirmed
+            for it, else the one that login saw last, else the one that the
+            account's login recorded; without one that last one alone.
         lastInspected:
           $ref: "#/components/schemas/NullableTime"
         lastError:
           type: string
+    HostLogin:
+      type: object
+      required: [auth, user, port, hostKey]
+      description: |
+        A login of the host's own (`spec.login`): it counts for this server
+        in place of the account's SSH settings, as a whole. The password or
+        the private key is never in an answer.
+      properties:
+        auth:
+          $ref: "#/components/schemas/HostLoginAuth"
+        user:
+          type: string
+          example: root
+        port:
+          type: integer
+          example: 22
+        hostKey:
+          type: string
+          description: The SHA256 fingerprint of the host key somebody confirmed for the login; "" for none.
+          example: SHA256:pFYxIHsPxiuI6Mr1Jv8yD1aZbGQ5vYk7mCq0nLxWt2E
+    HostLoginAuth:
+      type: string
+      description: |
+        `AccountKey`: the account's key, with this user and port.
+        `Password`: a password of this server's; the account's key, when it
+        has one, is tried first. `Key`: a private key for this server, and
+        not the account's.
+      enum: [AccountKey, Password, Key]
+    HostLoginInput:
+      type: object
+      additionalProperties: false
+      description: |
+        The whole of a login of the host's own. An empty text counts as left
+        out.
+      properties:
+        auth:
+          default: AccountKey
+          allOf:
+            - $ref: "#/components/schemas/HostLoginAuth"
+        user:
+          type: string
+          default: root
+          maxLength: 64
+          description: 1 to 64 characters without white space and control characters.
+        port:
+          type: integer
+          default: 22
+          minimum: 0
+          maximum: 65535
+          description: 0 is 22.
+        password:
+          type: string
+          maxLength: 1024
+          description: |
+            For `Password` only, and required there: at most 1024 bytes,
+            without control characters. One that must be changed at the first
+            login does not work. Never returned.
+        sshPrivateKey:
+          type: string
+          description: For `Key` only, and required there; a private key without a passphrase, OpenSSH or PEM. Never returned.
+        hostKey:
+          type: string
+          pattern: "^(SHA256:[A-Za-z0-9+/]{43})?$"
+          description: The SHA256 fingerprint of the server's host key that a person confirmed. Required for `Password`.
+      example:
+        auth: Password
+        user: root
+        port: 22
+        password: <the server's password>
+        hostKey: SHA256:pFYxIHsPxiuI6Mr1Jv8yD1aZbGQ5vYk7mCq0nLxWt2E
+    HostKeyRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        port:
+          type: integer
+          default: 22
+          minimum: 0
+          maximum: 65535
+          description: 0 is 22.
+    HostKeyAnswer:
+      type: object
+      required: [address, port, hostKey, keyType, known, problem]
+      properties:
+        address:
+          type: string
+          description: The host's IPv4 address; "" when it has none.
+          example: 203.0.113.7
+        port:
+          type: integer
+          example: 22
+        hostKey:
+          type: string
+          description: The SHA256 fingerprint of the key the server shows; "" when none could be read.
+          example: SHA256:pFYxIHsPxiuI6Mr1Jv8yD1aZbGQ5vYk7mCq0nLxWt2E
+        keyType:
+          type: string
+          description: The key's type; "" when none could be read.
+          example: ecdsa-sha2-nistp256
+        known:
+          type: string
+          description: |
+            The fingerprint meshi knows the server by: the one somebody
+            confirmed for the host's login, else the one that login saw
+            last, else the one the account's login recorded. "" for none.
+        problem:
+          type: string
+          description: Why no key could be read; "" when one was.
     HostDetail:
       allOf:
         - $ref: "#/components/schemas/Host"
         - type: object
-          required: [details, reverseDNS, inspection, accountCapabilities, inspectionConfigured, acquisitionRecord, accountExists, history, installs]
+          required: [details, reverseDNS, inspection, login, accountCapabilities, inspectionConfigured, acquisitionRecord, accountExists, history, installs]
           properties:
             details:
               type: array
@@ -5229,6 +5540,11 @@ components:
               oneOf:
                 - $ref: "#/components/schemas/Inspection"
                 - type: "null"
+            login:
+              description: null when meshi logs in with the account's SSH settings.
+              oneOf:
+                - $ref: "#/components/schemas/HostLogin"
+                - type: "null"
             accountCapabilities:
               type: array
               items:
@@ -5236,6 +5552,10 @@ components:
               example: [inventory, describe, power, rescue, rename, rdns, hardware]
             inspectionConfigured:
               type: boolean
+              description: |
+                Whether meshi has something to log in to the server with: a
+                login of the host's own, or the account's key or password. Not
+                for a login with the account's key where the account has none.
             acquisitionRecord:
               description: The record of the host's acquisitions; null before there is one.
               oneOf:

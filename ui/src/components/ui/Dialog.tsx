@@ -20,6 +20,13 @@ export interface DialogProps {
   busy?: boolean;
   /** Wraps the body and footer in a form with this submit handler. */
   onSubmit?: () => void;
+  /**
+   * What scrolls on a screen too low for the dialog: the body, with the
+   * buttons in sight all the time, or the whole of it. The latter is for
+   * buttons that agree to what stands above them: the way to them leads
+   * past it.
+   */
+  scrolls?: 'body' | 'whole';
   className?: string;
 }
 
@@ -36,6 +43,7 @@ export function Dialog({
   size = 'md',
   busy = false,
   onSubmit,
+  scrolls = 'body',
   className,
 }: DialogProps) {
   if (!open) return null;
@@ -48,6 +56,7 @@ export function Dialog({
       size={size}
       busy={busy}
       onSubmit={onSubmit}
+      scrolls={scrolls}
       className={className}
     >
       {children}
@@ -64,8 +73,10 @@ function DialogInner({
   size = 'md',
   busy,
   onSubmit,
+  scrolls,
   className,
 }: Omit<DialogProps, 'open'>) {
+  const whole = scrolls === 'whole';
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const descId = useId();
@@ -100,7 +111,7 @@ function DialogInner({
 
   const body = (
     <>
-      <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-4">
+      <div className="flex shrink-0 items-start justify-between gap-4 border-b border-border px-5 py-4">
         <div className="min-w-0">
           <h2 id={titleId} className="text-base font-semibold text-fg">
             {title}
@@ -120,9 +131,9 @@ function DialogInner({
           icon={<X className="size-4" />}
         />
       </div>
-      {children && <div className="max-h-[70vh] overflow-y-auto px-5 py-4">{children}</div>}
+      {children && <div className={cn('px-5 py-4', !whole && 'max-h-[70vh] min-h-0 overflow-y-auto')}>{children}</div>}
       {footer && (
-        <div className="flex flex-wrap items-center justify-end gap-2 rounded-b-xl border-t border-border bg-surface-2/60 px-5 py-3">
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 rounded-b-xl border-t border-border bg-surface-2/60 px-5 py-3">
           {footer}
         </div>
       )}
@@ -141,10 +152,17 @@ function DialogInner({
       }}
       className={cn('animate-slide-up outline-none', SIZES[size])}
     >
-      <div className={cn('rounded-xl border border-border bg-surface text-fg shadow-2xl', className)}>
+      <div
+        className={cn(
+          'max-h-[calc(100dvh-2rem)] rounded-xl border border-border bg-surface text-fg shadow-2xl',
+          whole ? 'overflow-y-auto' : 'flex flex-col',
+          className,
+        )}
+      >
         {onSubmit ? (
           <form
             noValidate
+            className={whole ? undefined : 'flex min-h-0 flex-col'}
             onSubmit={(e) => {
               e.preventDefault();
               onSubmit();

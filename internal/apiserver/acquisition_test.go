@@ -295,7 +295,7 @@ func TestAcquisitionActions(t *testing.T) {
 		{"acquire, off", "s-alice", robotAccount(withKey), robotHost("1"), acquire, http.StatusAccepted, ""},
 		{"acquire, claimed", "s-alice", robotAccount(withKey), robotHost("1", func(h *v1alpha1.MeshiHost) { h.Spec.ConsumerRef = &corev1.ObjectReference{Name: "m"} }), acquire, http.StatusAccepted, ""},
 		{"acquire, archived", "s-alice", robotAccount(withKey), robotHost("1", archived("spare")), acquire, http.StatusConflict, "archived"},
-		{"acquire, no SSH settings", "s-alice", robotAccount(acquiring(true)), robotHost("1", waiting), acquire, http.StatusUnprocessableEntity, "acquire needs inspection settings (a key or a password for SSH) on meshiaccount default/robot-main"},
+		{"acquire, no SSH settings", "s-alice", robotAccount(acquiring(true)), robotHost("1", waiting), acquire, http.StatusUnprocessableEntity, "acquire needs something to log in with: the account has no inspection settings (a key or a password for SSH), and the host has no login of its own"},
 		{"acquire, viewer", "s-carol", robotAccount(withKey), robotHost("1", waiting), acquire, http.StatusForbidden, ""},
 
 		{"accept, waiting", "s-alice", robotAccount(acquiring(true)), robotHost("1", waiting), note("  spare parts  "), http.StatusAccepted, ""},

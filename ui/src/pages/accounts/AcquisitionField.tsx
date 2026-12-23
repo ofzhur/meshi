@@ -41,7 +41,7 @@ export function AcquisitionField({
         <p id={`${id}-help`} className="text-xs text-muted" data-testid="acquisition-help">
           meshi logs in to each new host by itself, whatever Inspect automatically says, and makes it Available only once it
           passes the checks. Hosts that are Available when you turn this on stay Available; the others wait.
-          {checked && !hasSSH && ' Without SSH settings meshi cannot log in. Hosts wait until someone accepts them.'}
+          {checked && !hasSSH && ' Without SSH settings meshi cannot log in. Hosts wait until someone accepts them, or enters a login for each on its page.'}
           {!checked && wasOn && ' Turned off, the hosts that wait become Available, also those that failed or are ruled out. The records stay.'}
         </p>
         {error && (

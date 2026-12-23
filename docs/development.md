@@ -114,25 +114,27 @@ directory, as [`--database`](install.md#without-kubernetes) runs it, the
 fake Hetzner Robot and Cloud APIs of `internal/fakehetzner` with made-up
 servers, and a small copy of ump's storage of OS profiles
 (`internal/osprofile/osprofiletest`). It needs no cluster and no
-envtest. It seeds two accounts in the namespace `default`, `robot-demo`
-and `cloud-demo`, syncing every minute, leaves one server of
-`robot-demo` alone once it is listed (`nbg-backup-01`, so that there is a
-`Held` host to look at), records [an install](hosts.md#installing-an-operating-system)
-that went through on another (`fsn-arm-01`: held after the install, with
-its Installs panel and the offer to point its reverse DNS to the new
-system), writes what recorded looks found [on the
+envtest. It seeds three accounts in the namespace `default`,
+`robot-demo`, `cloud-demo` and `existing-demo` (whose servers have
+[logins of their own](#servers-with-a-login-of-their-own)), syncing every
+minute, leaves one server of `robot-demo` alone once it is listed
+(`nbg-backup-01`, so that there is a `Held` host to look at), records [an
+install](hosts.md#installing-an-operating-system) that went through on
+another (`fsn-arm-01`: held after the install, with its Installs panel
+and the offer to point its reverse DNS to the new system), writes what recorded looks found [on the
 disks](hosts.md#what-is-on-the-disks) of four others (`fsn-worker-02`
 has data that only a decision disk by disk keeps, `nbg-app-01` data that
 [stays when its system is replaced](hosts.md#keeping-the-data),
 `hel-ci-01` an old system only, and those of `auction-01` look empty; the
-fake servers take no SSH logins), and prints the admin and viewer tokens
+servers of `robot-demo` and `cloud-demo` take no SSH logins), and prints
+the admin and viewer tokens
 (`dev-admin-token-for-local-development-only`,
 `dev-viewer-token-for-local-development-only`), a `curl` command that
 lists the hosts, and the fakes' URLs and credentials. Accounts you add
 in the UI talk to the fakes: a Hetzner Cloud account with the fake's
 token (`e2e-cloud-token`) lists the fake project's servers, one with any
 other token fails its sync as a wrong token does. Nothing reaches a real
-ISP or ump's storage.
+ISP, a real server or ump's storage.
 
 For `kubectl`, run it on Kubernetes:
 
@@ -144,12 +146,12 @@ starts a Kubernetes API server and etcd from envtest (no cluster, no
 kubelet) in place of the database, and prints a kubeconfig for `kubectl
 get macct,mhost,mdisks,mosp`. It needs envtest's binaries in
 `KUBEBUILDER_ASSETS` or `bin/k8s/<version>`, which `make` downloads.
-envtest runs no garbage collector, so the dev server deletes the hosts
-and Secrets of a deleted account itself, as a cluster would; a database
-does it by itself. On the database you look at objects through the API,
-and change them in the UI, through the API or with meshi's
-[commands](install.md#commands), which work on the dev server too, with
-the path of the database that it prints:
+envtest runs no garbage collector, so the dev server deletes what belongs
+to a deleted account or host itself, as a cluster would (hosts, Secrets
+and what was seen on the disks); a database does it by itself. On the
+database you look at objects through the API, and change them in the UI,
+through the API or with meshi's [commands](install.md#commands), which
+work on the dev server too, with the path of the database that it prints:
 
 ```console
 $ bin/meshi user list --database sqlite:<its database>
@@ -173,13 +175,42 @@ it and removes its temporary directory, the database included.
 
 The dev server embeds `ui/dist` as it was when it was compiled: build
 the UI first for the UI as it is now, or work on the UI with Vite's dev
-server (next section). SSH inspections and acquisitions cannot run there
-(the fakes' addresses are documentation addresses that nothing answers
-on). The hosts of an account you add in the UI therefore stay `Pending`:
-their acquisition fails, until you accept them or turn the account's
-acquisition off. An acquisition through the rescue system waits 15
-minutes for a server that never answers: cancel it. The seeded accounts
-have acquisition off.
+server ([Working on the UI](#working-on-the-ui)). SSH inspections and acquisitions run
+there only on the servers of `existing-demo`. The addresses of all fake
+servers are documentation addresses: the dev server connects meshi to the
+SSH servers behind those of `existing-demo` and to nothing else, so any
+other address fails at once. The hosts of an account you add in the UI
+therefore stay `Pending`: their acquisition fails, until you accept them
+or turn the account's acquisition off. An acquisition through the rescue system waits
+15 minutes for a server that never answers: cancel it. `robot-demo` and
+`cloud-demo` have acquisition off.
+
+### Servers with a login of their own
+
+The account `existing-demo` is there to try [a server's own
+login](hosts.md#a-server-with-a-login-of-its-own). Its acquisition is on
+and it has no SSH settings, so its two hosts wait until you press **Enter
+login…** on their pages. The passwords are the same in every run:
+
+| Server | User | Port | Password | Afterwards |
+|---|---|---|---|---|
+| `old-web-01` | `root` | 22 | `Juniper-harvest-2026` | acquired; it waits for a decision about its disks, which have an old system |
+| `old-git-01` | `admin` | 2222 | `Walnut-compass-2026` | acquired and `Available`; `admin` is not root, so nobody sees what is on the disks |
+
+- On the port 22 of `old-git-01` its Git service answers, with a host key
+  of its own, and lets nobody in: change the port in the dialog, and it
+  shows the other key.
+- Both also take a private key, for a login with **Private key**. The dev
+  server writes it to `existing-servers.key` in its temporary directory.
+- The host keys and the private key are new in each run. The banner prints
+  the fingerprints and the path, and the logins too.
+- To start over with a host, delete it from the inventory: the next sync
+  brings it back without a login.
+- They are SSH servers of the tests (`internal/inspect/inspecttest`) on
+  free ports of 127.0.0.1. They answer an inspection with recordings, and
+  run no command.
+- A meshi that you run yourself (`--no-meshi`) does not reach them: only
+  the dev server's own does.
 
 ### Sign-in in the dev stack
 
@@ -380,12 +411,14 @@ $ make envtest
 $ KUBEBUILDER_ASSETS=$PWD/bin/k8s/1.34.1 go test ./internal/controller/ -run TestRobotAccountSync -v
 ```
 
-Without `KUBEBUILDER_ASSETS` the suites on envtest are skipped, and with
-`-short` those on either store. The store's own tests
-(`internal/sqlstore`, and its contract on SQLite) need no envtest and run
-with `-short` too, except what starts a second process: the crash test,
-and a part of the test of the lock. A value that names no store fails
-the suites.
+With neither variable set the suites that need a store are skipped, and
+with `-short` they are on either store. With `MESHI_TEST_STORE=envtest`,
+as `make test-envtest` sets it, they fail without `KUBEBUILDER_ASSETS`,
+so that a run without tests does not pass for a good one. The store's own
+tests (`internal/sqlstore`, and its contract on SQLite) need no envtest
+and run with `-short` too, except what starts a second process: the crash
+test, and a part of the test of the lock. A value that names no store
+fails the suites.
 
 The suites write the database's errors to standard error, with their
 causes, which the answers to requests leave out.
@@ -474,18 +507,19 @@ packages` and `make dist` run:
 
 CI is kept small, because every run costs minutes.
 
-`.github/workflows/ci.yml` runs on pull requests, in two jobs. Check:
-gofmt, `go vet`, the generated files (`make generate` must change
-nothing: run it after you change the types or their markers, and commit
-what it writes), the Go tests on envtest and on SQLite (`make
-test-envtest`, `make test-sqlite`; `internal/authtest`, on both, and
-`TestChartValueSets` are checked not to be skipped), the UI (`npm ci`,
-lint, type-check, tests, build), `make build`, and the
-chart with Helm 4 (`make chart-check`, the chart's README up to date,
-`make release-manifests` validated with kubeconform). Each group of
-checks runs even when an earlier one failed, so one run reports every
-failure. The second job, Packages, builds the deb and rpm packages and
-tests them on Debian 13, with the service. The workflow does not run:
+`.github/workflows/ci.yml` runs on pull requests, in jobs that run side
+by side:
+
+| Job | What |
+|---|---|
+| Check | gofmt, `go vet`, the generated files (`make generate` must change nothing: run it after you change the types or their markers, and commit what it writes), `TestChartValueSets`, which needs helm, the UI (`npm ci`, lint, type-check, tests, build), `make build`, and the chart with Helm 4 (`make chart-check`, the chart's README up to date, `make release-manifests` validated with kubeconform) |
+| Go tests (envtest) | `make test-envtest`: all Go tests, with Helm 4 for `TestChartValueSets` |
+| Go tests (sqlite) | `make test-sqlite`: those that need a store, on SQLite |
+| Packages | the deb and rpm packages, built, and tested on Debian 13 with the service |
+
+In Check each group of checks runs even when an earlier one failed, so
+one run reports every failure. The Go tests take longest, about a quarter
+of an hour on each store. The workflow does not run:
 
 - for a draft pull request; it runs once the draft is marked ready, so
   open one as a draft while you still push to it;
@@ -494,15 +528,15 @@ tests them on Debian 13, with the service. The workflow does not run:
   which `make chart-docs` writes, still runs it);
 - on pushes to `main`. Each pull request was checked against `main` as
   it was at its last push, so two that pass alone can still break `main`
-  together; the next pull request's Check, or the full checks run on
-  `main` after a series of merges, shows it.
+  together; the next pull request's checks, or the full checks run on
+  `main` after a series of merges, show it.
 
-`.github/workflows/full.yml`, the full checks, runs the first job and the
-rest:
+`.github/workflows/full.yml`, the full checks, runs these jobs, with the
+packages on every distribution, and the rest:
 
 | Job | What |
 |---|---|
-| CI | the job Check above |
+| CI | the jobs Check and Go tests above |
 | Helm (v3.22.2) | `make chart-check` and the clusterctl components with Helm 3 |
 | Fuzz | each fuzz target for 30 seconds; failing inputs kept |
 | Install into kind | `make kind-test` |
@@ -530,7 +564,7 @@ first.
 The caches of Go modules and builds and of npm packages that a run on
 `main` saves serve every pull request; those a pull request saves serve
 only that pull request. Running the full checks on `main` now and then,
-after a dependency update for example, keeps CI's job fast.
+after a dependency update for example, keeps CI fast.
 
 Every job has a timeout (5 to 45 minutes), so that a job that hangs does
 not run for GitHub's default of six hours. Actions are pinned to commit

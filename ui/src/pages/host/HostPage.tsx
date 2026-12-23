@@ -20,6 +20,7 @@ import { heldRefusal } from '../../lib/hold';
 import { hostTitle, showsObjectName } from '../../lib/host';
 import { hostsListPath, useMultiNamespace, useNamespace, withNamespace } from '../../lib/namespace';
 import { ACTION_LABEL, ACTION_PERMISSION, stepsActive } from '../../lib/status';
+import { objectKey } from '../../lib/util';
 import { AcquisitionPanel } from './AcquisitionPanel';
 import { ArchivedBanner, ArchivePanel } from './ArchivePanels';
 import { DisksDecision } from './DisksDecision';
@@ -83,7 +84,8 @@ export function HostPage() {
           </div>
         </div>
       )}
-      <HostView host={query.data} />
+      {/* Of another host everything is new: a dialog left open would go on there with what was typed for this one. */}
+      <HostView key={objectKey(query.data)} host={query.data} />
     </>
   );
 }
@@ -189,7 +191,13 @@ function HostView({ host }: { host: HostDetail }) {
             </p>
           </div>
           {canOperate && !archived && (
-            <HostActions host={host} canUpdate={canUpdate} canForce={can('hosts.force', host.namespace)} canInstall={canInstall} />
+            <HostActions
+              host={host}
+              canUpdate={canUpdate}
+              canForce={can('hosts.force', host.namespace)}
+              canInstall={canInstall}
+              canWriteAccount={can('accounts.write', host.namespace)}
+            />
           )}
         </div>
         {host.lastOperation && (
@@ -238,7 +246,7 @@ function HostView({ host }: { host: HostDetail }) {
             saving={patch.isPending}
             onSave={(labels) => patch.mutateAsync({ host, patch: { labels } })}
           />
-          <InspectionPanel host={host} />
+          <InspectionPanel host={host} canOperate={canOperate} canUpdate={canUpdate} />
           <TimesPanel host={host} canUpdate={canUpdate} />
           {canUpdate && !archived && <ArchivePanel host={host} onArchived={() => setFocusAfter('banner')} />}
           {canDelete && <DeleteHostPanel host={host} />}

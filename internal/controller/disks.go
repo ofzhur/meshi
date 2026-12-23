@@ -266,20 +266,23 @@ func quiet(err error) error {
 }
 
 // lookInRescue looks at the disks from the rescue system that the step
-// logged in to, and keeps what it found, as keepLook does. What is left of
-// the step's time is the look's, but for storeAllowance.
+// logged in to, and keeps what it found, as keepLook does. A server may hold
+// the account's password and the one of its own login, whichever of them
+// meshi uses: an answer that holds either is not kept, and without knowing both
+// there is no look. What is left of the step's time is the look's, but for
+// storeAllowance.
 func (r *HostReconciler) lookInRescue(ctx context.Context, s *stepRun, session inspect.Session, uuid string) *diskNews {
-	password, err := r.sshPassword(ctx, s.account)
+	passwords, err := r.passwords(ctx, s.host, s.account)
 	var look *inspect.Look
 	if err != nil {
-		logf.FromContext(ctx).Error(err, "no look at the disks: the account's password cannot be read")
-		look = &inspect.Look{Reason: "the account's password could not be read, so meshi could not tell whether the answer holds it"}
+		logf.FromContext(ctx).Error(err, "no look at the disks: a password of the server cannot be read")
+		look = &inspect.Look{Reason: "the password could not be read, so meshi could not tell whether the answer holds it"}
 	} else {
 		lookCtx, cancel := ctx, context.CancelFunc(func() {})
 		if deadline, ok := ctx.Deadline(); ok {
 			lookCtx, cancel = context.WithDeadline(ctx, deadline.Add(-storeAllowance))
 		}
-		look = inspect.LookAtDisks(lookCtx, session, umpdisks.Options{Rescue: true}, password)
+		look = inspect.LookAtDisks(lookCtx, session, umpdisks.Options{Rescue: true}, passwords...)
 		cancel()
 	}
 	return r.keepLook(ctx, s.host, s.id, look, uuid)

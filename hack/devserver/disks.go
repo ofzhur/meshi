@@ -22,8 +22,8 @@ import (
 )
 
 // seenDisks are the hosts of the fake Robot fleet on whose disks the dev
-// server has meshi see something: the fake servers let nobody in over
-// SSH, so recorded looks stand in for those of an inspection.
+// server has meshi see something: these servers answer no SSH, so recorded
+// looks stand in for those of an inspection.
 var seenDisks = []struct {
 	server int
 	// look is the recording, of a look made ago before the start.

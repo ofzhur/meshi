@@ -56,9 +56,9 @@ const (
 // (stepper.go).
 type HostReconciler struct {
 	client.Client
-	// APIReader reads from the API server, past the cache: the inspection
-	// Secrets (the manager does not cache Secrets) and a fresh copy of a
-	// host before an operation runs.
+	// APIReader reads from the API server, past the cache: the Secrets that
+	// meshi logs in to servers with (the manager does not cache Secrets) and
+	// a fresh copy of a host before an operation runs.
 	APIReader client.Reader
 	Scheme    *runtime.Scheme
 	Recorder  events.EventRecorder
@@ -176,11 +176,9 @@ func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	}
 	if last := cached.Status.LastOperation; cached.Annotations[v1alpha1.AnnotationOperation] == "" && (last == nil || isFinal(last.State)) {
 		res, err := r.syncPhase(ctx, &cached)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
+		// also after an error: no operation is under way here either way
 		r.admitLeft(ctx, req.NamespacedName)
-		return res, nil
+		return res, err
 	}
 	// The cache may not have this controller's last writes yet (the
 	// final status, a step's record, the annotation's removal): decide on
@@ -272,7 +270,11 @@ func repeatable(action string) bool {
 // account's owner reference, so that deleting the account leaves it:
 // archived with kubectl, or while meshi was away, it may still have one.
 // It writes what the host's MeshiHostDisks says of the decision about the
-// disks too (noteDisks), and asks to run again when that runs out.
+// disks too (noteDisks), and asks to run again when that runs out. A host
+// that waits for its acquisition gets the message of what it waits for now:
+// a login of its own may be there since the last sync. What a login left
+// behind goes last (tidyLogin), so that a Secret meshi may not read or delete
+// holds up nothing else.
 func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) (ctrl.Result, error) {
 	if isArchived(h) && accountOwned(h) {
 		if err := r.disown(ctx, h); err != nil {
@@ -285,6 +287,10 @@ func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) (
 		if enabled, err = r.acquisitionEnabled(ctx, h); err != nil {
 			return ctrl.Result{}, err
 		}
+	}
+	waits, err := r.waitingAccount(ctx, h)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
 	disks, err := r.hostDisks(ctx, h)
 	if err != nil {
@@ -310,6 +316,9 @@ func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) (
 			seedHistory(h)
 			recorded = recordOperation(h, requestOf(op), op.State, msg, now.Time)
 		}
+		if waits != nil && acquiredReason(h) == v1alpha1.AcquiredWaiting {
+			setWaiting(h, waits, r.Options, now.Time)
+		}
 		noteDisks(h, disks, now.Time, nil)
 		change = setPhase(h, now.Time)
 		h.Status.ObservedGeneration = h.Generation
@@ -327,6 +336,9 @@ func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) (
 			r.auditOperation(ctx, h, closed, "", nil)
 		}
 		r.admitNext(ctx, client.ObjectKeyFromObject(h), closed.ID, closed.Action, closed.RequestedBy)
+	}
+	if err := r.tidyLogin(ctx, h); err != nil {
+		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: due(h, disks, r.now())}, nil
 }
@@ -695,9 +707,10 @@ func (r *HostReconciler) loginFailed(err error) outcome {
 type login struct {
 	hw       *v1alpha1.HostHardware
 	readings inspect.Readings
-	// hostKey is the server's host key, or the one recorded before when
-	// the server's is not known.
+	// hostKey is the host key the server showed; "" keeps what is recorded
+	// of its own system. own says that the host's own login read it.
 	hostKey string
+	own     bool
 	// disks is what the host's status is to say of the disks; nil: what it
 	// says already.
 	disks *diskNews
@@ -706,29 +719,42 @@ type login struct {
 	at      time.Time
 }
 
-// record writes what the login read to the host's status.
+// record writes what the login read to the host's status. The host key that
+// the host's own login saw goes into a field of its own: the account's
+// password goes to the other one, and whoever may set a host's login must not
+// choose where that is.
 func (l *login) record(h *v1alpha1.MeshiHost) {
 	h.Status.Hardware = l.hw.DeepCopy()
 	l.disks.apply(h, l.at)
-	h.Status.Inspection = &v1alpha1.InspectionStatus{HostKey: l.hostKey, LastInspected: ptrTime(l.at)}
+	in := &v1alpha1.InspectionStatus{LastInspected: ptrTime(l.at)}
+	if was := h.Status.Inspection; was != nil {
+		in.HostKey, in.LoginHostKey = was.HostKey, was.LoginHostKey
+	}
+	switch {
+	case l.hostKey == "":
+	case l.own:
+		in.LoginHostKey = l.hostKey
+	default:
+		in.HostKey, in.LoginHostKey = l.hostKey, ""
+	}
+	h.Status.Inspection = in
 	setCondition(&h.Status.Conditions, v1alpha1.ConditionInspected, metav1.ConditionTrue, ReasonInspected,
 		l.summary, h.Generation, l.at)
 }
 
-// logIn logs in to the server over SSH with the account's key, password
-// or both, runs the commands of mode and looks at the disks. What the look
-// found is stored before it returns (keepLook).
+// logIn logs in to the server over SSH (loginTarget), runs the commands of
+// mode and looks at the disks. What the look found is stored before it
+// returns (keepLook).
 func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, mode inspect.Mode, opReq *v1alpha1.OperationRequest) (*login, error) {
 	target, err := r.loginTarget(ctx, h, acct, mode)
 	if err != nil {
 		return nil, err
 	}
 	target.Folders = opReq.Params[v1alpha1.ParamFolders] == "true"
-	known := target.KnownHostKey
 	res, err := r.Options.Inspect(ctx, target)
 	if err != nil {
 		if mode == inspect.ModeAcquire && target.Password == "" && errors.Is(err, inspect.ErrKeyRefused) {
-			err = refusedKey(err, target.Signer, target.User)
+			err = refusedKey(err, h, target.Signer, target.User)
 		}
 		// it may quote the server
 		return nil, &loginError{err: err, msg: oneLine(err.Error())}
@@ -740,46 +766,41 @@ func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct 
 	hw := res.Hardware.DeepCopy()
 	hw.Source = v1alpha1.HardwareSourceSSH
 	hw.CollectedAt = ptrTime(now)
-	hostKey := res.HostKey
-	if hostKey == "" {
-		hostKey = known
-	}
 	return &login{
-		hw: hw, readings: res.Readings, hostKey: hostKey, summary: oneLine(hardwareSummary(hw)), at: now,
+		hw: hw, readings: res.Readings, hostKey: res.HostKey, own: h.Spec.Login != nil, summary: oneLine(hardwareSummary(hw)), at: now,
 		disks: r.keepLook(ctx, h, opReq.ID, res.Disks, machineUUID(hw)),
 	}, nil
 }
 
-// loginTarget is the login to the system a server runs, with the
-// account's key, password or both, to the host key inspections recorded. A
-// system meshi installed (v1alpha1.RunsInstalledSystem) lets in the
-// install's administrator, on port 22, with the account's key only: what
-// only root reads stays empty there.
+// loginTarget is the login to the system a server runs: the host's own login
+// where it has one (hostTarget), else the account's key, password or both, to
+// the host key inspections recorded. A system meshi installed
+// (v1alpha1.RunsInstalledSystem) lets in the install's administrator, on port
+// 22, with the account's key only: what only root reads stays empty there.
 func (r *HostReconciler) loginTarget(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, mode inspect.Mode) (inspect.Target, error) {
 	spec := acct.Spec.Inspection
-	if spec == nil {
+	if spec == nil && h.Spec.Login == nil {
 		return inspect.Target{}, fmt.Errorf("account %s has no inspection settings (spec.inspection)", acct.Name)
 	}
-	address := h.Status.Addresses.IPv4
-	if address == "" {
-		return inspect.Target{}, errors.New("the host has no IPv4 address to inspect")
+	target, err := r.ownSystem(h, acct, mode)
+	if err != nil {
+		return inspect.Target{}, err
 	}
-	target := inspect.Target{
-		Address: address, Port: int(spec.Port), User: spec.User, PasswordToNewHostKey: spec.PasswordToNewHostKey, Mode: mode, Dial: r.Options.Dial,
-		KnownHostKey: recordedHostKey(h),
+	if h.Spec.Login != nil {
+		return r.hostTarget(ctx, h, acct, target)
 	}
 	if v1alpha1.RunsInstalledSystem(h) {
-		admin := v1alpha1.LatestInstall(h).Admin
 		if spec.SSHKeyRef == nil {
-			return inspect.Target{}, fmt.Errorf("%s runs a system meshi installed, which lets in %s with the account's key only", v1alpha1.Title(h), admin)
+			return inspect.Target{}, fmt.Errorf("%s runs a system meshi installed, which lets in %s with the account's key only", v1alpha1.Title(h), target.User)
 		}
 		signer, _, err := sshkey.Load(ctx, r.APIReader, acct)
 		if err != nil {
 			return inspect.Target{}, err
 		}
-		target.Port, target.User, target.Signer, target.PasswordToNewHostKey = 22, admin, signer, false
+		target.Signer = signer
 		return target, nil
 	}
+	target.PasswordToNewHostKey = spec.PasswordToNewHostKey
 	if spec.SSHKeyRef == nil && spec.PasswordRef == nil {
 		return inspect.Target{}, fmt.Errorf("account %s has neither a key nor a password for inspections (spec.inspection.sshKeyRef, spec.inspection.passwordRef)", acct.Name)
 	}
@@ -865,8 +886,8 @@ func (r *HostReconciler) notCredentials(ctx context.Context, namespace, name str
 // inspectionSecret reads the value under dataKey of a Secret an account
 // names for its inspection (the password; the key goes through
 // sshkey.Load), through the API server (Secrets are not cached), and
-// refuses a Secret meshi writes for itself. Its errors name the Secret
-// and the key, never a value.
+// refuses a Secret an account may not read (ispclient.CheckAccountSecret).
+// Its errors name the Secret and the key, never a value.
 func (r *HostReconciler) inspectionSecret(ctx context.Context, namespace, name, dataKey string) ([]byte, types.NamespacedName, error) {
 	var secret corev1.Secret
 	key := types.NamespacedName{Namespace: namespace, Name: name}

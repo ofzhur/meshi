@@ -324,7 +324,7 @@ func TestInstallKeepNothingWritten(t *testing.T) {
 		},
 		{
 			name: "a key the server does not know", account: func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection.User = "ops" },
-			message: "node-1 lets nobody in, so it cannot be shut down cleanly: look through the rescue system, or choose another way",
+			message: "node-1 lets nobody in, so it cannot be shut down cleanly: meshi shuts it down with the account's key only. Put that key on the server, look through the rescue system, or choose another way",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

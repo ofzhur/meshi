@@ -22,6 +22,7 @@ import type {
   HostDisks,
   HostFilters,
   HostList,
+  HostLoginInput,
   HostPatch,
   HostPhase,
   Operation,
@@ -214,13 +215,18 @@ export function useDiskDecision() {
   });
 }
 
-export function useAccounts(namespace: string) {
+/**
+ * The accounts of a namespace, or of all (""). With readAnew a view that
+ * opens reads them again, also where a copy of a moment ago is there.
+ */
+export function useAccounts(namespace: string, readAnew = false) {
   const api = useApi();
   const { pollInterval } = useLive();
   return useQuery({
     queryKey: qk.accounts(namespace),
     queryFn: ({ signal }) => api.listAccounts(namespace || undefined, signal),
     refetchInterval: pollInterval,
+    refetchOnMount: readAnew ? 'always' : true,
     placeholderData: keepPreviousData,
   });
 }
@@ -228,6 +234,23 @@ export function useAccounts(namespace: string) {
 /** The archived hosts, of a namespace or all (""). */
 export function useArchivedHosts(namespace: string) {
   return useHosts(namespace ? { namespace, phase: ['Archived'] } : { phase: ['Archived'] });
+}
+
+/**
+ * The host key a host's server shows on a port, for a person who is to
+ * confirm it. It is read when a dialog opens or asks for another port, and
+ * by refetch: nothing else reads it again, and nothing keeps it, so that
+ * the key does not change under the eyes of whoever compares it, nor an
+ * old one shows as read now.
+ */
+export function useServerKey(namespace: string, name: string, port: number) {
+  const api = useApi();
+  return useQuery({
+    queryKey: qk.serverKey(namespace, name, port),
+    queryFn: ({ signal }) => api.readHostKey(namespace, name, port, signal),
+    staleTime: 'static',
+    gcTime: 0,
+  });
 }
 
 /** The Host of a HostDetail: lists hold Hosts. */
@@ -238,6 +261,7 @@ export function toHost(d: HostDetail): Host {
     acquisitionRecord: _acquisition,
     accountCapabilities: _caps,
     inspectionConfigured: _ic,
+    login: _login,
     accountExists: _ae,
     history: _history,
     ...host
@@ -418,6 +442,34 @@ export function usePatchHost() {
       storeHost(qc, detail);
       void invalidateHosts(qc);
     },
+  });
+}
+
+/**
+ * Sets a host's own login. The request holds a password or a private key:
+ * the mutation is dropped from the cache as soon as the dialog that sent
+ * it closes. After a refusal the host is read again, as the login may be
+ * stored and its password not.
+ */
+export function useSetHostLogin() {
+  const api = useApi();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ host, login }: { host: HostRef; login: HostLoginInput }) => api.setHostLogin(host.namespace, host.name, login),
+    onSuccess: (detail) => storeHost(qc, detail),
+    onError: (_err, { host }) => void qc.invalidateQueries({ queryKey: qk.host(host.namespace, host.name) }),
+    gcTime: 0,
+  });
+}
+
+/** Removes a host's own login: the account's SSH settings count again. */
+export function useRemoveHostLogin() {
+  const api = useApi();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (host: HostRef) => api.removeHostLogin(host.namespace, host.name),
+    onSuccess: (detail) => storeHost(qc, detail),
+    onError: (_err, host) => void qc.invalidateQueries({ queryKey: qk.host(host.namespace, host.name) }),
   });
 }
 

@@ -261,11 +261,24 @@ func RescueProblem(h *MeshiHost, acct *MeshiAccount) string {
 	case in == nil || in.SSHKeyRef == nil:
 		return "acquire-rescue needs the account's SSH key: meshi arms the rescue system with it; a password does not open one"
 	case acct.Spec.Type == ProviderHetznerCloud && !in.PasswordToNewHostKey:
-		return "Hetzner Cloud reports no host key for its rescue system: set spec.inspection.passwordToNewHostKey to trust the first key it shows"
+		return newHostKeyProblem(in)
 	case h.Status.Addresses.IPv4 == "":
 		return "acquire-rescue needs an IPv4 address to reach the rescue system at, and the server has none"
 	}
 	return ""
+}
+
+// newHostKeyProblem is why meshi does not enter the rescue system of a
+// Hetzner Cloud account with these SSH settings: they do not trust the
+// first host key it shows. It names the setting as the UI's checkbox does,
+// whose label says what it does to a password where there is one
+// (newHostKeyLabel in ui/src/lib/rescue.ts), and as the field.
+func newHostKeyProblem(in *InspectionSpec) string {
+	label := "Trust a rescue system's first host key"
+	if in.PasswordRef != nil {
+		label = "Send the password to a new host key"
+	}
+	return `Hetzner Cloud reports no host key for its rescue system: turn on "` + label + `" in the account's SSH settings (spec.inspection.passwordToNewHostKey)`
 }
 
 // CheckAcquisitionNote checks the note of an accept and returns it

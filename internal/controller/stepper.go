@@ -549,14 +549,19 @@ func (r *HostReconciler) finishStepsDone(ctx context.Context, s *stepRun, value 
 }
 
 // finishSteps ends an operation of several steps: its state and message,
-// done's status change, the history entry, events and the audit event,
-// as for any operation that ends; stepStartedAt, the checkpoint and the
-// progress line go, the step it ended at, the steps that started and its
-// cleanup stay. An acquire-rescue writes the record of the acquisition and
-// the Acquired condition too (endAcquisition), in the same write as the
-// phase. Its request is removed if it is still there; another
-// request, which waited for it, runs next. cleanup says how the cleanup
-// went, for the audit log ("" for none).
+// done's status change, the history entry, events and the audit event, as for
+// any operation that ends; stepStartedAt, the checkpoint and the progress
+// line go, the step it ended at, the steps that started and its cleanup stay.
+// An acquire-rescue writes the record of the acquisition and the Acquired
+// condition too (endAcquisition), in the same write as the phase. The host's
+// own login goes first where the operation took away the system that it was
+// to: a restart of meshi after that finds the operation as it is, and ends
+// it. That of a host that was archived meanwhile stays until the operation
+// has ended (tidyLogin), since its port tells the old system: without it, a
+// last step that runs again would take a server that runs for one that does
+// not answer, and reset it. Its request is removed if it is still there;
+// another request, which waited for it, runs next. cleanup says how the
+// cleanup went, for the audit log ("" for none).
 func (r *HostReconciler) finishSteps(ctx context.Context, h *v1alpha1.MeshiHost, value string, state v1alpha1.OperationState, msg string, done *outcome, cleanup string) (ctrl.Result, error) {
 	op0 := h.Status.LastOperation
 	id, step, cleaning := op0.ID, op0.Step, op0.Cleanup != nil
@@ -578,6 +583,20 @@ func (r *HostReconciler) finishSteps(ctx context.Context, h *v1alpha1.MeshiHost,
 		}
 		if ends.audit != nil {
 			details = ends.audit(op0)
+		}
+	}
+	if h.Spec.Login != nil && ends != nil && ends.systemGone != nil && ends.systemGone(op0) {
+		removed, err := r.removeLogin(ctx, h, "the operation took its system away", func(h *v1alpha1.MeshiHost) bool {
+			return sameStep(h.Status.LastOperation, id, step, cleaning)
+		})
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if removed {
+			if details == nil {
+				details = map[string]string{}
+			}
+			details["login"] = "removed"
 		}
 	}
 	msg = truncate(msg, 4096)
@@ -645,6 +664,10 @@ func (r *HostReconciler) finishSteps(ctx context.Context, h *v1alpha1.MeshiHost,
 		return ctrl.Result{}, removeOperation(ctx, r.Client, h, value)
 	case rid != "":
 		// the request that waited for this operation runs now
+		return ctrl.Result{RequeueAfter: stepRequeue}, nil
+	case isArchived(h):
+		// a cancelled operation has no request whose removal would start
+		// the look that takes the host's login and its account's ownership
 		return ctrl.Result{RequeueAfter: stepRequeue}, nil
 	}
 	return ctrl.Result{}, nil

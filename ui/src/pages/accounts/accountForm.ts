@@ -159,13 +159,19 @@ export function checkPassword(password: string): string | null {
   return null;
 }
 
+/** Problems of a pasted private key; only the API can read it. */
+export function checkPrivateKey(key: string): string | null {
+  if (!key.trim()) return 'paste a private key';
+  return key.includes('PRIVATE KEY') ? null : 'is not a private key in OpenSSH or PEM form';
+}
+
 /** Problems of the inspection settings by API field name. */
 export function checkInspection(f: InspectionForm): Record<string, string> {
   const e: Record<string, string> = {};
   if (!f.enabled) return e;
-  if (f.keyMode === 'paste' && !f.sshPrivateKey.trim()) e['inspection.sshPrivateKey'] = 'paste a private key';
-  if (f.keyMode === 'paste' && f.sshPrivateKey.trim() && !f.sshPrivateKey.includes('PRIVATE KEY')) {
-    e['inspection.sshPrivateKey'] = 'is not a private key in OpenSSH or PEM form';
+  if (f.keyMode === 'paste') {
+    const p = checkPrivateKey(f.sshPrivateKey);
+    if (p) e['inspection.sshPrivateKey'] = p;
   }
   if (f.keyMode === 'existing') {
     const p = checkSecretName(f.existingSecret.trim());

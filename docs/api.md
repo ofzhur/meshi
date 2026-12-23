@@ -142,12 +142,12 @@ A `401` carries `WWW-Authenticate: Bearer realm="meshi"`; a `429` and a
 | 403 | `forbidden`, `escalation`, `self_grant`, `csrf_header_missing` |
 | 404 | `not_found` |
 | 405 | `method_not_allowed` (a known path, another method; `Allow` names the methods it takes) |
-| 409 | `conflict` (already exists, an operation request is not done, a host is claimed or held (or, to release it, is not held), a host is archived (or, to restore it, is not), the account is paused or missing, the Secret is not meshi's, a stale `resourceVersion`, a binding of `auth.yaml`), `last_user_admin` |
+| 409 | `conflict` (already exists, an operation request is not done, a host is claimed or held (or, to release it, is not held), a host is archived (or, to restore it, is not), its account does not list the server any more, the account is paused or missing, the Secret is not meshi's, a stale `resourceVersion`, a binding of `auth.yaml`), `last_user_admin` |
 | 421 | `misdirected_host` |
 | 422 | `invalid` (validation: the message names the field), `unknown_user`, `password_policy` |
 | 429 | `too_many_failures`, `too_many_streams` |
 | 500 | `internal` |
-| 503 | `unavailable` (this server has no event stream; ump's storage cannot be read; meshi's own database cannot be read or written), `auth_unavailable` |
+| 503 | `unavailable` (this server has no event stream; ump's storage cannot be read; meshi's own database cannot be read or written; too much of one kind is asked for at once: `Retry-After` says when to try again), `auth_unavailable` |
 
 With a [database of its own](install.md#without-kubernetes), meshi
 answers a request that the database failed with `503 unavailable` and a
@@ -372,6 +372,7 @@ session routes); unknown JSON fields are `400`.
     {"name": "Contract", "fields": [{"key": "paid_until", "label": "Paid until", "value": "2027-01-01"}]}
   ],
   "inspection": {"hostKey": "SHA256:...", "lastInspected": "2026-12-12T10:00:00Z", "lastError": ""},
+  "login": {"auth": "Password", "user": "root", "port": 22, "hostKey": "SHA256:..."},
   "acquisitionRecord": {
     "expected": {"source": "catalog", "memoryBytes": 68719476736,
                  "disks": [{"name": "", "sizeBytes": 512000000000, "type": "nvme", "...": "..."}, {"...": "..."}],
@@ -412,7 +413,20 @@ session routes); unknown JSON fields are `400`.
 }
 ```
 
-`inspection` is `null` before the first inspection or acquisition.
+`inspection` is `null` before the first inspection or acquisition. Its
+`hostKey` is the SSH host key that meshi's next login must see. For a
+host without a login of its own, that is the key the account's first
+login recorded. For one with a login, it is the key somebody confirmed,
+else the one this login saw last, else the recorded one.
+
+`login` is the host's [own login](#a-login-for-one-server), with the
+defaults of what `spec.login` leaves out, and `null` for a host that is
+logged in to as its account says. `auth` says whether there is a password
+or a private key; the answer never has either. `inspectionConfigured`
+says whether meshi has something to log in with: the host's own login, or
+else the `inspection` settings of its account. It is `false` too for a
+login with the account's key where the account has none.
+
 `acquisitionRecord` is `status.acquisition`
 ([HostAcquisition](reference.md#hostacquisition)): what the provider
 says the server has, the last acquisition and its checks, and who
@@ -769,9 +783,12 @@ AccountCreate:
   (`acquisition.enabled: must be true or false`).
 - An `existingSecret` or `inspection.existingSecret` that names one of
   meshi's own Secrets (label `meshi.zhurko.de/system-secret`: the
-  keyring, the bootstrap password, users' credentials) is `422`. While
-  sign-in sessions are on, so is an account in meshi's own namespace
-  ([Labels and annotations of meshi's own
+  keyring, the bootstrap password, users' credentials) is `422`. So is
+  one that names the Secret meshi made for a [login of a
+  host's own](#a-login-for-one-server) (label `meshi.zhurko.de/host`):
+  its password is for that one server. While sign-in sessions are on, so
+  is an account in meshi's own namespace ([Labels and annotations of
+  meshi's own
   Secrets](reference.md#labels-and-annotations-of-meshis-own-secrets)).
 - `POST` needs `accounts.write` in the account's namespace: `404` when
   the caller cannot read the namespace, `403` when it reads it only.
@@ -959,6 +976,9 @@ unavailable` when the storage cannot be read.
 | `DELETE /api/v1/hosts/{namespace}/{name}/disks/decision?resourceVersion=` | `hosts.update` | | HostDisks |
 | `PATCH /api/v1/hosts/{namespace}/{name}` | `hosts.update` | HostPatch | HostDetail |
 | `DELETE /api/v1/hosts/{namespace}/{name}` | `hosts.delete` | | `204`; `409` when claimed or held, or while an operation of several steps is under way or requested |
+| `POST /api/v1/hosts/{namespace}/{name}/login/host-key` | `hosts.update` | `{"port": 22}`, optional | [HostKeyAnswer](#a-login-for-one-server) |
+| `PUT /api/v1/hosts/{namespace}/{name}/login` | `hosts.update` | HostLoginInput | HostDetail |
+| `DELETE /api/v1/hosts/{namespace}/{name}/login` | `hosts.update` | | HostDetail |
 | `POST /api/v1/hosts/{namespace}/{name}/actions` | `hosts.operate`; `hosts.update` too for `set-rdns`, `accept`, `acquire-rescue` and `hold`; `hosts.install` too for `install`, `release` and `inspect` with `folders`; `hosts.force` too with `force` | Action | `202` `{"operation": Operation}` |
 | `DELETE /api/v1/hosts/{namespace}/{name}/actions/{id}` | `hosts.operate`; and what the action needs besides (`hosts.update` for `set-rdns`, `accept`, `acquire-rescue` and `hold`, `hosts.install` for `install` and `release`) | | `202` `{"operation": Operation}`, as it stood; `404` when the host has no request of that ID; `409` for a cleanup, or a running operation of one step |
 | `POST /api/v1/hosts/{namespace}/{name}/archive` | `hosts.update` | `{"reason": "..."}`, optional | HostDetail |
@@ -1245,6 +1265,103 @@ Refusals:
 Saving and taking back are recorded in the audit log as `disks.decided`
 and `disks.decision-removed` ([security](security.md#deciding-about-the-disks)).
 
+#### A login for one server
+
+A host is logged in to with its account's SSH settings. A server that
+needs another user, port, key or password gets a [login of its
+own](hosts.md#a-server-with-a-login-of-its-own). It
+counts as a whole: a field left out has its default, not the account's
+value. Setting one starts nothing: ask for `acquire` or `inspect`
+afterwards.
+
+`POST .../login/host-key` reads the host key that the server shows, for a
+person to compare with what the server's console or the ISP says. meshi
+connects to the host's own IPv4 address (`status.addresses.ipv4`) on the
+`port` (22 when it is left out or `0`) and to nothing else, and sends no
+credentials. Nothing changes, and it leaves no event in the audit log. A
+refused permission does.
+
+```json
+{"address": "192.0.2.17", "port": 22, "hostKey": "SHA256:pFYxIHsPxiuI6Mr1Jv8yD1aZbGQ5vYk7mCq0nLxWt2E",
+ "keyType": "ecdsa-sha2-nistp256", "known": "", "problem": ""}
+```
+
+- `hostKey` is the key's SHA256 fingerprint, as `ssh-keygen -l` shows it;
+  of a host certificate, the certificate's key. A server has several host
+  keys: this is the one it shows meshi, and so the one to put into the
+  login.
+- `known` is the key that somebody confirmed for the host's login, else
+  the one a login saw last; `""` for none. Where it differs from
+  `hostKey`, the server was installed anew, somebody confirmed another of
+  its keys, or another machine answers.
+- `problem` says why no key could be read; `hostKey` is `""` then. It is
+  `the host has no IPv4 address`, `nothing answered on port 22 within 10
+  seconds`, `the server refuses connections on port 22` or `what answers
+  on port 22 did not show an SSH host key`.
+
+It is `409` for an archived host and for one whose server the account does
+not list any more, `422` for a `port` that is none, and `503` with
+`Retry-After` when more than 4 host keys are read at once.
+
+`PUT .../login` sets the login, or replaces all of it:
+
+```json
+{"auth": "Password", "user": "root", "port": 22, "password": "...", "sshPrivateKey": "",
+ "hostKey": "SHA256:pFYxIHsPxiuI6Mr1Jv8yD1aZbGQ5vYk7mCq0nLxWt2E"}
+```
+
+- `auth` is `AccountKey` (the default: the account's key, with this `user`
+  and `port`), `Password` (meshi tries the account's key first, where
+  there is one) or `Key` (never the account's).
+- `user` is `root` and `port` is `22` when they are left out. An empty
+  text is left out too, and so is the port `0`.
+- `password` belongs to `Password`, `sshPrivateKey` to `Key`, with the
+  same rules as an [account's](#accounts). They come with every request:
+  there is no way to keep the one before, or to get it back out.
+- `hostKey` is the fingerprint somebody confirmed. `Password` needs it: a
+  password goes only to that key. Without it, a login with a key goes to
+  the host key that is `known`, or else trusts the first one it is shown.
+
+meshi writes the login into `spec.login` and then the password or the key
+into the Secret [`<host>-login`](reference.md#host-login-secret), which
+also says which login it is for. So of two requests at once, meshi never
+sends the password of one to the port or the host key of the other. All
+of these refusals come before anything is written:
+
+| Status | Text |
+|---|---|
+| `422` | every wrong field at once, such as `port: must be between 1 and 65535, not 70000`, `password: is required for auth Password`, `hostKey: is required for auth Password: a password goes only to a host key that somebody confirmed` or `sshPrivateKey: does not belong to auth Password`. No text repeats what was sent, but for a port |
+| `422` | `auth: the host's login uses the account's key, and the account has none` |
+| `409` | `worker-07 is archived: restore it first` |
+| `409` | `worker-07 is not listed by its account any more, and its address may be another server's by now` |
+| `409` | `worker-07 has inspect, asked for by alice; wait for it`: an operation is requested or under way |
+| `409` | `the Secret robot-main-2345678-login was not made by meshi: change it there, or delete it` |
+| `500` | the cluster's MeshiHost CRD is older than meshi and does not know `spec.login` (upgrade the CRDs) |
+
+A claimed or held host and one in maintenance take a login too: it is only
+stored. Two refusals come after `spec.login` was written. meshi then sends
+nothing to the server that was not given for the login the host has: where
+only the password is a new one, the one before stays in use. The same
+request again sets the login:
+
+| Status | Text |
+|---|---|
+| `409` | `the login of worker-07 changed meanwhile; ask again`: another request set or removed one at the same time, or archived the host |
+| `500` | `the login of worker-07 is stored, its password is not: ask again` (or `its private key is not`) |
+
+`DELETE .../login` removes the login, and its Secret where meshi made it.
+The host is logged in to as its account says again. The answer is `200`
+also for a host without a login, which every archived host is, and it goes
+through when the account does not list the server any more. For a host
+with a login it is `409` while an operation is requested or under way.
+
+meshi itself removes a login once an install has taken the server's old
+system away, and when the host is archived. The `api.write` audit event
+of a `PUT` and a `DELETE` has in its `details` what it does to the `login`
+(`set`, `replaced`, `removed`), and for a `PUT` whose fields are right
+`loginAuth`, `loginUser`, `loginPort` and `hostKey`, whether it went
+through or not, and never the password or the key.
+
 #### Archive and restore
 
 `POST .../archive` archives a host: a server you gave up. meshi keeps
@@ -1254,9 +1371,11 @@ optional (none, or an empty one with any Content-Type); `reason` takes
 at most 1024 characters (`422` beyond). The
 API writes `spec.archive` (the reason, `archivedBy` the caller's
 principal name, `archivedAt` now, the host's price and date) and
-removes the host's owner reference to its account in the same write,
+removes the host's owner reference to its account and its [own
+login](#a-login-for-one-server) in the same write,
 locked to the host's `resourceVersion`: a host that changed meanwhile
-is read again and checked again. The `api.write` audit event has the
+is read again and checked again. A restored host has no login of its own
+until somebody sets one. The `api.write` audit event has the
 reason as its `reason`. It answers:
 
 - `409` when the host is claimed, is held (`bob left worker-07 alone on
@@ -1445,7 +1564,10 @@ read: that event has only the method, path and status. It answers:
   has the way `keep`, one whose system cannot take the old one's place
   (its `keepReason`). While the storage does not answer, the profile is
   checked by the install only,
-- `422` for `inspect` and `acquire` when the account has no inspection,
+- `422` for `inspect` and `acquire` when meshi has nothing to log in with
+  (`action: acquire needs something to log in with: the account has no
+  inspection settings (a key or a password for SSH), and the host has no
+  login of its own`),
   or an action whose capability the account's provider lacks (`power`
   for the power actions, `describe` for `refresh`, `rescue` and `power`
   for `acquire-rescue` and `install`, `rdns` for `set-rdns`); an account that has not

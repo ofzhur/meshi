@@ -2,14 +2,16 @@
 # Author: Oleg Zhurko <oleg@zhurko.de>
 # SPDX-License-Identifier: Apache-2.0
 
-# CI of meshi on pull requests. Nearly all is in one job: gofmt, go vet, the generated
-# files (make generate changes nothing), the Go tests (those that need a
-# store on both, envtest and SQLite, the sign-in tests of
-# internal/authtest included), the web UI (lint, types, tests, build),
-# the binary, and the Helm chart with Helm 4 (lint, kubeconform, the
-# chart's README, clusterctl's components). Every group of checks runs
-# even when an earlier one failed, so one run reports every failure. A
-# second job builds the deb and rpm packages and tests them on Debian.
+# CI of meshi on pull requests, in jobs that run side by side:
+#
+#   - Check: gofmt, go vet, the generated files (make generate changes
+#     nothing), the web UI (lint, types, tests, build), the binary, and
+#     the Helm chart with Helm 4 (lint, kubeconform, the chart's README,
+#     clusterctl's components). Every group of checks runs even when an
+#     earlier one failed, so one run reports every failure.
+#   - Go tests, once for each store: all of them with envtest, and those
+#     that need a store again with SQLite.
+#   - Packages: the deb and rpm packages, built and tested on Debian.
 #
 # Kept small, because each run costs minutes: it skips draft pull
 # requests and pull requests that change only documentation, and nothing
@@ -59,9 +61,7 @@ jobs:
     name: Check
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
-    # The Go suites on both stores take about half an hour since the
-    # installs; a slow runner must not end the job before its tests do.
-    timeout-minutes: 45
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -118,18 +118,6 @@ jobs:
             git diff -- api config charts/meshi/files
             exit 1
           fi
-      - id: envtest
-        name: envtest binaries (kube-apiserver, etcd)
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: make envtest
-      # make test, as two steps: a failure on one store hides none on the
-      # other.
-      - name: Go tests (envtest)
-        if: ${{ !cancelled() && steps.envtest.outcome == 'success' }}
-        run: make test-envtest
-      - name: Go tests that need a store, on SQLite
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: make test-sqlite
       - name: The chart's value sets against auth.yaml's rules (not skipped)
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
@@ -143,21 +131,12 @@ jobs:
             echo "::error::TestChartValueSets did not run"
             exit 1
           fi
-      - name: Sign-in tests on envtest (internal/authtest, not skipped)
-        if: ${{ !cancelled() && steps.envtest.outcome == 'success' }}
-        run: |
-          assets=$PWD/bin/k8s/$(sed -n 's/^ENVTEST_K8S_VERSION ?= //p' Makefile)
-          KUBEBUILDER_ASSETS=$assets go test -count=1 -v ./internal/authtest | tee "$RUNNER_TEMP/authtest.txt"
-          if grep -q -- '--- SKIP' "$RUNNER_TEMP/authtest.txt"; then
-            echo "::error::internal/authtest skipped tests: they need kube-apiserver and etcd (make envtest)"
-            exit 1
-          fi
-      - name: Sign-in tests on SQLite (internal/authtest, not skipped)
+      # Go tests, below, run them on both stores: none may skip on one.
+      - name: The sign-in tests are for both stores
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
-          MESHI_TEST_STORE=sqlite go test -count=1 -v ./internal/authtest | tee "$RUNNER_TEMP/authtest-sqlite.txt"
-          if grep -q -- '--- SKIP' "$RUNNER_TEMP/authtest-sqlite.txt"; then
-            echo "::error::internal/authtest skipped tests on SQLite: every sign-in test runs on both stores"
+          if grep -n 'KubernetesOnly' internal/authtest/*.go; then
+            echo "::error::these tests of internal/authtest skip on SQLite: every sign-in test runs on both stores"
             exit 1
           fi
 
@@ -206,6 +185,47 @@ jobs:
           make tool-kubeconform
           kubeconform=$(command -v kubeconform || echo bin/kubeconform)
           "$kubeconform" -strict -ignore-missing-schemas -summary -kubernetes-version 1.34.0 out/infrastructure-components.yaml
+
+  # make test, as two jobs: they take a quarter of an hour each, and a
+  # failure on one store hides none on the other.
+  go-tests:
+    name: Go tests (${{ matrix.store }})
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    # More than one package may take (TEST_TIMEOUT in the Makefile), so
+    # that go test says which test hangs.
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        store: [envtest, sqlite]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No job pushes: keep the token out of .git/config (and out of
+          # build contexts and caches).
+          persist-credentials: false
+          path: meshi
+      - uses: ./meshi/.github/actions/checkout-ump
+        with:
+          ref: ${{ vars.UMP_REF || 'main' }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: meshi/go.mod
+          # Two files, for a cache of its own: the other jobs build
+          # without the race detector, and what they save is no use here.
+          cache-dependency-path: |
+            meshi/go.sum
+            meshi/go.mod
+      # For TestChartValueSets, as in Check: it renders the chart's
+      # NOTES.txt, which only Helm 4 does without a cluster. The runner's
+      # own Helm is whatever its image has.
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        if: matrix.store == 'envtest'
+        with:
+          version: v4.3.3
+      - name: Go tests
+        run: make test-${{ matrix.store }}
 
   # The deb and rpm packages, with their service, on one distribution;
   # full.yml has all of them, so a run that it calls leaves this job out.

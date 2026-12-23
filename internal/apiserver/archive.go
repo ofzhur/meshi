@@ -43,7 +43,9 @@ type archiveRequest struct {
 // handleArchiveHost archives a host: spec.archive with who, when and why
 // and the effective price and date, and without the account's owner
 // reference, in one write, so that deleting the account meanwhile
-// cannot take the host with it.
+// cannot take the host with it. The same write removes the host's own
+// login: the server is given up, and nothing must log in to it any more.
+// The host controller deletes the login's Secret.
 func (s *Server) handleArchiveHost(w http.ResponseWriter, r *http.Request) error {
 	ns, name := r.PathValue("namespace"), r.PathValue("name")
 	var in archiveRequest
@@ -61,7 +63,7 @@ func (s *Server) handleArchiveHost(w http.ResponseWriter, r *http.Request) error
 	by := clip(principalOf(r), maxArchivedBy)
 	ctx, cancel := writeContext(r)
 	defer cancel()
-	err = s.patchHostLocked(ctx, ns, name, h, func(h *v1alpha1.MeshiHost) ([]map[string]any, error) {
+	err = s.patchHostLocked(ctx, ns, name, h, "spec.archive", func(h *v1alpha1.MeshiHost) ([]map[string]any, error) {
 		switch {
 		case h.Spec.Archive != nil:
 			return nil, errConflict("%s is archived already", hostRef(ns, name))
@@ -83,6 +85,9 @@ func (s *Server) handleArchiveHost(w http.ResponseWriter, r *http.Request) error
 			} else {
 				ops = append(ops, map[string]any{"op": "replace", "path": "/metadata/ownerReferences", "value": kept})
 			}
+		}
+		if h.Spec.Login != nil {
+			ops = append(ops, map[string]any{"op": "remove", "path": "/spec/login"})
 		}
 		return ops, nil
 	})
@@ -107,7 +112,7 @@ func (s *Server) handleRestoreHost(w http.ResponseWriter, r *http.Request) error
 	}
 	ctx, cancel := writeContext(r)
 	defer cancel()
-	err = s.patchHostLocked(ctx, ns, name, h, func(h *v1alpha1.MeshiHost) ([]map[string]any, error) {
+	err = s.patchHostLocked(ctx, ns, name, h, "spec.archive", func(h *v1alpha1.MeshiHost) ([]map[string]any, error) {
 		if h.Spec.Archive == nil {
 			return nil, errConflict("%s is not archived", hostRef(ns, name))
 		}
@@ -142,8 +147,9 @@ func (s *Server) handleRestoreHost(w http.ResponseWriter, r *http.Request) error
 // to the resourceVersion it was made from (a test operation): when the
 // host changed meanwhile, it is read again and ops asked again. h is the
 // API server's answer afterwards. Fields the CRD does not know are
-// refused (an older CRD), not dropped. No changes, no write.
-func (s *Server) patchHostLocked(ctx context.Context, ns, name string, h *v1alpha1.MeshiHost, ops func(*v1alpha1.MeshiHost) ([]map[string]any, error)) error {
+// refused (an older CRD), not dropped; field is the one the patch writes,
+// for that refusal. No changes, no write.
+func (s *Server) patchHostLocked(ctx context.Context, ns, name string, h *v1alpha1.MeshiHost, field string, ops func(*v1alpha1.MeshiHost) ([]map[string]any, error)) error {
 	attempt := 0
 	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		if attempt > 0 {
@@ -203,8 +209,8 @@ func (s *Server) patchHostLocked(ctx context.Context, ns, name string, h *v1alph
 		return errConflict("%s keeps changing; try again", hostRef(ns, name))
 	case unknownFields(err):
 		return newError(http.StatusInternalServerError, CodeInternal,
-			"the MeshiHost CRD in the cluster (meshihosts.%s) is older than meshi and does not know spec.archive; upgrade meshi's CRDs (docs/install.md), then try again",
-			v1alpha1.GroupVersion.Group)
+			"the MeshiHost CRD in the cluster (meshihosts.%s) is older than meshi and does not know %s; upgrade meshi's CRDs (docs/install.md), then try again",
+			v1alpha1.GroupVersion.Group, field)
 	}
 	if _, ok := err.(*apiError); ok {
 		return err

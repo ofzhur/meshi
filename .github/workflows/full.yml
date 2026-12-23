@@ -2,7 +2,7 @@
 # Author: Oleg Zhurko <oleg@zhurko.de>
 # SPDX-License-Identifier: Apache-2.0
 
-# The full checks of meshi: CI's job (ci.yml), and what is too long or
+# The full checks of meshi: CI's jobs (ci.yml), and what is too long or
 # too broad for every pull request: the chart with Helm 3, the install
 # into kind, the image for linux/amd64 and linux/arm64, the deb and rpm
 # packages on every distribution, the files for Docker Compose, the UI's

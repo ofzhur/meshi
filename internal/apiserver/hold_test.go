@@ -373,3 +373,46 @@ func TestHostHoldAnswer(t *testing.T) {
 		t.Errorf("capacity %+v, cost %+v", s.Capacity, s.MonthlyCost)
 	}
 }
+
+// TestAfterTheEnd: the host controller records the end of an operation
+// first and removes its request right after. Whoever saw the end may ask for
+// the next thing in between. An operation that runs, one that cleans up and
+// another request still have to be waited for.
+func TestAfterTheEnd(t *testing.T) {
+	state := func(id string, state v1alpha1.OperationState, step string) func(*v1alpha1.MeshiHost) {
+		return func(h *v1alpha1.MeshiHost) {
+			requested(v1alpha1.ActionRelease, "user:bob")(h)
+			h.Status.LastOperation = &v1alpha1.OperationStatus{ID: id, Action: v1alpha1.ActionRelease, State: state, Step: step, RequestedBy: "user:bob", RequestedAt: mtime(t0)}
+		}
+	}
+	const asked = "fedcba9876543210" // by requested
+	for name, c := range map[string]struct {
+		host func(*v1alpha1.MeshiHost)
+		free bool
+	}{
+		"succeeded":       {state(asked, v1alpha1.OperationSucceeded, ""), true},
+		"failed":          {state(asked, v1alpha1.OperationFailed, "collect"), true},
+		"runs":            {state(asked, v1alpha1.OperationRunning, ""), false},
+		"runs a step":     {state(asked, v1alpha1.OperationRunning, "collect"), false},
+		"another request": {state("0123456789abcdef", v1alpha1.OperationSucceeded, ""), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, req := range []struct {
+				method, path string
+				body         any
+				status       int
+			}{
+				{http.MethodPost, hostOnePath + "/actions", map[string]any{"action": "hold"}, http.StatusAccepted},
+				{http.MethodPost, hostOnePath + "/actions", map[string]any{"action": "refresh"}, http.StatusAccepted},
+				{http.MethodDelete, hostOnePath + "/login", nil, http.StatusOK},
+			} {
+				e := newEnv(t, robotAccount(), robotHost("1", ownLogin(v1alpha1.LoginAccountKey, ""), c.host))
+				want := req.status
+				if !c.free {
+					want = http.StatusConflict
+				}
+				expectStatus(t, e.admin(req.method, req.path, req.body), want)
+			}
+		})
+	}
+}

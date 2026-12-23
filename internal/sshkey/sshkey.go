@@ -5,7 +5,7 @@
 // Package sshkey is an account's SSH key: the key meshi makes for an
 // account, the public half meshi shows of a key, and the loading of the
 // key an account names. The API, both controllers and the operations
-// that log in with the key share it.
+// that log in with the key share it, and internal/hostlogin its parser.
 //
 // Code that puts the account's key anywhere (a server's authorized_keys,
 // a rescue system) takes the public line from the signer its own Load
@@ -146,8 +146,9 @@ type Info struct {
 }
 
 // What is wrong with an account's key Secret: Load's errors match one of
-// these (errors.Is), or ispclient.ErrSystemSecret for one meshi writes
-// for itself, or the API server's not-found error (apierrors.IsNotFound).
+// these (errors.Is), or ispclient.ErrSystemSecret for one meshi writes for
+// itself, or ispclient.ErrHostSecret for that of a host's own login, or
+// the API server's not-found error (apierrors.IsNotFound).
 var (
 	// ErrNoKeyRef: the account names no key Secret.
 	ErrNoKeyRef = errors.New("the account names no SSH key secret (spec.inspection.sshKeyRef)")
@@ -167,11 +168,11 @@ type loadError struct {
 func (e *loadError) Error() string   { return e.msg }
 func (e *loadError) Unwrap() []error { return e.errs }
 
-// Load reads the key the account's spec.inspection.sshKeyRef names, by
-// name through reader (the API reader: Secrets are not cached, listed
-// or watched), refuses a Secret meshi writes for itself, and parses its
-// ssh-privatekey. It returns the signer and what it is. Its errors name
-// the Secret, never its data.
+// Load reads the key the account's spec.inspection.sshKeyRef names, by name
+// through reader (the API reader: Secrets are not cached, listed or watched),
+// refuses a Secret an account may not read (ispclient.CheckAccountSecret),
+// and parses its ssh-privatekey. It returns the signer and what it is. Its
+// errors name the Secret, never its data.
 func Load(ctx context.Context, reader client.Reader, acct *v1alpha1.MeshiAccount) (ssh.Signer, Info, error) {
 	in := acct.Spec.Inspection
 	if in == nil || in.SSHKeyRef == nil {
@@ -189,22 +190,32 @@ func Load(ctx context.Context, reader client.Reader, acct *v1alpha1.MeshiAccount
 	if len(data) == 0 {
 		return nil, Info{}, &loadError{msg: fmt.Sprintf("the inspection secret %s has no %s", key, v1alpha1.SSHPrivateKey), errs: []error{ErrNoKey}}
 	}
-	signer, err := ssh.ParsePrivateKey(data)
+	signer, err := Parse(data, key.String())
 	if err != nil {
-		return nil, Info{}, &loadError{
-			msg:  fmt.Sprintf("the %s of secret %s is no usable private key (a key with a passphrase is not): %v", v1alpha1.SSHPrivateKey, key, err),
-			errs: []error{ErrUnusable, err},
-		}
+		return nil, Info{}, err
 	}
 	pub := signer.PublicKey()
 	return signer, Info{Public: Describe(pub, acct.Namespace, acct.Name), Generated: Generated(acct, &sec, pub)}, nil
 }
 
+// Parse reads the private key that a Secret holds under ssh-privatekey. Its
+// error (ErrUnusable) names the Secret, never its data.
+func Parse(data []byte, secret string) (ssh.Signer, error) {
+	signer, err := ssh.ParsePrivateKey(data)
+	if err != nil {
+		return nil, &loadError{
+			msg:  fmt.Sprintf("the %s of secret %s is no usable private key (a key with a passphrase is not): %v", v1alpha1.SSHPrivateKey, secret, err),
+			errs: []error{ErrUnusable, err},
+		}
+	}
+	return signer, nil
+}
+
 // Problem is what an account's status.ssh says for an error of Load, in
-// meshi's own words, never key material: the Secret named is not there,
-// is one meshi writes for itself, has no ssh-privatekey, or holds no
-// usable key. "" for an error that says nothing about the Secret (the
-// API server could not be read).
+// meshi's own words, never key material: the Secret named is not there, is
+// one meshi writes for itself or the one of a host's own login, has no
+// ssh-privatekey, or holds no usable key. "" for an error that says nothing
+// about the Secret (the API server could not be read).
 func Problem(err error, secret string) string {
 	var pme *ssh.PassphraseMissingError
 	switch {
@@ -214,6 +225,8 @@ func Problem(err error, secret string) string {
 		return fmt.Sprintf("secret %s is not there", secret)
 	case errors.Is(err, ispclient.ErrSystemSecret):
 		return fmt.Sprintf("secret %s is one meshi writes for itself (label %s); an account cannot use it", secret, secrets.LabelSystemSecret)
+	case errors.Is(err, ispclient.ErrHostSecret):
+		return fmt.Sprintf("secret %s is the one of a host's own login (label %s); an account cannot use it", secret, v1alpha1.LabelHost)
 	case errors.Is(err, ErrNoKey):
 		return fmt.Sprintf("secret %s has no %s", secret, v1alpha1.SSHPrivateKey)
 	case errors.As(err, &pme):

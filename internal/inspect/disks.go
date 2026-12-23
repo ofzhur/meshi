@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -60,9 +61,9 @@ func lookFailed(format string, args ...any) *Look {
 // disks. o.Rescue is only for a rescue system that meshi started itself:
 // the script then starts arrays and volume groups. It ends within
 // LookTimeout, or RescueLookTimeout (or ctx's deadline when sooner).
-// password is the account's, "" for none: an answer that holds it, in any
-// letter case, is dropped.
-func LookAtDisks(ctx context.Context, s Session, o disks.Options, password string) *Look {
+// passwords are those that may be on the server, "" for none: an answer
+// that holds one of them, in any letter case, is dropped.
+func LookAtDisks(ctx context.Context, s Session, o disks.Options, passwords ...string) *Look {
 	ctx, cancel := context.WithTimeout(ctx, o.Time()+lookGrace)
 	defer cancel()
 	marker := disks.NewMarker()
@@ -85,7 +86,7 @@ func LookAtDisks(ctx context.Context, s Session, o disks.Options, password strin
 		return lookFailed("%v", err)
 	case err != nil:
 		return lookFailed("its answer could not be read: %s", strings.TrimPrefix(err.Error(), "disks: "))
-	case password != "" && lookHolds(answer, survey, password):
+	case slices.ContainsFunc(passwords, func(p string) bool { return p != "" && lookHolds(answer, survey, p) }):
 		return lookFailed("%v", ErrPasswordInAnswer)
 	case (survey.From == disks.FromRescue) != o.Rescue:
 		// the survey says where the look ran, and meshi repeats it: a server

@@ -239,15 +239,17 @@ func (s *Server) checkKeyInUse(ctx context.Context, acct *v1alpha1.MeshiAccount)
 	return nil
 }
 
-// checkAcquisitionAction refuses an acquire of a host whose account has
-// nothing to log in with, an acquire-rescue of a server the ISP does not
+// checkAcquisitionAction refuses an acquire of a host that meshi has
+// nothing to log in to with, an acquire-rescue of a server the ISP does not
 // list, whose rescue system meshi could not get into, or whose disks an
 // install may have half-written (it ends by starting the server from
 // them), and an accept of a host that needs none.
 func checkAcquisitionAction(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, action string) error {
 	switch {
-	case action == v1alpha1.ActionAcquire && acct.Spec.Inspection == nil:
-		return errInvalid("action: acquire needs inspection settings (a key or a password for SSH) on %s", accountRef(acct.Namespace, acct.Name))
+	case action == v1alpha1.ActionAcquire:
+		if why := v1alpha1.NoLogin(h, acct); why != "" {
+			return errInvalid("action: acquire needs something to log in with: %s", why)
+		}
 	case action == v1alpha1.ActionAcquireRescue && v1alpha1.ComputePhase(h) == v1alpha1.HostMissing:
 		return errConflict("%s does not list the server of %s; acquire-rescue needs it listed", accountRef(acct.Namespace, acct.Name), hostRef(h.Namespace, h.Name))
 	case action == v1alpha1.ActionAcquireRescue && v1alpha1.HalfWritten(h):

@@ -9,7 +9,8 @@
 // MESHI_TEST_STORE selects the store, for a whole run of go test:
 //
 //   - envtest, or nothing: kube-apiserver and etcd. They must be in
-//     KUBEBUILDER_ASSETS (make envtest), else the suites skip.
+//     KUBEBUILDER_ASSETS (make envtest), else the suites skip when nothing
+//     selects a store, and fail when envtest is selected.
 //   - sqlite: a database in a temporary directory. It needs nothing.
 //
 // Only tests read that variable and import this package.
@@ -54,6 +55,14 @@ const (
 // storeVariable is the environment variable that selects the store.
 const storeVariable = "MESHI_TEST_STORE"
 
+// assetsVariable is the environment variable that names the directory of
+// kube-apiserver and etcd, and noAssets is what a test says without it.
+const (
+	assetsVariable = "KUBEBUILDER_ASSETS"
+	noAssets       = assetsVariable + " is not set: this test needs kube-apiserver and etcd (make test sets it to bin/k8s/<version>), or " +
+		storeVariable + "=" + string(SQLite)
+)
+
 // Selected is the store that MESHI_TEST_STORE selects.
 func Selected() (Store, error) {
 	switch s := Store(os.Getenv(storeVariable)); s {
@@ -73,17 +82,17 @@ func OnSQLite() bool {
 }
 
 // SkipReason says why this run has no Environment, and is empty when it
-// has one. A wrong MESHI_TEST_STORE is no reason to skip: Start fails with
-// it, so that nobody takes a run without tests for a good one. It needs
-// the parsed flags (flag.Parse in a TestMain).
+// has one. A wrong MESHI_TEST_STORE, or envtest without its binaries, is no
+// reason to skip: Start fails with it, so that nobody takes a run without
+// tests for a good one. It needs the parsed flags (flag.Parse in a
+// TestMain).
 func SkipReason() string {
 	s, err := Selected()
 	switch {
 	case testing.Short():
 		return "meshi's suites, which need a store, do not run with -short"
-	case err == nil && s == Kubernetes && os.Getenv("KUBEBUILDER_ASSETS") == "":
-		return "KUBEBUILDER_ASSETS is not set: this test needs kube-apiserver and etcd (make test sets it to bin/k8s/<version>), or " +
-			storeVariable + "=" + string(SQLite)
+	case err == nil && s == Kubernetes && os.Getenv(storeVariable) == "" && os.Getenv(assetsVariable) == "":
+		return noAssets
 	}
 	return ""
 }
@@ -153,6 +162,9 @@ func (e *Environment) Start() (*rest.Config, error) {
 }
 
 func (e *Environment) startAPIServer() (err error) {
+	if os.Getenv(assetsVariable) == "" {
+		return errors.New(noAssets)
+	}
 	e.api = &envtest.Environment{
 		CRDDirectoryPaths:     e.CRDDirectoryPaths,
 		ErrorIfCRDPathMissing: e.ErrorIfCRDPathMissing,
@@ -204,6 +216,15 @@ func (e *Environment) Stop() error {
 		errs = append(errs, os.RemoveAll(e.dir))
 	}
 	return errors.Join(errs...)
+}
+
+// DatabaseFiles are the files the database is in, for a test that searches
+// them for what must not be there; none with an API server.
+func (e *Environment) DatabaseFiles() ([]string, error) {
+	if e.db == nil {
+		return nil, nil
+	}
+	return filepath.Glob(filepath.Join(e.dir, "meshi.db*"))
 }
 
 // AddUser makes a Kubernetes user without any right. A database has no

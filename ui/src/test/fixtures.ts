@@ -106,6 +106,7 @@ const base = {
   createdAt: '2026-12-01T09:00:00Z',
   details: [],
   inspection: null,
+  login: null,
   maintenance: false,
   accountExists: true,
   history: [],

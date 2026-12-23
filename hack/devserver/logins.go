@@ -1,0 +1,199 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strconv"
+	"syscall"
+
+	"github.com/ofzhur/meshi/internal/fakehetzner"
+	"github.com/ofzhur/meshi/internal/inspect/inspecttest"
+)
+
+// existingAccount is the seeded account of servers that ran before meshi
+// came, each with a user and a password of its own, as an ISP hands them
+// over. Its acquisition is on and it has no SSH settings, so its hosts wait
+// until somebody gives meshi the login of each ("A server with a login of
+// its own" in docs/hosts.md).
+const existingAccount = "existing-demo"
+
+// The servers of existingAccount.
+const (
+	existingWeb = 2345701
+	existingGit = 2345702
+)
+
+// existingServer is a server of existingAccount and its login. All others of
+// the dev server's fake servers answer no SSH.
+type existingServer struct {
+	number  int
+	name    string
+	product string
+	dc      string
+	ipv4    string
+	ipv6Net string
+
+	user, password string
+	port           int
+	// gitPort is where the SSH of the server's Git service answers, which has
+	// a host key of its own and lets nobody in as a system's user; 0: none.
+	gitPort int
+	// facts and disks are the recordings the server answers an inspection
+	// with.
+	facts, disks string
+}
+
+// existingServers are the servers of existingAccount, with fixed passwords
+// (the Playwright tests have them: a change here is a change there).
+func existingServers() []existingServer {
+	return []existingServer{
+		{number: existingWeb, name: "old-web-01", product: "AX41-NVMe", dc: "FSN1-DC14", ipv4: "192.0.2.41", ipv6Net: "2001:db8:10:b::",
+			user: "root", port: 22, password: "Juniper-harvest-2026",
+			facts: inspecttest.AcquireAMDRyzenNVMe, disks: inspecttest.DisksOldSystem},
+		// admin is not root there: meshi sees less.
+		{number: existingGit, name: "old-git-01", product: "SB", dc: "HEL1-DC2", ipv4: "192.0.2.42", ipv6Net: "2001:db8:10:c::",
+			user: "admin", port: 2222, password: "Walnut-compass-2026", gitPort: 22,
+			facts: inspecttest.AcquireNonRoot, disks: inspecttest.DisksNoRoot},
+	}
+}
+
+// newExistingRobot is the fake Robot account with the existingServers.
+func newExistingRobot() *fakehetzner.Robot {
+	_, catalog := fakehetzner.DefaultRobot()
+	var servers []fakehetzner.RobotServer
+	for _, s := range existingServers() {
+		servers = append(servers, fakehetzner.RobotServer{Number: s.number, Name: s.name, Product: s.product, DC: s.dc, IPv4: s.ipv4, IPv6Net: s.ipv6Net, WOL: true})
+	}
+	robot := fakehetzner.NewRobot(RobotLogin, RobotPassword, servers, catalog)
+	for _, s := range servers {
+		robot.SetPTR(s.IPv4, s.Name+".example.net")
+	}
+	return robot
+}
+
+// sshServers are the SSH servers behind the addresses of the existingServers.
+// They listen on 127.0.0.1, on ports of their own.
+type sshServers struct {
+	// at is what answers on an address and port of a fake server.
+	at map[string]*inspecttest.Server
+	// known are the addresses in at, without the port.
+	known map[netip.Addr]bool
+	// keyFile is a file with a private key that each of them takes for its
+	// user besides the password; a new key each time.
+	keyFile string
+}
+
+// startSSH starts the SSH servers of the existingServers, and writes the key
+// that they take into the directory dir.
+func startSSH(dir string) (_ *sshServers, err error) {
+	s := &sshServers{at: map[string]*inspecttest.Server{}, known: map[netip.Addr]bool{}, keyFile: filepath.Join(dir, "existing-servers.key")}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, s.close())
+		}
+	}()
+	start := func(srv existingServer, port int, facts string) (*inspecttest.Server, error) {
+		sshd, err := inspecttest.Start(facts)
+		if err != nil {
+			return nil, fmt.Errorf("starting the SSH server of %s: %w", srv.name, err)
+		}
+		s.at[net.JoinHostPort(srv.ipv4, strconv.Itoa(port))] = sshd
+		return sshd, nil
+	}
+	var first *inspecttest.Server
+	for _, srv := range existingServers() {
+		addr, err := netip.ParseAddr(srv.ipv4)
+		if err != nil {
+			return nil, fmt.Errorf("the address of %s: %w", srv.name, err)
+		}
+		s.known[addr] = true
+		sshd, err := start(srv, srv.port, srv.facts)
+		if err != nil {
+			return nil, err
+		}
+		sshd.SetUser(srv.user)
+		sshd.SetPassword(srv.password)
+		sshd.SetDisks(srv.disks)
+		if first == nil {
+			first = sshd
+			if err := os.WriteFile(s.keyFile, sshd.ClientKeyPEM, 0o600); err != nil {
+				return nil, fmt.Errorf("writing the key of the existing servers: %w", err)
+			}
+		}
+		sshd.Authorize(first.ClientSigner.PublicKey())
+		if srv.gitPort == 0 {
+			continue
+		}
+		git, err := start(srv, srv.gitPort, "")
+		if err != nil {
+			return nil, err
+		}
+		// no password is set, so it lets nobody in
+		git.SetMethods(inspecttest.MethodPassword)
+	}
+	return s, nil
+}
+
+// close stops the servers.
+func (s *sshServers) close() error {
+	var errs []error
+	for addr, sshd := range s.at {
+		if err := sshd.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("stopping the SSH server for %s: %w", addr, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// dial is meshi's way to the servers (manager.Testing.Dial): to the SSH
+// server behind an address, and nowhere else. Another port of its server
+// refuses the connection, and any other address is unreachable, both at
+// once: nothing here leaves the machine.
+func (s *sshServers) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	if sshd := s.at[addr]; sshd != nil {
+		return new(net.Dialer).DialContext(ctx, network, sshd.Addr)
+	}
+	refused := &net.OpError{Op: "dial", Net: network, Err: os.NewSyscallError("connect", syscall.EHOSTUNREACH)}
+	if to, err := netip.ParseAddrPort(addr); err == nil {
+		refused.Addr = net.TCPAddrFromAddrPort(to)
+		if s.known[to.Addr()] {
+			refused.Err = os.NewSyscallError("connect", syscall.ECONNREFUSED)
+		}
+	}
+	return nil, refused
+}
+
+// hostKey is the fingerprint of the host key that a server shows on port.
+func (s *sshServers) hostKey(srv existingServer, port int) string {
+	return s.at[net.JoinHostPort(srv.ipv4, strconv.Itoa(port))].HostKeyFingerprint()
+}
+
+// printLogins says in the banner how to log in to the existingServers, and
+// which host key each shows, as the console of a real one would.
+func (s *sshServers) printLogins(w io.Writer) {
+	fmt.Fprintf(w, `
+The servers of %s have logins of their own, which meshi does not know:
+its hosts wait until you give them to it (Enter login… on a host's page).
+
+`, existingAccount)
+	for _, srv := range existingServers() {
+		fmt.Fprintf(w, "  %-13s %s, port %d, password %s\n", srv.name, srv.user, srv.port, srv.password)
+		fmt.Fprintf(w, "                host key %s\n", s.hostKey(srv, srv.port))
+		if srv.gitPort != 0 {
+			fmt.Fprintf(w, "                port %d is its Git service, with a host key of its own: %s\n", srv.gitPort, s.hostKey(srv, srv.gitPort))
+		}
+	}
+	fmt.Fprintf(w, `  private key   %s
+                each of them takes it too, for its user
+`, s.keyFile)
+}

@@ -115,25 +115,17 @@ func (rec *installRecord) keepCleanup() []string {
 	return []string{v1alpha1.StepLeaveRescue}
 }
 
-// runningUser is who logs in to the system a server runs, as loginTarget
-// has it: the administrator of a system meshi installed, else the
-// account's user.
-func runningUser(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) string {
-	if v1alpha1.RunsInstalledSystem(h) {
-		return v1alpha1.LatestInstall(h).Admin
-	}
-	if in := acct.Spec.Inspection; in != nil {
-		return in.User
-	}
-	return ""
-}
-
 // lookToKeep is look for an install that keeps the data. The server must be
 // off, or let meshi in as somebody who can shut it down: without that,
 // nothing is restarted, for a reset would cut the volumes that are to stay
 // off. The power is read again: check read it a while ago. Where an earlier
 // attempt with the decision failed while it wrote, and the server still
-// runs its rescue system, the install goes on there.
+// runs its rescue system, the install goes on there. ump's library logs in
+// to shut the server down with the account's key only, so the look does too,
+// also where the host has a login of its own: that one says who logs in, on
+// which port and to which host key. No password goes out, and the server may
+// know two of them (passwords). The port of this look is the one that counts
+// from here on (installRecord.Port).
 func (run *installRun) lookToKeep(ctx context.Context, use *diskUse) stepOutcome {
 	s, rec, r := run.s, run.rec, run.s.r
 	title := v1alpha1.Title(s.host)
@@ -146,7 +138,7 @@ func (run *installRun) lookToKeep(ctx context.Context, use *diskUse) stepOutcome
 	if err != nil {
 		return stepFailed(run.trip.failed(fmt.Errorf("reading the power of server %s failed: %w", m.ID, err)))
 	}
-	rec.Power = v1alpha1.PowerState(state)
+	rec.Power, rec.Port = v1alpha1.PowerState(state), v1alpha1.LoginPort(s.host, s.account)
 	next := func(progress string) stepOutcome {
 		rec.WaitSince = nil
 		return stepNext(v1alpha1.StepEnterProviderRescue).with(rec.String(), progress)
@@ -164,25 +156,30 @@ func (run *installRun) lookToKeep(ctx context.Context, use *diskUse) stepOutcome
 		return run.lookedToKeep(ctx, use, look, "")
 	}
 	var res *inspect.Result
-	target, err := r.loginTarget(ctx, s.host, s.account, inspect.ModeInspect)
+	target, err := r.ownSystem(s.host, s.account, inspect.ModeInspect)
 	if err == nil {
-		// ump's library logs in with the account's key only
-		target.Password = ""
+		target.Signer = run.signer
+		target.OtherPasswords, err = r.passwords(ctx, s.host, s.account)
+	}
+	if err == nil {
 		res, err = r.Options.Inspect(ctx, target)
 	}
+	const unseen = "Nothing was written and %s was not restarted. Its disks could not be looked at before the shutdown: %s"
 	switch {
 	case err != nil && rec.Earlier:
 		// the old system is gone, or half gone: what runs there is what an
 		// earlier install left, and ump's library looks at it before the
 		// reset
 		return next("no look before the restart: an earlier install wrote to the disks, which are looked at in the rescue system")
+	case errors.As(err, new(*unknownPassword)), errors.Is(err, inspect.ErrPasswordInAnswer):
+		return stepFailed(&endMessage{err: err, text: fmt.Sprintf(unseen, title, oneLine(err.Error()))})
 	case err != nil:
-		why := ""
-		if !errors.Is(err, inspect.ErrLoginRefused) {
-			why = " (" + oneLine(err.Error()) + ")"
+		why := " (" + oneLine(err.Error()) + "): look"
+		if errors.Is(err, inspect.ErrLoginRefused) {
+			why = ": meshi shuts it down with the account's key only. Put that key on the server, look"
 		}
 		return stepFailed(&endMessage{err: err, text: fmt.Sprintf(
-			"%s lets nobody in, so it cannot be shut down cleanly%s: look through the rescue system, or choose another way", title, why)})
+			"%s lets nobody in, so it cannot be shut down cleanly%s through the rescue system, or choose another way", title, why)})
 	case res.Disks == nil || res.Disks.Survey == nil:
 		why := "the look failed"
 		if res.Disks != nil {
@@ -191,8 +188,7 @@ func (run *installRun) lookToKeep(ctx context.Context, use *diskUse) stepOutcome
 		if rec.Earlier {
 			return next(fmt.Sprintf("no look before the restart (%s): the disks are looked at in the rescue system", why))
 		}
-		return stepFailed(&endMessage{text: fmt.Sprintf(
-			"Nothing was written and %s was not restarted. Its disks could not be looked at before the shutdown: %s", title, why)})
+		return stepFailed(&endMessage{text: fmt.Sprintf(unseen, title, why)})
 	}
 	if key := res.HostKey; key != "" && !slices.Contains(rec.Keys, key) {
 		// none was recorded: the system that shows this one is as decided
@@ -321,14 +317,14 @@ type writtenSystem struct {
 // knowServer writes down what tells this server, for an install that keeps
 // the data: the fingerprints of the host keys that may answer at its address
 // before the shutdown, and the system that an earlier install (left, its
-// status.written.run) put there. Those are the key that inspections
-// recorded, and the keys of the systems that this earlier install started, or
-// installed, on this very server.
+// status.written.run) put there. Those are the keys that logins recorded, and
+// the keys of the systems that this earlier install started, or installed, on
+// this very server. One that somebody confirmed for the host's own login and
+// that no login saw is not among them: it may be another machine's, which
+// would take the shutdown, and the server would be reset while it runs. The
+// look at a server that is on sees it, and adds it (lookToKeep).
 func (rec *installRecord) knowServer(h *v1alpha1.MeshiHost, left string) {
-	rec.Keys, rec.Prev = nil, nil
-	if key := recordedHostKey(h); key != "" {
-		rec.Keys = append(rec.Keys, key)
-	}
+	rec.Keys, rec.Prev = v1alpha1.SeenHostKeys(h), nil
 	kept, cp := readSavedRun(left)
 	rec.Keys = append(rec.Keys, kept.Keys...)
 	if cp == nil || cp.Server != ispclient.Machine(h).Ref() {
@@ -796,7 +792,7 @@ func (rec *installRecord) shutPort(s *stepRun) int {
 	if rec.Prev != nil {
 		return rescuePort // that of a system an installer wrote
 	}
-	return runningPort(s.host, s.account)
+	return rec.trip(s).ownPort()
 }
 
 // inRescue says whether the cleanup left the server in the rescue system: it
@@ -962,27 +958,28 @@ type answer struct {
 }
 
 // answers says which system takes connections at the server's SSH ports: the
-// old one (systemDisks), by its host key or since no rescue system answers on
-// its port; the provider's rescue system, by the keys that the provider
-// reported as it armed it; or another one (systemUnknown). Where the provider
-// reports none (Hetzner Cloud), its rescue system is unknown too, whatever the
-// account says of a new host key: the old system may hang with its volumes
-// mounted while something else answers at the address, and somebody may have
+// old one (systemDisks), by its host key, also one that somebody confirmed
+// and no login saw, or since no rescue system answers on its port; the
+// provider's rescue system, by the keys that the provider reported as it
+// armed it; or another one (systemUnknown). Where the provider reports none
+// (Hetzner Cloud), its rescue system is unknown too, whatever the account
+// says of a new host key: the old system may hang with its volumes mounted
+// while something else answers at the address, and somebody may have
 // installed another one there.
 func (rec *installRecord) answers(ctx context.Context, t *rescueTrip, seen view) answer {
-	port := runningPort(t.s.host, t.s.account)
+	port := t.ownPort()
 	if port != rescuePort && slices.Contains(seen.open, port) {
 		return answer{system: systemDisks}
 	}
 	cp := rec.Rescue
-	running := parseHostKey(cp.HostKeys.Running)
+	running, known := parseHostKey(cp.HostKeys.Running), v1alpha1.HostKeys(t.s.host)
 	for _, typ := range hostKeyTypes(nil, running, true) {
 		key := t.hostKeyAt(ctx, t.address(), rescuePort, typ)
 		switch {
 		case key == nil:
 			// the old system may have the key that it did not show
 			return answer{system: systemUnknown}
-		case running != nil && sameKey(running, key), rec.knows(key):
+		case running != nil && sameKey(running, key), rec.knows(key), slices.Contains(known, ssh.FingerprintSHA256(key)):
 			return answer{system: systemDisks}
 		case provider.CheckHostKey(cp.Rescue.HostKeyFingerprints, key) == nil:
 			return answer{system: systemInRescue, key: key}
@@ -1022,7 +1019,7 @@ func (t *rescueTrip) sight(ctx context.Context) view {
 	}
 	addr := t.address()
 	var v view
-	for _, port := range slices.Compact([]int{runningPort(t.s.host, t.s.account), rescuePort}) {
+	for _, port := range slices.Compact([]int{t.ownPort(), rescuePort}) {
 		dctx, cancel := context.WithTimeout(ctx, scanTimeout)
 		c, err := dial(dctx, "tcp", net.JoinHostPort(addr, strconv.Itoa(port)))
 		if err == nil {

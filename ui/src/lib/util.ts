@@ -37,13 +37,29 @@ export async function copyText(text: string): Promise<void> {
   ta.setAttribute('readonly', '');
   ta.style.position = 'fixed';
   ta.style.opacity = '0';
-  document.body.appendChild(ta);
+  const before = document.activeElement;
+  // Behind an open dialog nothing can be selected: it goes into the dialog, or
+  // the browser copies nothing and says it did.
+  ([...document.querySelectorAll('dialog[open]')].at(-1) ?? document.body).appendChild(ta);
   ta.select();
   try {
     if (!document.execCommand('copy')) throw new Error('the browser refused to copy');
   } finally {
-    document.body.removeChild(ta);
+    ta.remove();
+    if (before instanceof HTMLElement) before.focus();
   }
+}
+
+/** Whether the whole height of an element is on the screen: neither scrolled away in its dialog nor under a phone's keyboard. */
+export function inSight(el: Element): boolean {
+  const { top, bottom } = el.getBoundingClientRect();
+  const dialog = el.closest('dialog')?.getBoundingClientRect();
+  const screen = window.visualViewport ?? { offsetTop: 0, height: window.innerHeight };
+  // A pixel less is still the whole of it: heights are fractions.
+  return (
+    top >= Math.max(dialog?.top ?? 0, screen.offsetTop) - 1 &&
+    bottom <= Math.min(dialog?.bottom ?? Infinity, screen.offsetTop + screen.height) + 1
+  );
 }
 
 /** The key of a host or account in maps and selections. */

@@ -11,6 +11,9 @@
 // which adds the BMC and the disks' health. The parsers are pure
 // functions of the script's sections.
 //
+// HostKey reads a server's host key alone, for a person to confirm
+// (hostkey.go).
+//
 // After it, on the same connection, ump's script (pkg/disks) looks at
 // what is on the server's disks (disks.go).
 package inspect
@@ -29,6 +32,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/ofzhur/ump/pkg/disks"
 	"golang.org/x/crypto/ssh"
@@ -315,8 +319,9 @@ var ErrPasswordNeedsHostKey = errors.New("a password goes only to a recorded hos
 
 // ErrLoginRefused is the error (errors.Is) of an inspection whose login
 // the server refused: the key, the password or both, or a server that
-// takes none of the ways the target has. Its message names the ways that
-// were tried, never the password.
+// takes none of the ways the target has. It is also that of a server that
+// lets the password in and wants it changed before it runs anything. Its
+// message names the ways that were tried, never the password.
 var ErrLoginRefused = errors.New("the server refused the login")
 
 // ErrKeyRefused is the error (errors.Is) of an ErrLoginRefused login that
@@ -340,17 +345,25 @@ var standardMethods = []string{"none", methodPublicKey, methodPassword, methodKe
 // standardSignals are the signal names of RFC 4254 (section 6.10).
 var standardSignals = []string{"ABRT", "ALRM", "FPE", "HUP", "ILL", "INT", "KILL", "PIPE", "QUIT", "SEGV", "TERM", "USR1", "USR2"}
 
-// What ends an error of a target with a password that leaves out what
-// the server said.
+// What ends an error that leaves out what the server said, for a server
+// that may know a password.
 const (
 	// noteNotSent: the password did not go to the server in the
 	// connection.
-	noteNotSent = "meshi leaves out what the server said: for an account with a password, it shows that only from a connection in which the password went to the server"
+	noteNotSent = "meshi leaves out what the server said: for a login with a password, it shows that only from a connection in which the password went to the server"
 	// noteHeld: what the server said holds the password.
-	noteHeld = "what the server said holds the account's password, so meshi does not show it"
+	noteHeld = "what the server said holds the password, so meshi does not show it"
+	// noteOther: the server may know a password that the login did not
+	// send (Target.OtherPasswords).
+	noteOther = "meshi leaves out what the server said: it may know a password that this login does not send"
 	// noteCut: the error output is longer than meshi keeps.
 	noteCut = "the server's error output is longer than meshi keeps, so meshi does not show it"
 )
+
+// passwordExpired is what OpenSSH's server writes on the error output
+// instead of running a command, when the password must be changed and the
+// session has no terminal. meshi asks for none.
+const passwordExpired = "Password change required but no TTY available"
 
 // Target is a server to inspect.
 type Target struct {
@@ -372,12 +385,22 @@ type Target struct {
 	// KnownHostKey is empty: to the host key it presents first, which
 	// someone between meshi and the server could present as well.
 	PasswordToNewHostKey bool
+	// OtherPasswords are passwords that the server may know and that this
+	// login does not send, such as the account's where the host has a login
+	// of its own; "" is none. Nothing Run returns holds one of them, and its
+	// errors hold nothing at all that the server said (mayShow).
+	OtherPasswords []string
 	// KnownHostKey is the SHA256 fingerprint of the server's host key
-	// that an earlier inspection recorded ("SHA256:..."); a server that
-	// answers with another key is refused, before any key or password
-	// is offered. Empty: the key is trusted on first use and returned in
-	// Result.HostKey.
+	// that an earlier inspection recorded or somebody confirmed
+	// ("SHA256:..."); a server that answers with another key is refused,
+	// before any key or password is offered. Empty: the key is trusted on
+	// first use and returned in Result.HostKey.
 	KnownHostKey string
+	// Confirmed says that somebody confirmed KnownHostKey for the host's
+	// own login (spec.login.hostKey), so that a server with another key is
+	// a matter of setting that login again, not of forgetting a recorded
+	// key.
+	Confirmed bool
 	// Mode is what the login runs: ModeInspect (the zero value) or
 	// ModeAcquire.
 	Mode Mode
@@ -394,6 +417,18 @@ func (t *Target) sendsPassword() bool {
 	return t.Password != "" && (t.KnownHostKey != "" || t.PasswordToNewHostKey)
 }
 
+// passwords are those that the server may know: the target's, sent or not,
+// and the others.
+func (t *Target) passwords() []string {
+	return slices.DeleteFunc(append([]string{t.Password}, t.OtherPasswords...), func(p string) bool { return p == "" })
+}
+
+// knowsOther says whether the server may know a password that the login does
+// not send.
+func (t *Target) knowsOther() bool {
+	return slices.ContainsFunc(t.OtherPasswords, func(p string) bool { return p != "" })
+}
+
 // Result is what an inspection found.
 type Result struct {
 	// Hardware is the server's hardware (source ssh, CollectedAt unset).
@@ -408,29 +443,30 @@ type Result struct {
 }
 
 // ErrPasswordInAnswer is the error (errors.Is) of an inspection whose
-// answer or facts hold the target's password, in any letter case: a
-// server that got the password can send it back in its answer, and
+// answer or facts hold a password of the target, in any letter case: a
+// server that knows the password can send it back in its answer, and
 // meshi records none of it.
-var ErrPasswordInAnswer = errors.New("the server's answer holds the account's password; meshi records none of it")
+var ErrPasswordInAnswer = errors.New("the server's answer holds the password; meshi records none of it")
 
 // Run inspects a server: it dials the target, checks its host key, runs
 // Script in the target's mode and parses its output, then looks at the
 // disks (LookAtDisks) on the same connection, within the mode's time
 // (Timeout, AcquireTimeout; or ctx's deadline when sooner). A look that
 // fails is no error: Result.Disks says why.
-// Nothing it returns holds the target's password, as Run's errors and
-// facts end up in the host's status, its events and the logs. For a target with a password, an error holds what the server
-// said (its messages, its error output, login methods other than the
-// standard ones) only from a connection in which the password went to
-// the server, and then not when it holds the password; an answer whose
-// sections or facts hold the password, in any letter case, is refused,
-// whatever the connection.
+// Nothing it returns holds a password that the server may know, the
+// target's or one of its OtherPasswords, as Run's errors and facts end up in
+// the host's status, its events and the logs. For a target with a password,
+// an error holds what the server said (its messages, its error output, login
+// methods other than the standard ones) only from a connection in which the
+// password went to the server, and then not when it holds the password; for
+// one with others, never. An answer whose sections or facts hold one of
+// them, in any letter case, is refused, whatever the connection.
 func Run(ctx context.Context, t Target) (*Result, error) {
 	res, err := run(ctx, t)
 	if err != nil {
 		return nil, err
 	}
-	if t.Password != "" && holdsText(res.Hardware, t.Password) {
+	if slices.ContainsFunc(t.passwords(), func(p string) bool { return holdsText(res.Hardware, p) }) {
 		return nil, fmt.Errorf("inspecting %s: %w", net.JoinHostPort(t.Address, strconv.Itoa(portOf(t))), ErrPasswordInAnswer)
 	}
 	return res, nil
@@ -461,6 +497,14 @@ func holdsPassword(text, password string) bool {
 // a password that is not valid UTF-8 may not match.
 func holdsFolded(text, password string) bool {
 	return holdsPassword(text, password) || holdsPassword(strings.ToLower(text), strings.ToLower(password))
+}
+
+// words are the words of s with one space between them. The host's status
+// has an error on one line, with a space in place of each line break and
+// control character: a password with blanks that comes back a word a line
+// would stand there as it is.
+func words(s string) string {
+	return strings.Join(strings.FieldsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }), " ")
 }
 
 // answerHolds says whether a section of the script's output holds the
@@ -509,7 +553,7 @@ func holdsText(v any, text string) bool {
 	return walk(doc)
 }
 
-// run is Run before it checks the facts for the password (run checks
+// run is Run before it checks the facts for the passwords (run checks
 // the answer they come from).
 func run(whole context.Context, t Target) (*Result, error) {
 	if t.Signer == nil && t.Password == "" {
@@ -538,18 +582,18 @@ func run(whole context.Context, t Target) (*Result, error) {
 		Auth:         logins.methods(),
 		AuthCallback: logins.observe,
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
-			// a host certificate is pinned by its key: a renewed one
-			// (another serial, another validity) is the same server
-			if cert, ok := key.(*ssh.Certificate); ok {
-				key = cert.Key
-			}
-			seen = ssh.FingerprintSHA256(key)
-			if t.KnownHostKey != "" && seen != t.KnownHostKey {
-				mismatch = fmt.Errorf("inspecting %s: %w: the server answers with %s, the first inspection recorded %s; refusing to log in (if the server was reinstalled, make meshi forget the recorded key: with meshi host forget-key, or on Kubernetes by clearing status.inspection.hostKey of its MeshiHost)",
+			seen = ssh.FingerprintSHA256(pinned(key))
+			switch {
+			case t.KnownHostKey == "" || seen == t.KnownHostKey:
+				return nil
+			case t.Confirmed:
+				mismatch = fmt.Errorf("inspecting %s: %w: the server answers with %s, this host's login was set for %s; refusing to log in (if the server was reinstalled or replaced, set the login again)",
 					addr, ErrHostKeyMismatch, seen, t.KnownHostKey)
-				return mismatch
+			default:
+				mismatch = fmt.Errorf("inspecting %s: %w: the server answers with %s, the first inspection recorded %s; refusing to log in (if the server was reinstalled, make meshi forget the recorded key: with meshi host forget-key, or on Kubernetes by clearing hostKey and loginHostKey in status.inspection of its MeshiHost)",
+					addr, ErrHostKeyMismatch, seen, t.KnownHostKey)
 			}
-			return nil
+			return mismatch
 		},
 	}
 
@@ -598,11 +642,16 @@ func run(whole context.Context, t Target) (*Result, error) {
 
 	hw, readings, err := parse(said.stdout.String())
 	if err != nil {
+		if logins.passwordSent && strings.Contains(said.stderr.String(), passwordExpired) {
+			return nil, &refusedError{key: logins.keyRefused, msg: fmt.Sprintf(
+				"inspecting %s: logging in as %s: the server wants this password changed at the first login, which meshi does not do: log in once by hand, set a new password, and enter that one",
+				addr, user)}
+		}
 		if said.err != nil {
 			msg := fmt.Sprintf("inspecting %s: running the %s script: %s%s", addr, t.Mode.name(), logins.cause(said.err), logins.stderr(said.stderr))
 			return nil, errors.New(msg + logins.note())
 		}
-		if t.Password != "" {
+		if len(t.passwords()) > 0 {
 			// lsblk's JSON errors quote the server's output
 			var syntax *json.SyntaxError
 			var shape *json.UnmarshalTypeError
@@ -617,14 +666,14 @@ func run(whole context.Context, t Target) (*Result, error) {
 	}
 	// the answer as the parsers read it; Run checks the facts as they
 	// are recorded
-	if t.Password != "" && answerHolds(said.stdout.String(), t.Password) {
+	if slices.ContainsFunc(t.passwords(), func(p string) bool { return answerHolds(said.stdout.String(), p) }) {
 		return nil, fmt.Errorf("inspecting %s: %w", addr, ErrPasswordInAnswer)
 	}
 	// The look has its own time, whatever the hardware took of its own.
 	if stop() {
 		_ = conn.SetDeadline(time.Time{})
 	}
-	look := LookAtDisks(whole, connection{client: client}, disks.Options{Folders: t.Folders}, t.Password)
+	look := LookAtDisks(whole, connection{client: client}, disks.Options{Folders: t.Folders}, t.passwords()...)
 	return &Result{Hardware: *hw, HostKey: seen, Readings: readings, Disks: look}, nil
 }
 
@@ -705,13 +754,14 @@ type logins struct {
 	keyRefused bool
 	// rounds counts the keyboard-interactive rounds that asked
 	// something; moreAsked: the server asked again after the password
-	// (a second factor).
+	// (a second factor, a new password).
 	rounds    int
 	moreAsked bool
-	// notSent, held, cut: an error left out what the server said, as
-	// the password did not go to the server, as it holds the password,
-	// as the error output was cut (note).
-	notSent, held, cut bool
+	// notSent, held, other, cut: an error left out what the server said,
+	// as the password did not go to the server, as it holds the password,
+	// as the server may know another one, as the error output was cut
+	// (note).
+	notSent, held, other, cut bool
 }
 
 func (l *logins) methods() []ssh.AuthMethod {
@@ -735,8 +785,8 @@ func (l *logins) methods() []ssh.AuthMethod {
 }
 
 // answer answers the password to every prompt of the first round that
-// asks something; a server that asks again (a second factor) gets no
-// second copy of it.
+// asks something; a server that asks again (a second factor, a new
+// password) gets no second copy of it.
 func (l *logins) answer(_, _ string, questions []string, _ []bool) ([]string, error) {
 	if len(questions) == 0 {
 		return nil, nil
@@ -765,23 +815,28 @@ func (l *logins) observe(ctx *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
 }
 
 // mayShow says whether text the server sent may be in an error. For a
-// target without a password, always. For one with a password, only from
+// target without any password, always. For one with a password, only from
 // a connection in which the password went to the server, and then not
-// when the text holds the password: a server that did not get it in
+// when the text holds the password, in any letter case and with any blanks
+// between its words (words): a server that did not get it in
 // this connection may know it all the same (from an earlier one), and
 // hiding only the texts that hold it would tell whoever reads the
 // host's status whether a text the server chose (or someone between
-// meshi and the server, before the host key is checked) holds it. So
-// it looks at the server's words alone, never at meshi's own. What it
-// leaves out, note says.
+// meshi and the server, before the host key is checked) holds it. For the
+// same reason never where the server may know a password that the login does
+// not send. So it looks at the server's words alone, never at meshi's own.
+// What it leaves out, note says.
 func (l *logins) mayShow(text string) bool {
 	switch p := l.target.Password; {
+	case l.target.knowsOther():
+		l.other = true
+		return false
 	case p == "":
 		return true
 	case !l.passwordSent:
 		l.notSent = true
 		return false
-	case holdsPassword(text, p):
+	case holdsFolded(text, p), holdsFolded(words(text), words(p)):
 		l.held = true
 		return false
 	}
@@ -798,6 +853,9 @@ func (l *logins) note() string {
 	if l.held {
 		notes = append(notes, noteHeld)
 	}
+	if l.other {
+		notes = append(notes, noteOther)
+	}
 	if l.cut {
 		notes = append(notes, noteCut)
 	}
@@ -808,9 +866,9 @@ func (l *logins) note() string {
 }
 
 // fail is the error of a failed step: err wrapped, for a target without
-// a password; for one with a password, err's message as cause gives it.
+// any password; for one with a password, err's message as cause gives it.
 func (l *logins) fail(addr, step string, err error) error {
-	if l.target.Password == "" {
+	if len(l.target.passwords()) == 0 {
 		return fmt.Errorf("inspecting %s: %s: %w", addr, step, err)
 	}
 	return fmt.Errorf("inspecting %s: %s: %s%s", addr, step, l.cause(err), l.note())
@@ -821,12 +879,12 @@ func (l *logins) fail(addr, step string, err error) error {
 var disconnectMessage = regexp.MustCompile(`ssh: disconnect, reason (\d+): ("(?:[^"\\]|\\.)*")`)
 
 // cause is err's message for an error of the target: as it is, for a
-// target without a password. For one with a password, the parts the
+// target without any password. For one with a password, the parts the
 // server cannot choose (an exit status, a standard signal, the reason
 // of a refused channel or of a disconnect, the connection's own
 // errors) and the server's words as mayShow lets them.
 func (l *logins) cause(err error) string {
-	if l.target.Password == "" {
+	if len(l.target.passwords()) == 0 {
 		return err.Error()
 	}
 	var exit *ssh.ExitError
@@ -936,7 +994,7 @@ func (l *logins) refusal(err error) string {
 	case l.moreAsked:
 		// It asked again after the password: whether the password was
 		// right, it does not say.
-		msg = "the server asks for more than the password (a second factor), which meshi does not answer"
+		msg = "the server asks for more than the password (a second factor, or a new password), which meshi does not answer"
 		if l.keyTried {
 			msg += "; it refused the key"
 		}
@@ -944,7 +1002,7 @@ func (l *logins) refusal(err error) string {
 		msg = "the server refused " + strings.Join(refused, " and ")
 	}
 	offered := l.offered
-	if t.Password != "" {
+	if len(t.passwords()) > 0 {
 		offered = slices.DeleteFunc(slices.Clone(offered), func(m string) bool { return !slices.Contains(standardMethods, m) })
 	}
 	if len(offered) > 0 && !l.moreAsked && (len(refused) == 0 || len(notes) > 0) {

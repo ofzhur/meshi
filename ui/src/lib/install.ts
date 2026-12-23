@@ -14,7 +14,7 @@ import { isUsed, USED_DECISION } from './decision';
 import { formatDiskSize, plural } from './format';
 import { heldRefusal, holderText } from './hold';
 import { PROJECT_URL } from './project';
-import { rescueKeyUnreported } from './rescue';
+import { newHostKeyProblem } from './rescue';
 import { isOperationActive } from './status';
 
 /** The steps of install, as the host controller names them. */
@@ -215,8 +215,10 @@ export function clockTime(at: string | null): string {
  * the UI can see is in the way. A host with data that nobody decided
  * about is not refused here: the dialog asks. Without its account (not
  * read yet) only what the host says counts: the API has the last word.
+ * canWriteAccount says whether the principal holds accounts.write in the
+ * host's namespace.
  */
-export function installProblem(host: HostDetail, account: Account | undefined): string | null {
+export function installProblem(host: HostDetail, account: Account | undefined, canWriteAccount: boolean): string | null {
   const caps = host.accountCapabilities;
   if (isOperationActive(host.lastOperation?.state)) return 'An operation is running on this host';
   if (host.phase === 'Claimed') return 'Never on a claimed host, also not with force';
@@ -232,9 +234,8 @@ export function installProblem(host: HostDetail, account: Account | undefined): 
   if (account && !account.inspection?.sshKeySecret) {
     return "The account has no SSH key: meshi arms the rescue system with it, and the new system's administrator gets its public half";
   }
-  if (account && rescueKeyUnreported(account.type) && !account.inspection?.passwordToNewHostKey) {
-    return "Hetzner Cloud reports no host key for its rescue system: allow the first one in the account's SSH settings";
-  }
+  const newHostKey = account && newHostKeyProblem(account, canWriteAccount);
+  if (newHostKey) return newHostKey;
   if (!host.ipv4) return 'The server has no IPv4 address to reach its rescue system at';
   return null;
 }

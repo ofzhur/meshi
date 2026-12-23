@@ -371,6 +371,82 @@ func TestHostHoldValidation(t *testing.T) {
 	}
 }
 
+// TestHostLoginValidation: spec.login's defaults and limits, and that a
+// password cannot be asked for without the host key it goes to.
+func TestHostLoginValidation(t *testing.T) {
+	s := needSuite(t)
+	ns := s.namespace(t)
+	const hostKey = "SHA256:n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg"
+	host := func(login map[string]any) map[string]any {
+		return map[string]any{
+			"apiVersion": v1alpha1.GroupVersion.String(),
+			"kind":       "MeshiHost",
+			"metadata":   map[string]any{"namespace": ns, "name": "robot-main-2345601"},
+			"spec":       map[string]any{"accountRef": map[string]any{"name": "robot-main"}, "serverID": "2345601", "login": login},
+		}
+	}
+	password := func(hostKey any) map[string]any { return map[string]any{"auth": "Password", "hostKey": hostKey} }
+
+	stored := &unstructured.Unstructured{Object: host(map[string]any{})}
+	if err := s.c.Create(context.Background(), stored, client.DryRunAll); err != nil {
+		t.Fatalf("an empty login refused: %v", err)
+	}
+	got, _, err := unstructured.NestedMap(stored.Object, "spec", "login")
+	if err != nil || len(got) != 3 || got["user"] != "root" || got["port"] != int64(22) || got["auth"] != "AccountKey" {
+		t.Errorf("an empty login is stored as %v (%v)", got, err)
+	}
+
+	for _, l := range []map[string]any{
+		{"user": "debian", "port": 2222},
+		{"auth": "Key"},
+		{"auth": "Key", "hostKey": hostKey},
+		{"auth": "AccountKey", "hostKey": ""},
+		password(hostKey),
+		{"user": "a", "port": 1},
+		{"user": strings.Repeat("ü", 64), "port": 65535},
+		{"user": `CORP\admin+x@example.com`},
+	} {
+		if err := s.dryRun(host(l)); err != nil {
+			t.Errorf("login %.200v refused: %v", l, err)
+		}
+	}
+	for _, l := range []map[string]any{
+		{"user": ""},
+		{"user": strings.Repeat("u", 65)},
+		{"user": "two words"},
+		{"user": "root "},
+		{"user": "a\ttab"},
+		{"user": "two\nlines"},
+		{"user": "a wide\u2003space"},
+		{"user": "no\u00a0break"},
+		{"user": "an escape\x1b"},
+		{"user": "a C1 control\u0085"},
+		{"port": 0},
+		{"port": -1},
+		{"port": 65536},
+		{"port": "22"},
+		{"auth": ""},
+		{"auth": "password"},
+		{"auth": "None"},
+		{"auth": "Key", "hostKey": strings.TrimPrefix(hostKey, "SHA256:")},
+		{"auth": "Key", "hostKey": hostKey + "="},
+		{"auth": "Key", "hostKey": hostKey[:len(hostKey)-1]},
+		{"auth": "Key", "hostKey": " " + hostKey},
+		{"auth": "Key", "hostKey": hostKey + "\n"},
+		{"auth": "Key", "hostKey": strings.ToLower(hostKey)},
+		{"auth": "Key", "hostKey": "MD5:16:27:ac:a5:76:28:2d:36:63:1b:56:4d:eb:df:a6:48"},
+	} {
+		if err := s.dryRun(host(l)); err == nil {
+			t.Errorf("login %.200q accepted", l)
+		}
+	}
+	for _, l := range []map[string]any{{"auth": "Password"}, password("")} {
+		if err := s.dryRun(host(l)); err == nil || !strings.Contains(err.Error(), "a password needs hostKey: it goes only to a host key that somebody confirmed") {
+			t.Errorf("login %v: %v", l, err)
+		}
+	}
+}
+
 // TestHostHistoryValidation: status.phase and the history's types are
 // checked for their form, not against a list, so that a later release's
 // phases and entries pass an older CRD; the history holds 100 entries.

@@ -403,8 +403,10 @@ address but the link-local range (cloud metadata services); narrow it to
 your servers' networks and the ISP APIs' addresses, and set
 `apiServerTo` to the API server's addresses, as
 [security](security.md#the-url-setting-and-outbound-requests) advises.
-NetworkPolicies match addresses, not host names. With identity
-providers, meshi must reach each one on port 443: keep their addresses
+NetworkPolicies match addresses, not host names. `sshPorts` has 22 only:
+add the port of an account's SSH settings, or of [a server's own
+login](hosts.md#a-server-with-a-login-of-its-own), when it is another one.
+With identity providers, meshi must reach each one on port 443: keep their addresses
 inside `egress.to`, or add them in `egress.extraRules`, or the provider
 stays not ready. The storage of the published OS profiles
 (`ump.zhurko.de`, or yours in `ump.storage`) is reached the same way; a

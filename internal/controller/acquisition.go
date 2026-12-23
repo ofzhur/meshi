@@ -131,12 +131,12 @@ func setWaiting(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opts Options
 	setAcquired(h, v1alpha1.AcquiredWaiting, msg, now)
 }
 
-// waitsFor says what keeps meshi from acquiring a host by itself: what
-// the host is, what the account's SSH settings lack, what is not known of
-// the server; "" when nothing does. It holds no time and no count, so
-// that a host that keeps waiting for the same thing is not written again.
+// waitsFor says what keeps meshi from acquiring a host by itself: what the
+// host is, what its own login or the account's SSH settings lack, what is not
+// known of the server; "" when nothing does. It holds no time and no count,
+// so that a host that keeps waiting for the same thing is not written again.
 func waitsFor(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) string {
-	in := acct.Spec.Inspection
+	in, own := acct.Spec.Inspection, h.Spec.Login != nil
 	switch {
 	case isArchived(h):
 		return "the host is archived: meshi acquires it once it is restored"
@@ -148,8 +148,10 @@ func waitsFor(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) string {
 		return heldWaits(h)
 	case h.Spec.Maintenance:
 		return "the host is in maintenance: meshi acquires it once it is out of it"
-	case in == nil || (in.SSHKeyRef == nil && in.PasswordRef == nil):
-		return "the account has no SSH settings: give it a key or a password, or accept the host"
+	case own && v1alpha1.NoLogin(h, acct) != "":
+		return v1alpha1.NoLogin(h, acct)
+	case !own && v1alpha1.NoLogin(h, acct) != "":
+		return "the account has no SSH settings: give it a key or a password, enter this server's own login, or accept the host"
 	case h.Status.DetailsUpdated == nil:
 		return "the server's details are not read yet"
 	case h.Status.Addresses.IPv4 == "":
@@ -158,8 +160,8 @@ func waitsFor(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) string {
 		return "the server is off: meshi acquires it once it is on"
 	case h.Status.Power != v1alpha1.PowerOn:
 		return "the power is unknown: ask for acquire"
-	case in.SSHKeyRef == nil && !in.PasswordToNewHostKey && (h.Status.Inspection == nil || h.Status.Inspection.HostKey == ""):
-		return "a password goes only to a recorded host key: give the account a key, or set spec.inspection.passwordToNewHostKey"
+	case !own && in.SSHKeyRef == nil && !in.PasswordToNewHostKey && v1alpha1.KnownHostKey(h) == "":
+		return "a password goes only to a recorded host key: give the account a key, enter this server's own login, or set spec.inspection.passwordToNewHostKey"
 	}
 	return ""
 }
@@ -303,6 +305,26 @@ func (r *HostReconciler) acquisitionEnabled(ctx context.Context, h *v1alpha1.Mes
 	return v1alpha1.AcquisitionEnabled(&acct), nil
 }
 
+// waitingAccount is the account of a host that waits for its acquisition,
+// from the cache; nil for any other host, and where the account is gone or
+// its acquisition off.
+func (r *HostReconciler) waitingAccount(ctx context.Context, h *v1alpha1.MeshiHost) (*v1alpha1.MeshiAccount, error) {
+	if acquiredReason(h) != v1alpha1.AcquiredWaiting {
+		return nil, nil
+	}
+	var acct v1alpha1.MeshiAccount
+	key := types.NamespacedName{Namespace: h.Namespace, Name: h.Spec.AccountRef.Name}
+	switch err := r.Get(ctx, key, &acct); {
+	case apierrors.IsNotFound(err):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("reading meshiaccount %s: %w", key, err)
+	case !v1alpha1.AcquisitionEnabled(&acct):
+		return nil, nil
+	}
+	return &acct, nil
+}
+
 // msgPaused is why meshi's own acquire of a paused account's host is no
 // longer due.
 const msgPaused = "the account is paused"
@@ -406,11 +428,13 @@ func expectedHardware(hw *v1alpha1.HostHardware) *v1alpha1.HostHardware {
 }
 
 // refusedKey is the error of an acquire whose key the server refused
-// (inspect.ErrKeyRefused), for an account with no password to try: the
-// person who reads it has to put the key on the server.
-func refusedKey(err error, signer ssh.Signer, user string) error {
-	if user == "" {
-		user = "root"
+// (inspect.ErrKeyRefused), where there is no password to try: the person who
+// reads it has to put the account's key on the server, or to give the host's
+// own login one that the server takes.
+func refusedKey(err error, h *v1alpha1.MeshiHost, signer ssh.Signer, user string) error {
+	if l := h.Spec.Login; l != nil && v1alpha1.LoginAuth(l) == v1alpha1.LoginKey {
+		return &loginError{err: err, msg: fmt.Sprintf(
+			"the server does not take the private key of this host's login for %s: set the login again", user)}
 	}
 	return &loginError{err: err, msg: fmt.Sprintf(
 		"the server does not hold the account's key %s: add the account's public key (on the account's card) to %s's authorized_keys, acquire it through the rescue system, or accept the host",

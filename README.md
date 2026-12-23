@@ -46,8 +46,8 @@ start](#quick-start) begins with the choice.
 - **Knows the hardware.** CPU, cores, memory and disks from the
   provider's API (Hetzner Cloud server types), from its product catalog
   (Hetzner Robot), or read from the server itself over SSH with a key
-  meshi makes for the account, or a key or a password you give
-  (read-only commands).
+  meshi makes for the account, or a key or a password you give, for the
+  account or for one server (read-only commands).
 - **Shows what is on the disks.** When it logs in, meshi also looks at
   the partitions, volumes and file systems and says in one sentence
   whether there is data, an old system only, whether they look empty, or

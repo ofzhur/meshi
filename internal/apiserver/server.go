@@ -8,7 +8,9 @@
 //
 // Nothing here talks to an ISP: changes are changes to the custom
 // resources (an operation is a request annotation the host controller
-// runs), so the server runs in every replica, not only the leader.
+// runs), so the server runs in every replica, not only the leader. It
+// connects to a server of an ISP for one thing: to read the host key that a
+// person is to confirm, without logging in.
 package apiserver
 
 import (
@@ -153,6 +155,10 @@ type Options struct {
 	// Profiles reads the OS profiles ump's storage publishes; nil: a
 	// cache on ump's own storage.
 	Profiles *osprofile.Cache
+	// Dial opens the connection to a server whose host key a person is to
+	// confirm (POST .../login/host-key), as the host controller's Dial does
+	// for its logins; nil: a net.Dialer.
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// Storage is where meshi keeps its objects, for GET /api/v1/info;
 	// empty: StorageKubernetes.
 	Storage string
@@ -257,6 +263,10 @@ type Server struct {
 	// inUseMu is held while Info reads them from the cache and logs.
 	inUseMu sync.Mutex
 	inUse   string
+
+	// hostKeyReads are the slots of the host keys being read
+	// (hostKeySlots).
+	hostKeyReads chan struct{}
 }
 
 // siteConfig is what the server takes from auth.yaml besides the hosts,
@@ -323,6 +333,9 @@ var apiRoutes = []route{
 	apiRoute(http.MethodPost, "/api/v1/hosts/{namespace}/{name}/disks/plan", authz.InventoryRead, func(s *Server) apiHandler { return s.handleDisksPlan }),
 	apiRoute(http.MethodPut, "/api/v1/hosts/{namespace}/{name}/disks/decision", authz.HostsInstall, func(s *Server) apiHandler { return s.handleSaveDecision }),
 	apiRoute(http.MethodDelete, "/api/v1/hosts/{namespace}/{name}/disks/decision", authz.HostsUpdate, func(s *Server) apiHandler { return s.handleRemoveDecision }),
+	apiRoute(http.MethodPost, "/api/v1/hosts/{namespace}/{name}/login/host-key", authz.HostsUpdate, func(s *Server) apiHandler { return s.handleHostKey }),
+	apiRoute(http.MethodPut, "/api/v1/hosts/{namespace}/{name}/login", authz.HostsUpdate, func(s *Server) apiHandler { return s.handleSetLogin }),
+	apiRoute(http.MethodDelete, "/api/v1/hosts/{namespace}/{name}/login", authz.HostsUpdate, func(s *Server) apiHandler { return s.handleRemoveLogin }),
 	apiRoute(http.MethodPost, "/api/v1/hosts/{namespace}/{name}/actions", authz.HostsOperate, func(s *Server) apiHandler { return s.handleAction }),
 	apiRoute(http.MethodDelete, "/api/v1/hosts/{namespace}/{name}/actions/{id}", authz.HostsOperate, func(s *Server) apiHandler { return s.handleCancelOperation }),
 	apiRoute(http.MethodPost, "/api/v1/hosts/{namespace}/{name}/archive", authz.HostsUpdate, func(s *Server) apiHandler { return s.handleArchiveHost }),
@@ -412,6 +425,7 @@ func New(opts Options) (*Server, error) {
 		maxStreamsPerToken:   defaultMaxStreamsPerToken,
 		maxStreamsPerAddress: defaultMaxStreamsPerAddress,
 		streamWriteTimeout:   defaultStreamWriteTimeout,
+		hostKeyReads:         make(chan struct{}, hostKeySlots),
 	}
 	if s.reader == nil {
 		s.reader = opts.Client

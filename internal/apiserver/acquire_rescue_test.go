@@ -159,7 +159,7 @@ func TestAcquireRescueRefused(t *testing.T) {
 		},
 		{
 			"Hetzner Cloud", robotAccount(rescueKey, func(a *v1alpha1.MeshiAccount) { a.Spec.Type = v1alpha1.ProviderHetznerCloud }), nil,
-			rescueBody("robot-main-1"), http.StatusUnprocessableEntity, "Hetzner Cloud reports no host key for its rescue system: set spec.inspection.passwordToNewHostKey to trust the first key it shows",
+			rescueBody("robot-main-1"), http.StatusUnprocessableEntity, `Hetzner Cloud reports no host key for its rescue system: turn on "Trust a rescue system's first host key" in the account's SSH settings (spec.inspection.passwordToNewHostKey)`,
 		},
 		{
 			"Hetzner Cloud that trusts the first key", robotAccount(rescueKey, func(a *v1alpha1.MeshiAccount) {

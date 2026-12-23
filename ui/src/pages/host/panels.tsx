@@ -2,7 +2,7 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { CircleStop, Cpu, FileText, HardDrive, Network, Pencil, Server } from 'lucide-react';
+import { CircleStop, Cpu, FileText, HardDrive, KeyRound, Network, Pencil, Server, Trash2 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { errorMessage } from '../../api/client';
 import { useCancelOperation, useHostDisks, type HostRef } from '../../api/queries';
@@ -37,13 +37,16 @@ import {
 } from '../../lib/format';
 import { disksVersion } from '../../lib/disks';
 import { installCancelLabel, installCancelSentence, installKeeps, writtenBefore } from '../../lib/install';
+import { LOGIN_HELP, LOGIN_MISSING, loginProblem, loginText, noLoginText, removeLoginProblem } from '../../lib/login';
 import { useMultiNamespace } from '../../lib/namespace';
 import { ispPriceText } from '../../lib/price';
 import { groupPTRs } from '../../lib/rdns';
 import { ACTION_LABEL, isCancellable, isOperationActive, stepsActive, stepText } from '../../lib/status';
 import { cn } from '../../lib/util';
 import { InstallEnd, InstallProgress } from './InstallProgress';
+import { LoginDialog } from './LoginDialog';
 import { PriceDialog } from './PriceDialog';
+import { RemoveLoginDialog } from './RemoveLoginDialog';
 import { ReverseDNSDialog } from './ReverseDNSDialog';
 import { SinceDialog } from './SinceDialog';
 
@@ -646,36 +649,80 @@ export function TimesPanel({ host, canUpdate }: { host: HostDetail; canUpdate: b
   );
 }
 
-export function InspectionPanel({ host }: { host: HostDetail }) {
+/**
+ * What meshi's logins to the server found last, and the login of the
+ * host's own where it has one. Whoever may change the host (canUpdate:
+ * hosts.update) sets it here, whether or not anybody logged in yet;
+ * canOperate is hosts.operate, which logging in at once needs.
+ */
+export function InspectionPanel({ host, canOperate, canUpdate }: { host: HostDetail; canOperate: boolean; canUpdate: boolean }) {
+  // The one that was opened stays, also where the host goes Missing meanwhile.
+  const [dialog, setDialog] = useState<'login' | 'remove' | null>(null);
   const ins = host.inspection;
   const op = host.lastOperation;
   const inspecting = op?.action === 'inspect' && isOperationActive(op.state);
+  const canLogin = canUpdate && host.phase !== 'Archived';
+  const missing = host.phase === 'Missing';
+  // A login of a host that its account lost can only be removed.
+  const canOnlyRemove = missing && host.login !== null;
+  const problem = canOnlyRemove ? removeLoginProblem(host) : loginProblem(host);
+  const noLogin = noLoginText(host, canUpdate);
+  const items = [
+    ...(host.login ? [{ label: 'Login', value: <bdi data-testid="host-login">{loginText(host.login)}</bdi> }] : []),
+    ...(ins && !inspecting
+      ? [
+          { label: 'Last inspected', value: <RelativeTime time={ins.lastInspected} /> },
+          { label: 'Host key', value: <CopyValue value={ins.hostKey} what="host key fingerprint" /> },
+          ...(ins.lastError
+            ? [{ label: 'Last error', value: <span className="text-rose-600 dark:text-rose-400">{ins.lastError}</span> }]
+            : []),
+        ]
+      : []),
+  ];
   return (
-    <Panel title="SSH inspection">
-      {inspecting ? (
-        <div className="flex items-center gap-4" role="status">
-          <Mascot mood="inspecting" />
-          <p className="text-sm text-muted">
-            Benihime is logged in over SSH, reads the hardware and looks at the disks. This takes up to two minutes.
+    <Panel
+      title="SSH inspection"
+      data-testid="inspection-panel"
+      actions={
+        canLogin && (
+          <Button
+            size="sm"
+            icon={canOnlyRemove ? <Trash2 className="size-3.5" /> : <KeyRound className="size-3.5" />}
+            disabled={problem !== null}
+            title={problem ?? (canOnlyRemove ? undefined : LOGIN_HELP)}
+            onClick={() => setDialog(canOnlyRemove ? 'remove' : 'login')}
+          >
+            {canOnlyRemove ? 'Remove login…' : host.login ? 'Change login…' : 'Set login…'}
+          </Button>
+        )
+      }
+    >
+      <div className="space-y-3">
+        {inspecting ? (
+          <div className="flex items-center gap-4" role="status">
+            <Mascot mood="inspecting" />
+            <p className="text-sm text-muted">
+              Benihime is logged in over SSH, reads the hardware and looks at the disks. This takes up to two minutes.
+            </p>
+          </div>
+        ) : (
+          !ins && (
+            <p className="text-sm text-muted">
+              {host.inspectionConfigured
+                ? 'Not inspected yet. Inspect logs in over SSH, reads the hardware and looks at what is on the disks.'
+                : noLogin.charAt(0).toUpperCase() + noLogin.slice(1)}
+            </p>
+          )
+        )}
+        {items.length > 0 && <DefinitionList items={items} />}
+        {canLogin && missing && (
+          <p className="text-xs text-muted">
+            {LOGIN_MISSING}.{canOnlyRemove && ' So its login can only be removed.'}
           </p>
-        </div>
-      ) : !ins ? (
-        <p className="text-sm text-muted">
-          {host.inspectionConfigured
-            ? 'Not inspected yet. Inspect logs in over SSH, reads the hardware and looks at what is on the disks.'
-            : "The account has no inspection settings (an SSH key or password); add them in the account's settings."}
-        </p>
-      ) : (
-        <DefinitionList
-          items={[
-            { label: 'Last inspected', value: <RelativeTime time={ins.lastInspected} /> },
-            { label: 'Host key', value: <CopyValue value={ins.hostKey} what="host key fingerprint" /> },
-            ...(ins.lastError
-              ? [{ label: 'Last error', value: <span className="text-rose-600 dark:text-rose-400">{ins.lastError}</span> }]
-              : []),
-          ]}
-        />
-      )}
+        )}
+      </div>
+      {dialog === 'login' && <LoginDialog host={host} canOperate={canOperate} onClose={() => setDialog(null)} />}
+      {dialog === 'remove' && <RemoveLoginDialog host={host} onClose={() => setDialog(null)} />}
     </Panel>
   );
 }

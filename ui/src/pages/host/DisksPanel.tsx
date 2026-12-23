@@ -7,6 +7,7 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { errorMessage } from '../../api/client';
 import { useAccounts, useHostAction, useHostDisks } from '../../api/queries';
 import type { DiskSurvey, HostDetail, SurveyDisk } from '../../api/types';
+import { useAuth } from '../../auth/auth-context';
 import { RelativeTime } from '../../components/RelativeTime';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
@@ -31,6 +32,7 @@ import {
 } from '../../lib/disks';
 import { formatDiskSize, formatNumber, plural } from '../../lib/format';
 import { hostTitle } from '../../lib/host';
+import { noLoginText } from '../../lib/login';
 import { rescueProblem } from '../../lib/rescue';
 import { ACTION_HELP, ACTION_LABEL, isOperationActive } from '../../lib/status';
 import { cn } from '../../lib/util';
@@ -80,7 +82,7 @@ export function DisksPanel({ host, canOperate, canUpdate }: { host: HostDetail; 
               <span className="text-muted">Up {formatUptime(survey.up)}.</span>
             )}
           </p>
-          <Reason host={host} reason={reason} survey={survey} />
+          <Reason host={host} reason={reason} survey={survey} canUpdate={canUpdate} />
           {survey?.stale && (
             <p className="mt-1 text-muted" data-testid="disks-stale">
               This look is more than a week old. A server that runs writes on.
@@ -111,7 +113,7 @@ function WordBadge({ word }: { word: string }) {
 }
 
 /** Why there is nothing to show, or why what is shown is not of the last look. */
-function Reason({ host, reason, survey }: { host: HostDetail; reason: string; survey: DiskSurvey | null }) {
+function Reason({ host, reason, survey, canUpdate }: { host: HostDetail; reason: string; survey: DiskSurvey | null; canUpdate: boolean }) {
   if (reason) {
     return (
       <p className="mt-1 break-words text-muted" data-testid="disks-reason">
@@ -125,7 +127,7 @@ function Reason({ host, reason, survey }: { host: HostDetail; reason: string; su
     <p className="mt-1 text-muted" data-testid="disks-reason">
       {host.inspectionConfigured
         ? 'Nobody has looked at the disks yet. An inspection or an acquisition does, with commands that only read.'
-        : "Nobody has looked at the disks yet: the account has no inspection settings (an SSH key or password). Add them in the account's settings."}
+        : `Nobody has looked at the disks yet: ${noLoginText(host, canUpdate)}`}
     </p>
   );
 }
@@ -161,6 +163,7 @@ function LookButton({ host, again }: { host: HostDetail; again: boolean }) {
 
 /** Looks at the disks through the ISP's rescue system, which restarts the server: an acquire-rescue, with its dialog. */
 function RescueLook({ host }: { host: HostDetail }) {
+  const { can } = useAuth();
   const toast = useToast();
   const mutation = useHostAction();
   const [asking, setAsking] = useState(false);
@@ -168,7 +171,7 @@ function RescueLook({ host }: { host: HostDetail }) {
   const accounts = useAccounts(host.namespace);
   const account = accounts.data?.items.find((a) => a.namespace === host.namespace && a.name === host.account);
   const action = 'acquire-rescue' as const;
-  const problem = isOperationActive(host.lastOperation?.state) ? BUSY : rescueProblem(host, account);
+  const problem = isOperationActive(host.lastOperation?.state) ? BUSY : rescueProblem(host, account, can('accounts.write', host.namespace));
   return (
     <div>
       <Button

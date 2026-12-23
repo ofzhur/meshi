@@ -6,6 +6,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -265,10 +266,15 @@ func TestInstallKeepOtherPortAnswers(t *testing.T) {
 	for _, typ := range bothTypes {
 		t.Run(string(typ), func(t *testing.T) {
 			t.Parallel()
+			// the port is the account's, or the one of the host's own login
 			d, decision := s.keepHost(t, rescueSetup{
-				typ:     typ,
+				typ: typ, login: typ == cloudType,
 				machine: func(o *installtest.Options) { o.RunningPort, o.ShutdownTime = 2222, -1 },
-				account: func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection.Port = 2222 },
+				account: func(a *v1alpha1.MeshiAccount) {
+					if typ == robotType {
+						a.Spec.Inspection.Port = 2222
+					}
+				},
 			}, nil)
 			before := d.srv.Disks()
 			d.install(decision)
@@ -483,14 +489,16 @@ func TestInstallKeepNoHostKey(t *testing.T) {
 // runs, and is not reset.
 func TestInstallKeepOtherPort(t *testing.T) {
 	s := needSuite(t)
-	for _, refuses := range []bool{false, true} {
-		t.Run(map[bool]string{false: "silent", true: "port 22 refuses once"}[refuses], func(t *testing.T) {
+	for name, login := range map[string]bool{"silent": false, "port 22 refuses once": false, "port 22 refuses once, a login of its own": true} {
+		refuses := name != "silent"
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			d, decision := s.keepHost(t, rescueSetup{
-				typ:     robotType,
-				machine: func(o *installtest.Options) { o.RunningPort = 2222 },
-				account: func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection.Port = 2222 },
-			}, nil)
+			setup := rescueSetup{typ: robotType, login: login}
+			if !login {
+				setup.machine = func(o *installtest.Options) { o.RunningPort = 2222 }
+				setup.account = func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection.Port = 2222 }
+			}
+			d, decision := s.keepHost(t, setup, nil)
 			before := d.srv.Disks()
 			d.install(decision)
 			d.stopRecord = func(cp *rescueAcquisition) bool {
@@ -521,5 +529,128 @@ func TestInstallKeepOtherPort(t *testing.T) {
 			}
 			d.expectDataKept(before)
 		})
+	}
+}
+
+// TestInstallKeepPortChanged: the old system answers on port 2222 only, and a
+// firewall drops what comes to port 22. Its port changes in meshi while an
+// install that keeps the data is under way: somebody removes the host's own
+// login past the API, or gives the account another port. Silence on port 22
+// does not say that the system is down: the install goes by the port that it
+// looked on. A system that runs or hangs in its shutdown is not reset,
+// whether the install was cancelled, meshi came back or somebody started the
+// server; one that is down is started again.
+func TestInstallKeepPortChanged(t *testing.T) {
+	s := needSuite(t)
+	changes := map[string]struct {
+		setup  rescueSetup
+		change func(*rescueHost)
+	}{
+		"the login is removed": {rescueSetup{login: true}, func(d *rescueHost) {
+			d.s.changeHost(d.t, d.key.Namespace, d.key.Name, func(h *v1alpha1.MeshiHost) { h.Spec.Login = nil })
+		}},
+		"the account's port": {
+			rescueSetup{
+				account: func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection.Port = 2222 },
+				machine: func(o *installtest.Options) { o.RunningPort = 2222 },
+			},
+			func(d *rescueHost) {
+				d.s.changeAccount(d.t, d.key.Namespace, "rescue", func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection.Port = 22 })
+			},
+		},
+	}
+	for _, tc := range []struct {
+		name string
+		// there takes the install to where the port changes, and has it
+		// change.
+		there func(d *rescueHost, change func())
+		// down says that the system goes down after that.
+		down bool
+		// system is what the server runs in the end, restarted what the
+		// provider was asked for, and note what the message ends with.
+		system, note string
+		restarted    []string
+	}{
+		{
+			name: "cancelled", there: func(d *rescueHost, change func()) {
+				d.cancelledShutdown(nil)
+				change()
+			},
+			system: installtest.SystemStopping, note: shutsDownLater,
+		},
+		{
+			name: "cancelled, and it goes down", there: func(d *rescueHost, change func()) {
+				d.cancelledShutdown(nil)
+				change()
+			},
+			down: true, system: installtest.SystemRunning, restarted: []string{"reset: " + installtest.SystemHalted},
+		},
+		{
+			name: "cancelled, and somebody starts it", there: func(d *rescueHost, change func()) {
+				d.cancelledShutdown(nil)
+				d.run(v1alpha1.StepBootBack)
+				change()
+				d.once() // its SSH server is gone
+				d.startFromDisks(installtest.SystemRunning)
+			},
+			system: installtest.SystemRunning,
+		},
+		{
+			name: "meshi restarts", there: func(d *rescueHost, change func()) {
+				d.stopRecord = func(cp *rescueAcquisition) bool { return halted(cp.Rescue) }
+				d.until("the record that it shuts down", func(*v1alpha1.MeshiHost) bool { return d.stopped })
+				d.stopped, d.stopRecord = false, nil
+				change()
+			},
+			system: installtest.SystemStopping, note: shutsDownLater,
+		},
+		{
+			name: "somebody starts it out of the rescue system", there: func(d *rescueHost, change func()) {
+				d.srv.Configure(func(o *installtest.Options) { o.ShutdownTime = 0 })
+				d.run(v1alpha1.StepLoadImage)
+				change()
+				d.startFromDisks(installtest.SystemRunning)
+			},
+			system: installtest.SystemRunning, restarted: []string{"reset: " + installtest.SystemHalted},
+		},
+	} {
+		for name, by := range changes {
+			for _, typ := range bothTypes {
+				t.Run(fmt.Sprintf("%s/%s/%s", tc.name, name, typ), func(t *testing.T) {
+					t.Parallel()
+					setup := by.setup
+					setup.typ = typ
+					d, decision := s.keepHost(t, setup, nil)
+					d.srv.Configure(func(o *installtest.Options) { o.ShutdownTime = -1 })
+					var goesDown atomic.Bool
+					d.through(func(way dialer) dialer {
+						return func(ctx context.Context, network, addr string) (net.Conn, error) {
+							_, port, _ := net.SplitHostPort(addr)
+							runs := d.srv.System()
+							if port == "22" && (runs == installtest.SystemRunning || runs == installtest.SystemStopping) {
+								return nil, dialError(network, syscall.EHOSTUNREACH)
+							}
+							c, err := way(ctx, network, addr)
+							if goesDown.Load() && runs == installtest.SystemStopping && errors.Is(err, syscall.ECONNREFUSED) {
+								d.srv.Configure(func(o *installtest.Options) { o.ShutdownTime = 0 })
+							}
+							return c, err
+						}
+					})
+					before := d.srv.Disks()
+					d.install(decision)
+					tc.there(d, func() { by.change(d) })
+					goesDown.Store(tc.down)
+					h := d.run("")
+					d.expectFailed(h, tc.note)
+					d.expectServer(tc.system)
+					if !slices.Equal(d.restarted, tc.restarted) {
+						t.Errorf("the provider was asked for %q, want %q", d.restarted, tc.restarted)
+					}
+					d.expectDataKept(before)
+					d.expectNotHeld(h)
+				})
+			}
+		}
 	}
 }

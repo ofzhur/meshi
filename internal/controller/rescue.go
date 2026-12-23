@@ -208,11 +208,25 @@ type rescueTrip struct {
 type keptDisks struct {
 	// knows says whether a host key is one that the server showed before.
 	knows func(ssh.PublicKey) bool
+	// port is the SSH port that the operation recorded of the system on the
+	// disks (installRecord.Port); 0 for none.
+	port int
 	// signer is the account's key, which the rescue systems were given.
 	signer func(context.Context) (ssh.Signer, error)
 	// left writes to the operation's record how the server is left (leftOther
 	// and the like); "" where nothing is to be said of it.
 	left func(how string)
+}
+
+// ownPort is the SSH port of the system on the server's disks. Where data on
+// them is to stay it is the one that the install looked on: somebody may
+// remove the host's own login meanwhile, or change its port or the account's,
+// and silence on another port does not say that the system is down.
+func (t *rescueTrip) ownPort() int {
+	if t.keep != nil && t.keep.port != 0 {
+		return t.keep.port
+	}
+	return v1alpha1.LoginPort(t.s.host, t.s.account)
 }
 
 // save records the checkpoint, before a side effect.
@@ -239,7 +253,7 @@ func (t *rescueTrip) entry(ctx context.Context, p *rescueProvider) *install.Resc
 	s := t.s
 	return &install.RescueEntry{
 		Provider: p, Machine: ispclient.Machine(s.host),
-		Dial: s.r.Options.Dial, RunningPort: runningPort(s.host, s.account), Waits: rescueWaits,
+		Dial: s.r.Options.Dial, RunningPort: t.ownPort(), Waits: rescueWaits,
 		ArmedBefore: install.RefuseArmed,
 		Record: func(ctx context.Context, _ install.Checkpoint) error {
 			t.rec.noteReset(s.r.now())
@@ -267,17 +281,17 @@ func (t *rescueTrip) entryWith(ctx context.Context, p *rescueProvider, signer ss
 
 // notDisks refuses a host key the server showed at the rescue system's
 // port when the server is known to run the system on its disks: one of its
-// keys is the one inspections recorded. ump's library refuses the key it
-// read before the reset itself; a server that was off showed none. The
-// recorded key may be of another type than the one shown, so that the
-// server is asked for one of each, and is not trusted while it does not
-// answer that.
+// keys is one that a login recorded, or that somebody confirmed for the host's
+// own login. ump's library refuses the key it read before the reset itself; a
+// server that was off showed none. The known key may be of another type than
+// the one shown, so that the server is asked for one of each, and is not
+// trusted while it does not answer that.
 func (t *rescueTrip) notDisks(ctx context.Context, shown ssh.PublicKey) error {
-	recorded := recordedHostKey(t.s.host)
-	switch recorded {
-	case "":
+	known := v1alpha1.HostKeys(t.s.host)
+	switch {
+	case len(known) == 0:
 		return nil
-	case ssh.FingerprintSHA256(shown):
+	case slices.Contains(known, ssh.FingerprintSHA256(shown)):
 		return errOtherSystem
 	}
 	for _, typ := range hostKeyTypes(nil, nil, true) {
@@ -285,7 +299,7 @@ func (t *rescueTrip) notDisks(ctx context.Context, shown ssh.PublicKey) error {
 		switch {
 		case key == nil:
 			return errors.New("the server shows no host key to compare with the recorded one")
-		case ssh.FingerprintSHA256(key) == recorded:
+		case slices.Contains(known, ssh.FingerprintSHA256(key)):
 			return errOtherSystem
 		}
 	}
@@ -611,41 +625,43 @@ const (
 	// systemDisks: the system on the server's disks.
 	systemDisks
 	// systemInRescue: the rescue system; or, where its host key is not
-	// known, a system that shows another key than the recorded one of the
+	// known, a system that shows another key than the ones known of the
 	// system on the disks.
 	systemInRescue
 	// systemUnknown: a system meshi knows no host key of, after a reset
 	// back to the disks the provider did not say it took; or one that
-	// showed a key meshi does not know and then no other, so that the
-	// recorded one may be among those it did not show; or, where data on the
+	// showed a key meshi does not know and then no other, so that a known
+	// one may be among those it did not show; or, where data on the
 	// disks is to stay, any that nothing proves to be the rescue system.
 	systemUnknown
 )
 
 // look says which system the server shows, and the host key it showed. It
 // logs in to nothing, but for a rescue system that has to be proved
-// (stranger). The host key an inspection recorded is a fingerprint
-// of a key of any type, so that a server which shows neither system's key
-// is asked for one of each type. ump's rescue system, which an install
-// loads from the provider's, counts as a rescue system: it runs from
-// memory as well.
+// (stranger). The host keys known of the system on the disks
+// (v1alpha1.HostKeys) are fingerprints of keys of any type, so that a server
+// which shows neither system's key is asked for one of each type; one that a
+// person confirmed and no login saw is among them: a match says that this is
+// that system, and only that it does not match says nothing. ump's rescue
+// system, which an install loads from the provider's, counts as a rescue
+// system: it runs from memory as well.
 func (t *rescueTrip) look(ctx context.Context) (rescueSystem, ssh.PublicKey) {
 	cp, back, addr := t.rec.Rescue, t.rec.Back, t.address()
 	if back == nil {
 		back = &rescueBack{}
 	}
-	running, recorded := parseHostKey(cp.HostKeys.Running), recordedHostKey(t.s.host)
+	running, known := parseHostKey(cp.HostKeys.Running), v1alpha1.HostKeys(t.s.host)
 	rescue, image := parseHostKey(cp.HostKeys.Rescue), parseHostKey(cp.HostKeys.Image)
 	if rescue == nil {
 		rescue = parseHostKey(back.HostKey)
 	}
-	types := hostKeyTypes(rescue, running, recorded != "")
+	types := hostKeyTypes(rescue, running, len(known) > 0)
 	if image != nil && !slices.Contains(types, image.Type()) {
 		types = append(types, image.Type())
 	}
 	var shown ssh.PublicKey
 	partial := false // it showed a key, and no connection came up for the next
-	for _, port := range slices.Compact([]int{runningPort(t.s.host, t.s.account), rescuePort}) {
+	for _, port := range slices.Compact([]int{t.ownPort(), rescuePort}) {
 		for _, typ := range types {
 			key := t.hostKeyAt(ctx, addr, port, typ)
 			if key == nil {
@@ -653,7 +669,7 @@ func (t *rescueTrip) look(ctx context.Context) (rescueSystem, ssh.PublicKey) {
 				break
 			}
 			switch {
-			case running != nil && sameKey(running, key), recorded != "" && ssh.FingerprintSHA256(key) == recorded:
+			case running != nil && sameKey(running, key), slices.Contains(known, ssh.FingerprintSHA256(key)):
 				return systemDisks, key
 			case rescue != nil && sameKey(rescue, key), image != nil && sameKey(image, key):
 				return systemInRescue, key
@@ -672,7 +688,7 @@ func (t *rescueTrip) look(ctx context.Context) (rescueSystem, ssh.PublicKey) {
 		// (a server that was off is switched off: that starts no system; and
 		// no look before the install says that its system still has the
 		// recorded key)
-		notOld := running != nil || recorded != "" && t.rec.Power != v1alpha1.PowerOff
+		notOld := running != nil || seenOwnKey(t.s.host) && t.rec.Power != v1alpha1.PowerOff
 		return t.stranger(ctx, shown, !partial && notOld, rescue == nil, image == nil), shown
 	case image == nil && !back.Accepted && t.image != nil && t.image():
 		// ump's rescue system, whose host key nothing proved: until a
@@ -680,7 +696,7 @@ func (t *rescueTrip) look(ctx context.Context) (rescueSystem, ssh.PublicKey) {
 		return systemInRescue, shown
 	case rescue != nil || back.Accepted:
 		return systemDisks, shown
-	case partial && running == nil && recorded != "":
+	case partial && running == nil && len(known) > 0:
 		return systemUnknown, shown
 	case back.SentAt == nil || running != nil:
 		return systemInRescue, shown
@@ -817,28 +833,6 @@ func parseHostKey(line string) ssh.PublicKey {
 		return nil
 	}
 	return key
-}
-
-// recordedHostKey is the host key inspections recorded for a host; "" for
-// none.
-func recordedHostKey(h *v1alpha1.MeshiHost) string {
-	if h.Status.Inspection == nil {
-		return ""
-	}
-	return h.Status.Inspection.HostKey
-}
-
-// runningPort is the SSH port of the system on a server's disks: 22 for a
-// system meshi installed (v1alpha1.RunsInstalledSystem), else the
-// account's.
-func runningPort(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) int {
-	if v1alpha1.RunsInstalledSystem(h) {
-		return 22
-	}
-	if in := acct.Spec.Inspection; in != nil && in.Port != 0 {
-		return int(in.Port)
-	}
-	return 22
 }
 
 // passed says whether d has passed since at; true without a time.

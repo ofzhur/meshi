@@ -21,8 +21,8 @@ import (
 
 // installedHost is the host on which the dev server has meshi have
 // installed a system: the arm64 server of the fake Robot fleet, which
-// neither the screenshots nor the other tests use. The fake servers let
-// nobody in over SSH, so no install of the dev server gets that far; a
+// neither the screenshots nor the other tests use. No server of the dev
+// server starts a rescue system, so no install there gets that far; a
 // recorded one stands in for it.
 var installedHost = v1alpha1.HostName(robotAccount, strconv.Itoa(fakehetzner.RobotArm))
 

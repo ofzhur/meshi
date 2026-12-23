@@ -391,7 +391,7 @@ describe('why a host takes no install', () => {
   const robot = state.accounts.find((a) => a.name === 'robot-main') as Account;
   const held = (reason: string) => ({ reason, operationID: 'r1', by: 'user:bob', at: '2026-12-12T10:00:00Z', note: '' });
   const cloud = { ...robot, type: 'hetzner-cloud' };
-  const cases: { name: string; host?: Partial<HostDetail>; account?: Account; want: RegExp | null }[] = [
+  const cases: { name: string; host?: Partial<HostDetail>; account?: Account; canWriteAccount?: boolean; want: RegExp | null }[] = [
     { name: 'nothing in the way', account: robot, want: null },
     { name: 'the account not read yet', want: null },
     { name: 'an operation running', host: { lastOperation: op() }, account: robot, want: /^An operation is running on this host$/ },
@@ -405,13 +405,14 @@ describe('why a host takes no install', () => {
     { name: 'no rescue system', host: { accountCapabilities: ['inventory', 'power'] }, account: robot, want: /no rescue system meshi can start/ },
     { name: 'a paused account', account: { ...robot, paused: true }, want: /paused/ },
     { name: 'no SSH key', account: { ...robot, inspection: null }, want: /no SSH key/ },
-    { name: 'Hetzner Cloud', account: cloud, want: /allow the first one/ },
+    { name: 'Hetzner Cloud', account: cloud, want: /: turn on "Trust a rescue system's first host key" in the account's SSH settings$/ },
+    { name: 'Hetzner Cloud, for an operator', account: cloud, canWriteAccount: false, want: /: an admin can turn on "Trust a rescue system's first host key" in the account's SSH settings$/ },
     { name: 'Hetzner Cloud, allowed', account: { ...cloud, inspection: { ...cloud.inspection!, passwordToNewHostKey: true } }, want: null },
     { name: 'no IPv4 address', host: { ipv4: '' }, account: robot, want: /no IPv4 address/ },
   ];
   for (const c of cases) {
     it(c.name, () => {
-      const got = installProblem({ ...host, ...c.host }, c.account);
+      const got = installProblem({ ...host, ...c.host }, c.account, c.canWriteAccount ?? true);
       if (c.want) expect(got).toMatch(c.want);
       else expect(got).toBeNull();
     });

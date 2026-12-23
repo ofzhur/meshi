@@ -507,7 +507,7 @@ func TestActions(t *testing.T) {
 		{"claimed power", robotAccount(), robotHost("1", claimed), map[string]any{"action": "power-off"}, adminToken, http.StatusConflict, CodeConflict, "claimed by meshimachine default/md-0-abc; power-off needs force"},
 		{"claimed power forced", robotAccount(), robotHost("1", claimed), map[string]any{"action": "reset", "force": true}, adminToken, http.StatusAccepted, "", ""},
 		{"claimed refresh", robotAccount(), robotHost("1", claimed), map[string]any{"action": "refresh"}, adminToken, http.StatusAccepted, "", ""},
-		{"inspect without inspection", robotAccount(), robotHost("1"), map[string]any{"action": "inspect"}, adminToken, http.StatusUnprocessableEntity, CodeInvalid, "inspect needs inspection settings"},
+		{"inspect without inspection", robotAccount(), robotHost("1"), map[string]any{"action": "inspect"}, adminToken, http.StatusUnprocessableEntity, CodeInvalid, "inspect needs something to log in with: the account has no inspection settings (a key or a password for SSH), and the host has no login of its own"},
 		{"inspect", robotAccount(withInspection), robotHost("1"), map[string]any{"action": "inspect"}, adminToken, http.StatusAccepted, "", ""},
 		{"power not a capability", robotAccount(func(a *v1alpha1.MeshiAccount) { a.Status.Capabilities = []string{"inventory", "describe"} }), robotHost("1"), map[string]any{"action": "power-on"}, adminToken, http.StatusUnprocessableEntity, CodeInvalid, "needs the power capability"},
 		{"describe not a capability", robotAccount(func(a *v1alpha1.MeshiAccount) { a.Status.Capabilities = []string{"inventory", "power"} }), robotHost("1"), map[string]any{"action": "refresh"}, adminToken, http.StatusUnprocessableEntity, CodeInvalid, "needs the describe capability"},

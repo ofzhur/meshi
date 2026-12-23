@@ -512,8 +512,10 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
 
 - **`crds.install: false`**: apply the new `files/crds/*.yaml` before
   you upgrade the release ([the chart](helm.md#crds)). With older CRDs,
-  meshi runs, but a change of a host's price or date, and archiving a
-  host, answer `500` with a message that names the CRD; nothing is lost.
+  meshi runs, but a change of a host's price or date, archiving a host,
+  and giving a server [a login of its
+  own](hosts.md#a-server-with-a-login-of-its-own) answer `500` with a
+  message that names the CRD; nothing is lost.
   Leaving a server alone ends `Failed` with such a message
   (`status.lastOperation`), so a host never looks held that is not. A
   whole CRD that is missing is different: the release with [OS
@@ -702,6 +704,29 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
   ```console
   $ kubectl get mhost -A -o json | jq -r '.items[] | select(.status.disks.way == "keep")
       | "\(.metadata.namespace)/\(.metadata.name)"'
+  ```
+- **A server's own login and `helm rollback`**: the release with [logins
+  of a server's own](hosts.md#a-server-with-a-login-of-its-own) added
+  `spec.login` and `status.inspection.loginHostKey` to MeshiHost. A
+  release before it does not know them: it logs in to these servers as
+  their account says, which they may not take, and its older CRDs drop
+  both fields at the host's next write. Note the logins and [remove
+  them](hosts.md#a-server-with-a-login-of-its-own) before you roll back:
+  meshi deletes their passwords then. Set them again after the next
+  upgrade. This lists them:
+
+  ```console
+  $ kubectl get mhost -A -o json | jq -r '.items[] | select(.spec.login)
+      | "\(.metadata.namespace)/\(.metadata.name) \(.spec.login | tojson)"'
+  ```
+
+  The Secret `<host>-login` of a login that you did not remove stays, with
+  the password in it: the older release does not delete it. The next
+  upgrade does. If you stay with the older release, delete it yourself.
+  This lists those that meshi made:
+
+  ```console
+  $ kubectl get secret -A -l meshi.zhurko.de/host
   ```
 - **clusterctl**: `clusterctl upgrade apply` brings the CRDs of the new
   version with it ([clusterctl](#clusterctl)).
@@ -1472,13 +1497,12 @@ With dnf the second line is `sudo dnf downgrade
 ./meshi-0.2.0-1.x86_64.rpm`. With Docker Compose, write the older tag into
 `compose.yaml` and run `docker compose up -d`.
 
-An older meshi that opens the database takes no notice of the decisions
-about the disks, and shows the hosts that wait for one as `Available`
-([decisions and rollback](#crds-and-new-fields)). v0.1.0-rc.2 opens the
-database of this version, as both keep objects of version 1, and at its
-first write of an object it drops what it does not know: the decision
-(`spec.decision`), the last check of a look (`status.lastCheck`) and the
-gate (`status.disks.gate`). They do not come back with the next update:
+v0.1.0-rc.2 takes no notice of the decisions about the disks, and shows
+the hosts that wait for one as `Available` ([decisions and
+rollback](#crds-and-new-fields)). It opens the database of this version,
+as both keep objects of version 1, and at its first write of an object it
+drops what it does not know: the decision (`spec.decision`), the last
+check of a look (`status.lastCheck`) and the gate (`status.disks.gate`). They do not come back with the next update:
 the decisions are to be made again, and the hosts that waited for one
 stay `Available`. Leave those hosts alone (`hold`) before you go back,
 and decide about their disks again after the update.
@@ -1497,6 +1521,13 @@ nothing to a version from before it, v0.1.0-rc.4 included: such a host
 without the gate becomes `Available` with its data on it. Leave these
 hosts alone too before you go back, and finish an install that failed
 while it wrote ([what is dropped](#crds-and-new-fields)).
+
+A version from before [a server's own
+login](hosts.md#a-server-with-a-login-of-its-own), v0.1.0-rc.4 included,
+logs in to such a server as its account says, and drops the login when it
+writes the host. The password stays in the database until you update again.
+Remove these logins before you go back, and set them again after the
+update.
 
 When the older meshi refuses the database, restore the backup from before
 the update with it, as above. What has changed since then is lost: new
@@ -1536,6 +1567,7 @@ here. What the rest of the documentation does with them goes like this:
 | ask for an operation with an annotation, or cancel it | the UI, or the [API](api.md#hosts) |
 | make a Secret yourself and name it in an account (**Use an existing Secret**, `existingSecret`) | not yet; give the credentials and the SSH key to the UI or the API, which keep them |
 | label a host, put it in maintenance, describe it, set its price and date, archive or delete it | the UI, or the API |
+| give a server [a login of its own](hosts.md#a-server-with-a-login-of-its-own) | the UI, or the [API](api.md#a-login-for-one-server), which keep the password or the key |
 | write OS profiles | the UI, or the [API](api.md#os-profiles) |
 | read an object's events | the host's history in the UI; for accounts too, meshi's log with `--zap-log-level debug` |
 | read or change an API token | `meshi token show admin`, `meshi token rotate admin`; or its file, above |
@@ -1546,7 +1578,7 @@ here. What the rest of the documentation does with them goes like this:
 | reset a person's password or second factor with an annotation | `meshi user reset-password NAME --reason WHY`, with `--reset-mfa` for the second factor; a user-admin resets others in the UI |
 | let a disabled user in again when nobody can sign in | `meshi user enable NAME` |
 | delete the keyring and the sessions | `meshi keyring rotate` |
-| clear the recorded SSH host key of a server that was installed again | `meshi host forget-key NAMESPACE/NAME` |
+| clear the recorded SSH host key of a server that was installed again | `meshi host forget-key NAMESPACE/NAME`; for a server with a login of its own, set that login again in the UI |
 | set an account's `url` | not yet |
 | keep accounts, hosts' settings and role bindings in git, or edit any object as YAML | not yet; a script can use the API |
 

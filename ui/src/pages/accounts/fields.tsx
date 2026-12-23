@@ -8,7 +8,7 @@ import type { ProviderField } from '../../api/types';
 import { Badge } from '../../components/ui/Badge';
 import { fieldAria } from '../../components/ui/field';
 import { Checkbox, Field, Input, Select, Textarea } from '../../components/ui/form';
-import { rescueKeyUnreported } from '../../lib/rescue';
+import { newHostKeyLabel, rescueKeyUnreported } from '../../lib/rescue';
 import { cn } from '../../lib/util';
 import { hasPassword, mayTrustNewHostKey, type InspectionForm } from './accountForm';
 
@@ -25,6 +25,7 @@ export function SecretInput({
   error,
   help,
   placeholder,
+  focusFirst = false,
 }: {
   id: string;
   value: string;
@@ -32,6 +33,8 @@ export function SecretInput({
   error?: string | undefined;
   help?: ReactNode;
   placeholder?: string;
+  /** The dialog it is in opens with the focus here. */
+  focusFirst?: boolean;
 }) {
   const [show, setShow] = useState(false);
   return (
@@ -46,6 +49,7 @@ export function SecretInput({
         placeholder={placeholder}
         value={value}
         onChange={(e) => onChange(e.target.value)}
+        data-autofocus={focusFirst || undefined}
       />
       <button
         type="button"
@@ -126,18 +130,20 @@ export function RadioRow<T extends string>({
   label: string;
   value: T;
   onChange: (v: T) => void;
-  options: { value: T; label: string }[];
+  /** disabled: nobody can choose it now; the caller says why beside the row. */
+  options: { value: T; label: string; disabled?: boolean }[];
 }) {
   return (
     <fieldset className="flex flex-wrap gap-x-4 gap-y-1">
       <legend className="sr-only">{label}</legend>
       {options.map((o) => (
-        <label key={o.value} className="flex cursor-pointer items-center gap-1.5 text-sm">
+        <label key={o.value} className={cn('flex items-center gap-1.5 text-sm', o.disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer')}>
           <input
             type="radio"
             name={name}
             value={o.value}
             checked={value === o.value}
+            disabled={o.disabled}
             onChange={() => onChange(o.value)}
             className="accent-[var(--c-accent)]"
           />
@@ -153,7 +159,7 @@ export function RadioRow<T extends string>({
  * pasted, an existing Secret, kept, or none), a password (write-only: set, kept, replaced or removed), the
  * opt-in to send it to a new host key, which also trusts the first host
  * key of a Hetzner Cloud rescue system, user, port, auto. provider is the
- * account's type.
+ * account's type. With focusNewHostKey the dialog opens at that opt-in.
  */
 export function InspectionFields({
   provider,
@@ -161,12 +167,14 @@ export function InspectionFields({
   onChange,
   errors,
   showToggle = true,
+  focusNewHostKey = false,
 }: {
   provider: string;
   value: InspectionForm;
   onChange: (v: InspectionForm) => void;
   errors: Record<string, string>;
   showToggle?: boolean;
+  focusNewHostKey?: boolean;
 }) {
   const id = useId();
   const set = (patch: Partial<InspectionForm>) => onChange({ ...value, ...patch });
@@ -301,12 +309,15 @@ export function InspectionFields({
                   id={`${id}-newhostkey`}
                   checked={value.passwordToNewHostKey}
                   onChange={(e) => set({ passwordToNewHostKey: e.target.checked })}
-                  className="mt-0.5"
+                  // Whoever came with the mouse sees where the link led, too:
+                  // browsers mark a focus that a script set for the keyboard only.
+                  className={cn('mt-0.5', focusNewHostKey && 'focus:outline-2 focus:outline-offset-2 focus:outline-ring')}
                   aria-describedby={`${id}-newhostkey-warning`}
+                  data-autofocus={focusNewHostKey || undefined}
                 />
                 <div>
                   <label htmlFor={`${id}-newhostkey`} className="cursor-pointer">
-                    {hasPassword(value) ? 'Send the password to a new host key' : "Trust a rescue system's first host key"}
+                    {newHostKeyLabel(hasPassword(value))}
                   </label>
                   <p
                     id={`${id}-newhostkey-warning`}
