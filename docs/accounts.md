@@ -76,7 +76,7 @@ What meshi spends:
 
 | Work | Robot requests |
 |---|---|
-| One sync | 1 for the server list, plus 1 per ready server for its power state (cancelled servers and servers that are not ready are not asked) |
+| One sync | 1 for the server list, plus 1 per ready server for its power state (cancelled servers and servers that are not ready are not asked); with [`registerKey`](#the-key-at-the-isp) 1 more to look for the account's key, and another 1 when the key is not there and meshi adds it |
 | One refresh of a host | about 3: the server, its power and reset state, its rescue state |
 | The product catalog (hardware facts) | 1, at most once in 6 hours per account (again after meshi restarts, or after the account or its Secret changes) |
 | A power operation | about 3: read the power state, press the button or reset, read the power state again |
@@ -87,16 +87,16 @@ What meshi spends:
 | An acquisition through the rescue system | about 10 to 14: the account's keys, the rescue system's state, arming and disarming it, the server's power, two resets |
 | An [install](hosts.md#installing-an-operating-system) | about 9 to 13: the account's keys, the server's firewall, the rescue system's state, arming and disarming it, the server's power, the reset into it, and in a cleanup the reset back; the reboot into the new system is the server's own |
 
-A sync every `syncInterval` costs `(ready servers + 1) × 60 / interval
-in minutes` requests an hour. Keep syncs to about half of the budget, 100
-requests an hour, so that refreshes, operations and other programs have
-the rest:
+A sync every `syncInterval` costs `(ready servers + 1, and 1 more with
+registerKey) × 60 / interval in minutes` requests an hour. Keep syncs to
+about half of the budget, 100 requests an hour, so that refreshes,
+operations and other programs have the rest:
 
 ```
-syncInterval in minutes ≥ 0.6 × (ready servers + 1)
+syncInterval in minutes ≥ 0.6 × (ready servers + 1, and 1 more with registerKey)
 ```
 
-| Ready servers | Requests per sync | Per hour at the default 15m | Recommended `syncInterval` | Per hour then |
+| Ready servers | Requests per sync, without `registerKey` | Per hour at the default 15m | Recommended `syncInterval` | Per hour then |
 |---|---|---|---|---|
 | 5 | 6 | 24 | `15m` (the default) | 24 |
 | 20 | 21 | 84 | `15m` (the default) | 84 |
@@ -159,22 +159,25 @@ One account is one Cloud project. To create its token:
 2. Choose the permission:
    - **Read** is enough for the inventory: listing, refreshes, hardware
      facts, the reverse DNS entries. Hetzner refuses power operations,
-     rescue boots and reverse DNS changes to such a token. Power
-     operations and `set-rdns` then fail with Hetzner's error
+     rescue boots, new SSH keys and reverse DNS changes to such a token.
+     Power operations and `set-rdns` then fail with Hetzner's error
      (`insufficient permissions`), `acquire-rescue` and `install` with
      `the account's Hetzner Cloud token has Read permission only: a
-     rescue boot needs a Read & Write token`.
+     rescue boot needs a Read & Write token`. meshi cannot register [the
+     account's key](#the-key-at-the-isp) either, and the account's card
+     says so; it finds the key once you add it to the project yourself.
    - **Read & Write** is needed for power operations (power on, power
      off, reboot, reset), for acquiring hosts [through the rescue
      system](hosts.md#acquiring-through-the-rescue-system), for
-     [installing](hosts.md#installing-an-operating-system) them and for
-     setting reverse DNS (`set-rdns`).
+     [installing](hosts.md#installing-an-operating-system) them, for
+     setting reverse DNS (`set-rdns`) and for registering the account's
+     key in the project.
 3. Copy the token; the Console shows it only once.
 
 A Read token is the safer choice when you want meshi to see the
 servers but never change them: no one can power a server, boot it into
-a rescue system or change its reverse DNS through meshi then, whatever
-meshi's own settings say.
+a rescue system, change its reverse DNS or add a key to the project
+through meshi then, whatever meshi's own settings say.
 
 ### The Secret
 
@@ -199,7 +202,7 @@ it:
 
 | Work | Cloud requests |
 |---|---|
-| One sync | 1 per 50 servers (the list is paged); the power state comes with the list |
+| One sync | 1 per 50 servers (the list is paged); the power state comes with the list. With [`registerKey`](#the-key-at-the-isp) 1 more to look for the account's key, and 1 or 2 more when the key is not there and meshi adds it |
 | One refresh of a host | 3, one of them for the reverse DNS entries |
 | A power operation | a few: the action, then its progress until it is done |
 | A `set-rdns` | 2 (the server, the action), then 1 every 2 seconds until the change shows, for at most 20 seconds |
@@ -423,16 +426,23 @@ before](concepts.md#servers-that-were-there-before)).
 meshi needs something to log in with, for a server that was there before
 as for a new one. Do one of these:
 
-1. **Put the account's public key on the servers.** It is on the
-   account's card; add it to root's `authorized_keys` ([authorize
-   it](#2-authorize-it-on-the-servers)). This is the way to prefer.
-2. **Give the account a password** the servers take for root, and turn
+1. **Choose the account's key when you order a server.** This is the way
+   for every new server. meshi registers the key at the ISP in the
+   account's first sync, and the account's card shows its name there,
+   such as `meshi-default-robot-main-0fd0d53a` ([the key at the
+   ISP](#the-key-at-the-isp)). [What happens
+   then](#a-server-ordered-with-the-key) is below.
+2. **Put the account's public key on the servers you have.** It is on
+   the account's card; add it to root's `authorized_keys` ([authorize
+   it](#2-authorize-it-on-the-servers)). This is the way to prefer for
+   them.
+3. **Give the account a password** the servers take for root, and turn
    `passwordToNewHostKey` on for servers whose host key meshi has not
    recorded: meshi then sends the password to the first host key each
    server presents ([a password instead of a
    key](#a-password-instead-of-a-key-or-as-well) says what that
    risks).
-3. **Give a server a login of its own**, where only one or a few are
+4. **Give a server a login of its own**, where only one or a few are
    different: the ISP sent you a user and a password for this server, or
    its SSH is on another port. **Enter login…** on the host's page asks
    for them ([a server with a login of its
@@ -466,7 +476,39 @@ decisions, or before the account's acquisition was turned on, stay so.
 
 Accounts you write yourself, with kubectl, in git or in the chart's
 values, have acquisition off until their `spec.acquisition` turns it
-on: their hosts are `Available` once their details were read.
+on: their hosts are `Available` once their details were read. Their syncs
+register the key at the ISP only with
+[`registerKey`](#the-key-at-the-isp).
+
+### A server ordered with the key
+
+1. You order a server at the ISP and choose the account's key by its
+   name. The ISP puts it on the server's `root`.
+2. The next sync after the ISP lists the server creates its host, and a
+   refresh reads the details.
+3. With [acquisition](#acquisition) on, the sync after that asks for the
+   host's `acquire`, for at most 2 hosts of an account at a time; the end
+   of another acquisition asks too. meshi logs in with the key, records
+   the host key that it sees first, and checks the server. It needs no
+   password and sends none.
+4. Where the disks look empty, the host is `Available`. A server that
+   the ISP delivers with an operating system has that system on its
+   disks: its host is acquired and stays `Pending` until somebody
+   [decides about them](hosts.md#what-happens-to-a-servers-disks). meshi
+   cannot tell a system fresh from the ISP from one in use.
+
+With the default `syncInterval` of 15 minutes this takes up to about 30
+minutes after the ISP lists the server as ready. **Sync now** on the
+account and **Acquire** on the host make it faster. Where the first
+login fails, because the server is still starting for example, meshi
+tries again by itself after an hour; **Acquire** tries at once. meshi
+does not try by itself while the ISP says that the server is off, or
+does not say whether it is on; **Acquire** does.
+
+The key gets meshi in as `root` on port 22. An account with another user
+or port cannot use it on such a server: give the server [a login of its
+own](hosts.md#a-server-with-a-login-of-its-own) with the user `root`,
+the port 22 and the account's key.
 
 ## Account settings
 
@@ -641,6 +683,10 @@ $ curl -sS -X PATCH http://localhost:8080/api/v1/accounts/default/cloud-main \
 $ rm new-credentials.json
 ```
 
+New credentials that the UI or the API writes start a sync at once. After
+a change of the Secret with kubectl, [sync now](#syncing-now), or wait
+for the next sync.
+
 ## Deleting an account
 
 ```console
@@ -685,9 +731,10 @@ or **Delete** in the UI, or `DELETE /api/v1/accounts/default/robot-main`.
   stays; delete it yourself.
 - Nothing changes at the ISP: the servers keep running, and the
   credentials stay valid until you revoke them there (delete the Cloud
-  token, change the Robot web service password). A key meshi registered
-  there for the rescue system stays too; [remove it by
-  hand](#the-key-at-the-isp).
+  token, change the Robot web service password). The keys that meshi
+  registered there stay too; [remove them by
+  hand](#the-key-at-the-isp). Note their names first:
+  `status.keysAtISP` goes with the account.
 
 To stop syncing but keep the hosts, [pause](#pausing-an-account) the
 account instead. To keep the record of servers you gave up, archive
@@ -716,11 +763,11 @@ too. In a rescue system meshi logs in with the same key, but always as
 
 ### 1. Generate a key
 
-meshi makes the key for an account you add in the UI or through the
-API with SSH on and no key of your own. That is the UI's default: the
-add dialog opens with SSH on, **meshi makes a key** chosen and
-automatic inspection off. The key is an Ed25519 key without a
-passphrase, one per account, in the Secret `<name>-ssh` (type
+meshi makes the key for an account you add in the UI or through the API
+with SSH on and no key of your own. That is the UI's default: the add
+dialog opens with SSH on, **meshi makes a key** chosen, its registration
+at the ISP on and automatic inspection off. The key is an Ed25519 key
+without a passphrase, one per account, in the Secret `<name>-ssh` (type
 `kubernetes.io/ssh-auth`, labeled and owned by the account like the
 [credentials Secret](#with-the-api)). Its comment is
 `meshi:<namespace>/<name>`. The private half stays in that Secret: no
@@ -738,9 +785,11 @@ SHA256:Go0Lc+ji1AhDLyaxkv1CW6wioG6Sn60JT7bz69XSoCE
 
 `status.ssh.fingerprintMD5` has the older form (`0f:d0:d5:3a:...`), as
 Robot's key management shows it, and `status.ssh.generated` is `true`
-for a key meshi made. For new servers, add the public key to Robot's
-key management or to the Cloud project's SSH keys, and select it when
-you order or create a server, so that the server has it from the start.
+for a key meshi made. A new server has the key from the start when you
+choose it as you order or create the server: meshi [registers it at the
+ISP](#the-key-at-the-isp) for an account with `registerKey`. For another
+account, add the public key to Robot's key management or to the Cloud
+project's SSH keys yourself.
 
 An account you write yourself (with kubectl, in Git, or in the [Helm
 chart](helm.md#accounts-from-values)) names a Secret of its own: meshi
@@ -866,6 +915,7 @@ spec:
     user: meshi-inspect   # default: root
     port: 22              # default: 22
     auto: true            # inspect hosts by themselves; default: false
+    registerKey: true     # keep the public key at the ISP; default: false
 ```
 
 With the API, `inspection` in a create, or in a patch of an account
@@ -932,6 +982,14 @@ must have inspection on (`422` otherwise).
   removes nothing from them. They no longer let meshi in by key until
   you add the new public key. Remove the old line by hand once it is
   no longer needed.
+- With [`registerKey`](#the-key-at-the-isp), a sync that starts at once
+  registers the new key at the ISP. The old one stays there. The two
+  have different names, as each name ends with digits of its own key:
+  for the next server, choose the one on the account's card.
+- A server that you ordered with the old key and that is not there yet
+  will not let meshi in. Wait for it before you make a new key, or put
+  the new public key on it afterwards, or acquire it [through the rescue
+  system](hosts.md#acquiring-through-the-rescue-system).
 - meshi makes a new key only when someone asks for it, never by
   itself. A key you give (pasted, or a Secret you name) always wins
   over one meshi would make: meshi replaces it, or stops using your
@@ -952,37 +1010,107 @@ must have inspection on (`422` otherwise).
 
 ### The key at the ISP
 
-A rescue system is armed with a key that the ISP knows. When somebody
-acquires a host [through the rescue
+An ISP puts a key on a new server when you choose it as you order the
+server, and arms a rescue system with a key that it knows. With
+`spec.inspection.registerKey`, meshi keeps the **public** half of the
+account's key at the ISP for that. Only the public half goes there:
+
+| ISP | Where |
+|---|---|
+| Hetzner Robot | the account's key management |
+| Hetzner Cloud | the project's SSH keys (**Security → SSH keys**) |
+
+```yaml
+spec:
+  inspection:
+    sshKeyRef:
+      name: robot-main-ssh
+    registerKey: true
+```
+
+| Account | `registerKey` |
+|---|---|
+| added in the UI | on with a key; the box **Register the key at Hetzner Robot** (or **Hetzner Cloud**) turns it off |
+| added through the API | on with a key, unless the request has `"registerKey": false` |
+| that gets its first inspection settings in the UI or through the API | as for a new account |
+| written with kubectl, in git or in the chart's values | off, unless it has `registerKey: true` |
+| from before meshi had the setting | off, until somebody turns it on |
+
+To turn it on, press **Register it at Hetzner Robot** on the account's
+card, or set the field:
+
+```console
+$ kubectl -n default patch macct robot-main --type merge -p '{"spec": {"inspection": {"registerKey": true}}}'
+```
+
+With the API it is `registerKey` in the `inspection` of a `PATCH`. Send
+`user`, `port`, `auto` and `passwordToNewHostKey` with it, as they go back
+to their defaults when you leave them out ([REST API](api.md#accounts)).
+The button and the API need `accounts.write`.
+
+**When.** In every sync that goes through, meshi looks for the key by its
+fingerprint, and registers it when it is not there. That costs one
+request, and one or two more when it registers the key. A new account's
+key is there after the first sync. A [new key](#a-new-key), a key you
+paste in the UI and the setting itself start a sync at once. A paused
+account does nothing. An account that logs in with a password only has no
+key to register.
+
+**The name** is `meshi-<namespace>-<account>-` and the first 8 digits of
+the key's MD5 fingerprint, such as `meshi-default-robot-main-0fd0d53a`
+for a key whose fingerprint starts with `0f:d0:d5:3a`. Two keys of one
+account so have two names, and Robot shows the fingerprint beside each.
+A key that the ISP has already, under whatever name, is found and keeps
+its name. That is so for a key that you added by hand, and for one that
+an earlier meshi registered as `meshi-<namespace>-<account>`, without the
+digits.
+
+**What you see.** The account's card has the key's name at the ISP, and
+so has the status, once a sync has looked for the account's present key:
+
+```console
+$ kubectl -n default get macct robot-main -o jsonpath='{.status.ssh.atISP}{"\n"}'
+{"name":"meshi-default-robot-main-0fd0d53a"}
+```
+
+`message` beside the name says why a sync could not look, or why the ISP
+did not take the key ([what the messages
+mean](troubleshooting.md#the-key-is-not-at-the-isp)). That is no failure
+of the account: its syncs go on, and each one tries again.
+
+**meshi puts the key back.** `registerKey` means that the key is to be
+there. When somebody removes it at the ISP, the next sync registers it
+again. To have it gone, turn the setting off first, then remove the key
+at the ISP.
+
+**Without the setting**, meshi registers the key only when it needs it:
+when somebody acquires a host [through the rescue
 system](hosts.md#acquiring-through-the-rescue-system), or
-[installs](hosts.md#installing-an-operating-system) one, meshi registers
-the **public** half of the account's key at the ISP, unless the ISP has
-it already (under whatever name; meshi then uses that one):
+[installs](hosts.md#installing-an-operating-system) one, and the ISP does
+not have the key yet. The name is the same.
 
-| ISP | Where | Name |
-|---|---|---|
-| Hetzner Robot | the account's key management | `meshi-<namespace>-<account>`, such as `meshi-default-robot-main` |
-| Hetzner Cloud | the project's SSH keys (**Security → SSH keys**) | the same; a further key of the account has the first 8 digits of its MD5 fingerprint after it, as Hetzner Cloud takes a name once |
-
-The account's `status.keysAtISP` lists the keys meshi registered, with
-their fingerprints, the name `meshi-<namespace>-<account>` and since
-when, at most 16 (the oldest go first). A key the ISP had already is not
-in it:
+**meshi removes no key there.** A key stays at the ISP when the account
+gets a new one, when the setting is turned off and when the account is
+deleted. It opens nothing by itself: it gets into a server that somebody
+orders with it, into a rescue system that somebody arms with it, and into
+a new system that somebody installs with it at the ISP. The account's
+`status.keysAtISP` lists the keys that meshi registered, with their
+fingerprints, names and since when, at most 16 (the oldest go first). A
+key that the ISP had already is not in it:
 
 ```console
 $ kubectl -n default get macct robot-main -o jsonpath='{range .status.keysAtISP[*]}{.name} {.fingerprintMD5} {.registeredAt}{"\n"}{end}'
-meshi-default-robot-main 0f:d0:d5:3a:30:3c:ac:6a:46:03:3e:bd:d6:3d:ed:16 2026-12-12T10:03:11Z
+meshi-default-robot-main-0fd0d53a 0f:d0:d5:3a:30:3c:ac:6a:46:03:3e:bd:d6:3d:ed:16 2026-12-12T10:03:11Z
 ```
 
-**meshi removes no key there.** The key stays at the ISP after the
-operation, after the account got a new key, and after the account is
-deleted. It opens nothing by itself: it gets into a rescue system that
-somebody arms with it, and into a new system that somebody installs
-with it at the ISP. Remove a key you no longer use by hand: in Robot's
-key management, or in the Cloud project's SSH keys, by the fingerprint
-above (both show the MD5 form). `status.keysAtISP` goes on listing it;
-meshi does not look whether it is still there, and registers the
-account's key again at the next rescue boot that needs it.
+Remove a key you no longer use by hand: in Robot's key management, or in
+the Cloud project's SSH keys, by the fingerprint above (both show the MD5
+form). `status.keysAtISP` goes on listing it; meshi does not look whether
+the keys that the account no longer uses are still there.
+
+**Several accounts in one project.** Each account has its own key and
+registers it under its own name. Choose the key of the account that is to
+acquire the server: the others cannot log in to it.
 
 ### A password instead of a key, or as well
 

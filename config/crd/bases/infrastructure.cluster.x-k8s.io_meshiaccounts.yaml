@@ -184,6 +184,14 @@ spec:
                     maximum: 65535
                     minimum: 1
                     type: integer
+                  registerKey:
+                    description: |-
+                      RegisterKey has the sync worker keep the public half of the key at the
+                      ISP (Hetzner Robot's key management, a Hetzner Cloud project's SSH
+                      keys), so that it can be chosen for new servers: each sync registers it
+                      when it is not there. Off, only a rescue boot registers it. Without
+                      SSHKeyRef it does nothing.
+                    type: boolean
                   sshKeyRef:
                     description: |-
                       SSHKeyRef names a Secret in the account's namespace holding the
@@ -330,10 +338,12 @@ spec:
                 description: |-
                   KeysAtISP are the public keys meshi registered at the ISP, oldest
                   first: Robot's key management, a Hetzner Cloud project's SSH keys. A
-                  rescue boot registers the account's key there where the ISP does not
-                  have it yet. They stay at the ISP after the account has another key;
-                  meshi does not look whether they are still there. At most 16
-                  (MaxKeysAtISP); the oldest go. Only the host controller writes it.
+                  sync registers the account's key there with
+                  spec.inspection.registerKey, and a rescue boot without it too, where
+                  the ISP does not have it yet. They stay at the ISP after the account
+                  has another key; meshi does not look whether they are still there. At
+                  most 16 (MaxKeysAtISP); the oldest go. The sync worker and the host
+                  controller write it.
                 items:
                   description: KeyAtISP is a public key meshi registered at the account's
                     ISP.
@@ -351,10 +361,9 @@ spec:
                       type: string
                     name:
                       description: |-
-                        Name is the name meshi asked the ISP to give the key:
-                        meshi-<namespace>-<account>. Hetzner Cloud takes a name once: there
-                        a further key of the account has the first 8 digits of its MD5
-                        fingerprint after that, which Name does not show.
+                        Name is the key's name at the ISP: meshi-<namespace>-<account>- and
+                        the first 8 hex digits of its MD5 fingerprint. A key that meshi
+                        registered before its names had the digits is without them.
                       maxLength: 512
                       type: string
                     registeredAt:
@@ -399,6 +408,24 @@ spec:
                   fingerprints, for display; never the private half. Absent when the
                   account names no key Secret.
                 properties:
+                  atISP:
+                    description: |-
+                      AtISP is what the last sync found out about this key at the ISP.
+                      Absent while no sync has looked, and with registerKey off.
+                    properties:
+                      message:
+                        description: |-
+                          Message says why the last look or the registration failed; empty
+                          when it went through.
+                        maxLength: 1024
+                        type: string
+                      name:
+                        description: |-
+                          Name is the key's name at the ISP; empty: the ISP does not have
+                          it, as far as meshi knows.
+                        maxLength: 512
+                        type: string
+                    type: object
                   fingerprintMD5:
                     description: |-
                       FingerprintMD5 is the key's MD5 fingerprint (aa:bb:...), as Hetzner

@@ -475,13 +475,14 @@ two apart.
   "syncInterval": "15m0s",
   "credentialsSecret": "robot-main-credentials",
   "hostLabels": {},
-  "inspection": {"sshKeySecret": "robot-main-ssh", "passwordSet": false, "passwordToNewHostKey": false, "user": "root", "port": 22, "auto": false},
+  "inspection": {"sshKeySecret": "robot-main-ssh", "passwordSet": false, "passwordToNewHostKey": false, "user": "root", "port": 22, "auto": false, "registerKey": true},
   "ssh": {
     "publicKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJPphGimEHK50dSB7Wo+UdlHuO2EB3In5JIRsQvbKO25 meshi:default/robot-main",
     "fingerprintSHA256": "SHA256:Go0Lc+ji1AhDLyaxkv1CW6wioG6Sn60JT7bz69XSoCE",
     "fingerprintMD5": "0f:d0:d5:3a:30:3c:ac:6a:46:03:3e:bd:d6:3d:ed:16",
     "generated": true,
-    "message": ""
+    "message": "",
+    "atISP": {"name": "meshi-default-robot-main-0fd0d53a", "message": ""}
   },
   "ready": true,
   "synced": true,
@@ -495,7 +496,7 @@ two apart.
   "keysAtISP": [
     {"fingerprintMD5": "0f:d0:d5:3a:30:3c:ac:6a:46:03:3e:bd:d6:3d:ed:16",
      "fingerprintSHA256": "SHA256:Go0Lc+ji1AhDLyaxkv1CW6wioG6Sn60JT7bz69XSoCE",
-     "name": "meshi-default-robot-main", "registeredAt": "2026-12-12T10:03:11Z"}
+     "name": "meshi-default-robot-main-0fd0d53a", "registeredAt": "2026-12-12T10:03:11Z"}
   ],
   "conditions": [],
   "createdAt": "2026-12-01T09:00:00Z"
@@ -506,7 +507,9 @@ two apart.
   manager's default), in Go's duration form.
 - `inspection` is `null` when not configured. `sshKeySecret` is the
   Secret with the key (`""` for an account with a password only);
-  `passwordSet` says whether the account has a password, never which.
+  `passwordSet` says whether the account has a password, never which;
+  `registerKey` whether each sync keeps the public key at the ISP ([the
+  key at the ISP](accounts.md#the-key-at-the-isp)).
 - `ssh` is the public half of the account's key and its fingerprints,
   `generated` when meshi made it, or `message` when meshi cannot use
   the key (the other fields are `""` then). It is `null` without a key,
@@ -521,17 +524,23 @@ two apart.
   other answers (`GET`, the list, the event stream) have `null` until the
   account controller has read the account's key again, not the old key
   `status.ssh` still holds. There is no way to get the private half.
+- `ssh.atISP` is what the last sync that looked found of the key at the
+  ISP: its `name` there, `""` when the ISP does not have it, and as
+  `message` why a sync could not look or register it, else `""`. It is
+  `null` while `registerKey` is off, and until a sync has looked for the
+  present key: in the answer to a create and to a new key it is always
+  `null`, and a patch keeps it only when the key stays the same.
 - `acquisition` is the account's [acquisition](accounts.md#acquisition)
   setting; `null` when the account has none, which is off.
   `enabledSince` is when a sync first brought every listed host in line
   with it, `null` before that and while it is off. `notAcquired` counts
   the account's hosts that are `waiting`, `inProgress`, `failed` or
   `ruledOut`, archived and `Missing` ones left out.
-- `keysAtISP` are the public keys meshi registered at the ISP for an
-  `acquire-rescue` or an `install`, oldest first, at most 16; `[]`
-  before the first. They stay at the ISP when the account gets another key
-  ([accounts](accounts.md#the-key-at-the-isp)); meshi does not look
-  whether they are still there.
+- `keysAtISP` are the public keys meshi registered at the ISP, in a sync
+  or for an `acquire-rescue` or an `install`, oldest first, at most 16;
+  `[]` before the first. They stay at the ISP when the account gets
+  another key ([accounts](accounts.md#the-key-at-the-isp)); meshi does
+  not look whether they are still there.
 - `message` is the message of the first condition that is not True,
   else `""`.
 - Credentials, keys and passwords are never returned.
@@ -738,7 +747,7 @@ AccountCreate:
   "hostLabels": {"env": "prod"},
   "credentials": {"login": "#ws+example", "password": "..."},
   "existingSecret": "",
-  "inspection": {"sshPrivateKey": "-----BEGIN OPENSSH PRIVATE KEY-----...", "existingSecret": "", "password": "...", "passwordToNewHostKey": false, "user": "root", "port": 22, "auto": false},
+  "inspection": {"sshPrivateKey": "-----BEGIN OPENSSH PRIVATE KEY-----...", "existingSecret": "", "password": "...", "passwordToNewHostKey": false, "user": "root", "port": 22, "auto": false, "registerKey": true},
   "acquisition": {"enabled": true}
 }
 ```
@@ -782,6 +791,17 @@ AccountCreate:
   it also lets an `acquire-rescue` trust the first host key the rescue
   system shows
   ([accounts](accounts.md#a-password-instead-of-a-key-or-as-well)).
+  `registerKey` has each sync register the public half of the key at the
+  ISP ([the key at the ISP](accounts.md#the-key-at-the-isp)):
+
+  | `registerKey` | Result |
+  |---|---|
+  | left out, and the settings end without a key | off |
+  | left out, in new settings with a key (a create, or a patch that adds `inspection`) | on |
+  | left out, in a patch of settings that are there | as before |
+  | `true` or `false` | that |
+  | `null` | off |
+
 - `acquisition` says whether each server is looked at before its host
   is `Available` ([acquisition](accounts.md#acquisition)): the servers
   the account has already when somebody asks for it, those that come
@@ -814,8 +834,9 @@ AccountPatch: any of `description`, `paused` (`true` or `false`; `null`
 is `422`), `syncInterval` (`""` clears it), `hostLabels` (replaces the
 map), `credentials` (rotates: the managed Secret's data is replaced with
 what you send, which must hold every setting the account needs, checked
-as in create; a `url` set in the Secret with kubectl stays; for an
-account on an existing Secret `409`), `inspection` (as in create, or
+as in create; a `url` set in the Secret with kubectl stays; the account
+syncs at once with the new ones; for an account on an existing Secret
+`409`), `inspection` (as in create, or
 `null` to remove it; the SSH Secrets the API made, `<name>-ssh` and
 `<name>-ssh-password`, are deleted with it, a Secret named with
 `existingSecret` or by kubectl never), `acquisition` (`{"enabled":
@@ -824,7 +845,19 @@ it off). An `inspection` for an account that has none yet takes the key
 as in create: left out, meshi makes one.
 
 A create, and a patch that names `acquisition`, record `acquisition:
-on` or `acquisition: off` in the `api.write` audit event.
+on` or `acquisition: off` in the `api.write` audit event. A create with
+`inspection`, and a patch that changes `registerKey`, record
+`registerKey: on` or `registerKey: off`.
+
+On a cluster whose CRDs are older than meshi, a create and a patch that
+turn `registerKey` on, also by leaving it out, answer `500`:
+
+```
+the MeshiAccount CRD in the cluster (meshiaccounts.infrastructure.cluster.x-k8s.io) is older than meshi and does not know
+spec.inspection.registerKey; upgrade meshi's CRDs (docs/install.md), then try again, or send registerKey: false
+```
+
+Nothing is stored then, no Secret either.
 
 In a patch's `inspection` for an account that has inspection already, a
 key or a password left out (or `""`) is kept (meshi makes no key then:
@@ -838,7 +871,8 @@ a key or a password: removing the last one is `422` (`inspection: the
 account would have neither a key nor a password to log in with; keep
 one, or turn inspection off (inspection: null)`). `user`, `port`, `auto`
 and `passwordToNewHostKey` are taken as sent, their defaults when left
-out. The API keeps the account's `meshi.zhurko.de/ssh-key` annotation
+out; `registerKey` stays as it is when left out, and goes off with the
+key. The API keeps the account's `meshi.zhurko.de/ssh-key` annotation
 with the key it writes into `<name>-ssh`, and removes it when the
 account stops naming that Secret. The audit event `api.write` records
 `sshKey` and `password` as `set`, `replaced` or `removed`, `sshKey` as
@@ -871,11 +905,12 @@ before).
 makes a new Ed25519 key for an account with inspection and writes it
 into `<name>-ssh`: the data of a Secret the API made is replaced, and a
 missing one is created, labeled and owned as above. `sshKeyRef` then
-names `<name>-ssh` and the annotation says `generated`. An account that
-logs in with a password only gets the key next to its password; one
-that names a Secret of its own is pointed at `<name>-ssh`, and its
-Secret stays as it is. The answer is the Account with the new key's
-`ssh`.
+names `<name>-ssh` and the annotation says `generated`. `registerKey`
+stays as it is; with it on, a sync starts at once and registers the new
+key at the ISP. An account that logs in with a password only gets the
+key next to its password; one that names a Secret of its own is pointed
+at `<name>-ssh`, and its Secret stays as it is. The answer is the
+Account with the new key's `ssh`.
 
 - `422` for an account without inspection (`inspection: meshiaccount
   default/robot-main has no SSH settings (spec.inspection); turn SSH on

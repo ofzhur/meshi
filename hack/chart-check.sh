@@ -174,6 +174,15 @@ grep -A1 -x '    passwordRef:' "$work/cloud-main.yaml" | has '      name: cloud-
 	fail "full: want cloud-main's passwordRef"
 has '    passwordToNewHostKey: true' "$work/cloud-main.yaml" || fail "full: want cloud-main's passwordToNewHostKey"
 if grep -q 'sshKeyRef' "$work/cloud-main.yaml"; then fail "full: want no sshKeyRef on cloud-main, which has a password only"; fi
+# robot-main has its key kept at the ISP; for cloud-main, which does not say,
+# the chart writes nothing.
+has '    registerKey: true' "$work/robot-main.yaml" || fail "full: want robot-main's registerKey"
+if grep -q 'registerKey' "$work/cloud-main.yaml"; then fail "full: want no registerKey on cloud-main"; fi
+# A false is written: helm leaves alone what the chart does not name, so the
+# values could not turn off what the UI turned on.
+"$HELM" template "$RELEASE" "$CHART" -n "$NAMESPACE" "${KUBE_VERSION[@]}" "${API_VERSIONS[@]}" \
+	--set 'accounts[0].name=a,accounts[0].type=hetzner-robot,accounts[0].existingSecret=s,accounts[0].inspection.existingSecret=k,accounts[0].inspection.registerKey=false' >"$work/register-off.yaml"
+has '    registerKey: false' "$work/register-off.yaml" || fail "registerKey=false: want it in the account"
 # robot-main has its hosts acquired; cloud-main does not say, so the chart
 # writes nothing, whatever the default for new accounts is.
 grep -A1 -x '  acquisition:' "$work/robot-main.yaml" | has '    enabled: true' - ||
@@ -254,6 +263,7 @@ for crd in 'MeshiHostDisks (mdisks)' 'MeshiOSProfile (mosp)'; do
 done
 notes "CRDs of one's own" --set crds.install=false
 grep -q 'without the CRD of MeshiHostDisks (mdisks) or MeshiOSProfile (mosp) meshi stops' "$work/notes" || fail "NOTES crds.install=false: want what a missing CRD does"
+grep -qF 'spec.inspection.registerKey' "$work/notes" || fail "NOTES crds.install=false: want that older CRDs refuse a new account's registerKey"
 notes "one watched namespace" --set 'watchNamespaces={infra}'
 has '  kubectl get macct,mhost -n infra' "$work/notes" || fail "NOTES one watched namespace: want kubectl get in infra"
 notes multiNamespace --set multiNamespace=true
@@ -302,6 +312,7 @@ refuse "/api/auth/mode" --set api.auth.mode=basic
 refuse "/accounts/0/type" --set 'accounts[0].name=a,accounts[0].type=ovh,accounts[0].existingSecret=s'
 refuse "existingSecret" --set 'accounts[0].name=a,accounts[0].type=hetzner-robot'
 refuse "/accounts/0/inspection" --set 'accounts[0].name=a,accounts[0].type=hetzner-robot,accounts[0].existingSecret=s,accounts[0].inspection.user=root'
+refuse "/accounts/0/inspection/registerKey" --set 'accounts[0].name=a,accounts[0].type=hetzner-robot,accounts[0].existingSecret=s,accounts[0].inspection.existingSecret=k,accounts[0].inspection.registerKey=maybe'
 refuse "/accounts/0/name" --set 'accounts[0].name=a-very-long-account-name-that-is-too-long-for-hosts,accounts[0].type=hetzner-robot,accounts[0].existingSecret=s'
 refuse "replicas" --set replicas=2
 refuse "/defaultSyncInterval" --set defaultSyncInterval=often

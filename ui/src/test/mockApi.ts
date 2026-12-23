@@ -439,6 +439,20 @@ export function syncAcquisition(state: MockState, namespace: string, name: strin
   if (a.acquisition) a.acquisition.enabledSince = on ? (a.acquisition.enabledSince ?? new Date().toISOString()) : null;
 }
 
+/**
+ * Does what the account controller's sync does with the account's key at
+ * the ISP: with registerKey on it finds the key there or registers it.
+ */
+export function syncKeyAtISP(state: MockState, namespace: string, name: string): void {
+  const a = state.accounts.find((x) => x.namespace === namespace && x.name === name);
+  if (!a?.inspection?.registerKey || !a.ssh?.publicKey || a.paused) return;
+  const { fingerprintMD5, fingerprintSHA256 } = a.ssh;
+  const there = a.keysAtISP.find((k) => k.fingerprintMD5 === fingerprintMD5);
+  const keyName = there?.name ?? `meshi-${namespace}-${name}-${fingerprintMD5.replaceAll(':', '').slice(0, 8)}`;
+  if (!there) a.keysAtISP.push({ fingerprintMD5, fingerprintSHA256, name: keyName, registeredAt: new Date().toISOString() });
+  a.ssh.atISP = { name: keyName, message: '' };
+}
+
 /** A small label selector: key=value, key!=value, key, !key; comma means AND. */
 function matchSelector(labels: Record<string, string>, selector: string): boolean | 'bad' {
   for (const raw of selector.split(',')) {
@@ -549,8 +563,9 @@ const NAME_RE = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)
  * kept, null removes it, a new password only sets passwordSet (the
  * password is never kept). New settings without a key or existingSecret
  * get a key meshi makes (FAKE_KEYS.first); a pasted key or an existing
- * Secret shows as FAKE_KEYS.given. A problem when the settings would
- * have neither a key nor a password.
+ * Secret shows as FAKE_KEYS.given. registerKey left out stays as it is,
+ * is on for new settings and off for settings that end without a key. A
+ * problem when the settings would have neither a key nor a password.
  */
 function nextInspection(
   acct: { namespace: string; name: string; inspection: AccountInspection | null; ssh: AccountSSH | null },
@@ -591,8 +606,11 @@ function nextInspection(
     user: input.user ?? 'root',
     port: input.port ?? 22,
     auto: input.auto ?? false,
+    registerKey: input.registerKey ?? (Boolean(sshKeySecret) && (old?.registerKey ?? true)),
   };
-  return { inspection, ssh };
+  // What a sync found stays only with its key, and while the setting is on.
+  const stays = inspection.registerKey && ssh?.fingerprintSHA256 === acct.ssh?.fingerprintSHA256;
+  return { inspection, ssh: ssh && { ...ssh, atISP: stays ? (acct.ssh?.atISP ?? null) : null } };
 }
 
 /** As the API: the problems of a price set by hand, "field: problem". */

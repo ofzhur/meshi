@@ -6,6 +6,7 @@ package apiserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -83,6 +84,8 @@ type inspectionInput struct {
 	User                 string           `json:"user"`
 	Port                 int32            `json:"port"`
 	Auto                 bool             `json:"auto"`
+	// RegisterKey left out is on for new settings with a key; null is off.
+	RegisterKey Optional[bool] `json:"registerKey"`
 }
 
 // newKey is the private key the input gives; "": none.
@@ -98,6 +101,21 @@ func (in *inspectionInput) newKey() string {
 // a key, names a Secret, nor says null.
 func (in *inspectionInput) generates(old *v1alpha1.InspectionSpec) bool {
 	return old == nil && !in.SSHPrivateKey.Null && in.newKey() == "" && in.ExistingSecret == ""
+}
+
+// registersKey says whether the settings have the account's syncs keep its
+// key at the ISP (spec.inspection.registerKey). old are the account's
+// settings before; hasKey says that the new ones end with a key. Left out
+// without one it is off: a key made later would else be registered on a
+// consent that nobody gave.
+func (in *inspectionInput) registersKey(old *v1alpha1.InspectionSpec, hasKey bool) bool {
+	switch {
+	case in.RegisterKey.Set:
+		return in.RegisterKey.HasValue() && in.RegisterKey.Value
+	case !hasKey:
+		return false
+	}
+	return old == nil || old.RegisterKey
 }
 
 // newPassword is the password the input gives; "": none.
@@ -393,9 +411,12 @@ func checkPassword(p *problems, field, password string) {
 
 // inspectionSpec is the spec of checked inspection settings using the
 // key in Secret keyName and the password in Secret passwordName ("":
-// none).
-func inspectionSpec(in *inspectionInput, keyName, passwordName string) *v1alpha1.InspectionSpec {
-	spec := &v1alpha1.InspectionSpec{User: in.User, Port: in.Port, Auto: in.Auto, PasswordToNewHostKey: in.PasswordToNewHostKey}
+// none). old are the account's settings before; nil for none.
+func inspectionSpec(in *inspectionInput, old *v1alpha1.InspectionSpec, keyName, passwordName string) *v1alpha1.InspectionSpec {
+	spec := &v1alpha1.InspectionSpec{
+		User: in.User, Port: in.Port, Auto: in.Auto, PasswordToNewHostKey: in.PasswordToNewHostKey,
+		RegisterKey: in.registersKey(old, keyName != ""),
+	}
 	if keyName != "" {
 		spec.SSHKeyRef = &v1alpha1.SecretReference{Name: keyName}
 	}
@@ -680,9 +701,9 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 				return err
 			}
 		}
-		inspection = inspectionSpec(in.Inspection, keyName, passwordName)
+		inspection = inspectionSpec(in.Inspection, nil, keyName, passwordName)
 		// the event's target has no name yet: the details name the account
-		setAuditDetails(w, map[string]string{"account": in.Namespace + "/" + in.Name})
+		setAuditDetails(w, map[string]string{"account": in.Namespace + "/" + in.Name, "registerKey": onOff(inspection.RegisterKey)})
 		auditSecretChanges(w, nil, inspection, in.Inspection, key)
 	}
 
@@ -693,7 +714,7 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 	case in.Acquisition.Set:
 		acquisition = in.Acquisition.Value.spec()
 	}
-	setAuditDetails(w, map[string]string{"acquisition": onOff(acquisition)})
+	setAuditDetails(w, map[string]string{"acquisition": onOff(acquisition != nil && acquisition.Enabled)})
 
 	acct := &v1alpha1.MeshiAccount{
 		ObjectMeta: metav1.ObjectMeta{Namespace: in.Namespace, Name: in.Name, Annotations: annotations},
@@ -708,10 +729,19 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 			Acquisition:    acquisition,
 		},
 	}
-	if err := s.opts.Client.Create(ctx, acct); err != nil {
+	var opts []client.CreateOption
+	if registersKey(inspection) {
+		// Strict: a CRD older than meshi would drop the setting without a
+		// word, and no key would ever be at the ISP.
+		opts = append(opts, client.FieldValidation(metav1.FieldValidationStrict))
+	}
+	if err := s.opts.Client.Create(ctx, acct, opts...); err != nil {
 		cleanup()
-		if apierrors.IsAlreadyExists(err) {
+		switch {
+		case apierrors.IsAlreadyExists(err):
 			return errConflict("%s already exists", accountRef(in.Namespace, in.Name))
+		case registersKey(inspection) && unknownFields(err):
+			return errNoRegisterKey()
 		}
 		return fmt.Errorf("creating %s: %w", accountRef(in.Namespace, in.Name), err)
 	}
@@ -782,10 +812,40 @@ func generateKey(ns, account string) (*newSSHKey, error) {
 	return &newSSHKey{private: private, pub: pub, public: sshkey.Describe(pub, ns, account), generated: true}, nil
 }
 
+// registersKey says whether inspection settings (nil: none) have the
+// account's syncs keep its key at the ISP.
+func registersKey(in *v1alpha1.InspectionSpec) bool { return in != nil && in.RegisterKey }
+
+// errNoRegisterKey is the answer to a request that turns registerKey on
+// where the CRD in the cluster does not have it.
+func errNoRegisterKey() error {
+	return newError(http.StatusInternalServerError, CodeInternal,
+		"the MeshiAccount CRD in the cluster (meshiaccounts.%s) is older than meshi and does not know spec.inspection.registerKey; "+
+			"upgrade meshi's CRDs (docs/install.md), then try again, or send registerKey: false", v1alpha1.GroupVersion.Group)
+}
+
+// checkRegisterKey refuses inspection settings that turn registerKey on
+// where the CRD in the cluster does not have it, which would drop it without
+// a word. It asks before the request writes a Secret, in a dry run that
+// changes nothing. Every other error is the patch's own to tell.
+func (s *Server) checkRegisterKey(ctx context.Context, acct *v1alpha1.MeshiAccount, in *v1alpha1.InspectionSpec) error {
+	patch, err := json.Marshal(map[string]any{"spec": map[string]any{"inspection": in}})
+	if err != nil {
+		return fmt.Errorf("encoding the inspection settings of %s: %w", accountRef(acct.Namespace, acct.Name), err)
+	}
+	probe := &v1alpha1.MeshiAccount{ObjectMeta: metav1.ObjectMeta{Namespace: acct.Namespace, Name: acct.Name}}
+	err = s.opts.Client.Patch(ctx, probe, client.RawPatch(types.MergePatchType, patch), client.DryRunAll, client.FieldValidation(metav1.FieldValidationStrict))
+	if unknownFields(err) {
+		return errNoRegisterKey()
+	}
+	return nil
+}
+
 // answerSSH is the ssh of the answer to a request that wrote or changed
 // the account's key, so that it never shows the key before: the key the
 // request wrote, else the one the Secret sshKeyRef names (an
-// existingSecret, read now; nil when it is not there yet).
+// existingSecret, read now; nil when it is not there yet). What the last
+// sync found out at the ISP goes with it only when it is of the same key.
 func (s *Server) answerSSH(ctx context.Context, acct *v1alpha1.MeshiAccount, key *newSSHKey) *AccountSSH {
 	if key != nil {
 		return &AccountSSH{PublicKey: key.public.Line, FingerprintSHA256: key.public.SHA256, FingerprintMD5: key.public.MD5, Generated: key.generated}
@@ -800,7 +860,11 @@ func (s *Server) answerSSH(ctx context.Context, acct *v1alpha1.MeshiAccount, key
 		}
 		return nil
 	}
-	return &AccountSSH{PublicKey: info.Public.Line, FingerprintSHA256: info.Public.SHA256, FingerprintMD5: info.Public.MD5, Generated: info.Generated}
+	out := &AccountSSH{PublicKey: info.Public.Line, FingerprintSHA256: info.Public.SHA256, FingerprintMD5: info.Public.MD5, Generated: info.Generated}
+	if st := acct.Status.SSH; st != nil && st.FingerprintSHA256 == out.FingerprintSHA256 {
+		out.AtISP = newSSHKeyAtISP(acct)
+	}
+	return out
 }
 
 // sshSecret is the Secret the API makes for an account's SSH key.
@@ -950,7 +1014,7 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 		case ii.Password.Null:
 			passwordName = ""
 		}
-		newInspection = inspectionSpec(ii, keyName, passwordName)
+		newInspection = inspectionSpec(ii, oldInspection, keyName, passwordName)
 	}
 
 	newKey := ""
@@ -993,15 +1057,23 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 	// still says what it set out to change.
 	if in.Inspection.Set {
 		auditSecretChanges(w, oldInspection, newInspection, ii, key)
+		if on := registersKey(newInspection); on != registersKey(oldInspection) {
+			setAuditDetails(w, map[string]string{"registerKey": onOff(on)})
+		}
 	}
 	var acquisition *v1alpha1.AcquisitionSpec
 	if in.Acquisition.HasValue() {
 		acquisition = in.Acquisition.Value.spec()
 	}
 	if in.Acquisition.Set {
-		setAuditDetails(w, map[string]string{"acquisition": onOff(acquisition)})
+		setAuditDetails(w, map[string]string{"acquisition": onOff(acquisition != nil && acquisition.Enabled)})
 	}
 
+	if registersKey(newInspection) && !registersKey(oldInspection) {
+		if err := s.checkRegisterKey(ctx, acct, newInspection); err != nil {
+			return err
+		}
+	}
 	if in.Credentials.HasValue() {
 		if err := s.rotateCredentials(ctx, acct, in.Credentials.Value); err != nil {
 			return err
@@ -1045,8 +1117,19 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) erro
 		if in.Acquisition.Set {
 			a.Spec.Acquisition = acquisition
 		}
+		if in.Credentials.HasValue() {
+			// They are in the Secret alone: this has a sync use them, which
+			// is what shows whether they are right.
+			setAnnotation(a, v1alpha1.AnnotationSyncRequested, s.syncRequest())
+		}
 		if in.Inspection.Set {
-			a.Spec.Inspection = newInspection
+			before := a.Spec.Inspection
+			a.Spec.Inspection = newInspection.DeepCopy()
+			if ii != nil && oldInspection != nil && before != nil {
+				// left out, it stays as it is now: somebody may have turned it
+				// on or off since the account was read
+				a.Spec.Inspection.RegisterKey = ii.registersKey(before, newInspection.SSHKeyRef != nil)
+			}
 			// Says which key the API wrote into <account>-ssh, and goes
 			// when the account names that Secret no more.
 			switch {
@@ -1527,13 +1610,16 @@ func (s *Server) handleNewSSHKey(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// syncRequest is the value of an account's sync-requested annotation that
+// asks for a sync now.
+func (s *Server) syncRequest() string { return s.now().UTC().Format(time.RFC3339Nano) }
+
 func (s *Server) handleSyncAccount(w http.ResponseWriter, r *http.Request) error {
 	ns, name := r.PathValue("namespace"), r.PathValue("name")
 	if _, err := s.getAccount(r.Context(), ns, name); err != nil {
 		return err
 	}
-	value := s.now().UTC().Format(time.RFC3339Nano)
-	patch := fmt.Appendf(nil, `{"metadata":{"annotations":{%q:%q}}}`, v1alpha1.AnnotationSyncRequested, value)
+	patch := fmt.Appendf(nil, `{"metadata":{"annotations":{%q:%q}}}`, v1alpha1.AnnotationSyncRequested, s.syncRequest())
 	acct := &v1alpha1.MeshiAccount{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
 	ctx, cancel := writeContext(r)
 	defer cancel()

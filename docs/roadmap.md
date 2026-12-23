@@ -436,8 +436,11 @@ Design points and risks:
   and the ISP keeps it there
   ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/internal/provider/hetznerrobot/hetznerrobot.go#L281-L309),
   [keys](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/docs/keys.md#L70-L74)).
-  The account's `status.keysAtISP` lists the keys meshi registered
-  ([the key at the ISP](accounts.md#the-key-at-the-isp)).
+  The account's `status.keysAtISP` lists the keys meshi registered.
+  Done too: with `registerKey`, on for accounts added in the UI or
+  through the API, each sync keeps the account's key there, so that you
+  can choose it when you order a server ([the key at the
+  ISP](accounts.md#the-key-at-the-isp)).
 - **Many steps, minutes long.** Done: the framework. An action may have
   several steps, each with its own time limit, and a deadline for the
   whole. The host's `status.lastOperation` records each step before it
@@ -459,8 +462,9 @@ Design points and risks:
   Robot reports its fingerprints when it arms one, and meshi checks
   them; Hetzner Cloud reports none, so that login trusts whatever key
   answers first, and only where the account says so
-  (`passwordToNewHostKey`). The key recorded for the installed system
-  stays apart.
+  (`passwordToNewHostKey`). At both, the system that answers says what
+  it runs from first: one on a disk is not the rescue system. The key
+  recorded for the installed system stays apart.
 - **Hosts that exist.** Done. An upgrade changes nothing: existing
   accounts keep the way before until someone turns acquisition on. Hosts
   that are `Available` at that moment stay so. Claimed, held, missing and

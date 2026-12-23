@@ -96,12 +96,20 @@ func (s *testSuite) installHost(t *testing.T, setup rescueSetup) *rescueHost {
 		},
 	})
 	d.restart()
+	if !setup.refuses {
+		d.letIn()
+	}
+	return d
+}
+
+// letIn lets the account's key in as root on the server's own system.
+func (d *rescueHost) letIn() {
+	d.t.Helper()
 	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(d.pub.Line))
 	if err != nil {
-		t.Fatal(err)
+		d.t.Fatal(err)
 	}
 	d.srv.Allow(installtest.SystemRunning, "root", key)
-	return d
 }
 
 // diskWritten counts a write of the host's MeshiHostDisks, used says that
@@ -804,7 +812,7 @@ func TestInstallRestarts(t *testing.T) {
 		if op.State != v1alpha1.OperationSucceeded {
 			// an arm or a reset that was recorded may have gone out: meshi
 			// does not send it again
-			if !strings.Contains(op.Message, "look at the server") {
+			if !strings.Contains(op.Message, "look at the server") && !strings.Contains(op.Message, startedOwn+" again, not into the rescue system, or the reset did not restart it") {
 				t.Errorf("ended %s at %s: %s", op.State, op.Step, op.Message)
 			}
 			if n := d.srv.Count("install"); n > 0 && d.srv.System() != installtest.SystemInstalled && d.srv.System() != installtest.SystemImage {
@@ -954,7 +962,7 @@ func TestInstallRecord(t *testing.T) {
 	var rec installRecord
 	rec.keep(install.Checkpoint{Step: install.StepVerify, System: &install.System{
 		Admin: "ump", Facts: map[string]string{"image_version": "2026.12.16", "userdata": "planted-userdata-value"},
-	}})
+	}}, time.Now())
 	raw := rec.String()
 	if strings.Contains(raw, "planted-userdata-value") || !strings.Contains(raw, "2026.12.16") {
 		t.Errorf("the record keeps %s", raw)

@@ -41,6 +41,7 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/local/totp"
 	"github.com/ofzhur/meshi/internal/hostdisks"
 	"github.com/ofzhur/meshi/internal/manager"
+	"github.com/ofzhur/meshi/internal/sshkey"
 	"github.com/ofzhur/meshi/internal/testenv"
 	"github.com/ofzhur/meshi/internal/testport"
 )
@@ -477,6 +478,18 @@ func TestSeed(t *testing.T) {
 	}
 	if sec.StringData["token"] != CloudToken || sec.StringData["url"] != "http://127.0.0.1:2" {
 		t.Errorf("cloud secret: %v", sec.StringData)
+	}
+	// The key of this one is one meshi made, and goes to the ISP.
+	var cloud v1alpha1.MeshiAccount
+	if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: cloudAccount}, &cloud); err != nil {
+		t.Fatal(err)
+	}
+	in := cloud.Spec.Inspection
+	if in == nil || !in.RegisterKey || in.SSHKeyRef == nil || in.User != "root" || in.Port != 22 || v1alpha1.AcquisitionEnabled(&cloud) || robot.Spec.Inspection != nil {
+		t.Fatalf("inspection of cloud-demo %+v, of robot-demo %+v", in, robot.Spec.Inspection)
+	}
+	if _, info, err := sshkey.Load(ctx, c, &cloud); err != nil || !info.Generated {
+		t.Errorf("the key of cloud-demo: %+v, %v", info, err)
 	}
 	// The hosts of this one wait for a login of their own.
 	var existing v1alpha1.MeshiAccount
@@ -988,6 +1001,16 @@ func TestServeAuthAll(t *testing.T) {
 		}
 		if h.Status.Phase != v1alpha1.HostHeld || h.Status.Provider.ServerName != "fsn-arm-01" || len(h.Status.Installs) != 1 || v1alpha1.HalfWritten(&h) {
 			return fmt.Errorf("%s is %s with installs %+v", h.Status.Provider.ServerName, h.Status.Phase, h.Status.Installs)
+		}
+		return nil
+	})
+	waitFor(t, "the key of cloud-demo at the fake project", time.Minute, func() error {
+		var acct v1alpha1.MeshiAccount
+		if err := r.client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: cloudAccount}, &acct); err != nil {
+			return err
+		}
+		if st := acct.Status.SSH; st == nil || st.AtISP == nil || !strings.HasPrefix(st.AtISP.Name, "meshi-default-cloud-demo-") || len(acct.Status.KeysAtISP) != 1 {
+			return fmt.Errorf("status.ssh %+v, keysAtISP %v", st, acct.Status.KeysAtISP)
 		}
 		return nil
 	})

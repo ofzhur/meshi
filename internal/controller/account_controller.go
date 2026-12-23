@@ -38,7 +38,8 @@ import (
 // servers through ump, every syncInterval and whenever the account's spec
 // or its sync-requested annotation changes, and keeps a MeshiHost per
 // server (docs/design.md, "Sync worker"). It also keeps status.ssh, the
-// public half of the account's SSH key, at every reconcile.
+// public half of the account's SSH key, at every reconcile, and in each
+// sync the key itself at the ISP, for an account that says so (syncKey).
 type AccountReconciler struct {
 	client.Client
 	// APIReader reads from the API server, past the cache.
@@ -129,7 +130,9 @@ func (r *AccountReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 // sshStatus reads the key the account names (sshkey.Load) and returns
 // what sets its status.ssh: the key's public half and fingerprints, or
 // what is wrong with its Secret; nil without a key Secret. When the API
-// server could not be read, status.ssh stays as it is.
+// server could not be read, status.ssh stays as it is. What a sync found
+// out about the key at the ISP stays with the same key, while the account
+// has its syncs keep it there.
 func (r *AccountReconciler) sshStatus(ctx context.Context, acct *v1alpha1.MeshiAccount) func(*v1alpha1.MeshiAccount) {
 	in := acct.Spec.Inspection
 	if in == nil || in.SSHKeyRef == nil {
@@ -148,13 +151,23 @@ func (r *AccountReconciler) sshStatus(ctx context.Context, acct *v1alpha1.MeshiA
 		logf.FromContext(ctx).Error(err, "reading the account's SSH key; its status.ssh stays as it is")
 		return func(*v1alpha1.MeshiAccount) {}
 	}
-	return func(a *v1alpha1.MeshiAccount) { a.Status.SSH = st.DeepCopy() }
+	return func(a *v1alpha1.MeshiAccount) {
+		was := a.Status.SSH
+		a.Status.SSH = st.DeepCopy()
+		if was != nil && st.PublicKey != "" && was.FingerprintSHA256 == st.FingerprintSHA256 && registersKey(a) {
+			a.Status.SSH.AtISP = was.AtISP
+		}
+	}
 }
 
 // nextSync is when an account's next sync is due: at once when its spec
-// changed or a new sync was requested; else an interval after the last
-// successful one, RateLimitDelay after a rate limit, and a doubling
-// backoff after other failures.
+// changed or a new sync was requested, and after a successful one when the
+// account got another key since that its syncs keep at the ISP ("New key…"
+// changes the Secret and an annotation, not the generation); else an
+// interval after the last successful one, RateLimitDelay after a rate
+// limit, and a doubling backoff after other failures. A sync that could not
+// write down what became of the key does not run in a loop: nothing asks for
+// a reconcile before the interval is over.
 func (r *AccountReconciler) nextSync(acct *v1alpha1.MeshiAccount, interval time.Duration) time.Time {
 	request := acct.Annotations[v1alpha1.AnnotationSyncRequested]
 	st := acct.Status
@@ -164,6 +177,8 @@ func (r *AccountReconciler) nextSync(acct *v1alpha1.MeshiAccount, interval time.
 	last := st.LastSyncAttempt.Time
 	synced := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionSynced)
 	switch {
+	case synced != nil && synced.Status == metav1.ConditionTrue && keyNotLookedFor(acct):
+		return time.Time{}
 	case synced != nil && synced.Status == metav1.ConditionTrue:
 		return last.Add(interval)
 	case synced != nil && synced.Reason == ReasonRateLimited:
@@ -298,6 +313,10 @@ func (r *AccountReconciler) sync(ctx context.Context, acct *v1alpha1.MeshiAccoun
 			setCondition(&a.Status.Conditions, v1alpha1.ConditionSynced, metav1.ConditionFalse, reason, msg, observed, now)
 		})
 	}
+
+	// Before the hosts: one that cannot be updated does not keep the key
+	// from the ISP.
+	r.syncKey(ctx, acct, a)
 
 	// Acquisition turned off: forget since when it was on before the hosts
 	// hear of it. Were it still there when it is turned on again after a

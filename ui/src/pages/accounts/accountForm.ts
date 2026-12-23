@@ -5,7 +5,7 @@
 // The add and edit account forms' state, checks and request bodies.
 
 import type { KeyValueRow } from '../../components/KeyValueEditor';
-import type { AccountCreate, AccountInspection, Info, InspectionInput, ProviderType } from '../../api/types';
+import type { AccountCreate, AccountInspection, AccountPatch, Info, InspectionInput, ProviderType } from '../../api/types';
 import type { NamespaceGrant } from '../../auth/auth-context';
 import { validateLabelKey, validateLabelValue } from '../../lib/labels';
 import { rescueKeyUnreported } from '../../lib/rescue';
@@ -95,9 +95,11 @@ export interface InspectionForm {
   user: string;
   port: string;
   auto: boolean;
+  /** Keep the key at the ISP; it counts only with a key. */
+  registerKey: boolean;
 }
 
-/** New settings: on, with a key meshi makes, not automatic. */
+/** New settings: on, with a key meshi makes and keeps at the ISP, not automatic. */
 export const emptyInspection = (): InspectionForm => ({
   enabled: true,
   keyMode: 'generate',
@@ -112,6 +114,7 @@ export const emptyInspection = (): InspectionForm => ({
   user: 'root',
   port: '22',
   auto: false,
+  registerKey: true,
 });
 
 /** The form of an account's saved inspection settings (edit): the key and password kept, never shown. */
@@ -128,6 +131,8 @@ export function inspectionFormOf(saved: AccountInspection | null): InspectionFor
     user: saved.user,
     port: String(saved.port),
     auto: saved.auto,
+    // A key that this form gives the account is its first: as with new settings.
+    registerKey: saved.sshKeySecret ? saved.registerKey : true,
   };
 }
 
@@ -194,7 +199,8 @@ export function checkInspection(f: InspectionForm): Record<string, string> {
  * The request of checked settings. A key or password kept is left out,
  * one taken away is null (the API keeps what a patch leaves out). New
  * settings leave the key out for a key meshi makes and send null for
- * none. provider is the account's type.
+ * none. registerKey goes with a key only, as the form shows it. provider
+ * is the account's type.
  */
 export function inspectionInput(f: InspectionForm, provider: string): InspectionInput {
   const out: InspectionInput = { user: f.user.trim() || 'root', port: Number(f.port || '22'), auto: f.auto };
@@ -205,7 +211,17 @@ export function inspectionInput(f: InspectionForm, provider: string): Inspection
   if (f.passwordMode === 'set' && f.password !== '') out.password = f.password;
   if (f.passwordMode === 'remove') out.password = null;
   if (mayTrustNewHostKey(f, provider) && f.passwordToNewHostKey) out.passwordToNewHostKey = true;
+  if (hasKey(f)) out.registerKey = f.registerKey;
   return out;
+}
+
+/**
+ * The request that has meshi keep the account's key at the ISP. The four
+ * other settings go along as they are: a patch that leaves them out puts
+ * them back to their defaults.
+ */
+export function registerKeyPatch({ user, port, auto, passwordToNewHostKey }: AccountInspection): AccountPatch {
+  return { inspection: { user, port, auto, passwordToNewHostKey, registerKey: true } };
 }
 
 export interface AddForm {

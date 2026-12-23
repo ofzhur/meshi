@@ -107,6 +107,7 @@ spec:
     user: root
     port: 22
     auto: false
+    registerKey: true
   acquisition:
     enabled: true
 status:
@@ -121,12 +122,14 @@ status:
     fingerprintSHA256: SHA256:Go0Lc+ji1AhDLyaxkv1CW6wioG6Sn60JT7bz69XSoCE
     fingerprintMD5: 0f:d0:d5:3a:30:3c:ac:6a:46:03:3e:bd:d6:3d:ed:16
     generated: true
+    atISP:
+      name: meshi-default-robot-main-0fd0d53a
   acquisition:
     enabledSince: "2026-12-10T08:30:04Z"
   keysAtISP:
   - fingerprintMD5: 0f:d0:d5:3a:30:3c:ac:6a:46:03:3e:bd:d6:3d:ed:16
     fingerprintSHA256: SHA256:Go0Lc+ji1AhDLyaxkv1CW6wioG6Sn60JT7bz69XSoCE
-    name: meshi-default-robot-main
+    name: meshi-default-robot-main-0fd0d53a
     registeredAt: "2026-12-12T10:03:11Z"
   # conditions: Ready and Synced, see below
 ```
@@ -137,7 +140,7 @@ status:
 |---|---|---|---|---|
 | `type` | string | | required; `hetzner-robot` or `hetzner-cloud`; immutable | The ump provider type of the account. `hetzner-robot` is a Hetzner Robot web service user (dedicated servers), `hetzner-cloud` a Hetzner Cloud project. |
 | `credentialsRef` | [SecretReference](#secretreference) | | required | The Secret, in the account's namespace, whose data keys are the provider type's settings ([credentials Secret](#credentials-secret)). |
-| `syncInterval` | duration | the manager's `--default-sync-interval`, `15m` | a Go duration (units `h`, `m`, `s`, `ms`, `us`, `ns`, an optional leading `+`) of at least `1m`, at most 64 characters. Kubernetes refuses anything else (`1d`, `2w`, `3 days`, negative values, `30s`): `spec.syncInterval: Invalid value: "string": must be a Go duration of at least 1m (e.g. 15m, 1h30m)`. The sync worker treats a shorter value, which only an account stored before this check can hold, as `1m`. | How often the account's servers are listed. Hetzner Robot allows 200 requests an hour per account; a listing costs one plus one per server. |
+| `syncInterval` | duration | the manager's `--default-sync-interval`, `15m` | a Go duration (units `h`, `m`, `s`, `ms`, `us`, `ns`, an optional leading `+`) of at least `1m`, at most 64 characters. Kubernetes refuses anything else (`1d`, `2w`, `3 days`, negative values, `30s`): `spec.syncInterval: Invalid value: "string": must be a Go duration of at least 1m (e.g. 15m, 1h30m)`. The sync worker treats a shorter value, which only an account stored before this check can hold, as `1m`. | How often the account's servers are listed. Hetzner Robot allows 200 requests an hour per account; a listing costs one plus one per server, and one more with `inspection.registerKey`. |
 | `paused` | boolean | `false` | | Stops the account's syncs and its hosts' operations, but `hold` and `release`: the API refuses the others, and others written with kubectl wait until it is `false` again. |
 | `description` | string | `""` | at most 1024 characters, in Kubernetes and the API; characters, not bytes (`é` is one) | Free text for the operators. |
 | `hostLabels` | map | | at most 64 entries. Kubernetes refuses keys under `meshi.zhurko.de` ([reserved keys](#reserved-keys)): `keys under meshi.zhurko.de are meshi's own`; keys that are no label keys (an optional lower-case DNS subdomain and `/`, then a name of at most 63 characters); and values longer than 63 characters. The API refuses all of these, more than 64 entries included, with a `422` naming the problem. A value with characters a label value may not hold (`has space`) passes kubectl, but the API refuses it and the sync worker does not apply it. | Labels the sync worker puts on every host of the account, for host selectors. A key removed from the map, or whose value is no longer a valid label value, is removed from the hosts at the next sync; a host's own label with the same key is overwritten. |
@@ -162,6 +165,7 @@ well](accounts.md#a-password-instead-of-a-key-or-as-well)).
 | `user` | string | `root` | the API takes at most 64 characters without spaces | The login name. |
 | `port` | integer | `22` | 1 to 65535 | The SSH port. |
 | `auto` | boolean | `false` | | Inspect, without being asked, every host of the account that is listed, on, has an IPv4 address, has had its details read, has no hardware from an inspection yet, is not archived, is not claimed, is not held, is not kept `Pending` by its acquisition and has no operation request. A server that was there when the account's acquisition was turned on (`status.acquisition.arrival` of its host) is left out until somebody has looked at it. The account's syncs ask for these inspections. A host whose last inspection failed is tried again after an hour. Acquisitions do not depend on it. |
+| `registerKey` | boolean | `false` | | Have each sync register the public half of the key at the ISP when it is not there, so that you can choose it when you order a server ([the key at the ISP](accounts.md#the-key-at-the-isp)). A key that somebody removes there comes back: turn this off first. Off, only an `acquire-rescue` and an `install` register the key. Without `sshKeyRef` it does nothing. Inspection settings with a key that are new in the UI or through the API get `true` unless the request says otherwise. |
 
 ### AcquisitionSpec
 
@@ -193,19 +197,20 @@ acquisition is off.
 
 ### KeyAtISP
 
-An entry of `status.keysAtISP` of a `MeshiAccount`: a public key meshi
-registered at the ISP, which arms a rescue system with it
-([the key at the ISP](accounts.md#the-key-at-the-isp)). The host
-controller writes it when an `acquire-rescue` or an `install` registered
-the account's key; a key the ISP had already is not listed. meshi removes no key at
-the ISP and no entry here, and does not look whether the key is still
-there.
+An entry of `status.keysAtISP` of a `MeshiAccount`: a public key that
+meshi registered at the ISP ([the key at the
+ISP](accounts.md#the-key-at-the-isp)). A sync of an account with
+`registerKey` writes it, and an `acquire-rescue` or an `install` that
+registered the account's key. A key that the ISP had already is not
+listed, unless it has exactly the name that meshi gives it. meshi removes
+no key at the ISP and no entry here, and does not look whether the keys
+that the account no longer uses are still there.
 
 | Field | Type | Validation | Description |
 |---|---|---|---|
 | `fingerprintMD5` | string | required; at most 64 characters | The key's MD5 fingerprint (`aa:bb:...`), by which Hetzner knows it. |
 | `fingerprintSHA256` | string | at most 64 characters | Its SHA256 fingerprint (`SHA256:...`), as in `status.ssh`. |
-| `name` | string | at most 512 characters | The name meshi asked the ISP to give it: `meshi-<namespace>-<account>`. On Hetzner Cloud a further key of the account has the first 8 digits of its MD5 fingerprint after that, which is not shown here. |
+| `name` | string | at most 512 characters | The key's name at the ISP: `meshi-<namespace>-<account>-` and the first 8 digits of its MD5 fingerprint (`meshi-default-robot-main-0fd0d53a`). An entry from an earlier meshi has the name without the digits. A sync puts right the name of the account's present key where the ISP has another. |
 | `registeredAt` | time | | When meshi recorded it. |
 
 ### AccountSSH
@@ -227,6 +232,18 @@ and show nothing for a `publicKey` that is not exactly one key.
 | `fingerprintMD5` | string | The older form (`0f:d0:d5:...`), as Robot's key management shows it. |
 | `generated` | boolean | Whether meshi made the key: `sshKeyRef` names `<name>-ssh`, a Secret the API made, and the account's [ssh-key annotation](#meshizhurkodessh-key) says `generated` with this key's fingerprint. |
 | `message` | string | Why meshi cannot use the key; the other fields are empty then. `secret robot-main-ssh is not there`; `... is one meshi writes for itself (label meshi.zhurko.de/system-secret); an account cannot use it`; `... is the one of a host's own login (label meshi.zhurko.de/host); an account cannot use it`; `... has no ssh-privatekey`; `the ssh-privatekey of secret robot-main-ssh is protected by a passphrase; meshi needs a key without one`; `... is no private key meshi can read (OpenSSH or PEM; ed25519, ECDSA or RSA)`. When the Secret cannot be read at all (no right, the API server away), `status.ssh` stays as it was. |
+| `atISP` | [SSHKeyAtISP](#sshkeyatisp) | What the last sync that looked found of this key at the ISP. Absent with `registerKey` off, and until a sync has looked for the present key. |
+
+### SSHKeyAtISP
+
+`status.ssh.atISP` of a `MeshiAccount`: the account's present key at the
+ISP, as the last sync that looked for it found it. A new key starts
+without it.
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `name` | string | at most 512 characters | The name that the ISP has for the key: the one meshi gave it, or a person. It is the MD5 fingerprint for a key without a name. Empty when the ISP does not have the key. |
+| `message` | string | at most 1024 characters | Why the key could not be looked for or registered; empty when the ISP has the key. With a `name` beside it, the name is the last that meshi knows of: from an earlier sync, or from `keysAtISP`. The messages, and what to do, are in [troubleshooting](troubleshooting.md#the-key-is-not-at-the-isp). |
 
 ### MeshiAccount conditions
 
@@ -1928,6 +1945,8 @@ its objects. The sync worker reports as
 | `MeshiAccount` | `HostsDiscovered` | Normal | a sync found new servers |
 | `MeshiAccount` | `HostsLeftToPeople` | Normal | the sync that turned acquisition on went through and found servers that wait for a person to look at them; the note says how many ([servers that were there before](concepts.md#servers-that-were-there-before)) |
 | `MeshiAccount` | `HostsMissing` | Warning | servers are no longer listed; archived hosts do not count |
+| `MeshiAccount` | `KeyRegistered` | Normal | a sync registered the account's key at the ISP; the note has its name and its SHA256 fingerprint |
+| `MeshiAccount` | `KeyNotRegistered` | Warning | a sync could not look for the account's key at the ISP or could not register it, for a reason that is new; the note says it, as `status.ssh.atISP` does |
 | `MeshiHost` | `NotListed` | Warning | the account's listing no longer has the server; not for an archived host |
 | `MeshiHost` | `Archived` | Normal | the host was archived; the note says by whom and why |
 | `MeshiHost` | `Restored` | Normal | the host was restored from the archive; the note says its phase |
@@ -2364,7 +2383,8 @@ commands have no address as `source` and no `requestID`.
 | `bootstrap.used` | it was used |
 | `bootstrap.expired` | it expired unused |
 | `access.denied` | a `403`, and a `404` for a namespace the caller cannot read, with permission, namespace and path; CSRF refusals at most 10 per address and minute, then a count |
-| `api.write` | a write to accounts, hosts and OS profiles, done or not: method, path, target, status. An allowed check of a profile (`?dryRun=true`) writes nothing and leaves none, and a profile's event never holds its YAML. An archive's `reason` is the reason the person gave; a refused one has the error code. For a host action, its `action`, `force` and `params` in `details`. For a host's own login, what the request does to it (`login`: `set`, `replaced`, `removed`), and for one that is set `loginAuth`, `loginUser`, `loginPort` and `hostKey` (a fingerprint), never the password or the key. For an account's inspection, `sshKey` (`set`, `generated`, `replaced`, `removed`) and `password` (`set`, `replaced`, `removed`) in `details`, never a value; for its acquisition, `acquisition` (`on`, `off`); and `account` (its namespace and name) when it is created with inspection settings. A new key (`POST .../ssh-key`) records `sshKey: rotated` when it replaced the key in `<name>-ssh`, else `sshKey: generated`. |
+| `account.key.registered` | a sync registered the public half of an account's key at the ISP (actor `meshi:account-controller`, kind `System`); the account is the `target`, and `details` has its `type`, the key's `name` at the ISP and its `fingerprintSHA256`. A key that the ISP had already, and a try that failed, make none, nor does a key that an `acquire-rescue` or an `install` registers |
+| `api.write` | a write to accounts, hosts and OS profiles, done or not: method, path, target, status. An allowed check of a profile (`?dryRun=true`) writes nothing and leaves none, and a profile's event never holds its YAML. An archive's `reason` is the reason the person gave; a refused one has the error code. For a host action, its `action`, `force` and `params` in `details`. For a host's own login, what the request does to it (`login`: `set`, `replaced`, `removed`), and for one that is set `loginAuth`, `loginUser`, `loginPort` and `hostKey` (a fingerprint), never the password or the key. For an account's inspection, `sshKey` (`set`, `generated`, `replaced`, `removed`) and `password` (`set`, `replaced`, `removed`) in `details`, never a value; for its acquisition, `acquisition` (`on`, `off`); for the registration of its key at the ISP, `registerKey` (`on`, `off`), when the account is created with inspection settings and when a patch changes it; and `account` (its namespace and name) when it is created with inspection settings. A new key (`POST .../ssh-key`) records `sshKey: rotated` when it replaced the key in `<name>-ssh`, else `sshKey: generated`. |
 | `disks.decided` | a person saved a decision about a server's disks through the API, or a release with `disks=free` wrote one (the actor `meshi:host-controller`, with `operationID` and `requestedBy` in `details`); `details` has `way`, `allow`, `source`, `free`, `hash`, how many things are lost (`lost`), how much they hold (`lostUsed`, bytes) and up to 20 of their names (`lostNames`, then `and 14 more`); never a folder's name, never the note |
 | `disks.decision-removed` | a person took a decision back through the API, or a release with `disks=ask` did (as above); `details` as for `disks.decided`, of the decision taken back |
 | `api.read` | a read, with `audit.reads: true` only |

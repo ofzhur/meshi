@@ -16,6 +16,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -241,9 +242,8 @@ func serverWithCurve(t *testing.T, curve elliptic.Curve) (ssh.PublicKey, func(co
 	}
 }
 
-// TestHostKeyAsked: a server shows one of its host keys; meshi asks for
-// the one it knows, or for one of each type where it knows a fingerprint
-// only.
+// TestHostKeyAsked: a server shows one of its host keys, and meshi asks for the
+// type that it wants first.
 func TestHostKeyAsked(t *testing.T) {
 	public := func(key any, err error) ssh.PublicKey {
 		t.Helper()
@@ -260,22 +260,6 @@ func TestHostKeyAsked(t *testing.T) {
 	ed := public(edKey, err)
 	ec := public(ecdsa.GenerateKey(elliptic.P256(), rand.Reader))
 	rs := public(rsa.GenerateKey(rand.Reader, 2048))
-	for _, tc := range []struct {
-		name            string
-		rescue, running ssh.PublicKey
-		byFingerprint   bool
-		want            []string
-	}{
-		{"nothing known", nil, nil, false, []string{ssh.KeyAlgoED25519}},
-		{"both known", ed, ec, false, []string{ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256}},
-		{"of one type", ed, ed, false, []string{ssh.KeyAlgoED25519}},
-		{"a fingerprint", nil, nil, true, []string{ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521, ssh.KeyAlgoRSA}},
-		{"a fingerprint and the rescue system's", rs, nil, true, []string{ssh.KeyAlgoRSA, ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521}},
-	} {
-		if got := hostKeyTypes(tc.rescue, tc.running, tc.byFingerprint); !slices.Equal(got, tc.want) {
-			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
-		}
-	}
 	for typ, first := range map[string]string{
 		ssh.KeyAlgoED25519: ssh.KeyAlgoED25519, ssh.KeyAlgoRSA: ssh.KeyAlgoRSASHA512,
 		ssh.KeyAlgoECDSA256: ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384: ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521: ssh.KeyAlgoECDSA521,
@@ -293,6 +277,65 @@ func TestHostKeyAsked(t *testing.T) {
 	}
 	if parseHostKey("") != nil || parseHostKey("SHA256:abc") != nil || sameKey(ed, ec) {
 		t.Error("what is no key reads as one")
+	}
+}
+
+// TestHostKeysOnce: a server is asked for a host key of each type once. Later one
+// connection shows that it is the same system, whose other keys are known then;
+// another system is asked for its own.
+func TestHostKeysOnce(t *testing.T) {
+	ec, dial := serverWithCurve(t, elliptic.P384())
+	other, err := installtest.Start(installtest.Options{Address: lookAddress})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	dials := 0
+	tr := lookTrip(nil, nil, func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dials++
+		return dial(ctx, network, addr)
+	}, nil)
+	keys := func(want int) []ssh.PublicKey {
+		t.Helper()
+		dials = 0
+		got, all := tr.hostKeys(context.Background(), nil)
+		if dials != want || !all {
+			t.Errorf("%d connections, want %d, for all of its keys (%v)", dials, want, all)
+		}
+		return got
+	}
+	// it has none of the types after the second one: a third connection tells
+	first, again := keys(3), keys(1)
+	if len(first) != 2 || !sameKey(first[1], ec) || !slices.EqualFunc(first, again, sameKey) {
+		t.Errorf("the server showed %d keys, then %d", len(first), len(again))
+	}
+	dials = 0
+	tr.s.host.Status.Inspection = &v1alpha1.InspectionStatus{HostKey: "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"}
+	if err := tr.notDisks(context.Background(), first[0]); err != nil || dials > 0 {
+		t.Errorf("a system that was asked: %v, %d connections", err, dials)
+	}
+	tr.s.host.Status.Inspection.HostKey = ssh.FingerprintSHA256(ec)
+	if err := tr.notDisks(context.Background(), first[0]); !errors.Is(err, errOtherSystem) || dials > 0 {
+		t.Errorf("the system on the disks: %v, %d connections", err, dials)
+	}
+	dial = other.Dial
+	if got := keys(3); !slices.EqualFunc(got, other.HostKeys(installtest.SystemRunning), sameKey) {
+		t.Errorf("another system showed %d keys", len(got))
+	}
+	// one that takes no third connection is asked for the rest at the next look
+	_, third := serverWithCurve(t, elliptic.P256())
+	taken := 0
+	dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if taken++; taken == 3 {
+			return nil, dialError(network, syscall.ECONNREFUSED)
+		}
+		return third(ctx, network, addr)
+	}
+	if got, all := tr.hostKeys(context.Background(), nil); len(got) != 2 || all {
+		t.Errorf("a system that takes no third connection showed %d keys, all of them: %v", len(got), all)
+	}
+	if got := keys(2); len(got) != 2 {
+		t.Errorf("then it showed %d keys", len(got))
 	}
 }
 
@@ -314,11 +357,18 @@ func TestRescueErrors(t *testing.T) {
 		{"armed before", robotType, "", fmt.Errorf("%w: x", install.ErrArmedBefore), errRescueArmed.Error()},
 		{"waited", robotType, install.PhaseWait, waited, "the rescue system did not let meshi in within 15m0s of the server's reset: dial tcp: connection refused"},
 		{
-			"still the old system", robotType, install.PhaseWait, fmt.Errorf("%w: %w: node-1 still runs: %w", install.ErrWaited, install.ErrLookAtServer, refused),
-			"the server still runs the system it ran before, 15m0s after its reset into the rescue system",
+			"what may be the old system", robotType, install.PhaseWait, fmt.Errorf("%w: %w: node-1 may run it (Checkpoint.Restart): %w", install.ErrWaited, install.ErrLookAtServer, refused),
+			"the rescue system did not let meshi in within 15m0s of the server's reset: dial tcp: connection refused",
+		},
+		{
+			"shut down before", robotType, "down", fmt.Errorf("%w: %w: node-1 was shut down (Checkpoint.Restart): %w", install.ErrWaited, install.ErrLookAtServer, refused),
+			"the rescue system did not let meshi in within 15m0s of the server's reset: dial tcp: connection refused; the server was shut down for that reset, which may not have gone out: look at the server",
 		},
 		{"an arm nobody knows of", robotType, install.PhaseArm, fmt.Errorf("%w: x", install.ErrLookAtServer), errArmUnknown.Error()},
-		{"another system", robotType, install.PhaseWait, fmt.Errorf("%w: x", install.ErrLookAtServer), errOtherSystem.Error()},
+		{
+			"FreeBSD", robotType, install.PhaseWait, fmt.Errorf("%w: %w", install.ErrLookAtServer, &loginError{err: install.ErrOwnSystem, msg: "FreeBSD answers there"}),
+			"the rescue system did not let meshi in within 15m0s of the server's reset: FreeBSD answers there",
+		},
 		{
 			"the recorded host key", cloudType, install.PhaseWait, fmt.Errorf("%w: node-1: %w", install.ErrWaited, fmt.Errorf("ssh: handshake failed: %w", errOtherSystem)),
 			"after its reset the server runs another system than the provider's rescue system",
@@ -332,7 +382,10 @@ func TestRescueErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			trip := &rescueTrip{
 				s:   &stepRun{account: &v1alpha1.MeshiAccount{Spec: v1alpha1.MeshiAccountSpec{Type: tc.typ}}},
-				rec: &rescueRecord{Rescue: &install.Checkpoint{Phase: tc.phase}},
+				rec: &rescueRecord{Rescue: &install.Checkpoint{Step: install.StepEnterProviderRescue, Phase: tc.phase}},
+			}
+			if tc.phase == "down" {
+				trip.rec.Rescue.Phase, trip.rec.Rescue.Rescue = install.PhaseWait, &install.Rescue{Halted: true, Down: true}
 			}
 			if got := trip.failed(tc.err); got == nil || got.Error() != tc.want {
 				t.Errorf("failed: %v, want %s", got, tc.want)
@@ -361,9 +414,8 @@ func TestRescueErrors(t *testing.T) {
 	}
 }
 
-// wrapped is an account of a fake Robot with its provider wrapped for
-// ump's library.
-func wrapped(t *testing.T, concurrency int) (*rescueProvider, *ispclient.Account) {
+// robotAccount is an account of a fake Robot, and what builds its provider.
+func robotAccount(t *testing.T, concurrency int) (*v1alpha1.MeshiAccount, *ispclient.Cache) {
 	t.Helper()
 	robot := fakehetzner.NewDefaultRobot("#ws+meshitest", stepsSecret)
 	sec := &corev1.Secret{
@@ -375,7 +427,15 @@ func wrapped(t *testing.T, concurrency int) (*rescueProvider, *ispclient.Account
 		Spec:       v1alpha1.MeshiAccountSpec{Type: robotType, CredentialsRef: v1alpha1.SecretReference{Name: "robot-credentials"}},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(sec).Build()
-	a, err := ispclient.New(c, ispclient.Options{Concurrency: concurrency}).Get(context.Background(), acct)
+	return acct, ispclient.New(c, ispclient.Options{Concurrency: concurrency})
+}
+
+// wrapped is an account of a fake Robot with its provider wrapped for
+// ump's library.
+func wrapped(t *testing.T, concurrency int) (*rescueProvider, *ispclient.Account) {
+	t.Helper()
+	acct, cache := robotAccount(t, concurrency)
+	a, err := cache.Get(context.Background(), acct)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -416,6 +476,27 @@ func TestRescueProviderSlots(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Robot has no rescue system on a disk, and is not asked; a provider that
+	// has one is
+	if in, err := p.InDiskRescue(context.Background(), m); in || err != nil {
+		t.Errorf("Robot's rescue system runs from a disk: %v, %v", in, err)
+	}
+	srv, err := installtest.Start(installtest.Options{RescueRoot: installtest.RootOnDisk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	isp := installtest.NewProvider(srv)
+	a.Provider = isp
+	err = a.Do(context.Background(), func(context.Context) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+		_, err := p.InDiskRescue(ctx, srv.Listed())
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "waiting for a free slot of account meshi-test/robot-main") || len(isp.Calls()) > 0 {
+		t.Errorf("InDiskRescue while the account's slot is taken: %v, calls %q", err, isp.Calls())
 	}
 
 	p, a = wrapped(t, 2)
@@ -513,6 +594,34 @@ func TestRescueProviderForwards(t *testing.T) {
 		}
 	}
 
+	// whether a rescue system that runs from a disk runs now, and why nobody
+	// can tell
+	srv, err := installtest.Start(installtest.Options{Address: m.IPv4, BootTime: 5 * time.Millisecond, RescueRoot: installtest.RootOnDisk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	isp := installtest.NewProvider(srv)
+	a.Provider = isp
+	if in, err := p.InDiskRescue(context.Background(), srv.Listed()); in || err != nil {
+		t.Errorf("in the rescue system before it started: %v, %v", in, err)
+	}
+	if _, err := srv.Arm(nil); err != nil {
+		t.Fatal(err)
+	}
+	srv.Reset()
+	eventually(t, "the rescue system", func() error {
+		if in, err := p.InDiskRescue(context.Background(), srv.Listed()); !in || err != nil {
+			return fmt.Errorf("in the rescue system: %v, %v", in, err)
+		}
+		return nil
+	})
+	unsaid := errors.New("no answer")
+	isp.Fail("InDiskRescue", unsaid)
+	if _, err := p.InDiskRescue(context.Background(), srv.Listed()); !errors.Is(err, unsaid) {
+		t.Errorf("the provider's error came as %v", err)
+	}
+
 	a.Provider = inventoryOnly{a.Provider}
 	if _, err := newRescueProvider(a); err == nil || !strings.Contains(err.Error(), "has no rescue system") {
 		t.Errorf("a provider without a rescue system: %v", err)
@@ -524,8 +633,8 @@ type inventoryOnly struct{ provider.Provider }
 
 // TestKeyName: the key's name at the ISP, as the documents tell it.
 func TestKeyName(t *testing.T) {
-	acct := &v1alpha1.MeshiAccount{ObjectMeta: metav1.ObjectMeta{Namespace: "meshi-system", Name: "robot-main"}}
-	if got := keyName(acct); got != "meshi-meshi-system-robot-main" {
+	acct := &v1alpha1.MeshiAccount{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "robot-main"}}
+	if got := keyName(acct, "0f:d0:d5:3a:30:3c:ac:6a:46:03:3e:bd:d6:3d:ed:16"); got != "meshi-default-robot-main-0fd0d53a" {
 		t.Errorf("key name %q", got)
 	}
 }

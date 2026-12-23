@@ -111,6 +111,7 @@ accounts:
       user: root
       port: 22
       auto: true
+      registerKey: true
     acquisition:
       enabled: true
     keep: true

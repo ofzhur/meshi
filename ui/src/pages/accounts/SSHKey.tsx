@@ -13,7 +13,10 @@ import { CopyButton } from '../../components/CopyButton';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { useToast } from '../../components/ui/toast-context';
+import { presentKeyAtISP } from '../../lib/ispKey';
+import { providerLabel } from '../../lib/providers';
 import { cn } from '../../lib/util';
+import { KeyAtISP } from './KeyAtISP';
 
 /** The Secret meshi writes an account's key into. */
 function sshKeySecretOf(account: Pick<Account, 'name'>): string {
@@ -22,21 +25,30 @@ function sshKeySecretOf(account: Pick<Account, 'name'>): string {
 
 /**
  * The account's SSH key: its public half on one line with a copy button,
- * both fingerprints, whether meshi made it, why meshi cannot use it, and
- * (with accounts.write) a new key after a confirmation. Nothing for an
- * account without inspection settings.
+ * both fingerprints, whether meshi made it, where it is at the ISP, why
+ * meshi cannot use it, and (with accounts.write) a new key after a
+ * confirmation. Nothing for an account without inspection settings.
  */
 export function SSHKeyBlock({
   account,
   canWrite,
+  inDialog = false,
+  onEdit,
   onNewKey,
+  onKept,
   className,
 }: {
   account: Account;
-  /** accounts.write in the account's namespace: New key…. */
+  /** accounts.write in the account's namespace: New key…, and the registration at the ISP. */
   canWrite: boolean;
+  /** It is in the edit dialog, not on the card. */
+  inDialog?: boolean;
+  /** Opens the edit dialog. */
+  onEdit?: () => void;
   /** Called with the account as the answer has it, after a new key. */
   onNewKey?: (account: Account) => void;
+  /** Called after meshi was told to keep the key at the ISP. */
+  onKept?: () => void;
   className?: string;
 }) {
   const [asking, setAsking] = useState(false);
@@ -51,6 +63,8 @@ export function SSHKeyBlock({
   // key, or one naming a Secret of its own, gets a key meshi makes.
   const replaces = named === own;
   const label = replaces ? 'New key…' : 'Let meshi make a key…';
+  const isp = providerLabel(account.type);
+  const oldAtISP = presentKeyAtISP(account);
 
   return (
     <div className={cn('space-y-1 text-xs', className)} aria-label="SSH key" role="group" data-testid="ssh-key">
@@ -80,6 +94,14 @@ export function SSHKeyBlock({
               {ssh.fingerprintMD5}
             </dd>
           </dl>
+          <KeyAtISP
+            account={account}
+            inspection={inspection}
+            canWrite={canWrite}
+            inDialog={inDialog}
+            onEdit={onEdit}
+            onKept={onKept}
+          />
         </>
       )}
       {ssh?.message && (
@@ -150,6 +172,13 @@ export function SSHKeyBlock({
                 </p>
               ) : (
                 <p>Put its public key in the servers' authorized_keys.</p>
+              )}
+              {oldAtISP && (
+                <p data-testid="old-key-stays">
+                  The old key stays at {isp} as <span className="font-mono wrap-anywhere">{oldAtISP.text}</span>. Remove it there
+                  once nothing uses it. A server that was ordered with it and is not there yet will not let meshi in: wait for it
+                  first, or acquire it through the rescue system later.
+                </p>
               )}
             </ConfirmDialog>
           </div>,

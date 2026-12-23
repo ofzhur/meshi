@@ -367,7 +367,7 @@ func TestChecksAgreeWithTheCRDs(t *testing.T) {
 			if tt.in.newPassword() != "" {
 				passwordName = "robot-main-ssh-password"
 			}
-			err := dryRunAccount(func(s *v1alpha1.MeshiAccountSpec) { s.Inspection = inspectionSpec(&tt.in, keyName, passwordName) })
+			err := dryRunAccount(func(s *v1alpha1.MeshiAccountSpec) { s.Inspection = inspectionSpec(&tt.in, nil, keyName, passwordName) })
 			if (err == nil) != tt.ok {
 				t.Errorf("%s: Kubernetes takes it: %v, want %v (%v)", tt.name, err == nil, tt.ok, err)
 			}

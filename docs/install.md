@@ -503,6 +503,13 @@ The new choice stays grey for these hosts until meshi [looks at the
 server](hosts.md#what-is-on-the-disks) again. The decisions made before
 stay as they are.
 
+Upgrading from v0.1.0-rc.4 or older to the release with [the account's
+key at the ISP](accounts.md#the-key-at-the-isp): the accounts that exist
+have it off, and an upgrade changes nothing at an ISP. Turn it on with the
+button on the account's card. An account added in the UI or through the
+API after the upgrade has its key registered at the ISP; scripts that do
+not want that send `"registerKey": false` in `inspection`.
+
 Read the release notes for changes to values. `helm rollback` returns to
 an earlier release, CRDs included; meshi's objects stay, except fields
 the older CRDs lack, which go at a host's next write ([CRDs and new
@@ -521,9 +528,13 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
 - **`crds.install: false`**: apply the new `files/crds/*.yaml` before
   you upgrade the release ([the chart](helm.md#crds)). With older CRDs,
   meshi runs, but a change of a host's price or date, archiving a host,
-  and giving a server [a login of its
-  own](hosts.md#a-server-with-a-login-of-its-own) answer `500` with a
-  message that names the CRD; nothing is lost.
+  giving a server [a login of its
+  own](hosts.md#a-server-with-a-login-of-its-own), and turning on
+  `registerKey` for an account answer `500` with a message that names the
+  CRD; nothing is lost. As `registerKey` is on by itself for a new account
+  with a key, adding one answers that too until the CRDs are upgraded, or
+  until the request says `"registerKey": false` (in the UI: **Register
+  the key at ...** not ticked).
   Leaving a server alone ends `Failed` with such a message
   (`status.lastOperation`), so a host never looks held that is not. An
   account that is added with acquisition, or whose acquisition is turned
@@ -667,6 +678,18 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
   a host. The keys stay at the ISP ([accounts](accounts.md#the-key-at-the-isp)):
   note `status.keysAtISP` before you roll back if you want to remove
   them there.
+- **The key at the ISP and `helm rollback`**: the release with
+  [`registerKey`](accounts.md#the-key-at-the-isp) added
+  `spec.inspection.registerKey` and `status.ssh.atISP` to MeshiAccount.
+  The older CRDs drop both at the next write of the account. The keys stay
+  at the ISP, and an older release finds them there by their fingerprint
+  when it needs one for a rescue system. After the next upgrade, turn
+  `registerKey` on again for the accounts that had it. This lists them:
+
+  ```console
+  $ kubectl get macct -A -o json | jq -r '.items[] | select(.spec.inspection.registerKey)
+      | "\(.metadata.namespace)/\(.metadata.name)"'
+  ```
 - **OS profiles and `helm rollback`**: a rollback to a release before
   them takes nothing away. The CRD `MeshiOSProfile` is kept
   (`crds.keep`), and so are your profiles; the older meshi does not look
@@ -1562,6 +1585,10 @@ before](concepts.md#servers-that-were-there-before), v0.1.0-rc.4
 included, logs in to those that wait by itself, and drops the mark when
 it writes the host. Leave the ones it must not log in to alone (`hold`)
 before you go back.
+
+A version from before [`registerKey`](accounts.md#the-key-at-the-isp),
+v0.1.0-rc.4 included, drops the setting when it writes the account. The
+keys stay at the ISP. Turn the setting on again after the update.
 
 When the older meshi refuses the database, restore the backup from before
 the update with it, as above. What has changed since then is lost: new

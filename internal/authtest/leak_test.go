@@ -731,12 +731,13 @@ func (in *installation) plantKey(label, name string) ssh.PublicKey {
 // TestLeakGeneratedKey has meshi make an account's key through the API,
 // reads its private half back from the Secret, and inspects a host with
 // it; then asks for a new key, which the server refuses until it holds
-// the new public key, and turns SSH off. The installation's leak check
-// then searches the logs, the audit logs, the API's answers, the events,
-// the account and the host (its conditions, last operation and history)
-// for every private key meshi made and for its base64 body; this test
-// checks that the answers and the account show the public half and the
-// audit log what happened to the key.
+// the new public key, and turns SSH off. The account keeps its key at the
+// ISP. The installation's leak check then searches the logs, the audit
+// logs, the API's answers, the events, the account and the host (its
+// conditions, last operation and history), and what the ISP got, for
+// every private key meshi made and for its base64 body, and for the ISP's
+// token; this test checks that the answers, the account and the ISP have
+// the public half and the audit log what happened to the key.
 func TestLeakGeneratedKey(t *testing.T) {
 	needEnv(t)
 	t.Parallel()
@@ -750,9 +751,15 @@ func TestLeakGeneratedKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sshd.Close() })
-	in.fakeCloudWith(fakehetzner.NewCloud(token, []fakehetzner.CloudServer{{
+	cloud := fakehetzner.NewCloud(token, []fakehetzner.CloudServer{{
 		ID: 52000041, Name: "ssh-key", Type: "cpx31", Location: "nbg1", IPv4: sshd.Host, IPv6Net: "2001:db8:c2:5::/64", Image: "ubuntu-24.04",
-	}}))
+	}})
+	var sent atomic.Int32
+	in.providerURLs = map[v1alpha1.ProviderType]string{v1alpha1.ProviderHetznerCloud: in.recordRequests(cloud, func(req, body string) {
+		if strings.HasPrefix(req, "POST ") && strings.Contains(body, "public_key") {
+			sent.Add(1)
+		}
+	})}
 	a := in.startReplica("a", nil)
 	account := "/api/v1/accounts/" + inv + "/key-cloud"
 	host := "/api/v1/hosts/" + inv + "/" + v1alpha1.HostName("key-cloud", "52000041")
@@ -809,6 +816,39 @@ func TestLeakGeneratedKey(t *testing.T) {
 		return message
 	}
 
+	// atISP waits until the ISP has the keys, the account shows the last one
+	// there, and the audit log says who registered it.
+	atISP := func(keys ...ssh.PublicKey) {
+		t.Helper()
+		name := func(pub ssh.PublicKey) string {
+			return "meshi-" + inv + "-key-cloud-" + strings.ReplaceAll(ssh.FingerprintLegacyMD5(pub), ":", "")[:8]
+		}
+		last := name(keys[len(keys)-1])
+		eventually(t, "the key at the ISP as "+last, 30*time.Second, func() error {
+			got := in.bearer(a, in.adminToken, http.MethodGet, account, nil)
+			var acct struct {
+				SSH *struct {
+					AtISP *struct{ Name, Message string }
+				}
+			}
+			got.decode(t, &acct)
+			if acct.SSH == nil || acct.SSH.AtISP == nil || acct.SSH.AtISP.Name != last || acct.SSH.AtISP.Message != "" {
+				return fmt.Errorf("%v", got)
+			}
+			return nil
+		})
+		there := cloud.Keys()
+		for _, pub := range keys {
+			if there[ssh.FingerprintLegacyMD5(pub)] != name(pub) {
+				t.Errorf("the keys at the ISP are %v, want %s", there, name(pub))
+			}
+		}
+		in.waitEvent("account.key.registered "+last, func(e audit.Event) bool {
+			return e.Event == audit.AccountKeyRegistered && e.Details["name"] == last && e.Actor.Name == "meshi:account-controller" &&
+				e.Target != nil && e.Target.Name == "key-cloud"
+		})
+	}
+
 	t.Log("an account whose key meshi makes")
 	created := expect(t, in.bearer(a, in.adminToken, http.MethodPost, "/api/v1/accounts", map[string]any{
 		"namespace": inv, "name": "key-cloud", "type": "hetzner-cloud", "credentials": map[string]string{"token": token},
@@ -820,6 +860,7 @@ func TestLeakGeneratedKey(t *testing.T) {
 	if got := shown(created); got != line(pub) {
 		t.Errorf("the answer shows %q, want %q", got, line(pub))
 	}
+	atISP(pub)
 	sshd.Authorize(pub)
 	eventually(t, "the host refreshed, with its address", 30*time.Second, func() error {
 		var h struct{ Phase, IPv4 string }
@@ -841,6 +882,7 @@ func TestLeakGeneratedKey(t *testing.T) {
 	if got := shown(renewed); got != line(pub2) || got == line(pub) {
 		t.Errorf("the answer shows %q, want %q", got, line(pub2))
 	}
+	atISP(pub, pub2)
 	if msg := inspect("Failed"); !strings.Contains(msg, "the server does not hold the account's key SHA256:") {
 		t.Errorf("an old key on the server: %s", in.mask(msg))
 	}
@@ -859,6 +901,10 @@ func TestLeakGeneratedKey(t *testing.T) {
 	expect(t, in.bearer(a, in.adminToken, http.MethodGet, account, nil), http.StatusOK)
 	expect(t, in.bearer(a, in.adminToken, http.MethodGet, "/api/v1/accounts", nil), http.StatusOK)
 	expect(t, in.bearer(a, in.adminToken, http.MethodGet, host, nil), http.StatusOK)
+
+	if n := sent.Load(); n != 2 {
+		t.Errorf("the ISP was sent %d keys, want the two of the account", n)
+	}
 
 	t.Log("SSH off: the key goes")
 	expect(t, in.bearer(a, in.adminToken, http.MethodPatch, account, map[string]any{"inspection": nil}), http.StatusOK)

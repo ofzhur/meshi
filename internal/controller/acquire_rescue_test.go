@@ -131,6 +131,9 @@ type rescueSetup struct {
 	// 2222, where the system on its disks answers: the account knows
 	// nothing of that port, and only the host's login saw the host key.
 	login bool
+	// refuses: the running system of an installHost does not let the account's
+	// key in.
+	refuses bool
 }
 
 // rescueHost makes a fake ISP with a server somebody can log in to, its
@@ -641,7 +644,7 @@ func TestAcquireRescue(t *testing.T) {
 					}
 					keys := acct.Status.KeysAtISP
 					if len(keys) != 1 || keys[0].FingerprintMD5 != d.pub.MD5 || keys[0].FingerprintSHA256 != d.pub.SHA256 ||
-						keys[0].Name != "meshi-"+d.key.Namespace+"-rescue" || keys[0].RegisteredAt == nil {
+						keys[0].Name != "meshi-"+d.key.Namespace+"-rescue-"+md5Digits(d.pub.MD5) || keys[0].RegisteredAt == nil {
 						t.Errorf("keys at the ISP in the status: %+v", keys)
 					}
 					if got := d.keys(); len(got) != 1 || got[d.pub.MD5] != keys[0].Name {
@@ -782,10 +785,11 @@ func TestAcquireRescueFails(t *testing.T) {
 		name  string
 		only  v1alpha1.ProviderType
 		setup func(*rescueHost)
-		// message starts the operation's message; on and off are the side
-		// effects on a server that is on and off.
-		message string
-		on, off []string
+		// message starts the operation's message, offMessage where the server
+		// is off, if that is another one; on and off are the side effects on a
+		// server that is on and off.
+		message, offMessage string
+		on, off             []string
 	}{
 		{
 			name: "the script fails", message: "collect of acquire-rescue failed: running the acquisition script: it ended with exit status 1",
@@ -810,7 +814,8 @@ func TestAcquireRescueFails(t *testing.T) {
 			on:    []string{"arm", "reset", "reset"}, off: []string{"arm", "reset", "power-off"},
 		},
 		{
-			name: "the reset does nothing", message: "15m0s",
+			// where it was on, its own system answers all the time
+			name: "the reset does nothing", message: "node-1 started from its own disks again, not into the rescue system, or the reset did not restart it: ", offMessage: "15m0s",
 			setup: func(d *rescueHost) {
 				d.srv.Configure(func(o *installtest.Options) { o.ResetDoesNotTake = true })
 			},
@@ -851,9 +856,12 @@ func TestAcquireRescueFails(t *testing.T) {
 				}
 				d.expectAsBefore(setup.off)
 				d.expectEffects(effects...)
-				op := h.Status.LastOperation
-				if !strings.Contains(op.Message, tc.message) || !strings.HasSuffix(op.Message, "; cleanup: done") {
-					t.Errorf("message %q, want %q", op.Message, tc.message)
+				op, message := h.Status.LastOperation, tc.message
+				if setup.off && tc.offMessage != "" {
+					message = tc.offMessage
+				}
+				if !strings.Contains(op.Message, message) || !strings.HasSuffix(op.Message, "; cleanup: done") {
+					t.Errorf("message %q, want %q", op.Message, message)
 				}
 				d.expectEnd(h, req, v1alpha1.OperationFailed, op.Message, audit.OperationFailed, "done")
 				rec := h.Status.Acquisition
@@ -914,6 +922,10 @@ func TestAcquireRescueBackUnanswered(t *testing.T) {
 		answers, unknown bool
 		// login: the host has a login of its own.
 		login, back bool
+		// changed: the account has another key by then, so that nobody can ask
+		// the server what it runs from.
+		changed bool
+		only    v1alpha1.ProviderType
 	}{
 		{name: "a gateway's error"},
 		{name: "meshi stops", stops: true},
@@ -921,11 +933,16 @@ func TestAcquireRescueBackUnanswered(t *testing.T) {
 		{name: "meshi stops in the last step", forward: true, stops: true},
 		{name: "a gateway's error, and the server answers again", answers: true, back: true},
 		{name: "meshi stops, and the server answers again", stops: true, answers: true, back: true},
-		{name: "the server answers again, with a key nobody knows", answers: true, unknown: true},
+		{name: "the server answers again, with a key nobody knows", answers: true, unknown: true, back: true},
+		// (Robot reported the rescue system's)
+		{name: "the server answers again, with a key nobody knows, and lets nobody in", answers: true, unknown: true, changed: true, only: cloudType},
 		{name: "a known rescue system answers again", forward: true, answers: true, unknown: true, back: true},
 		{name: "the server answers again, a login of its own", answers: true, login: true, back: true},
 	} {
 		for _, typ := range bothTypes {
+			if tc.only != "" && typ != tc.only {
+				continue
+			}
 			t.Run(tc.name+", "+string(typ), func(t *testing.T) {
 				t.Parallel()
 				setup := rescueSetup{typ: typ, login: tc.login}
@@ -958,6 +975,9 @@ func TestAcquireRescueBackUnanswered(t *testing.T) {
 					}
 				}
 				d.until("the reset back", func(h *v1alpha1.MeshiHost) bool { return sent(recordOf(h)) })
+				if tc.changed {
+					d.setKey(d.key.Namespace, false)
+				}
 				if tc.answers {
 					d.srv.Cut(0)
 				}
@@ -1028,24 +1048,24 @@ func TestAcquireRescueRecordFails(t *testing.T) {
 	}
 }
 
-// TestAcquireRescueDisksBooted: a server that was off starts from its
-// disks, as somebody disarmed the rescue system before it went out. It is
-// not taken for the rescue system, also where it lets meshi in and
-// Hetzner Cloud reports no host key to tell the two apart: nothing runs
-// on it, and it is asked to shut down before its power is cut, also where
-// the provider refuses to ask it.
+// TestAcquireRescueDisksBooted: a server that was off starts from its disks
+// instead of the rescue system, as somebody disarmed that one. Where its own
+// system answers, nothing is sent to it: it is left on, and the message says
+// so, also where nobody knows its host key and it lets nobody in, which no
+// rescue system does. One that answers nothing is asked to shut down, and its
+// power is cut where it is still on after a while.
 func TestAcquireRescueDisksBooted(t *testing.T) {
 	s := needSuite(t)
-	const other = "enter-rescue of acquire-rescue failed: after its reset the server runs another system than the provider's rescue system; cleanup: done"
 	const refused = "enter-rescue of acquire-rescue failed: the rescue system did not let meshi in within 15m0s of the server's reset: "
 	for _, tc := range []struct {
 		name string
 		typ  v1alpha1.ProviderType
 		// allow lets meshi's key in to the server's own system; unknown
-		// records no host key of it; ignores has it stay on when it is asked
-		// to shut down.
-		allow, unknown, ignores bool
-		message                 string
+		// records no host key of it; silent has it answer nothing; ignores has
+		// it stay on when it is asked to shut down.
+		allow, unknown, silent, ignores bool
+		// on is what the message adds of a server that is left on.
+		on string
 		// refuse is the action Hetzner Cloud refuses, refusal how.
 		refuse  string
 		refusal fakehetzner.Failure
@@ -1053,23 +1073,28 @@ func TestAcquireRescueDisksBooted(t *testing.T) {
 		// server down and to cut its power.
 		soft, hard int
 	}{
-		{name: "it lets meshi in", typ: cloudType, allow: true, message: other, soft: 1},
-		{name: "it refuses meshi's key", typ: cloudType, message: other, soft: 1},
-		{name: "it ignores the shutdown", typ: cloudType, allow: true, ignores: true, message: other, soft: 1, hard: 1},
-		{name: "no host key is recorded", typ: cloudType, unknown: true, message: refused, soft: 1},
-		{name: "Robot reports the host keys", typ: robotType, allow: true, message: refused},
+		{name: "it lets meshi in", typ: cloudType, allow: true, on: stillRuns},
+		{name: "it refuses meshi's key", typ: cloudType, on: stillRuns},
+		{name: "no host key is recorded, and it lets meshi in", typ: cloudType, unknown: true, allow: true, on: stillRuns},
+		{name: "no host key is recorded", typ: cloudType, unknown: true, on: mayRun},
+		{name: "Robot, it lets meshi in", typ: robotType, allow: true, on: stillRuns},
+		{name: "Robot, no host key is recorded, and it lets meshi in", typ: robotType, unknown: true, allow: true, on: stillRuns},
+		{name: "Robot, no host key is recorded", typ: robotType, unknown: true, on: mayRun},
+		{name: "Robot, it is silent", typ: robotType, silent: true},
+		{name: "it is silent", typ: cloudType, silent: true, soft: 1},
+		{name: "it is silent and ignores the shutdown", typ: cloudType, silent: true, ignores: true, soft: 1, hard: 1},
 		{
 			// once a minute, until backLimit passed
-			name: "every shutdown is refused", typ: cloudType, message: other, soft: 5, hard: 1,
+			name: "it is silent, and every shutdown is refused", typ: cloudType, silent: true, soft: 5, hard: 1,
 			refuse: "shutdown", refusal: fakehetzner.Failure{Status: http.StatusInternalServerError},
 		},
 		{
 			// a wait as long as backLimit, in which nobody asked the system
-			name: "the shutdown hits the rate limit", typ: cloudType, message: other, soft: 2,
+			name: "it is silent, and the shutdown hits the rate limit", typ: cloudType, silent: true, soft: 2,
 			refuse: "shutdown", refusal: fakehetzner.Failure{Status: http.StatusTooManyRequests, Times: 1},
 		},
 		{
-			name: "it ignores the shutdown, and the power-off is refused", typ: cloudType, ignores: true, message: other, soft: 1, hard: 3,
+			name: "it is silent and ignores the shutdown, and the power-off is refused", typ: cloudType, silent: true, ignores: true, soft: 1, hard: 3,
 			refuse: "poweroff", refusal: fakehetzner.Failure{Status: http.StatusInternalServerError, Times: 2},
 		},
 	} {
@@ -1087,13 +1112,20 @@ func TestAcquireRescueDisksBooted(t *testing.T) {
 				}
 				d.srv.Allow(installtest.SystemRunning, "root", key)
 			}
-			effects := []string{"arm", "disarm", "reset", "power-off"}
+			effects := []string{"arm", "disarm", "reset"}
 			if tc.typ == robotType {
 				effects[2] = "power-on"
+			}
+			system := installtest.SystemRunning
+			if tc.on == "" {
+				system, effects = installtest.SystemOff, append(effects, "power-off")
 			}
 			d.atWrite = func(cp *rescueAcquisition) error {
 				if cp.ResetAt != nil {
 					d.srv.Disarm()
+					if tc.silent {
+						d.srv.Cut(24 * time.Hour)
+					}
 				}
 				return nil
 			}
@@ -1108,16 +1140,30 @@ func TestAcquireRescueDisksBooted(t *testing.T) {
 			before := d.host()
 			d.request(false)
 			h := d.run("")
-			d.expectServer(installtest.SystemOff)
+			d.expectServer(system)
 			d.expectEffects(effects...)
-			if op := h.Status.LastOperation; op.State != v1alpha1.OperationFailed || !strings.HasPrefix(op.Message, tc.message) || !strings.HasSuffix(op.Message, "; cleanup: done") {
+			begins, ends := refused, "; cleanup: done"
+			if tc.on != "" {
+				ends += "; " + tc.on
+			}
+			if tc.on == stillRuns {
+				begins = "node-1 started from its own disks again, not into the rescue system: "
+			}
+			if op := h.Status.LastOperation; op.State != v1alpha1.OperationFailed || !strings.HasPrefix(op.Message, begins) || !strings.HasSuffix(op.Message, ends) {
 				t.Errorf("ended %s: %s", op.State, op.Message)
+			}
+			if h.Status.Power != map[bool]v1alpha1.PowerState{true: v1alpha1.PowerOff, false: v1alpha1.PowerOn}[tc.on == ""] {
+				t.Errorf("the host's power is %s", h.Status.Power)
 			}
 			if len(d.commands) != 0 {
 				t.Errorf("ran %q", d.commands)
 			}
 			if tc.typ == robotType {
-				if got := d.robot.Resets(d.server); !slices.Equal(got, []string{"power", "power"}) {
+				want := []string{"power"}
+				if tc.on == "" {
+					want = append(want, "power")
+				}
+				if got := d.robot.Resets(d.server); !slices.Equal(got, want) {
 					t.Errorf("resets %q", got)
 				}
 			} else {
@@ -1160,6 +1206,8 @@ func TestAcquireRescueBackHalfRead(t *testing.T) {
 				}
 				return nil
 			}
+			// cancelled before a look finds its own system there
+			d.stopEffect, d.atEffect = "reset 1", d.withdraw
 			d.request(false)
 			h := d.run(v1alpha1.StepBootBack)
 			if keys := recordOf(h).Rescue.HostKeys; keys.Running != "" || keys.Rescue != "" {
@@ -1445,7 +1493,7 @@ func (d *rescueHost) registerKey() {
 	if err != nil {
 		d.t.Fatal(err)
 	}
-	if _, err := p.EnableRescue(context.Background(), other, provider.RescueOptions{Keys: []provider.PublicKey{{Name: keyName(acct), Data: d.pub.Line}}}); err != nil {
+	if _, err := p.EnableRescue(context.Background(), other, provider.RescueOptions{Keys: []provider.PublicKey{{Name: keyName(acct, d.pub.MD5), Data: d.pub.Line}}}); err != nil {
 		d.t.Fatal(err)
 	}
 	if err := p.DisableRescue(context.Background(), other); err != nil {

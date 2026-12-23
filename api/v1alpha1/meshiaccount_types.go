@@ -158,6 +158,14 @@ type InspectionSpec struct {
 	// somebody has looked at it. Acquisitions do not depend on it.
 	// +optional
 	Auto bool `json:"auto,omitempty"`
+
+	// RegisterKey has the sync worker keep the public half of the key at the
+	// ISP (Hetzner Robot's key management, a Hetzner Cloud project's SSH
+	// keys), so that it can be chosen for new servers: each sync registers it
+	// when it is not there. Off, only a rescue boot registers it. Without
+	// SSHKeyRef it does nothing.
+	// +optional
+	RegisterKey bool `json:"registerKey,omitempty"`
 }
 
 // MeshiAccountStatus is what the last syncs of the account found.
@@ -216,10 +224,12 @@ type MeshiAccountStatus struct {
 
 	// KeysAtISP are the public keys meshi registered at the ISP, oldest
 	// first: Robot's key management, a Hetzner Cloud project's SSH keys. A
-	// rescue boot registers the account's key there where the ISP does not
-	// have it yet. They stay at the ISP after the account has another key;
-	// meshi does not look whether they are still there. At most 16
-	// (MaxKeysAtISP); the oldest go. Only the host controller writes it.
+	// sync registers the account's key there with
+	// spec.inspection.registerKey, and a rescue boot without it too, where
+	// the ISP does not have it yet. They stay at the ISP after the account
+	// has another key; meshi does not look whether they are still there. At
+	// most 16 (MaxKeysAtISP); the oldest go. The sync worker and the host
+	// controller write it.
 	// +kubebuilder:validation:MaxItems=16
 	// +listType=atomic
 	// +optional
@@ -240,10 +250,9 @@ type KeyAtISP struct {
 	// +kubebuilder:validation:MaxLength=64
 	// +optional
 	FingerprintSHA256 string `json:"fingerprintSHA256,omitempty"`
-	// Name is the name meshi asked the ISP to give the key:
-	// meshi-<namespace>-<account>. Hetzner Cloud takes a name once: there
-	// a further key of the account has the first 8 digits of its MD5
-	// fingerprint after that, which Name does not show.
+	// Name is the key's name at the ISP: meshi-<namespace>-<account>- and
+	// the first 8 hex digits of its MD5 fingerprint. A key that meshi
+	// registered before its names had the digits is without them.
 	// +kubebuilder:validation:MaxLength=512
 	// +optional
 	Name string `json:"name,omitempty"`
@@ -279,6 +288,26 @@ type AccountSSH struct {
 	// Message says why the key could not be read: the Secret is not
 	// there, is one meshi writes for itself, has no ssh-privatekey, or
 	// holds no usable key. Empty when it was read.
+	// +optional
+	Message string `json:"message,omitempty"`
+
+	// AtISP is what the last sync found out about this key at the ISP.
+	// Absent while no sync has looked, and with registerKey off.
+	// +optional
+	AtISP *SSHKeyAtISP `json:"atISP,omitempty"`
+}
+
+// SSHKeyAtISP is an account's key at its ISP, as the sync worker last found
+// it or tried to register it (spec.inspection.registerKey).
+type SSHKeyAtISP struct {
+	// Name is the key's name at the ISP; empty: the ISP does not have
+	// it, as far as meshi knows.
+	// +kubebuilder:validation:MaxLength=512
+	// +optional
+	Name string `json:"name,omitempty"`
+	// Message says why the last look or the registration failed; empty
+	// when it went through.
+	// +kubebuilder:validation:MaxLength=1024
 	// +optional
 	Message string `json:"message,omitempty"`
 }

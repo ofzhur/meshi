@@ -36,7 +36,7 @@ export function AccountCard({
   account: Account;
   /** accounts.sync in the account's namespace: Sync now. */
   canSync: boolean;
-  /** accounts.write in the account's namespace: pause, edit, delete, a new SSH key. */
+  /** accounts.write in the account's namespace: pause, edit, delete, a new SSH key, the key at the ISP. */
   canWrite: boolean;
   onEdit: () => void;
   onDelete: () => void;
@@ -164,7 +164,7 @@ export function AccountCard({
           </span>
           <span data-testid="account-acquisition">Acquisition: {account.acquisition?.enabled ? 'on' : 'off'}</span>
         </p>
-        <SSHKeyBlock account={account} canWrite={canWrite} className="pt-1" />
+        <SSHKeyBlock account={account} canWrite={canWrite} onEdit={onEdit} className="pt-1" />
       </div>
 
       <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border px-4 py-2.5">

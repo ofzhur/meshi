@@ -8,9 +8,11 @@ import type { ProviderField } from '../../api/types';
 import { Badge } from '../../components/ui/Badge';
 import { fieldAria } from '../../components/ui/field';
 import { Checkbox, Field, Input, Select, Textarea } from '../../components/ui/form';
+import { keyNeedsWriteToken } from '../../lib/ispKey';
+import { providerLabel } from '../../lib/providers';
 import { newHostKeyLabel, rescueKeyUnreported } from '../../lib/rescue';
 import { cn } from '../../lib/util';
-import { hasPassword, mayTrustNewHostKey, type InspectionForm } from './accountForm';
+import { hasKey, hasPassword, mayTrustNewHostKey, type InspectionForm } from './accountForm';
 
 /** A password input with a show/hide toggle. */
 /** ump writes help texts in lower case for its CLI; the form shows them as sentences. */
@@ -156,7 +158,8 @@ export function RadioRow<T extends string>({
 
 /**
  * SSH inspection settings: a key (one meshi makes for new settings,
- * pasted, an existing Secret, kept, or none), a password (write-only: set, kept, replaced or removed), the
+ * pasted, an existing Secret, kept, or none), whether meshi keeps it at the
+ * ISP, a password (write-only: set, kept, replaced or removed), the
  * opt-in to send it to a new host key, which also trusts the first host
  * key of a Hetzner Cloud rescue system, user, port, auto. provider is the
  * account's type. With focusNewHostKey the dialog opens at that opt-in.
@@ -221,8 +224,8 @@ export function InspectionFields({
           />
           {value.keyMode === 'generate' && (
             <p className="text-xs text-muted" data-testid="generate-key-help">
-              meshi makes a key for the account and shows its public half on the account's card: put it in the servers'
-              authorized_keys. With Inspect automatically off, meshi inspects a host only when someone asks.
+              meshi makes a key for the account and shows its public half on the account's card. Put it in the authorized_keys of
+              the servers you have. With Inspect automatically off, meshi inspects a host only when someone asks.
             </p>
           )}
           {value.keyMode === 'paste' && (
@@ -257,6 +260,26 @@ export function InspectionFields({
                 onChange={(e) => set({ existingSecret: e.target.value })}
               />
             </Field>
+          )}
+          {hasKey(value) && (
+            <div className="flex items-start gap-2 text-sm">
+              <Checkbox
+                id={`${id}-registerkey`}
+                checked={value.registerKey}
+                onChange={(e) => set({ registerKey: e.target.checked })}
+                className="mt-0.5"
+                aria-describedby={`${id}-registerkey-help`}
+              />
+              <div>
+                <label htmlFor={`${id}-registerkey`} className="cursor-pointer">
+                  Register the key at {providerLabel(provider)}
+                </label>
+                <p id={`${id}-registerkey-help`} className="text-xs text-muted">
+                  You can then choose it when you order a server. meshi puts it back when it is missing there.
+                  {keyNeedsWriteToken(provider) && ' Needs a Read & Write token.'}
+                </p>
+              </div>
+            </div>
           )}
 
           <div className="grid gap-2" data-testid="ssh-password">

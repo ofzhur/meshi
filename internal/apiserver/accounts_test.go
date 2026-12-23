@@ -192,7 +192,7 @@ func TestCreateAccountExistingSecretAndInspection(t *testing.T) {
 	})
 	expectStatus(t, rec, http.StatusCreated)
 	got := decode[Account](t, rec)
-	if got.CredentialsSecret != "my-cloud-token" || !got.Paused || got.Inspection == nil || *got.Inspection != (AccountInspection{SSHKeySecret: "cloud-main-ssh", User: "admin", Port: 2222, Auto: true}) {
+	if got.CredentialsSecret != "my-cloud-token" || !got.Paused || got.Inspection == nil || *got.Inspection != (AccountInspection{SSHKeySecret: "cloud-main-ssh", User: "admin", Port: 2222, Auto: true, RegisterKey: true}) {
 		t.Errorf("answer %+v inspection %+v", got, got.Inspection)
 	}
 	if _, ok := e.getSecret("team-a", "cloud-main-credentials"); ok {
@@ -499,7 +499,7 @@ func TestPatchAccountInspection(t *testing.T) {
 	key := testKey(t, "")
 	rec = e.admin(http.MethodPatch, "/api/v1/accounts/default/robot-main", map[string]any{"inspection": map[string]any{"sshPrivateKey": key}})
 	expectStatus(t, rec, http.StatusOK)
-	if got := decode[Account](t, rec).Inspection; got == nil || *got != (AccountInspection{SSHKeySecret: "robot-main-ssh", User: "root", Port: 22}) {
+	if got := decode[Account](t, rec).Inspection; got == nil || *got != (AccountInspection{SSHKeySecret: "robot-main-ssh", User: "root", Port: 22, RegisterKey: true}) {
 		t.Errorf("inspection %+v", got)
 	}
 	sec, ok := e.getSecret("default", "robot-main-ssh")

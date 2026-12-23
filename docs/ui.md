@@ -1149,7 +1149,7 @@ Viewers see the archive without it.
 
 ## Accounts
 
-![The accounts page: cloud-main and robot-main synced, robot-lab not ready because the ISP refused its credentials (HTTP 401)](images/ui-accounts.png)
+![The accounts page: cloud-main and robot-main synced, with the name that robot-main's key has at Hetzner Robot, and robot-lab not ready because the ISP refused its credentials (HTTP 401)](images/ui-accounts.png)
 
 The accounts page (`/accounts`) has a card per account, in the chosen
 namespace. A card shows:
@@ -1168,7 +1168,8 @@ namespace. A card shows:
   the user, the port, how meshi logs in (`key`, `password` or `key and
   password`) and whether it inspects by itself, and whether the
   account's acquisition is on;
-- with SSH inspection on, the [SSH key](#the-ssh-key).
+- with SSH inspection on, the [SSH key](#the-ssh-key), and its name at
+  the ISP.
 
 | State | Means |
 |---|---|
@@ -1192,8 +1193,9 @@ permission in the account's namespace:
 - **Delete** removes the account after you type its name. Its hosts go
   with it, and so do the Secrets meshi made for it; the servers at the
   provider are not touched. Its archived hosts stay in the archive, and
-  the dialog says how many. While one of its hosts is claimed by a
-  cluster or held, or one of its hosts (archived ones too) has an
+  the dialog says how many. Keys that meshi registered at the ISP stay
+  there, and the dialog names them. While one of its hosts is claimed by
+  a cluster or held, or one of its hosts (archived ones too) has an
   operation of several steps under way, the API refuses, and the dialog
   shows the refusal with the host.
 
@@ -1207,6 +1209,7 @@ account's edit dialog:
 - both fingerprints: `SHA256:...`, and the older MD5 form, as Robot's
   key management shows it;
 - **made by meshi** for a key meshi made;
+- where the key is at the ISP ([below](#the-key-at-the-isp));
 - why meshi cannot use the key, when it cannot (the Secret is missing,
   the key has a passphrase; [troubleshooting](troubleshooting.md#the-account-shows-no-ssh-key-or-says-why-not));
 - **reading the key…** while meshi has not read a key the account
@@ -1223,8 +1226,49 @@ key…**; your Secret stays as it is. A Secret of your own named
 **New key…** with an error. The confirmation says what a new key
 does to the servers: those that hold the old public key no longer let
 meshi in by key, and meshi removes nothing from them. Add the new
-public key to them ([a new key](accounts.md#a-new-key)). There is no
-way to see or download the private half.
+public key to them ([a new key](accounts.md#a-new-key)). Where meshi
+knows the old key at the ISP, the confirmation also says its name there:
+it stays, and you remove it once nothing uses it. A server that you
+ordered with the old key and that is not there yet will not let meshi
+in: wait for it before you make a new key, or acquire it through the
+rescue system later. There is no way to see or download the private
+half.
+
+### The key at the ISP
+
+Below the fingerprints, the card and the edit dialog say what is known
+of the key at the ISP: in Robot's key management, or among the Cloud
+project's SSH keys. With **Register the key at Hetzner Robot** (or
+**Hetzner Cloud**) on, each sync looks for it and registers it when it
+is not there ([the key at the ISP](accounts.md#the-key-at-the-isp)):
+
+| It says | Means |
+|---|---|
+| `At Hetzner Robot as meshi-default-robot-main-0fd0d53a` | the key is there under this name; the button beside it copies the name. Small text below, when there is any, says why the last sync could not look again |
+| `The key is not registered at Hetzner Cloud:` and the reason, in an amber box | the ISP refused it, or never answered |
+| `Registering the key at Hetzner Robot…` | a sync that is about to run does it |
+| `meshi registers the key at Hetzner Robot once the account is resumed.` or `… once a sync goes through.` | no sync looks for the key while the account is paused or its syncs fail |
+| `meshi does not register the key at Hetzner Robot by itself.` | the setting is off, as it is for accounts from before meshi had it, and for those from kubectl, git or the chart that do not turn it on. **Register it at Hetzner Robot** does |
+| `Registered at Hetzner Robot as meshi-default-robot-main-0fd0d53a on Dec 12, 2026.` | the setting is off, and meshi registered the key earlier: while the setting was on, or when it started the rescue system. It does not look whether the key is still there; **Keep it there** turns the setting on |
+
+A name that meshi gives ends with the first 8 digits of the key's MD5
+fingerprint. Where it ends otherwise, the whole fingerprint stands
+beside it, as two keys at Robot may have one name: `At Hetzner Robot as
+meshi-default-robot-main (MD5 0f:d0:...)`.
+
+After the name you read what happens to a server that you order with the
+key:
+
+| The account | A server you order with the key |
+|---|---|
+| has acquisition on | meshi logs in and acquires it by itself, once the ISP lists it and says that it is on ([what comes then](accounts.md#from-a-new-account-to-available-hosts)) |
+| has acquisition off | meshi can log in to it, and it is `Available` without a check. **Edit account** opens the settings |
+| logs in as another user than `root`, or on another port than 22 | the ISP puts the key on `root`, port 22: set [the login of that server](#a-servers-own-login) on its host's page |
+| is paused | nothing until it is resumed |
+
+The buttons **Register it at …** and **Keep it there** need
+`accounts.write`. They ask nothing, change this one setting, and start a
+sync; the name appears by itself.
 
 ### Adding an account
 
@@ -1235,7 +1279,7 @@ each with the ISP's mark and its product:
 
 Then **Next**, and fill in the account:
 
-![Add a Hetzner Cloud account, step two: name, description, the API token, sync settings and SSH inspection](images/ui-add-account-details.png)
+![Add a Hetzner Cloud account, step two: name, description, the API token, sync settings, SSH inspection with Register the key at Hetzner Cloud ticked, and acquisition](images/ui-add-account-details.png)
 
 - **Name**: lower-case, at most 40 characters. Host names start with
   it (`cloud-lab-100001`).
@@ -1255,8 +1299,8 @@ Then **Next**, and fill in the account:
   the manager's default. **Start paused** keeps the account from
   syncing until you resume it.
 - **Host labels**: labels put on every host of the account.
-- **Inspect hardware over SSH**: on, with a key meshi makes; see
-  [inspection settings](#inspection-settings).
+- **Inspect hardware over SSH**: on, with a key that meshi makes and
+  registers at the ISP; see [inspection settings](#inspection-settings).
 - **Acquire hosts before they are Available**: on, unless the manager
   says otherwise (`--acquisition-for-new-accounts`). The servers that the
   account has now stay as they are, and meshi does not log in to them by
@@ -1282,11 +1326,12 @@ and host labels (the list replaces the account's labels), and:
 
 - **Rotate credentials**: for an account whose Secret meshi made, tick
   it and enter every setting anew (the fields start empty); **Save**
-  replaces them in the Secret and keeps a `url` set there with kubectl.
-  For a Secret of your own the box is off: change that Secret instead
-  ([rotating credentials](accounts.md#rotating-credentials)). With
-  acquisition on, the dialog says that meshi logs in by itself to servers
-  that only the new credentials list.
+  replaces them in the Secret, keeps a `url` set there with kubectl, and
+  starts a sync. For a Secret of your own the box is off: change that
+  Secret instead ([rotating
+  credentials](accounts.md#rotating-credentials)). With acquisition on,
+  the dialog says that meshi logs in by itself to servers that only the
+  new credentials list.
 - **SSH inspection**: **Keep**, **Change** or **Remove** the settings,
   or **Set up** for an account without them. The line above them says
   how the account logs in now (the key's Secret, and "a password" when
@@ -1334,6 +1379,14 @@ and meshi then uses that one.
   chosen and **Inspect automatically** off: meshi then inspects a host
   only when someone asks (with acquisition on, it still acquires each
   server that comes later).
+- **Register the key at Hetzner Robot** (or **Hetzner Cloud**), with
+  every choice but **No key (password only)**: meshi keeps the public
+  half of the key at the ISP, so that you can choose it when you order a
+  server ([the key at the ISP](#the-key-at-the-isp)). meshi puts it back
+  when it is missing there: to have it gone, turn this off first, and
+  then remove the key at the ISP. On Hetzner Cloud it needs a Read &
+  Write token. The box is ticked when the account gets its first key,
+  and shows what is saved for an account that has one.
 - **SSH password**: optional, a second way to log in, or the only one
   with **No key (password only)** ([a password instead of a key, or as
   well](accounts.md#a-password-instead-of-a-key-or-as-well)). The field
@@ -1366,8 +1419,8 @@ and meshi then uses that one.
   looks at them first. (An account whose acquisition was on before meshi
   told these servers apart has none that is marked.)
 
-Authorize the public key on the servers first (the card shows it for a
-key meshi makes), or let them take the password; [ISP
+Authorize the public key on the servers you have first (the card shows
+it for a key meshi makes), or let them take the password; [ISP
 accounts](accounts.md#ssh-inspection) walks through it, and
 [security](security.md#ssh-inspection) explains what the key and the
 password can do.
@@ -1655,9 +1708,9 @@ namespace of the host or account:
   change hosts in namespace team-b`); a host's page shows it next to
   the host's title.
 - On the accounts page, **Sync now** needs `accounts.sync`, and
-  **Pause**, **Resume**, **Edit**, **Delete**, **New key…** and **Add
-  account** need `accounts.write`. Everyone who may read the account
-  sees its public key.
+  **Pause**, **Resume**, **Edit**, **Delete**, **New key…**, **Register
+  it at …** and **Add account** need `accounts.write`. Everyone who may
+  read the account sees its public key and the key's name at the ISP.
 - On the OS profiles page, **New profile**, **New from this**, **Edit**
   and **Delete** need `accounts.write`.
 - The **Namespace** list holds only the namespaces you may read. The

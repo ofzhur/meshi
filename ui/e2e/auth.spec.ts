@@ -66,9 +66,10 @@ test('a viewer sees everything and can change nothing', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Add label' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Delete from inventory/ })).toHaveCount(0);
 
-  // Accounts: listed, without controls.
+  // Accounts: listed, without controls; a public key and its name at the ISP
+  // can be copied.
   await page.getByRole('link', { name: 'Accounts', exact: true }).click();
   await expect(page.getByTestId('account-card').first()).toBeVisible();
   await expect(page.getByRole('button', { name: 'Add account' })).toHaveCount(0);
-  await expect(page.getByTestId('account-card').first().getByRole('button')).toHaveCount(0);
+  await expect(page.getByTestId('account-card').getByRole('button', { name: /^(?!Copy )/ })).toHaveCount(0);
 });

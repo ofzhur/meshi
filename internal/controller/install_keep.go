@@ -757,11 +757,6 @@ const (
 	leftUnknown = "unknown"
 )
 
-// sawRescue says whether the provider's rescue system answered this install.
-func (rec *installRecord) sawRescue() bool {
-	return rec.Rescue != nil && rec.Rescue.HostKeys.Rescue != ""
-}
-
 // leftAs is how a cleanup without boot-back leaves the server, by one look at
 // it: somebody may have started it since the install last saw it, into the
 // rescue system that was armed for it too. "" where nothing answers and the
@@ -844,7 +839,7 @@ func rebootInstalled(ctx context.Context, s *stepRun) stepOutcome {
 		if rec.WaitSince == nil {
 			rec.WaitSince = ptrTime(now)
 		}
-		key := run.trip.hostKeyAt(ctx, run.trip.address(), rescuePort, image.Type())
+		key := run.trip.hostKeyAt(ctx, rescuePort, image.Type())
 		silent := key == nil && run.trip.sight(ctx).seen == sightSilent
 		rec.Quiet = rec.Quiet.next(silent, now)
 		switch {
@@ -907,7 +902,7 @@ func startAgain(ctx context.Context, s *stepRun, rec *installRecord) stepOutcome
 	}
 	rec.Quiet = rec.Quiet.next(seen.seen == sightSilent, now)
 	if runs.system == systemInRescue {
-		rec.ResetAt, rec.Rescue.HostKeys.Rescue = ptrTime(now), strings.TrimSpace(string(ssh.MarshalAuthorizedKey(runs.key)))
+		rec.ResetAt, rec.Rescue.HostKeys.Rescue, rec.Asked = ptrTime(now), hostKeyLine(runs.key), true
 		return t.bootBack(ctx)
 	}
 	end := func(left string) stepOutcome {
@@ -973,12 +968,9 @@ func (rec *installRecord) answers(ctx context.Context, t *rescueTrip, seen view)
 	}
 	cp := rec.Rescue
 	running, known := parseHostKey(cp.HostKeys.Running), v1alpha1.HostKeys(t.s.host)
-	for _, typ := range hostKeyTypes(nil, running, true) {
-		key := t.hostKeyAt(ctx, t.address(), rescuePort, typ)
+	keys, _ := t.hostKeys(ctx, nil)
+	for _, key := range keys {
 		switch {
-		case key == nil:
-			// the old system may have the key that it did not show
-			return answer{system: systemUnknown}
 		case running != nil && sameKey(running, key), rec.knows(key), slices.Contains(known, ssh.FingerprintSHA256(key)):
 			return answer{system: systemDisks}
 		case provider.CheckHostKey(cp.Rescue.HostKeyFingerprints, key) == nil:
@@ -1010,18 +1002,25 @@ type view struct {
 	open, refused []int
 }
 
-// sight looks at the server's SSH ports: that of the system on its disks,
-// and 22.
-func (t *rescueTrip) sight(ctx context.Context) view {
+// dial opens a connection to the server, and keeps in t.at what it came to.
+func (t *rescueTrip) dial(ctx context.Context, network, addr string) (net.Conn, error) {
 	dial := t.s.r.Options.Dial
 	if dial == nil {
 		dial = (&net.Dialer{}).DialContext
 	}
+	c, err := dial(ctx, network, addr)
+	t.at = max(t.at, sightOf(err, t.address()))
+	return c, err
+}
+
+// sight looks at the server's SSH ports: that of the system on its disks,
+// and 22.
+func (t *rescueTrip) sight(ctx context.Context) view {
 	addr := t.address()
 	var v view
 	for _, port := range slices.Compact([]int{t.ownPort(), rescuePort}) {
 		dctx, cancel := context.WithTimeout(ctx, scanTimeout)
-		c, err := dial(dctx, "tcp", net.JoinHostPort(addr, strconv.Itoa(port)))
+		c, err := t.dial(dctx, "tcp", net.JoinHostPort(addr, strconv.Itoa(port)))
 		if err == nil {
 			_ = c.Close()
 		}
@@ -1092,15 +1091,11 @@ func (rec *installRecord) keepNote() string {
 		return later
 	case rec.Left == leftRescue:
 		return "it runs the rescue system: a reset starts it from its disks again"
-	case rec.Left == leftOther:
-		return "it runs a system that meshi does not know, which may be the provider's rescue system: look at it, and reset it if it is"
-	case rec.Left == leftOn:
-		return "the server was off before, and its system still runs: meshi does not cut its power; log in there and shut it down"
-	case rec.Left == leftOnUnseen:
-		return "the server was off before, and is still on: its system may run, so meshi does not cut its power; look at it, and switch it off at its provider unless its system runs"
-	case rec.Left == leftUnknown, rec.ResetAt == nil && (rec.ShutAt != nil || rec.Told && !halted(cp)):
-		// also where the cleanup did not come to look
-		return "the server may be shut down: look at it at its provider, and reset it there if nothing runs"
+	case leftText(rec.Left) != "":
+		return leftText(rec.Left)
+	case rec.ResetAt == nil && (rec.ShutAt != nil || rec.Told && !halted(cp)):
+		// the cleanup did not come to look
+		return leftText(leftUnknown)
 	case rec.ResetAt == nil && halted(cp):
 		return later
 	}
@@ -1140,6 +1135,8 @@ func halted(cp *install.Checkpoint) bool {
 func (rec *installRecord) downNote() string {
 	hangs := halted(rec.Rescue)
 	switch told := rec.ShutAt != nil || rec.Told || hangs; {
+	case rec.Left == leftOn, rec.Left == leftOnUnseen:
+		return "; " + leftText(rec.Left)
 	case !told, rec.sawRescue(), rec.Left == leftRuns:
 		return ""
 	case rec.Left == leftHangs, rec.Left == "" && rec.ResetAt == nil && hangs:

@@ -447,16 +447,12 @@ func TestAcquireRescueOwnPassword(t *testing.T) {
 // TestRescueKnownKeys: what the host keys known of a server say about the
 // system that it shows, for each of the three: the one that the account's
 // logins recorded, the one that the host's own login saw, and the one that a
-// person confirmed for that. All of them tell the system on the disks. That a
-// system shows none of them tells a rescue system only where a login saw the
-// newest one: a confirmed key that nobody saw may be wrong, and what is there
-// may be the old system with its volumes mounted.
+// person confirmed for that. All of them tell the system on the disks. One that
+// shows none of them is asked what it runs from. Where it cannot be asked, it
+// is a rescue system only where a login saw the newest key: a confirmed key
+// that nobody saw may be wrong, and what is there may be the server's own
+// system. Where the data stays, an answer is needed as well.
 func TestRescueKnownKeys(t *testing.T) {
-	srv, err := installtest.Start(installtest.Options{Address: "198.51.100.11"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer srv.Close()
 	private, pub, err := sshkey.Generate("meshi-test", "cloud-main")
 	if err != nil {
 		t.Fatal(err)
@@ -465,10 +461,35 @@ func TestRescueKnownKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	acct, cache := robotAccount(t, 1)
+	const address = "198.51.100.11"
 	// what answers lets root in with the account's key, as a rescue system
 	// does and an old system may
-	srv.Allow(installtest.SystemRunning, "root", pub)
-	keys := srv.HostKeys(installtest.SystemRunning)
+	start := func(root installtest.Root, rescue bool) (*installtest.Machine, []ssh.PublicKey) {
+		srv, err := installtest.Start(installtest.Options{Address: address, RescueRoot: root, BootTime: time.Millisecond})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = srv.Close() })
+		srv.Allow(installtest.SystemRunning, "root", pub)
+		if !rescue {
+			return srv, srv.HostKeys(installtest.SystemRunning)
+		}
+		if _, err := srv.Arm([]string{strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))}); err != nil {
+			t.Fatal(err)
+		}
+		srv.PowerOff()
+		srv.PowerOn()
+		for end := time.Now().Add(waitTimeout); srv.System() != installtest.SystemRescue; time.Sleep(time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("the rescue system did not start")
+			}
+		}
+		return srv, srv.HostKeys(installtest.SystemRescue)
+	}
+	srv, keys := start(installtest.RootInMemory, false)
+	inMemory, memoryKeys := start(installtest.RootInMemory, true)
+	unsure, unsureKeys := start(installtest.RootUnknown, true)
 	its := []string{ssh.FingerprintSHA256(keys[0]), ssh.FingerprintSHA256(keys[1])}
 	const older = "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
 	// partly shows one host key and answers no more
@@ -485,65 +506,116 @@ func TestRescueKnownKeys(t *testing.T) {
 		name                      string
 		account, login, confirmed string
 		partly                    bool
-		// look is what a look finds, keep the same where the data is to stay.
-		look, keep rescueSystem
-		// disks: what is shown is the system on the disks.
-		disks bool
+		// disks: the key shown is known of the system on the disks. notOld: a
+		// login saw that one's key, so that another one shown is not its.
+		disks, notOld bool
 	}{
-		{name: "no key", look: systemInRescue, keep: systemUnknown},
-		{name: "the account's logins saw it", account: its[1], look: systemDisks, keep: systemDisks, disks: true},
-		{name: "the host's login saw it", account: older, login: its[1], look: systemDisks, keep: systemDisks, disks: true},
-		{name: "a person confirmed it", account: older, confirmed: its[1], look: systemDisks, keep: systemDisks, disks: true},
-		{name: "the first of them", confirmed: its[0], look: systemDisks, keep: systemDisks, disks: true},
-		{name: "the account's logins saw another", account: older, look: systemInRescue, keep: systemInRescue},
-		{name: "the host's login saw another", login: older, look: systemInRescue, keep: systemInRescue},
-		{name: "a person confirmed another", confirmed: older, look: systemInRescue, keep: systemUnknown},
-		{name: "a person confirmed another since", account: older, confirmed: otherHostKey, look: systemInRescue, keep: systemUnknown},
-		{name: "confirmed and seen", login: older, confirmed: older, look: systemInRescue, keep: systemInRescue},
-		{name: "one key shown, one confirmed", confirmed: older, partly: true, look: systemUnknown, keep: systemUnknown},
-		{name: "one key shown, one seen", login: older, partly: true, look: systemUnknown, keep: systemUnknown},
+		{name: "no key"},
+		{name: "the account's logins saw it", account: its[1], disks: true, notOld: true},
+		{name: "the host's login saw it", account: older, login: its[1], disks: true, notOld: true},
+		{name: "a person confirmed it", account: older, confirmed: its[1], disks: true},
+		{name: "the first of them", confirmed: its[0], disks: true},
+		{name: "the account's logins saw another", account: older, notOld: true},
+		{name: "the host's login saw another", login: older, notOld: true},
+		{name: "a person confirmed another", confirmed: older},
+		{name: "a person confirmed another since", account: older, confirmed: otherHostKey},
+		{name: "confirmed and seen", login: older, confirmed: older, notOld: true},
+		{name: "one key shown, one confirmed", confirmed: older, partly: true},
+		{name: "one key shown, one seen", login: older, partly: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := &v1alpha1.MeshiHost{Status: v1alpha1.MeshiHostStatus{
-				Addresses:  v1alpha1.HostAddresses{IPv4: "198.51.100.11"},
+			h := &v1alpha1.MeshiHost{Spec: v1alpha1.MeshiHostSpec{ServerID: "2345678"}, Status: v1alpha1.MeshiHostStatus{
+				Addresses:  v1alpha1.HostAddresses{IPv4: address},
 				Inspection: &v1alpha1.InspectionStatus{HostKey: tc.account, LoginHostKey: tc.login},
 			}}
 			if tc.confirmed != "" {
 				h.Spec.Login = &v1alpha1.HostLogin{Auth: v1alpha1.LoginPassword, HostKey: tc.confirmed}
 			}
-			trip := func(keep *keptDisks) *rescueTrip {
-				dial := srv.Dial
+			kept := &keptDisks{knows: func(ssh.PublicKey) bool { return false }, wrote: func() bool { return false }}
+			trip := func(at *installtest.Machine, asks bool, keep *keptDisks) *rescueTrip {
+				dial := at.Dial
 				if tc.partly {
 					dial = partly()
 				}
-				return &rescueTrip{
-					s:    &stepRun{r: &HostReconciler{Options: Options{Dial: dial}}, host: h, account: &v1alpha1.MeshiAccount{}},
+				noKey := func(context.Context) (ssh.Signer, error) { return nil, errors.New("no key") }
+				tr := &rescueTrip{
+					s:    &stepRun{r: &HostReconciler{Options: Options{Dial: dial, Cache: cache}}, host: h, account: acct},
 					rec:  &rescueRecord{Power: v1alpha1.PowerOn, Rescue: &install.Checkpoint{}},
-					keep: keep,
+					keep: keep, signer: noKey,
 				}
+				if asks {
+					tr.signer = func(context.Context) (ssh.Signer, error) { return signer, nil }
+				}
+				return tr
 			}
 			ctx := context.Background()
-			if got, _ := trip(nil).look(ctx); got != tc.look {
-				t.Errorf("the server runs %v, want %v", got, tc.look)
+			// where nobody can ask the system, only its key tells
+			want := systemUnknown
+			if tc.disks {
+				want = systemDisks
 			}
-			keep := &keptDisks{
-				knows:  func(ssh.PublicKey) bool { return false },
-				signer: func(context.Context) (ssh.Signer, error) { return signer, nil },
-			}
-			if got, _ := trip(keep).look(ctx); got != tc.keep {
-				t.Errorf("where the data stays, the server runs %v, want %v", got, tc.keep)
+			for _, keep := range []*keptDisks{nil, kept} {
+				if got, _ := trip(srv, false, keep).look(ctx); got != want {
+					t.Errorf("the server runs %v, want %v (the data stays: %v)", got, want, keep != nil)
+				}
 			}
 			if tc.partly {
 				return
 			}
-			if err := trip(nil).notDisks(ctx, keys[0]); (err != nil) != tc.disks {
+			for _, keep := range []*keptDisks{nil, kept} {
+				tr := trip(srv, true, keep)
+				if got, _ := tr.look(ctx); got != systemDisks || (tr.says == "") != tc.disks {
+					t.Errorf("asked, the server runs %v, and says %q (the data stays: %v)", got, tr.says, keep != nil)
+				}
+				for name, at := range map[string]*installtest.Machine{"memory": inMemory, "nothing it can tell": unsure} {
+					want := systemInRescue
+					if keep != nil && !tc.notOld {
+						want = systemUnknown
+					}
+					if got, _ := trip(at, true, keep).look(ctx); got != want {
+						t.Errorf("a system from %s is %v, want %v (the data stays: %v)", name, got, want, keep != nil)
+					}
+				}
+			}
+			// once the disks may have been written, a system on them may be the new one
+			if got, _ := trip(srv, true, &keptDisks{knows: kept.knows, wrote: func() bool { return true }}).look(ctx); (got == systemDisks) != tc.disks {
+				t.Errorf("after the installer, the server runs %v", got)
+			}
+			if err := trip(srv, false, nil).notDisks(ctx, keys[0]); (err != nil) != tc.disks {
 				t.Errorf("notDisks: %v, want an error: %v", err, tc.disks)
 			}
 			rec := &installRecord{rescueRecord: rescueRecord{Rescue: &install.Checkpoint{Rescue: &install.Rescue{}}}}
-			if got := rec.answers(ctx, trip(keep), view{open: []int{rescuePort}}); (got.system == systemDisks) != tc.disks {
+			if got := rec.answers(ctx, trip(srv, true, kept), view{open: []int{rescuePort}}); (got.system == systemDisks) != tc.disks {
 				t.Errorf("answers %v, want the system on the disks: %v", got.system, tc.disks)
 			}
 		})
+	}
+	// a key that a meshi kept as the rescue system's which did not ask
+	for _, tc := range []struct {
+		name  string
+		at    *installtest.Machine
+		key   ssh.PublicKey
+		asked bool
+		want  rescueSystem
+	}{
+		{"the server's own, not asked", srv, keys[0], false, systemDisks},
+		{"the rescue system's, not asked", inMemory, memoryKeys[0], false, systemInRescue},
+		{"one that cannot tell, not asked", unsure, unsureKeys[0], false, systemInRescue},
+		{"the rescue system's", inMemory, memoryKeys[0], true, systemInRescue},
+	} {
+		for _, keep := range []*keptDisks{nil, {knows: func(ssh.PublicKey) bool { return false }, wrote: func() bool { return false }}} {
+			trip := &rescueTrip{
+				s: &stepRun{
+					r: &HostReconciler{Options: Options{Dial: tc.at.Dial, Cache: cache}}, account: acct,
+					host: &v1alpha1.MeshiHost{Spec: v1alpha1.MeshiHostSpec{ServerID: "2345678"}, Status: v1alpha1.MeshiHostStatus{Addresses: v1alpha1.HostAddresses{IPv4: address}}},
+				},
+				rec:    &rescueRecord{Asked: tc.asked, Rescue: &install.Checkpoint{HostKeys: install.HostKeys{Rescue: string(ssh.MarshalAuthorizedKey(tc.key))}}},
+				signer: func(context.Context) (ssh.Signer, error) { return signer, nil }, keep: keep,
+			}
+			if got, _ := trip.look(context.Background()); got != tc.want {
+				t.Errorf("%s: %v, want %v (the data stays: %v)", tc.name, got, tc.want, keep != nil)
+			}
+		}
 	}
 }
 

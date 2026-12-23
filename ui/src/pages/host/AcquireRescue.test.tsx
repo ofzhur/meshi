@@ -31,7 +31,7 @@ function claim(h: HostDetail) {
 /** Gives cloud-main a key, and no leave to trust a rescue system's first host key. */
 function cloudWithKey(state: MockState): Account {
   const a = accountOf(state, 'cloud-main');
-  a.inspection = { sshKeySecret: 'cloud-main-ssh', passwordSet: false, passwordToNewHostKey: false, user: 'root', port: 22, auto: false };
+  a.inspection = { sshKeySecret: 'cloud-main-ssh', passwordSet: false, passwordToNewHostKey: false, user: 'root', port: 22, auto: false, registerKey: false };
   a.ssh = fakeSSH('first', 'default', 'cloud-main', true);
   return a;
 }

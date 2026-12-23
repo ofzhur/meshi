@@ -132,6 +132,11 @@ const (
 	// it ran.
 	OperationCancelled = "operation.cancelled"
 
+	// AccountKeyRegistered is the public half of an account's SSH key that
+	// a sync registered at the ISP (actor meshi:account-controller): the
+	// provider type, the key's name there and its SHA256 fingerprint.
+	AccountKeyRegistered = "account.key.registered"
+
 	// DisksDecided is a decision about a server's disks that a person
 	// saved through the API, or that a release with disks=free wrote (by
 	// the host controller, with the operation and requestedBy): its way,
@@ -173,6 +178,7 @@ var Events = []string{
 	BootstrapCreated, BootstrapUsed, BootstrapExpired,
 	AccessDenied, APIWrite, APIRead,
 	OperationSucceeded, OperationFailed, OperationCancelled,
+	AccountKeyRegistered,
 	DisksDecided, DisksDecisionRemoved,
 	SecretSet, HostKeyForgotten, DatabaseRestored, DatabaseKeyRotated,
 }
@@ -231,7 +237,7 @@ const (
 	// commands.
 	KindOSUser = "OSUser"
 	// KindSystem is meshi itself: the keyring rotation, the bootstrap,
-	// the clean-up of sessions, the host controller.
+	// the clean-up of sessions, the account and the host controller.
 	KindSystem = "System"
 )
 

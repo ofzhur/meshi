@@ -35,6 +35,7 @@ var (
 	_ provider.RescueHostKeyReporter = (*rescueProvider)(nil)
 	_ provider.KeylessRescue         = (*rescueProvider)(nil)
 	_ provider.RescueRebooter        = (*rescueProvider)(nil)
+	_ provider.DiskRescue            = (*rescueProvider)(nil)
 	_ provider.Preflight             = (*rescueProvider)(nil)
 	_ provider.DiskBooter            = (*diskBootingProvider)(nil)
 )
@@ -80,6 +81,24 @@ func (p *rescueProvider) RescueTakesNoKey(m provider.Machine) bool {
 func (p *rescueProvider) RescueReboots(m provider.Machine) bool {
 	r, ok := p.account.Provider.(provider.RescueRebooter)
 	return ok && r.RescueReboots(m)
+}
+
+// InDiskRescue says whether a server runs a rescue system of the provider
+// that runs from a disk of its own (OVHcloud's instances): from inside, such
+// a one looks like the server's own system. False for a provider that has
+// none, which is not asked.
+func (p *rescueProvider) InDiskRescue(ctx context.Context, m provider.Machine) (bool, error) {
+	r, ok := p.account.Provider.(provider.DiskRescue)
+	if !ok {
+		return false, nil
+	}
+	var in bool
+	err := p.account.Do(ctx, func(ctx context.Context) error {
+		var err error
+		in, err = r.InDiskRescue(ctx, m)
+		return err
+	})
+	return in, err
 }
 
 func (p *rescueProvider) RescueEnabled(ctx context.Context, m provider.Machine) (bool, error) {

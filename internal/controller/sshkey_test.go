@@ -187,6 +187,69 @@ func TestAccountSSHStatus(t *testing.T) {
 	s.waitSSH(t, ns, "robot-main", nil)
 }
 
+// TestAccountSSHKeepsAtISP: what a sync found out of the key at the ISP stays
+// in status.ssh as long as the account has the same key and has its syncs
+// keep it there; the account is paused, so no sync writes anything here.
+func TestAccountSSHKeepsAtISP(t *testing.T) {
+	s := needSuite(t)
+	ns := s.namespace(t)
+	priv, pub := testKey(t, ns, "robot-main")
+	_, given := testKey(t, ns, "robot-main")
+	s.keySecret(t, ns, "robot-main-ssh", map[string][]byte{v1alpha1.SSHPrivateKey: priv}, managedLabels("robot-main"))
+	robot := s.robotAccount(t, ns, "robot-main", func(a *v1alpha1.MeshiAccount) {
+		a.Spec.Paused = true
+		a.Annotations = map[string]string{v1alpha1.AnnotationSSHKey: sshkey.Annotation(false, given)}
+		a.Spec.Inspection = &v1alpha1.InspectionSpec{SSHKeyRef: &v1alpha1.SecretReference{Name: "robot-main-ssh"}, RegisterKey: true}
+	})
+	at := v1alpha1.SSHKeyAtISP{Name: "ops laptop", Message: "meshi could not ask the ISP for the key: x; it tries again at the next sync"}
+	// atISP waits until status.ssh is of the key pub, generated or not, and
+	// checks what it says of the key at the ISP.
+	atISP := func(what string, pub ssh.PublicKey, generated bool, want *v1alpha1.SSHKeyAtISP) {
+		t.Helper()
+		key := sshOf(pub, ns, "robot-main", generated)
+		acct := s.waitAccount(t, ns, "robot-main", what, func(a *v1alpha1.MeshiAccount) error {
+			if a.Status.SSH == nil {
+				return errors.New("no status.ssh")
+			}
+			got := *a.Status.SSH
+			if got.AtISP = nil; got != *key {
+				return fmt.Errorf("status.ssh %+v", got)
+			}
+			return nil
+		})
+		if got := acct.Status.SSH.AtISP; (got == nil) != (want == nil) || got != nil && *got != *want {
+			t.Errorf("%s: the key at the ISP %+v, want %+v", what, got, want)
+		}
+	}
+	remember := func() {
+		t.Helper()
+		s.setAccountStatus(t, ns, "robot-main", func(a *v1alpha1.MeshiAccount) { a.Status.SSH.AtISP = at.DeepCopy() })
+	}
+
+	atISP("a key no sync has looked for", pub, false, nil)
+	remember()
+	// Another reconcile that writes status.ssh, with the key as it was.
+	s.annotateKey(t, ns, "robot-main", sshkey.Annotation(true, pub))
+	atISP("the same key", pub, true, &at)
+
+	priv2, pub2 := testKey(t, ns, "robot-main")
+	s.keySecret(t, ns, "robot-main-ssh", map[string][]byte{v1alpha1.SSHPrivateKey: priv2}, managedLabels("robot-main"))
+	s.annotateKey(t, ns, "robot-main", sshkey.Annotation(true, pub2))
+	atISP("a new key", pub2, true, nil)
+
+	remember()
+	s.changeAccount(t, ns, "robot-main", func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection.RegisterKey = false })
+	s.waitAccount(t, ns, "robot-main", "status.ssh without the key at the ISP", func(a *v1alpha1.MeshiAccount) error {
+		if a.Status.SSH == nil || a.Status.SSH.AtISP != nil {
+			return fmt.Errorf("status.ssh %+v", a.Status.SSH)
+		}
+		return nil
+	})
+	if n := robot.TotalRequests(); n != 0 {
+		t.Errorf("a paused account made %d requests", n)
+	}
+}
+
 // pemBody is the base64 body of a PEM block on one line.
 func pemBody(b []byte) string {
 	var lines []string

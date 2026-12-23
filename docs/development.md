@@ -118,17 +118,19 @@ envtest. It seeds four accounts in the namespace `default`,
 `robot-demo`, `cloud-demo`, `existing-demo` (whose servers have [logins
 of their own](#servers-with-a-login-of-their-own)) and `takeover-demo`
 (whose servers [were there before](#servers-that-were-there-before)),
-syncing every minute, leaves one server of `robot-demo` alone once it is listed
-(`nbg-backup-01`, so that there is a `Held` host to look at), records [an
+syncing every minute, gives `cloud-demo` a key that its first sync
+[registers at the fake project](accounts.md#the-key-at-the-isp), leaves
+one server of `robot-demo` alone once it is listed (`nbg-backup-01`, so
+that there is a `Held` host to look at), records [an
 install](hosts.md#installing-an-operating-system) that went through on
 another (`fsn-arm-01`: held after the install, with its Installs panel
-and the offer to point its reverse DNS to the new system), writes what recorded looks found [on the
-disks](hosts.md#what-is-on-the-disks) of four others (`fsn-worker-02`
-has data that only a decision disk by disk keeps, `nbg-app-01` data that
-[stays when its system is replaced](hosts.md#keeping-the-data),
-`hel-ci-01` an old system only, and those of `auction-01` look empty; the
-servers of `robot-demo` and `cloud-demo` take no SSH logins), and prints
-the admin and viewer tokens
+and the offer to point its reverse DNS to the new system), writes what
+recorded looks found [on the disks](hosts.md#what-is-on-the-disks) of
+four others (`fsn-worker-02` has data that only a decision disk by disk
+keeps, `nbg-app-01` data that [stays when its system is
+replaced](hosts.md#keeping-the-data), `hel-ci-01` an old system only,
+and those of `auction-01` look empty; the servers of `robot-demo` and
+`cloud-demo` take no SSH logins), and prints the admin and viewer tokens
 (`dev-admin-token-for-local-development-only`,
 `dev-viewer-token-for-local-development-only`), a `curl` command that
 lists the hosts, and the fakes' URLs and credentials. Accounts you add
