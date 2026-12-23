@@ -147,8 +147,9 @@ func changedWords(changed []string) string {
 // before). Without a decision it compares the look with the one before
 // (before, nil without one), so that a person who decides from the
 // earlier one learns what came since; nil when there is nothing to
-// compare.
-func checkLook(d *v1alpha1.MeshiHostDisks, before, survey *umpdisks.Survey, kept *v1alpha1.DiskSurvey, operationID string) (*v1alpha1.DiskCheck, []string) {
+// compare. Where the decision's install did not go through, what that one
+// wrote is no difference (hostdisks.Unfinished).
+func checkLook(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, before, survey *umpdisks.Survey, kept *v1alpha1.DiskSurvey, operationID string) (*v1alpha1.DiskCheck, []string) {
 	check := &v1alpha1.DiskCheck{OperationID: operationID, At: kept.At, Survey: kept.Hash, Result: v1alpha1.DiskCheckSame}
 	if dec := d.Spec.Decision; dec != nil {
 		check.Decision = dec.Hash
@@ -157,7 +158,11 @@ func checkLook(d *v1alpha1.MeshiHostDisks, before, survey *umpdisks.Survey, kept
 			check.Result, check.Differences = v1alpha1.DiskCheckRefused, []string{hostdisks.Differences([]umpdisks.Difference{{Text: "the decision cannot be read: " + err.Error()}})[0]}
 			return check, nil
 		}
-		check.Differences = hostdisks.Differences(decision.Check(survey, nil))
+		var half *umpdisks.Written
+		if w := hostdisks.Unfinished(h, d); w != nil {
+			half = writtenOf(w)
+		}
+		check.Differences = hostdisks.Differences(decision.Check(survey, half))
 		if len(check.Differences) == 0 {
 			return check, nil
 		}
@@ -238,8 +243,8 @@ func (r *HostReconciler) ofLiveHost(ctx context.Context, o client.Object) bool {
 // whoever uses the server next decides again; with disks=free it writes
 // one that erases everything on the disks as the last look found them and
 // frees the server for others. A host without a look gets none: nobody
-// saw what would be lost. It returns the host's MeshiHostDisks as it is
-// then; nil without one.
+// saw what would be lost; nor does one whose data a person decided to keep.
+// It returns the host's MeshiHostDisks as it is then; nil without one.
 func (r *HostReconciler) decideOnRelease(ctx context.Context, h *v1alpha1.MeshiHost, opReq *v1alpha1.OperationRequest) (*v1alpha1.MeshiHostDisks, error) {
 	how := opReq.Params[v1alpha1.ParamDisks]
 	d, err := r.hostDisks(ctx, h)
@@ -266,6 +271,10 @@ func (r *HostReconciler) decideOnRelease(ctx context.Context, h *v1alpha1.MeshiH
 		}
 		return d, nil
 	}
+	forOwn := fmt.Errorf("a server whose data is kept is not for others: take the decision about the disks of %s back first, or release it with disks=ask", v1alpha1.Title(h))
+	if d != nil && hostdisks.KeptForOwn(d.Spec.Decision) {
+		return nil, forOwn
+	}
 	var survey *umpdisks.Survey
 	if d != nil {
 		survey, _ = hostdisks.Decode(d.Status.Survey)
@@ -290,17 +299,21 @@ func (r *HostReconciler) decideOnRelease(ctx context.Context, h *v1alpha1.MeshiH
 		Text: text, Hash: decision.Hash(), Survey: d.Status.Survey.Hash, Free: true, Source: v1alpha1.DecisionByRelease,
 		By: cutBytes(opReq.RequestedBy, v1alpha1.MaxDecisionBy), At: metav1.NewTime(now), Expires: hostdisks.Expires(decision, now),
 	}
-	lookedAgain := false
+	lookedAgain, keptSince := false, false
 	err = patchMeta(ctx, r.patcher(), d, true, func(d *v1alpha1.MeshiHostDisks) {
 		// the decision is of the survey that was read: a look that came
-		// in between found what nobody saw
-		if lookedAgain = d.Status.Survey == nil || d.Status.Survey.Hash != kept.Survey; !lookedAgain {
+		// in between found what nobody saw; and a person may have decided
+		// in between to keep the data
+		lookedAgain = d.Status.Survey == nil || d.Status.Survey.Hash != kept.Survey
+		if keptSince = hostdisks.KeptForOwn(d.Spec.Decision); !lookedAgain && !keptSince {
 			d.Spec.Decision = kept.DeepCopy()
 		}
 	})
 	switch {
 	case err != nil:
 		return nil, fmt.Errorf("writing the decision about the disks failed: %w", err)
+	case keptSince:
+		return nil, forOwn
 	case lookedAgain:
 		return nil, fmt.Errorf("%s was looked at again while it was released: release it again", v1alpha1.Title(h))
 	}

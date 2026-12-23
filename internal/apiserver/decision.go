@@ -50,7 +50,7 @@ var plans = make(chan struct{}, planSlots)
 // DiskWish is ump's wish (pkg/disks): what a person asks for. Everything
 // else of a decision comes from the survey.
 type DiskWish struct {
-	// Way is erase or disks.
+	// Way is erase, disks or keep.
 	Way string `json:"way"`
 	// Allow is listed (or empty) for a server that was looked at;
 	// ifBlank, ifOldSystem or anything for one that nobody looked at.
@@ -60,6 +60,23 @@ type DiskWish struct {
 	// Volumes are for the way erase: the keys of the provider's volumes
 	// that are to be erased as well.
 	Volumes []string `json:"volumes"`
+	// Keep is for the way keep; null for the one old system that is
+	// there, with nothing more formatted.
+	Keep *DiskWishKeep `json:"keep"`
+}
+
+// DiskWishKeep is what a person asks for with the way keep: which old
+// system is replaced, and what goes besides its root.
+type DiskWishKeep struct {
+	// Root is the key of the thing with the old root; "" for the one old
+	// system that the survey shows.
+	Root string `json:"root"`
+	// KeepRoot keeps the old system's files as well, in a folder of the
+	// new one.
+	KeepRoot bool `json:"keepRoot"`
+	// Format are the keys of further volumes and partitions of the old
+	// system to format.
+	Format []string `json:"format"`
 }
 
 // DiskWishDisk is the use of one disk: system, erase or leave.
@@ -74,6 +91,11 @@ type planRequest struct {
 	// Free asks whether the decision with free would need the host's
 	// name (needsName).
 	Free bool `json:"free"`
+	// Profile and ProfileSource name the OS profile that is to be
+	// installed, where that is known: the plan then says when its system
+	// cannot be installed so. ProfileSource is published (or empty) or own.
+	Profile       string `json:"profile"`
+	ProfileSource string `json:"profileSource"`
 }
 
 // decisionRequest is the body of PUT .../disks/decision. A list of what
@@ -98,6 +120,9 @@ func (w DiskWish) ump() disks.Wish {
 	out := disks.Wish{Way: w.Way, Allow: w.Allow, Volumes: w.Volumes}
 	for _, d := range w.Disks {
 		out.Disks = append(out.Disks, disks.DiskWish{Key: d.Key, Use: d.Use})
+	}
+	if k := w.Keep; k != nil {
+		out.Keep = &disks.KeepWish{Root: k.Root, KeepRoot: k.KeepRoot, Format: k.Format}
 	}
 	return out
 }
@@ -125,6 +150,8 @@ type DiskPlan struct {
 	Loses bool `json:"loses"`
 	// Lost is how much is lost, as far as that is known.
 	Lost DiskLoss `json:"lost"`
+	// Kept is how many volumes and partitions with data stay.
+	Kept int `json:"kept"`
 	// Expires is when the decision would run out if it were saved now;
 	// null when it would not.
 	Expires *time.Time `json:"expires"`
@@ -150,14 +177,28 @@ type PlanProblem struct {
 // DiskItem is a thing of the survey that a decision lists as gone or as
 // staying.
 type DiskItem struct {
+	// Key is the thing's key in the survey, in a plan; "" in a decision,
+	// whose survey may be another by now.
+	Key  string `json:"key"`
 	Kind string `json:"kind"`
 	Role string `json:"role"`
 	// System says that it belongs to a system.
-	System bool     `json:"system"`
-	Name   string   `json:"name"`
-	Disks  []string `json:"disks"`
-	Text   string   `json:"text"`
-	Holds  string   `json:"holds"`
+	System bool   `json:"system"`
+	Name   string `json:"name"`
+	// Disks are the keys of the disks that it lies on; none where nobody
+	// can tell them, and such a thing is listed as gone.
+	Disks []string `json:"disks"`
+	// At is, with the way keep, where the old system has what goes: "/"
+	// for its root.
+	At string `json:"at"`
+	// Mounts are, with the way keep, where the new system mounts what
+	// stays.
+	Mounts []DiskMount `json:"mounts"`
+	// CanErase says, in a plan of the way keep, that the wish may name what
+	// stays as to be formatted (keep.format).
+	CanErase bool   `json:"canErase"`
+	Text     string `json:"text"`
+	Holds    string `json:"holds"`
 	// Closed says that nobody could look into it.
 	Closed bool  `json:"closed"`
 	Size   int64 `json:"size"`
@@ -171,6 +212,16 @@ type DiskItem struct {
 	Count int `json:"count"`
 }
 
+// DiskMount is where the new system mounts something that stays.
+type DiskMount struct {
+	At string `json:"at"`
+	// Was is where the old system had it, where that was another place.
+	Was string `json:"was"`
+	// Needs is unlock when somebody has to give the passphrase first; ""
+	// otherwise.
+	Needs string `json:"needs"`
+}
+
 // DiskLoss is what a decision loses: how many things, how many bytes they
 // hold as far as that is known.
 type DiskLoss struct {
@@ -180,7 +231,7 @@ type DiskLoss struct {
 
 // DiskDecision is a decision about a server's disks as the API shows it.
 type DiskDecision struct {
-	// Way is erase or disks; Allow listed, or for one without a look
+	// Way is erase, disks or keep; Allow listed, or for one without a look
 	// ifBlank, ifOldSystem or anything.
 	Way   string `json:"way"`
 	Allow string `json:"allow"`
@@ -208,6 +259,10 @@ type DiskDecision struct {
 	Words string   `json:"words"`
 	Loses bool     `json:"loses"`
 	Lost  DiskLoss `json:"lost"`
+	// Kept is how many volumes and partitions with data stay; KeepRoot
+	// says, with the way keep, that the old system's files stay too.
+	Kept     int  `json:"kept"`
+	KeepRoot bool `json:"keepRoot"`
 	// Problem says why it cannot be read; "" when it can, and the lists
 	// are empty then.
 	Problem string `json:"problem"`
@@ -225,6 +280,10 @@ type DiskCheck struct {
 	Decision    string   `json:"decision"`
 	Survey      string   `json:"survey"`
 	Differences []string `json:"differences"`
+	// Plan is what ump's installer said it would write, as its JSON, where
+	// the decision keeps the data; "" otherwise, and for who may not
+	// install: it may name folders.
+	Plan string `json:"plan"`
 }
 
 // DisksFree is the host's condition DisksFree as it is now: the
@@ -237,14 +296,32 @@ type DisksFree struct {
 	Message string `json:"message"`
 }
 
-// newDiskItems converts the items of a decision or a plan.
-func newDiskItems(items []disks.Item) []DiskItem {
+// newDiskItems converts the items of a decision or a plan. survey is the
+// one a plan is made from; nil for a decision that is kept.
+func newDiskItems(items []disks.Item, survey *disks.Survey) []DiskItem {
 	out := make([]DiskItem, 0, len(items))
 	for _, it := range items {
-		out = append(out, DiskItem{
-			Kind: it.Kind, Role: it.Role, System: it.System, Name: it.Name, Disks: strs(it.Disks), Text: it.Text, Holds: it.Holds,
-			Closed: it.Closed, Size: it.Size, Used: it.Used, Mounted: it.Mounted, Folders: strs(it.Folders), Count: it.Count,
-		})
+		x := DiskItem{
+			Kind: it.Kind, Role: it.Role, System: it.System, Name: it.Name, Disks: strs(it.Disks), At: it.At, Mounts: []DiskMount{}, Text: it.Text,
+			Holds: it.Holds, Closed: it.Closed, Size: it.Size, Used: it.Used, Mounted: it.Mounted, Folders: strs(it.Folders), Count: it.Count,
+		}
+		if survey != nil {
+			x.Key = hostdisks.KeyOf(survey, it)
+		}
+		out = append(out, x)
+	}
+	return out
+}
+
+// newStays converts what stays with a decision (nil for a plan that made
+// none), with where the new system mounts it.
+func newStays(items []disks.Item, d *disks.Decision, survey *disks.Survey) []DiskItem {
+	out := newDiskItems(items, survey)
+	for i, it := range items {
+		for _, m := range hostdisks.MountsOf(d, it) {
+			out[i].Mounts = append(out[i].Mounts, DiskMount{At: m.At, Was: m.Was, Needs: m.Needs})
+		}
+		out[i].CanErase = out[i].Key != "" && hostdisks.CanFormat(d, it)
 	}
 	return out
 }
@@ -255,11 +332,11 @@ func newDiskLoss(d *disks.Decision) DiskLoss {
 	return DiskLoss{Count: l.Count, Used: l.Used}
 }
 
-// newDiskPlan converts ump's plan and the decision it made (nil where it
-// has problems).
-func newDiskPlan(rv string, d *disks.Decision, p *disks.Plan, free bool, now time.Time) DiskPlan {
+// newDiskPlan converts ump's plan from a survey (nil without a look) and
+// the decision it made (nil where it has problems).
+func newDiskPlan(rv string, survey *disks.Survey, d *disks.Decision, p *disks.Plan, free bool, now time.Time) DiskPlan {
 	out := DiskPlan{
-		ResourceVersion: rv, Disks: make([]PlanDisk, 0, len(p.Disks)), Gone: newDiskItems(p.Gone), Stays: newDiskItems(p.Stays),
+		ResourceVersion: rv, Disks: make([]PlanDisk, 0, len(p.Disks)), Gone: newDiskItems(p.Gone, survey), Stays: newStays(p.Stays, d, survey),
 		Problems: make([]PlanProblem, 0, len(p.Problems)), Warnings: make([]SurveyNote, 0, len(p.Warnings)),
 	}
 	for _, x := range p.Disks {
@@ -272,7 +349,7 @@ func newDiskPlan(rv string, d *disks.Decision, p *disks.Plan, free bool, now tim
 		out.Warnings = append(out.Warnings, SurveyNote(x))
 	}
 	if d != nil {
-		out.Hash, out.Loses, out.Lost = d.Hash(), d.Loses(), newDiskLoss(d)
+		out.Hash, out.Loses, out.Lost, out.Kept = d.Hash(), d.Loses(), newDiskLoss(d), len(hostdisks.Kept(d))
 		out.Expires = timePtr(hostdisks.Expires(d, now))
 		out.NeedsName = hostdisks.NeedsName(d, free)
 	}
@@ -292,22 +369,28 @@ func newDiskDecision(kept *v1alpha1.DiskDecision) *DiskDecision {
 		return out
 	}
 	out.Way, out.Allow, out.Words, out.Loses, out.Lost = d.Way, d.Allow, hostdisks.Describe(d), d.Loses(), newDiskLoss(d)
-	out.Gone, out.Stays = newDiskItems(d.Gone), newDiskItems(d.Stays)
+	out.Gone, out.Stays, out.Kept = newDiskItems(d.Gone, nil), newStays(d.Stays, d, nil), len(hostdisks.Kept(d))
+	out.KeepRoot = d.Keep != nil && d.Keep.KeepRoot
 	for _, w := range d.Write {
 		out.Disks = append(out.Disks, PlanDisk{Key: w.Key, Use: w.Use})
 	}
 	return out
 }
 
-// newDiskCheck converts status.lastCheck; nil without one.
-func newDiskCheck(c *v1alpha1.DiskCheck) *DiskCheck {
+// newDiskCheck converts status.lastCheck, with the installer's plan for who
+// may see the names of all folders; nil without one.
+func newDiskCheck(c *v1alpha1.DiskCheck, plan bool) *DiskCheck {
 	if c == nil {
 		return nil
 	}
-	return &DiskCheck{
+	out := &DiskCheck{
 		OperationID: c.OperationID, At: timePtr(&c.At), Result: string(c.Result), Decision: c.Decision, Survey: c.Survey,
 		Differences: strs(c.Differences),
 	}
+	if plan {
+		out.Plan = c.Plan
+	}
+	return out
 }
 
 // disksFree is the host's condition DisksFree as it is at now.
@@ -346,7 +429,7 @@ func (s *Server) disksAnswer(r *http.Request, h *v1alpha1.MeshiHost, kept *v1alp
 		if kept.Spec.Decision != nil {
 			out.Decision = newDiskDecision(kept.Spec.Decision)
 		}
-		out.LastCheck = newDiskCheck(kept.Status.LastCheck)
+		out.LastCheck = newDiskCheck(kept.Status.LastCheck, mayInstall(r, h.Namespace))
 		out.Written = newDisksWritten(kept.Status.Written)
 		out.Afterwards = newDisksAfterwards(kept.Status.Afterwards)
 	}
@@ -371,6 +454,10 @@ func (s *Server) handleDisksPlan(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	needs, err := s.planNeeds(r.Context(), h.Namespace, in.Profile, in.ProfileSource)
+	if err != nil {
+		return err
+	}
 	survey, rv := storedSurvey(kept)
 	if survey == nil && !in.blind() {
 		p := DiskPlan{
@@ -382,8 +469,8 @@ func (s *Server) handleDisksPlan(w http.ResponseWriter, r *http.Request) error {
 	}
 	var answer DiskPlan
 	err = makePlan(r.Context(), func() {
-		d, p := hostdisks.Make(survey, in.ump(), hostdisks.MachineOf(h))
-		answer = newDiskPlan(rv, d, p, in.Free, s.now())
+		d, p := hostdisks.MakeFor(survey, in.ump(), hostdisks.MachineOf(h), needs)
+		answer = newDiskPlan(rv, survey, d, p, in.Free, s.now())
 	})
 	if err != nil {
 		return err
@@ -433,6 +520,10 @@ func storedSurvey(kept *v1alpha1.MeshiHostDisks) (*disks.Survey, string) {
 	s, _ := hostdisks.Decode(kept.Status.Survey)
 	return s, kept.ResourceVersion
 }
+
+// notForOthers is the refusal to give a server to others whose data
+// somebody decided to keep.
+const notForOthers = "a server whose data is kept is not for others"
 
 // nobodyLooked is the refusal of a decision from a look that there is
 // not.
@@ -523,6 +614,10 @@ func (s *Server) handleSaveDecision(w http.ResponseWriter, r *http.Request) erro
 		return errInvalid("%s", p.Text)
 	case d.Hash() != in.Hash:
 		return errInvalid("hash: this is not the decision that the plan showed: ask for the plan again")
+	case in.Free && hostdisks.KeepsData(d):
+		return errInvalid("free: %s", notForOthers)
+	case d.Way == disks.WayKeep && hostdisks.StaleLook(h, kept) && !goesOn(h, kept, d.Hash()):
+		return errConflict("%s", staleLook(h, kept))
 	case hostdisks.NeedsName(d, in.Free) && in.Confirm != h.Name:
 		return errInvalid("confirm: type the host's name to confirm (%s)", h.Name)
 	}
@@ -558,6 +653,28 @@ func (s *Server) handleSaveDecision(w http.ResponseWriter, r *http.Request) erro
 	s.opts.Log.Info("decision about the disks saved", "host", ns+"/"+name, "by", decision.By, "way", d.Way, "free", decision.Free, "hash", decision.Hash)
 	writeJSON(w, http.StatusOK, s.disksAnswer(r, h, saved))
 	return nil
+}
+
+// goesOn says whether the decision with this hash is the one of an install
+// that wrote and did not go through: saved again, it is for the next one, as
+// before.
+func goesOn(h *v1alpha1.MeshiHost, kept *v1alpha1.MeshiHostDisks, hash string) bool {
+	again := kept.DeepCopy()
+	again.Spec.Decision = &v1alpha1.DiskDecision{Hash: hash}
+	return hostdisks.Unfinished(h, again) != nil
+}
+
+// staleLook is the refusal to keep the data of a server by a look that is
+// older than what an install wrote there since: the old system that it found
+// is gone.
+func staleLook(h *v1alpha1.MeshiHost, kept *v1alpha1.MeshiHostDisks) string {
+	title := v1alpha1.Title(h)
+	if w := kept.Status.Written; w != nil {
+		if in := v1alpha1.InstallOf(h, w.OperationID); in != nil && in.State != v1alpha1.InstallSucceeded {
+			return fmt.Sprintf("an install wrote to the disks of %s after this look: install again as it was decided then, or look at the server first", title)
+		}
+	}
+	return fmt.Sprintf("an install wrote to the disks of %s after this look: look at the server first", title)
 }
 
 // writeDecision writes a decision to the host's MeshiHostDisks, locked to
@@ -688,12 +805,17 @@ func cutText(s string, n int) string {
 
 // checkReleaseFree refuses a release with disks=free that cannot be done:
 // the decision it writes erases what the last look found, so a host
-// without a look has none, and where something known is lost the host's
-// name is typed (confirm).
+// without a look has none, one whose data somebody decided to keep is not
+// for others until that decision is taken back, and where something known
+// is lost the host's name is typed (confirm).
 func (s *Server) checkReleaseFree(ctx context.Context, h *v1alpha1.MeshiHost, confirm string) error {
 	kept, err := s.getHostDisks(ctx, h)
 	if err != nil {
 		return err
+	}
+	if kept != nil && hostdisks.KeptForOwn(kept.Spec.Decision) {
+		return errInvalid("params.%s: %s: take the decision about the disks of %s back first, or release it with disks=%s", v1alpha1.ParamDisks, notForOthers,
+			v1alpha1.Title(h), v1alpha1.ReleaseAsk)
 	}
 	survey, _ := storedSurvey(kept)
 	if survey == nil {

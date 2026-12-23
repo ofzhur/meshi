@@ -17,9 +17,10 @@ import { TONE_DOT } from './ui/tones';
 /**
  * A host's phase. Next to Pending it says where the host's acquisition
  * is when that is what keeps it from being Available, with why in its
- * title; a host that its disks keep Pending (the gate) has the sentence
- * of DisksFree as its title. A held host's title says who holds it and
- * why; one that is Missing as well is held still, and the badge says so.
+ * title; a host that its disks keep Pending (the gate, or data that a
+ * person decided to keep) has the sentence of DisksFree as its title. A
+ * held host's title says who holds it and why; one that is Missing as
+ * well is held still, and the badge says so.
  */
 export function PhaseBadge({
   phase,
@@ -33,7 +34,8 @@ export function PhaseBadge({
   disks?: Host['disks'];
 }) {
   const state = phase === 'Pending' && acquisition && isNotAcquired(acquisition.state) ? acquisition.state : null;
-  const gated = phase === 'Pending' && !state && disks?.gate && disks.free && disks.free.status !== 'True' ? disks.free.message : '';
+  const kept = disks?.way === 'keep' || disks?.free?.reason === 'KeepsData';
+  const gated = phase === 'Pending' && !state && (disks?.gate || kept) && disks.free && disks.free.status !== 'True' ? disks.free.message : '';
   const held = hold ? holdLine(hold) + (hold.note && `\n${hold.note}`) : '';
   const title = (phase !== 'Held' && held ? `${PHASE_HELP[phase]}\nHeld: ${held}` : held) || (gated && `Pending: ${gated}`);
   return (

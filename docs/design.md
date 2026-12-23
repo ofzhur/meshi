@@ -192,13 +192,16 @@ a format that this meshi's ump does not know, or a text that it cannot
 read, counts as not looked at. `status.lastCheck` is the last look
 compared with the decision, or with the look before: `operationID`,
 `at`, `result` (`Same`, `Different` or `Refused`), the hashes of the
-decision and the survey, and up to 32 `differences`. `status.written` is
-what an install that took the decision may write to (`operationID`,
-`at`, the `disks` by their identities, the partition `tables`), as ump's
-checkpoint names them; meshi adds each disk's key and model from the
-decision's disk with an identity in common, or the only one of the same
-size and use, and
-`status.afterwards` the look after an install (`operationID`, `at`,
+decision and the survey, up to 32 `differences`, and with the way `keep`
+the installer's `plan`, ump's JSON of at most 128 KiB. `status.written`
+is what an install that took the decision may write to (`operationID`,
+`at`, the `disks` by their identities, the partition `tables`, with the
+way `keep` the `places` it formats), as ump's checkpoint names them;
+meshi adds each disk's key and model from the decision's disk with an
+identity in common, or the only one of the same size and use. Its `run`
+is how far an install that keeps the data came, where it wrote and did
+not go through.
+`status.afterwards` is the look after an install (`operationID`, `at`,
 `result` `Passed`, `Failed` or `NotLooked`, and what is `missing`)
 ([OS installs](#os-installs)).
 
@@ -740,7 +743,8 @@ what it mounted after its time ran out.
 - **What reads it.** People, and the decision about the disks
   (docs/hosts.md, "What happens to a server's disks"): the host's
   condition `DisksFree` is judged from the survey and the decision, and
-  a host whose acquisition set the gate is Pending while it is not True.
+  a host whose acquisition set the gate, or an install that kept its
+  data, is Pending while it is not True.
 
 ### Acquisition
 
@@ -974,7 +978,8 @@ word it was loaded with), `DetachedOnly` (the installer runs detached,
 which the image's runner allows), and the waits. Every step loads the
 key and resolves the profile again; a key or a profile that changed
 midway fails the step. `internal/controller/install.go` has the steps,
-`install_disks.go` the looks and the decision.
+`install_disks.go` the looks and the decision, `install_keep.go` what is
+otherwise [where the data is kept](#installs-that-keep-the-data).
 
 | Step | Limit of a run | After a restart of meshi |
 |---|---|---|
@@ -1036,9 +1041,15 @@ where ump's checkpoint was (`leftFrom`), which it moves to its end.
 **After a half-written install.** `check` marks the record `earlier`
 where the `MeshiHostDisks` has `status.written` of another operation
 whose entry in `status.installs` did not succeed. Such an install never runs `boot-back`, also where it writes nothing,
-and its message adds the same note. `take-decision` records the earlier
-`usedBy` and `status.written` before it marks the decision, and
-`restore-hold` puts them back, with the earlier install's hold. The
+and its message adds the same note. The one exception is an install that
+keeps the data, after one that wrote its system completely (`prev`): that
+system is not half-written, so where the install shut it down and did not
+see the server in the rescue system since, `boot-back` starts it again
+(`shutWritten`), also after a reset that the provider did not answer, and
+the message adds no such note. Once it was in the rescue system such an
+install leaves the server there, and says that. `take-decision` records
+the earlier `usedBy` and `status.written` before it marks the decision,
+and `restore-hold` puts them back, with the earlier install's hold. The
 check that refuses `acquire-rescue` (`HalfWritten`: held for an install
 whose entry did not succeed) is the API's and the host controller's.
 An install that succeeded half-wrote nothing: where it was cancelled or
@@ -1070,6 +1081,172 @@ request. While the storage cannot be read, a profile counts as
 installable. The API's `checkInstall` adds what depends on the host: the
 account lists it, it is not `Pending` for another reason than its disks,
 the architecture, and the decision rules.
+
+### Installs that keep the data
+
+A decision with ump's way `keep` replaces the system in its partitions
+([hosts](hosts.md#keeping-the-data)). The table of the actions is the
+same; the step's code has a longer limit of its own for such an
+operation (`stepCode.limit`): 18 minutes for `enter-provider-rescue`,
+where the shutdown takes up to 7, 6 for `check-disks` and 8 for
+`run-installer`, which ask the installer for its plan. A run holds one
+of the `--max-concurrent-operations` workers for as long as it takes.
+While no reset went out, `enter-provider-rescue` goes on for 20 minutes
+from its first run (`keepWindow`), so that a way to the server that is
+gone for a while does not end the install; from the reset on, the 15
+minutes of the table count.
+
+**Down before the reset.** The volumes that stay are mounted while the
+old system runs. ump's `EnterProviderRescue` logs in as `RunningUser`,
+records that it is about to shut the system down, halts it and waits
+until it is down (`Waits.Shutdown`, 5 minutes) and nothing has answered
+for 2 minutes more (`Waits.Quiet`); only then the provider resets. `look`
+therefore must succeed: without a login that can halt the system the install ends
+there. The record notes when the shutdown went out (`shutAt`), and the
+cleanup follows it. A system that did not go down is not reset, and ump
+takes the shutdown back in its record; the message says that it may
+still go down (`keepNote`). One that went down without a reset, because
+the install was cancelled then, is started again by `boot-back`
+(`startAgain`): switched on where the provider says that it is off, reset
+where it took the shutdown and nothing answers for the same 2 minutes.
+Somebody may have started it meanwhile into the rescue system that was
+armed for it.
+`boot-back` knows that system by the host keys that the provider reported
+as it armed it (`answers`), and the way back is then the usual one, a
+reset out of the rescue system. Hetzner Robot reports them. Hetzner Cloud
+does not, and an unknown key proves nothing: the old system may hang with
+its volumes mounted while something else answers on port 22, or somebody
+rebuilt the server. So `boot-back` leaves such a server, whatever the
+account's `passwordToNewHostKey` says, and the message says so. It also
+leaves one of which nobody can say whether it runs, after its limit.
+After a restart of meshi in the shutdown
+the step goes on by ump's checkpoint, which never sends a reset to a
+system that it did not see go down. A meshi that comes back only once
+nothing answers has not seen it: the install ends, the server stays
+halted, and the message says that it may be shut down.
+
+**Silence is all that shows from outside.** A halted server has its power
+on, and the network may go while services still stop and the volumes are
+still mounted. So the silence that counts as down (`downQuiet`) is longer
+than the 90 seconds that systemd gives a service to stop. A system that
+gives one more time, and whose network goes first, may still be cut off,
+and nothing shows it. The two other ways, `erase` and `disks`, shut
+nothing down and do not wait for this.
+
+**A server that somebody started meanwhile.** Once the reset into the
+rescue system went out, the way back is that of `acquire-rescue`, but the
+server may have been started from its disks since, with the volumes that
+stay mounted. `boot-back` is more careful then (`rescueTrip.keep`):
+
+- It counts the 5 minutes of silence from the first look without an
+  answer, not from that reset, and begins again after each answer. A
+  refused connection is an answer: a kernel runs there. So does a gap: two
+  looks more than 45 seconds apart say nothing of the time between them,
+  in which meshi may have been away (`stretch`).
+- It takes an unknown host key for a rescue system only with proof
+  (`stranger`): the provider reported the key, or meshi has not seen the
+  key of the rescue system yet, knows one of the old system that this one
+  is not, and the system lets `root` in with the account's key, which the
+  rescue systems were given. That login runs nothing. The recorded key of
+  a server that was off before is no such key: nobody logged in to it
+  since, and its system may have another one by now.
+- A server that answers for 5 minutes and proves nothing is left, and the
+  message says that it runs a system meshi does not know. One look that
+  fails at the old system's port, while another program answers on port
+  22, is therefore no reason for a reset.
+- A server that was off before has its power cut only where a look right
+  before shows that it is in the rescue system (`switchOffKept`). Any
+  other is asked to shut down. `acquire-rescue` cuts the power 5 minutes
+  later; an install that keeps the data never does. A request that the
+  provider refused goes out again with the cleanup's next try, and one
+  that it did not answer after 5 minutes. So does one that the provider
+  took while nothing answered, where something answers now: a system that
+  boots takes no notice. On Hetzner Cloud that is the way of an install
+  that is cancelled before meshi got into the rescue system. A server that
+  is still on 5 minutes after the provider took it is left on, and the
+  message says so. The record has when the request went out, whether
+  anything answered then and whether the provider took it, so that a
+  restart of meshi changes nothing of this.
+
+The same holds at the other end. Before `reboot` meshi looks at the host
+key on port 22 (`rebootInstalled`): where it is not that of ump's rescue
+system, somebody started the new system already, and the step counts the
+reboot as done. ump's library leaves a server alone too that shows the
+host key of the new system or of the old one, but has the provider reset
+one that does not answer for a minute, and a system may take longer to
+start. One that answers nothing for 5 minutes is reset, as a rescue
+system that hangs.
+
+**What the message says of the server.** An install that keeps the data
+looks at the server once more as it ends, and says what it found
+(`leftAs`, `keepNote`, `leftNote`, `inRescue`): somebody may have started
+it since the shutdown, and a request that the provider did not answer may
+not have gone out. Without that look the record only says what was asked
+for. So the message of an installer that failed says nothing of the server
+itself (`keepFailed`). It says that the old root is gone only where ump's
+checkpoint says that the installer wrote (`Wrote`): the start of the
+installer is recorded before it goes out, and it may never have run.
+Where a person is to cut the power or to reset, the message names the
+same 2 minutes that meshi waits itself (`downText`), and after an install
+that half-wrote the disks it says to cut the power at once of no server
+that was seen to run (`downNote`).
+
+**Which system is shut down.** Another machine that answers at the
+server's address could take the shutdown in its place, and the provider
+would then reset the server while it runs. ump therefore asks meshi about
+the host key before it sends the command (`RunningHostKey`,
+`checkRunning`). meshi takes the keys that it knows of this server
+(`knowServer`): the recorded one, that of the look a moment before, and
+those of the systems that an earlier install started there, which its
+`status.written.run` has. A server of which it knows none is refused, not
+trusted: that is one which was off at the look, and which nobody logged
+in to before, or a rescue system that never answered.
+
+**Three comparisons.** Besides the two looks, `CheckDisks` runs the
+installer with `--plan` and compares what it would format, keep and
+mount with the decision (`Decision.Covers`). `lookKeeper` stores the look
+and the plan in one write, before the step passes or fails. The installer
+writes only for the hash of that plan.
+
+**After a failure while writing**, `leave-rescue` keeps ump's checkpoint
+in `status.written.run`, with the hash of what was to be installed and
+the new system's administrator. What the installer saved of the old
+system may be in the memory of the rescue system alone, so the next
+install with the decision does not take the way of others, which resets
+the server: its `look` asks whether the server still runs that rescue
+system, by the host key in the checkpoint, and goes on at
+`take-decision` from there (`resumed`). Where the server runs something
+else, the install takes the usual way, and ump looks for the old root by
+`status.written.places`. Where the installer then finds no old system
+any more, no install with the decision gets further: the record says
+`lost`, and the messages name the two ways out.
+
+The checkpoint is kept as well where the installer was done and the new
+system was not seen to run (`installerDone`). The next install with the
+decision then finds that system in the old one's place: its `look` logs
+in there as the administrator, with the host key that the installer
+recorded, and ends (`writtenAlready`); where the server does not run it,
+the plan of the installer shows it in the rescue system, and the install
+ends there (`keptDiffer`). Both ask for a new decision, about what is
+there now.
+
+The decision of an install that wrote and did not go through holds until
+one does (`hostdisks.Unfinished`), whatever a look finds and however old
+it is: nobody can make it again, for the old system is gone. Two
+differences end that, the installer's own words that the old system is
+gone or replaced (`overAndDone`). Saved again, the same decision goes on
+as before; the API refuses another one that keeps the data from a look
+older than what was written (`hostdisks.StaleLook`). A decision whose
+install went through says so instead of holding (`installedWith`).
+
+**Not for others.** `hostdisks.KeepsData` says of a decision whether it
+leaves data on a disk that it writes to. `DisksFree` then has the reason
+`KeepsData`, `DisksGated` counts the host as `Pending` without the gate
+too, and `free` is refused, in the API and in the host controller. The
+decision goes with the install, or with the release after one that
+failed; the data does not. So such an install sets the gate at its end
+once it may have written, on a host of any account, and the host waits
+for a person until its disks are freed.
 
 ### OS profiles
 

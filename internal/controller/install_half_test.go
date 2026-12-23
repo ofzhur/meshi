@@ -5,6 +5,7 @@
 package controller
 
 import (
+	"encoding/json"
 	"reflect"
 	"slices"
 	"strings"
@@ -46,7 +47,8 @@ func (s *testSuite) halfWritten(t *testing.T, typ v1alpha1.ProviderType) (*rescu
 
 // expectHalfKept checks that the host is as the half-written install left
 // it: held for that install, its decision and what it wrote to (written)
-// as they were.
+// as they were. Its run may name the host keys of the rescue systems that a
+// later install left the server in.
 func (d *rescueHost) expectHalfKept(h *v1alpha1.MeshiHost, first v1alpha1.OperationRequest, written *v1alpha1.DisksWritten) {
 	d.t.Helper()
 	if hold := h.Spec.Hold; hold == nil || hold.Reason != v1alpha1.HoldInstall || hold.OperationID != first.ID || h.Status.Phase != v1alpha1.HostHeld {
@@ -58,6 +60,13 @@ func (d *rescueHost) expectHalfKept(h *v1alpha1.MeshiHost, first v1alpha1.Operat
 	kept := d.s.hostDisks(d.t, d.key)
 	if kept.Spec.Decision == nil || kept.Spec.Decision.UsedBy != first.ID {
 		d.t.Errorf("the decision %+v", kept.Spec.Decision)
+	}
+	if w := kept.Status.Written; w != nil && written != nil {
+		run, _ := readSavedRun(w.Run)
+		run.Keys = nil
+		if raw, err := json.Marshal(run); err == nil && w.Run != "" {
+			w.Run = string(raw)
+		}
 	}
 	if !reflect.DeepEqual(kept.Status.Written, written) {
 		d.t.Errorf("written %+v, want %+v", kept.Status.Written, written)

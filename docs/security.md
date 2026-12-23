@@ -812,8 +812,8 @@ such:
 | A user who may | can |
 |---|---|
 | `get`, `list` `meshihosts`, `meshiaccounts` | read the inventory and the accounts' settings (not their credentials) |
-| `get`, `list` `meshihostdisks` | read what is on the servers' disks: volumes, labels, mount points, systems, sizes; after an `inspect` with `folders`, also the names of the 64 largest folders on each system's root, home folders and so user names among them, which the API shows only to people with `hosts.install` |
-| `patch` `meshihostdisks/status` | change what the host page and the API show of a server's disks, until the next look, and so what a decision is made from: a forged look can make a server's disks look empty, and the server free to be erased; set `status.written`: where the decision is marked as used by an install that ended (one that may have half-written the disks), the next install with that decision counts the disks and partition tables named there as that install's leftovers, and does not compare them with the decision before its first write |
+| `get`, `list` `meshihostdisks` | read what is on the servers' disks: volumes, labels, mount points, systems, sizes; the installer's plan of an install that keeps the data (`status.lastCheck.plan`), with folders of the old system and their sizes; after an `inspect` with `folders`, also the names of the 64 largest folders on each system's root, home folders and so user names among them, which the API shows only to people with `hosts.install` |
+| `patch` `meshihostdisks/status` | change what the host page and the API show of a server's disks, until the next look, and so what a decision is made from: a forged look can make a server's disks look empty, and the server free to be erased; set `status.written`: where the decision is marked as used by an install that ended (one that may have half-written the disks), the next install with that decision counts the disks and partition tables named there as that install's leftovers, and does not compare them with the decision before its first write; set `status.written.run` (ump's checkpoint of that install, with the host key of its rescue system): the next install with that decision that keeps the data goes on in the system that shows that key at the server's address, without a look, a shutdown, a restart or a new rescue image before it, and otherwise takes the keys named there for the server's own when it shuts the server down, and the administrator named there for the one to log in as |
 | `create`, `patch`, `update` `meshihostdisks` | write or remove the decision about a server's disks (`spec.decision`), and with `create` write one for a host that has no `MeshiHostDisks` yet: allow the loss of anything on it, for others too (`free`), without the typed name the API asks for and without a trace in meshi's audit log. The next install on that server writes by it |
 | `get`, `list` `meshiosprofiles` | read the OS profiles of your own whole, their scripts included |
 | `patch`, `update` `meshihosts` | request any operation by annotating a host, power operations on claimed hosts included (with `force`), `set-rdns`, `acquire-rescue` and `install` (not on a claimed host, nor on a server left alone while its hold is there), past meshi's own permissions and without the host's name to confirm, an install too within what the decision about the disks allows; hold and release a host, whoever held it, by annotation or, without a trace in meshi's audit log, in its `spec.hold`; archive a host, which takes it out of the counts and out of its account's ownership |
@@ -1426,11 +1426,15 @@ of what is lost that a client sends is refused as an unknown field. A
 decision that frees the server for others where something known is
 lost, and any decision without a look that frees the server or allows
 whatever is on it, needs the host's object name typed (`confirm`). A
-decision is refused on a claimed or archived host, on a server somebody
-left alone, and while an operation other than an install is under way.
-Once an install took the
-decision (`usedBy`), the API neither changes it nor takes it back until
-the install ended. A plan takes at most 5 seconds, and a replica
+decision that leaves data on a disk it writes to, as [keeping the
+data](hosts.md#keeping-the-data) does, frees no server: the API refuses
+`free` for it, and `disks=free` of a release while there is one, which
+the host controller refuses too. The host is `Pending` until that
+decision is taken back, so that no cluster claims it. A decision is
+refused on a claimed or archived host, on a server somebody left alone,
+and while an operation other than an install is under way. Once an
+install took the decision (`usedBy`), the API neither changes it nor
+takes it back until the install ended. A plan takes at most 5 seconds, and a replica
 makes at most 4 at a time; a wish has at most 32 KiB, a decision 64 KiB,
 a note 256 bytes.
 
@@ -1549,9 +1553,33 @@ meshi's safety rails:
   server in ump's rescue system and the host held: meshi never starts a
   server from disks it may have written half
   ([installing an operating system](hosts.md#installing-an-operating-system)).
-  It loads ump's rescue image of `--ump-rescue-version` only, and a
-  rescue system that does not prove its host key, or whose installer
-  cannot run detached, is refused before anything is written.
+  Where the decision [keeps the data](hosts.md#keeping-the-data), the
+  installer first says what it would write (`install.sh --plan`, which
+  writes nothing), and that is compared with the decision as well.
+  An `install` loads ump's rescue image of `--ump-rescue-version` only,
+  and a rescue system that does not prove its host key, or whose
+  installer cannot run detached, is refused before anything is written.
+- **Shut down, not reset, where data stays.** An `install` that keeps the
+  data logs in to the running system with the account's key, as `root` or
+  through `sudo -n`, and shuts it down (`systemctl halt`) before the
+  provider resets the server. It does so only on a system that shows a
+  host key meshi has recorded for the server, or the key of a system that
+  an earlier install started there, so that another machine at the same
+  address does not take the shutdown in its place; a server of which meshi
+  knows no key is refused. A system that is not down after 5 minutes, or
+  that lets nobody in, is not reset: the install ends with nothing
+  written. It counts as down once nothing has answered for 2 minutes; a
+  service that takes longer to stop [may still be cut
+  off](hosts.md#how-it-runs). Nor is a server reset, after a cancel
+  during the shutdown, that shows a host key which neither meshi knows
+  nor the ISP reported for its rescue system, also with the account's
+  `passwordToNewHostKey` on. After a cancel later on, meshi may log in as
+  `root`, with the account's key and never a password, to a system on
+  port 22 whose host key it does not know: a rescue system was given that
+  key and lets it in. It runs nothing there. A system that does not let
+  it in is not reset. A server that was off before the install has its
+  power cut only while it shows that it is in the rescue system; else it
+  is asked to shut down.
 - **No second reboot.** An operation that meshi was running when it
   stopped runs again under the next leader only if its action is on a
   list of those that do no harm the second time: `refresh`, `inspect`,

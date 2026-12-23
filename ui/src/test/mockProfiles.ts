@@ -18,6 +18,20 @@ export interface MockProfiles {
   unreadable: Record<string, string>;
 }
 
+/** As ump: which systems cannot take an old one's place while the data stays, by the beginning of the os. */
+const NO_KEEP: [string, string][] = [
+  ['archlinux', 'Arch Linux'],
+  ['cachyos', 'CachyOS'],
+  ['freebsd', 'FreeBSD'],
+  ['nixos', 'NixOS'],
+  ['talos', 'Talos'],
+];
+
+const keepReason = (os: string) => {
+  const name = NO_KEEP.find(([start]) => os.startsWith(start))?.[1];
+  return name ? `${name} cannot be put into existing partitions yet: choose disk by disk` : '';
+};
+
 const published = (name: string, offered: boolean, extra: Partial<PublishedProfile> = {}): PublishedProfile => ({
   source: 'published',
   name,
@@ -29,6 +43,7 @@ const published = (name: string, offered: boolean, extra: Partial<PublishedProfi
   problem: '',
   installable: true,
   reason: '',
+  keepReason: keepReason(name),
   ...extra,
 });
 
@@ -79,6 +94,7 @@ const own = (namespace: string, name: string, valid: OSProfile['valid'], extra: 
   // As the API: one that ump does not take cannot be installed.
   installable: valid.status === 'True',
   reason: valid.status === 'True' ? '' : valid.message,
+  keepReason: keepReason(extra.os ?? 'debian-13'),
   ...extra,
 });
 
@@ -149,9 +165,9 @@ function verdict(yaml: string): OSProfile['valid'] {
 }
 
 /** As the API: whether meshi installs a profile, from its YAML, whatever its check found. */
-function installability(yaml: string): Pick<OSProfile, 'installable' | 'reason'> {
+function installability(yaml: string): Pick<OSProfile, 'installable' | 'reason' | 'keepReason'> {
   const v = verdict(yaml);
-  return v.status === 'True' ? { installable: true, reason: '' } : { installable: false, reason: v.message };
+  return { installable: v.status === 'True', reason: v.status === 'True' ? '' : v.message, keepReason: keepReason(field(yaml, 'os')) };
 }
 
 /** The problem of a profile the API refuses, as "field: problem"; null for none. */

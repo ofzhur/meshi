@@ -26,6 +26,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
@@ -408,6 +409,99 @@ func TestDecisionGate(t *testing.T) {
 	d.reconcile()
 	if n := len(d.audit.Named(audit.DisksDecisionRemoved)); n != 1 {
 		t.Errorf("%d decisions taken back", n)
+	}
+}
+
+// TestDecisionKeepsData: a host whose data a person decided to keep is not
+// for others, with the gate or without it, also once the decision ran out,
+// and where somebody wrote free beside it: it is Pending, and a release does
+// not free its disks. Taking the decision back ends that.
+func TestDecisionKeepsData(t *testing.T) {
+	s := needSuite(t)
+	for _, gated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("gate %v", gated), func(t *testing.T) {
+			d := s.lookHost(t)
+			d.look(inspecttest.DisksOldSystem)
+			if gated {
+				d.gate()
+			}
+			dec := d.decide(umpdisks.Wish{Way: umpdisks.WayKeep}, true)
+			d.reconcile()
+			h := d.host()
+			expectFree(t, h, metav1.ConditionFalse, v1alpha1.DisksFreeKeepsData, "its data is to be kept: it can be installed, not claimed", v1alpha1.DecisionDecided)
+			if h.Status.Phase != v1alpha1.HostPending || h.Status.Disks.Way != v1alpha1.DisksWayKeep || h.Status.Disks.Gate != gated {
+				t.Errorf("phase %s, %+v", h.Status.Phase, h.Status.Disks)
+			}
+
+			d.ask(v1alpha1.ActionHold, nil)
+			d.reconcile()
+			req := d.ask(v1alpha1.ActionRelease, map[string]string{v1alpha1.ParamDisks: v1alpha1.ReleaseFree})
+			d.reconcile()
+			h = d.host()
+			if op := h.Status.LastOperation; op.ID != req.ID || op.State != v1alpha1.OperationFailed || !strings.Contains(op.Message, "a server whose data is kept is not for others") {
+				t.Errorf("released: %+v", op)
+			}
+			if kept := s.hostDisks(t, d.key); kept.Spec.Decision == nil || kept.Spec.Decision.Hash != dec.Hash || h.Spec.Hold == nil {
+				t.Errorf("decision %+v, hold %+v", kept.Spec.Decision, h.Spec.Hold)
+			}
+			d.s.changeHost(t, d.key.Namespace, d.key.Name, func(h *v1alpha1.MeshiHost) { h.Spec.Hold = nil })
+
+			expired := *dec
+			expired.Expires = &metav1.Time{Time: d.clock.Now().Add(-time.Minute)}
+			d.writeDecision(&expired)
+			d.reconcile()
+			h = d.host()
+			expectFree(t, h, metav1.ConditionFalse, v1alpha1.DisksFreeRunOut, "the decision is older than 30 days", v1alpha1.DecisionRunOut)
+			if h.Status.Phase != v1alpha1.HostPending {
+				t.Errorf("run out: phase %s", h.Status.Phase)
+			}
+
+			d.writeDecision(nil)
+			d.reconcile()
+			want := v1alpha1.HostAvailable
+			if gated {
+				want = v1alpha1.HostPending
+			}
+			if h = d.host(); h.Status.Phase != want {
+				t.Errorf("taken back: phase %s, want %s", h.Status.Phase, want)
+			}
+		})
+	}
+}
+
+// TestReleaseFreeKeptMeanwhile: a person decides to keep the server's data
+// while a release with disks=free is about to write its own decision. The
+// person's stays, and the release ends as it does where that decision was
+// there before.
+func TestReleaseFreeKeptMeanwhile(t *testing.T) {
+	s := needSuite(t)
+	d := s.lookHost(t)
+	d.look(inspecttest.DisksOldSystem)
+	d.gate()
+	d.ask(v1alpha1.ActionHold, nil)
+	d.reconcile()
+	keep := d.decide(umpdisks.Wish{Way: umpdisks.WayKeep}, false)
+	d.writeDecision(nil)
+	d.reconcile()
+	meanwhile := false
+	d.c = interceptor.NewClient(d.c.(client.WithWatch), interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if o, ok := obj.(*v1alpha1.MeshiHostDisks); ok && o.Spec.Decision != nil && !meanwhile {
+				meanwhile = true
+				d.writeDecision(keep)
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	})
+	d.restart()
+	req := d.ask(v1alpha1.ActionRelease, map[string]string{v1alpha1.ParamDisks: v1alpha1.ReleaseFree})
+	d.reconcile()
+	h := d.host()
+	if op := h.Status.LastOperation; !meanwhile || op.ID != req.ID || op.State != v1alpha1.OperationFailed || !strings.Contains(op.Message, "a server whose data is kept is not for others") {
+		t.Errorf("decided meanwhile: %v; %+v", meanwhile, op)
+	}
+	if kept := s.hostDisks(t, d.key); kept.Spec.Decision == nil || kept.Spec.Decision.Hash != keep.Hash || kept.Spec.Decision.Free || h.Spec.Hold == nil || h.Status.Phase == v1alpha1.HostAvailable {
+		t.Errorf("decision %+v, hold %+v, %s", kept.Spec.Decision, h.Spec.Hold, h.Status.Phase)
 	}
 }
 

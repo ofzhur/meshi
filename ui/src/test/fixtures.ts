@@ -19,6 +19,7 @@ import type {
   ProviderType,
 } from '../api/types';
 import disksData from './recordings/disks-data.json';
+import disksKeep from './recordings/disks-keep.json';
 import disksEmpty from './recordings/disks-empty.json';
 import disksMixed from './recordings/disks-mixed.json';
 import disksOldSystem from './recordings/disks-old-system.json';
@@ -159,6 +160,8 @@ export function installEntry(i: Partial<HostInstall> = {}): HostInstall {
     message: 'Debian 13 is installed as web-01.example.com. Held until someone releases it',
     way: 'erase',
     decision: 'a'.repeat(64),
+    kept: 0,
+    keptRoot: '',
     ...i,
   };
 }
@@ -171,12 +174,13 @@ export interface Looked {
 
 /**
  * What the API answers for recorded servers (the recordings of the same
- * names in internal/inspect/inspecttest): one with data, one with an old
- * system only, one whose disks look empty and one with a bit of
- * everything. The look was at 2026-12-12T09:48:00Z.
+ * names in internal/inspect/inspecttest): one with data that only a
+ * decision disk by disk keeps, one with data that stays when its system is
+ * replaced (keep), one with an old system only, one whose disks look empty
+ * and one with a bit of everything. The look was at 2026-12-12T09:48:00Z.
  */
-export function looked(server: 'data' | 'old-system' | 'empty' | 'mixed'): Looked {
-  const answers = { data: disksData, 'old-system': disksOldSystem, empty: disksEmpty, mixed: disksMixed };
+export function looked(server: 'data' | 'keep' | 'old-system' | 'empty' | 'mixed'): Looked {
+  const answers = { data: disksData, keep: disksKeep, 'old-system': disksOldSystem, empty: disksEmpty, mixed: disksMixed };
   const recorded = structuredClone(answers[server]) as unknown as {
     summary: Omit<DisksSummary, keyof typeof NO_DECISION>;
     answer: Omit<HostDisks, 'decision' | 'lastCheck' | 'condition'>;

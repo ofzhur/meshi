@@ -51,7 +51,7 @@ type DisksSummary struct {
 	// Decision is where the decision about the disks is: None, Decided,
 	// Free, Changed or RunOut, as the host controller wrote it.
 	Decision string `json:"decision"`
-	// Way is the decision's way (erase, disks), By who made it and
+	// Way is the decision's way (erase, disks, keep), By who made it and
 	// DecidedAt when; empty without one.
 	Way       string     `json:"way"`
 	By        string     `json:"by"`

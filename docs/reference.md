@@ -562,7 +562,9 @@ It is meshi's record, not a credential.
 | `admin` | string | at most 64 characters | The user meshi logs in as on the new system, on port 22 and with the account's key only. Once the newest install has succeeded with one, inspections and acquisitions log in as this user. |
 | `rescueVersion` | string | at most 64 characters | The version of ump's rescue image the install ran in. |
 | `imageVersion` | string | at most 64 characters | The version of the OS image the installer wrote. |
-| `way` | string | at most 32 characters | The way of the decision about the disks: `erase` or `disks`. |
+| `way` | string | at most 32 characters | The way of the decision about the disks: `erase`, `disks` or `keep`. |
+| `kept` | integer (int32) | at least 0 | With the way `keep`, how many volumes and partitions with data the decision left as they are. |
+| `keptRoot` | string | at most 256 characters | Where the old system's files are, where the decision kept them too: the folder `/old-root-20261217-113000`, or the subvolume `NAME-old-DATE` of a btrfs. |
 | `decision` | string | 64 hexadecimal digits | The hash of the decision about the disks. |
 | `by` | string | at most 256 characters | Who asked for the install. |
 | `startedAt` | time | | When the installer was started. |
@@ -715,10 +717,10 @@ controller the second.
 | `shape` | string | 16 hexadecimal digits | The same for servers whose disks look alike. |
 | `reason` | string | at most 256 characters | Why the last look failed; empty when it did not. The other fields are then of the look before, if there was one. |
 | `decision` | string | `None`, `Decided`, `Free`, `Changed` or `RunOut` | Where the decision is: none, or one that cannot be read; one that holds; one that holds and lets others use the server; one that a later look does not match; one that ran out. Empty counts as `None`. |
-| `way` | string | at most 32 characters | The decision's way, as ump names it: `erase` or `disks`. |
+| `way` | string | at most 32 characters | The decision's way, as ump names it: `erase`, `disks` or `keep`. With `keep` the host is `Pending` until the decision is taken back, with the `gate` or without it. |
 | `by` | string | at most 256 characters | Who decided. |
 | `decidedAt` | time | | When. |
-| `gate` | boolean | | The host is `Pending` while condition `DisksFree` is not `True`. An acquisition whose look went through sets it when it ends well on a host of an account with acquisition; nothing unsets it. Never set by an `inspect`, by an `acquire` of a host that is acquired or accepted already, for grandfathered hosts, or for hosts acquired before meshi had decisions. |
+| `gate` | boolean | | The host is `Pending` while condition `DisksFree` is not `True`. An acquisition whose look went through sets it when it ends well on a host of an account with acquisition, and so does an install with the way `keep`, on any host, once it may have written; nothing unsets it. Never set by an `inspect`, by an `acquire` of a host that is acquired or accepted already, for grandfathered hosts, or for hosts acquired before meshi had decisions. |
 
 ### DetailSection
 
@@ -849,7 +851,8 @@ what to do.
 | `DisksFree` | `True` | `Freed` | a person decided that the disks may be erased, by others too: `anna said on 17 Dec that its disks may be erased` |
 | `DisksFree` | `False` | `Undecided` | there is something on the disks and nobody decided (`there is something on its disks: decide what happens to it`), or the decision cannot be read, with why |
 | `DisksFree` | `False` | `Decided` | a person decided for an installation of their own: `decided by anna: ready to install` |
-| `DisksFree` | `False` | `Changed` | a look since the decision found something it does not cover: `the disks changed since anna decided: data/mail (40 GB) is new` |
+| `DisksFree` | `False` | `KeepsData` | a person decided for an installation of their own that keeps data on a disk it writes to ([keeping the data](hosts.md#keeping-the-data)): `its data is to be kept: it can be installed, not claimed` |
+| `DisksFree` | `False` | `Changed` | a look since the decision found something it does not cover: `the disks changed since anna decided: data/mail (40 GB) is new`; or an install with the decision, which keeps the data, went through: `ax41-05 was installed with this decision already: look at it and decide again` |
 | `DisksFree` | `False` | `RunOut` | the decision loses something known and is older than 30 days: `the decision is older than 30 days` |
 | `DisksFree` | `Unknown` | `NotLooked` | meshi has not read the disks: `meshi has not read its disks` |
 
@@ -874,7 +877,7 @@ that applies:
 | `Claimed` | `spec.consumerRef` is set |
 | `Held` | `spec.hold` is set |
 | `Maintenance` | `spec.maintenance` is `true` |
-| `Pending` | `status.detailsUpdated` is unset: the details were never read; or condition `Acquired` is `False`; or `status.disks.gate` is set and condition `DisksFree` is not `True` |
+| `Pending` | `status.detailsUpdated` is unset: the details were never read; or condition `Acquired` is `False`; or condition `DisksFree` is not `True` and `status.disks.gate` is set, or the decision keeps the server's data (`status.disks.way` is `keep`, or the reason is `KeepsData`) |
 | `Available` | otherwise |
 
 meshi writes it whenever it updates the host's status and whenever the
@@ -988,7 +991,7 @@ loss of anything ([security](security.md#deciding-about-the-disks)).
 | `text` | string | required; 1 to 65536 characters | ump's decision as JSON (`pkg/disks`' `Decision`); its fields are ump's. One meshi cannot read counts as none. |
 | `hash` | string | required; 64 hexadecimal digits | ump's hash of the decision: the API takes one only when it is the one the person saw. |
 | `survey` | string | 64 hexadecimal digits | The hash of the survey it was made from; absent for a decision without a look. |
-| `free` | boolean | | Others, and later clusters, may use the server without another question: condition `DisksFree` is `True` while the decision holds. |
+| `free` | boolean | | Others, and later clusters, may use the server without another question: condition `DisksFree` is `True` while the decision holds. The API refuses it for a decision that leaves data on a disk it writes to. |
 | `source` | string | required; `Person`, `Same`, `Policy` or `Release` | Who or what decided: a person; a person, the same as for another server (`like`); the account's rule (`policy`); a release with `disks` `free`. meshi writes `Person` and `Release` today. |
 | `like` | string | at most 253 characters; only with `Same` | The host whose decision this one is the same as. |
 | `policy` | string | at most 64 characters; only with `Policy` | The id of the account's rule that decided. |
@@ -1028,6 +1031,7 @@ loss of anything ([security](security.md#deciding-about-the-disks)).
 | `decision` | string | 64 hexadecimal digits | The hash of the decision that was checked; absent when the look was compared with the one before it. |
 | `survey` | string | 64 hexadecimal digits | The hash of the look's survey. |
 | `differences` | list of strings | at most 32, of at most 256 characters | What the decision does not cover, in ump's words (`data/mail (40 GB) is new. It would be lost`). |
+| `plan` | string | at most 131072 characters | With the way `keep`, what ump's installer said it would write, as JSON: what it formats, what stays, and where that is mounted. Its fields are ump's; it names folders of the old system. The API shows it only to people with `hosts.install`. |
 
 #### DisksWritten
 
@@ -1037,6 +1041,8 @@ loss of anything ([security](security.md#deciding-about-the-disks)).
 | `at` | time | required | When it took the decision. |
 | `disks` | list of [WrittenDisk](#writtendisk) | required; at most 64 | The disks it writes to. |
 | `tables` | list of strings | at most 64, of at most 36 characters | The GUIDs of the partition tables it makes. |
+| `places` | list of objects | at most 256 | With the way `keep`, the partitions and volumes it formats, by their identities (`kind` and `value`, as for a disk): a retry knows the old root by them once it is formatted. |
+| `run` | string | at most 16384 characters | With the way `keep`, how far the install came that wrote and did not go through, as JSON: ump's checkpoint (`rescue`), the hash of what was to be installed (`spec`), the new system's administrator (`admin`) and the fingerprints of the rescue systems that later attempts left the server in (`keys`). A retry goes on from it while the server still runs the same rescue system, and knows the server by its host keys. It holds no secret. |
 
 #### WrittenDisk
 
@@ -1055,7 +1061,7 @@ loss of anything ([security](security.md#deciding-about-the-disks)).
 |---|---|---|---|
 | `operationID` | string | required; at most 64 characters | The install. |
 | `at` | time | required | When. |
-| `result` | string | required; `Passed`, `Failed` or `NotLooked` | Everything that was to stay is there; something is not there, or not mounted; nobody could look. |
+| `result` | string | required; `Passed`, `Failed` or `NotLooked` | Everything that was to stay is there, and with the way `keep` mounted where the decision says; something is not there, or not mounted; nobody could look. |
 | `missing` | list of strings | at most 32, of at most 256 characters | What was to stay and is not there, in ump's words. |
 
 ### MeshiHostDisks printer columns
@@ -2332,7 +2338,7 @@ own.
 | `meshi_auth_provider_ready` | gauge | `provider` | 1 when an identity provider is ready, 0 while its button shows Unavailable |
 | `meshi_auth_provider_client_secret_expiry_timestamp_seconds` | gauge | `provider` | when the client secret expires (`clientSecretExpires`, the end of that day in UTC); absent when not set |
 | `meshi_hosts_disks` | gauge | `word` (`has-data`, `cannot-tell`, `old-system`, `blank`, `not-looked`) | hosts, not archived, by what is on their disks; counted from the cache when Prometheus asks |
-| `meshi_hosts_disks_free` | gauge | `reason` (`Blank`, `Freed`, `Undecided`, `Decided`, `Changed`, `RunOut`, `NotLooked`) | hosts, not archived, by the reason of their condition `DisksFree`; `Undecided`, `Changed` and `RunOut` wait for a person |
+| `meshi_hosts_disks_free` | gauge | `reason` (`Blank`, `Freed`, `Undecided`, `Decided`, `KeepsData`, `Changed`, `RunOut`, `NotLooked`) | hosts, not archived, by the reason of their condition `DisksFree`; `Undecided`, `Changed` and `RunOut` wait for a person |
 
 With `--database` there are these too:
 

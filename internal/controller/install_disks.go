@@ -43,6 +43,12 @@ type diskUse struct {
 	// half is what an earlier install with the decision wrote, where it
 	// may have written; nil for none.
 	half *umpdisks.Written
+	// run is how far that install came (status.written.run), for one that
+	// goes on in its rescue system; "" for none.
+	run string
+	// left is the run of the last install that wrote and did not go through,
+	// whatever decision it had: what it left the server running.
+	left string
 	// made says that check made the decision: the server looks empty, and
 	// nobody decided about it.
 	made bool
@@ -65,7 +71,7 @@ func (r *HostReconciler) decisionForInstall(ctx context.Context, s *stepRun) (*d
 	}
 	use, err := r.decisionFound(h, d, s, now)
 	if w := writtenBy(d); use != nil && w != "" && w != cutBytes(s.id, 64) && !installSucceeded(h, w) {
-		use.earlier = true
+		use.earlier, use.left = true, d.Status.Written.Run
 	}
 	return use, err
 }
@@ -86,9 +92,8 @@ func writtenBy(d *v1alpha1.MeshiHostDisks) string {
 // cancelled there, or the writes failed), what it left counts as
 // nothing's.
 func installSucceeded(h *v1alpha1.MeshiHost, id string) bool {
-	return slices.ContainsFunc(h.Status.Installs, func(in v1alpha1.HostInstall) bool {
-		return in.OperationID == id && in.State == v1alpha1.InstallSucceeded
-	})
+	in := v1alpha1.InstallOf(h, id)
+	return in != nil && in.State == v1alpha1.InstallSucceeded
 }
 
 // decisionFound is decisionForInstall's decision, of the MeshiHostDisks
@@ -163,7 +168,9 @@ func (r *HostReconciler) makeDecision(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHo
 // operation may use it now. One that an install which ended used counts
 // again, and what that install wrote (status.written) is its half, unless
 // that install went through: its new system is on the disks then, which
-// is compared with the decision as anything else is.
+// is compared with the decision as anything else is. A decision of the way
+// keep is refused then, and counts until then whatever a look found
+// (hostdisks.Free).
 func useDecision(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, id string, now time.Time) (*diskUse, error) {
 	kept := d.Spec.Decision
 	dec, err := hostdisks.ReadDecision(kept)
@@ -178,8 +185,9 @@ func useDecision(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, id string, n
 		return nil, fmt.Errorf("the decision about the disks of %s is used by operation %s, which runs", v1alpha1.Title(h), used)
 	}
 	use := &diskUse{kept: kept, decision: dec}
-	if w := d.Status.Written; w != nil && w.OperationID != id && w.OperationID == kept.UsedBy && !installSucceeded(h, w.OperationID) {
-		use.half = writtenOf(w)
+	if w := d.Status.Written; w != nil && w.OperationID != id &&
+		(w.OperationID == kept.UsedBy && !installSucceeded(h, w.OperationID) || hostdisks.Unfinished(h, d) != nil) {
+		use.half, use.run = writtenOf(w), w.Run
 	}
 	return use, nil
 }
@@ -238,7 +246,7 @@ func (r *HostReconciler) installDecision(ctx context.Context, s *stepRun, rec *i
 		return nil, fmt.Errorf("%w: nothing was written", err)
 	}
 	if !rec.Half {
-		use.half = nil
+		use.half, use.run = nil, ""
 	}
 	return use, nil
 }
@@ -258,7 +266,12 @@ func (r *HostReconciler) takenDecision(ctx context.Context, s *stepRun, rec *ins
 	if err != nil {
 		return nil, fmt.Errorf("the decision about the disks of %s cannot be read: %w", v1alpha1.Title(s.host), err)
 	}
-	return &diskUse{kept: d.Spec.Decision, decision: dec}, nil
+	use := &diskUse{kept: d.Spec.Decision, decision: dec}
+	if rec.keeps() && rec.Half && rec.PrevWritten != nil {
+		// the disks are compared again where the installer runs again
+		use.half = writtenOf(rec.PrevWritten)
+	}
+	return use, nil
 }
 
 // changedText says what a comparison with the decision found, in a line:
@@ -288,6 +301,9 @@ func lookBefore(ctx context.Context, s *stepRun) stepOutcome {
 	use, err := r.installDecision(ctx, s, rec)
 	if err != nil {
 		return stepFailed(err)
+	}
+	if rec.keeps() {
+		return run.lookToKeep(ctx, use)
 	}
 	next := func(progress string) stepOutcome {
 		return stepNext(v1alpha1.StepEnterProviderRescue).with(rec.String(), progress)
@@ -359,47 +375,46 @@ func checkDisks(ctx context.Context, s *stepRun) stepOutcome {
 		return stepFailed(err)
 	}
 	in := run.installation(ctx, p)
-	var news *diskNews
-	in.Surveyed = func(survey *umpdisks.Survey) { news = r.keepCheck(ctx, s, survey, use) }
+	keeper := &lookKeeper{run: run, use: use}
+	keeper.into(ctx, in)
 	before := rec.Rescue.Step
 	cp := *rec.Rescue
 	err = install.CheckDisks(ctx, in, &cp)
 	rec.keep(cp)
 	var changed *install.DisksChanged
 	if errors.As(err, &changed) {
-		r.noteNews(ctx, s, news)
+		r.noteNews(ctx, s, keeper.news)
+		if rec.keeps() {
+			return stepFailed(run.keptDiffer(ctx, changed, use))
+		}
 		return stepFailed(&endMessage{err: err, text: fmt.Sprintf("Nothing was written. %s. Since %s decided: %s",
 			unwrittenEnd(s.host, rec), v1alpha1.PersonText(use.kept.By), changedText(hostdisks.Differences(changed.Differences)))})
 	}
-	out = run.after(ctx, v1alpha1.StepCheckDisks, before, err)
-	if news != nil && out.err == nil {
-		now := r.now()
-		out.mutate = func(h *v1alpha1.MeshiHost) { news.apply(h, now) }
-	} else if out.err != nil {
-		r.noteNews(ctx, s, news)
-	}
-	return out
+	return run.withNews(ctx, run.after(ctx, v1alpha1.StepCheckDisks, before, err), keeper.news)
 }
 
 // unwrittenEnd says where the cleanup of an install that wrote nothing
 // leaves the server: as it was before the install, on or off; in ump's
 // rescue system where an earlier install may have half-written its disks,
-// which nothing starts.
+// which nothing starts. One that was off, and whose data is to stay, is left
+// on where its system runs by then (switchOffKept).
 func unwrittenEnd(h *v1alpha1.MeshiHost, rec *installRecord) string {
 	switch {
 	case rec.Earlier:
 		return v1alpha1.Title(h) + " stays in ump's rescue system"
+	case rec.Power == v1alpha1.PowerOff && rec.keeps():
+		return v1alpha1.Title(h) + " was off before, and is switched off again unless its system runs by then"
 	case rec.Power == v1alpha1.PowerOff:
 		return v1alpha1.Title(h) + " is switched off again"
 	}
 	return v1alpha1.Title(h) + " starts its old system again"
 }
 
-// keepCheck keeps a look in ump's rescue system and its comparison with
-// the decision: the survey and status.lastCheck of the host's
-// MeshiHostDisks, in one write. What the host's status is to say of it is
-// returned; nil when it could not be kept.
-func (r *HostReconciler) keepCheck(ctx context.Context, s *stepRun, survey *umpdisks.Survey, use *diskUse) *diskNews {
+// keepCheck keeps a look in ump's rescue system, the installer's plan where
+// there is one, and what the comparison with the decision found: the survey
+// and status.lastCheck of the host's MeshiHostDisks, in one write. What the
+// host's status is to say of it is returned; nil when it could not be kept.
+func (r *HostReconciler) keepCheck(ctx context.Context, s *stepRun, survey *umpdisks.Survey, use *diskUse, found []umpdisks.Difference, plan string) *diskNews {
 	at, opID := r.now(), cutBytes(s.id, maxDisksOperationID)
 	kept, err := hostdisks.Encode(survey, at, opID)
 	if err != nil {
@@ -411,8 +426,8 @@ func (r *HostReconciler) keepCheck(ctx context.Context, s *stepRun, survey *umpd
 		logf.FromContext(ctx).Error(quiet(err), "keeping what is on the disks failed")
 		return nil
 	}
-	diffs := hostdisks.Differences(use.decision.Check(survey, use.half))
-	check := &v1alpha1.DiskCheck{OperationID: opID, At: kept.At, Survey: kept.Hash, Decision: use.kept.Hash, Result: v1alpha1.DiskCheckSame}
+	diffs := hostdisks.Differences(found)
+	check := &v1alpha1.DiskCheck{OperationID: opID, At: kept.At, Survey: kept.Hash, Decision: use.kept.Hash, Result: v1alpha1.DiskCheckSame, Plan: plan}
 	if len(diffs) > 0 {
 		check.Result, check.Differences = v1alpha1.DiskCheckDifferent, diffs
 	}
@@ -505,6 +520,11 @@ func decisionTaken(ctx context.Context, s *stepRun) (stepOutcome, checkVerdict) 
 // to the MeshiHostDisks's status.written.
 func (r *HostReconciler) writeWritten(ctx context.Context, d *v1alpha1.MeshiHostDisks, id string, rec *installRecord) error {
 	w := rec.Rescue.Written()
+	if w == nil && rec.Resumed && rec.PrevWritten != nil {
+		// the installer of the earlier install was done, and only its record
+		// is still to be read
+		w = writtenOf(rec.PrevWritten)
+	}
 	if w == nil {
 		return errors.New("ump's checkpoint does not say which disks the installer writes to")
 	}
@@ -586,6 +606,11 @@ func keptWritten(w *umpdisks.Written, id string, at time.Time) *v1alpha1.DisksWr
 			out.Tables = append(out.Tables, cutBytes(t, 36))
 		}
 	}
+	for _, p := range w.Places {
+		if len(out.Places) < v1alpha1.MaxWrittenPlaces {
+			out.Places = append(out.Places, v1alpha1.DiskIdentity{Kind: cutBytes(p.Kind, 32), Value: cutRunes(p.Value, 256)})
+		}
+	}
 	return out
 }
 
@@ -602,6 +627,9 @@ func writtenOf(w *v1alpha1.DisksWritten) *umpdisks.Written {
 			ref.IDs = append(ref.IDs, umpdisks.Identity{Kind: id.Kind, Value: id.Value})
 		}
 		out.Disks = append(out.Disks, ref)
+	}
+	for _, p := range w.Places {
+		out.Places = append(out.Places, umpdisks.Identity{Kind: p.Kind, Value: p.Value})
 	}
 	return out
 }
@@ -626,6 +654,10 @@ func (r *HostReconciler) untakeDecision(ctx context.Context, h *v1alpha1.MeshiHo
 	err = patchStatus(ctx, r.patcher(), d, func(d *v1alpha1.MeshiHostDisks) {
 		if w := d.Status.Written; w != nil && w.OperationID == cutBytes(id, 64) {
 			d.Status.Written = rec.PrevWritten.DeepCopy()
+		}
+		if w := d.Status.Written; w != nil && rec.keeps() && rec.Earlier {
+			// the server stays in this install's rescue system
+			w.Run = withKeys(w.Run, rec.shownKeys())
 		}
 	})
 	if err != nil {
@@ -713,16 +745,22 @@ func lookAfter(ctx context.Context, s *stepRun) stepOutcome {
 }
 
 // lookInSystem looks at the disks of the new system: as its administrator,
-// on port 22, with the account's key only, to the host key the install
-// pinned.
+// to the host key the install pinned.
 func (run *installRun) lookInSystem(ctx context.Context) *inspect.Look {
-	cp, s := run.rec.Rescue, run.s
-	key := parseHostKey(cp.HostKeys.System)
+	cp := run.rec.Rescue
+	return run.lookIn(ctx, cp.Address, cp.System.Admin, cp.HostKeys.System)
+}
+
+// lookIn looks at the disks in a system that an install wrote: as admin, on
+// port 22, with the account's key only, to the host key that the installer
+// recorded.
+func (run *installRun) lookIn(ctx context.Context, address, admin, hostKey string) *inspect.Look {
+	key := parseHostKey(hostKey)
 	if key == nil {
 		return &inspect.Look{Reason: "ump's checkpoint has no host key of the new system"}
 	}
 	c, err := install.Dial(ctx, install.Target{
-		Address: net.JoinHostPort(cp.Address, "22"), User: cp.System.Admin, Signers: []ssh.Signer{run.signer},
+		Address: net.JoinHostPort(address, "22"), User: admin, Signers: []ssh.Signer{run.signer},
 		HostKeyCallback: func(_ string, _ net.Addr, shown ssh.PublicKey) error {
 			if !sameKey(key, shown) {
 				return errors.New("the server shows another host key than the new system had")
@@ -730,10 +768,10 @@ func (run *installRun) lookInSystem(ctx context.Context) *inspect.Look {
 			return nil
 		},
 		HostKeyAlgorithms: hostKeyAlgorithms(key.Type()),
-		Dial:              s.r.Options.Dial,
+		Dial:              run.s.r.Options.Dial,
 	})
 	if err != nil {
-		return &inspect.Look{Reason: "the new system did not let " + cp.System.Admin + " in"}
+		return &inspect.Look{Reason: "the new system did not let " + admin + " in"}
 	}
 	defer c.Close()
 	lookCtx, cancel := ctx, context.CancelFunc(func() {})
@@ -789,12 +827,15 @@ type newSystem struct {
 	// the host key the installer recorded that a later login meets
 	// (loginHostKey); "" where nothing recorded one.
 	name, admin, imageVersion, hostKey string
+	// keptRoot is the folder the old system's files are in; "" where the
+	// decision did not keep them.
+	keptRoot string
 }
 
 // newSystem is the system the record says was installed, named os where
 // it did not say its name.
 func (rec *installRecord) newSystem(os string) newSystem {
-	sys := newSystem{name: os}
+	sys := newSystem{name: os, keptRoot: rec.KeptRoot}
 	cp := rec.Rescue
 	if cp == nil || cp.System == nil {
 		return sys
@@ -851,6 +892,7 @@ func markInstalled(h *v1alpha1.MeshiHost, id, by string, params map[string]strin
 	if i >= 0 {
 		in := &h.Status.Installs[i]
 		in.System, in.Admin, in.ImageVersion = cutRunes(sys.name, 256), cutBytes(sys.admin, 64), cutBytes(sys.imageVersion, 64)
+		in.KeptRoot = sys.keptRoot
 		in.State, in.FinishedAt, in.Message = v1alpha1.InstallSucceeded, ptrTime(now), cutRunes(msg, 1024)
 	}
 	if h.Status.Inspection == nil {
@@ -884,11 +926,7 @@ func (run *installRun) installed(after *v1alpha1.DisksAfterwards, why string, ne
 	msg := fmt.Sprintf("%s is installed as %s. %s", sys.name, hostname, held)
 	switch after.Result {
 	case v1alpha1.AfterwardsFailed:
-		names := make([]string, 0, len(after.Missing))
-		for _, m := range after.Missing {
-			names = append(names, hostdisks.WhatChanged(m))
-		}
-		msg = "Installed, but not mounted or not there: " + strings.Join(names, "; ")
+		msg = notAsBefore(after.Missing)
 	case v1alpha1.AfterwardsNotLooked:
 		msg = fmt.Sprintf("%s is installed as %s, but nobody could look at its disks afterwards (%s). %s", sys.name, hostname, nonEmpty(why, "the look failed"), held)
 	}
@@ -903,6 +941,24 @@ func (run *installRun) installed(after *v1alpha1.DisksAfterwards, why string, ne
 			noteDisks(h, news.disks, now, nil)
 		}
 	}}
+}
+
+// notAsBefore says what the look after an install found missing: the places
+// where nothing is mounted, each with what is there and unchanged, where
+// that is all; else every one of ump's sentences.
+func notAsBefore(missing []string) string {
+	names, places := make([]string, 0, len(missing)), make([]string, 0, len(missing))
+	for _, m := range missing {
+		what := hostdisks.WhatChanged(m)
+		names = append(names, what)
+		if name, at, ok := strings.Cut(what, " is there and unchanged, but not mounted at "); ok {
+			places = append(places, at+" is not mounted: "+name+" is there and unchanged")
+		}
+	}
+	if len(places) < len(names) {
+		return "Installed, but not mounted or not there: " + strings.Join(names, "; ")
+	}
+	return "Installed, but " + strings.Join(places, "; ")
 }
 
 // spec0 is the OS of the specification, for an install whose new system

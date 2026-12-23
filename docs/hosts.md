@@ -557,11 +557,12 @@ The API refuses a request at once:
 | `409` | `install` where the [decision about the disks](#what-happens-to-a-servers-disks) does not let it: nobody decided about a server with data (`worker-07 has data, and nobody decided what happens to it`), the request names no decision and there is one (`anna decided about worker-07 2 minutes ago: install with that decision`), or another one than there is (`anna decided something else about worker-07 2 minutes ago`), the decision was taken back, it no longer holds (the condition's message, as for `Changed` and `RunOut`), or another install has taken it |
 | `409` | `release` on a host that is not held (`... is not held`, and who released it last) |
 | `409` | `release` with `disks=free` on a host whose disks nobody looked at (`nobody has looked at the disks of worker-07: look at it first, or release it with disks=ask`), or whose disks cannot all be erased |
+| `422` | `release` with `disks=free` on a host whose [data somebody decided to keep](#keeping-the-data) (`a server whose data is kept is not for others: take the decision about the disks of worker-07 back first, or release it with disks=ask`) |
 | `409` | `hold` or `release` while an operation is requested or under way (`an operation is under way on worker-07: cancel it or wait for it`, and which, asked for by whom) |
 | `422` | an action that is not one of the fourteen |
 | `422` | `acquire-rescue` and `install` without the host's name in `confirm` (`confirm: type the host's name to confirm (robot-main-2345678)`), and `release` with `disks=free` without it where something known is lost |
 | `422` | `params` the action does not take: any for an action other than `set-rdns`, `accept`, `hold`, `release`, `inspect` and `install`, or another name than theirs; a `set-rdns` without both `ip` and `name`, an `accept` without a `note`; a `release` whose `disks` is neither `ask` nor `free`, an `inspect` whose `folders` is not `true`; an `install` without `profile` or `hostname`, with a `hostname` that is none, a `profileSource` other than `published` and `own`, or a `decision` that is no hash |
-| `422` | an `install` whose profile cannot be installed on the host: one the storage does not publish, or the namespace does not have, one that does not resolve, one for another architecture than the server's, or one ump's installer does not cover (the profile's reason, as the [list of profiles](profiles.md#whether-a-profile-can-be-installed) shows it) |
+| `422` | an `install` whose profile cannot be installed on the host: one the storage does not publish, or the namespace does not have, one that does not resolve, one for another architecture than the server's, or one ump's installer does not cover (the profile's reason, as the [list of profiles](profiles.md#whether-a-profile-can-be-installed) shows it); where the decision [keeps the data](#keeping-the-data), also one whose system cannot take the old one's place (`NixOS cannot be put into existing partitions yet: choose disk by disk`) |
 | `422` | an `accept` or a `hold` whose `note` is longer than 256 bytes, or has control characters |
 | `422` | a `set-rdns` whose `ip` is not one of the host's public addresses, or whose `name` is no host name |
 | `422` | `inspect` or `acquire` on a host whose account has no inspection settings |
@@ -1081,7 +1082,8 @@ the server's disks. Looking writes nothing on them, and what it finds
 decides nothing by itself: a person [decides what happens to
 them](#what-happens-to-a-servers-disks). Until then a host that an
 acquisition made ready since meshi has decisions is `Pending`; the
-others keep their phase.
+others keep their phase, unless somebody decides to [keep their
+data](#keeping-the-data).
 
 The host page shows it in the panel
 [**Disks**](ui.md#the-panels). With kubectl, `status.disks` has it in
@@ -1205,6 +1207,13 @@ about the disks erases anything either.
 The host's page has, under **Disks**, the panel **What happens to its
 disks**. It asks *What should happen to it?*:
 
+- **Keep the data, replace the system.** The new system takes the old
+  one's place: its root is formatted, and every other volume and
+  partition stays and is mounted where it was. [Keeping the
+  data](#keeping-the-data) has the whole of it. Where it is not
+  possible, the choice is grey, with ump's reason under it: `Not
+  possible here: the server starts with UEFI, and no EFI system
+  partition was found: …`.
 - **Erase everything and start over.** Every disk of the server is
   erased, and a new system may go on any of them. Below it a line says
   how much that is: `All 3 disks. 7 things are lost, about 772 GB.`
@@ -1226,22 +1235,28 @@ disks**. It asks *What should happen to it?*:
 Beside the choice, two columns say what is **gone** and what **stays**:
 the systems, volumes and file systems, with how much they hold. A line
 that begins with `!` is a folder with data on a system's own disk, such
-as `/srv`: data that goes with that system, and that people forget. The
+as `/srv`: data that goes with that system, and that people forget. For
+*Keep the data, replace the system* a third column says what is **new**,
+and [the choice has switches of its own](#choosing-it-in-the-ui). The
 columns come from the API, which asks ump, again 300 ms after the last
 change and whenever a look changed what is kept; only the line under
 *Erase everything* is counted by the page from the look.
 
-Nothing is chosen in advance where there is data or something that
-nobody can tell. For a server with an old system only, *Erase everything*
-is chosen, and one click on **Save the decision** decides. For a server
-whose disks look empty, the panel says `Nothing to decide: its disks look
-empty.`; *Decide anyway* shows the choices.
+Where there is data, or something that nobody can tell, *Keep the data,
+replace the system* is chosen when it is possible and something stays,
+and one click on **Save the decision** decides. Where it is not
+possible, nothing is chosen in advance. For a server with an old system
+only, *Erase everything* is chosen. For a server whose disks look empty,
+the panel says `Nothing to decide: its disks look empty.`; *Decide
+anyway* shows the choices.
 
 **Others may use this server without asking again** is off. Turned on,
 the decision frees the server: whoever uses it next, a person or later
 a cluster, may erase what the decision lists without another question.
 When that loses something known, the host's object name is typed to
-confirm, and the button says **They may be erased**.
+confirm, and the button says **They may be erased**. It is not offered
+with *Keep the data, replace the system*: a server whose data is to stay
+is not for others.
 
 After saving, the panel says what holds:
 `Decided: erase everything. anna, 17 Dec 19:12. Until 16 January.`,
@@ -1270,6 +1285,12 @@ A decision is checked against every later look at the server
   history gets `DisksRunOut`. One that loses only an old system, or
   nothing, does not run out. To renew one, look at the server again and
   save the same choice.
+- **Not finished.** Neither of the two holds for a decision that [keeps
+  the data](#keeping-the-data) and whose install failed once it may have
+  written: the old system that it was made from is gone, so nobody could
+  make it again. It holds until that system is written, or the installer
+  finds nothing of the old one any more. The next install compares what
+  is to stay before it writes, as always.
 - **Taken back.** *Take back*, or a `DELETE` of the API, removes it; the
   history gets `DisksDecisionRemoved`.
 - **Used.** An install that reached its step `take-decision` marks the
@@ -1277,7 +1298,9 @@ A decision is checked against every later look at the server
   back nor replaces it (`409`, `an installation is under way on
   worker-07: cancel it first`) until the install ended. An install that
   went through removes it once it looked at the new system: it was for
-  that install.
+  that install. One that keeps the data and stays, because nobody could
+  look, does no second install: it reads `Changed`, with `ax41-05 was
+  installed with this decision already: look at it and decide again`.
 
 A decision belongs to the machine it was made for. It is in the spec of
 the `MeshiHostDisks`, so an archived host keeps it, and a backup that
@@ -1311,7 +1334,8 @@ every look and every change of the decision:
 | `True` | `Freed` | anna said on 17 Dec that its disks may be erased |
 | `False` | `Undecided` | there is something on its disks: decide what happens to it |
 | `False` | `Decided` | decided by anna: ready to install |
-| `False` | `Changed` | the disks changed since anna decided: data/mail (40 GB) is new |
+| `False` | `KeepsData` | its data is to be kept: it can be installed, not claimed |
+| `False` | `Changed` | the disks changed since anna decided: data/mail (40 GB) is new; or, where [the data was kept](#keeping-the-data), ax41-05 was installed with this decision already: look at it and decide again |
 | `False` | `RunOut` | the decision is older than 30 days |
 | `Unknown` | `NotLooked` | meshi has not read its disks |
 
@@ -1324,12 +1348,20 @@ host of an account with acquisition, and so takes the host out of
 waiting for its acquisition, it sets `status.disks.gate`. From
 then on the host is `Pending` until `DisksFree` is `True`, and its phase
 says why: `there is something on its disks: decide what happens to it`.
-Nothing unsets the gate. It is never set by an `inspect`, nor by an
-`acquire` of a host that is acquired or accepted already, nor for hosts
-of accounts without acquisition, hosts that were `Available` when
-acquisition was turned on, or hosts acquired before meshi had decisions:
-those keep their phase whatever is on their disks, and show the mark
-**Disks: decide** in the hosts table when nobody decided.
+Nothing unsets the gate. An acquisition never sets it for a host that is
+acquired or accepted already, nor for hosts of accounts without
+acquisition, hosts that were `Available` when acquisition was turned on,
+or hosts acquired before meshi had decisions, and an `inspect` never
+does: those hosts keep their phase whatever is on their disks, and show
+the mark **Disks: decide** in the hosts table when nobody decided.
+
+One decision keeps a host `Pending` without the gate too: that [its data
+is kept](#keeping-the-data). A cluster would erase the data, so the host
+is `Pending` from the decision on, also when it has changed or run out
+since, until somebody takes it back. An install that kept the data, or
+that failed once it may have written, sets the gate on any host: the data
+outlasts the decision, which goes with the install or with the release.
+Once released, such a host is `Pending` until somebody frees its disks.
 
 To find the hosts that wait for a decision, use the filter *Disks* →
 *waits for a decision about its disks*, or the line `31 servers wait for
@@ -1368,10 +1400,15 @@ $ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
     "$API/hosts/default/robot-main-2345678/disks/decision?resourceVersion=48214"
 ```
 
+`{"way": "keep"}` keeps the data and replaces the system
+([keeping the data](#with-the-api-and-kubectl)).
+
 When somebody decided or looked meanwhile, the answer is `409` and says
 who and what, for example `bob decided about ax41-05 2 minutes ago: erase
-everything. Look at it again`. The [API](api.md#deciding-about-the-disks)
-has the rest.
+everything. Look at it again`. A decision that keeps the data needs a
+look that is newer than the last install that wrote (`an install wrote
+to the disks of ax41-05 after this look: look at the server first`). The
+[API](api.md#deciding-about-the-disks) has the rest.
 
 ### Releasing, and the disks
 
@@ -1383,7 +1420,8 @@ parameter `disks`:
 - `free` decides that everything on the disks then may be erased, by
   others too (`source: Release`). It needs a look at the server, and,
   where there is data or something nobody can tell, the host's object
-  name in `confirm`.
+  name in `confirm`. It is refused (`422`) while a decision [keeps the
+  server's data](#keeping-the-data): take that one back first.
 
 ```console
 $ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
@@ -1412,8 +1450,10 @@ them](#what-happens-to-a-servers-disks) names, and to no others. A
 server with anything on its disks is refused without a decision; one
 whose disks look empty needs none. **It restarts the server twice, with
 a hard reset, and whatever runs on it stops**: stop your databases and
-whatever else writes first. meshi never does this by itself: somebody
-asks for it, for one host, with the host's name.
+whatever else writes first. Where the decision [keeps the
+data](#keeping-the-data), the server is shut down before the first of
+them. meshi never does this by itself: somebody asks for it, for one
+host, with the host's name.
 
 On the host's page, **⋮ → Install OS…** asks for all of it
 ([installing a system from the UI](#installing-a-system-from-the-ui)).
@@ -1458,6 +1498,9 @@ storage.
 
 ### Its steps
 
+An install that [keeps the data](#keeping-the-data) has the same steps,
+and some of them [do something else](#how-it-runs).
+
 | Step | What it does | When it fails, or is cancelled |
 |---|---|---|
 | `hold` | holds the host, with the reason `Install`: no cluster claims it from here on | nothing happened |
@@ -1473,7 +1516,9 @@ storage.
 | `look-after` | logs in to the new system and checks that what the decision keeps is there | the install has succeeded all the same; the message says what is missing, or that nobody could look. Cancelled here, or at the deadline, the operation fails, and the install's entry still says that the system is installed |
 
 An install takes some minutes, on dedicated hardware longer than on a
-cloud server; after 90 minutes meshi gives up and cleans up. The
+cloud server, and one that [keeps the data](#how-it-runs) of a running
+server at least two minutes more. After 90 minutes meshi gives up and
+cleans up. The
 operation's progress shows the installer's lines as it writes. The steps
 are those of ump's installation library, which meshi runs; [cancelling
 it](#cancelling-an-operation) works as for every operation of several
@@ -1503,7 +1548,8 @@ nobody in, a disk replaced since, another machine behind the same
 address, and a disk layout of the profile that does not fit the disks.
 Each of them costs two restarts and writes nothing. An install waits for
 nobody: after a difference, look at the server, decide again, and ask
-again.
+again. Where the data is kept, there is [a third
+comparison](#how-it-runs): what the installer says it would write.
 
 With the way `erase`, the provider's volumes, such as a Hetzner Cloud
 Volume, are written to only where the decision names them, and USB and
@@ -1534,8 +1580,10 @@ decision about what is on its disks now. After an install that failed
 while writing, the same decision counts again, without a new question,
 and with what the first install wrote to: ask for `install` once more,
 with the same `decision`. The server is reset into the ISP's rescue
-system again for it, which ends the ump rescue system that waits. Or [release](#releasing-a-host) the host and decide anew; the disks
-stay as they are.
+system again for it, which ends the ump rescue system that waits; one
+that keeps the data [goes on in it
+instead](#when-it-fails-while-writing). Or [release](#releasing-a-host)
+the host and decide anew; the disks stay as they are.
 
 What the first install wrote counts only as it left it: a disk whose
 partition table has another GUID than the install gave it, or a system
@@ -1553,9 +1601,10 @@ again.
 An install again that ends before its own installer writes (it is
 cancelled, its rescue system is refused, the disks differ) never starts
 the server from the half-written disks either. It disarms the rescue
-system and leaves the server where it is, in a rescue system; the host
-stays held for the first install, which keeps the decision and what it
-wrote to. Its message adds `the disks may be half-written: install
+system and leaves the server where it is, in a rescue system, or [shut
+down](#when-it-fails-while-writing) by an install that keeps the data;
+the host stays held for the first install, which keeps the decision and
+what it wrote to. Its message adds `the disks may be half-written: install
 again, or release`; where the disks differ, it says `Nothing was
 written. robot-main-2345678 stays in ump's rescue system. Since anna
 decided: …`.
@@ -1565,7 +1614,8 @@ decided: …`.
 `status.installs` of the host keeps the last 10 installs that reached
 the installer: the profile, the hostname, the system, the administrator,
 the versions of ump's rescue system and of the image, the decision's way
-and hash, who asked, when, and how it ended
+and hash, how many volumes it kept (`kept`) and where the old system's
+files are (`keptRoot`), who asked, when, and how it ended
 ([HostInstall](reference.md#hostinstall)). The history gets an entry
 `Installed` with the system, the hostname, the profile and the new host
 key. The operation's event in the audit log carries the decision's hash
@@ -1580,6 +1630,325 @@ only; the account's port, user and password are for other servers. A
 changes, put its new public key on the installed servers yourself: meshi
 writes it to none.
 
+## Keeping the data
+
+A server whose system is to be renewed, and whose data is to stay, need
+not be emptied first. With the decision **Keep the data, replace the
+system** an [install](#installing-an-operating-system) puts the new
+system in the old one's place: no disk is wiped, no partition table,
+array or volume group is changed, and the profile's disk layout is not
+applied. The old root is formatted, and a separate `/boot`; every other
+volume and partition of the old system stays as it is and is mounted
+where the old system had it. It needs ump v0.12.0 or newer in [the
+storage](profiles.md#the-storage).
+
+**Keeping data is no backup.** meshi compares three times what will be
+written with what you decided, but a disk may fail while it is read, and
+a program that is not stopped leaves its files as they are at that
+moment. Have a copy of what matters.
+
+### What goes and what stays
+
+| | What happens to it |
+|---|---|
+| the old root | formatted, with everything on it: the system, `/etc`, `/root`, and every folder that is no volume of its own, such as `/srv`, `/home` or `/var/lib/postgresql`. The columns name the larger folders with data, with a `!`; they are a reminder, not a complete list |
+| a separate `/boot` | formatted; one under 300 MB stays unused, and the new `/boot` is on the root |
+| the EFI system partition | stays, and gets the new system's boot loader |
+| volumes and partitions that the old system mounts (its `/etc/fstab`) | stay, and are mounted where they were |
+| a separate `/var`, `/var/lib` or `/var/cache` | stays, but the new system has its own: it is found at `/var.old`, `/var/lib.old` or `/var/cache.old` |
+| a separate `/usr`, or another folder of the system itself | stays, and is not mounted: the new system has its own |
+| an encrypted volume | stays locked. Where the old system opened it with a key file, the new one does; else it is mounted once somebody gives its passphrase |
+| ZFS pools | stay untouched. Ubuntu imports them when it starts; on Debian that is yours to do |
+| what else the old system does not mount: other volumes, partitions and disks | stays untouched, and the new system does not mount it |
+| what lies in a file, or on a disk that was not found | counts as gone: nobody can say whether it stays |
+
+Files on a volume that stays keep their numeric owners, and the new
+system gives its accounts numbers of its own: compare them before a
+service such as a database starts on them. What ump does with each line
+of the old `/etc/fstab`, with LVM, RAID, LUKS, btrfs and ZFS, and with
+owners is in ump's [Keeping the
+data](https://github.com/ofzhur/ump/blob/main/docs/keep-data.md).
+
+Two things can be switched:
+
+- **Erase** beside a volume that stays: it is formatted too, and the new
+  system mounts it where it was, empty. It is offered for what the old
+  system mounts in one place; ump has the last word. **Keep it** takes
+  that back.
+- **Keep the old system's files too.** The root is not formatted: the old
+  system's files move to a folder of the new one, such as
+  `/old-root-20261217-113000` (of a btrfs subvolume: the subvolume
+  `NAME-old-DATE`), and the new system goes beside them. The root needs
+  room for it: the new system's own size and 1.1 GB. Remove the folder
+  yourself once you have what you need from it.
+
+### Choosing it in the UI
+
+The choice stands first in the panel [**What happens to its
+disks**](#deciding-in-the-ui) and in the dialog of [Install
+OS…](#installing-a-system-from-the-ui):
+
+```
+ (o) Keep the data, replace the system
+       The old root is formatted. Partitions, "data" and its volumes stay
+       and are mounted where they were.
+ GONE                       STAYS                              NEW
+ Debian 13 on md1           data/pg      xfs, 280 GB used      the system you choose
+   ! /srv  96.5 MB            at /var/lib/postgresql  [Erase]  when installing, in the
+                            data/vault   encrypted, locked (1) old root's place
+ (1) data/vault stays locked, and is mounted at /srv/vault once somebody opens it
+ Keeping data is no backup
+ [ ] Keep the old system's files too, in /old-root-DATE
+```
+
+The choice is grey where the look does not say what the old system
+mounts: `this look does not say where the old system mounts its volumes:
+look at the server again`. So it is with every look from v0.1.0-rc.4 or
+older: [look](#what-is-on-the-disks) once more after the update. Where
+the new look says the same, the old system's `/etc/fstab` names nothing,
+and only *disk by disk* is left.
+
+A number at a line leads to the note about it. Where the server has two
+old systems, the panel asks `Which system is replaced?`; the other one
+stays, and the server may start that one, which a note says. After
+saving, the panel says `It can be installed, and no cluster claims it:
+its data is to be kept.`
+
+Such a decision never frees the server: the host's condition `DisksFree`
+says `KeepsData`, the host is `Pending` from then on, also [without the
+gate](#the-condition-disksfree), and no cluster claims it. That stays so
+after the install and its release, until somebody frees the disks. Like
+any other, it runs out after 30 days where something known is lost, such
+as a folder with data on the old root.
+
+### With the API and kubectl
+
+The wish is `{"way": "keep"}`. `keep` says more, with the keys of the
+things in `survey.things` of `GET .../disks`:
+
+```console
+$ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"way": "keep", "keep": {"root": "", "keepRoot": false, "format": ["t9"]}, "profile": "debian-13"}' \
+    "$API/hosts/default/robot-main-2345678/disks/plan" \
+    | jq '{hash, resourceVersion, problems, gone: [.gone[].name], stays: [.stays[] | {name, mounts}]}'
+```
+
+`root` picks the old system where there are two, `keepRoot` keeps its
+files, `format` names volumes to format too, and `profile` asks whether
+that system can be installed so. Then [save the
+decision](#with-the-api) and ask for the `install` with its `hash`, as
+for any other. `free` is refused with `422`: `a server whose data is
+kept is not for others`.
+
+With kubectl, `status.lastCheck.plan` of the `MeshiHostDisks` has what
+the installer said it would write, as ump's JSON, and `status.disks.way`
+of the host is `keep`:
+
+```console
+$ kubectl get mdisks robot-main-2345678 -o jsonpath='{.status.lastCheck.plan}' | jq '.format, .keep'
+```
+
+### Before you install
+
+- **Stop your databases** and whatever else writes to the volumes that
+  stay. The shutdown ends them, ready or not.
+- **Copy what you need from the root**: `/etc`, crontabs, `/root`, home
+  folders and databases that are no volume of their own. Or keep the old
+  system's files.
+- **Let meshi in as `root`, or as a user whose `sudo` asks for no
+  password.** The server is shut down over SSH. A server that lets nobody
+  in is not installed this way, unless it is off.
+- **Name volumes in `/etc/fstab` by `UUID=` or `LABEL=`**, not as the
+  kernel names them (`/dev/sdb1`): the rescue system may name them
+  otherwise.
+
+### Which systems can
+
+Ubuntu and Debian take an old system's place. NixOS, Arch Linux, CachyOS
+and Talos cannot yet: for them choose *disk by disk*, with *Leave as it
+is* for the disks with the data; the new system does not mount those.
+The API refuses an install of such a profile, the dialog shows it grey,
+and [`keepReason`](api.md#os-profiles) of a profile says why.
+
+The old system may be any Linux whose `/etc/fstab` mounts the file
+system that it is on at `/`. ump does nothing that it cannot do with
+certainty. It refuses, among others:
+
+- an encrypted root, a root on ZFS or on a USB disk;
+- a server that starts with UEFI without an EFI system partition, and a
+  server that starts with BIOS from a disk without room for a boot
+  loader;
+- a root smaller than twice the new system, or, with the old system's
+  files kept, without room beside them;
+- a btrfs root whose file system holds other data at its top, or that
+  lies on several disks: there, keep the old system's files, or choose
+  disk by disk;
+- a file system that was not unmounted cleanly and shows no system (xfs).
+
+Most of it shows in the panel, as the reason under the grey choice. What
+only the installer can tell ends the install with nothing written. The
+whole list, with what to do about each, is in ump's [What is
+refused](https://github.com/ofzhur/ump/blob/main/docs/keep-data.md#what-is-refused).
+
+### How it runs
+
+The steps are [those of any install](#its-steps). These differ:
+
+| Step | With the data kept |
+|---|---|
+| `check` | the installer in ump's storage must be able to say what it would write (the capability `keep-plan`, ump v0.12.0); else the install ends here, with nothing changed |
+| `look` | must go through: the server is off, or lets meshi in as somebody who can shut it down, and its disks can be read. Otherwise the install ends with `Nothing was written and robot-main-2345678 was not restarted.` or `robot-main-2345678 lets nobody in, so it cannot be shut down cleanly: …` |
+| `enter-provider-rescue` | arms the rescue system, **shuts the running system down** over SSH and waits until it is down: it has 5 minutes to go down, and counts as down once nothing has answered there for 2 minutes. Only then the provider resets the server, so that the volumes that stay are unmounted first |
+| `check-disks` | compares the disks with the decision, then asks the installer what it would write, compares that with the decision too, and stores it in `status.lastCheck.plan`. Anything it would format that you did not agree to, or not keep that you were promised, ends the install with nothing written |
+| `run-installer` | writes only while the installer's plan is still the one that was compared |
+| `look-after` | checks that every volume that was to stay is there **and mounted where the decision says** |
+
+**A server that does not shut down is not reset.** A reset would cut off
+what still writes to the volumes that stay. After 5 minutes the install
+ends with `robot-main-2345678 did not shut down. Nothing was written, and
+it was not reset. Stop what hangs there, or look through the rescue
+system`; the rescue system is disarmed and the hold goes. The shutdown
+that the server was told may still go through later, and then nobody
+starts it again: the message adds `its system took the shutdown and may
+still go down: once nothing has answered there for 2 minutes, reset it`.
+Wait for that long: a server that has just gone silent may still write.
+One that is down is halted with its power on, so `power-on` does nothing
+there; a [`reset`](#what-each-action-does) starts it. The note is of the
+last look at the server: it is not there where somebody started it
+meanwhile, and where that was into the rescue system, it says so
+([troubleshooting](troubleshooting.md#the-server-did-not-shut-down)).
+
+**What meshi cannot see.** From outside, a server that is down only
+answers nothing. A system may take its network down first, and still
+stop its services and unmount its volumes. So meshi waits for 2 minutes
+of silence, which is longer than the 90 seconds that systemd gives a
+service to stop. A service whose unit has a longer `TimeoutStopSec`, as
+some databases and virtual machines have, may need more. Where the
+network goes before such a service has stopped, the reset may still cut
+it off, and the volumes are not unmounted cleanly. Stop it yourself
+before you ask for the install, or shut the server down and switch it
+off: a server that is off needs no shutdown.
+
+**Nor is one that meshi does not know.** Before the shutdown the server
+must show a host key that meshi has recorded, or that of a system which
+an earlier install started there: another machine at the same address
+could take the shutdown in its place. Otherwise the install ends with
+`could not be shut down: what answers there is not known as its system`,
+with nothing written and nothing reset. The look at the running system
+records the key, so this happens only where something else answers than
+before, or where a server that meshi never logged in to was off when it
+was to be looked at, and somebody switched it on since.
+
+Cancelled, or ended by a difference, before the first write, the server
+starts its old system again, as in every install, also where it was
+cancelled during the shutdown: once the server is down, which takes the
+same 2 minutes of silence, meshi resets it. Do not start it yourself
+meanwhile: a server that boots answers nothing either, and meshi would
+reset it again. meshi does not reset it where something answers there
+that it does not know, or where the server, once it was reset into the
+rescue system, refuses connections for 5 minutes: `it runs a system that
+meshi does not know, which may be the provider's rescue system: look at
+it, and reset it if it is`. That is so on Hetzner Cloud also where
+somebody started the server during the shutdown into the rescue system
+that meshi had armed, for Hetzner Cloud does not say which host key that
+one has. Nor does it after [an install that failed while it
+wrote](#when-it-fails-while-writing): nothing starts the half-written
+system.
+
+A server that was off before is switched off again. Its power is cut only
+while it shows that it is in the rescue system. Where somebody started
+its old system meanwhile, or nothing says what runs there, it is asked to
+shut down, and asked again where the provider did not take the request,
+or where nothing answered then and something does now. When it is still on
+5 minutes after the provider took it, it stays on: `the server was off
+before, and its system still runs: meshi does not cut its power; log in
+there and shut it down`
+([troubleshooting](troubleshooting.md#the-server-did-not-shut-down)).
+Another host key than the recorded one does not say that this is the
+rescue system: the server may have been installed anew since meshi last
+logged in to it. Hetzner Cloud reports no host key of its rescue system.
+So after a cancel before meshi got in there, the rescue system is asked
+to shut down as well.
+
+After it went through, the message is the same as for any install. A
+volume that is there but not mounted reads `Installed, but /srv/vm1 is
+not mounted: data/vm1 is there and unchanged`. An encrypted volume that
+waits for its passphrase counts as kept.
+
+### When it fails while writing
+
+`Writing had begun: mkfs.ext4 failed. The old root is gone. "data" (5
+volumes) was not touched; cleanup: done; the new system may be
+half-written: install again, or release; the server stays in the rescue
+system`: the volumes that stay were not written to, and the server stays
+in ump's rescue system, held. Where the installer was not seen to write,
+the message says `Writing may have begun` and `The old root may be gone`.
+Its end says where the server is, by a look after the failure: somebody
+may have started it from its disks meanwhile
+([troubleshooting](troubleshooting.md#an-install-failed)).
+
+Ask for the `install` again, with the same decision. It goes on in that
+rescue system, without a restart: before the installer formats the root
+it saves what it knows of the old system, and for some seconds that is
+in the rescue system's memory alone. So **do not restart the server**
+between the two. The decision [holds until
+then](#when-a-decision-holds): you may look at the server in between,
+and saving the same decision again changes nothing.
+
+Where that is lost, because the server was restarted meanwhile, no
+install with this decision gets further. The message says so: `The
+installer finds no old system on md1 any more: what it saved of it went
+with the rescue system it was in. "data" (5 volumes) was not touched.
+No install with this decision gets further: use ump's command line
+(--keep-data --root), or decide disk by disk and leave them as they
+are`. The two ways out:
+
+- **Decide again, disk by disk**, with *Leave as it is* for the disks
+  with the data. That works where the data is on other disks than the
+  old root; the message names what it would erase (`which erases "data"
+  (5 volumes): it is on the old system's disk`).
+- **ump's command line**, `ump server reinstall NAME --keep-data --root
+  DEVICE`, which installs onto the root and leaves everything else as it
+  is; the lines of the new `/etc/fstab` are then yours to write.
+
+A server that somebody started again by hand after such a failure may
+run half a system, or none. When an install says that it could not be
+shut down, look at its console. Where its old system runs, shut it down
+there; then switch the server off at its provider: an install of a server
+that is off shuts nothing down.
+
+meshi does not start a server from half-written disks, also where an
+install shut it down and was cancelled before the restart. The message
+then ends in `install again, or release; its system took the shutdown and
+may still go down: switch it off at its provider only once nothing has
+answered there for 2 minutes, then install again`, or in `the server may
+be shut down: switch it off at its provider before you install again`
+where nothing says that the system took the shutdown. Wait for the 2
+minutes there too: the volumes that stay may still be mounted.
+
+**Written, but not seen.** Where the installer was done, and the new
+system then did not answer, or the install was cancelled, the message
+ends in `the new system is written completely, but meshi did not see it
+run: look at the server; to install again, decide about its disks again;
+or release`. It goes on with `; the server stays in the rescue system: a
+reset starts the new system` where the install ended before the server
+was restarted. The new system is in the old one's place, with its data, and
+another install with the same decision does not replace it: it ends with
+`The system that the last install wrote runs there, in place of the one
+that anna decided about` (or `... is on md1, in place of ...`, where it
+looked in the rescue system). So look at the server's console. Where the
+new system runs, release the host. Where it does not, or you want another
+one, look at the server and decide again: the choice *Keep the data,
+replace the system* is then about the new system. An install with that
+decision shuts the new system down first, and starts it again where you
+cancel it then. Once the server is in the rescue system it stays there
+when the install ends before it writes: `the server stays in the rescue
+system: install again, or release the host and reset it`.
+
+Somebody may start the server into the new system before the install does.
+The install then does not restart it again: it goes on with the look at
+the new system.
+
 ## Installing a system from the UI
 
 On a host's page, **⋮ → Install OS…** installs an operating system on
@@ -1591,8 +1960,9 @@ looks like, in words:
 
 **The disks first.** The dialog opens on what happens to the server's
 disks. Where nobody decided, it holds the choice of [deciding in the
-UI](#deciding-in-the-ui): *Erase everything and start over* or *Choose
-disk by disk*, with what is gone and what stays beside it. **Next**
+UI](#deciding-in-the-ui): *Keep the data, replace the system*, *Choose
+disk by disk* or *Erase everything and start over*, with what is gone
+and what stays beside it. **Next**
 saves the decision, and the dialog goes on. Where somebody decided, it
 shows that decision as the panel does (`Decided: erase everything.
 anna, 17 Dec 19:12. Until 16 January.`), what is gone and what stays,
@@ -1611,7 +1981,8 @@ and the install are two steps.
 **Then the system.** The profiles meshi offers come first, then the
 other published ones under **Other published profiles**, then your own.
 A profile meshi cannot install is greyed out, with the reason under it,
-such as a system ump installs in two steps. Under the list, **Host name
+such as a system ump installs in two steps, or, where the data is kept,
+one that [cannot take the old one's place](#which-systems-can). Under the list, **Host name
 of the new system** starts as the server's name, where that is a host
 name.
 
@@ -1626,6 +1997,13 @@ the system `"Debian 12"`) and what stays (`"data/backup"`). Under
    nothing is written and the old system starts again.
 4. Debian 13 is installed, and the server starts it.
 
+Where the data is kept there are five steps. The second says that the
+system on the server is shut down, and that it is not reset when it is
+not down after 5 minutes; the third that the server restarts into a
+rescue system; the fourth that what the installer says it would write is
+checked too; the last that Debian 13 is installed in the old root's
+place, and that what stays is mounted where the old system had it.
+
 Nobody saw the disks of a decision taken without a look, so the column
 of what is gone says what the decision allows: `whatever is on its
 disks: nobody looked at them`, `an old system, if that is all there is:
@@ -1639,8 +2017,8 @@ replaces a rescue system someone else armed.` and `Stop your databases
 first: the restart ends them, ready or not.` At the bottom: `Type
 robot-main-2345678 to confirm`, a field, **Back** and the red button.
 The button says what it does: **Erase 4 disks and install**, **Erase 2
-disks and install**, or **Install** on empty disks. For a decision
-without a look it says **Install** where the server must be blank, and
+disks and install**, **Replace the system, keep the data**, or
+**Install** on empty disks. For a decision without a look it says **Install** where the server must be blank, and
 **Erase the disks and install** where it may hold an old system or
 anything. It stays off until the host's object name is typed, also for
 empty disks. A Hetzner Cloud
@@ -1668,13 +2046,17 @@ server starts its old system again (or is switched off again, if it was
 off), and the decision stays. Once the installer runs, the strip says
 `Writing since 20:41.` (UTC), and **Cancel…** says `The disks are
 half-written: the server stays in the rescue system until you install
-again or release it.`
+again or release it.` Of an install that keeps the data it says that the
+new system may be half-written, and that what was to stay is not
+touched.
 
 After an install that wrote and failed, there is no old system to go
 back to. The next install says so left of the line too: `This install
 has written nothing yet, but an earlier one wrote to the disks.`, and
-**Cancel…** says that the server stays in the rescue system. Its last
-page says that if anything else would be lost, nothing more is written
+**Cancel…** says that the server stays in the rescue system. An install
+that keeps the data shuts the server down first. Up to its restart
+**Cancel…** says that the server stays as it is, and may stay shut down.
+Its last page says that if anything else would be lost, nothing more is written
 and the server stays in the rescue system.
 
 **How it ended** stands in the strip, with the operation's message
@@ -1683,7 +2065,8 @@ and the server stays in the rescue system.
 | How it ended | The strip says | Next step |
 |---|---|---|
 | stopped before the restart, or in the rescue system before the first write, or the installer refused before it wrote | `Not installed.` | **Look at it and decide again** where the disks changed, else **Install again…**; after an earlier install that may have half-written the disks, with its system filled in |
-| failed while writing | `Failed while writing.` | **Install again…**, with the same decision and system filled in; or release the host |
+| failed while writing | `Failed while writing.` | **Install again…**, with the same decision and system filled in; or release the host. **Look at it and decide again** where the data was to be kept and [no install with that decision gets further](#when-it-fails-while-writing) |
+| the data was to be kept, the installer was done, and the new system did not answer | `Written, but meshi did not see the new system run.` | **Look at it and decide again**, or **Release…** where it runs ([written, but not seen](#when-it-fails-while-writing)) |
 | the server started its old system after writing | `Installed, but the old system started.` | **How to change the start order** ([the old system started again](troubleshooting.md#the-old-system-started-again)) and **Release…** |
 | it went through, and something that was to stay is not there | `Installed, but not everything that was to stay is there.`, and what is missing | **Release…** |
 | it went through | `Debian 13 is installed.` | **Release…** |
@@ -1702,8 +2085,9 @@ install`) until someone releases it, and a decision that kept something
 says so too: `Everything that was to stay is there.` The panel
 **Installs** lists each install of the host, newest first: the system,
 how it ended, the profile, the host name, the administrator, the
-versions of the rescue system and of the image, who asked and the
-message ([what meshi records](#what-meshi-records)). After an install
+versions of the rescue system and of the image, what it kept (`5
+volumes, and the old system's files in /old-root-20261217-113000`), who
+asked and the message ([what meshi records](#what-meshi-records)). After an install
 that went through with a fully qualified host name such as
 `web-01.example.com`, it offers **Point 203.0.113.10's reverse DNS to
 web-01.example.com…**, where the entry is another, to those with

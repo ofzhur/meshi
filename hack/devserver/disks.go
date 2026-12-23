@@ -31,6 +31,7 @@ var seenDisks = []struct {
 	ago  time.Duration
 }{
 	{fakehetzner.RobotWorker2, inspecttest.DisksData, 12 * time.Minute},
+	{fakehetzner.RobotApp, inspecttest.DisksKeep, 5 * time.Minute},
 	{fakehetzner.RobotCI, inspecttest.DisksOldSystem, 3 * time.Hour},
 	{fakehetzner.RobotAuction, inspecttest.DisksEmpty, 26 * time.Hour},
 }

@@ -488,6 +488,13 @@ roles `operator` and `admin` have one more permission, `hosts.install`,
 which releases held hosts
 ([roles](authentication.md#roles-and-permissions)).
 
+Upgrading from v0.1.0-rc.4 or older to the release with [Keep the data,
+replace the system](hosts.md#keeping-the-data): the looks at the servers'
+disks that meshi has do not say where the old system mounts its volumes.
+The new choice stays grey for these hosts until meshi [looks at the
+server](hosts.md#what-is-on-the-disks) again. The decisions made before
+stay as they are.
+
 Read the release notes for changes to values. `helm rollback` returns to
 an earlier release, CRDs included; meshi's objects stay, except fields
 the older CRDs lack, which go at a host's next write ([CRDs and new
@@ -680,6 +687,22 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
   install held stay held, with the reason `Install`, as the older release
   knows holds; logins to installed servers then use the account's port,
   user and password again, which those servers do not take.
+- **Kept data and `helm rollback`**: the release with the way [Keep the
+  data, replace the system](hosts.md#keeping-the-data) added
+  `status.lastCheck.plan`, `status.written.places` and
+  `status.written.run` to MeshiHostDisks, and `kept` and `keptRoot` to a
+  host's `status.installs`. A release before it cannot read a decision of
+  this way: it calls the host undecided and refuses its install, and a
+  host without the gate becomes `Available` with its data on it. The
+  older CRDs drop the new fields at the next write, and with them how far
+  an install came that failed while it wrote: finish it before you roll
+  back. Leave alone (`hold`) the hosts whose data is to be kept. This
+  lists them:
+
+  ```console
+  $ kubectl get mhost -A -o json | jq -r '.items[] | select(.status.disks.way == "keep")
+      | "\(.metadata.namespace)/\(.metadata.name)"'
+  ```
 - **clusterctl**: `clusterctl upgrade apply` brings the CRDs of the new
   version with it ([clusterctl](#clusterctl)).
 
@@ -1432,6 +1455,10 @@ version. With dnf the second line is `sudo dnf install
 beside the new one, a `*` would mean both. The other two ways have their
 line about updates above.
 
+After an update from v0.1.0-rc.4 or older, look at a server again before
+you [keep its data](hosts.md#keeping-the-data): the older looks do not say
+where the old system mounts its volumes ([upgrade](#upgrade)).
+
 To go back, stop meshi, put the older version in its place, and start it.
 Here that is 0.2.0:
 
@@ -1464,6 +1491,12 @@ system with disks that may be half-written. It drops the installs
 (`status.written`, `status.afterwards`). The hosts an install held stay
 held, and its logins to the servers meshi installed use the account's
 port, user and password again, which those servers do not take.
+
+A decision to [keep a server's data](hosts.md#keeping-the-data) means
+nothing to a version from before it, v0.1.0-rc.4 included: such a host
+without the gate becomes `Available` with its data on it. Leave these
+hosts alone too before you go back, and finish an install that failed
+while it wrote ([what is dropped](#crds-and-new-fields)).
 
 When the older meshi refuses the database, restore the backup from before
 the update with it, as above. What has changed since then is lost: new

@@ -422,8 +422,11 @@ func TestInstallCleanupRestarts(t *testing.T) {
 				if got := ended(t, d, req); !reflect.DeepEqual(got, want) {
 					t.Errorf("ended with %+v, want %+v", got, want)
 				}
-				if !d.stopped {
-					t.Error("meshi did not stop")
+				// A server that is up again before meshi looks at it saves the
+				// write that says that meshi waits: such a run has no last
+				// write to stop at.
+				if !d.stopped && (d.stopWrite == 0 || d.writes < d.stopWrite-1) {
+					t.Errorf("meshi did not stop in %d writes", d.writes)
 				}
 			}
 			for n := d.cleanupWrite; n <= d.writes; n++ {

@@ -94,12 +94,27 @@ type stepCode struct {
 	// run runs a step of an action of several steps, or a cleanup step,
 	// within the step's limit.
 	run func(ctx context.Context, s *stepRun) stepOutcome
+	// limit, when set, is how long this operation's run of the step may
+	// take where that is longer than the table's limit (an install that
+	// keeps data shuts the server down first); 0 is the table's.
+	limit func(op *v1alpha1.OperationStatus) time.Duration
 	// check is a resumeCheck step's check: whether the step went
 	// through, and when it did, the step's outcome.
 	check func(ctx context.Context, s *stepRun) (stepOutcome, checkVerdict)
 	// leaves says, for a cleanup step, what is left when it does not
 	// finish ("the rescue system may still be armed").
 	leaves string
+}
+
+// limitOf is how long a run of the step may take: the table's limit, or the
+// step's own for this operation.
+func (sc stepCode) limitOf(op *v1alpha1.OperationStatus, table time.Duration) time.Duration {
+	if sc.limit != nil {
+		if d := sc.limit(op); d > 0 {
+			return d
+		}
+	}
+	return table
 }
 
 // actionCode is the code of an action.

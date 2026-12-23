@@ -832,7 +832,8 @@ spec:
                     description: |-
                       Gate says that the host is Pending until the condition DisksFree is
                       True. An acquisition whose look went through sets it when it ends
-                      well on a host of an account with acquisition; nothing unsets it.
+                      well on a host of an account with acquisition, and an install that
+                      keeps the data sets it once it may have written; nothing unsets it.
                     type: boolean
                   reason:
                     description: |-
@@ -857,8 +858,8 @@ spec:
                     format: int64
                     type: integer
                   way:
-                    description: 'Way is the decision''s way, as ump names it: erase
-                      or disks.'
+                    description: 'Way is the decision''s way, as ump names it: erase,
+                      disks or keep.'
                     maxLength: 32
                     pattern: ^[a-z][a-zA-Z]*$
                     type: string
@@ -1225,6 +1226,19 @@ spec:
                         installer wrote.
                       maxLength: 64
                       type: string
+                    kept:
+                      description: |-
+                        Kept is how many volumes and partitions with data the decision left
+                        as they are, with the way keep.
+                      format: int32
+                      minimum: 0
+                      type: integer
+                    keptRoot:
+                      description: |-
+                        KeptRoot is the folder the old system's files are in, where the
+                        decision kept them too: /old-root-20261217-113000.
+                      maxLength: 256
+                      type: string
                     message:
                       description: Message says how it ended.
                       maxLength: 1024
@@ -1269,7 +1283,7 @@ spec:
                       type: string
                     way:
                       description: 'Way is the way of the decision about the disks:
-                        erase or disks.'
+                        erase, disks or keep.'
                       maxLength: 32
                       type: string
                   required:

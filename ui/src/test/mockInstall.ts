@@ -112,8 +112,9 @@ export function installRefusal(
   }
   if (!d) return apiError(409, 'conflict', `the decision about the disks of ${title} was taken back: decide again`);
   if (params.decision !== d.hash) return apiError(409, 'conflict', `${holderText(d.by)} decided something else about ${title} ${ago(d.at, now)}`);
-  const free = mockFree(kept, now);
+  const free = mockFree(kept, now, h);
   if (free.reason === 'Changed' || free.reason === 'RunOut') return apiError(409, 'conflict', free.message);
+  if (d.way === 'keep' && profile.keepReason) return apiError(422, 'invalid', `params.profile: ${profile.keepReason}`);
   return null;
 }
 
@@ -152,6 +153,8 @@ export function installed(h: HostDetail, disks: Record<string, HostDisks>, req: 
       message,
       way: kept?.decision?.way || 'erase',
       decision: kept?.decision?.hash ?? '',
+      kept: kept?.decision?.way === 'keep' ? kept.decision.kept : 0,
+      keptRoot: kept?.decision?.keepRoot ? `/old-root-${now.slice(0, 10).replaceAll('-', '')}` : '',
     },
   ].slice(-10);
   if (kept) {

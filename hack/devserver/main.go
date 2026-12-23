@@ -673,11 +673,13 @@ meshi (version %s) is running, with %s and fake Hetzner APIs.
 Accounts robot-demo and cloud-demo sync every %s. Two hosts are Held:
 somebody left nbg-backup-01 alone, and meshi installed a system on
 fsn-arm-01 (recorded: the fakes take no SSH logins). What is on the disks
-was seen on three hosts: fsn-worker-02 has data, hel-ci-01 an old system
-only, and those of auction-01 look empty. Accounts you add talk to the
-fakes: a Hetzner Cloud account with the token above lists the fake
-project's servers, a Robot account with the login and password above the
-fake dedicated servers. Nothing reaches a real ISP.
+was seen on four hosts: fsn-worker-02 has data that only a decision disk
+by disk keeps, nbg-app-01 data that stays when its system is replaced,
+hel-ci-01 an old system only, and those of auction-01 look empty.
+Accounts you add talk to the fakes: a Hetzner Cloud account with the
+token above lists the fake project's servers, a Robot account with the
+login and password above the fake dedicated servers. Nothing reaches a
+real ISP.
 `, robotURL, RobotLogin, RobotPassword, cloudURL, CloudToken, storageURL, auditLog, syncInterval)
 	if auth != nil {
 		auth(w)

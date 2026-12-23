@@ -3,9 +3,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // A person decides what happens to a server's disks. The dev server has
-// meshi look at three servers (hack/devserver/disks.go): fsn-worker-02 has
-// data, hel-ci-01 an old system only, auction-01 looks empty. Nobody
-// decided about them. Each test leaves its server as it found it.
+// meshi look at four servers (hack/devserver/disks.go): fsn-worker-02 has
+// data that only a decision disk by disk keeps, nbg-app-01 data that stays
+// when its system is replaced, hel-ci-01 an old system only, auction-01
+// looks empty. Nobody decided about them. Each test leaves its server as it
+// found it.
 
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { openHost, signIn } from './helpers';
@@ -14,6 +16,7 @@ import { openHost, signIn } from './helpers';
 const OPERATION_TIMEOUT = 45_000;
 
 const DATA = { namespace: 'default', name: 'robot-demo-2345602' };
+const KEEP = { namespace: 'default', name: 'robot-demo-2345604' };
 const OLD_SYSTEM = { namespace: 'default', name: 'robot-demo-2345605' };
 const BLANK = { namespace: 'default', name: 'robot-demo-2345610' };
 
@@ -90,6 +93,43 @@ test('data: nothing is chosen for it, disk by disk leaves the data, and freeing 
   await expect(panel.getByTestId('decision-free')).toBeVisible();
 
   await takeBack(panel);
+});
+
+test('data that can stay: keeping it is chosen, a volume is switched, saved and taken back', async ({ page }) => {
+  await openHost(page, KEEP);
+  const panel = await decisionPanel(page);
+  await expect(panel.getByRole('radio', { name: /^Keep the data, replace the system/ })).toBeChecked();
+  const gone = panel.getByTestId('decision-gone');
+  const stays = panel.getByTestId('decision-stays');
+  await expect(gone).toContainText('Debian 13 on md1');
+  await expect(gone).toContainText(/! \/srv 96\.5 MB, lost with it/);
+  await expect(stays).toContainText('data/pg');
+  await expect(stays).toContainText('at /srv/vault once somebody opens it');
+  await expect(panel.getByTestId('decision-new')).toContainText("in the old root's place");
+  await expect(panel.getByText('Keeping data is no backup', { exact: false })).toBeVisible();
+
+  // The lists follow a volume that is to be erased after all, and one that stays again.
+  await panel.getByRole('button', { name: 'Erase: data/pg' }).click();
+  await expect(gone).toContainText('data/pg');
+  await expect(stays).not.toContainText('data/pg');
+  await panel.getByRole('button', { name: 'Keep it: data/pg' }).click();
+  await expect(stays).toContainText('data/pg');
+  await panel.getByRole('button', { name: 'Erase: data/backup' }).click();
+  await expect(gone).toContainText('data/backup');
+
+  const save = panel.getByRole('button', { name: 'Save the decision' });
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(panel.getByTestId('decision-line')).toHaveText(/^Decided: keep the data, replace the system\. .+\. Until \d{1,2} [A-Z][a-z]+( \d{4})?\.$/);
+  await expect(gone).toContainText('data/backup');
+  await expect(stays).toContainText('data/pg');
+  // It can be installed, and it is for nobody else.
+  await expect(panel.getByTestId('decision-keeps')).toBeVisible();
+  await expect(page.getByTestId('phase-badge')).toHaveText('Pending', { timeout: OPERATION_TIMEOUT });
+
+  await takeBack(panel);
+  await expect(panel.getByRole('radio', { name: /^Keep the data, replace the system/ })).toBeChecked();
+  await expect(page.getByTestId('phase-badge')).toHaveText('Available', { timeout: OPERATION_TIMEOUT });
 });
 
 test('a server whose disks look empty has nothing to decide, unless asked', async ({ page }) => {

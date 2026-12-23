@@ -5,7 +5,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import type { DiskPlanRequest, HostDetail } from '../../api/types';
-import { looked } from '../../test/fixtures';
+import { installEntry, looked } from '../../test/fixtures';
 import { mockDecision, mockPlan, noteDisks } from '../../test/mockDisks';
 import { createMockState, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { renderApp } from '../../test/render';
@@ -245,6 +245,7 @@ describe('a decision', () => {
       decision: kept.decision!.hash,
       survey: kept.survey!.hash,
       differences: ['data/mail (40 GB) is new. It would be lost'],
+      plan: '',
     };
     noteDisks(hostOf(state), kept);
     const { panel, user } = await openPanel(state);
@@ -253,6 +254,20 @@ describe('a decision', () => {
     expect(panel.queryByRole('button', { name: 'Change…' })).not.toBeInTheDocument();
     await user.click(within(changed).getByRole('button', { name: 'Look at it and decide again' }));
     expect(panel.getByText('What should happen to it?')).toBeInTheDocument();
+  });
+
+  it('that keeps the data is about a system from before once an installation went through with it', async () => {
+    const state = lookedState('keep');
+    decided(state, { way: 'keep' });
+    const kept = state.disks[KEY]!;
+    kept.decision!.usedBy = 'op-1';
+    hostOf(state).installs = [installEntry({ operationID: 'op-1', way: 'keep' })];
+    noteDisks(hostOf(state), kept);
+    const { panel } = await openPanel(state);
+    const changed = await panel.findByTestId('decision-changed');
+    expect(changed).toHaveTextContent('The server was installed with this decision already: it is about the system from before.');
+    expect(changed).not.toHaveTextContent('Something changed');
+    expect(within(changed).getByRole('button', { name: 'Look at it and decide again' })).toBeInTheDocument();
   });
 
   it('is refused when someone decided since, and says who and what', async () => {
@@ -273,7 +288,7 @@ describe('a decision', () => {
     await waitFor(() => expect(save).toBeEnabled());
     const kept = state.disks[KEY]!;
     kept.survey = { ...kept.survey!, hash: 'another-look' };
-    kept.lastCheck = { operationID: 'op-2', at: null, result: 'Different', decision: '', survey: 'another-look', differences: ['data/mail (40 GB) is new. It would be lost'] };
+    kept.lastCheck = { operationID: 'op-2', at: null, result: 'Different', decision: '', survey: 'another-look', differences: ['data/mail (40 GB) is new. It would be lost'], plan: '' };
     kept.resourceVersion = '9';
     await user.click(save);
     expect(await panel.findByTestId('decision-error')).toHaveTextContent('worker-07 was looked at again since you opened this: data/mail (40 GB) is new');

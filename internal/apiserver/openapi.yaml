@@ -715,6 +715,10 @@ paths:
         look (`allow` `ifBlank`, `ifOldSystem` or `anything`); otherwise the
         plan's problem is about `allow`. With `free` true the answer says
         whether saving it with `free` needs the host's name (`needsName`).
+        With `profile` a plan of the way `keep` says as its problem when
+        that profile's system cannot be installed so; the hash does not
+        depend on it, and while ump's storage does not answer nothing is
+        said about it. A profile that is not there is refused with 422.
         At most 32 KiB; at most 4 plans are made at once in a process, each
         within 5 seconds (503 otherwise).
       x-meshi-permission: inventory.read
@@ -741,6 +745,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/Invalid"
         "500":
           $ref: "#/components/responses/Internal"
         "503":
@@ -775,12 +781,18 @@ paths:
         until it took the decision, and then answers 'an installation is
         under way on ax41-05: cancel it first'), one that nobody looked
         at for a decision from a look ('nobody has looked at the disks of
-        ax41-05: look at it first, or decide without looking'), and when
-        what is stored changed since the plan: 'ax41-05 was looked at again
-        since you opened this: data/mail (40 GB) is new', 'bob decided about
+        ax41-05: look at it first, or decide without looking'), for a
+        decision that keeps the data from a look older than the last
+        install that wrote ('an install wrote to the disks of ax41-05 after
+        this look: look at the server first'; the decision of an install
+        that did not go through is taken again), and when what is stored
+        changed since the plan: 'ax41-05 was looked at again since you
+        opened this: data/mail (40 GB) is new', 'bob decided about
         ax41-05 2 minutes ago: erase everything. Look at it again'. With 422
         for the plan's problems (`disks[2].use: …`), a hash of another
-        decision, a missing name and a note that is too long. The audit log
+        decision, `free` for a decision that keeps data on a disk it writes
+        to ('a server whose data is kept is not for others'), a missing
+        name and a note that is too long. The audit log
         has `disks.decided`.
       x-meshi-permission: hosts.install
       security:
@@ -903,8 +915,11 @@ paths:
         its `inspection.passwordToNewHostKey` is off, when the host has no
         IPv4 address, for a profile that is not there, one whose
         architectures lack the server's, and one that ump's installer does
-        not take (FreeBSD, ZFS layouts, keep-data, no administrator). A
-        held host whose hold is an earlier install's is installed again.
+        not take (FreeBSD, ZFS layouts, no administrator), and,
+        where the decision keeps the data (way `keep`), for one whose
+        system ump cannot put into existing partitions ('NixOS cannot be
+        put into existing partitions yet: choose disk by disk'). A held
+        host whose hold is an earlier install's is installed again.
 
         Refused with 409 when the host has a
         request that is not done yet, while it cleans up after an operation
@@ -931,7 +946,9 @@ paths:
         about the disks is taken back; with `free` one is written that lets
         everything that the last look found be erased, by others too: it
         needs a look (409 otherwise) and, where something known is lost,
-        the host's name in `confirm` (422 otherwise). `inspect` with
+        the host's name in `confirm` (422 otherwise), and is refused with
+        422 while a decision keeps the server's data: that one is taken
+        back first. `inspect` with
         `folders` needs `hosts.install` too. Both change only the host: they do not read
         its account, so they also run when that is paused or deleted, and
         when the host is `Missing`. `hold` is refused with 409 on a claimed
@@ -3946,7 +3963,8 @@ components:
           description: |
             `ask` takes the decision back: whoever uses the server next
             decides. `free` writes one (`source` `Release`) that lets
-            everything the last look found be erased, by others too.
+            everything the last look found be erased, by others too; not
+            while a decision keeps the server's data.
     InspectParams:
       type: object
       additionalProperties: false
@@ -4181,7 +4199,7 @@ components:
             not cover), run out (older than 30 days).
         way:
           type: string
-          description: The decision's way, `erase` or `disks`; "" without one.
+          description: The decision's way, `erase`, `disks` or `keep`; "" without one.
         by:
           type: string
           description: Who decided; "" without a decision.
@@ -4195,7 +4213,10 @@ components:
           description: |
             The host is `Pending` until its disks are free (`DisksFree`
             True). An acquisition whose look went through sets it when it
-            ends well; nothing unsets it.
+            ends well, and an install that keeps the data once it may have
+            written; nothing unsets it. A host whose data somebody decided
+            to keep (`way` `keep`) is `Pending` without it as well, until
+            that decision is taken back.
         free:
           description: The host's condition `DisksFree`; null where none was written yet.
           oneOf:
@@ -4218,7 +4239,7 @@ components:
           enum: ["True", "False", "Unknown"]
         reason:
           type: string
-          enum: [Blank, Freed, Undecided, Decided, Changed, RunOut, NotLooked]
+          enum: [Blank, Freed, Undecided, Decided, KeepsData, Changed, RunOut, NotLooked]
         message:
           type: string
           example: "there is something on its disks: decide what happens to it"
@@ -4326,7 +4347,12 @@ components:
       properties:
         way:
           type: string
-          enum: [erase, disks]
+          enum: [erase, disks, keep]
+          description: |
+            `erase`: every disk; `disks`: each disk by its use; `keep`: the
+            old system is replaced in its partitions, and everything beside
+            its root (and a separate /boot) stays and is mounted where it
+            was.
         allow:
           type: string
           enum: ["", listed, ifBlank, ifOldSystem, anything]
@@ -4351,8 +4377,36 @@ components:
           description: For the way `erase`, the keys of the provider's volumes to erase too.
           items:
             type: string
+        keep:
+          description: |
+            For the way `keep`; null or left out for the one old system that
+            is there, with nothing more formatted. The keys are those of the
+            survey's things.
+          oneOf:
+            - $ref: "#/components/schemas/DiskWishKeep"
+            - type: "null"
+    DiskWishKeep:
+      type: object
+      properties:
+        root:
+          type: string
+          description: The thing with the old root; "" for the one old system that the survey shows.
+        keepRoot:
+          type: boolean
+          default: false
+          description: |
+            Keep the old system's files too, in a folder of the new one
+            (`/old-root-` and the date).
+        format:
+          type: array
+          description: |
+            Further volumes and partitions to format: only what the old
+            system's fstab mounts in one place, and never the EFI system
+            partition. The new system mounts them where they were, empty.
+          items:
+            type: string
     DiskPlanRequest:
-      description: A wish, and whether it would free the server for others.
+      description: A wish, whether it would free the server for others, and what is to be installed.
       allOf:
         - $ref: "#/components/schemas/DiskWish"
         - type: object
@@ -4360,6 +4414,13 @@ components:
             free:
               type: boolean
               default: false
+            profile:
+              type: string
+              description: The OS profile that is to be installed; "" where that is not known.
+            profileSource:
+              type: string
+              enum: ["", published, own]
+              description: Where the profile is; "" is `published`.
     DiskDecisionRequest:
       description: A wish, and what the person saw of it.
       allOf:
@@ -4376,7 +4437,10 @@ components:
             free:
               type: boolean
               default: false
-              description: Others, and later clusters, may use the server without another question.
+              description: |
+                Others, and later clusters, may use the server without
+                another question; refused for a decision that keeps data on
+                a disk it writes to.
             note:
               type: string
               maxLength: 256
@@ -4386,7 +4450,7 @@ components:
               description: The host's object name, where the plan says `needsName`.
     DiskPlan:
       type: object
-      required: [resourceVersion, disks, gone, stays, problems, warnings, hash, loses, lost, expires, needsName]
+      required: [resourceVersion, disks, gone, stays, problems, warnings, hash, loses, lost, kept, expires, needsName]
       properties:
         resourceVersion:
           type: string
@@ -4420,6 +4484,9 @@ components:
           description: Something known is lost (ump's `Loses`).
         lost:
           $ref: "#/components/schemas/DiskLoss"
+        kept:
+          type: integer
+          description: How many volumes and partitions with data stay.
         expires:
           description: When the decision would run out if it were saved now; null when it would not.
           oneOf:
@@ -4445,17 +4512,22 @@ components:
       properties:
         field:
           type: string
-          description: The field of the wish, as `disks[2].use`; "" for the whole.
+          description: The field of the wish, as `disks[2].use` or `keep.root`; "" for the whole.
         key:
           type: string
-          description: The disk's key; "" when it is about none.
+          description: The key of the disk or the thing; "" when it is about none.
         text:
           type: string
     DiskItem:
       type: object
-      required: [kind, role, system, name, disks, text, holds, closed, size, used, mounted, folders, count]
+      required: [key, kind, role, system, name, disks, at, mounts, canErase, text, holds, closed, size, used, mounted, folders, count]
       description: Something on the disks that a decision lists as gone or as staying.
       properties:
+        key:
+          type: string
+          description: |
+            Its key in the survey, in a plan; "" in a decision, whose survey
+            may be another by now.
         kind:
           type: string
         role:
@@ -4466,8 +4538,26 @@ components:
           type: string
         disks:
           type: array
+          description: |
+            The keys of the disks it lies on; [] where nobody can tell them.
+            Such a thing is listed as gone.
           items:
             type: string
+        at:
+          type: string
+          description: |
+            With the way `keep`, where the old system has what goes: "/" for
+            its root; "" otherwise.
+        mounts:
+          type: array
+          description: With the way `keep`, where the new system mounts what stays.
+          items:
+            $ref: "#/components/schemas/DiskMount"
+        canErase:
+          type: boolean
+          description: |
+            In a plan of the way `keep`: the wish may name what stays in
+            `keep.format`, to have it formatted too.
         text:
           type: string
         holds:
@@ -4492,6 +4582,24 @@ components:
         count:
           type: integer
           description: How many things it stands for, when there were too many to list.
+    DiskMount:
+      type: object
+      required: [at, was, needs]
+      properties:
+        at:
+          type: string
+          example: /var/lib/postgresql
+        was:
+          type: string
+          description: |
+            Where the old system had it, where that was another place: `/var`
+            is found at `/var.old`; "" otherwise.
+        needs:
+          type: string
+          enum: ["", unlock]
+          description: |
+            `unlock`: it is encrypted, and is mounted there once somebody
+            gave its passphrase.
     DiskLoss:
       type: object
       required: [count, used]
@@ -4503,7 +4611,7 @@ components:
           format: int64
     DiskDecision:
       type: object
-      required: [way, allow, free, source, like, policy, by, at, expires, note, disks, gone, stays, usedBy, hash, survey, words, loses, lost, problem]
+      required: [way, allow, free, source, like, policy, by, at, expires, note, disks, gone, stays, usedBy, hash, survey, words, loses, lost, kept, keepRoot, problem]
       properties:
         way:
           type: string
@@ -4556,12 +4664,18 @@ components:
           type: boolean
         lost:
           $ref: "#/components/schemas/DiskLoss"
+        kept:
+          type: integer
+          description: How many volumes and partitions with data stay.
+        keepRoot:
+          type: boolean
+          description: With the way `keep`, the old system's files stay too, in a folder of the new one.
         problem:
           type: string
           description: Why it cannot be read; "" when it can.
     DiskCheck:
       type: object
-      required: [operationID, at, result, decision, survey, differences]
+      required: [operationID, at, result, decision, survey, differences, plan]
       properties:
         operationID:
           type: string
@@ -4579,6 +4693,12 @@ components:
           type: array
           items:
             type: string
+        plan:
+          type: string
+          description: |
+            What ump's installer said it would write, as its JSON, where the
+            decision keeps the data; "" otherwise, and for whoever lacks
+            `hosts.install`. Its fields are ump's, not meshi's.
     DiskSurvey:
       type: object
       required: [at, from, hash, stale, word, sentence, up, machine, systems, disks, things, groups, notes, tooMany]
@@ -5141,7 +5261,7 @@ components:
                 $ref: "#/components/schemas/HostInstall"
     HostInstall:
       type: object
-      required: [operationID, profile, profileSource, hostname, system, admin, rescueVersion, imageVersion, way, decision, by, startedAt, finishedAt, state, message]
+      required: [operationID, profile, profileSource, hostname, system, admin, rescueVersion, imageVersion, way, decision, kept, keptRoot, by, startedAt, finishedAt, state, message]
       description: |
         One install of an operating system: what meshi installed, with which
         versions and which decision about the disks, who asked, and how it
@@ -5175,10 +5295,19 @@ components:
         way:
           type: string
           description: The way of the decision about the disks.
-          enum: [erase, disks]
+          enum: [erase, disks, keep]
         decision:
           type: string
           description: The hash of the decision about the disks.
+        kept:
+          type: integer
+          description: How many volumes and partitions with data the way `keep` left as they are.
+        keptRoot:
+          type: string
+          description: |
+            The folder of the new system that the old one's files are in,
+            where the decision kept them too; "" otherwise.
+          example: /old-root-20261217-113000
         by:
           type: string
           description: Who asked for the install.
@@ -5576,7 +5705,7 @@ components:
         `description` and `valid` are what meshi's last check found, and
         `checked` says that it was of this YAML. `source` and `name` name the
         profile among the published ones and those of its namespace.
-      required: [source, namespace, name, yaml, os, family, archs, description, valid, checked, installable, reason]
+      required: [source, namespace, name, yaml, os, family, archs, description, valid, checked, installable, reason, keepReason]
       properties:
         source:
           type: string
@@ -5618,6 +5747,12 @@ components:
           type: string
           description: Why meshi does not install it; "" when it does.
           example: "not covered by this version of the installation library: FreeBSD (freebsd) installs in two steps, ..."
+        keepReason:
+          type: string
+          description: |
+            Why its system cannot take the place of another one while the
+            data stays (the way `keep`), in ump's words; "" when it can.
+          example: "NixOS cannot be put into existing partitions yet: choose disk by disk"
     OSProfileValid:
       type: object
       description: |
@@ -5671,7 +5806,7 @@ components:
     PublishedProfile:
       type: object
       description: A profile of the storage's catalogue.
-      required: [source, name, os, family, archs, description, offered, problem, installable, reason]
+      required: [source, name, os, family, archs, description, offered, problem, installable, reason, keepReason]
       properties:
         source:
           type: string
@@ -5706,6 +5841,12 @@ components:
           type: string
           description: 'Why meshi does not install it, `problem` where there is one; "" when it does.'
           example: "not covered by this version of the installation library: FreeBSD (freebsd) installs in two steps, ..."
+        keepReason:
+          type: string
+          description: |
+            Why its system cannot take the place of another one while the
+            data stays (the way `keep`), in ump's words; "" when it can.
+          example: "NixOS cannot be put into existing partitions yet: choose disk by disk"
     OSProfileCatalogue:
       type: object
       required: [storage, builtin, fetchedAt, error, profiles]

@@ -53,14 +53,16 @@ start](#quick-start) begins with the choice.
   whether there is data, an old system only, whether they look empty, or
   that it cannot tell. It writes nothing.
 - **Asks a person what may happen to the disks.** A server with anything
-  on its disks waits until somebody decides: erase everything, choose
-  disk by disk, or leave it alone, seeing what is gone and what stays.
+  on its disks waits until somebody decides: keep the data and replace
+  the system, choose disk by disk, erase everything, or leave it alone,
+  seeing what is gone and what stays.
   The decision is stored and can be taken back; it starts nothing.
 - **Installs an operating system** on a server outside any cluster,
   when a person asks for it on the host's page: it erases only what the
   decision about the disks lists, checks once more in the rescue system
   before it writes, and holds the server afterwards until someone
-  releases it.
+  releases it. Where the data is kept, the new system takes the old
+  one's place, and the volumes stay as they are.
 - **Looks before it says `Available`.** With an account's acquisition
   on, meshi logs in to each new server, checks its disks and its memory
   against what the provider says, and keeps the host out until it

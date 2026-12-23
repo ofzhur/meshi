@@ -36,7 +36,7 @@ import {
   totalDiskBytes,
 } from '../../lib/format';
 import { disksVersion } from '../../lib/disks';
-import { installCancelLabel, installCancelSentence, writtenBefore } from '../../lib/install';
+import { installCancelLabel, installCancelSentence, installKeeps, writtenBefore } from '../../lib/install';
 import { useMultiNamespace } from '../../lib/namespace';
 import { ispPriceText } from '../../lib/price';
 import { groupPTRs } from '../../lib/rdns';
@@ -711,6 +711,7 @@ export function OperationStrip({
   const install = op.action === 'install' && detail ? detail : null;
   const disks = useHostDisks(host.namespace, host.name, install ? disksVersion(install) : null);
   const before = install ? writtenBefore(install, op.id, disks.data?.written) : false;
+  const keeps = install ? installKeeps(install, op, disks.data?.decision) : false;
   const took = formatDuration(op.startedAt, op.finishedAt);
   const step = stepText(op);
   const announced = `Last operation ${ACTION_LABEL[op.action] ?? op.action}: ${op.state}${step ? `, ${step}` : ''}${op.message ? `. ${op.message}` : ''}`;
@@ -749,7 +750,7 @@ export function OperationStrip({
           {install && op.state !== 'Pending' ? installCancelLabel(op, before) : 'Cancel…'}
         </Button>
       )}
-      {install && stepsActive(op) && <InstallProgress host={install} op={op} before={before} />}
+      {install && stepsActive(op) && <InstallProgress host={install} op={op} before={before} keeps={keeps} />}
       {op.progress && (
         <span data-testid="operation-progress" className="basis-full break-words text-muted">
           {op.progress}
@@ -766,7 +767,7 @@ export function OperationStrip({
           host={host}
           op={cancelling}
           live={op}
-          extra={install && cancelling.action === 'install' && cancelling.state !== 'Pending' ? installCancelSentence(op, before) : ''}
+          extra={install && cancelling.action === 'install' && cancelling.state !== 'Pending' ? installCancelSentence(op, before, keeps) : ''}
           onClose={() => setCancelling(null)}
         />
       )}

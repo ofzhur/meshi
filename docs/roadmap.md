@@ -27,7 +27,7 @@ wait for them:
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
-| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 12 of 16 [parts](#the-parts-in-order) done, the latest of them OS installs on servers outside any cluster, from the UI and the API, a person deciding what happens to a server's disks, and leaving a server alone |
+| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 13 of 17 [parts](#the-parts-in-order) done, the latest of them replacing a server's system while its data stays, OS installs on servers outside any cluster, from the UI and the API, and a person deciding what happens to a server's disks |
 | [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: meshi runs on SQLite on one machine, as a package with a service, with Docker Compose or as one binary, with commands for what needs `kubectl` elsewhere; in releases from v0.1.0-rc.2 on. PostgreSQL comes next |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
@@ -275,8 +275,10 @@ decision about the disks ([what happens to a server's
 disks](hosts.md#what-happens-to-a-servers-disks)) and installing an
 operating system on a server outside any cluster, from the UI and the
 API ([installing an operating
-system](hosts.md#installing-an-operating-system)) are done; the rest is
-not built yet. Four changes to the inventory:
+system](hosts.md#installing-an-operating-system)), also in an old
+system's place while its data stays ([keeping the
+data](hosts.md#keeping-the-data)), are done; the rest is not built yet.
+Four changes to the inventory:
 
 - a host becomes `Available` only after meshi has examined the server
   itself, its **acquisition**: over SSH on its running system, or
@@ -319,9 +321,11 @@ for a rescue system and an install a person asks for, they are.
 | A person decides what happens to a server's disks | done |
 | The account's rule for the disks of new servers | planned |
 | OS installs without a cluster: the install, the record | done |
+| Replacing the system and keeping the data | done |
 | Erasing the disks on release | planned |
 
-What ump adds for these parts is in its releases v0.11.0 and v0.11.1.
+What ump adds for these parts is in its releases v0.11.0, v0.11.1 and
+v0.12.0.
 The installs also need ump's rescue image, which is published as version
 2026.12.16; meshi loads that version unless `--ump-rescue-version` names
 another.
@@ -394,9 +398,10 @@ What changes:
   system only, whether they look empty, or that it cannot tell ([what is
   on the disks](hosts.md#what-is-on-the-disks)). Looking writes nothing.
 - **A person decides what happens to the disks.** Done. A server with
-  anything on its disks waits for a person, who chooses to erase
-  everything, to choose disk by disk, or to leave the server alone, and
-  sees what is gone and what stays; ump makes the decision and says
+  anything on its disks waits for a person, who chooses to keep the data
+  and replace the system, to erase everything, to choose disk by disk,
+  or to leave the server alone, and sees what is gone and what stays;
+  ump makes the decision and says
   what goes and stays, meshi says in a line its way and how much is
   lost, and it starts nothing ([what happens to a server's
   disks](hosts.md#what-happens-to-a-servers-disks)). An acquisition that
@@ -530,6 +535,14 @@ What it brought:
 - **One installation for both.** Done for the standalone install: it
   calls ump's installation library, and step 2 calls the same code with
   bootstrap data, so it is built and tested once.
+- **Replace the system and keep the data.** Done ([keeping the
+  data](hosts.md#keeping-the-data)): the new system takes the old one's
+  place, its root is formatted, and every other volume stays and is
+  mounted where it was. The server is shut down first, not reset, and
+  what the installer says it would write is compared with the decision.
+  Ubuntu and Debian can be installed so; NixOS, Arch Linux and Talos
+  keep data on other disks only, with *disk by disk*. Kept volumes in a
+  new disk layout come later.
 - **A held host.** Done: the hold and its release ([held
   hosts](hosts.md#held-hosts-and-release)). Whoever knows that a server
   is in use leaves it alone (`hold`, with a note that says why): its

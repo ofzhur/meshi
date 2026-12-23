@@ -29,6 +29,10 @@ const (
 	// DisksFreeDecided (False): a person decided for an installation of
 	// their own.
 	DisksFreeDecided = "Decided"
+	// DisksFreeKeepsData (False): a person decided for an installation of
+	// their own that keeps data on a disk it writes to: the server is not
+	// for others.
+	DisksFreeKeepsData = "KeepsData"
 	// DisksFreeChanged (False): a look since the decision showed something
 	// that it does not cover.
 	DisksFreeChanged = "Changed"
@@ -41,10 +45,23 @@ const (
 // DecisionLife is how long a decision that loses something known holds.
 const DecisionLife = 30 * 24 * time.Hour
 
-// DisksGated says whether a host waits for a decision about its disks:
-// its status.disks.gate is set and its DisksFree condition is not True.
+// DisksWayKeep is status.disks.way of a host whose data a person decided to
+// keep: ump's way keep.
+const DisksWayKeep = "keep"
+
+// DisksGated says whether a host's disks keep it from others: its
+// status.disks.gate is set and its DisksFree condition is not True; or a
+// person decided to keep its data, with the gate or without it. That
+// decision may have changed or run out since: the data is there until
+// somebody takes it back. An install that kept the data sets the gate, for
+// the data outlasts the decision.
 func DisksGated(h *MeshiHost) bool {
-	return h.Status.Disks != nil && h.Status.Disks.Gate && !meta.IsStatusConditionTrue(h.Status.Conditions, ConditionDisksFree)
+	d := h.Status.Disks
+	if d == nil || meta.IsStatusConditionTrue(h.Status.Conditions, ConditionDisksFree) {
+		return false
+	}
+	c := DisksFreeCondition(h)
+	return d.Gate || d.Way == DisksWayKeep || c != nil && c.Reason == DisksFreeKeepsData
 }
 
 // DisksFreeCondition is a host's DisksFree condition; nil without one.

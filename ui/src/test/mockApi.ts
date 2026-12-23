@@ -280,8 +280,9 @@ function cleaningUp(h: HostDetail): Response | null {
 
 /** GET …/disks: the survey without the names of folders for those who may not install, the decision, the condition. */
 function disksAnswer(h: HostDetail, kept: HostDisks | undefined, mayInstall: boolean): HostDisks {
-  const out: HostDisks = { host: h.name, resourceVersion: '', survey: null, decision: null, lastCheck: null, written: null, afterwards: null, ...structuredClone(kept), reason: h.disks?.reason || (kept?.reason ?? ''), condition: mockFree(kept) };
+  const out: HostDisks = { host: h.name, resourceVersion: '', survey: null, decision: null, lastCheck: null, written: null, afterwards: null, ...structuredClone(kept), reason: h.disks?.reason || (kept?.reason ?? ''), condition: mockFree(kept, Date.now(), h) };
   if (out.survey && !mayInstall) for (const t of out.survey.things) t.folders = t.folders.filter((f) => f.data);
+  if (out.lastCheck && !mayInstall) out.lastCheck.plan = '';
   return out;
 }
 
@@ -352,9 +353,9 @@ function holdRefusal(h: HostDetail, action: Operation['action'], waiting: Operat
   return h.hold ? apiError(409, 'conflict', heldText(h)) : null;
 }
 
-/** The requests that changed something, for assertions. */
+/** The requests that changed something, for assertions; a plan about the disks changes nothing. */
 export function mutations(state: MockState): RecordedRequest[] {
-  return state.requests.filter((r) => r.method !== 'GET');
+  return state.requests.filter((r) => r.method !== 'GET' && !r.path.endsWith('/disks/plan'));
 }
 
 const API = '*/api/v1';
@@ -382,8 +383,9 @@ function phaseOf(h: HostDetail): HostDetail['phase'] {
   if (h.hold) return 'Held';
   if (h.maintenance) return 'Maintenance';
   if (!h.detailsUpdated || isNotAcquired(h.acquisition.state)) return 'Pending';
-  // As the gate: an acquisition set it, and the disks are not free.
-  if (h.disks?.gate && h.disks.free?.status !== 'True') return 'Pending';
+  // As the gate: an acquisition set it, and the disks are not free. A
+  // server whose data is to be kept is for nobody else, gate or not.
+  if ((h.disks?.gate || h.disks?.way === 'keep') && h.disks.free?.status !== 'True') return 'Pending';
   return 'Available';
 }
 
@@ -773,6 +775,7 @@ export function handlers(state: MockState) {
       const first = plan.problems[0];
       if (first) return apiError(first.field === 'allow' && !kept?.survey ? 409 : 422, first.field === 'allow' && !kept?.survey ? 'conflict' : 'invalid', first.field && !(first.field === 'allow' && !kept?.survey) ? `${first.field}: ${first.text}` : first.text);
       if (plan.hash !== body.hash) return apiError(422, 'invalid', 'hash: this is not the decision that the plan showed: ask for the plan again');
+      if (body.free && plan.kept > 0 && body.way === 'keep') return apiError(422, 'invalid', 'free: a server whose data is kept is not for others');
       const needsName = mockPlan(h, kept, { ...body, free: body.free }).needsName;
       if (needsName && body.confirm !== h.name) return apiError(422, 'invalid', `confirm: type the host's name to confirm (${h.name})`);
       const next: HostDisks = kept ? structuredClone(kept) : { host: h.name, resourceVersion: '', survey: null, reason: '', decision: null, lastCheck: null, written: null, afterwards: null, condition: null };
@@ -950,6 +953,13 @@ export function handlers(state: MockState) {
         // As the API: freeing the disks needs a look, and the name typed where something known is lost.
         const kept = state.disks[`${h.namespace}/${h.name}`];
         if (!kept?.survey) return apiError(409, 'conflict', `nobody has looked at the disks of ${hostTitle(h)}: look at it first, or release it with disks=ask`);
+        if (kept.decision?.way === 'keep') {
+          return apiError(
+            422,
+            'invalid',
+            `params.disks: a server whose data is kept is not for others: take the decision about the disks of ${hostTitle(h)} back first, or release it with disks=ask`,
+          );
+        }
         const plan = mockPlan(h, kept, { way: 'erase', free: true });
         if (plan.needsName && body.confirm !== h.name) {
           return apiError(422, 'invalid', `confirm: type the host's name to confirm (${h.name}): ${mockDecision(plan, { way: 'erase' }, '', true, '').words}`);

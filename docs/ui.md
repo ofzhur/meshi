@@ -332,7 +332,7 @@ columns:
 
 | Column | Shows |
 |---|---|
-| Phase | `Pending`, `Available`, `Maintenance`, `Held`, `Claimed` or `Missing`; on a [held host](hosts.md#held-hosts-and-release), also one that is `Missing`, hover over it to see who holds it and why; next to `Pending`, where its [acquisition](hosts.md#acquisition) is what keeps the host there: `waiting for acquisition`, `acquiring`, `acquisition failed` or `ruled out`, and why when you hover over it; a `Pending` host that waits for a decision about its disks says so when you hover over it; the mark **Disks: decide** on every host whose disks somebody is to [decide about](hosts.md#what-happens-to-a-servers-disks), with why when you hover over it; archived hosts are on the [archive](#the-archive) |
+| Phase | `Pending`, `Available`, `Maintenance`, `Held`, `Claimed` or `Missing`; on a [held host](hosts.md#held-hosts-and-release), also one that is `Missing`, hover over it to see who holds it and why; next to `Pending`, where its [acquisition](hosts.md#acquisition) is what keeps the host there: `waiting for acquisition`, `acquiring`, `acquisition failed` or `ruled out`, and why when you hover over it; a `Pending` host that waits for a decision about its disks, or whose data somebody decided to keep, says so when you hover over it; the mark **Disks: decide** on every host whose disks somebody is to [decide about](hosts.md#what-happens-to-a-servers-disks), with why when you hover over it; archived hosts are on the [archive](#the-archive) |
 | Power | `on`, `off` or `unknown` |
 | Account | the host's account |
 | Provider | the ISP and its product, `Hetzner Robot` or `Hetzner Cloud`, after the ISP's mark: its initial in a plain badge, `H` for Hetzner |
@@ -613,8 +613,9 @@ shows what happens on its last page:
    why and shows the choice again.
 2. **The system.** The profiles meshi offers come first, then the
    other published ones and your own, as on the [OS profiles](#os-profiles)
-   page. A profile meshi cannot install is off, with the reason. **Host
-   name of the new system** starts as the server's name where that is
+   page. A profile meshi cannot install is off, with the reason; so is,
+   where the decision keeps the data, one whose system cannot take the
+   old one's place. **Host name of the new system** starts as the server's name where that is
    a host name: letters `a-z`, digits and `-` between the dots, at most
    253 characters.
 3. **The last page**, such as `Install Debian 13 on ax41-05`. It shows
@@ -633,14 +634,19 @@ shows what happens on its last page:
    meshi registers the account's key at the ISP if it is not there, and
    replaces a rescue system someone else armed. Unless the disks look
    empty, it adds `Stop your databases first: the restart ends them,
-   ready or not.`
+   ready or not.` Where the decision [keeps the
+   data](hosts.md#keeping-the-data), it says that the server is shut
+   down first, and not reset when it hangs; that what the installer says
+   it would write is checked too; that the system goes in the old root's
+   place, and what stays is mounted where it was; and `Keeping data is
+   no backup.`
 
 The last page wants the host's object name typed (`Type
 robot-main-2345678 to confirm`), also for empty disks. Its button says
 what is erased: **Erase 2 disks and install** with the number of disks
-the decision erases, **Erase the disks and install** for a decision
-taken without a look that allows an old system or anything, and
-**Install** where the disks look empty or a decision taken without a
+the decision erases, **Replace the system, keep the data**, **Erase the
+disks and install** for a decision taken without a look that allows an
+old system or anything, and **Install** where the disks look empty or a decision taken without a
 look allows blank disks only. A Hetzner Cloud Volume is erased only
 where the decision names it. **Back** goes to the system, and clears
 the typed name. When the decision or the disks changed
@@ -661,11 +667,14 @@ old system starts again…** stops it: meshi cleans up, the server starts
 its old system again, and the decision about the disks stays. After the
 line it says `Writing since 20:41.` (UTC), and **Cancel…** says `The
 disks are half-written: the server stays in the rescue system until you
-install again or release it.` After an install that wrote and failed,
+install again or release it.` Of an install that keeps the data it says
+that the new system may be half-written, and that what was to stay is
+not touched. After an install that wrote and failed,
 the next one says before the line `This install has written nothing
 yet, but an earlier one wrote to the disks.`, and its **Cancel…** that
 the server stays in the rescue system: there is no old system to go
-back to. Its last page says so in the third step too.
+back to. Of an install that keeps the data it says, up to the restart,
+that the server stays as it is, and may stay shut down. Its last page says so in the third step too.
 
 When the install ended, the strip says how, with the operation's
 message, and offers the next step:
@@ -673,13 +682,15 @@ message, and offers the next step:
 | How it ended | The strip says | Next step |
 |---|---|---|
 | Nothing was written: the disks were not as decided, something failed before the installer wrote, or the installer stopped before it wrote | `Not installed.` | **Look at it and decide again** where the disks changed, else **Install again…**; after an earlier install that may have half-written the disks, with its system filled in |
-| Writing had begun, and failed: the server waits in the rescue system | `Failed while writing.` | **Install again…**, with the same decision and system filled in; or **Release…** of the held host |
+| Writing had begun, and failed: the server waits in the rescue system | `Failed while writing.` | **Install again…**, with the same decision and system filled in; or **Release…** of the held host. **Look at it and decide again** where the data was to be kept and [no install with that decision gets further](hosts.md#when-it-fails-while-writing) |
+| The data was to be kept, the installer was done, and the new system did not answer | `Written, but meshi did not see the new system run.` | **Look at it and decide again**, or **Release…** where it runs ([written, but not seen](hosts.md#when-it-fails-while-writing)) |
 | The new system is installed, and the server started the old one | `Installed, but the old system started.` | **How to change the start order** ([troubleshooting](troubleshooting.md#the-old-system-started-again)), **Release…** |
 | Installed, and something that was to stay is not mounted or not there | `Installed, but not everything that was to stay is there.`, and what is missing | **Release…** |
 | Installed | `Debian 13 is installed.`, and for a decision that kept something, `Everything that was to stay is there.` | **Release…** |
 
 The strip tells a failure while writing by the message, which then says
-that the disks may be half-written. The buttons need `hosts.operate`
+that the disks, or the new system alone, may be half-written. The
+buttons need `hosts.operate`
 and `hosts.install`; everybody else reads the end and its message.
 **Install again…** and **Look at it and decide again** are off, with
 the reason beside them, where the menu item would be off. The strip's
@@ -705,8 +716,10 @@ what happens to them: *Whoever uses it next decides what happens to
 them*, or *They may be erased, by others too, without asking again*,
 which needs a look at the disks, and the host's name typed where there
 is data or something nobody can tell; the button then says **Release,
-and they may be erased**. **Release** ends the hold. Everybody else reads that releasing needs the
-permission `hosts.install`.
+and they may be erased**. That answer is off while a decision [keeps the
+server's data](hosts.md#keeping-the-data). **Release** ends the hold.
+Everybody else reads that releasing needs the permission
+`hosts.install`.
 
 ### The panels
 
@@ -773,13 +786,14 @@ permission `hosts.install`.
   shows them as text.
 - **What happens to its disks**, for a host that is not claimed:
   [the decision about the disks](hosts.md#what-happens-to-a-servers-disks).
-  Where nobody decided, it asks *What should happen to it?*: **Choose
-  disk by disk**, **Erase everything and start over** (with a line such
-  as `All 3 disks. 7 things are lost, about 772 GB.`) or **Leave this
-  server alone: it is in use**, which opens the dialog of **Leave this
-  server alone…**. Nothing is chosen where there is data or something
-  nobody can tell; *Erase everything* is, for an old system only. For a
-  server whose disks look empty it says `Nothing to decide: its disks
+  Where nobody decided, it asks *What should happen to it?*: **Keep the
+  data, replace the system**, **Choose disk by disk**, **Erase everything
+  and start over** (with a line such as `All 3 disks. 7 things are lost,
+  about 772 GB.`) or **Leave this server alone: it is in use**, which
+  opens the dialog of **Leave this server alone…**. Where there is data
+  or something nobody can tell, *Keep the data* is chosen when it is
+  possible, else nothing; *Erase everything* is, for an old system only.
+  For a server whose disks look empty it says `Nothing to decide: its disks
   look empty.`, with **Decide anyway**. Disk by disk, each disk has *New
   system*, *Leave as it is* and *Erase*; disks with data start at *Leave
   as it is*. Problems stand at the disk, and **Do that** makes the choice
@@ -788,7 +802,21 @@ permission `hosts.install`.
   left alone unless you tick it`), USB and read-only disks without a
   choice. Two columns, **Gone** and **Stays**, say what the choice does,
   as the API answers 300 ms after the last change; a line with `!` is a
-  folder with data on a system's own disk. **Others may use this server
+  folder with data on a system's own disk.
+
+  *Keep the data, replace the system* ([keeping the
+  data](hosts.md#keeping-the-data)) is grey while it is not possible,
+  with ump's reason (`Not possible here: …`). It has a third column,
+  **New**, and says under what stays where the new system has it, when
+  it was last written, and what is `in use`. **Erase** beside a volume
+  moves it to **Gone**, **Keep it** moves it back. A number leads to a
+  note, such as why a volume stays locked. **Keep the old system's files
+  too, in /old-root-DATE** formats no root, and says how much room it
+  has. Where the server has two old systems, `Which system is replaced?`
+  lists them. It frees no server for others, and a host whose data is
+  kept is `Pending`, with that reason when you hover over it.
+
+  **Others may use this server
   without asking again** frees the server; where that loses something,
   the host's name is typed and the button says **They may be erased**,
   else it says **Save the decision**. Where nobody could look,
@@ -857,7 +885,8 @@ permission `hosts.install`.
 - **Installs**, on a host with one: each install, newest first, with
   how it went (`installing`, `installed`, `failed`), the profile, the
   host name and the administrator of the new system, the versions of
-  ump's rescue system and of the image, who asked for it, and its
+  ump's rescue system and of the image, the data it kept (`5 volumes`,
+  and the folder with the old system's files), who asked for it, and its
   message. After an install that went through, with `hosts.operate`
   and `hosts.update`, on an account whose provider keeps reverse DNS,
   and for a fully qualified host name: **Point 203.0.113.10's reverse

@@ -348,8 +348,11 @@ wait for the hour to pass, or for your `acquire`.
 
 `Acquired=True`, and the host is `Pending` all the same: its acquisition
 set the gate (`status.disks.gate`), and condition `DisksFree` is not
-`True`. The phase says why when you hover over it, and the host's page
-has the panel **What happens to its disks**
+`True`; or somebody decided to [keep its
+data](hosts.md#keeping-the-data), with the gate or without it. An install
+that kept the data sets the gate too, on any host, so the host still
+waits for a person after its release. The phase says why when you hover
+over it, and the host's page has the panel **What happens to its disks**
 ([hosts](hosts.md#what-happens-to-a-servers-disks)).
 
 ```console
@@ -363,10 +366,13 @@ true Undecided: there is something on its disks: decide what happens to it
 | `Undecided`, `there is something on its disks: decide what happens to it` | Nobody decided. | Decide on the host's page, or with the API. A decision for an installation of your own keeps the host `Pending`; *Others may use this server without asking again* makes it `Available`. |
 | `Undecided`, with a reason the decision cannot be read | A decision written with kubectl, or by a later meshi, that this one cannot read. | Decide again; *Take back* removes it. |
 | `Decided`, `decided by anna: ready to install` | A person decided for their own installation, not for others. | Nothing, if that is what they meant. Otherwise decide again with *Others may use this server without asking again*. |
+| `KeepsData`, `its data is to be kept: it can be installed, not claimed` | A person decided that the server's data stays, and only its system is replaced. | Nothing, if that is what they meant: install it. No cluster claims it until the decision is taken back (**Take back**); after an install, until its disks are freed. |
 | `Changed`, `the disks changed since anna decided: ...` | A look since the decision found something it does not cover. Someone or something wrote to the server. | Look at what changed, then decide again (**Look at it and decide again**). When a later look shows no difference, the decision holds again by itself. |
+| `Changed`, `ax41-05 was installed with this decision already: look at it and decide again` | The decision to keep the data did its install, and nobody could look at the disks afterwards. | Look at the server, then decide again (**Look at it and decide again**). |
 | `RunOut`, `the decision is older than 30 days` | A decision that loses something known holds 30 days. | Look at the server again (**Look again**), then save the decision again. |
 | `NotLooked`, `meshi has not read its disks` | The look of the acquisition did not go through, or the `MeshiHostDisks` was deleted or restored without its status. | Ask for `inspect`, or [look through the rescue system](hosts.md#looking-again-and-through-the-rescue-system). |
 | `409` when saving: `... decided about ... Look at it again`, or `... was looked at again since you opened this` | Somebody decided or looked meanwhile. | Read what holds now, then decide again. |
+| `409` when saving: `an install wrote to the disks of ... after this look: look at the server first` | The look is older than the last install. A decision to keep the data would be about a system that is gone. | Look at the server, then decide. Where that install failed while it wrote, the message offers to `install again as it was decided then`, which is the better way ([when it fails while writing](hosts.md#when-it-fails-while-writing)). |
 | `409` `bob left ... alone on 17 Dec: it is in use. Release it first` | The server is held. | Release it first, if it is not in use any more. |
 
 Hosts that were acquired before meshi had decisions, hosts of accounts
@@ -613,6 +619,8 @@ no interval makes a whole listing fit, and some hosts keep showing
 | `409` `conflict` for `install`, `the decision about the disks of ... was taken back: decide again`, `the decision is older than 30 days`, or `the disks changed since ... decided` | The decision is gone, ran out, or a later look found what it does not cover ([when a decision holds](hosts.md#when-a-decision-holds)). | Look at the disks, decide again, and ask with the new hash. |
 | `409` `conflict`, `an installation is under way on ...: cancel it first` | An install of the host runs, or took the decision; neither the decision nor another install changes now. | Wait for the install, or cancel it and wait for its cleanup. |
 | `422` `invalid` for `install`, `params.profile: ...` | The profile is not there, or meshi cannot install it on this server: its system, its architecture (`the profile published/debian-13 is for amd64, and ax41-05 is arm64`), or what ump's installer takes ([whether a profile can be installed](profiles.md#whether-a-profile-can-be-installed)). | Choose another profile, or fix your own. The UI's dialog greys out what meshi cannot install, with the reason. |
+| `422` `invalid` for `install`, `params.profile: ... cannot be put into existing partitions yet: choose disk by disk` | The decision keeps the data and replaces the system alone, and that system cannot do it. | Choose an [Ubuntu or Debian](hosts.md#which-systems-can), or decide disk by disk. |
+| `422` `invalid`, `... a server whose data is kept is not for others` | A decision that keeps the server's data was to free it (`free`), or a release was to (`disks=free`) while there is one. | Leave `free` off, or release with `disks=ask`. To give the server away, take the decision back first, once nobody needs the data any more. |
 | `409` `conflict` for `accept`, `needs no accept: ...` | The host does not wait for an acquisition, and none failed or ruled it out; the message says why (the account's acquisition is off, it is acquired, somebody accepted it). | Nothing: the acquisition does not keep the host from being `Available`. |
 | `422` `invalid` for another action | The account's provider lacks the capability (`power` for the power actions, `describe` for `refresh`, `rescue` and `power` for `acquire-rescue`, `rdns` for `set-rdns`); `status.capabilities` of the account lists what it has. | None within meshi; the provider cannot do it. |
 | `422` `invalid` with `params...` | Parameters the action does not take or refuses, or a `set-rdns` `ip` that is not one of the host's public addresses; an `accept` without a `note`, or with one longer than 256 bytes; a `hold` with such a `note`. | Send the parameters the action takes ([setting an entry](hosts.md#setting-an-entry), [accepting a host](hosts.md#accepting-a-host), [held hosts](hosts.md#held-hosts-and-release)). |
@@ -753,9 +761,11 @@ decision stays.
 | The message says | Cause | Fix |
 |---|---|---|
 | `Nothing was written and ax41-05 was not restarted. Since anna decided: ...` | The look before the restart found something the decision does not cover. | Look at the server, [decide again](hosts.md#what-happens-to-a-servers-disks) (**Look at it and decide again** in the UI), and ask again. |
-| `Nothing was written. ax41-05 starts its old system again. Since anna decided: ...` | The look in ump's rescue system found something the decision does not cover: something new, a disk replaced, another machine, or a disk layout of the profile that does not fit the disks. | As above. A layout that does not fit needs another profile. |
+| `Nothing was written. ax41-05 starts its old system again. Since anna decided: ...` | The look in ump's rescue system found something the decision does not cover: something new, a disk replaced, another machine, or a disk layout of the profile that does not fit the disks. Of a server that was off the message says that it is switched off again; where the data is to stay, `... was off before, and is switched off again unless its system runs by then`, and its end says so [where it stays on](#the-server-did-not-shut-down). | As above. A layout that does not fit needs another profile. |
 | `... has data, and nobody decided what happens to it`, `... decided something else about ...`, `the decision about the disks of ... was taken back: nothing was written` | The decision changed, was taken back or ran out between the request and the first write, or a server that looked empty does not any more. | Look at the server, decide, and ask again with the new decision's hash. |
-| `the installer in ump's storage is too old for this: ...` | The storage (`--ump-storage`) has an installer older than this meshi's ump, or no `install/capabilities.json`. Nothing was changed. | Publish ump's installer of the version the message names in your storage, or use ump's own. |
+| `the installer in ump's storage is too old for this: ...` | The storage (`--ump-storage`) has an installer older than this meshi's ump, or no `install/capabilities.json`; an install that [keeps the data](hosts.md#keeping-the-data) needs the one of ump v0.12.0, and the message says that `keep-plan` is missing. Nothing was changed. | Publish ump's installer of the version the message names in your storage, or use ump's own. |
+| `... did not shut down. Nothing was written, and it was not reset. ...`, `... lets nobody in, so it cannot be shut down cleanly: ...`, `... could not be shut down: ...` | The install was to keep the data, and the server could not be shut down first. | [The server did not shut down](#the-server-did-not-shut-down). |
+| `Nothing was written and ... was not restarted. Its disks could not be looked at before the shutdown: ...` | The install was to keep the data, and the look at the running system failed. | Mend what the message says ([not looked at](#not-looked-at)), then ask again. |
 | `ump's storage could not be read 3 times: ...` | meshi could not reach the storage. Nothing was changed. | Check meshi's way to the storage ([the published profiles do not show](#the-published-profiles-do-not-show)), then ask again. |
 | `the storage's entry script does not prove its rescue system: publish ump's scripts of v0.11 or newer` | The storage's script that starts ump's rescue system is older than this meshi needs. Nothing was written; the server starts its old system again. | Publish ump's scripts of v0.11 or newer in your storage. |
 | `... has no runner for the installer (ump-install-run) ...; meshi loads the rescue image of --ump-rescue-version (...)` | The rescue image that `--ump-rescue-version` names cannot run the installer detached. Nothing was written. | Set `ump.rescueVersion` (`--ump-rescue-version`) to an image whose manifest lists `install-run`, or leave it empty for the one this meshi was built with. |
@@ -782,12 +792,22 @@ server stays in ump's rescue system, and the host stays held.
 | The message says | Cause | Fix |
 |---|---|---|
 | `Writing had begun: ... It waits in the rescue system; cleanup: done; the disks may be half-written: install again, or release` | The installer failed while it wrote: the image could not be fetched to its end (`Writing had begun: the image could not be fetched to its end. The old system is gone. It waits in the rescue system`), the connection broke for good, or meshi gave up. The old system is gone. The server runs ump's rescue system from memory and starts nothing from its disks. | [Install again](hosts.md#installing-again) with the same decision (**Install again…** fills in the same decision and system), or release the host (**Release…** leaves the server as it is). A restart of the server, by you or the ISP, starts whatever the disks hold now. |
+| `Writing had begun: ... The old root is gone. ... were not touched; cleanup: done; the new system may be half-written: install again, or release; the server stays in the rescue system` | The same for an install that [keeps the data](hosts.md#keeping-the-data). The volumes that were to stay were not written to. | [Install again](hosts.md#when-it-fails-while-writing) with the same decision, and **do not restart the server before that**: what the installer saved of the old system may be in the rescue system's memory alone. The decision holds until then: looking at the server in between does it no harm. |
+| the same with `Writing may have begun: ... The old root may be gone.` | meshi asked for the installer, and did not see it write: it may never have run. | Look at the end of the message, which says where the server is, and do as the rows here say. |
+| `... may be half-written: install again, or release; the server was started from its disks meanwhile, and its system runs` | The same install, but somebody started the server while it ran, or it restarted by itself. It came up from its disks, so its old system may be as it was. | Log in and look. Then install again, which shuts that system down first, or release the host. |
+| `... may be half-written: install again, or release; the server runs a system that meshi does not know: look at it`, or `...; the server does not answer: look at it at its provider` | The same install, and at its end the rescue system did not answer any more. | Look at the provider's console. Where the rescue system still runs, only its network failed: install again, and do not restart the server. Else act as in the row above, or switch the server off and install again. |
+| `... The installer finds no old system on ... any more: what it saved of it went with the rescue system it was in. ... No install with this decision gets further: ...` | The server was restarted after an install that keeps the data failed while it wrote. The volumes that were to stay were not touched. | [Decide again, disk by disk](hosts.md#when-it-fails-while-writing), and leave the disks with the data as they are; or `ump server reinstall NAME --keep-data --root DEVICE`. The message says what the first would erase. An install that says that the server `could not be shut down` meets what is half-written there: switch the server off at its provider, and ask again. |
+| `... the new system is written completely, but meshi did not see it run: look at the server; to install again, decide about its disks again; or release` | An install that [keeps the data](hosts.md#keeping-the-data) went through its installer, and then the new system did not answer, or the install was cancelled. The new system is on the disks, in the old one's place, and the data is as it was. | Look at the server's console. Where the new system runs, release the host. Where it does not start, act on what the console says, or look at the server and [decide again](hosts.md#when-it-fails-while-writing): the next install replaces the new system. |
+| the same, with `; the server stays in the rescue system: a reset starts the new system` | The install ended before the server was restarted, or a later one ended before it wrote. The console shows a rescue system, not the new one. | `reset` the server: it starts the new system, and nothing is lost. Then as above. |
+| `... The system that the last install wrote runs there, in place of the one that anna decided about: ...`, or `... is on md1, in place of ...` | An install again with the decision of the one above. Its old system is replaced already, so nothing was written. | As the message says: decide about the disks again to replace the new system too; to keep it, release the host, and `reset` the server where it still runs the rescue system. |
+| `ax41-05 was installed with this decision already: look at it and decide again` | The decision to keep the data was used by an install that went through, and is about the system before it. | Look at the server, then decide again. |
 | `Nothing was written. ... stays in ump's rescue system. Since anna decided: ...`, or another failure with `the disks may be half-written` | An install again after one that may have half-written the disks ended before its own installer wrote. It does not start the server from those disks: the server stays in a rescue system, and the host held for the first install. | Act on the rest of the message, then [install again](hosts.md#installing-again), or release the host. |
 
 Until an install goes through, the next one cannot bring an old system
 back either: its strip says `This install has written nothing yet, but
 an earlier one wrote to the disks.`, and a cancel leaves the server in
-the rescue system.
+the rescue system, or [shut down](#the-server-did-not-shut-down) where an
+install that keeps the data had not restarted it yet.
 
 **After writing.** The new system is on the disks:
 
@@ -795,7 +815,68 @@ the rescue system.
 |---|---|---|
 | `The new system is installed, but ax41-05 started the old one from V1G0CCCC. Nothing is lost` | The installer wrote, and the server's firmware started another disk first, one that kept the old system. | [The old system started again](#the-old-system-started-again): choose the boot disk in the server's firmware, or decide to erase that disk too, and install again. |
 | `Installed, but not mounted or not there: data/vm1 was to stay, and it is not there` | The install went through; the look at the new system did not find what the decision kept. | Log in to the new system and look: it may only not be mounted. The data that was to stay is where the decision kept it, or gone. |
+| `Installed, but /srv/vm1 is not mounted: data/vm1 is there and unchanged` | The install went through and kept the data; the new system does not have this volume mounted where the old one had it. | [Something is not mounted afterwards](#something-is-not-mounted-afterwards). |
 | `... is installed as web-01, but nobody could look at its disks afterwards (...). Held until someone releases it` | The install went through; the parentheses say why nobody could look: the new system did not let meshi in, ump's checkpoint has no host key of the new system, the look failed, the hold was removed, or the decision about the disks was removed meanwhile. An install cancelled during the look afterwards, or that reached its deadline there, fails, and its entry in `status.installs` says the same. | Log in yourself and check what was to stay. |
+
+### The server did not shut down
+
+An install that [keeps the data](hosts.md#keeping-the-data) shuts the
+server down before the provider resets it, so that the volumes that stay
+are unmounted. A server that does not go down is not reset: the reset
+would cut off what still writes to them. The install ends with nothing
+written, and the hold goes.
+
+| The message says | What to do |
+|---|---|
+| `ax41-05 did not shut down. Nothing was written, and it was not reset. Stop what hangs there, or look through the rescue system` | The system took longer than 5 minutes to go down. Log in and see what hangs: `systemctl list-jobs`, or a database that writes its memory out. Stop it, then install again. |
+| the same, with `its system took the shutdown and may still go down: once nothing has answered there for 2 minutes, reset it` | The system still shuts down and lets nobody in any more. Wait for it, or look at the provider's console. Once nothing has answered for 2 minutes, [start it again](#start-a-halted-server). |
+| `... may be half-written: install again, or release; its system took the shutdown and may still go down: switch it off at its provider only once nothing has answered there for 2 minutes, then install again` | The same for an install after one that failed while it wrote, and where such an install was cancelled during the shutdown. The volumes that stay are mounted until the system is down. Wait for the 2 minutes, or until the provider's console shows that the system is halted; then switch the server off (`power-off-hard`), and do not `reset` it: that would start what may be half-written. |
+| `ax41-05 lets nobody in, so it cannot be shut down cleanly: ...` or `ax41-05 could not be shut down: its system does not let ... in to do it ...` | meshi has to log in as `root`, or as a user whose `sudo` asks for no password, with the account's key. Let it in ([SSH inspection](accounts.md#ssh-inspection)). Or shut the server down yourself, then switch it off (`power-off-hard`), and ask again: a server that is off needs no shutdown. |
+| `ax41-05 could not be shut down: what answers there is not known as its system (host key ...: the server's is another one). ...` | Another host key answers at the server's address than meshi recorded, or than an earlier install left there: another machine, the provider's rescue system, or a system somebody installed since. Look at what runs there. Where it is the server's own system, `inspect` it ([the host key changed](#the-host-key-changed)), then install again. Where it is a rescue system, `reset` the server, or switch it off. |
+| the same with `meshi knows no host key of the server` | The server was off when the install looked at it, somebody switched it on since, and meshi never logged in to it. `inspect` it while it runs, or switch it off, then install again. |
+| `ax41-05 does not answer any more, and nothing says that its system took the command to shut down. ...; the server may be shut down: look at it at its provider, and reset it there if nothing runs` | meshi was restarted while the server shut down, or lost the connection, and came back once nothing answered. The server is most likely down, but it may also be out of reach with its volumes in use. Look at the provider's console. Where nothing runs, [start it again](#start-a-halted-server), then install again. |
+| another message with `the server may be shut down: look at it at its provider, and reset it there if nothing runs` | meshi could not find out whether the server runs. Do the same. |
+| `it runs the rescue system: a reset starts it from its disks again` | Somebody started the server while the install shut it down, and it came up in the rescue system that was armed. Nothing was written. `reset` the server: it starts its old system. |
+| `the server was off before, and its system still runs: meshi does not cut its power; log in there and shut it down` | The server was off when the install began. Somebody started it from its disks while the install was in the rescue system, and it did not shut down when it was asked to. The data that was to stay is mounted there. Log in and shut it down, or leave it on. |
+| `the server was off before, and is still on: its system may run, so meshi does not cut its power; look at it, and switch it off at its provider unless its system runs` | The same, but the server does not show what it runs. Look at the provider's console. Where its own system runs, log in there and shut it down. Else switch it off (`power-off-hard`). A rescue system that meshi had not got into yet reads the same on Hetzner Cloud, which reports no host key of it. |
+| `... may be half-written: install again, or release; the server may be shut down: switch it off at its provider before you install again` | An install after one that failed while it wrote shut the server down, and ended before the restart, or the provider did not answer the request for it. meshi starts nothing from half-written disks. Do as it says once nothing has answered there for 2 minutes, or the provider's console shows that nothing runs, and do not `reset` the server: that would start what is half-written. |
+| `... may be half-written: install again, or release; the server runs a system that meshi does not know: look at it before you install again` | The same, and somebody started the server since. Look at the provider's console. Where its own system runs, shut it down there; then switch the server off, and install again. |
+| `the server stays in the rescue system: install again, or release the host and reset it` | An install after one whose [new system was written, but not seen](hosts.md#when-it-fails-while-writing) ended in the rescue system, before it wrote. That new system is on the disks as before. Act on the rest of the message, then install again; or release the host and `reset` the server, which starts it. |
+| `it runs a system that meshi does not know, which may be the provider's rescue system: look at it, and reset it if it is` | Somebody started the server since its shutdown, and what answers there is not its old system, or the old one started and refuses connections, as its SSH server is off. meshi does not reset what it does not know. After a shutdown it knows the provider's rescue system on Hetzner Robot only, which reports its host keys: on Hetzner Cloud a server that somebody started into the rescue system meshi had armed ends here. A rescue system that somebody started for themselves ends here too. Look at the provider's console. Where it is the rescue system, a `reset` starts the server from its disks again; nothing was written to them. |
+
+#### Start a halted server
+
+The shutdown halts the system and leaves the power on, so the provider
+still shows the server as on. `power-on` does nothing there. `reset`
+starts the old system. Do it only once nothing has answered for 2
+minutes, or the provider's console shows that the system is halted, for
+it cuts off whatever still runs: a system may take its network down
+before it is done. To ask for the install again instead, switch the
+server off first (`power-off-hard`), no sooner either: an install of a
+server that is off shuts nothing down.
+
+If the data is not needed after all, decide again to erase everything:
+that install needs no shutdown.
+
+### Something is not mounted afterwards
+
+`Installed, but /srv/vm1 is not mounted: data/vm1 is there and
+unchanged` means that the new system runs and the volume is as it was,
+but nothing is mounted at its place. Log in to the new system:
+
+- `findmnt --verify` and `/etc/fstab` say how it is to be mounted, and
+  `systemctl status srv-vm1.mount` why it is not. `mount /srv/vm1` tries
+  it again.
+- The new system's kernel may lack the file system, or a program for it.
+- An encrypted volume is mounted once it is open (`systemctl start
+  systemd-cryptsetup@NAME`); one that waits for its passphrase is not
+  reported.
+
+A volume of the old system at `/var`, `/var/lib` or `/var/cache` is at
+`/var.old`, `/var/lib.old` or `/var/cache.old`: the new system has its
+own there. Files on a volume that stayed keep their numeric owners: a
+service that may not read its files needs its old user ID, or `chown -R`
+([keeping the data](hosts.md#what-goes-and-what-stays)).
 
 ### The old system started again
 

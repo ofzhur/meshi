@@ -272,12 +272,14 @@ phase the rest says. "Acquired or accepted" and "ruled out" are for
 accounts whose acquisition is on; without it a host is `Available` once
 its details were read. "Disks free" is for hosts acquired since meshi
 has decisions about the disks: such a host stays `Pending` while there
-is something on its disks and nobody decided that it may be erased.
+is something on its disks and nobody decided that it may be erased. Any
+host whose data a person decided to keep is `Pending` too, and so is one
+whose data an install kept, until somebody frees its disks.
 
 | Phase | Means | Entered when | Left when |
 |---|---|---|---|
-| `Pending` | listed, details not read yet; or not acquired yet, on an account whose acquisition is on; or acquired since meshi has decisions, and nobody decided yet what may happen to what is on its disks | the sync worker creates the host; an acquisition a person asked for rules an `Available` host out; an acquisition ends well on a server with something on its disks; a decision is taken back, changes or runs out, or a look finds something on disks that looked empty; a host that is not acquired, or that waits for a decision, comes out of maintenance, is released, listed again or restored | the first `refresh` succeeded (`status.detailsUpdated` is set) and, with the account's acquisition on, the host is acquired or accepted, or acquisition is turned off, and its disks are free (condition `DisksFree` is `True`) where it waits for that; maintenance is turned on, a person leaves the server alone or archives the host, or a listing lacks it |
-| `Available` | listed and described, and acquired where the account asks for it; free to be provisioned | the first refresh succeeded, with acquisition on the host is also acquired or accepted; maintenance is turned off; a person or a consumer releases the host; a missing host is listed again; the host is restored | maintenance is turned on, a person leaves the server alone or archives the host, the host is claimed, an acquisition rules it out, or a listing lacks it; for a host with the gate also: its decision is taken back, changes or runs out, or a look finds something on disks that looked empty |
+| `Pending` | listed, details not read yet; or not acquired yet, on an account whose acquisition is on; or acquired since meshi has decisions, or installed with its data kept, and nobody decided yet what may happen to what is on its disks; or a person decided to keep its data | the sync worker creates the host; an acquisition a person asked for rules an `Available` host out; an acquisition ends well on a server with something on its disks; a decision is taken back, changes or runs out, or a look finds something on disks that looked empty; a person decides to keep the server's data; a host that is not acquired, or that waits for a decision, comes out of maintenance, is released, listed again or restored | the first `refresh` succeeded (`status.detailsUpdated` is set) and, with the account's acquisition on, the host is acquired or accepted, or acquisition is turned off, and its disks are free (condition `DisksFree` is `True`) where it waits for that, or the decision to keep its data is taken back; maintenance is turned on, a person leaves the server alone or archives the host, or a listing lacks it |
+| `Available` | listed and described, and acquired where the account asks for it; free to be provisioned | the first refresh succeeded, with acquisition on the host is also acquired or accepted; maintenance is turned off; a person or a consumer releases the host; a missing host is listed again; the host is restored | maintenance is turned on, a person leaves the server alone or archives the host, the host is claimed, an acquisition rules it out, or a listing lacks it; a person decides to keep the server's data; for a host with the gate also: its decision is taken back, changes or runs out, or a look finds something on disks that looked empty |
 | `Maintenance` | taken out of provisioning by an operator | you set `spec.maintenance: true`; the host is restored or released | you set it to `false`, a person leaves the server alone or archives the host, or a listing lacks it |
 | `Held` | a person left the server alone, and nothing is installed on it; or meshi installs or installed a system on it. No cluster claims it | somebody asks for `hold` or `install` (`spec.hold` is set); a held host is listed again | somebody releases it (`spec.hold` is removed), or a listing lacks it |
 | `Claimed` | a consumer (in step 2 a `MeshiMachine`) holds the host | `spec.consumerRef` is set | `spec.consumerRef` is cleared, or a listing lacks it |
@@ -292,8 +294,9 @@ The phase is the first of these that applies:
 4. `Held` when `spec.hold` is set;
 5. `Maintenance` when `spec.maintenance` is true;
 6. `Pending` when the details were never read, when condition
-   `Acquired` is `False`, or when `status.disks.gate` is set and
-   condition `DisksFree` is not `True`;
+   `Acquired` is `False`, or when condition `DisksFree` is not `True`
+   and `status.disks.gate` is set, or the decision keeps the server's
+   data (`status.disks.way` is `keep`);
 7. `Available` otherwise.
 
 So a host that is listed again returns to whatever the rest says
@@ -304,7 +307,7 @@ never described, or that is not acquired, is `Maintenance`, then
 `Pending` again when you turn it off. Only a successful listing makes a
 host `Missing`: a sync that fails leaves every host as it was. An upgrade
 of meshi changes no phase: only an acquisition that ends after it sets
-the gate.
+the gate, or an install that keeps a server's data.
 
 meshi writes the phase to `status.phase` whenever it updates the
 host's status and whenever the host's spec changes. The API and the UI
@@ -632,11 +635,12 @@ has the details.
 ### What happens to the disks
 
 A server with anything on its disks waits for a person, who decides
-what may happen to it: erase everything, choose disk by disk, or leave
-the server alone. The decision is a list of what may be lost and what
-must stay, made by ump's `pkg/disks` from what the last look found. It
-is stored in the `MeshiHostDisks` (`spec.decision`), it can be taken
-back, and it starts nothing. An [install](hosts.md#installing-an-operating-system)
+what may happen to it: keep the data and replace the system alone,
+choose disk by disk, erase everything, or leave the server alone. The
+decision is a list of what may be lost and what must stay, made by ump's
+`pkg/disks` from what the last look found. It is stored in the
+`MeshiHostDisks` (`spec.decision`), it can be taken back, and it starts
+nothing. An [install](hosts.md#installing-an-operating-system)
 that a person asks for writes only what it allows, and compares the
 disks with it once more right before the first write.
 
@@ -649,6 +653,7 @@ and the server given to others:
 | `True` | `Freed` | a person said that the disks may be erased, by others too |
 | `False` | `Undecided` | there is something on the disks, and nobody decided, or the decision cannot be read |
 | `False` | `Decided` | a person decided for an installation of their own |
+| `False` | `KeepsData` | a person decided for an installation of their own that keeps data on a disk it writes to |
 | `False` | `Changed` | a look since the decision found something that it does not cover |
 | `False` | `RunOut` | the decision loses something known and is older than 30 days |
 | `Unknown` | `NotLooked` | meshi has not read the disks |
@@ -656,11 +661,24 @@ and the server given to others:
 An acquisition that looked at the disks and ends well, taking the host
 out of waiting for its acquisition, sets the host's
 `status.disks.gate`; from then on the host is `Pending` while
-`DisksFree` is not `True` ([phases](#phases)). Hosts without the gate,
-those acquired before meshi had decisions or never acquired, keep their
-phase; the UI marks them **Disks: decide** when nobody decided.
+`DisksFree` is not `True` ([phases](#phases)). An install that keeps the
+data sets it too, once it may have written. Hosts without the gate, those
+acquired before meshi had decisions or never acquired, keep their phase;
+the UI marks them **Disks: decide** when nobody decided.
+
+A server whose data is kept is never for a cluster, which would erase
+it, nor for anybody else: such a decision frees nobody, and the host is
+`Pending` until it is taken back, with the gate or without it. The new
+system takes the old one's place, and the volumes stay
+([keeping the data](hosts.md#keeping-the-data)). The install uses the
+decision up and leaves the gate, so the host stays `Pending` after its
+release as well, until a person says that its disks may be erased.
+
 After every look meshi checks the decision against what it found, and a
-difference makes it `Changed` until a look shows none again.
+difference makes it `Changed` until a look shows none again. A decision
+to keep the data whose install failed while it wrote holds all the same,
+until the install is finished: the old system that it was made from is
+gone, and no look can bring back what it was compared with.
 [Hosts](hosts.md#what-happens-to-a-servers-disks) has how to decide.
 
 ## Labels
@@ -744,7 +762,8 @@ both: at every sync the account's value replaces the host's.
 - **Switch power.** A sync only reads the power state. Power changes
   only on an operation request that someone made: a power action, or an
   `acquire-rescue` or `install`, each of which restarts the server
-  twice.
+  twice. An `install` that keeps the server's data shuts it down first,
+  and resets no system that runs and did not take the shutdown.
 - **Leave a server alone, or release it.** Only people do, on an
   operation request or with kubectl. An `install` that a person asked
   for holds its host, and only a person releases it. meshi neither
@@ -779,6 +798,8 @@ both: at every sync the account's value replaces the host's.
   before the first write the disks are compared with the decision once
   more, and any difference stops the installation with nothing written
   ([installing an operating system](hosts.md#installing-an-operating-system)).
+  Where the decision keeps the data, what the installer says it would
+  write is compared with it too.
 - **Change anything at the ISP unless asked.** A sync and a refresh
   only read. meshi changes something at the ISP only on an operation
   request someone made: the power actions; `set-rdns`, which sets or
@@ -850,21 +871,31 @@ both: at every sync the account's value replaces the host's.
   what they left behind. `acquire-rescue` and `install` are such
   actions. Their cleanup disarms the rescue system where the operation
   armed it, and where the operation reset the server, resets it back to
-  its disks, or switches it off again when it was off. An install's
-  cleanup also takes its hold away, or puts back the one before it. Once
-  its installer may have begun to write, an install's cleanup only
+  its disks, or switches it off again when it was off. Where the data is
+  to stay and the server may run the system on its disks, it is only asked
+  to shut down, and left on where it does not. A server that an
+  install shut down and did not reset is started again once it is down;
+  one that still runs, that runs a system meshi does not know, or of
+  which nobody can say, is left as it is, and the message says so. An
+  install's cleanup also takes its hold away, or puts back the one before
+  it. Once its installer may have begun to
+  write, an install's cleanup only
   disarms: the server stays in ump's rescue system, and the host stays
   held, so that nothing starts disks that may be half-written. An
   install again on such a host never starts them either, also where it
   ends before its own installer writes, and an `acquire-rescue` is
-  refused there.
+  refused there. Only a system that was written completely, and that the
+  next install shut down, is started again like any other.
 - **Check the decision about the disks.** meshi checks every look, its
   own included, against the decision about the server's disks, and a
   decision that loses something known runs out 30 days after it was
-  made. A host with the gate is `Pending` again when a look finds what
-  its decision does not cover, or something on disks that looked empty,
-  and when its decision runs out; a freed host is then no longer free
-  ([what happens to the disks](#what-happens-to-the-disks)). Nothing on
+  made; a decision to keep the data whose install failed while it wrote
+  holds until that is finished. A host with the gate is `Pending` again
+  when a look finds what its decision does not cover, or something on
+  disks that looked empty, and when its decision runs out; a freed host
+  is then no longer free
+  ([what happens to the disks](#what-happens-to-the-disks)). A host
+  whose data a person decided to keep stays `Pending` through that. Nothing on
   the server changes. After an install that went through, meshi takes
   away the decision it used.
 

@@ -28,10 +28,22 @@ import (
 // that the provider or an earlier login named. It returns no decision
 // where the wish cannot be fulfilled, and the plan says why.
 func Make(s *disks.Survey, w disks.Wish, m disks.Machine) (*disks.Decision, *disks.Plan) {
-	if s != nil {
-		return s.Decide(w)
-	}
+	return MakeFor(s, w, m, disks.Needs{})
+}
+
+// MakeFor is Make for a system that is to be installed: where that cannot
+// be installed in the way that is wished (only some systems keep the data),
+// the plan says so. The decision is the same as without it.
+func MakeFor(s *disks.Survey, w disks.Wish, m disks.Machine, n disks.Needs) (*disks.Decision, *disks.Plan) {
 	empty := &disks.Plan{Disks: []disks.PlanDisk{}, Gone: []disks.Item{}, Stays: []disks.Item{}, Problems: []disks.Problem{}, Warnings: []disks.Note{}}
+	if s != nil {
+		d, plan := s.DecideFor(w, n)
+		if d == nil || !withoutMounts(s, d) {
+			return d, plan
+		}
+		empty.Problems = append(empty.Problems, disks.Problem{Field: "way", Text: noMounts})
+		return nil, empty
+	}
 	switch w.Allow {
 	case "", disks.AllowListed:
 		empty.Problems = append(empty.Problems, disks.Problem{Field: "allow", Text: "nobody has looked at the disks: say what may be on them (ifBlank, ifOldSystem or anything)"})
@@ -136,6 +148,10 @@ type Verdict struct {
 // while meshi has a look; one made without a look holds without. The
 // host's status.disks says what the stored survey's word is, when it is of
 // that survey; otherwise the survey is read.
+//
+// A decision of the way keep that an install used is for that install alone:
+// once it went through, the decision is about a system that is gone; until
+// then neither its age nor what a look finds takes it back (Unfinished).
 func Free(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, now time.Time) Verdict {
 	looked, word := false, disks.NotLooked
 	var kept *v1alpha1.DiskDecision
@@ -150,7 +166,18 @@ func Free(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, now time.Time) Verd
 			}
 		}
 	}
-	return judge(looked, word, kept, check, now)
+	if kept != nil && Unfinished(h, d) != nil {
+		if kept = kept.DeepCopy(); !overAndDone(check) {
+			check = nil
+		}
+		kept.Expires = nil
+	}
+	v := judge(looked, word, kept, check, now)
+	if v.Way == disks.WayKeep && installedWith(h, kept) {
+		v.State, v.Status, v.Reason = v1alpha1.DecisionChanged, metav1.ConditionFalse, v1alpha1.DisksFreeChanged
+		v.Message = v1alpha1.Title(h) + " was installed with this decision already: look at it and decide again"
+	}
+	return v
 }
 
 // judge is Free with what it read.
@@ -185,7 +212,8 @@ func judge(looked bool, word string, kept *v1alpha1.DiskDecision, check *v1alpha
 	at := kept.At.DeepCopy()
 	v.Way, v.By, v.At, v.Words = dec.Way, kept.By, at, Describe(dec)
 	v.State = v1alpha1.DecisionDecided
-	if kept.Free {
+	keeps := KeepsData(dec)
+	if kept.Free && !keeps {
 		v.State = v1alpha1.DecisionFree
 	}
 	runOut := kept.Expires != nil && !now.Before(kept.Expires.Time)
@@ -213,6 +241,9 @@ func judge(looked bool, word string, kept *v1alpha1.DiskDecision, check *v1alpha
 	case runOut:
 		v.State = v1alpha1.DecisionRunOut
 		return set(metav1.ConditionFalse, v1alpha1.DisksFreeRunOut, "the decision is older than 30 days")
+	case keeps:
+		// also where somebody wrote free beside it with kubectl
+		return set(metav1.ConditionFalse, v1alpha1.DisksFreeKeepsData, "its data is to be kept: it can be installed, not claimed")
 	case kept.Free:
 		return set(metav1.ConditionTrue, v1alpha1.DisksFreeFreed, fmt.Sprintf("%s said on %s that its disks may be erased", who, v1alpha1.DayText(kept.At.Time, now)))
 	}
@@ -313,8 +344,8 @@ func AuditDetails(kept *v1alpha1.DiskDecision) map[string]string {
 }
 
 // Way says how a decision writes, in a few words: "erase everything",
-// "disk by disk", or for one without a look what it allows. The UI says
-// it so as well.
+// "disk by disk", "keep the data, replace the system", or for one without
+// a look what it allows. The UI says it so as well.
 func Way(d *disks.Decision) string {
 	switch {
 	case d.Allow == disks.AllowBlank:
@@ -325,6 +356,8 @@ func Way(d *disks.Decision) string {
 		return "without a look, whatever is on it may be lost"
 	case d.Way == disks.WayErase:
 		return "erase everything"
+	case d.Way == disks.WayKeep:
+		return wayKeep
 	}
 	return "disk by disk"
 }
@@ -342,6 +375,8 @@ func Describe(d *disks.Decision) string {
 		return "without a look: whatever is on it may be lost"
 	case d.Way == disks.WayErase:
 		way = "erase everything"
+	case d.Way == disks.WayKeep:
+		way = wayKeep
 	}
 	l := LossOf(d)
 	switch {

@@ -7,12 +7,13 @@
 // on the API's side makes the decision, words it and hashes it. These are
 // the UI's words around it. Nothing here starts anything on a server.
 
-import type { DecisionAllow, DiskDecision, DiskSurvey, DiskUse, DiskWish, SurveyDisk } from '../api/types';
+import type { DecisionAllow, DiskDecision, DisksFree, DiskSurvey, DiskUse, DiskWish, DiskWishKeep, SurveyDisk } from '../api/types';
 import { formatDiskSize, plural } from './format';
 import { holdDay, holderText } from './hold';
+import { KEEP_ALL, keepWish } from './keep';
 
-/** The three answers to "What should happen to it?". */
-export type Choice = 'disks' | 'erase' | 'leave';
+/** The answers to "What should happen to it?". */
+export type Choice = 'keep' | 'disks' | 'erase' | 'leave';
 
 /** What may be lost without a look, as the check before the first write takes it. */
 export const BLIND_ALLOW: { allow: Exclude<DecisionAllow, 'listed'>; label: string }[] = [
@@ -38,6 +39,8 @@ export function providerVolume(d: SurveyDisk): boolean {
  * The answer preselected for what a look found: erase everything for an
  * old system only, nothing where there is data or what nobody can tell,
  * and nothing for disks that look empty (there is nothing to decide).
+ * Where there is data that can be kept, that goes before it
+ * (keepPreselected).
  */
 export function preselected(survey: DiskSurvey): Choice | null {
   return survey.word === 'old-system' ? 'erase' : null;
@@ -53,8 +56,15 @@ export function preselectedUses(survey: DiskSurvey): Record<string, DiskUse> {
 }
 
 /** The wish of an answer, as POST …/disks/plan takes it; null where it is not one yet. */
-export function wishOf(choice: Choice | null, survey: DiskSurvey | null, uses: Record<string, DiskUse>, volumes: string[]): DiskWish | null {
+export function wishOf(
+  choice: Choice | null,
+  survey: DiskSurvey | null,
+  uses: Record<string, DiskUse>,
+  volumes: string[],
+  keep: DiskWishKeep = KEEP_ALL,
+): DiskWish | null {
   if (!survey || choice === null || choice === 'leave') return null;
+  if (choice === 'keep') return keepWish(keep);
   if (choice === 'erase') return { way: 'erase', allow: 'listed', volumes: [...volumes].sort() };
   const disks = survey.disks.map((d) => ({ key: d.key, use: fixedDisk(d) ? ('leave' as const) : uses[d.key] })).filter((d) => d.use !== undefined);
   return { way: 'disks', allow: 'listed', disks: disks as { key: string; use: DiskUse }[] };
@@ -96,6 +106,19 @@ export function whatChanged(difference: string): string {
   return (difference.split('. ')[0] ?? '').replace(/\.$/, '');
 }
 
+/**
+ * Whether a decision no longer holds since an installation went through
+ * with it, in the words of the condition DisksFree: it keeps the data and is
+ * about the system that was replaced. Nothing changed that anybody has to
+ * look for.
+ */
+export function isUsed(condition: Pick<DisksFree, 'reason' | 'message'> | null | undefined): boolean {
+  return condition?.reason === 'Changed' && condition.message.includes(' was installed with this decision already');
+}
+
+/** What is said of such a decision. */
+export const USED_DECISION = 'The server was installed with this decision already: it is about the system from before.';
+
 /** A day and a time in UTC, as decisions are shown: "17 Dec 19:12". */
 export function dayAndTime(at: string | null, now?: number): string {
   const day = holdDay(at, now);
@@ -113,10 +136,11 @@ export function untilDay(expires: string | null, now: number = Date.now()): stri
   return d.getUTCFullYear() === new Date(now).getUTCFullYear() ? day : `${day} ${d.getUTCFullYear()}`;
 }
 
-/** What a decision does, in a few words: "erase everything", "disk by disk", or what it takes without a look. */
+/** What a decision does, in a few words: "erase everything", "disk by disk", "keep the data, replace the system", or what it takes without a look. */
 export function decisionWay(d: Pick<DiskDecision, 'way' | 'allow'>): string {
   const blind = BLIND_ALLOW.find((b) => b.allow === d.allow);
   if (blind) return blind.allow === 'anything' ? 'without a look, whatever is on it may be lost' : `without a look, only if ${blind.label}`;
+  if (d.way === 'keep') return 'keep the data, replace the system';
   return d.way === 'disks' ? 'disk by disk' : 'erase everything';
 }
 

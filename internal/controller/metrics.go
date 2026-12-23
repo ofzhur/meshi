@@ -64,7 +64,7 @@ func (c *diskCounts) Collect(ch chan<- prometheus.Metric) {
 	}
 	free := map[string]float64{}
 	for _, r := range []string{
-		v1alpha1.DisksFreeBlank, v1alpha1.DisksFreeFreed, v1alpha1.DisksFreeUndecided, v1alpha1.DisksFreeDecided,
+		v1alpha1.DisksFreeBlank, v1alpha1.DisksFreeFreed, v1alpha1.DisksFreeUndecided, v1alpha1.DisksFreeDecided, v1alpha1.DisksFreeKeepsData,
 		v1alpha1.DisksFreeChanged, v1alpha1.DisksFreeRunOut, v1alpha1.DisksFreeNotLooked,
 	} {
 		free[r] = 0

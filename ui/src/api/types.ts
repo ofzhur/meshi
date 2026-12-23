@@ -424,7 +424,7 @@ export type DecisionState = 'None' | 'Decided' | 'Free' | 'Changed' | 'RunOut';
 /** The host's condition DisksFree: whether its disks may be written, and given to somebody else. */
 export interface DisksFree {
   status: 'True' | 'False' | 'Unknown';
-  /** Blank, Freed, Undecided, Decided, Changed, RunOut or NotLooked. */
+  /** Blank, Freed, Undecided, Decided, KeepsData, Changed, RunOut or NotLooked. */
   reason: string;
   message: string;
 }
@@ -584,8 +584,8 @@ export interface DisksAfterwards {
   missing: string[];
 }
 
-/** How the disks are written: everything erased, or each disk by its use. */
-export type DecisionWay = 'erase' | 'disks';
+/** How the disks are written: everything erased, each disk by its use, or the old system replaced and the data kept. */
+export type DecisionWay = 'erase' | 'disks' | 'keep';
 /** What may be lost: what the look listed, or for a server nobody looked at, what the check before the first write may find. */
 export type DecisionAllow = 'listed' | 'ifBlank' | 'ifOldSystem' | 'anything';
 /** The use of a disk: the new system, erased and not used, or left as it is. */
@@ -600,12 +600,27 @@ export interface DiskWish {
   disks?: { key: string; use: DiskUse }[];
   /** For the way erase: the provider's volumes that are erased as well. */
   volumes?: string[];
+  /** For the way keep; left out for the one old system there is, with nothing more formatted. */
+  keep?: DiskWishKeep;
+}
+
+/** What a person asks for with the way keep. Keys are those of the survey's things. */
+export interface DiskWishKeep {
+  /** The thing with the old root; "" for the one old system that the survey shows. */
+  root: string;
+  /** Keep the old system's files too, in a folder of the new one. */
+  keepRoot: boolean;
+  /** Further volumes and partitions of the old system to format. */
+  format: string[];
 }
 
 /** POST …/disks/plan. */
 export interface DiskPlanRequest extends DiskWish {
   /** Whether the decision would free the server for others: needsName says then whether the name is typed. */
   free?: boolean;
+  /** The OS profile to install, where it is known: the plan then says when its system cannot be installed so. */
+  profile?: string;
+  profileSource?: ProfileSource;
 }
 
 /** PUT …/disks/decision. */
@@ -634,13 +649,31 @@ export interface PlanProblem {
   text: string;
 }
 
+/** Where the new system mounts something that stays. */
+export interface DiskMount {
+  at: string;
+  /** Where the old system had it, where that was another place; "" otherwise. */
+  was: string;
+  /** unlock when somebody has to give the passphrase first; "" otherwise. */
+  needs: string;
+}
+
 /** Something that a decision lists as gone or as staying. */
 export interface DiskItem {
+  /** The thing's key in the survey, in a plan; "" in a decision, whose survey may be another by now. */
+  key: string;
   kind: string;
   role: string;
   system: boolean;
   name: string;
+  /** None where nobody can tell them: such a thing is listed as gone. */
   disks: string[];
+  /** With the way keep, where the old system has what goes: "/" for its root. */
+  at: string;
+  /** With the way keep, where the new system mounts what stays. */
+  mounts: DiskMount[];
+  /** In a plan of the way keep: the wish may name what stays as to be formatted (keep.format). */
+  canErase: boolean;
   text: string;
   holds: string;
   closed: boolean;
@@ -671,6 +704,8 @@ export interface DiskPlan {
   hash: string;
   loses: boolean;
   lost: DiskLoss;
+  /** How many volumes and partitions with data stay. */
+  kept: number;
   /** When the decision would run out if it were saved now; null when it would not. */
   expires: string | null;
   /** Saving it needs the host's name typed. */
@@ -700,6 +735,10 @@ export interface DiskDecision {
   words: string;
   loses: boolean;
   lost: DiskLoss;
+  /** How many volumes and partitions with data stay. */
+  kept: number;
+  /** With the way keep: the old system's files stay too. */
+  keepRoot: boolean;
   /** Why it cannot be read; "" when it can. */
   problem: string;
 }
@@ -712,6 +751,8 @@ export interface DiskCheck {
   decision: string;
   survey: string;
   differences: string[];
+  /** What ump's installer said it would write, as its JSON, where the decision keeps the data; "" otherwise, and without hosts.install. */
+  plan: string;
 }
 
 export interface HostDetail extends Host {
@@ -760,6 +801,10 @@ export interface HostInstall {
   way: DecisionWay;
   /** The decision's hash. */
   decision: string;
+  /** With the way keep: how many volumes and partitions with data were to stay; 0 otherwise. */
+  kept: number;
+  /** The folder with the old system's files, where they were kept; "" otherwise. */
+  keptRoot: string;
 }
 
 export interface AccountInspection {
@@ -1122,6 +1167,8 @@ export interface OSProfile {
   installable: boolean;
   /** Why it cannot; "" when it can. */
   reason: string;
+  /** Why it cannot take an old system's place and keep the data; "" when it can. */
+  keepReason: string;
 }
 
 export interface OSProfileList {
@@ -1150,6 +1197,8 @@ export interface PublishedProfile {
   installable: boolean;
   /** Why it cannot: problem where there is one; "" when it can. */
   reason: string;
+  /** Why it cannot take an old system's place and keep the data; "" when it can. */
+  keepReason: string;
 }
 
 /** GET /api/v1/osprofile-catalogue: the published profiles, the offered ones first. */
