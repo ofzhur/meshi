@@ -481,6 +481,14 @@ after the upgrade have it on; scripts that add accounts and want their
 hosts `Available` at once send `"acquisition": {"enabled": false}`, or
 set `acquisition.enabledForNewAccounts: false`.
 
+Upgrading to the release that leaves [the servers that were there
+before](concepts.md#servers-that-were-there-before) to people: accounts
+whose acquisition is on already go on as they did, and so do their hosts;
+meshi logs in to those that wait by itself. An account that is added
+after the upgrade, and one whose acquisition is turned on after it, has
+its servers wait for a person: ask for `inspect` or `acquire` where
+nobody did before. Its `auto` inspects them only after that.
+
 Upgrading to the release with [held
 hosts](hosts.md#held-hosts-and-release): no host is held until somebody
 leaves its server alone. Do that for the servers that are in use. The
@@ -517,7 +525,11 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
   own](hosts.md#a-server-with-a-login-of-its-own) answer `500` with a
   message that names the CRD; nothing is lost.
   Leaving a server alone ends `Failed` with such a message
-  (`status.lastOperation`), so a host never looks held that is not. A
+  (`status.lastOperation`), so a host never looks held that is not. An
+  account that is added with acquisition, or whose acquisition is turned
+  on, does not finish its sync: its condition `Synced` is `False` with
+  such a message about `status.acquisition.arrival`, and meshi logs in to
+  none of its servers by itself. A
   whole CRD that is missing is different: the release with [OS
   profiles](profiles.md) added the kind `MeshiOSProfile`, and without
   its CRD meshi stops two minutes after each start, with `failed to wait
@@ -618,6 +630,22 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
 
   After the next upgrade, turn acquisition on again for the accounts
   that had it: the hosts that are `Available` then stay so.
+- **Servers that were there before and `helm rollback`**: the release
+  that leaves [them](concepts.md#servers-that-were-there-before) to
+  people added `status.acquisition.arrival` to MeshiHost. A release
+  before it does not know it, and its older CRDs drop it at the next
+  write of a host. It logs in to the servers that wait by itself, at the
+  next sync, and inspects the others where `auto` is set. The next
+  upgrade does not bring the mark back. Before you roll back, leave alone
+  (`hold`) the servers that meshi must not log in to: a release that
+  knows holds neither acquires nor inspects those by itself. This lists
+  the servers that nobody has looked at:
+
+  ```console
+  $ kubectl get mhost -A -o json | jq -r '.items[]
+      | select(.status.acquisition.arrival == "Before" and .status.hardware.source != "ssh")
+      | "\(.metadata.namespace)/\(.metadata.name)"'
+  ```
 - **Acquisition through the rescue system and `helm rollback`**: the
   release with [it](hosts.md#acquiring-through-the-rescue-system) added
   the action `acquire-rescue`, `status.keysAtISP` to MeshiAccount and
@@ -1528,6 +1556,12 @@ logs in to such a server as its account says, and drops the login when it
 writes the host. The password stays in the database until you update again.
 Remove these logins before you go back, and set them again after the
 update.
+
+A version that does not know [the servers that were there
+before](concepts.md#servers-that-were-there-before), v0.1.0-rc.4
+included, logs in to those that wait by itself, and drops the mark when
+it writes the host. Leave the ones it must not log in to alone (`hold`)
+before you go back.
 
 When the older meshi refuses the database, restore the backup from before
 the update with it, as above. What has changed since then is lost: new

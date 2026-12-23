@@ -68,6 +68,28 @@ func TestComputePhaseWithAcquisition(t *testing.T) {
 	}
 }
 
+// TestArrival: which servers were there before, and which somebody has looked
+// at: the hardware an ISP names is no look.
+func TestArrival(t *testing.T) {
+	for _, tt := range []struct {
+		name           string
+		status         MeshiHostStatus
+		before, looked bool
+	}{
+		{"nothing known", MeshiHostStatus{}, false, false},
+		{"came later", MeshiHostStatus{Acquisition: &HostAcquisition{}, Hardware: &HostHardware{Source: HardwareSourceSSH}}, false, true},
+		{"there before", MeshiHostStatus{Acquisition: &HostAcquisition{Arrival: ArrivalBefore}}, true, false},
+		{"there before, the catalog's hardware", MeshiHostStatus{Acquisition: &HostAcquisition{Arrival: ArrivalBefore}, Hardware: &HostHardware{Source: HardwareSourceCatalog}}, true, false},
+		{"there before, the API's hardware", MeshiHostStatus{Acquisition: &HostAcquisition{Arrival: ArrivalBefore}, Hardware: &HostHardware{Source: HardwareSourceAPI}}, true, false},
+		{"there before, looked at", MeshiHostStatus{Acquisition: &HostAcquisition{Arrival: ArrivalBefore}, Hardware: &HostHardware{Source: HardwareSourceSSH}}, true, true},
+	} {
+		h := &MeshiHost{Status: tt.status}
+		if before, looked := WasThereBefore(h), LookedAt(h); before != tt.before || looked != tt.looked {
+			t.Errorf("%s: before %v, looked at %v", tt.name, before, looked)
+		}
+	}
+}
+
 // TestAcceptable: a person's accept changes something for a host that
 // waits, failed or is ruled out, and every state has words of its own.
 func TestAcceptable(t *testing.T) {

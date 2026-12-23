@@ -46,6 +46,7 @@ import { cn } from '../../lib/util';
 import { InstallEnd, InstallProgress } from './InstallProgress';
 import { LoginDialog } from './LoginDialog';
 import { PriceDialog } from './PriceDialog';
+import { RefusedInspect } from './RefusedInspect';
 import { RemoveLoginDialog } from './RemoveLoginDialog';
 import { ReverseDNSDialog } from './ReverseDNSDialog';
 import { SinceDialog } from './SinceDialog';
@@ -804,11 +805,12 @@ export function OperationStrip({
         </span>
       )}
       {op.message && (
-        <span className={cn('basis-full break-words', op.state === 'Failed' ? 'text-rose-700 dark:text-rose-300' : 'text-muted')}>
+        <span className={cn('min-w-0 basis-full break-words', op.state === 'Failed' ? 'text-rose-700 dark:text-rose-300' : 'text-muted')}>
           {op.message}
         </span>
       )}
       {install && <InstallEnd host={install} op={op} canInstall={canInstall} />}
+      {detail && op.action === 'inspect' && <RefusedInspect host={detail} op={op} />}
       {cancelling && (
         <CancelOperationDialog
           host={host}

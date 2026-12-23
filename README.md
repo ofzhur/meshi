@@ -66,7 +66,9 @@ start](#quick-start) begins with the choice.
 - **Looks before it says `Available`.** With an account's acquisition
   on, meshi logs in to each new server, checks its disks and its memory
   against what the provider says, and keeps the host out until it
-  passes or somebody accepts it. A server it cannot log in to it looks
+  passes or somebody accepts it. The servers an account has when you add
+  it are yours to look at first: meshi logs in to none of them before
+  somebody asks for it. A server it cannot log in to it looks
   at in the ISP's rescue system, when somebody asks for that.
 - **Leaves servers alone.** Mark a server that is in use, with a note
   that says why: its host is `Held`, and no cluster can claim it, until

@@ -5,7 +5,7 @@
 // A host's own login (docs/hosts.md, "A server with a login of its own"):
 // what the host's page says about it, and when it can be set.
 
-import type { HostAcquisition, HostAction, HostDetail, HostLogin, LoginAuth } from '../api/types';
+import type { Account, HostAcquisition, HostAction, HostDetail, HostLogin, LoginAuth } from '../api/types';
 import { isOperationActive } from './status';
 
 /** What a login logs in with, in a sentence. */
@@ -50,8 +50,27 @@ export function noLoginText(host: Pick<HostDetail, 'login' | 'phase'>, canUpdate
     : `the account has no inspection settings (an SSH key or password). ${settable ? 'Set a login for this server, or add' : 'Add'} them in the account's settings.`;
 }
 
-/** What to ask for once a login is saved: an acquisition where the host still needs one, else an inspection. */
-export function actionAfterLogin(state: HostAcquisition['state']): HostAction {
+/**
+ * Whether a password is all that the account has for a server, and meshi
+ * keeps it back: it goes only to a server whose host key meshi has recorded,
+ * unless the account sends it to a new one too. An inspection fails then
+ * without asking the server; the host's own login helps, for which somebody
+ * confirms the host key.
+ */
+export function onlyPasswordKeptBack(host: Pick<HostDetail, 'login' | 'inspection'>, account: Account | undefined): boolean {
+  const settings = account?.inspection;
+  if (!settings || settings.sshKeySecret || !settings.passwordSet || settings.passwordToNewHostKey) return false;
+  return !host.login && !host.inspection?.hostKey;
+}
+
+/**
+ * What to ask for once a login is saved: an acquisition where the host
+ * still needs one, else an inspection. Whoever enters the login of a
+ * server that was there before wants to look at it, and takes it or leaves
+ * it alone after that.
+ */
+export function actionAfterLogin({ state, arrival }: Pick<HostAcquisition, 'state' | 'arrival'>): HostAction {
+  if (arrival === 'Before') return 'inspect';
   return state === 'waiting' || state === 'failed' || state === 'ruledOut' ? 'acquire' : 'inspect';
 }
 

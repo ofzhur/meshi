@@ -332,7 +332,7 @@ columns:
 
 | Column | Shows |
 |---|---|
-| Phase | `Pending`, `Available`, `Maintenance`, `Held`, `Claimed` or `Missing`; on a [held host](hosts.md#held-hosts-and-release), also one that is `Missing`, hover over it to see who holds it and why; next to `Pending`, where its [acquisition](hosts.md#acquisition) is what keeps the host there: `waiting for acquisition`, `acquiring`, `acquisition failed` or `ruled out`, and why when you hover over it; a `Pending` host that waits for a decision about its disks, or whose data somebody decided to keep, says so when you hover over it; the mark **Disks: decide** on every host whose disks somebody is to [decide about](hosts.md#what-happens-to-a-servers-disks), with why when you hover over it; archived hosts are on the [archive](#the-archive) |
+| Phase | `Pending`, `Available`, `Maintenance`, `Held`, `Claimed` or `Missing`; on a [held host](hosts.md#held-hosts-and-release), also one that is `Missing`, hover over it to see who holds it and why; beside it, on a host that waits, [what it waits for](#the-words-beside-the-phase); archived hosts are on the [archive](#the-archive) |
 | Power | `on`, `off` or `unknown` |
 | Account | the host's account |
 | Provider | the ISP and its product, `Hetzner Robot` or `Hetzner Cloud`, after the ISP's mark: its initial in a plain badge, `H` for Hetzner |
@@ -355,6 +355,29 @@ columns:
 - Below the table: which rows you see (`1–50 of 120`), **Rows per
   page** (25, 50, 100 or 250; 50 at first, kept in this browser) and
   the arrows to the previous and next page.
+
+### The words beside the phase
+
+A host that waits for something says so in a few words beside its phase,
+in the table and at the top of its page. Hover over them for the whole
+reason. Choose them to get to the part of the host's page with the next
+step.
+
+| Words | What the host waits for | They lead to |
+|---|---|---|
+| `reading its details` | meshi has not read the server's details at the ISP yet. You do nothing | |
+| `look at it first` | The server [was there before](concepts.md#servers-that-were-there-before) its account's acquisition was turned on, and nobody has looked at it | [the next step](#servers-that-were-there-before) |
+| `looked at: take it or leave it alone` | The same, and somebody has looked at it | [the next step](#servers-that-were-there-before) |
+| `waiting for acquisition`, `acquiring`, `acquisition failed`, `ruled out` | Its [acquisition](hosts.md#acquisition) | the panel **Acquisition** |
+| `decide about its disks` | Somebody is to [decide about its disks](hosts.md#what-happens-to-a-servers-disks) | the panel **What happens to its disks** |
+| `its data is to be kept` | A decision [keeps its data](hosts.md#keeping-the-data), so the server is for nobody else | the panel **What happens to its disks** |
+| `decided, not free for others` | Somebody decided about its disks, but not that others may use the server | the panel **What happens to its disks** |
+
+A host shows one of them, the first in this order that applies. `decide
+about its disks` also stands beside other phases than `Pending`: a host
+can be `Available` though nobody decided about its disks
+([which](hosts.md#what-happens-to-a-servers-disks)). The other words
+stand beside `Pending` only.
 
 ### Search and filters
 
@@ -489,15 +512,49 @@ archived host), followed by the host's namespace (with several) and its
 title.
 
 The header shows the host's title (the server's name, or the object's
-name where that is empty), its phase (with where its acquisition is, as
-in the table), power and the status the provider reports (`provider:
-running`). Under the title: the host's object name where it differs, the
-server's ID, the ISP and its product with the ISP's mark (`Hetzner
-Robot`), the account (a link to the account's hosts, or its name and
-`deleted` when the account is gone), product and location. Below it is
-the last operation, and on a [held host](#held-hosts) who holds it. A
-server renamed at the ISP gets its new title at the next sync; the
-page's address stays.
+name where that is empty), its phase with [what it waits
+for](#the-words-beside-the-phase), power and the status the provider
+reports (`provider: running`). Under the title: the host's object name
+where it differs, the server's ID, the ISP and its product with the
+ISP's mark (`Hetzner Robot`), the account (a link to the account's
+hosts, or its name and `deleted` when the account is gone), product and
+location. Below it is
+[the next step](#servers-that-were-there-before) for a server that was
+there before, the last operation, and on a [held host](#held-hosts) who
+holds it. A server renamed at the ISP gets its new title at the next
+sync; the page's address stays.
+
+### Servers that were there before
+
+meshi does not log in by itself to a server that [was there
+before](concepts.md#servers-that-were-there-before) its account's
+acquisition was turned on. A person looks at it, and then takes it or
+leaves it alone. While the host waits for that, a box at the top of its
+page says what comes next and has the buttons for it:
+
+1. `This server was there before: look at it, then take it or leave it
+   alone.` **Inspect** logs in once, with commands that only read. It is
+   off while the server is off. Where meshi has nothing to log in with, or
+   only a password that it sends to no server whose host key nobody has
+   confirmed, **Enter login…** stands in its place and asks for [the
+   server's own login](#a-servers-own-login).
+2. `This server was there before, and has been looked at: take it or
+   leave it alone.` **Acquire** takes it: meshi logs in once more and
+   checks the hardware.
+
+A server without an IPv4 address meshi cannot look at. There **Accept…**
+is the button of both steps.
+
+**Leave alone…** is there in both steps. It opens the dialog of **⋮ →
+Leave this server alone…** ([held hosts](#held-hosts)).
+
+**Inspect** and **Acquire** need `hosts.operate`, **Enter login…** needs
+`hosts.update`, and **Accept…** and **Leave alone…** need both. Everybody
+else reads what the host waits for. Once somebody asked for an
+acquisition, the box is gone, and the panel **Acquisition** says how it
+went and what helps. After one that failed the box comes back when an
+**Inspect** has gone through, or when somebody cancelled an acquisition
+through the rescue system.
 
 ### Operations
 
@@ -570,6 +627,23 @@ while it cleans up) and its last progress line.
 | `Running` | under way, with a spinner. The hosts table shows a spinner next to the host too. |
 | `Succeeded` | done; the message says what was found or done. |
 | `Failed` | did not go through; the message, in red, says why. |
+
+Where the server refused the login of an **Inspect**, or meshi did not
+send the account's password because nobody has confirmed the server's host
+key, the ways to look at it all the same are below the message:
+
+- the account's public key, with a button that copies it. Put the line
+  into `/root/.ssh/authorized_keys` on the server (or the file of the user
+  the account logs in as), then press **Inspect** again;
+- **Enter login…** (with `hosts.update`), for a user and a password or key
+  that the server takes ([a server's own login](#a-servers-own-login));
+- **Look through the rescue system…** (with `hosts.operate` and
+  `hosts.update`), the dialog of **Acquire through rescue…**. The server
+  restarts, and whatever runs on it stops. A server that is in order is
+  acquired by it.
+
+They are not there for a server that has a login of its own, nor for one
+that meshi installed.
 
 **Cancel…** on the last operation cancels it, for those who may ask for
 its action (`hosts.operate`, and `hosts.update` too for `set-rdns`,
@@ -736,7 +810,10 @@ and does not know the account's key. For such a server you give meshi
 buttons open the dialog, both with `hosts.update`:
 
 - **Enter login…** in the panel **Acquisition**, while the host waits to
-  be acquired or its last acquisition failed.
+  be acquired or its last acquisition failed. It is also in the [next
+  step](#servers-that-were-there-before) of a server that meshi has no
+  login for, and below an **Inspect** that [the server
+  refused](#operations).
 - **Set login…** in the panel **SSH inspection**; **Change login…** when
   the server has one.
 
@@ -772,8 +849,10 @@ not on the screen yet. A press counts only for the key that was there when
 it began.
 
 The dialog closes when the login is stored. Then meshi logs in with it:
-it acquires a host that is not acquired yet, and inspects any other. If
-that is refused, for example because the account is paused, a message
+it acquires a host that is not acquired yet, and inspects any other. A
+server that [was there before](#servers-that-were-there-before) it
+inspects too, so that you see what is on it before you take it. If that
+is refused, for example because the account is paused, a message
 says so, and the login stays. Without `hosts.operate` the button ends in
 **save**: the login is only stored, for the next time meshi logs in.
 
@@ -821,7 +900,9 @@ neither button.
   `hosts.operate` and `hosts.update`) is there for a host that waits,
   failed or is ruled out: the host then counts as acquired as it is. It
   asks for a **Note** that says why (at most 256 bytes), which the
-  host's history and the audit log keep. While an acquisition runs, the
+  host's history and the audit log keep. For a server that [was there
+  before](#servers-that-were-there-before) the panel says that meshi logs
+  in only when somebody asks. While an acquisition runs, the
   panel says `Benihime is logged in over SSH, reads the hardware, checks
   the disks and looks at what is on them. This takes up to four
   minutes.`; for one through the rescue system it says that the server
@@ -883,7 +964,7 @@ neither button.
   too, in /old-root-DATE** formats no root, and says how much room it
   has. Where the server has two old systems, `Which system is replaced?`
   lists them. It frees no server for others, and a host whose data is
-  kept is `Pending`, with that reason when you hover over it.
+  kept is `Pending`, with `its data is to be kept` beside it.
 
   **Others may use this server
   without asking again** frees the server; where that loses something,
@@ -988,7 +1069,10 @@ neither button.
 - **Remove from inventory**: **Delete from inventory**, after you type
   the host's object name. The server is not touched; if the account
   still lists it, the next sync brings the host back as `Pending`,
-  without your labels and description. A claimed host and a held one
+  without your labels and description. For a server that [was there
+  before](#servers-that-were-there-before) the panel says that meshi
+  forgets that too, and may log in to the new host by itself. A claimed
+  host and a held one
   cannot be deleted, and neither can a host while an operation of
   several steps runs on it: the button is off and says why (cancel the
   operation and wait for its cleanup, or wait for it to end; while it
@@ -1174,9 +1258,12 @@ Then **Next**, and fill in the account:
 - **Inspect hardware over SSH**: on, with a key meshi makes; see
   [inspection settings](#inspection-settings).
 - **Acquire hosts before they are Available**: on, unless the manager
-  says otherwise (`--acquisition-for-new-accounts`): meshi logs in to
-  each new host by itself, whatever **Inspect automatically** says, and
-  the host is `Available` only once it passes the checks
+  says otherwise (`--acquisition-for-new-accounts`). The servers that the
+  account has now stay as they are, and meshi does not log in to them by
+  itself: look at each one, then [take it or leave it
+  alone](#servers-that-were-there-before). meshi logs in to each server
+  that comes later by itself, whatever **Inspect automatically** says,
+  and makes it `Available` only once it passes the checks
   ([acquisition](accounts.md#acquisition)). Without inspection settings
   the hosts wait until someone accepts them, or enters [a
   login](#a-servers-own-login) for each, and the dialog says so.
@@ -1197,7 +1284,9 @@ and host labels (the list replaces the account's labels), and:
   it and enter every setting anew (the fields start empty); **Save**
   replaces them in the Secret and keeps a `url` set there with kubectl.
   For a Secret of your own the box is off: change that Secret instead
-  ([rotating credentials](accounts.md#rotating-credentials)).
+  ([rotating credentials](accounts.md#rotating-credentials)). With
+  acquisition on, the dialog says that meshi logs in by itself to servers
+  that only the new credentials list.
 - **SSH inspection**: **Keep**, **Change** or **Remove** the settings,
   or **Set up** for an account without them. The line above them says
   how the account logs in now (the key's Secret, and "a password" when
@@ -1208,9 +1297,11 @@ and host labels (the list replaces the account's labels), and:
   **Remove**), the dialog says so: servers that hold it no longer let
   meshi in by key.
 - **Acquire hosts before they are Available**: turned on, the hosts that
-  are `Available` stay so and the others wait for their acquisition;
-  turned off, the hosts that waited, failed or were ruled out become
-  `Available` ([acquisition](accounts.md#acquisition)).
+  are `Available` stay so and the others wait. meshi does not log in to
+  the servers that are there by itself: a person [takes each one or leaves
+  it alone](#servers-that-were-there-before). It acquires those that come
+  later by itself. Turned off, the hosts that waited, failed or were
+  ruled out become `Available` ([acquisition](accounts.md#acquisition)).
 
 Only what you changed is sent.
 
@@ -1241,8 +1332,8 @@ and meshi then uses that one.
   settings get a new key from meshi with **New key…**, not here.
   The add dialog opens with the section on, **meshi makes a key**
   chosen and **Inspect automatically** off: meshi then inspects a host
-  only when someone asks (it still acquires each new host, with
-  acquisition on).
+  only when someone asks (with acquisition on, it still acquires each
+  server that comes later).
 - **SSH password**: optional, a second way to log in, or the only one
   with **No key (password only)** ([a password instead of a key, or as
   well](accounts.md#a-password-instead-of-a-key-or-as-well)). The field
@@ -1270,7 +1361,10 @@ and meshi then uses that one.
   only.
 - **User** (default `root`) and **Port** (default `22`).
 - **Inspect automatically**: meshi inspects the account's hosts by
-  itself, once each ([which ones](accounts.md#running-inspections)).
+  itself, once each ([which ones](accounts.md#running-inspections)). Not
+  the servers that were there when acquisition was turned on: somebody
+  looks at them first. (An account whose acquisition was on before meshi
+  told these servers apart has none that is marked.)
 
 Authorize the public key on the servers first (the card shows it for a
 key meshi makes), or let them take the password; [ISP

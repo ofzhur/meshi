@@ -400,7 +400,7 @@ describe('why a host takes no install', () => {
     { name: 'left alone', host: { phase: 'Held', hold: held('InUse') }, account: robot, want: /^bob left worker-07 alone on 12 Dec(?: 2026)?: it is in use\. Release it first$/ },
     { name: 'held after an install: installed again', host: { phase: 'Held', hold: held('Install') }, account: robot, want: null },
     { name: 'details not read', host: { phase: 'Pending', detailsUpdated: null }, account: robot, want: /details are not read yet/ },
-    { name: 'waiting for its acquisition', host: { phase: 'Pending', acquisition: { state: 'waiting', message: '' } }, account: robot, want: /^Acquire it or accept it first/ },
+    { name: 'waiting for its acquisition', host: { phase: 'Pending', acquisition: { state: 'waiting', message: '', arrival: '' } }, account: robot, want: /^Acquire it or accept it first/ },
     { name: 'Pending for its disks alone', host: { phase: 'Pending' }, account: robot, want: null },
     { name: 'no rescue system', host: { accountCapabilities: ['inventory', 'power'] }, account: robot, want: /no rescue system meshi can start/ },
     { name: 'a paused account', account: { ...robot, paused: true }, want: /paused/ },

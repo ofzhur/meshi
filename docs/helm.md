@@ -355,7 +355,8 @@ Things to know:
   `acquisition.enabledForNewAccounts` is for accounts added in the UI or
   through the API only; an account from values has its hosts acquired
   only with its own `acquisition: {enabled: true}`
-  ([acquisition](accounts.md#acquisition)).
+  ([acquisition](accounts.md#acquisition)). To the servers the account
+  has then, meshi logs in only when somebody asks for it.
 - **They come with the second render.** Helm checks every object of a
   release against the cluster's APIs before it creates any, so it
   cannot create a `MeshiAccount` in the release that installs the

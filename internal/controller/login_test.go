@@ -444,9 +444,9 @@ func TestHostLoginAcquires(t *testing.T) {
 	sshd := startSSH(t, inspecttest.AcquireCloudVM)
 	sshd.SetDisks(inspecttest.DisksEmptyRunning)
 	sshd.SetPassword(ownPassword)
-	s.cloudAccount(t, ns, "cloud-main", []fakehetzner.CloudServer{
+	s.cloudAccountLater(t, ns, "cloud-main", []fakehetzner.CloudServer{
 		{ID: 53000031, Name: "node-1", Type: "cx22", Location: "nbg1", IPv4: sshd.Host, Image: "debian-12"},
-	}, func(a *v1alpha1.MeshiAccount) { a.Spec.Acquisition = &v1alpha1.AcquisitionSpec{Enabled: true} })
+	}, nil)
 	s.waitSettled(t, ns, "cloud-main", 1)
 	key := types.NamespacedName{Namespace: ns, Name: cloudHost(53000031)}
 	waiting := func(what string) {
@@ -573,6 +573,7 @@ func TestTidyLoginFails(t *testing.T) {
 // every look at it, while its account's acquisition is on.
 func TestWaitingChangesWithLogin(t *testing.T) {
 	g := newGate(t, []int{101}, func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection = nil }, nil)
+	g.cameLater()
 	g.discover(101)
 	g.want(101, v1alpha1.HostPending, v1alpha1.AcquiredWaiting, "the account has no SSH settings")
 	login := func(l *v1alpha1.HostLogin) {
@@ -594,6 +595,7 @@ func TestWaitingChangesWithLogin(t *testing.T) {
 // withdrawn, and the next host is asked, although the look at it fails.
 func TestQueueTidyFails(t *testing.T) {
 	g := newGate(t, []int{101, 102}, nil, func(o *Options) { o.MaxAutomaticOperationsPerAccount = 1 })
+	g.cameLater()
 	g.discover(101, 102)
 	g.sync()
 	h := g.host(101)

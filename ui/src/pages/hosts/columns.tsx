@@ -7,8 +7,9 @@ import { Wrench } from 'lucide-react';
 import { Link } from 'react-router';
 import { HOST_PHASES, type Host } from '../../api/types';
 import { CopyValue } from '../../components/CopyButton';
+import { HostPhase } from '../../components/HostPhase';
 import { RelativeTime } from '../../components/RelativeTime';
-import { DecideMark, PhaseBadge, PhaseDot, ProviderLabel } from '../../components/status';
+import { PhaseDot, ProviderLabel } from '../../components/status';
 import { Checkbox } from '../../components/ui/form';
 import { Spinner } from '../../components/ui/Spinner';
 import { TONE_DOT } from '../../components/ui/tones';
@@ -157,9 +158,8 @@ export function buildHostColumns({ selectable, multi = true }: { selectable: boo
       header: 'Phase',
       sortingFn: (a, b) => phaseOrder(a.original.phase) - phaseOrder(b.original.phase),
       cell: ({ row }) => (
-        <div className="flex flex-wrap items-center gap-1">
-          <PhaseBadge phase={row.original.phase} acquisition={row.original.acquisition} hold={row.original.hold} disks={row.original.disks} />
-          {row.original.disks?.waits && <DecideMark free={row.original.disks.free} />}
+        <div className="flex w-max max-w-60 flex-wrap items-center gap-x-2 gap-y-0.5">
+          <HostPhase host={row.original} />
         </div>
       ),
     }) as ColumnDef<Host, unknown>,

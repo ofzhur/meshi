@@ -396,10 +396,32 @@ to rotate its credentials (`409`).
 ### From a new account to Available hosts
 
 On an account added in the UI or through the API,
-[acquisition](#acquisition) is on: meshi logs in to each server and
-checks it before its host is `Available`. The first sync lists the
-servers, a refresh reads each one's details, and then the hosts wait,
-`Pending`, until meshi can log in. Do one of these:
+[acquisition](#acquisition) is on: each server is looked at and checked
+before its host is `Available`. The first sync lists the servers, a
+refresh reads each one's details, and then the hosts wait, `Pending`.
+
+The servers that are there at that first sync were there before the
+account: something may run on them that meshi knows nothing of. It logs
+in to none of them by itself, and starts nothing on them. Each host says
+`this server was there before: look at it, then take it or leave it
+alone`. So go through them, one by one:
+
+1. **Look at the server.** `inspect` logs in and reads its hardware and
+   what is on its disks, and changes nothing. Where the server refuses
+   the login, the message names the ways on; they are the list below.
+2. **Take it, or leave it alone.** `acquire` checks the server and takes
+   it. `hold` leaves it alone: nothing is installed on it, and meshi
+   does not log in to it by itself ([held
+   hosts](hosts.md#held-hosts-and-release)).
+
+A server that comes to the account later is not one of these. meshi
+acquires it by itself, at most 2 hosts of an account at a time, and tries
+a host it could not log in to again after an hour
+([servers that were there
+before](concepts.md#servers-that-were-there-before)).
+
+meshi needs something to log in with, for a server that was there before
+as for a new one. Do one of these:
 
 1. **Put the account's public key on the servers.** It is on the
    account's card; add it to root's `authorized_keys` ([authorize
@@ -410,26 +432,24 @@ servers, a refresh reads each one's details, and then the hosts wait,
    server presents ([a password instead of a
    key](#a-password-instead-of-a-key-or-as-well) says what that
    risks).
-
-   Then wait, or press **Acquire** on a host or on a selection to have
-   them at once. meshi acquires at most 2 hosts of an account at a
-   time. A host it could not log in to it tries again after an hour;
-   **Acquire** tries at once.
 3. **Give a server a login of its own**, where only one or a few are
    different: the ISP sent you a user and a password for this server, or
    its SSH is on another port. **Enter login…** on the host's page asks
-   for them, and meshi acquires the host at once ([a server with a login
-   of its own](hosts.md#a-server-with-a-login-of-its-own)).
-4. **Acquire a host through the ISP's rescue system**, for a server
+   for them ([a server with a login of its
+   own](hosts.md#a-server-with-a-login-of-its-own)).
+
+Without any of them there are three ways left:
+
+1. **Acquire a host through the ISP's rescue system**, for a server
    meshi cannot log in to, or one that has no system yet. Somebody asks
    for it on the host's page and types the host's name: the server
    restarts into the rescue system and back, and whatever runs on it
    stops. It needs the account's key, not the key on the server
    ([acquiring through the rescue
    system](hosts.md#acquiring-through-the-rescue-system)).
-5. **Accept the hosts as they are**, one by one, with a note that says
+2. **Accept the hosts as they are**, one by one, with a note that says
    why ([accepting a host](hosts.md#accepting-a-host)).
-6. **Turn acquisition off** in the account's edit dialog. Every host
+3. **Turn acquisition off** in the account's edit dialog. Every host
    whose details were read is `Available` then, unseen.
 
 Then **decide about the disks.** An acquisition also looks at what is on
@@ -568,6 +588,12 @@ account in the UI) and a sync runs at once.
 meshi reads the Secret on every sync and operation and builds a new
 client when the Secret changed, so a rotation needs no restart: change
 the Secret and the next sync uses the new credentials.
+
+Credentials of another Cloud project, or of another Robot customer, list
+other servers. With the account's [acquisition](#acquisition) on, those
+count as servers that came later, however old they are: meshi logs in to
+them by itself. Add another account for them instead. Then they [wait for
+you](concepts.md#servers-that-were-there-before).
 
 **Hetzner Cloud** (no gap: two tokens can be valid at once):
 
@@ -990,7 +1016,9 @@ account's, as for the key (`root` and `22` unless you set others).
   records it. That is a risk: someone between meshi and the server at
   that first connection gets the password, and with it every server of
   the account that has it. With [acquisition](#acquisition) on, meshi
-  makes that first connection to each new host by itself. Turn it on
+  makes that first connection by itself to each server that comes to the
+  account later; to those that were there before, when somebody asks for
+  it. Turn it on
   only where you trust the network between meshi and the servers, and
   off again once their keys are recorded.
 
@@ -1109,7 +1137,10 @@ a refusal changes nothing.
 - **By itself**, with `auto: true`: meshi inspects every host of the
   account that is listed, on, has an IPv4 address, has had its details
   read, has no facts from an inspection yet, is not archived, held or
-  claimed by a cluster, is not kept `Pending` by its acquisition and has
+  claimed by a cluster, is not kept `Pending` by its acquisition, is not
+  a server that [was there
+  before](concepts.md#servers-that-were-there-before) and that nobody has
+  looked at, and has
   no operation request waiting. A host whose inspection failed is not
   tried again by itself within the hour. The account's syncs ask for
   these inspections, so they start with the next sync (at once when you
@@ -1118,8 +1149,11 @@ a refusal changes nothing.
 `auto` governs inspections only. With the account's
 [acquisition](#acquisition) on, meshi logs in to each new host whatever
 `auto` says, and the host has its facts from that login; `auto` then
-has nothing left to inspect but the hosts that stayed `Available` when
-acquisition was turned on, and those someone accepted.
+has nothing left to inspect but the new hosts that someone accepted.
+The servers that were there when acquisition was turned on it leaves to
+people, those that stayed `Available` included. An account whose
+acquisition was on before meshi told these servers apart has none that is
+marked: there `auto` still inspects the hosts that stayed `Available`.
 
 A host without an IPv4 address cannot be inspected: meshi logs in at
 that address only.
@@ -1279,8 +1313,8 @@ system](hosts.md#acquiring-through-the-rescue-system)).
 
 ## Acquisition
 
-With an account's acquisition on, meshi looks at each of its servers
-before the host is `Available`: it logs in over SSH with the
+With an account's acquisition on, each of its servers is looked at
+before the host is `Available`: meshi logs in over SSH with the
 [inspection settings](#ssh-inspection) above, reads the hardware and
 the health of the disks, and compares them with what the provider says
 the server has. It also looks at [what is on the
@@ -1313,10 +1347,17 @@ Every other host waits for its acquisition: those that are `Pending`,
 and those claimed, [held](hosts.md#held-hosts-and-release), in
 maintenance, archived or missing once they are released, out of
 maintenance, restored or listed again. New hosts wait from the start.
+The first sync that goes through marks every host the account has then
+(`status.acquisition.arrival: Before`): its server was there before, so
+meshi logs in to it only when somebody asks for it ([servers that were
+there before](concepts.md#servers-that-were-there-before)).
 
 **Turning it off.** The hosts that waited, failed or were ruled out
 become `Available` with the sync that the change starts (on a paused
-account, once it is resumed). The records of the acquisitions stay.
+account, once it is resumed). The records of the acquisitions stay, and
+so does the mark of the servers that were there before: `auto` inspects
+none of them that nobody has looked at. Turned on again, acquisition
+marks every host there is by then.
 
 ```console
 $ kubectl -n default patch macct robot-main --type merge -p '{"spec": {"acquisition": {"enabled": true}}}'
@@ -1327,7 +1368,8 @@ With the API, `{"acquisition": {"enabled": true}}` in a `PATCH`, and
 dialog. Both need `accounts.write`.
 
 **When meshi acquires by itself.** It asks for an acquisition of each
-host that waits and is listed, on, has an IPv4 address and has had its
+host whose server came after acquisition was turned on, that waits and is
+listed, on, has an IPv4 address and has had its
 details read, once the account has a key, or a password it may send to
 that host, or the server has [a login of its
 own](hosts.md#a-server-with-a-login-of-its-own). The host first seen

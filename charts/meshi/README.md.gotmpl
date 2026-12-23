@@ -100,10 +100,11 @@ exposing the UI and clusterctl.
   `inspection.passwordToNewHostKey: true`, which a Hetzner Cloud account
   also needs to acquire hosts through the rescue system.
   `acquisition.enabled: true`
-  has meshi look at each server of the account before its host is
-  `Available`; without it an account from values does not,
-  `acquisition.enabledForNewAccounts` being for accounts added in the UI
-  or through the API. Helm cannot create objects of a CRD it installs in
+  has each server of the account looked at before its host is
+  `Available`: those that are there already when somebody asks for it,
+  those that come later by meshi itself. Without it an account from
+  values has none looked at, `acquisition.enabledForNewAccounts` being
+  for accounts added in the UI or through the API. Helm cannot create objects of a CRD it installs in
   the same release, so they are rendered once the cluster serves the
   CRDs: on a first install that also installs the CRDs, run `helm
   upgrade` once more (NOTES says so). Deleting an account deletes its

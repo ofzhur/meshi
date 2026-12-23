@@ -87,6 +87,10 @@ func (g *gate) addAccount(name string, n int) *v1alpha1.MeshiAccount {
 	g.t.Helper()
 	acct := &v1alpha1.MeshiAccount{ObjectMeta: metav1.ObjectMeta{Namespace: otherNamespace, Name: name}, Spec: *g.account().Spec.DeepCopy()}
 	g.create(acct)
+	acct.Status.Acquisition = &v1alpha1.AccountAcquisitionStatus{EnabledSince: ptrTime(g.clock.Now())}
+	if err := g.c.Status().Update(context.Background(), acct); err != nil {
+		g.t.Fatal(err)
+	}
 	var key corev1.Secret
 	if err := g.c.Get(context.Background(), types.NamespacedName{Namespace: otherNamespace, Name: "inspection-key"}, &key); err != nil {
 		if err := g.c.Get(context.Background(), types.NamespacedName{Namespace: gateNamespace, Name: "inspection-key"}, &key); err != nil {
@@ -167,6 +171,7 @@ func (g *gate) admit(known ...*v1alpha1.MeshiHost) {
 func TestQueueBehindTheCache(t *testing.T) {
 	ids := []int{101, 102, 103, 104, 105, 106}
 	g := newGate(t, ids, nil, nil)
+	g.cameLater()
 	g.discover(ids...)
 	g.addAccount("a", 6)
 	g.admit()
@@ -211,6 +216,7 @@ func TestQueueBehindTheCache(t *testing.T) {
 func TestQueueBounds(t *testing.T) {
 	ids := []int{101, 102, 103, 104, 105, 106}
 	g := newGate(t, ids, nil, nil)
+	g.cameLater()
 	g.discover(ids...)
 	known := make([]*v1alpha1.MeshiHost, 0, len(ids))
 	for _, id := range ids {
@@ -279,6 +285,7 @@ func TestQueueBounds(t *testing.T) {
 func TestQueueOfAPausedAccount(t *testing.T) {
 	ids := []int{101, 102, 103}
 	g := newGate(t, ids, nil, nil)
+	g.cameLater()
 	g.discover(ids...)
 	g.sync()
 	if got := g.requestedOf(ids...); !slices.Equal(got, []int{101, 102}) {
@@ -330,6 +337,7 @@ func TestQueueOfAPausedAccount(t *testing.T) {
 // can try in an hour keep no other account out, nor each other.
 func TestQueueTurns(t *testing.T) {
 	g := newGate(t, []int{101}, nil, nil)
+	g.cameLater()
 	g.discover(101)
 	g.inspect = func(context.Context, inspect.Target) (*inspect.Result, error) {
 		return nil, errors.New("connecting: i/o timeout")
@@ -394,6 +402,7 @@ func TestQueueTurns(t *testing.T) {
 func TestQueueOrder(t *testing.T) {
 	ids := []int{101, 102, 103, 104}
 	g := newGate(t, ids, nil, func(o *Options) { o.MaxAutomaticOperationsPerAccount = 1 })
+	g.cameLater()
 	g.discover(ids...)
 	failed := func(id int, ago time.Duration) {
 		g.setHost(id, func(h *v1alpha1.MeshiHost) {
@@ -431,6 +440,7 @@ func TestQueueOrder(t *testing.T) {
 func TestQueueLeft(t *testing.T) {
 	ids := []int{101, 102, 103, 104, 105}
 	g := newGate(t, ids, nil, func(o *Options) { o.MaxAutomaticOperationsPerAccount = 1 })
+	g.cameLater()
 	g.discover(ids...)
 	g.sync()
 	want := func(id int) {
@@ -475,6 +485,7 @@ func TestQueueLeft(t *testing.T) {
 // other account waiting, and only its own account's sync says so.
 func TestQueueGoesOnAfterAnError(t *testing.T) {
 	g := newGate(t, []int{101}, nil, func(o *Options) { o.MaxConcurrentOperations = 2 })
+	g.cameLater()
 	g.discover(101)
 	g.addAccount("a", 2)
 	g.failPatch = otherHost("a", 0)
@@ -535,6 +546,7 @@ func TestQueueLostAnswer(t *testing.T) {
 	for _, lost := range []int{1, 3} {
 		t.Run(fmt.Sprintf("%d lost", lost), func(t *testing.T) {
 			g := newGate(t, ids, nil, nil)
+			g.cameLater()
 			g.discover(ids...)
 			g.addAccount("a", 3)
 			g.addAccount("b", 3)
@@ -549,6 +561,7 @@ func TestQueueLostAnswer(t *testing.T) {
 	}
 	t.Run("the account's turn", func(t *testing.T) {
 		g := newGate(t, []int{101}, nil, func(o *Options) { o.MaxConcurrentOperations = 2 })
+		g.cameLater()
 		g.discover(101)
 		g.addAccount("a", 2)
 		g.accounts.Client = &lossyClient{Client: g.accounts.Client, lost: 1}
@@ -563,6 +576,7 @@ func TestQueueLostAnswer(t *testing.T) {
 	})
 	t.Run("the host cannot be read either", func(t *testing.T) {
 		g := newGate(t, ids, nil, nil)
+		g.cameLater()
 		g.discover(ids...)
 		g.addAccount("a", 3)
 		g.addAccount("b", 3)
@@ -684,10 +698,9 @@ func TestQueueOnServer(t *testing.T) {
 			all++
 			servers = append(servers, gateServer(100+all))
 		}
-		s.cloudAccount(t, ns, name, servers, func(a *v1alpha1.MeshiAccount) {
+		s.cloudAccountLater(t, ns, name, servers, func(a *v1alpha1.MeshiAccount) {
 			a.Labels = map[string]string{labelDirect: "true"}
 			a.Spec.HostLabels = map[string]string{labelDirect: "true"}
-			a.Spec.Acquisition = &v1alpha1.AcquisitionSpec{Enabled: true}
 			a.Spec.Inspection = &v1alpha1.InspectionSpec{SSHKeyRef: &v1alpha1.SecretReference{Name: "inspection-key"}, User: accounts[name], Port: 22}
 		})
 	}
@@ -750,8 +763,7 @@ func TestAcquireHugeAnswer(t *testing.T) {
 	for _, id := range ids {
 		servers = append(servers, fakehetzner.CloudServer{ID: int64(id), Name: fmt.Sprintf("node-%d", id), Type: "cx22", Location: "nbg1", IPv4: sshd.Host, Image: "debian-12"})
 	}
-	s.cloudAccount(t, ns, "cloud-main", servers, func(a *v1alpha1.MeshiAccount) {
-		a.Spec.Acquisition = &v1alpha1.AcquisitionSpec{Enabled: true}
+	s.cloudAccountLater(t, ns, "cloud-main", servers, func(a *v1alpha1.MeshiAccount) {
 		a.Spec.Inspection = &v1alpha1.InspectionSpec{SSHKeyRef: &v1alpha1.SecretReference{Name: "inspection-key"}, User: "root", Port: int32(sshd.Port)}
 	})
 	s.waitSettled(t, ns, "cloud-main", len(ids))

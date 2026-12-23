@@ -44,7 +44,7 @@ const acceptButton = () => within(panel()).queryByRole('button', { name: 'Accept
 function ruledOut(): MockState {
   const state = withHost(
     ROBOT,
-    { state: 'ruledOut', message: 'the server has 1 disk, the provider names 2' },
+    { state: 'ruledOut', message: 'the server has 1 disk, the provider names 2', arrival: '' },
     {
       result: 'RuledOut',
       message: 'the server has 1 disk, the provider names 2',
@@ -67,8 +67,10 @@ function ruledOut(): MockState {
 
 describe('the Acquisition panel', () => {
   it('says what a host waits for, next to its phase and in the panel', async () => {
-    await openHost(ROBOT, { state: withHost(ROBOT, { state: 'waiting', message: 'the server is off: meshi acquires it once it is on' }) });
-    expect(screen.getByTestId('phase-badge')).toHaveTextContent('Pending waiting for acquisition');
+    await openHost(ROBOT, { state: withHost(ROBOT, { state: 'waiting', message: 'the server is off: meshi acquires it once it is on', arrival: '' }) });
+    expect(screen.getByTestId('phase-badge')).toHaveTextContent(/^Pending$/);
+    expect(screen.getByTestId('phase-words')).toHaveTextContent(/^waiting for acquisition$/);
+    expect(screen.getByTestId('phase-words')).toHaveAttribute('title', 'the server is off: meshi acquires it once it is on');
     expect(within(panel()).getByTestId('acquisition-state')).toHaveTextContent('waiting for acquisition');
     expect(within(panel()).getByTestId('acquisition-message')).toHaveTextContent('the server is off: meshi acquires it once it is on');
     expect(panel()).toHaveTextContent('does not become Available until an acquisition finds it in order or someone accepts it');
@@ -110,7 +112,7 @@ describe('the Acquisition panel', () => {
     const { unmount } = await openHost(ROBOT, {
       state: withHost(
         ROBOT,
-        { state: 'grandfathered', message: "the host was Available when the account's acquisition was turned on" },
+        { state: 'grandfathered', message: "the host was Available when the account's acquisition was turned on", arrival: '' },
         { grandfatheredAt: '2026-12-11T09:00:00Z' },
       ),
     });
@@ -124,7 +126,7 @@ describe('the Acquisition panel', () => {
     await openHost(ROBOT, {
       state: withHost(
         ROBOT,
-        { state: 'overridden', message: 'accepted by user:alice: fine for tests' },
+        { state: 'overridden', message: 'accepted by user:alice: fine for tests', arrival: '' },
         { override: { by: 'user:alice', at: '2026-12-11T09:00:00Z', note: 'fine for tests' } },
       ),
     });
@@ -133,7 +135,7 @@ describe('the Acquisition panel', () => {
   });
 
   it('says little of a host whose account has acquisition off, and still offers Acquire', async () => {
-    await openHost(ROBOT, { state: withHost(ROBOT, { state: 'notRequired', message: "the account's acquisition is off" }) });
+    await openHost(ROBOT, { state: withHost(ROBOT, { state: 'notRequired', message: "the account's acquisition is off", arrival: '' }) });
     expect(within(panel()).getByTestId('acquisition-state')).toHaveTextContent('not required');
     expect(within(panel()).queryByTestId('acquisition-message')).not.toBeInTheDocument();
     expect(panel()).toHaveTextContent("The account's acquisition is off");
@@ -143,7 +145,7 @@ describe('the Acquisition panel', () => {
   });
 
   it('shows an acquisition under way, its buttons off', async () => {
-    const state = withHost(ROBOT, { state: 'inProgress', message: 'meshi logs in to the server and reads its hardware' });
+    const state = withHost(ROBOT, { state: 'inProgress', message: 'meshi logs in to the server and reads its hardware', arrival: '' });
     hostIn(state, ROBOT).lastOperation = {
       ...ONE_STEP,
       id: '0123456789abcdef',
@@ -162,12 +164,12 @@ describe('the Acquisition panel', () => {
   });
 
   it('offers Acquire only where the account has SSH settings, and nothing on an archived host', async () => {
-    const { unmount } = await openHost(CLOUD, { state: withHost(CLOUD, { state: 'waiting', message: 'the account has no SSH settings' }) });
+    const { unmount } = await openHost(CLOUD, { state: withHost(CLOUD, { state: 'waiting', message: 'the account has no SSH settings', arrival: '' }) });
     expect(acquireButton()).not.toBeInTheDocument();
     expect(acceptButton()).toBeEnabled();
     unmount();
 
-    const state = withHost(ROBOT, { state: 'waiting', message: 'the host is archived: meshi acquires it once it is restored' });
+    const state = withHost(ROBOT, { state: 'waiting', message: 'the host is archived: meshi acquires it once it is restored', arrival: '' });
     const h = hostIn(state, ROBOT);
     h.archive = { reason: '', archivedBy: 'token:admin', archivedAt: '2026-12-10T08:00:00Z', price: null, since: null, sinceSource: '' };
     h.phase = 'Archived';
@@ -251,7 +253,7 @@ describe('Accept…', () => {
     await user.click(acceptButton()!);
     const dialog = screen.getByRole('dialog', { name: 'Accept worker-07?' });
     // It was acquired meanwhile.
-    hostIn(state, ROBOT).acquisition = { state: 'acquired', message: 'every check passed' };
+    hostIn(state, ROBOT).acquisition = { state: 'acquired', message: 'every check passed', arrival: '' };
     await user.type(within(dialog).getByRole('textbox', { name: /Note/ }), 'good enough');
     await user.click(within(dialog).getByRole('button', { name: 'Accept' }));
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('needs no accept');
@@ -278,7 +280,7 @@ describe('Accept…', () => {
   it('is for an operator, in the namespaces they operate', async () => {
     const state = ruledOut();
     const lab = state.hosts.find((h) => h.name === 'robot-lab-777001')!;
-    lab.acquisition = { state: 'failed', message: 'logging in failed' };
+    lab.acquisition = { state: 'failed', message: 'logging in failed', arrival: '' };
     lab.phase = 'Pending';
     // otto reads default and operates lab.
     const { unmount } = await openHost(ROBOT, { state, signedInAs: 'otto' });

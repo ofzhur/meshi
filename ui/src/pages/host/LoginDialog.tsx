@@ -124,7 +124,7 @@ export function LoginDialog({ host, canOperate, onClose }: { host: HostDetail; c
           toast.success('Login saved', title);
           return;
         }
-        const action = actionAfterLogin(saved.acquisition.state);
+        const action = actionAfterLogin(saved.acquisition);
         act.mutateAsync({ host, action }).then(
           () => toast.success('Login saved', `${title}: ${ACTION_LABEL[action]} requested, the operation runs in the background.`),
           (err: unknown) => toast.error(`The login is saved. ${ACTION_LABEL[action]} was refused: ${errorMessage(err)}`),

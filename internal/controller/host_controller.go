@@ -284,7 +284,7 @@ func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) (
 	enabled := false
 	if op := h.Status.LastOperation; op != nil && op.Action == v1alpha1.ActionAcquire && !isFinal(op.State) {
 		var err error
-		if enabled, err = r.acquisitionEnabled(ctx, h); err != nil {
+		if _, enabled, err = r.acquisitionEnabled(ctx, h); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -383,8 +383,8 @@ func (r *HostReconciler) reject(ctx context.Context, h *v1alpha1.MeshiHost, valu
 // one go, within its step's limit; one of several steps runs its first
 // step and goes on step by step (startSteps). An acquire meshi asked for
 // itself runs only while it is still due on the copy its Running is
-// written to, and an inspection it asked for itself only while nobody
-// holds the host on that copy. An action that changes only the host
+// written to, and an inspection it asked for itself only while that copy
+// leaves it one (inspectionWaits). An action that changes only the host
 // (HostOnly) does not ask for the account: it runs when that is paused, or
 // gone.
 func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value string, opReq *v1alpha1.OperationRequest) (ctrl.Result, error) {
@@ -437,8 +437,8 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 			switch {
 			case opReq.Action == v1alpha1.ActionAcquire:
 				notAnyMore = notDue(h, &acct, started.Time)
-			case opReq.Action == v1alpha1.ActionInspect && v1alpha1.IsHeld(h):
-				notAnyMore = heldWaits(h)
+			case opReq.Action == v1alpha1.ActionInspect:
+				notAnyMore = inspectionWaits(h, &acct)
 			}
 			if notAnyMore != "" {
 				return
@@ -669,13 +669,21 @@ func archOf(hw *v1alpha1.HostHardware) string {
 }
 
 // inspect logs in to the server over SSH, reads its hardware and looks at
-// its disks.
+// its disks. A host that waits for its acquisition is told anew what for:
+// somebody has looked at it now. One whose server was there before waits
+// again, where an acquisition failed before this look (waitAgain).
 func (r *HostReconciler) inspect(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) outcome {
 	in, err := r.logIn(ctx, h, acct, inspect.ModeInspect, opReq)
 	if err != nil {
 		return r.loginFailed(err)
 	}
-	return outcome{message: "inspected: " + in.summary, arch: in.hw.Arch, mutate: in.record}
+	return outcome{message: "inspected: " + in.summary, arch: in.hw.Arch, mutate: func(h *v1alpha1.MeshiHost) {
+		in.record(h)
+		if v1alpha1.AcquisitionEnabled(acct) && acquiredReason(h) == v1alpha1.AcquiredWaiting {
+			setWaiting(h, acct, r.Options, r.now())
+		}
+		waitAgain(h, acct, r.Options, r.now())
+	}}
 }
 
 // loginFailed is the outcome of an inspection or an acquisition that read
@@ -753,8 +761,8 @@ func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct 
 	target.Folders = opReq.Params[v1alpha1.ParamFolders] == "true"
 	res, err := r.Options.Inspect(ctx, target)
 	if err != nil {
-		if mode == inspect.ModeAcquire && target.Password == "" && errors.Is(err, inspect.ErrKeyRefused) {
-			err = refusedKey(err, h, target.Signer, target.User)
+		if target.Password == "" && errors.Is(err, inspect.ErrKeyRefused) {
+			err = refusedKey(err, h, target.Signer, target.User, mode)
 		}
 		// it may quote the server
 		return nil, &loginError{err: err, msg: oneLine(err.Error())}
@@ -1003,7 +1011,7 @@ func (r *HostReconciler) finish(ctx context.Context, h *v1alpha1.MeshiHost, valu
 	enabled := false
 	if opReq.Action == v1alpha1.ActionAcquire {
 		var err error
-		if enabled, err = r.acquisitionEnabled(ctx, h); err != nil {
+		if _, enabled, err = r.acquisitionEnabled(ctx, h); err != nil {
 			return ctrl.Result{}, err
 		}
 	}

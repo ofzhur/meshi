@@ -384,6 +384,7 @@ func TestHeldHostsAreLeftOut(t *testing.T) {
 	})
 	t.Run("acquisitions", func(t *testing.T) {
 		g := newGate(t, []int{101, 102}, nil, nil)
+		g.cameLater()
 		g.discover(101, 102)
 		g.changeHost(101, func(h *v1alpha1.MeshiHost) { h.Spec.Hold = &v1alpha1.HostHold{Reason: v1alpha1.HoldInUse} })
 		g.run(101)
@@ -585,7 +586,32 @@ func TestHoldAfterARestart(t *testing.T) {
 // spec.hold, a hold fails naming the CRD; it would otherwise succeed and
 // hold nothing.
 func TestHoldOnAnOlderCRD(t *testing.T) {
-	s := needSuite(t)
+	old := needSuite(t).withOlderHosts(t, func(schema map[string]any) {
+		spec := schema["spec"].(map[string]any)
+		properties := spec["properties"].(map[string]any)
+		if _, ok := properties["hold"]; !ok {
+			t.Fatal("the CRD has no spec.hold to take away")
+		}
+		delete(properties, "hold")
+		spec["x-kubernetes-validations"] = slices.DeleteFunc(spec["x-kubernetes-validations"].([]any), func(r any) bool {
+			return strings.Contains(r.(map[string]any)["rule"].(string), "self.hold")
+		})
+	})
+	d := old.stepsHost(t, true, nil)
+	d.ask(v1alpha1.ActionHold, nil)
+	d.reconcile()
+	h := d.host()
+	want := "the MeshiHost CRD in the cluster (meshihosts.infrastructure.cluster.x-k8s.io) is older than meshi and does not know spec.hold; upgrade meshi's CRDs (docs/install.md), then try again"
+	if op := h.Status.LastOperation; op.State != v1alpha1.OperationFailed || op.Message != want || h.Spec.Hold != nil || h.Status.Phase != v1alpha1.HostAvailable {
+		t.Errorf("phase %s, hold %+v, last operation %+v", h.Status.Phase, h.Spec.Hold, op)
+	}
+}
+
+// withOlderHosts is a store of its own, without a manager, whose MeshiHost
+// CRD is that of an earlier meshi: older takes from the properties of its
+// schema what that one did not have.
+func (s *testSuite) withOlderHosts(t *testing.T, older func(properties map[string]any)) *testSuite {
+	t.Helper()
 	dir := t.TempDir()
 	files, err := filepath.Glob(filepath.Join("..", "..", "config", "crd", "bases", "*.yaml"))
 	if err != nil || len(files) == 0 {
@@ -606,19 +632,12 @@ func TestHoldOnAnOlderCRD(t *testing.T) {
 				t.Fatalf("the CRD's versions: %v %v", versions, err)
 			}
 			for _, v := range versions {
-				spec, ok, err := unstructured.NestedMap(v.(map[string]any), "schema", "openAPIV3Schema", "properties", "spec")
+				properties, ok, err := unstructured.NestedMap(v.(map[string]any), "schema", "openAPIV3Schema", "properties")
 				if err != nil || !ok {
-					t.Fatalf("the CRD's spec: %v %v", ok, err)
+					t.Fatalf("the CRD's schema: %v %v", ok, err)
 				}
-				properties := spec["properties"].(map[string]any)
-				if _, ok := properties["hold"]; !ok {
-					t.Fatal("the CRD has no spec.hold to take away")
-				}
-				delete(properties, "hold")
-				spec["x-kubernetes-validations"] = slices.DeleteFunc(spec["x-kubernetes-validations"].([]any), func(r any) bool {
-					return strings.Contains(r.(map[string]any)["rule"].(string), "self.hold")
-				})
-				if err := unstructured.SetNestedMap(v.(map[string]any), spec, "schema", "openAPIV3Schema", "properties", "spec"); err != nil {
+				older(properties)
+				if err := unstructured.SetNestedMap(v.(map[string]any), properties, "schema", "openAPIV3Schema", "properties"); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -647,15 +666,7 @@ func TestHoldOnAnOlderCRD(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := &testSuite{c: c, env: env}
-	d := old.stepsHost(t, true, nil)
-	d.ask(v1alpha1.ActionHold, nil)
-	d.reconcile()
-	h := d.host()
-	want := "the MeshiHost CRD in the cluster (meshihosts.infrastructure.cluster.x-k8s.io) is older than meshi and does not know spec.hold; upgrade meshi's CRDs (docs/install.md), then try again"
-	if op := h.Status.LastOperation; op.State != v1alpha1.OperationFailed || op.Message != want || h.Spec.Hold != nil || h.Status.Phase != v1alpha1.HostAvailable {
-		t.Errorf("phase %s, hold %+v, last operation %+v", h.Status.Phase, h.Spec.Hold, op)
-	}
+	return &testSuite{c: c, env: env}
 }
 
 // TestHoldOnServer: a hold and its release through the suite's manager:

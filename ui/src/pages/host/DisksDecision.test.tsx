@@ -363,13 +363,14 @@ describe('the hosts list', () => {
     return state;
   }
 
-  it('marks the hosts that wait for a decision, and says why they are Pending', async () => {
-    renderApp({ state: gated() });
-    const mark = await screen.findByTestId('disks-decide');
-    expect(mark).toHaveTextContent('Disks: decide');
-    expect(mark).toHaveAttribute('title', 'Disks: there is something on its disks: decide what happens to it');
-    const badges = screen.getAllByTestId('phase-badge').map((b) => b.title);
-    expect(badges).toContain('Pending: there is something on its disks: decide what happens to it');
+  it('says beside the phase of the hosts that wait for a decision, and leads to it', async () => {
+    const { user } = renderApp({ state: gated() });
+    const words = await screen.findByRole('link', { name: 'decide about its disks' });
+    expect(words).toHaveAttribute('title', 'there is something on its disks: decide what happens to it');
+    expect(within(words.closest('td')!).getByTestId('phase-badge')).toHaveTextContent(/^Pending$/);
+    await user.click(words);
+    const panel = await screen.findByTestId('disks-decision');
+    await waitFor(() => expect(panel.parentElement).toHaveFocus());
   });
 
   it('counts them in the summary, and filters by them', async () => {
@@ -383,13 +384,13 @@ describe('the hosts list', () => {
     expect(screen.getByRole('button', { name: 'Remove filter Disks waits for a decision about its disks' })).toBeInTheDocument();
   });
 
-  it('shows no mark and no count once the disks may be erased', async () => {
+  it('shows no words and no count once the disks may be erased', async () => {
     const state = gated();
     decided(state, { way: 'erase' }, 'user:anna', true);
     hostOf(state).phase = 'Available';
     renderApp({ state });
     await waitFor(() => expect(rows()).toContain(ROBOT));
-    expect(screen.queryByTestId('disks-decide')).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'decide about its disks' })).not.toBeInTheDocument();
     expect(screen.queryByTestId('decide-link')).not.toBeInTheDocument();
   });
 });

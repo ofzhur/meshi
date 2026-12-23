@@ -241,6 +241,47 @@ func TestHostAcquisition(t *testing.T) {
 	check("the event", ev.Object.Acquisition)
 }
 
+// TestHostArrival: a host's answers say whether its server was there before,
+// in the list, its details and the event stream, whatever else is known of
+// it; the record says nothing of it and is null without anything else.
+func TestHostArrival(t *testing.T) {
+	arrived := func(rec v1alpha1.HostAcquisition) func(*v1alpha1.MeshiHost) {
+		return func(h *v1alpha1.MeshiHost) { h.Status.Acquisition = &rec }
+	}
+	const look = "this server was there before: look at it, then take it or leave it alone"
+	e := newEnv(t, robotAccount(acquiring(true)),
+		robotHost("1", arrived(v1alpha1.HostAcquisition{Arrival: v1alpha1.ArrivalBefore}), acquired(v1alpha1.AcquiredWaiting, look)),
+		robotHost("2", arrived(v1alpha1.HostAcquisition{Arrival: v1alpha1.ArrivalBefore, GrandfatheredAt: mtime(t0)}), acquired(v1alpha1.AcquiredGrandfathered, "")),
+		robotHost("3", arrived(v1alpha1.HostAcquisition{Arrival: v1alpha1.ArrivalBefore})),
+		robotHost("4", arrived(v1alpha1.HostAcquisition{Result: v1alpha1.AcquisitionFailed}), acquired(v1alpha1.AcquiredFailed, "")),
+		robotHost("5"))
+	want := map[string]HostAcquisition{
+		"robot-main-1": {State: "waiting", Message: look, Arrival: "Before"}, "robot-main-2": {State: "grandfathered", Arrival: "Before"},
+		"robot-main-3": {Arrival: "Before"}, "robot-main-4": {State: "failed"}, "robot-main-5": {},
+	}
+	rec := e.admin(http.MethodGet, "/api/v1/hosts", nil)
+	expectStatus(t, rec, http.StatusOK)
+	items := decode[HostList](t, rec).Items
+	if len(items) != len(want) {
+		t.Errorf("%d hosts, want %d", len(items), len(want))
+	}
+	for _, h := range items {
+		if h.Acquisition != want[h.Name] {
+			t.Errorf("%s in the list: %+v, want %+v", h.Name, h.Acquisition, want[h.Name])
+		}
+		rec := e.do(http.MethodGet, "/api/v1/hosts/default/"+h.Name, viewerToken, nil)
+		expectStatus(t, rec, http.StatusOK)
+		d := decode[HostDetail](t, rec)
+		if record := h.Name == "robot-main-2" || h.Name == "robot-main-4"; d.Acquisition != want[h.Name] || (d.AcquisitionRecord != nil) != record {
+			t.Errorf("%s: %+v, record %+v, want one %v", h.Name, d.Acquisition, d.AcquisitionRecord, record)
+		}
+		b, ok := e.srv.encodeEvent(t.Context(), Event{Type: EventModified, Object: e.getHost(ns, h.Name)})
+		if !ok || !bytes.Contains(b, []byte(`"arrival":"`+want[h.Name].Arrival+`"`)) {
+			t.Errorf("%s: event %s", h.Name, b)
+		}
+	}
+}
+
 // TestHostAcquisitionRecord: the record as the host's details answer it.
 func TestHostAcquisitionRecord(t *testing.T) {
 	mem := resource.MustParse("64Gi")
@@ -274,14 +315,18 @@ func TestAcquisitionActions(t *testing.T) {
 	ts := newTestSessions()
 	ts.add("s-alice", "alice", authz.RoleGrant{Role: authz.RoleOperator, Namespaces: []string{ns}})
 	ts.add("s-carol", "carol", authz.RoleGrant{Role: authz.RoleViewer, Namespaces: []string{ns}})
+	waiting := acquired(v1alpha1.AcquiredWaiting, "")
 	note := func(v string) map[string]any {
 		return map[string]any{"action": "accept", "params": map[string]string{"note": v}}
 	}
-	acquire := map[string]any{"action": "acquire"}
+	acquire, inspect := map[string]any{"action": "acquire"}, map[string]any{"action": "inspect"}
+	before := func(h *v1alpha1.MeshiHost) {
+		waiting(h)
+		h.Status.Acquisition = &v1alpha1.HostAcquisition{Arrival: v1alpha1.ArrivalBefore}
+	}
 	withKey := func(a *v1alpha1.MeshiAccount) {
 		a.Spec.Inspection = &v1alpha1.InspectionSpec{SSHKeyRef: &v1alpha1.SecretReference{Name: "robot-main-ssh"}}
 	}
-	waiting := acquired(v1alpha1.AcquiredWaiting, "")
 	for _, tt := range []struct {
 		name    string
 		session string
@@ -297,6 +342,10 @@ func TestAcquisitionActions(t *testing.T) {
 		{"acquire, archived", "s-alice", robotAccount(withKey), robotHost("1", archived("spare")), acquire, http.StatusConflict, "archived"},
 		{"acquire, no SSH settings", "s-alice", robotAccount(acquiring(true)), robotHost("1", waiting), acquire, http.StatusUnprocessableEntity, "acquire needs something to log in with: the account has no inspection settings (a key or a password for SSH), and the host has no login of its own"},
 		{"acquire, viewer", "s-carol", robotAccount(withKey), robotHost("1", waiting), acquire, http.StatusForbidden, ""},
+
+		{"inspect, there before", "s-alice", robotAccount(acquiring(true), withKey), robotHost("1", before), inspect, http.StatusAccepted, ""},
+		{"acquire, there before", "s-alice", robotAccount(acquiring(true), withKey), robotHost("1", before), acquire, http.StatusAccepted, ""},
+		{"accept, there before", "s-alice", robotAccount(acquiring(true)), robotHost("1", before), note("known"), http.StatusAccepted, ""},
 
 		{"accept, waiting", "s-alice", robotAccount(acquiring(true)), robotHost("1", waiting), note("  spare parts  "), http.StatusAccepted, ""},
 		{"accept, failed", "s-alice", robotAccount(acquiring(true)), robotHost("1", acquired(v1alpha1.AcquiredFailed, "")), note("spare parts"), http.StatusAccepted, ""},

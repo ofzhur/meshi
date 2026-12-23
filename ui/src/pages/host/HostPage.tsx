@@ -3,15 +3,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ChevronRight, CircleAlert, Trash2 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { ApiError, errorMessage } from '../../api/client';
 import { useDeleteHost, useHost, usePatchHost } from '../../api/queries';
 import type { HostDetail, Operation } from '../../api/types';
 import { useAuth } from '../../auth/auth-context';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { Mascot } from '../../components/Mascot';
-import { DecideMark, PhaseBadge, PhaseDot, PowerBadge, ProviderLabel } from '../../components/status';
+import { HostPhase } from '../../components/HostPhase';
+import { PhaseDot, PowerBadge, ProviderLabel } from '../../components/status';
 import { Button } from '../../components/ui/Button';
 import { Card, EmptyState, Panel, Skeleton } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
@@ -19,6 +20,7 @@ import { AccountLink } from '../../components/AccountLink';
 import { heldRefusal } from '../../lib/hold';
 import { hostTitle, showsObjectName } from '../../lib/host';
 import { hostsListPath, useMultiNamespace, useNamespace, withNamespace } from '../../lib/namespace';
+import { ACQUISITION_PLACE, DECISION_PLACE } from '../../lib/phaseWords';
 import { ACTION_LABEL, ACTION_PERMISSION, stepsActive } from '../../lib/status';
 import { objectKey } from '../../lib/util';
 import { AcquisitionPanel } from './AcquisitionPanel';
@@ -30,6 +32,7 @@ import { HeldBanner } from './HoldPanels';
 import { HostActions } from './HostActions';
 import { InstallsPanel } from './InstallsPanel';
 import { LabelEditor } from './LabelEditor';
+import { NextStep } from './NextStep';
 import {
   ConditionsPanel,
   HardwarePanel,
@@ -90,7 +93,28 @@ export function HostPage() {
   );
 }
 
+/** A part of the page that the words beside a phase lead to (usePlace). */
+function Place({ id, children }: { id: string; children: ReactNode }) {
+  return (
+    <div id={id} tabIndex={-1} className="scroll-mt-36 rounded-xl md:scroll-mt-20">
+      {children}
+    </div>
+  );
+}
+
+/** Goes to the part of the page that the address names, each time a link to it is followed. */
+function usePlace() {
+  const { hash, key } = useLocation();
+  useEffect(() => {
+    const place = hash ? document.getElementById(hash.slice(1)) : null;
+    if (!place) return;
+    place.scrollIntoView?.({ block: 'start' });
+    place.focus({ preventScroll: true });
+  }, [hash, key]);
+}
+
 function HostView({ host }: { host: HostDetail }) {
+  usePlace();
   const patch = usePatchHost();
   // What the principal may do here depends on the host's namespace.
   const { can } = useAuth();
@@ -154,8 +178,7 @@ function HostView({ host }: { host: HostDetail }) {
               <h1 ref={titleRef} tabIndex={-1} className="truncate text-xl font-semibold tracking-tight focus:outline-none">
                 {title}
               </h1>
-              <PhaseBadge phase={host.phase} acquisition={host.acquisition} hold={host.hold} disks={host.disks} />
-              {host.disks?.waits && <DecideMark free={host.disks.free} />}
+              <HostPhase host={host} here />
               <PowerBadge power={host.power} />
               <StatusBadges host={host} />
               {readOnly && <ReadOnlyBadge what="hosts" namespace={host.namespace} />}
@@ -200,6 +223,7 @@ function HostView({ host }: { host: HostDetail }) {
             />
           )}
         </div>
+        <NextStep host={host} />
         {host.lastOperation && (
           <div className="mt-3">
             <OperationStrip
@@ -222,10 +246,14 @@ function HostView({ host }: { host: HostDetail }) {
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="min-w-0 space-y-4 lg:col-span-2">
           <HardwarePanel host={host} />
-          <AcquisitionPanel host={host} canOperate={canOperate} canUpdate={canUpdate} />
+          <Place id={ACQUISITION_PLACE}>
+            <AcquisitionPanel host={host} canOperate={canOperate} canUpdate={canUpdate} />
+          </Place>
           <DisksPanel host={host} canOperate={canOperate} canUpdate={canUpdate} />
           {!host.consumer && !archived && (
-            <DisksDecision host={host} canInstall={canInstall} canUpdate={canUpdate} canHold={canOperate && canUpdate} />
+            <Place id={DECISION_PLACE}>
+              <DisksDecision host={host} canInstall={canInstall} canUpdate={canUpdate} canHold={canOperate && canUpdate} />
+            </Place>
           )}
           <ProviderDetailsPanel host={host} />
           <InstallsPanel host={host} canSetRDNS={canOperate && canUpdate && !archived && host.accountCapabilities.includes('rdns')} />
@@ -283,6 +311,12 @@ function DeleteHostPanel({ host }: { host: HostDetail }) {
         history. The server at the provider is not touched: if the account still lists it, the next sync brings it back
         as a new host, Pending.{host.phase !== 'Archived' && ' To keep its record, archive it instead.'}
       </p>
+      {host.acquisition.arrival === 'Before' && (
+        <p className="mt-2 text-sm text-muted" data-testid="delete-forgets">
+          meshi forgets with it that a person looks at this server first: it may log in to the new host by itself. To keep meshi
+          out, {host.phase === 'Archived' ? 'leave it in the archive' : 'leave the server alone or archive it'} instead.
+        </p>
+      )}
       <Button
         className="mt-3"
         size="sm"

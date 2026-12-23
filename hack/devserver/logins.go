@@ -33,8 +33,8 @@ const (
 	existingGit = 2345702
 )
 
-// existingServer is a server of existingAccount and its login. All others of
-// the dev server's fake servers answer no SSH.
+// existingServer is a server of existingAccount or takeoverAccount and its
+// login. All others of the dev server's fake servers answer no SSH.
 type existingServer struct {
 	number  int
 	name    string
@@ -48,6 +48,8 @@ type existingServer struct {
 	// gitPort is where the SSH of the server's Git service answers, which has
 	// a host key of its own and lets nobody in as a system's user; 0: none.
 	gitPort int
+	// accountKey says that somebody put the account's key on the server.
+	accountKey bool
 	// facts and disks are the recordings the server answers an inspection
 	// with.
 	facts, disks string
@@ -67,11 +69,11 @@ func existingServers() []existingServer {
 	}
 }
 
-// newExistingRobot is the fake Robot account with the existingServers.
-func newExistingRobot() *fakehetzner.Robot {
+// newExistingRobot is a fake Robot account with these servers.
+func newExistingRobot(existing []existingServer) *fakehetzner.Robot {
 	_, catalog := fakehetzner.DefaultRobot()
 	var servers []fakehetzner.RobotServer
-	for _, s := range existingServers() {
+	for _, s := range existing {
 		servers = append(servers, fakehetzner.RobotServer{Number: s.number, Name: s.name, Product: s.product, DC: s.dc, IPv4: s.ipv4, IPv6Net: s.ipv6Net, WOL: true})
 	}
 	robot := fakehetzner.NewRobot(RobotLogin, RobotPassword, servers, catalog)
@@ -81,15 +83,15 @@ func newExistingRobot() *fakehetzner.Robot {
 	return robot
 }
 
-// sshServers are the SSH servers behind the addresses of the existingServers.
-// They listen on 127.0.0.1, on ports of their own.
+// sshServers are the SSH servers behind the addresses of the existingServers
+// and the takeoverServers. They listen on 127.0.0.1, on ports of their own.
 type sshServers struct {
 	// at is what answers on an address and port of a fake server.
 	at map[string]*inspecttest.Server
 	// known are the addresses in at, without the port.
 	known map[netip.Addr]bool
-	// keyFile is a file with a private key that each of them takes for its
-	// user besides the password; a new key each time.
+	// keyFile is a file with a private key that each of the existingServers
+	// takes for its user besides the password; a new key each time.
 	keyFile string
 }
 
@@ -102,22 +104,9 @@ func startSSH(dir string) (_ *sshServers, err error) {
 			err = errors.Join(err, s.close())
 		}
 	}()
-	start := func(srv existingServer, port int, facts string) (*inspecttest.Server, error) {
-		sshd, err := inspecttest.Start(facts)
-		if err != nil {
-			return nil, fmt.Errorf("starting the SSH server of %s: %w", srv.name, err)
-		}
-		s.at[net.JoinHostPort(srv.ipv4, strconv.Itoa(port))] = sshd
-		return sshd, nil
-	}
 	var first *inspecttest.Server
 	for _, srv := range existingServers() {
-		addr, err := netip.ParseAddr(srv.ipv4)
-		if err != nil {
-			return nil, fmt.Errorf("the address of %s: %w", srv.name, err)
-		}
-		s.known[addr] = true
-		sshd, err := start(srv, srv.port, srv.facts)
+		sshd, err := s.start(srv, srv.port, srv.facts)
 		if err != nil {
 			return nil, err
 		}
@@ -134,7 +123,7 @@ func startSSH(dir string) (_ *sshServers, err error) {
 		if srv.gitPort == 0 {
 			continue
 		}
-		git, err := start(srv, srv.gitPort, "")
+		git, err := s.start(srv, srv.gitPort, "")
 		if err != nil {
 			return nil, err
 		}
@@ -142,6 +131,22 @@ func startSSH(dir string) (_ *sshServers, err error) {
 		git.SetMethods(inspecttest.MethodPassword)
 	}
 	return s, nil
+}
+
+// start starts an SSH server behind a port of srv's address, which answers an
+// inspection with facts.
+func (s *sshServers) start(srv existingServer, port int, facts string) (*inspecttest.Server, error) {
+	addr, err := netip.ParseAddr(srv.ipv4)
+	if err != nil {
+		return nil, fmt.Errorf("the address of %s: %w", srv.name, err)
+	}
+	sshd, err := inspecttest.Start(facts)
+	if err != nil {
+		return nil, fmt.Errorf("starting the SSH server of %s: %w", srv.name, err)
+	}
+	s.known[addr] = true
+	s.at[net.JoinHostPort(srv.ipv4, strconv.Itoa(port))] = sshd
+	return sshd, nil
 }
 
 // close stops the servers.

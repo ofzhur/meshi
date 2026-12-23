@@ -315,12 +315,16 @@ paths:
         ('<account> has acquire-rescue under way on <host>; wait for it or
         cancel it'): the rescue system is armed with the key.
 
-        `acquisition` with `enabled` true has meshi acquire the account's
-        hosts before they are `Available`: the next sync, which the change
+        `acquisition` with `enabled` true has the account's hosts acquired
+        before they are `Available`: the next sync, which the change
         starts, leaves the hosts that are `Available` as they are and has
-        the others wait. `enabled` false or `null` turns it off, and no host
-        waits any more. The audit event `api.write` records `acquisition:
-        on` or `acquisition: off`.
+        the others wait. meshi logs in to none of the servers that are
+        there then by itself (`acquisition.arrival` of a host): somebody
+        asks for `inspect` or `acquire`, or leaves the server alone
+        (`hold`). To the servers that come later it logs in by itself.
+        `enabled` false or `null` turns it off, and no host waits any more.
+        The audit event `api.write` records `acquisition: on` or
+        `acquisition: off`.
       x-meshi-permission: accounts.write
       security:
         - bearer: []
@@ -5163,10 +5167,11 @@ components:
           description: The thing or the disk that it is about; "" when it is the whole look.
     HostAcquisition:
       type: object
-      required: [state, message]
+      required: [state, message, arrival]
       description: |
         Whether the account's acquisition keeps the host from being
-        `Available` (its `Acquired` condition).
+        `Available` (its `Acquired` condition), and whether the server was
+        there before it was turned on.
       properties:
         state:
           type: string
@@ -5182,6 +5187,17 @@ components:
           type: string
           description: Why; what a host that waits is waiting for.
           example: "the account has no SSH settings: give it a key or a password, enter this server's own login, or accept the host"
+        arrival:
+          type: string
+          enum: [Before, ""]
+          description: |
+            `Before`: the server was there when a sync first found the
+            account's acquisition on (`status.acquisition.arrival`). meshi
+            logs in to such a server only when somebody asks for it: it
+            neither acquires it by itself, nor inspects it by itself until
+            somebody has looked at it (its `hardware.source` is `ssh`
+            then). It stays for as long as the host does. "" for every
+            other host.
     AcquisitionRecord:
       type: object
       required: [expected, result, message, operationID, via, by, at, checks, acquiredAt, failedAt, grandfatheredAt, override]
@@ -5233,7 +5249,10 @@ components:
             - $ref: "#/components/schemas/Time"
             - type: "null"
         failedAt:
-          description: When an acquisition last failed; meshi tries again by itself an hour later.
+          description: |
+            When an acquisition last failed. meshi tries again by itself an
+            hour later, but not on a host whose `acquisition.arrival` is
+            `Before`.
           oneOf:
             - $ref: "#/components/schemas/Time"
             - type: "null"
@@ -5715,6 +5734,10 @@ components:
           type: integer
         auto:
           type: boolean
+          description: |
+            meshi inspects each host once by itself; one whose
+            `acquisition.arrival` is `Before` only after somebody has
+            looked at it.
     AccountSSH:
       type: object
       description: The public half of the account's SSH key and its fingerprints, or why it could not be read; never the private half.
@@ -5852,7 +5875,10 @@ components:
       properties:
         enabled:
           type: boolean
-          description: meshi acquires the account's hosts before they are `Available`.
+          description: |
+            The account's hosts are acquired before they are `Available`:
+            the servers that were there when it was turned on when somebody
+            asks for it, those that come later by meshi itself.
         enabledSince:
           description: When a sync first found it on and brought every host in line; null before that, and while it is off.
           oneOf:
@@ -5870,7 +5896,10 @@ components:
       properties:
         enabled:
           type: boolean
-          description: Have meshi acquire the account's hosts before they are `Available`.
+          description: |
+            Have the account's hosts acquired before they are `Available`:
+            the servers that are there now when somebody asks for it, those
+            that come later by meshi itself.
     AccountList:
       type: object
       required: [items]

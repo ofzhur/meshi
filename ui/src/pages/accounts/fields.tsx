@@ -168,6 +168,7 @@ export function InspectionFields({
   errors,
   showToggle = true,
   focusNewHostKey = false,
+  acquires = false,
 }: {
   provider: string;
   value: InspectionForm;
@@ -175,6 +176,8 @@ export function InspectionFields({
   errors: Record<string, string>;
   showToggle?: boolean;
   focusNewHostKey?: boolean;
+  /** The account's acquisition is on already: it may be from before meshi left the servers that were there to people. */
+  acquires?: boolean;
 }) {
   const id = useId();
   const set = (patch: Partial<InspectionForm>) => onChange({ ...value, ...patch });
@@ -369,7 +372,12 @@ export function InspectionFields({
             <Checkbox checked={value.auto} onChange={(e) => set({ auto: e.target.checked })} className="mt-0.5" />
             <span>
               Inspect automatically
-              <span className="block text-xs text-muted">Hosts that are on and have an IPv4 address are inspected once by themselves.</span>
+              <span className="block text-xs text-muted">
+                Hosts that are on and have an IPv4 address are inspected once by themselves.{' '}
+                {acquires
+                  ? 'Not those that wait for somebody to look at them first.'
+                  : 'Not the servers that were there when acquisition was turned on: somebody looks at them first.'}
+              </span>
             </span>
           </label>
         </div>

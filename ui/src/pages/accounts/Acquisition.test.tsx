@@ -55,8 +55,11 @@ describe('the acquisition setting of a new account', () => {
     const dialog = await startAdd(user, 'cloud-new');
     const box = within(dialog).getByRole('checkbox', { name: BOX });
     expect(box).toBeChecked();
-    expect(box).toHaveAccessibleDescription(/logs in to each new host by itself, whatever Inspect automatically says/);
-    expect(box).toHaveAccessibleDescription(/stay Available; the others wait/);
+    expect(box).toHaveAccessibleDescription(
+      /^Servers that are there now stay as they are, and meshi does not log in to them by itself: look at each one, then take it or leave it alone\. meshi logs in to each server that comes later by itself, whatever Inspect automatically says/,
+    );
+    // A new account has no hosts yet.
+    expect(box).not.toHaveAccessibleDescription(/stay Available/);
     expect(box).not.toHaveAccessibleDescription(/until someone accepts them/);
 
     // Without SSH settings nobody logs in.
@@ -96,6 +99,7 @@ describe('the acquisition setting of an account', () => {
     const box = within(dialog).getByRole('checkbox', { name: BOX });
     expect(box).not.toBeChecked();
     expect(box).not.toHaveAccessibleDescription(/Turned off/);
+    expect(box).toHaveAccessibleDescription(/meshi does not log in to them by itself.*stay Available; the others wait.*each server that comes later/);
     await user.click(box);
     expect(box).not.toHaveAccessibleDescription(/until someone accepts them/);
     // Inspection taken away by the same save: nobody logs in.
@@ -116,6 +120,8 @@ describe('the acquisition setting of an account', () => {
     const box = within(dialog).getByRole('checkbox', { name: BOX });
     expect(box).toBeChecked();
     expect(box).toHaveAccessibleDescription(/Hosts wait until someone accepts them/);
+    // What happens as it is turned on is over, and an account of long ago has no servers that were left to people.
+    expect(box).not.toHaveAccessibleDescription(/that are there now/);
     await user.click(box);
     expect(box).toHaveAccessibleDescription(/the hosts that wait become Available.*The records stay/);
     await user.click(within(dialog).getByRole('button', { name: 'Save' }));
@@ -131,6 +137,40 @@ describe('the acquisition setting of an account', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Save' }));
     await screen.findByText('Account saved');
     expect(mutations(state)[0]?.body).toEqual({ description: 'staging' });
+  });
+});
+
+describe('what an account says of the servers it lists already', () => {
+  const BY_ITSELF = /Inspect automatically/;
+  const OLD_ONES = /Not the servers that were there when acquisition was turned on: somebody looks at them first/;
+
+  it('says in the add form, and before acquisition is turned on, that those are not inspected automatically', async () => {
+    const { user } = await openAccounts();
+    const add = await startAdd(user, 'cloud-new');
+    expect(within(add).getByRole('checkbox', { name: BY_ITSELF })).toHaveAccessibleName(OLD_ONES);
+    await user.click(within(add).getByRole('button', { name: 'Cancel' }));
+    const dialog = await edit(user, 'robot-main');
+    await user.click(within(dialog).getByRole('radio', { name: 'Change' }));
+    expect(within(dialog).getByRole('checkbox', { name: BY_ITSELF })).toHaveAccessibleName(OLD_ONES);
+  });
+
+  it('does not say it of an account whose acquisition is on already: it may be from before meshi left them to people', async () => {
+    const { user } = await openAccounts({ state: withAcquisition() });
+    const dialog = await edit(user, 'cloud-main');
+    await user.click(within(dialog).getByRole('radio', { name: 'Set up' }));
+    const box = within(dialog).getByRole('checkbox', { name: BY_ITSELF });
+    expect(box).not.toHaveAccessibleName(OLD_ONES);
+    expect(box).toHaveAccessibleName(/Not those that wait for somebody to look at them first/);
+  });
+
+  it('says that the servers of other credentials count as new, where meshi logs in to those', async () => {
+    const said = /Servers that only the new credentials list count as new: meshi logs in to them by itself/;
+    const { user } = await openAccounts({ state: withAcquisition() });
+    const on = await edit(user, 'cloud-main');
+    expect(on).toHaveTextContent(said);
+    await user.click(within(on).getByRole('button', { name: 'Cancel' }));
+    const off = await edit(user, 'robot-main');
+    expect(off).not.toHaveTextContent(said);
   });
 });
 

@@ -161,8 +161,20 @@ function LookButton({ host, again }: { host: HostDetail; again: boolean }) {
   );
 }
 
-/** Looks at the disks through the ISP's rescue system, which restarts the server: an acquire-rescue, with its dialog. */
-function RescueLook({ host }: { host: HostDetail }) {
+/**
+ * Looks at the disks through the ISP's rescue system, which restarts the
+ * server: an acquire-rescue, with its dialog. help says so below the
+ * button, or beside it (inline).
+ */
+export function RescueLook({
+  host,
+  help = 'It restarts the server, and looks at every disk as root.',
+  inline = false,
+}: {
+  host: HostDetail;
+  help?: string;
+  inline?: boolean;
+}) {
   const { can } = useAuth();
   const toast = useToast();
   const mutation = useHostAction();
@@ -173,7 +185,7 @@ function RescueLook({ host }: { host: HostDetail }) {
   const action = 'acquire-rescue' as const;
   const problem = isOperationActive(host.lastOperation?.state) ? BUSY : rescueProblem(host, account, can('accounts.write', host.namespace));
   return (
-    <div>
+    <div className={inline ? 'flex flex-wrap items-center gap-x-2 gap-y-1' : undefined}>
       <Button
         size="sm"
         icon={<LifeBuoy className="size-3.5" />}
@@ -188,7 +200,7 @@ function RescueLook({ host }: { host: HostDetail }) {
       </Button>
       {/* The banner above says already who left a held host alone. */}
       {!(problem && host.hold) && (
-        <p className="mt-2 text-xs text-muted">{problem ? `${problem}.` : 'It restarts the server, and looks at every disk as root.'}</p>
+        <p className={cn('text-xs text-muted', !inline && 'mt-2')}>{problem ? `${problem}.` : help}</p>
       )}
       {asking && (
         <ActionConfirm

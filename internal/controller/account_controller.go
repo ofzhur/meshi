@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -112,8 +113,8 @@ func (r *AccountReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 	// Only status.ssh: no observed generation and no sync field, so this
 	// patch starts no sync (and sends nothing when the key is as it was).
-	if err := patchStatus(ctx, r.patcher(), &acct, setSSH); err != nil {
-		if apierrors.IsNotFound(err) {
+	if err := r.patchAccount(ctx, &acct, setSSH); err != nil {
+		if errors.Is(err, errAccountGone) {
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
@@ -303,8 +304,8 @@ func (r *AccountReconciler) sync(ctx context.Context, acct *v1alpha1.MeshiAccoun
 	// sync that stopped halfway, the hosts of that sync would wait for an
 	// acquisition instead of staying Available.
 	if !v1alpha1.AcquisitionEnabled(acct) && acct.Status.Acquisition != nil {
-		if err := patchStatus(ctx, r.patcher(), acct, func(a *v1alpha1.MeshiAccount) { a.Status.Acquisition = nil }); err != nil {
-			if apierrors.IsNotFound(err) {
+		if err := r.patchAccount(ctx, acct, func(a *v1alpha1.MeshiAccount) { a.Status.Acquisition = nil }); err != nil {
+			if errors.Is(err, errAccountGone) {
 				return ctrl.Result{}, nil
 			}
 			return ctrl.Result{}, err
@@ -333,6 +334,10 @@ func (r *AccountReconciler) sync(ctx context.Context, acct *v1alpha1.MeshiAccoun
 	}
 	if missing > 0 {
 		recordEvent(r.Recorder, acct, nil, corev1.EventTypeWarning, "HostsMissing", "Sync", "%d servers are no longer listed", missing)
+	}
+	if n := countLeftToPeople(hosts); acquisitionOn && marksArrival(acct) && n > 0 {
+		recordEvent(r.Recorder, acct, nil, corev1.EventTypeNormal, EventHostsLeft, "Sync",
+			"%d servers were there before the account's acquisition was turned on: meshi logs in to none of them by itself; look at each (inspect), then take it (acquire) or leave it alone (hold)", n)
 	}
 	result := ctrl.Result{RequeueAfter: interval}
 	syncedStatus, syncedReason := metav1.ConditionTrue, ReasonSynced
@@ -367,7 +372,27 @@ func (r *AccountReconciler) sync(ctx context.Context, acct *v1alpha1.MeshiAccoun
 // recordStatus patches the account's status. An account that was deleted
 // meanwhile has none to record: that is no error.
 func (r *AccountReconciler) recordStatus(ctx context.Context, acct *v1alpha1.MeshiAccount, mutate func(*v1alpha1.MeshiAccount)) error {
-	return client.IgnoreNotFound(patchStatus(ctx, r.patcher(), acct, mutate))
+	if err := r.patchAccount(ctx, acct, mutate); !errors.Is(err, errAccountGone) {
+		return err
+	}
+	return nil
+}
+
+// patchAccount is patchStatus for the account that was read: when it was
+// deleted meanwhile, also when another one was made under its name, nothing
+// is written and the error is errAccountGone. What a sync found out is not
+// about the new account, which has not had a sync yet.
+func (r *AccountReconciler) patchAccount(ctx context.Context, acct *v1alpha1.MeshiAccount, mutate func(*v1alpha1.MeshiAccount)) error {
+	uid, same := acct.UID, true
+	err := patchStatus(ctx, r.patcher(), acct, func(a *v1alpha1.MeshiAccount) {
+		if same = a.UID == uid; same {
+			mutate(a)
+		}
+	})
+	if apierrors.IsNotFound(err) || err == nil && !same {
+		return errAccountGone
+	}
+	return err
 }
 
 // errAccountGone ends a sync whose account was deleted meanwhile.
@@ -394,14 +419,19 @@ func ptrTime(t time.Time) *metav1.Time {
 // listing that started at listedAt) and, when the listing is complete,
 // marks the account's other hosts missing. It returns the account's hosts
 // as it left them, how many of them it created and how many became
-// missing. It stops at the first host that the store refuses because the
-// account is gone (errAccountGone).
+// missing. The hosts of an account of the same name that was deleted are
+// none of them (ofFormerAccount): where one stands in the way of a listed
+// server's, that is an error, and the next sync makes the account's own once
+// it is gone. It stops at the first host that the store refuses because the
+// account is gone (errAccountGone), or because the CRD is older than meshi
+// (errArrivalUnknown), which every other host would say again.
 func (r *AccountReconciler) syncHosts(ctx context.Context, acct *v1alpha1.MeshiAccount, machines []provider.Machine, listedAt time.Time, complete bool) (hosts []*v1alpha1.MeshiHost, created, missing int, errs []error) {
 	var list v1alpha1.MeshiHostList
 	if err := r.List(ctx, &list, client.InNamespace(acct.Namespace), client.MatchingFields{IndexHostAccount: acct.Name}); err != nil {
 		return nil, 0, 0, []error{fmt.Errorf("listing the meshihosts of account %s: %w", acct.Name, err)}
 	}
 	byID := make(map[string]*v1alpha1.MeshiHost, len(list.Items))
+	list.Items = slices.DeleteFunc(list.Items, func(h v1alpha1.MeshiHost) bool { return ofFormerAccount(&h, acct) })
 	for i := range list.Items {
 		byID[list.Items[i].Spec.ServerID] = &list.Items[i]
 		hosts = append(hosts, &list.Items[i])
@@ -428,16 +458,23 @@ func (r *AccountReconciler) syncHosts(ctx context.Context, acct *v1alpha1.MeshiA
 		}
 		// a host deleted meanwhile (an operator may) is created again by
 		// the next sync
-		if err := r.updateHost(ctx, acct, h, m, listedAt); err != nil && !apierrors.IsNotFound(err) {
+		err := r.updateHost(ctx, acct, h, m, listedAt)
+		if errors.Is(err, errArrivalUnknown) {
+			return hosts, created, missing, []error{err}
+		}
+		if err != nil && !apierrors.IsNotFound(err) {
 			errs = append(errs, err)
 		}
-	}
-	if !complete {
-		return hosts, created, missing, errs
 	}
 	for i := range list.Items {
 		h := &list.Items[i]
 		if listed[h.Spec.ServerID] {
+			continue
+		}
+		if !complete {
+			if err := r.markUnlisted(ctx, acct, h); err != nil && !apierrors.IsNotFound(err) {
+				errs = append(errs, err)
+			}
 			continue
 		}
 		became, err := r.markMissing(ctx, acct, h)
@@ -488,6 +525,9 @@ func (r *AccountReconciler) createHost(ctx context.Context, acct *v1alpha1.Meshi
 	if h.Spec.AccountRef.Name != acct.Name || h.Spec.ServerID != m.ID {
 		return nil, false, fmt.Errorf("meshihost %s/%s exists for server %s of account %s, not for server %s",
 			h.Namespace, h.Name, h.Spec.ServerID, h.Spec.AccountRef.Name, m.ID)
+	}
+	if ofFormerAccount(h, acct) {
+		return nil, false, fmt.Errorf("meshihost %s/%s still belongs to the account %s that was deleted: it goes with that one, and a sync makes it anew", h.Namespace, h.Name, acct.Name)
 	}
 	return h, false, nil
 }
@@ -540,7 +580,7 @@ func (r *AccountReconciler) updateHost(ctx context.Context, acct *v1alpha1.Meshi
 		}
 	}
 	var change phaseChange
-	err = patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+	err = patchStatus(ctx, arrivalPatcher(r.patcher(), acct), h, func(h *v1alpha1.MeshiHost) {
 		st := &h.Status
 		if st.FirstSeen == nil {
 			st.FirstSeen = ptrTime(now)
@@ -568,7 +608,7 @@ func (r *AccountReconciler) updateHost(ctx context.Context, acct *v1alpha1.Meshi
 		change = setPhase(h, now)
 	})
 	if err != nil {
-		return err
+		return arrivalError(err)
 	}
 	recordPhaseEvent(r.Recorder, h, change)
 	if acct.Spec.Inspection != nil && acct.Spec.Inspection.Auto {
@@ -590,8 +630,9 @@ func (r *AccountReconciler) markMissing(ctx context.Context, acct *v1alpha1.Mesh
 	now := r.now()
 	was := false
 	var change phaseChange
-	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+	err := patchStatus(ctx, arrivalPatcher(r.patcher(), acct), h, func(h *v1alpha1.MeshiHost) {
 		seedHistory(h)
+		noteArrival(h, acct)
 		was = !meta.IsStatusConditionFalse(h.Status.Conditions, v1alpha1.ConditionListed)
 		// A host stored before meshi kept no name for an unnamed Robot
 		// server may still have its number as its name.
@@ -608,7 +649,7 @@ func (r *AccountReconciler) markMissing(ctx context.Context, acct *v1alpha1.Mesh
 		change = setPhase(h, now)
 	})
 	if err != nil {
-		return false, err
+		return false, arrivalError(err)
 	}
 	recordPhaseEvent(r.Recorder, h, change)
 	if !was || isArchived(h) {

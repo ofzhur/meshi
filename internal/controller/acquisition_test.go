@@ -213,6 +213,19 @@ func (g *gate) setAcquisition(on bool) {
 	g.changeAccount(func(s *v1alpha1.MeshiAccountSpec) { s.Acquisition = &v1alpha1.AcquisitionSpec{Enabled: on} })
 }
 
+// cameLater has the account's servers be ones that came after its
+// acquisition was turned on, as a sync that found none of them leaves it:
+// meshi acquires them by itself. Without it they were there before
+// (arrival_test.go).
+func (g *gate) cameLater() {
+	g.t.Helper()
+	acct := g.account()
+	acct.Status.Acquisition = &v1alpha1.AccountAcquisitionStatus{EnabledSince: ptrTime(g.clock.Now())}
+	if err := g.c.Status().Update(context.Background(), acct); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
 func (g *gate) host(id int) *v1alpha1.MeshiHost {
 	g.t.Helper()
 	h := &v1alpha1.MeshiHost{}
@@ -348,13 +361,14 @@ func operationsOf(h *v1alpha1.MeshiHost) []string {
 	return out
 }
 
-// TestAcquireNewHosts: the hosts of a new account wait from their first
-// refresh on, never Available before; meshi acquires them by itself, at
-// most two at a time, the next as soon as one ended, and they are
-// Available once they pass.
+// TestAcquireNewHosts: hosts that come to an account with acquisition wait
+// from their first refresh on, never Available before; meshi acquires them
+// by itself, at most two at a time, the next as soon as one ended, and they
+// are Available once they pass.
 func TestAcquireNewHosts(t *testing.T) {
 	ids := []int{101, 102, 103}
 	g := newGate(t, ids, nil, nil)
+	g.cameLater()
 	g.sync()
 	for _, id := range ids {
 		if h := g.want(id, v1alpha1.HostPending, v1alpha1.AcquiredWaiting, "details are not read yet"); g.requested(id) != "refresh by meshi" {
@@ -518,9 +532,9 @@ func TestAcquisitionSwitch(t *testing.T) {
 	if rec := h.Status.Acquisition; rec == nil || rec.GrandfatheredAt == nil || rec.Result != "" {
 		t.Errorf("record %+v", rec)
 	}
-	g.want(claimed, v1alpha1.HostClaimed, v1alpha1.AcquiredWaiting, "once it is released")
-	g.want(maintenance, v1alpha1.HostMaintenance, v1alpha1.AcquiredWaiting, "is in maintenance")
-	g.want(archived, v1alpha1.HostArchived, v1alpha1.AcquiredWaiting, "once it is restored")
+	g.want(claimed, v1alpha1.HostClaimed, v1alpha1.AcquiredWaiting, "until it is released")
+	g.want(maintenance, v1alpha1.HostMaintenance, v1alpha1.AcquiredWaiting, "this server was there before")
+	g.want(archived, v1alpha1.HostArchived, v1alpha1.AcquiredWaiting, "until it is restored")
 	g.want(pending, v1alpha1.HostPending, v1alpha1.AcquiredWaiting, "details are not read yet")
 	g.want(missing, v1alpha1.HostMissing, v1alpha1.AcquiredNotRequired)
 	if got := g.requestedOf(claimed, maintenance, archived, missing, available); got != nil {
@@ -675,6 +689,7 @@ func TestWaitingMessages(t *testing.T) {
 func TestAcquisitionQueue(t *testing.T) {
 	ids := []int{101, 102, 103, 104, 105}
 	g := newGate(t, ids, nil, func(o *Options) { o.MaxAutomaticOperationsPerAccount = 2 })
+	g.cameLater()
 	g.discover(ids...)
 	seen := func(id int, ago time.Duration) {
 		g.setHost(id, func(h *v1alpha1.MeshiHost) { h.Status.FirstSeen = ptrTime(g.clock.Now().Add(-ago)) })
@@ -728,6 +743,7 @@ func TestAcquisitionQueue(t *testing.T) {
 func TestAcquisitionQueueOfAllAccounts(t *testing.T) {
 	ids := []int{101, 102, 103}
 	g := newGate(t, ids, nil, func(o *Options) { o.MaxAutomaticOperationsPerAccount, o.MaxConcurrentOperations = 3, 3 })
+	g.cameLater()
 	g.discover(ids...)
 	// a host of another account, being acquired
 	other := &v1alpha1.MeshiHost{
@@ -754,6 +770,7 @@ func TestAcquisitionQueueOfAllAccounts(t *testing.T) {
 // hour.
 func TestAcquisitionRetry(t *testing.T) {
 	g := newGate(t, []int{101}, nil, nil)
+	g.cameLater()
 	g.discover(101)
 	g.inspect = func(context.Context, inspect.Target) (*inspect.Result, error) {
 		return nil, errors.New("dialing 192.0.2.102: connection refused")

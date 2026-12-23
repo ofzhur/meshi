@@ -42,14 +42,18 @@ func TestSyncOfDeletedAccount(t *testing.T) {
 		before bool
 		// again: an account of the same name is made at once
 		again bool
+		// database: only the database refuses a host whose owner's uid is
+		// gone
+		database bool
 	}{
 		{name: "before its credentials are read", before: true},
 		{name: "before its first host is created", hook: beforeHostCreate},
-		{name: "and made again before its first host is created", hook: beforeHostCreate, again: true},
+		{name: "and made again before its first host is created", hook: beforeHostCreate, again: true, database: true},
 		{name: "before its status is written", hook: beforeAccountStatus},
+		{name: "and made again before its status is written", hook: beforeAccountStatus, again: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.again && !testenv.OnSQLite() {
+			if tc.database && !testenv.OnSQLite() {
 				t.Skip("only the database refuses a host whose owner's uid is gone")
 			}
 			ctx := context.Background()
@@ -90,7 +94,7 @@ func TestSyncOfDeletedAccount(t *testing.T) {
 			if err != nil {
 				t.Errorf("the sync of a deleted account: %v", err)
 			}
-			if tc.hook == nil || tc.again {
+			if tc.hook == nil || tc.database {
 				if res != (ctrl.Result{}) {
 					t.Errorf("the sync of a deleted account asks for another: %+v", res)
 				}

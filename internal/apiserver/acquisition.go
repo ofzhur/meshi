@@ -7,6 +7,7 @@ package apiserver
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"time"
 
 	"k8s.io/apimachinery/pkg/types"
@@ -25,6 +26,10 @@ type HostAcquisition struct {
 	State string `json:"state"`
 	// Message says why.
 	Message string `json:"message"`
+	// Arrival is Before for a host whose server was there when its
+	// account's acquisition was turned on: meshi logs in to it only when
+	// somebody asks for it. "" for every other.
+	Arrival string `json:"arrival"`
 }
 
 // AcquisitionRecord is the record of a host's acquisitions
@@ -126,19 +131,24 @@ var acquisitionStates = map[string]string{
 // summary counts them.
 var notAcquiredStates = []string{"waiting", "inProgress", "failed", "ruledOut"}
 
-// newHostAcquisition converts a host's Acquired condition.
+// newHostAcquisition converts a host's Acquired condition, and whether its
+// server was there before.
 func newHostAcquisition(h *v1alpha1.MeshiHost) HostAcquisition {
-	c := v1alpha1.AcquiredCondition(h)
-	if c == nil {
-		return HostAcquisition{}
+	var a HostAcquisition
+	if h.Status.Acquisition != nil {
+		a.Arrival = h.Status.Acquisition.Arrival
 	}
-	return HostAcquisition{State: acquisitionStates[c.Reason], Message: c.Message}
+	if c := v1alpha1.AcquiredCondition(h); c != nil {
+		a.State, a.Message = acquisitionStates[c.Reason], c.Message
+	}
+	return a
 }
 
 // newAcquisitionRecord converts a host's status.acquisition; nil without
-// one.
+// one, and for one that says only when the server came (Arrival), which is
+// in the HostAcquisition.
 func newAcquisitionRecord(a *v1alpha1.HostAcquisition) *AcquisitionRecord {
-	if a == nil {
+	if a == nil || reflect.DeepEqual(*a, v1alpha1.HostAcquisition{Arrival: a.Arrival}) {
 		return nil
 	}
 	out := &AcquisitionRecord{

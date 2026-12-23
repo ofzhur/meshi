@@ -42,6 +42,13 @@ const STATE_HELP: Record<AcquisitionState, string> = {
   notRequired: "The account's acquisition is off: its hosts are Available once their details were read.",
 };
 
+/** The same where meshi does nothing by itself, as the server was there before. */
+const BEFORE_HELP: Partial<Record<AcquisitionState, string>> = {
+  waiting:
+    'meshi logs in to it only when somebody asks. The host does not become Available until an acquisition finds it in order or someone accepts it.',
+  failed: 'A failed acquisition says nothing about the server. meshi does not try again by itself; Acquire does.',
+};
+
 /** What inProgress means for an acquisition through the rescue system. */
 const RESCUE_HELP =
   "meshi restarts the server into the ISP's rescue system, where Benihime reads the hardware, checks the disks and looks at what is on them, and starts it from its disks again. This takes several minutes.";
@@ -60,9 +67,10 @@ const RESULT_LABEL: Record<AcquisitionRecord['result'], string> = {
  * login needs, and accept needs too.
  */
 export function AcquisitionPanel({ host, canOperate, canUpdate }: { host: HostDetail; canOperate: boolean; canUpdate: boolean }) {
-  const { state, message } = host.acquisition;
+  const { state, message, arrival } = host.acquisition;
   const record = host.acquisitionRecord;
   const known: AcquisitionState = state || 'notRequired';
+  const help = (arrival === 'Before' && BEFORE_HELP[known]) || STATE_HELP[known];
   const running = state === 'inProgress';
   const op = host.lastOperation;
   const throughRescue = running && op?.action === 'acquire-rescue' && isOperationActive(op.state);
@@ -86,7 +94,7 @@ export function AcquisitionPanel({ host, canOperate, canUpdate }: { host: HostDe
                 {message}
               </p>
             )}
-            <p className="text-muted">{throughRescue ? RESCUE_HELP : STATE_HELP[known]}</p>
+            <p className="text-muted">{throughRescue ? RESCUE_HELP : help}</p>
           </div>
         </div>
         {record && <Decisions record={record} />}

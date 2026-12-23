@@ -320,14 +320,17 @@ reconciler, so a new key from the API shows at once. Then:
    (reason NotListed), phase Missing (an archived host stays Archived,
    with no NotListed event, and is not counted in HostsMissing). meshi
    never deletes it. A listing that says it left kinds of servers out
-   (ump's `Partial`) marks none.
+   (ump's `Partial`) makes none Missing.
 6. Status: Synced=True, lastSyncTime, hosts, capabilities,
    `acquisition.enabledSince` (only once every host update went
    through), and `observedGeneration` the generation the sync started
    from: a spec that changed during the sync is synced again at once.
 
 An account that is deleted during its sync ends it: there is no status
-to write, no error in the log and no other sync.
+to write, no error in the log and no other sync. The account's status is
+written only to the account that was synced (`patchAccount` compares the
+UID): one that somebody made anew under the same name meanwhile begins
+with a sync of its own.
 
 ### Host controller (MeshiHost reconciler)
 
@@ -564,13 +567,16 @@ worker, at each sync, asks for an `inspect` of every host that is
 listed, on, has an IPv4 address, has had its details read, has no `ssh`
 hardware, is not archived, claimed or held, has no operation request,
 whose Acquired condition is not False (its acquisition reads the
-hardware too), and whose last inspection did not fail within the hour.
+hardware too), whose server was not [there
+before](#servers-that-were-there-before) (a person looks at that one
+first), and whose last inspection did not fail within the hour.
 It checks that on the copy the request is written to. A host that is
 held after that (with kubectl, while the request waits for a worker or
 for a paused account) is not inspected: before meshi's own `inspect`
-runs, the host controller looks for a hold on the host's fresh copy, and
-the operation ends Succeeded with `skipped: <why>`, without a login and
-without a history entry.
+runs, the host controller looks on the host's fresh copy for a hold and
+for the mark of a server that was there before, and the operation ends
+Succeeded with `skipped: <why>`, without a login and without a history
+entry.
 
 Every reconcile also recomputes `status.phase` (the operators change
 `maintenance`, `archive` and, with kubectl, `hold`, step 2 sets
@@ -587,11 +593,11 @@ host is archived: ...`) without running.
 `spec.hold` keeps a host as it is. Whatever installs on a host or claims
 one has to ask `IsHeld` first; today that is the queue of acquisitions
 (`notDue`), `inspectionDue` and the start of an inspection meshi asked
-for before the hold, and the CRD's rules stop a claim. `acquire-rescue`
-and `install` restart the server, so nobody runs them on one that is
-left alone (`SparesHeld`): the API and the controller ask `LeftAlone`,
-which is true for every reason but `Install`, where meshi knows what
-runs. The host controller writes it for the actions `hold` and
+for before the hold (`inspectionWaits`), and the CRD's rules stop a claim.
+`acquire-rescue` and `install` restart the server, so nobody runs them on
+one that is left alone (`SparesHeld`): the API and the controller ask
+`LeftAlone`, which is true for every reason but `Install`, where meshi
+knows what runs. The host controller writes it for the actions `hold` and
 `release`, only for a person's request (`internal/controller/hold.go`);
 meshi asks for neither by itself. An `install` takes a hold of its own
 in its first step, reason `Install`, keeps the one before in its record,
@@ -838,9 +844,10 @@ thing is not written again.
 
 - **The sync** (`syncAcquired`), for every listed host, archived ones
   too. Acquisition off: NotRequired. On, while the account has no
-  `status.acquisition.enabledSince`: a host without an acquisition (no
-  condition, or NotRequired) becomes Grandfathered when it computes
-  `Available`, else Waiting. On since: such a host becomes Waiting, and
+  `status.acquisition.enabledSince`: every host's server [was there
+  before](#servers-that-were-there-before), and a host without an
+  acquisition (no condition, or NotRequired) becomes Grandfathered when it
+  computes `Available`, else Waiting. On since: such a host becomes Waiting, and
   a waiting host's message is kept current; every other reason stays.
   The sync writes `enabledSince` only when all its host updates went
   through, so one that stopped halfway is finished by the next, with
@@ -861,7 +868,57 @@ thing is not written again.
   the rest when the whole operation ended, its cleanup included. A sync
   in between leaves an InProgress of such an operation alone, whatever
   the account's setting is by then.
-- **`accept`**: Overridden. `inspect` never changes the condition.
+- **`accept`**: Overridden.
+- **`inspect`** does not acquire, and gives a waiting host's condition its
+  message anew, as it may say now that somebody has looked. It changes the
+  reason in one case only, [below](#servers-that-were-there-before).
+
+#### Servers that were there before
+
+When an account's acquisition is turned on, something may run on its
+servers that nobody told meshi of, so a person looks at each of them
+first ([concepts](concepts.md#servers-that-were-there-before)). The code
+is in `internal/controller/arrival.go`.
+
+- **The mark.** `status.acquisition.arrival` is `Before` on every host of
+  the account that is there while acquisition is on and the account has no
+  `enabledSince`: the same moment that decides who is Grandfathered.
+  `noteArrival` writes it with the host's status: in the sync, for the
+  hosts it does not list (`markMissing`, and `markUnlisted` after a listing
+  that left kinds of servers out) too, and in a first refresh that comes
+  before the sync's write. `enabledSince` comes only after a sync that
+  wrote every host, so none is left out: from then on a host that is new
+  has no mark. Nothing takes the mark away, and nothing sets it later, but
+  for acquisition turned off and on.
+- **An account that is deleted and made again** under the same name has
+  its first sync while Kubernetes may still have hosts of the one before.
+  They go a moment later, and hosts made after `enabledSince` would have
+  no mark. So the sync leaves them out (`ofFormerAccount`: their owner has
+  another UID), and fails for each listed server whose name one of them
+  still takes. The next try makes the host anew, with the mark.
+- **What it changes.** `waitsFor` is never "" for such a host
+  (`beforeWaits`), so it is never due, whether it waits for its first
+  acquisition or its last one failed. `inspectionDue` leaves it out until
+  its hardware was read on the server (`LookedAt`), whether acquisition
+  is on or off by then. meshi's own `inspect` and `acquire` check it once
+  more when they start (`inspectionWaits`, `notDue`), as it may have come
+  after the request. Until a sync has gone through, no host of the account
+  is due at all (`switchedOn`), and an `inspect` that meshi asked for
+  before acquisition was turned on is skipped. What a person asks for does
+  not look at it.
+- **After a failure.** Such a host whose acquisition failed is Waiting
+  again once an `inspect` has gone through, or an `acquire-rescue` was
+  cancelled and its cleanup is done (`waitAgain`): a person decides next,
+  and meshi does not try again. `status.acquisition` keeps the record of
+  the failed one.
+- **An older CRD** would drop the field without a word, and meshi would
+  log in by itself. So the writes that may set it use strict field
+  validation, and the sync stops at the first host that the API server
+  refuses for it (`errArrivalUnknown`). `enabledSince` stays unset, and so
+  nothing is due.
+- **Hosts from before the field** have none, and the accounts whose
+  acquisition was on then have their `enabledSince`: they go on as they
+  did.
 
 #### The checks
 
@@ -890,7 +947,8 @@ meshi asks for acquisitions itself (`acquisitionQueue.admit` in
 `internal/controller/acquisition_queue.go`), on hosts that are due
 (`notDue`): Waiting, or Failed with `failedAt` an hour ago
 (`AcquisitionRetry`), listed, on, with an IPv4 address and details read,
-neither archived, claimed, held nor in maintenance, no operation under
+neither archived, claimed, held nor in maintenance, not one whose server
+[was there before](#servers-that-were-there-before), no operation under
 way, the account not paused, and something to log in to that host with:
 its own login, or settings of the account. A host that is not admitted
 carries no request: its place in the queue is nowhere but in the order
@@ -925,8 +983,9 @@ below, worked out from the hosts each time.
 
 Before it runs, meshi's own `acquire` checks on the host's fresh copy
 that it is still due; when it is not (claimed, held, in maintenance,
-acquisition off, its account paused), it ends Succeeded with `skipped:
-<why>`, without a login and without a history entry.
+its server there before, acquisition off, its account paused), it ends
+Succeeded with `skipped: <why>`, without a login and without a history
+entry.
 
 ### Acquisition through the rescue system
 

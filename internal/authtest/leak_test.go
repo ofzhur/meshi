@@ -841,7 +841,7 @@ func TestLeakGeneratedKey(t *testing.T) {
 	if got := shown(renewed); got != line(pub2) || got == line(pub) {
 		t.Errorf("the answer shows %q, want %q", got, line(pub2))
 	}
-	if msg := inspect("Failed"); !strings.Contains(msg, "the server refused the key") {
+	if msg := inspect("Failed"); !strings.Contains(msg, "the server does not hold the account's key SHA256:") {
 		t.Errorf("an old key on the server: %s", in.mask(msg))
 	}
 	sshd.Authorize(pub2)
@@ -878,7 +878,7 @@ func TestLeakGeneratedKey(t *testing.T) {
 }
 
 // TestLeakAcquisition has meshi log in by itself, with a password only,
-// to the new hosts of an account: with a wrong password, with the right
+// to servers that come to an account later: with a wrong password, with the right
 // one, and to a server whose script fails and whose error output echoes
 // the password. The installation's leak check then searches the logs, the
 // audit logs, the API's answers, the events, the account and the hosts
@@ -947,6 +947,7 @@ func TestLeakAcquisition(t *testing.T) {
 		"inspection":  map[string]any{"sshPrivateKey": nil, "password": wrong, "passwordToNewHostKey": true, "port": sshd.Port},
 		"acquisition": map[string]any{"enabled": true},
 	}), http.StatusCreated)
+	in.acquiresLater(a, account)
 	if h := acquired(52000051, "failed"); h.Phase != "Pending" || !strings.Contains(h.Acquisition.Message, "the server refused the password") {
 		t.Errorf("a wrong password: phase %s, %s", h.Phase, in.mask(h.Acquisition.Message))
 	}

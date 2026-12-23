@@ -59,6 +59,7 @@ func TestLeakDisks(t *testing.T) {
 		"acquisition": map[string]any{"enabled": true},
 	}), http.StatusCreated)
 	account := "/api/v1/accounts/" + inv + "/disks-cloud"
+	in.acquiresLater(a, account)
 
 	type summary struct {
 		Word, Sentence, Reason string

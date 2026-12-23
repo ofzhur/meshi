@@ -269,6 +269,11 @@ export interface HostAcquisition {
   state: AcquisitionState | '';
   /** Why. */
   message: string;
+  /**
+   * Before: the server was there when the account's acquisition was turned
+   * on, and meshi logs in to it only when somebody asks; "" for every other.
+   */
+  arrival: 'Before' | '';
 }
 
 /** One check of an acquisition; a host is ruled out only by one that failed. */
@@ -414,7 +419,7 @@ export interface DisksSummary {
   gate: boolean;
   /** The host's condition DisksFree; null where meshi wrote none yet. */
   free: DisksFree | null;
-  /** Somebody is to decide what happens to the disks: the host shows "Disks: decide". */
+  /** Somebody is to decide what happens to the disks: the host says so beside its phase. */
   waits: boolean;
 }
 

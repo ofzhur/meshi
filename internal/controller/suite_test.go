@@ -287,6 +287,29 @@ func (s *testSuite) cloudAccount(t *testing.T, ns, name string, servers []fakehe
 	return cloud
 }
 
+// cloudAccountLater makes a Cloud account with acquisition whose servers
+// come after its first sync: meshi acquires them by itself.
+func (s *testSuite) cloudAccountLater(t *testing.T, ns, name string, servers []fakehetzner.CloudServer, mutate func(*v1alpha1.MeshiAccount)) *fakehetzner.Cloud {
+	t.Helper()
+	cloud := s.cloudAccount(t, ns, name, []fakehetzner.CloudServer{}, func(a *v1alpha1.MeshiAccount) {
+		a.Spec.Acquisition = &v1alpha1.AcquisitionSpec{Enabled: true}
+		if mutate != nil {
+			mutate(a)
+		}
+	})
+	s.waitAccount(t, ns, name, "acquisition on", func(a *v1alpha1.MeshiAccount) error {
+		if a.Status.Acquisition == nil || a.Status.Acquisition.EnabledSince == nil {
+			return errors.New("no sync has gone through")
+		}
+		return nil
+	})
+	for _, server := range servers {
+		cloud.AddServer(server)
+	}
+	s.syncAndWait(t, ns, name)
+	return cloud
+}
+
 func (s *testSuite) getAccount(ns, name string) (*v1alpha1.MeshiAccount, error) {
 	var acct v1alpha1.MeshiAccount
 	err := s.c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: name}, &acct)
