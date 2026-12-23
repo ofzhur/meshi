@@ -709,7 +709,8 @@ with (`NoLogin`).
 - **Two recorded host keys.** What a login of the host's own saw goes into
   `status.inspection.loginHostKey`, never into `hostKey`: the account's
   password goes to that one. A login of the account's that goes through
-  writes `hostKey` and clears the other.
+  writes `hostKey` and clears the other. Neither field takes the key of a
+  system that runs from memory ([inspection](#inspection)).
 - **Passwords that it does not send.** The server may know the account's
   password too. `Target.OtherPasswords` names those: with a login of the
   host's own the account's, and in the look before an install that keeps the
@@ -759,7 +760,8 @@ file of `/sys/class/dmi/id`: sys_vendor, product_name, product_serial,
 product_uuid, board_vendor, board_name, board_serial, bios_vendor,
 bios_version, bios_date; an unreadable file, such as the serials and
 the UUID for a user other than root, gives an empty value),
-`firmware` (`uefi` when `/sys/firmware/efi` exists, else `bios`), and
+`firmware` (`uefi` when `/sys/firmware/efi` exists, else `bios`), `root`
+(`memory` or `disk`, or `unsure` where the system cannot tell), and
 `/sys/class/net/*/{address,speed}` of the interfaces that have a
 `device` (physical ones). Disks: lsblk's type disk; nvme (TRAN nvme or
 name nvme*), ssd (ROTA 0), hdd (ROTA 1); loop, ram, zram, nbd, sr, fd,
@@ -805,10 +807,29 @@ failures, a command that cannot start, or a signal, and read
 `no answer`. The
 BMC's MAC and IPv4 address are kept only as parsed values, never as
 the lines. `Result.Readings` says what the facts were read from:
-`Root`, `MemoryFrom` (`lsmem`, `meminfo` or `""`) and `DisksRead` (an
-`lsblk -J` section was parsed). Only inspections (source `ssh`) fill
+`Root`, `MemoryFrom` (`lsmem`, `meminfo` or `""`), `DisksRead` (an
+`lsblk -J` section was parsed), `InMemory` and `InMemoryUnknown` (the
+section `root` says `memory` or `unsure`). Only inspections (source `ssh`) fill
 the new facts. The host controller's `inspect` runs `ModeInspect`, its
 `acquire` `ModeAcquire`.
+
+**Rescue systems that meshi did not start.** The section `root` asks what
+`/` is on, with ump's function `root_on` (`internal/inspect/root.go`),
+from `/proc/self/mountinfo` and `/etc/ump-rescue-version`. It is a copy:
+ump's library asks over a connection of its own (`install.AskRoot`), and
+the answer has to come from the login whose host key is at stake. A test
+compares it with the one in the ump that meshi is built with. A system
+that runs from memory is a rescue system, or as good as one: its host key
+ends with the next restart. With `InMemory`, `logIn` leaves the recorded
+host keys as they are, and the operation's message says so (`memoryNote`).
+Otherwise the next system would be refused with `HostKeyMismatch`. Where
+the system cannot tell, its key is recorded, as that of any other: else a
+server that never can tell would have none for good. An overlay hides where
+it writes to, so a rescue system cannot tell as soon as somebody mounted a
+disk there. Where that key is the first, the message says that it was
+recorded (`unsureNote`). Everything else is as in any system that runs:
+`via` is `running`, and the look at the disks starts nothing, as somebody
+may be at work there.
 
 ### What is on the disks
 
@@ -1005,7 +1026,15 @@ meshi asks for acquisitions itself (`acquisitionQueue.admit` in
 neither archived, claimed, held nor in maintenance, not one whose server
 [was there before](#servers-that-were-there-before), no operation under
 way, the account not paused, and something to log in to that host with:
-its own login, or settings of the account. A host that is not admitted
+its own login, or settings of the account. A power that is unknown does
+not count as on, but for a host that the listing has as `ready`, where the
+account has a key or the host a login of its own, and where the try gives
+nothing away (`triesUnknownPower`): with a password beside the key,
+`passwordToNewHostKey` on and no recorded host key, a server that refuses
+the key would get the password. Only Hetzner Robot has that status: it
+tells no power of servers without a reset, nor of those that a rate limit
+cut off the listing. A login to one that is off fails, which says more than
+a host that waits for a power that may never come. A host that is not admitted
 carries no request: its place in the queue is nowhere but in the order
 below, worked out from the hosts each time.
 

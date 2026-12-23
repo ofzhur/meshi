@@ -1218,6 +1218,21 @@ up the hardware and the health of the disks that meshi records, and so
 make a host `Available`. The key is in the operation's checkpoint only;
 the recorded key of the server's own system stays as it is.
 
+**A rescue system that meshi did not start.** An ISP may hand a server
+over in its rescue system, and people boot them. An inspection or an
+acquisition logs in there as in any system, and asks it what it runs from
+([host keys](accounts.md#host-keys)). It records no host key of one that
+runs from memory, because that key ends with the next restart. For a
+server without a recorded key, trust on first use then holds for each
+login, not for the first alone, until a system on the server's disks has
+answered, or one that cannot tell what it runs from. Someone between meshi
+and the server can answer at any of these logins. The account's key gives
+them nothing. With `passwordToNewHostKey` they get the account's password.
+The password of [a login of the server's
+own](#a-login-of-the-servers-own) goes only to the host key that somebody
+confirmed, here too. A server that has a recorded key is refused as soon as
+it shows another one, and what it would say of itself does not count.
+
 **The rescue system's password.** Hetzner Cloud answers the request that
 arms its rescue system with a root password. meshi neither uses nor
 keeps it: it is in no object, no event and no log.

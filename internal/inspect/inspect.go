@@ -173,7 +173,7 @@ for f in ` + strings.Join(dmi, " ") + `; do
 done
 section firmware
 if [ -d /sys/firmware/efi ]; then echo uefi; else echo bios; fi
-section net
+` + rootSection + `section net
 for d in /sys/class/net/*; do
   [ -e "$d/device" ] || continue
   printf '%s %s %s\n' "${d##*/}" "$(cat "$d/address" 2>/dev/null)" "$(cat "$d/speed" 2>/dev/null)"

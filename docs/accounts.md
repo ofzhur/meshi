@@ -483,14 +483,16 @@ register the key at the ISP only with
 ### A server ordered with the key
 
 1. You order a server at the ISP and choose the account's key by its
-   name. The ISP puts it on the server's `root`.
+   name. The ISP puts it on the server's `root`: in the operating system
+   that you ordered, or [in its rescue
+   system](#a-server-in-the-isps-rescue-system).
 2. The next sync after the ISP lists the server creates its host, and a
    refresh reads the details.
 3. With [acquisition](#acquisition) on, the sync after that asks for the
    host's `acquire`, for at most 2 hosts of an account at a time; the end
    of another acquisition asks too. meshi logs in with the key, records
-   the host key that it sees first, and checks the server. It needs no
-   password and sends none.
+   the host key that it sees first, unless it is a rescue system's, and
+   checks the server. It needs no password and sends none.
 4. Where the disks look empty, the host is `Available`. A server that
    the ISP delivers with an operating system has that system on its
    disks: its host is acquired and stays `Pending` until somebody
@@ -502,13 +504,36 @@ minutes after the ISP lists the server as ready. **Sync now** on the
 account and **Acquire** on the host make it faster. Where the first
 login fails, because the server is still starting for example, meshi
 tries again by itself after an hour; **Acquire** tries at once. meshi
-does not try by itself while the ISP says that the server is off, or
-does not say whether it is on; **Acquire** does.
+does not try by itself while the ISP says that the server is off;
+**Acquire** does. Hetzner Robot does not tell the power of every server.
+meshi tries such a one by itself once Robot has it as `ready`, unless the
+account also has a password that it may send to new host keys
+([acquisition](#acquisition)). If it is off, the acquisition fails, and
+meshi tries again every hour.
 
 The key gets meshi in as `root` on port 22. An account with another user
 or port cannot use it on such a server: give the server [a login of its
 own](hosts.md#a-server-with-a-login-of-its-own) with the user `root`,
 the port 22 and the account's key.
+
+### A server in the ISP's rescue system
+
+A new server may wait in the ISP's rescue system, because it was ordered
+without an operating system. meshi acquires it there, as it does any
+server that lets the account's key in: do not use `acquire-rescue`, which
+restarts it. With nothing on its disks its host is `Available`, and you
+can [install a system](hosts.md#installing-an-operating-system) on it.
+With an old system or data on them somebody decides first, as on any
+server.
+
+A rescue system runs from memory and makes itself a new host key each
+time it starts. So meshi keeps no host key of it, and says so at the end
+of the operation's message: `the server runs from memory, as a rescue
+system does: meshi keeps no host key of it`. The next login to a system
+that runs from the server's disks records that system's key. If you mount
+one of the disks in the rescue system, unmount it before you ask for an
+inspection there: else the rescue system's key is recorded ([host
+keys](#host-keys)).
 
 ## Account settings
 
@@ -758,8 +783,8 @@ is on the disks](hosts.md#what-is-on-the-disks), as root only.
 
 The settings of this section are those of every login of meshi's to the
 system a server runs: an account's [acquisition](#acquisition) uses them
-too. In a rescue system meshi logs in with the same key, but always as
-`root` on port 22, and never with a password.
+too. In a rescue system that meshi started it logs in with the same key,
+but always as `root` on port 22, and never with a password.
 
 ### 1. Generate a key
 
@@ -1141,7 +1166,8 @@ account's, as for the key (`root` and `22` unless you set others).
   against the servers ([host keys](#host-keys)).
 - **`passwordToNewHostKey: true`** lets the password go to a new server
   as well: meshi trusts the first host key the server presents, and
-  records it. That is a risk: someone between meshi and the server at
+  records it, but [not a rescue system's](#host-keys). That is a risk:
+  someone between meshi and the server at
   that first connection gets the password, and with it every server of
   the account that has it. With [acquisition](#acquisition) on, meshi
   makes that first connection by itself to each server that comes to the
@@ -1156,9 +1182,9 @@ account's, as for the key (`root` and `22` unless you set others).
   it](hosts.md#acquiring-through-the-rescue-system). Hetzner Robot
   reports the host keys of the rescue system it arms, and meshi lets no
   other in; Hetzner Cloud reports none. No password goes to a rescue
-  system: meshi logs in there with the account's key only. Someone
-  between meshi and the server at that moment could answer in its place
-  and make up the hardware meshi records.
+  system that meshi starts: it logs in there with the account's key only.
+  Someone between meshi and the server at that moment could answer in its
+  place and make up the hardware meshi records.
 - **A wrong password** fails the inspection with `the server refused the
   password` (reason `LoginRefused`); the message names the ways meshi
   tried, never the password. The automatic inspection and acquisition
@@ -1315,6 +1341,9 @@ reads:
   number and UUID, the board's and the BIOS's),
 - whether `/sys/firmware/efi` exists (the server booted by UEFI, else
   by BIOS),
+- `/proc/self/mountinfo` with `awk`, and whether
+  `/etc/ump-rescue-version` exists (whether the system runs from memory,
+  as a rescue system does, or from a disk),
 - `/sys/class/net/*/address` and `/sys/class/net/*/speed` of the
   interfaces that have a `device` (the physical network interfaces).
 
@@ -1433,11 +1462,32 @@ meshi records the one it sees in `status.inspection.loginHostKey`, and
 both ways above clear that one too. meshi never sends the account's
 password to a key that only the server's own login saw.
 
-A rescue system has a host key of its own, new at each boot. meshi keeps
-it only for the operation that needs it, never in
+A rescue system has a host key of its own, new at each boot. Of one that
+it starts itself, meshi keeps the key only for the operation, never in
 `status.inspection.hostKey`: the recorded key of the server's own system
 stays as it is ([acquiring through the rescue
 system](hosts.md#acquiring-through-the-rescue-system)).
+
+**A server that runs from memory**, though meshi did not start its rescue
+system, was handed over so by its ISP, or somebody booted it. The script
+of an inspection or an acquisition asks the system what it runs from:
+
+- **No key is recorded for the server yet:** none is recorded now. Until
+  a system answers that runs from the server's disks, each login trusts
+  the key that it sees. With `passwordToNewHostKey`, the account's
+  password can go to that key each time. A server that always runs from
+  memory, or over the network, is one that never gets a recorded key.
+- **A key is recorded:** a rescue system has another one, so meshi does
+  not log in (`HostKeyMismatch`). Leave the recorded key as it is, and
+  inspect the server once its own system runs again.
+- **The system cannot tell**, and no key is recorded yet: then meshi
+  records the key, as it does for any other system, and the operation's
+  message ends with `the server cannot tell whether it runs from memory, as
+  a rescue system does: meshi recorded its host key`. So it is at any login
+  to a rescue system while one of the server's disks is mounted there, also
+  after logins that recorded none. Unmount it before you ask for an
+  inspection. If the key was recorded, clear it as above once the server
+  runs another system.
 
 ## Acquisition
 
@@ -1500,8 +1550,14 @@ host whose server came after acquisition was turned on, that waits and is
 listed, on, has an IPv4 address and has had its
 details read, once the account has a key, or a password it may send to
 that host, or the server has [a login of its
-own](hosts.md#a-server-with-a-login-of-its-own). The host first seen
-longest ago comes first, at most 2 of an account at a time
+own](hosts.md#a-server-with-a-login-of-its-own). A Robot server whose
+power Robot does not tell counts as on once Robot has it as `ready`,
+where the account has a key or the server a login of its own. Two cases
+wait for you to ask for `acquire`: an account with a password alone, and
+one with `passwordToNewHostKey` and a password beside its key, for a server
+without a recorded host key. There meshi does not send the password by
+itself. The host first seen longest ago comes first, at most 2 of an
+account at a time
 (`--max-automatic-operations-per-account`; Helm:
 `maxAutomaticOperationsPerAccount`), and all accounts together leave a
 worker free for people's requests, unless there is only one

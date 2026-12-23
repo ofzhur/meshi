@@ -161,7 +161,7 @@ func waitsFor(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) string {
 		return waitsForAddress
 	case h.Status.Power == v1alpha1.PowerOff:
 		return "the server is off: meshi acquires it once it is on"
-	case h.Status.Power != v1alpha1.PowerOn:
+	case h.Status.Power != v1alpha1.PowerOn && !triesUnknownPower(h, acct):
 		return "the power is unknown: ask for acquire"
 	case !own && in.SSHKeyRef == nil && !in.PasswordToNewHostKey && v1alpha1.KnownHostKey(h) == "":
 		return waitsForHostKey
@@ -169,6 +169,33 @@ func waitsFor(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) string {
 		return waitsForSync
 	}
 	return ""
+}
+
+// statusReady is the status that a listing has of a Hetzner Robot server
+// that was handed over and whose power Robot did not tell; it says "running"
+// or "off" otherwise. A server that is still being made has another one ("in
+// process"), and so have one that is cancelled and one of Hetzner Cloud on
+// its way from one state to the next.
+const statusReady = "ready"
+
+// triesUnknownPower says whether meshi acquires a host whose power is not
+// known by itself all the same: one that its ISP handed over (statusReady),
+// where the account has a key or the host a login of its own, and where such a
+// try gives nothing away. A key does not, and the password of a host's own
+// login goes to its confirmed host key only. But with PasswordToNewHostKey, a
+// server without a recorded host key that refuses the account's key gets the
+// account's password, whoever answers there. That, and an account with a
+// password alone, is for a person to ask. A server that is off fails the try:
+// that says more than a host that waits for a word that may never come.
+func triesUnknownPower(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) bool {
+	if h.Status.Provider.Status != statusReady {
+		return false
+	}
+	if h.Spec.Login != nil {
+		return true
+	}
+	in := acct.Spec.Inspection
+	return in != nil && in.SSHKeyRef != nil && (in.PasswordRef == nil || !in.PasswordToNewHostKey || v1alpha1.KnownHostKey(h) != "")
 }
 
 // notDue says why meshi's own acquire of a host is not due, or no longer;
@@ -382,6 +409,7 @@ func (r *HostReconciler) runAcquire(ctx context.Context, h *v1alpha1.MeshiHost, 
 	if ruledOut {
 		msg = fmt.Sprintf("ruled out: %s (%s)", why, in.summary)
 	}
+	msg += in.note
 	return outcome{
 		message: msg,
 		arch:    in.hw.Arch,
