@@ -17,7 +17,7 @@ type Existing = typeof OLD_WEB | typeof OLD_GIT;
 
 /** What these tests read of a host in the API. */
 interface HostAnswer {
-  acquisition: { state: string; message: string };
+  acquisition: { state: string; message: string; arrival: string };
   login: { auth: string; user: string; port: number; hostKey: string } | null;
   lastOperation: { id: string; action: string; state: string } | null;
   detailsUpdated: string | null;
@@ -50,13 +50,14 @@ async function acquisitionIs(request: APIRequestContext, h: Existing, state: str
 }
 
 /**
- * Puts a host back as the dev server had it: without a login, waiting to be
- * acquired, and with nothing known of its server. A host that is deleted
- * comes back like that with its account's next sync.
+ * Has a host's server just come: without a login, waiting to be acquired,
+ * and with nothing known of it. A host that is deleted comes back like that
+ * with its account's next sync. As the dev server starts its server was
+ * there before, and meshi would only look at it (takeover.spec.ts).
  */
 async function putBack(request: APIRequestContext, h: Existing) {
   const untouched = await hostNow(request, h);
-  if (untouched?.acquisition.state === 'waiting' && !untouched.login) return;
+  if (untouched?.acquisition.state === 'waiting' && !untouched.acquisition.arrival && !untouched.login) return;
   // meshi refuses it while an operation runs, which may be one of its own.
   const gone = async (path: string) =>
     expect.poll(async () => (await request.delete(path, { headers })).status(), { timeout: OPERATION_TIMEOUT }).not.toBe(409);
@@ -118,6 +119,11 @@ async function nowhere(page: Page, request: APIRequestContext, h: Existing, secr
   }
 }
 
+test.beforeAll(async ({ request }) => {
+  await putBack(request, OLD_WEB);
+  await putBack(request, OLD_GIT);
+});
+
 test.beforeEach(async ({ page }) => {
   await signIn(page);
 });
@@ -130,7 +136,8 @@ test.afterEach(async ({ request }) => {
 test('a server with a password of its own is acquired once somebody saw its key and entered it', async ({ page, request }) => {
   const key = await keyOf(request, OLD_WEB, OLD_WEB.port);
   await openHost(page, OLD_WEB);
-  await expect(page.getByTestId('phase-badge')).toHaveText(/^Pending\s*waiting for acquisition$/);
+  await expect(page.getByTestId('phase-badge')).toHaveText('Pending');
+  await expect(page.getByTestId('phase-words')).toHaveText('waiting for acquisition');
   await expect(inspection(page).getByTestId('host-login')).toHaveCount(0);
   await expect(inspection(page).getByRole('button', { name: 'Set login…' })).toBeEnabled();
 

@@ -99,9 +99,9 @@ type MeshiAccountSpec struct {
 	// +optional
 	Inspection *InspectionSpec `json:"inspection,omitempty"`
 
-	// Acquisition, when enabled, has meshi examine each host of the
-	// account before it is Available. Absent: hosts are Available once
-	// their details were read.
+	// Acquisition, when enabled, has each host of the account examined
+	// before it is Available. Absent: hosts are Available once their
+	// details were read.
 	// +optional
 	Acquisition *AcquisitionSpec `json:"acquisition,omitempty"`
 }
@@ -153,8 +153,9 @@ type InspectionSpec struct {
 	// powered on, with an IPv4 address and its details read, not
 	// archived, not claimed, not held, not waiting for its acquisition
 	// (which reads the hardware too), with no operation asked for, and not
-	// within an hour of a failed inspection. Acquisitions do not depend on
-	// it.
+	// within an hour of a failed inspection. A server that was there when
+	// the account's acquisition was turned on it leaves to people until
+	// somebody has looked at it. Acquisitions do not depend on it.
 	// +optional
 	Auto bool `json:"auto,omitempty"`
 }

@@ -215,6 +215,7 @@ function EditAccount({ account, atNewHostKey, onClose }: { account: Account; atN
                 {managedSecret ? (
                   <>
                     Replaces the data of the Secret <span className="font-mono">{account.credentialsSecret}</span>.
+                    {acquires && ' Servers that only the new credentials list count as new: meshi logs in to them by itself.'}
                   </>
                 ) : (
                   <>
@@ -265,6 +266,7 @@ function EditAccount({ account, atNewHostKey, onClose }: { account: Account; atN
               errors={errors}
               showToggle={false}
               focusNewHostKey={atNewHostKey}
+              acquires={acquires}
             />
           )}
           {inspMode === 'remove' && (

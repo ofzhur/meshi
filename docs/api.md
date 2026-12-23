@@ -228,7 +228,7 @@ session routes); unknown JSON fields are `400`.
     "progress": "",
     "cleanup": false
   },
-  "acquisition": {"state": "acquired", "message": "every check passed"},
+  "acquisition": {"state": "acquired", "message": "every check passed", "arrival": ""},
   "disks": {"word": "has-data", "sentence": "Debian 13, and a volume group \"data\" with 5 volumes, at least 772 GB used",
             "count": 3, "size": 5025007411200, "at": "2026-12-12T10:00:00Z", "from": "running",
             "shape": "297e05db314372d9", "reason": "",
@@ -317,7 +317,12 @@ session routes); unknown JSON fields are `400`.
   `overridden` (a person accepted the host), `grandfathered` (it was
   `Available` when the account's acquisition was turned on),
   `notRequired` (the account's acquisition is off) or `""` (no sync has
-  seen the host since meshi has acquisitions) it does not.
+  seen the host since meshi has acquisitions) it does not. `arrival` is
+  `Before` for a server that was there when the account's acquisition was
+  turned on, `""` for every other: meshi logs in to such a server only
+  when somebody asks for it ([servers that were there
+  before](concepts.md#servers-that-were-there-before)). `message` then
+  says what to do next with a host that is `waiting`.
 - `disks` says in short [what is on the server's
   disks](hosts.md#what-is-on-the-disks), as the last look found it that
   went through: `word` (`has-data`, `cannot-tell`, `old-system`, `blank`
@@ -431,7 +436,8 @@ login with the account's key where the account has none.
 ([HostAcquisition](reference.md#hostacquisition)): what the provider
 says the server has, the last acquisition and its checks, and who
 accepted the host (`override`: `{"by", "at", "note"}`); `null` before
-there is any of it. It stays when acquisition is turned off:
+there is any of it. `arrival` is not in it, but in `acquisition`, which
+the list of hosts has too. It stays when acquisition is turned off:
 `acquisition.state` says what holds now. `reverseDNS` is
 `status.reverseDNS`: the reverse DNS (PTR) entries the ISP has for the
 server's addresses, the primary IPv4 first, as the last `refresh` or
@@ -776,8 +782,10 @@ AccountCreate:
   it also lets an `acquire-rescue` trust the first host key the rescue
   system shows
   ([accounts](accounts.md#a-password-instead-of-a-key-or-as-well)).
-- `acquisition` says whether meshi looks at each server before its host
-  is `Available` ([acquisition](accounts.md#acquisition)). Left out, it
+- `acquisition` says whether each server is looked at before its host
+  is `Available` ([acquisition](accounts.md#acquisition)): the servers
+  the account has already when somebody asks for it, those that come
+  later by meshi itself. Left out, it
   is the server's default (`acquisitionDefault` of `GET /api/v1/info`);
   `null` writes no setting, which is off; `{}` is `422`
   (`acquisition.enabled: must be true or false`).
@@ -1032,8 +1040,9 @@ not know `spec.price` and `spec.since`; there a patch with them is
 ([upgrade](install.md#upgrade)), not a success that drops them.
 
 Deleting a host removes it from the inventory only; if its account
-still lists the server, the next sync brings it back (`Pending`). To
-keep a record of a server you gave up, archive it instead.
+still lists the server, the next sync brings it back (`Pending`),
+without its `arrival`: with acquisition on, meshi logs in to it by itself.
+To keep a record of a server you gave up, archive it instead.
 
 An archived host takes the PATCH of `price`, `since`, `description` and
 `labels`, to correct its record; `maintenance` is `409`. A change of

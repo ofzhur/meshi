@@ -132,14 +132,14 @@ describe('acquire through rescue', () => {
   it('warns that the host may be ruled out, where its acquisition counts', async () => {
     const ruledOut = 'the host is ruled out until an acquisition finds it in order';
     const state = createMockState();
-    hostOf(state).acquisition = { state: 'acquired', message: '' };
+    hostOf(state).acquisition = { state: 'acquired', message: '', arrival: '' };
     const first = await openMenu(state);
     await first.user.click(screen.getByRole('menuitem', { name: ITEM }));
     expect(screen.getByTestId('rescue-steps')).toHaveTextContent(ruledOut);
     first.unmount();
 
     const without = createMockState();
-    hostOf(without).acquisition = { state: 'notRequired', message: '' };
+    hostOf(without).acquisition = { state: 'notRequired', message: '', arrival: '' };
     const { user } = await openMenu(without);
     await user.click(screen.getByRole('menuitem', { name: ITEM }));
     expect(screen.getByTestId('rescue-steps')).not.toHaveTextContent(ruledOut);
@@ -265,7 +265,7 @@ describe('acquire through rescue', () => {
   it('shows its step, and that the acquisition goes through the rescue system', async () => {
     const state = createMockState();
     const h = hostOf(state);
-    h.acquisition = { state: 'inProgress', message: 'meshi acquires the host' };
+    h.acquisition = { state: 'inProgress', message: 'meshi acquires the host', arrival: '' };
     state.operationRequests[`default/${ROBOT}`] = {
       id: 'abc', action: 'acquire-rescue', state: 'Pending', message: '', requestedBy: 'user:alice', requestedAt: '2026-12-12T10:00:00Z',
       startedAt: null, finishedAt: null, step: 'enter-rescue', stepIndex: 2, stepCount: 5, progress: 'waiting for the rescue system', cleanup: false,
@@ -279,7 +279,7 @@ describe('acquire through rescue', () => {
   it('says in the record where the hardware was read', async () => {
     const state = createMockState();
     const h = hostOf(state);
-    h.acquisition = { state: 'acquired', message: '' };
+    h.acquisition = { state: 'acquired', message: '', arrival: '' };
     h.acquisitionRecord = acquisitionRecord({ result: 'Acquired', via: 'rescue', by: 'user:alice', at: '2026-12-12T10:00:00Z', acquiredAt: '2026-12-12T10:00:00Z' });
     renderApp({ path: `/hosts/default/${ROBOT}`, state });
     expect(await screen.findByTestId('last-acquisition')).toHaveTextContent('through the rescue system, asked by user:alice');

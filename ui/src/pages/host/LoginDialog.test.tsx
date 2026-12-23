@@ -37,7 +37,7 @@ function withHost(name: string, change: Partial<HostDetail>): MockState {
 }
 
 /** edge-1 as an ISP hands a server over: nobody can log in to it, so it waits. */
-const handedOver = () => withHost(CLOUD, { phase: 'Pending', acquisition: { state: 'waiting', message: 'the account has no SSH settings' } });
+const handedOver = () => withHost(CLOUD, { phase: 'Pending', acquisition: { state: 'waiting', message: 'the account has no SSH settings', arrival: '' } });
 
 /** GET /api/v1/session for the admin token, answering these permissions instead of the token's. */
 const sessionWith = (permissions: PermissionMap) =>
@@ -134,7 +134,7 @@ describe('the login of a server just handed over', () => {
     ['acquired', 'inspect'],
     ['notRequired', 'inspect'],
   ])('asks for the operation that a host needs whose acquisition is %s: %s', async (acquisitionState, action) => {
-    const { user, state } = await openDialog(CLOUD, { state: withHost(CLOUD, { acquisition: { state: acquisitionState, message: '' } }) });
+    const { user, state } = await openDialog(CLOUD, { state: withHost(CLOUD, { acquisition: { state: acquisitionState, message: '', arrival: '' } }) });
     await savePassword(user);
     await screen.findByText('Login saved');
     expect(mutations(state)[1]?.body).toEqual({ action });
@@ -709,13 +709,13 @@ describe('where the login shows', () => {
     ['overridden', ['Set login…']],
     ['notRequired', ['Set login…']],
   ])('is entered at the acquisition only while a login may help it: %s', async (state, shown) => {
-    await openHost(CLOUD, { state: withHost(CLOUD, { acquisition: { state, message: '' } }) });
+    await openHost(CLOUD, { state: withHost(CLOUD, { acquisition: { state, message: '', arrival: '' } }) });
     await screen.findByRole('button', { name: 'Set login…' });
     expect(buttons()).toEqual(shown);
   });
 
   it('is not set of a server that the account lost', async () => {
-    await openHost(CLOUD, { state: withHost(CLOUD, { phase: 'Missing', acquisition: { state: 'waiting', message: '' } }) });
+    await openHost(CLOUD, { state: withHost(CLOUD, { phase: 'Missing', acquisition: { state: 'waiting', message: '', arrival: '' } }) });
     const why = "The account does not list this server any more: its address may be another server's by now";
     for (const [panel, name] of [
       [acquisition(), 'Enter login…'],
@@ -779,7 +779,7 @@ describe('where the login shows', () => {
   });
 
   it('waits for an operation that is under way', async () => {
-    const { user, state, queryClient } = await openHost(ROBOT, { state: withHost(ROBOT, { acquisition: { state: 'failed', message: '' } }) });
+    const { user, state, queryClient } = await openHost(ROBOT, { state: withHost(ROBOT, { acquisition: { state: 'failed', message: '', arrival: '' } }) });
     expect(acquisition().getByRole('button', { name: 'Enter login…' })).toBeEnabled();
     await user.click(acquisition().getByRole('button', { name: 'Acquire' }));
     for (const name of ['Enter login…', 'Set login…']) {
@@ -793,7 +793,7 @@ describe('where the login shows', () => {
   });
 
   it('is not for people who may not change the host, nor for the archive', async () => {
-    const waiting = { state: 'waiting', message: '' } as const;
+    const waiting = { state: 'waiting', message: '', arrival: '' } as const;
     const { unmount } = await openHost(CLOUD, { state: withHost(CLOUD, { login: own(), acquisition: waiting }), token: VIEWER_TOKEN });
     // They read which login it is.
     expect(inspection().getByTestId('host-login')).toHaveTextContent('admin, port 2222, password');
@@ -809,7 +809,7 @@ describe('where the login shows', () => {
     await user.click(acquisition().getByRole('button', { name: 'Enter login…' }));
     await keyIs('new');
     await user.type(passwordField(), 'exam');
-    hostIn(state, CLOUD).acquisition = { state: 'overridden', message: '' };
+    hostIn(state, CLOUD).acquisition = { state: 'overridden', message: '', arrival: '' };
     // Everything is read again but the key: it does not change under the
     // eyes of whoever compares it.
     await queryClient.invalidateQueries();

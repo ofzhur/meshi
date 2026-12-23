@@ -24,14 +24,22 @@ import (
 	"github.com/ofzhur/meshi/internal/apiserver"
 	"github.com/ofzhur/meshi/internal/fakehetzner"
 	"github.com/ofzhur/meshi/internal/inspect"
+	"github.com/ofzhur/meshi/internal/sshkey"
 )
 
-// startTestSSH starts the SSH servers of the existingServers until the test
-// ends.
+// startTestSSH starts the SSH servers of the existingServers and the
+// takeoverServers until the test ends.
 func startTestSSH(t *testing.T) *sshServers {
 	t.Helper()
 	s, err := startSSH(t.TempDir())
 	if err != nil {
+		t.Fatal(err)
+	}
+	_, key, err := sshkey.Generate(namespace, takeoverAccount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.startTakeover(key); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -137,6 +145,7 @@ type hostDetail struct {
 	Acquisition struct {
 		State   string `json:"state"`
 		Message string `json:"message"`
+		Arrival string `json:"arrival"`
 	} `json:"acquisition"`
 	Login         *apiserver.HostLogin `json:"login"`
 	LastOperation *struct {
@@ -193,16 +202,15 @@ func TestServeLogins(t *testing.T) {
 			return h
 		}
 		// acquire gives the host a login, asks for an acquisition and answers
-		// the operation's ID; "" where meshi was faster, which comes on its own
-		// once a host that waits has a login.
+		// the operation's ID: meshi does not come on its own, as the server was
+		// there before.
 		acquire := func(login map[string]any) (id string) {
 			t.Helper()
 			ask(http.MethodPut, path+"/login", login, nil, http.StatusOK)
-			code, _, out := b.do(http.MethodPost, path+"/actions", map[string]string{"action": v1alpha1.ActionAcquire})
-			answers.WriteString(out)
 			var asked apiserver.OperationAnswer
-			if code != http.StatusConflict && (code != http.StatusAccepted || json.Unmarshal([]byte(out), &asked) != nil || asked.Operation.ID == "") {
-				t.Fatalf("acquire of %s: %d %s", srv.name, code, out)
+			ask(http.MethodPost, path+"/actions", map[string]string{"action": v1alpha1.ActionAcquire}, &asked, http.StatusAccepted)
+			if asked.Operation.ID == "" {
+				t.Fatalf("acquire of %s: %+v", srv.name, asked)
 			}
 			return asked.Operation.ID
 		}
@@ -210,7 +218,8 @@ func TestServeLogins(t *testing.T) {
 			var h v1alpha1.MeshiHost
 			return d.client.Get(t.Context(), types.NamespacedName{Namespace: namespace, Name: name}, &h)
 		})
-		if h := is("waiting", ""); h.Phase != v1alpha1.HostPending || h.Login != nil || !strings.Contains(h.Acquisition.Message, "enter this server's own login") {
+		if h := is("waiting", ""); h.Phase != v1alpha1.HostPending || h.Login != nil || h.Acquisition.Arrival != v1alpha1.ArrivalBefore ||
+			!strings.Contains(h.Acquisition.Message, "enter this server's own login") {
 			t.Errorf("%s before it has a login: %+v", srv.name, h)
 		}
 

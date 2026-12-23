@@ -35,6 +35,18 @@ export const OLD_GIT = {
   password: 'Walnut-compass-2026',
 };
 
+// The servers of the account takeover-demo (hack/devserver/takeover.go),
+// which ran before meshi came: shop-web-01 has the account's key, and
+// shop-db-01 lets in with its password only.
+export const TAKEOVER_ACCOUNT = 'takeover-demo';
+export const SHOP_WEB = { namespace: 'default', name: `${TAKEOVER_ACCOUNT}-2345711`, title: 'shop-web-01' };
+export const SHOP_DB = {
+  namespace: 'default',
+  name: `${TAKEOVER_ACCOUNT}-2345712`,
+  title: 'shop-db-01',
+  password: 'Cobalt-orchard-2026',
+};
+
 // The sign-in suites (E2E_SUITE=auth, the auth-*.spec.ts files) run
 // against dev servers of their own:
 //

@@ -420,6 +420,8 @@ func TestPrintBanner(t *testing.T) {
 		"old-git-01    admin, port 2222, password Walnut-compass-2026\n                host key " + sshd.at["192.0.2.42:2222"].HostKeyFingerprint() + "\n",
 		"port 22 is its Git service, with a host key of its own: " + sshd.at["192.0.2.42:22"].HostKeyFingerprint() + "\n",
 		"private key   " + sshd.keyFile + "\n",
+		"shop-web-01   has the account's key: Inspect gets in\n",
+		"shop-db-01    refuses the account's key; root, port 22, password Cobalt-orchard-2026\n                host key " + sshd.at["192.0.2.52:22"].HostKeyFingerprint() + "\n",
 	} {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("the banner has no %q:\n%s", want, b.String())
@@ -862,7 +864,7 @@ func TestServeNoMeshi(t *testing.T) {
 		t.Fatal(err)
 	}
 	var accounts v1alpha1.MeshiAccountList
-	if err := c.List(ctx, &accounts); err != nil || len(accounts.Items) != 3 {
+	if err := c.List(ctx, &accounts); err != nil || len(accounts.Items) != 4 {
 		t.Errorf("%d demo accounts (%v)", len(accounts.Items), err)
 	}
 	if err := db.Close(); err != nil {

@@ -7,8 +7,9 @@
 // The sentences are the API's (api/v1alpha1/hold.go).
 
 import type { Host, HostHold, LivePhase } from '../api/types';
-import { ACQUISITION_LABEL, byteLength, isNotAcquired } from './acquisition';
+import { byteLength } from './acquisition';
 import { hostTitle } from './host';
+import { phaseWords } from './phaseWords';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -77,14 +78,14 @@ export function releasedHold(hold: HostHold, now?: number): string {
  * keep Pending (the gate) stays so where they do not look empty.
  */
 export function afterRelease(
-  host: Pick<Host, 'phase' | 'removedAt' | 'maintenance' | 'detailsUpdated' | 'acquisition'> & Partial<Pick<Host, 'disks'>>,
+  host: Pick<Host, 'phase' | 'removedAt' | 'maintenance' | 'detailsUpdated' | 'acquisition'> & Partial<Pick<Host, 'disks' | 'hardware'>>,
   freeDisks = false,
 ): { phase: LivePhase; why: string } {
   if (host.phase === 'Missing' || host.removedAt !== null) return { phase: 'Missing', why: "its account's last listing did not have it" };
   if (host.maintenance) return { phase: 'Maintenance', why: 'it is in maintenance as well' };
   if (!host.detailsUpdated) return { phase: 'Pending', why: 'its details were not read yet' };
-  const { state } = host.acquisition;
-  if (isNotAcquired(state)) return { phase: 'Pending', why: ACQUISITION_LABEL[state] };
+  const waits = phaseWords({ ...host, phase: 'Pending', hardware: host.hardware ?? null, disks: null });
+  if (waits) return { phase: 'Pending', why: waits.text };
   if (host.disks?.gate && !freeDisks && host.disks.word !== 'blank') return { phase: 'Pending', why: 'somebody is to decide what happens to its disks' };
   return { phase: 'Available', why: '' };
 }

@@ -161,7 +161,7 @@ well](accounts.md#a-password-instead-of-a-key-or-as-well)).
 | `passwordToNewHostKey` | boolean | `false` | | Send the password also to a server whose host key meshi has not recorded yet, trusting the first key it presents (and recording it). A risk: someone between meshi and the server at that first connection gets the password. Off, such a server gets no password: meshi tries the key alone, or, with a password only, does not connect (`HostKeyUnknown`). On a `hetzner-cloud` account it also lets meshi trust the first host key a rescue system shows, which Hetzner Cloud does not report: an `acquire-rescue` or an `install` needs it there, and sends no password ([accounts](accounts.md#a-password-instead-of-a-key-or-as-well)). |
 | `user` | string | `root` | the API takes at most 64 characters without spaces | The login name. |
 | `port` | integer | `22` | 1 to 65535 | The SSH port. |
-| `auto` | boolean | `false` | | Inspect, without being asked, every host of the account that is listed, on, has an IPv4 address, has had its details read, has no hardware from an inspection yet, is not archived, is not claimed, is not held, is not kept `Pending` by its acquisition and has no operation request. The account's syncs ask for these inspections. A host whose last inspection failed is tried again after an hour. Acquisitions do not depend on it. |
+| `auto` | boolean | `false` | | Inspect, without being asked, every host of the account that is listed, on, has an IPv4 address, has had its details read, has no hardware from an inspection yet, is not archived, is not claimed, is not held, is not kept `Pending` by its acquisition and has no operation request. A server that was there when the account's acquisition was turned on (`status.acquisition.arrival` of its host) is left out until somebody has looked at it. The account's syncs ask for these inspections. A host whose last inspection failed is tried again after an hour. Acquisitions do not depend on it. |
 
 ### AcquisitionSpec
 
@@ -173,7 +173,7 @@ acquisition is off.
 
 | Field | Type | Default | Validation | Description |
 |---|---|---|---|---|
-| `enabled` | boolean | `false` | | Have meshi log in to each host of the account over SSH, with the settings of `spec.inspection`, read its hardware and the health of its disks (read-only commands) and compare it with what the provider says, before the host is `Available`. It looks at [what is on the disks](hosts.md#what-is-on-the-disks) as well. Hosts that are `Available` when it is turned on stay so; the others wait. Off: a host is `Available` once its details were read. |
+| `enabled` | boolean | `false` | | Have each host of the account examined before it is `Available`: meshi logs in to it over SSH, with the settings of `spec.inspection`, reads its hardware and the health of its disks (read-only commands) and compares it with what the provider says. It looks at [what is on the disks](hosts.md#what-is-on-the-disks) as well. Hosts that are `Available` when it is turned on stay so; the others wait. To the servers that are there then meshi logs in only when somebody asks for it (`status.acquisition.arrival`), to those that come later by itself. Off: a host is `Available` once its details were read. |
 
 ### MeshiAccount status
 
@@ -188,7 +188,7 @@ acquisition is off.
 | `hosts` | integer | The number of servers the last successful listing found. |
 | `capabilities` | list of strings | What ump says the account's provider can do: `inventory`, `describe`, `rename`, `rdns`, `power`, `rescue`, `hardware`. meshi checks `describe` before a `refresh`, `power` before a power action, `rescue` and `power` before an `acquire-rescue` or an `install`, and `rdns` before a `set-rdns`, and reads the reverse DNS at a `refresh` only with `rdns`. |
 | `ssh` | [AccountSSH](#accountssh) | The public half of the key `spec.inspection.sshKeyRef` names, or why meshi cannot use it. Absent without `sshKeyRef`. |
-| `acquisition` | object | `enabledSince` (time): when a sync first found acquisition on and brought every listed host in line with it; from then on a host without an acquisition waits for one. Absent while acquisition is off, and until such a sync went through. |
+| `acquisition` | object | `enabledSince` (time): when a sync first found acquisition on and brought every listed host in line with it; from then on a host without an acquisition waits for one, and a server that is new counts as one that came later. Absent while acquisition is off, and until such a sync went through. |
 | `keysAtISP` | list of [KeyAtISP](#keyatisp) | The public keys meshi registered at the ISP, oldest first, at most 16; the oldest go. |
 
 ### KeyAtISP
@@ -362,6 +362,7 @@ status:
   lastSeen: "2026-12-12T10:00:02Z"
   detailsUpdated: "2026-12-01T09:00:07Z"
   acquisition:
+    arrival: Before
     expected:
       source: api
       memory: 8Gi
@@ -823,6 +824,7 @@ what to do.
 
 | Field | Type | Validation | Description |
 |---|---|---|---|
+| `arrival` | string | `Before` | `Before` when the server was there as a sync first found the account's acquisition on. meshi then logs in to it only when somebody asks for it: it neither acquires it by itself, nor inspects it by itself until somebody has looked at it ([servers that were there before](concepts.md#servers-that-were-there-before)). It stays for as long as the host does. Absent for a server that came later, for one of an account without acquisition, and for the hosts of an account whose acquisition was on before meshi had the field. |
 | `expected` | [HostHardware](#hosthardware) | | What the provider's catalog or API says the server has: `source`, `memory`, `disks` and `collectedAt` only, never mixed with what a login found. Every `refresh` whose provider knows the hardware writes it. |
 | `result` | string | `Acquired`, `RuledOut` or `Failed` | How the last acquisition that ended went. |
 | `message` | string | at most 1024 characters | Why. |
@@ -832,7 +834,7 @@ what to do.
 | `at` | time | | When it ended. |
 | `checks` | list of [AcquisitionCheck](#acquisitioncheck) | at most 32, one per name | The checks of the last acquisition that logged in. |
 | `acquiredAt` | time | | When an acquisition last found the host in order. |
-| `failedAt` | time | | When an acquisition last failed; meshi tries again by itself an hour later. |
+| `failedAt` | time | | When an acquisition last failed; meshi tries again by itself an hour later, but not on a server whose `arrival` is `Before`. |
 | `grandfatheredAt` | time | | When the host stayed `Available` as the account's acquisition was turned on. |
 | `override` | object | | Who last accepted the host as it is: `by`, `at` (time, required) and `note` (why, at most 256 characters). |
 
@@ -1924,6 +1926,7 @@ its objects. The sync worker reports as
 | `MeshiAccount` | `UnsupportedType`, `SecretNotFound`, `SecretUnreadable`, `SecretNotAllowed`, `InvalidSecret`, `BuildFailed` | Warning | the provider could not be built |
 | `MeshiAccount` | `AuthenticationFailed`, `RateLimited`, `ListFailed` | Warning | a listing failed |
 | `MeshiAccount` | `HostsDiscovered` | Normal | a sync found new servers |
+| `MeshiAccount` | `HostsLeftToPeople` | Normal | the sync that turned acquisition on went through and found servers that wait for a person to look at them; the note says how many ([servers that were there before](concepts.md#servers-that-were-there-before)) |
 | `MeshiAccount` | `HostsMissing` | Warning | servers are no longer listed; archived hosts do not count |
 | `MeshiHost` | `NotListed` | Warning | the account's listing no longer has the server; not for an archived host |
 | `MeshiHost` | `Archived` | Normal | the host was archived; the note says by whom and why |

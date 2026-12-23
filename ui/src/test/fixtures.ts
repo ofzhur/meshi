@@ -97,7 +97,7 @@ const base = {
   detailsUpdated: '2026-12-12T09:00:00Z',
   removedAt: null,
   lastOperation: null,
-  acquisition: { state: '' as const, message: '' },
+  acquisition: { state: '' as const, message: '', arrival: '' as const },
   acquisitionRecord: null,
   disks: null,
   hold: null,

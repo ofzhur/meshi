@@ -292,6 +292,26 @@ func (in *installation) createAccount(ns, name, token string) {
 	}
 }
 
+// acquiresLater waits until a sync of an account (its address in the API)
+// went through with its acquisition on: the servers that come from then on
+// were not there before, so meshi acquires them by itself.
+func (in *installation) acquiresLater(r *replica, account string) {
+	in.t.Helper()
+	eventually(in.t, "the first sync of "+account, time.Minute, func() error {
+		got := in.bearer(r, in.adminToken, http.MethodGet, account, nil)
+		var a struct {
+			Acquisition *struct{ EnabledSince *time.Time }
+		}
+		if got.code == http.StatusOK {
+			got.decode(in.t, &a)
+		}
+		if a.Acquisition == nil || a.Acquisition.EnabledSince == nil {
+			return fmt.Errorf("%d: acquisition %+v", got.code, a.Acquisition)
+		}
+		return nil
+	})
+}
+
 // replica is one meshi process: a manager built by manager.New, with
 // its own cache, API server, log and audit log.
 type replica struct {

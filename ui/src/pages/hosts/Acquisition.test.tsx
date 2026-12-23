@@ -18,6 +18,7 @@ function withAcquisitions(byName: Record<string, HostAcquisition>): MockState {
     const a = byName[h.name];
     if (!a) continue;
     h.acquisition = a;
+    h.detailsUpdated ??= '2026-12-12T09:00:00Z';
     if (h.phase === 'Available') h.phase = 'Pending';
   }
   return state;
@@ -25,20 +26,35 @@ function withAcquisitions(byName: Record<string, HostAcquisition>): MockState {
 
 const some = () =>
   withAcquisitions({
-    'robot-main-2345678': { state: 'ruledOut', message: 'the server has 1 disk, the provider names 2' },
-    'cloud-main-41000002': { state: 'waiting', message: 'the server is off: meshi acquires it once it is on' },
+    'robot-main-2345678': { state: 'ruledOut', message: 'the server has 1 disk, the provider names 2', arrival: '' },
+    'cloud-main-41000002': { state: 'waiting', message: 'the server is off: meshi acquires it once it is on', arrival: '' },
     // Missing hosts are kept by something else, and not counted.
-    'robot-lab-777001': { state: 'waiting', message: 'the account does not list the server' },
+    'robot-lab-777001': { state: 'waiting', message: 'the account does not list the server', arrival: '' },
   });
 
 describe('acquisition in the hosts list', () => {
   it('shows in the phase column where the acquisition of a Pending host is', async () => {
     renderApp({ state: some() });
     await waitFor(() => expect(rows()).toHaveLength(5));
-    const phases = screen.getAllByTestId('phase-badge').map((b) => [b.textContent, b.title]);
-    expect(phases).toContainEqual(['Pending ruled out', 'the server has 1 disk, the provider names 2']);
-    expect(phases).toContainEqual(['Pending waiting for acquisition', 'the server is off: meshi acquires it once it is on']);
-    expect(phases.map(([text]) => text)).toContain('Missing');
+    const words = screen.getAllByTestId('phase-words');
+    // The other hosts wait for nothing, and the Missing one not for its acquisition.
+    expect(words.map((w) => [w.textContent, w.title, w.getAttribute('href')])).toEqual([
+      ['waiting for acquisition', 'the server is off: meshi acquires it once it is on', '/hosts/default/cloud-main-41000002#acquisition'],
+      ['ruled out', 'the server has 1 disk, the provider names 2', '/hosts/default/robot-main-2345678#acquisition'],
+    ]);
+  });
+
+  it('leads from the words to the panel they are about, on the host page too', async () => {
+    const { user, router } = renderApp({ state: some() });
+    await user.click(await screen.findByRole('link', { name: 'ruled out' }));
+    const panel = await screen.findByTestId('acquisition-panel');
+    expect(router.state.location).toMatchObject({ pathname: '/hosts/default/robot-main-2345678', hash: '#acquisition' });
+    await waitFor(() => expect(panel.parentElement).toHaveFocus());
+    // There the words lead to it again.
+    (document.activeElement as HTMLElement).blur();
+    await user.click(screen.getByRole('link', { name: 'ruled out' }));
+    await waitFor(() => expect(panel.parentElement).toHaveFocus());
+    expect(router.state.location.pathname).toBe('/hosts/default/robot-main-2345678');
   });
 
   it('filters by it, with its name in the filter and the chip', async () => {

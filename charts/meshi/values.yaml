@@ -69,11 +69,13 @@ maxConcurrentOperations: 4
 maxAutomaticOperationsPerAccount: 2
 
 acquisition:
-  # -- Whether meshi acquires the hosts of an account added in the UI or
-  # over the API that does not say so itself (`--acquisition-for-new-accounts`):
-  # it logs in to each host, checks its disks and memory, and makes it
-  # Available only then. It does not apply to the `accounts` below, which
-  # say it themselves, nor to accounts that exist.
+  # -- Whether the hosts of an account added in the UI or over the API that
+  # does not say so itself (`--acquisition-for-new-accounts`) are acquired:
+  # meshi logs in to a host, checks its disks and memory, and makes it
+  # Available only then. To the servers that are there when the account is
+  # added it logs in only when somebody asks for it, to those that come
+  # later by itself. It does not apply to the `accounts` below, which say it
+  # themselves, nor to accounts that exist.
   enabledForNewAccounts: true
 
 ump:
@@ -343,8 +345,8 @@ crds:
 # or `hetzner-cloud`; `namespace` defaults to the default namespace;
 # `keep: true` leaves the account (and its hosts) in place when it is
 # removed from this list or the release is uninstalled. `acquisition:
-# {enabled: true}` has meshi acquire the account's hosts before they are
-# Available; without `acquisition` it does not, whatever
+# {enabled: true}` has the account's hosts acquired before they are
+# Available; without `acquisition` they are not, whatever
 # `acquisition.enabledForNewAccounts` says. `inspection` needs a key Secret
 # (`existingSecret`, key `ssh-privatekey`), a password Secret
 # (`existingPasswordSecret`, key `password`) or both; with both meshi

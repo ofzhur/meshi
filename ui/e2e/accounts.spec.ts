@@ -135,7 +135,7 @@ test('the hosts of a new account wait for their acquisition: one is accepted, th
     await card.getByTestId('not-acquired').click();
     await settled(page);
     await expect(page.getByTestId('host-row')).toHaveCount(8);
-    await expect(page.getByTestId('phase-badge').filter({ hasText: 'Pending waiting for acquisition' })).toHaveCount(8);
+    await expect(page.getByTestId('phase-words').filter({ hasText: 'look at it first' })).toHaveCount(8, { timeout: 30_000 });
     await expect.poll(() => count('phase=Available'), { timeout: 30_000 }).toBe(0);
 
     // One is accepted, with a note.

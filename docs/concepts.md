@@ -318,11 +318,14 @@ compute it from the object when they answer, so right after you change
 
 An account can have meshi look at each server before its host is
 `Available`: that is the account's acquisition, `spec.acquisition`.
-With it on, meshi logs in to each new host over SSH, with the
+With it on, meshi logs in to a host over SSH, with the
 account's inspection settings or with [a login of the server's
 own](hosts.md#a-server-with-a-login-of-its-own), reads its hardware and what its disks
 say of their health, and compares what it found with what the provider
-says the server has. The host is `Available` once no check failed, or
+says the server has. It does so by itself on the servers that come after
+acquisition was turned on; on [the servers that were there
+before](#servers-that-were-there-before) only when a person asks for it.
+The host is `Available` once no check failed, or
 once a person accepted it as it is, and its disks look empty or a person
 decided that they may be erased ([what happens to the
 disks](#what-happens-to-the-disks)). Until then it is `Pending`.
@@ -337,7 +340,7 @@ Condition `Acquired` says where a host is, and its message says why:
 | `Overridden` | `True` | a person accepted the host as it is, with a note |
 | `Waiting` | `False` | no acquisition has ended yet; the message says what the host waits for |
 | `InProgress` | `False` | an acquisition is under way |
-| `Failed` | `False` | the last acquisition failed before it could say anything of the server; meshi tries again after an hour |
+| `Failed` | `False` | the last acquisition failed before it could say anything of the server; meshi tries again after an hour, but not on a server that was there before |
 | `RuledOut` | `False` | the last acquisition found something wrong: a disk that fails its health check, fewer disks or less memory than the provider names |
 
 With `False` the host is `Pending`, unless it is archived, missing,
@@ -371,6 +374,50 @@ happens to it`.
 What an acquisition reads, its checks and what to do with a host that
 does not get through are in [hosts](hosts.md#acquisition); the setting
 is in [ISP accounts](accounts.md#acquisition).
+
+#### Servers that were there before
+
+An account that is added usually has servers already, and something may
+run on them that nobody told meshi of. So a person looks at each of them
+first. The first sync that finds the account's acquisition on, and goes
+through, marks every host of the account: `status.acquisition.arrival` is
+`Before`. That is the first sync of an account that is added with
+acquisition on, and the next one after acquisition was turned on, also
+when it had been on earlier.
+
+meshi logs in to such a server only when somebody asks for it:
+
+- it does not acquire it by itself, at any time, nor try again after an
+  acquisition that failed;
+- it does not inspect it by itself, whatever `spec.inspection.auto` says,
+  until somebody has looked at it, also when acquisition is off by then.
+
+A sync still reads what the ISP says of it, and refreshes its details.
+
+The host waits, and its message says what for: `this server was there
+before: look at it, then take it or leave it alone`. A person looks
+(`inspect`, or `acquire-rescue` where the server lets nobody in), and
+then takes the server (`acquire`, or `accept`) or leaves it alone
+(`hold`). What the login lacks stands behind it, for example `the account
+has no SSH settings: ...`. After a look the message is `this server was
+there before, and has been looked at: take it or leave it alone`. It is
+so again after an acquisition that failed, once an `inspect` has gone
+through or somebody has cancelled an `acquire-rescue`: you can still
+leave the server alone.
+
+The mark changes nothing else. A host that was `Available` stays so, and
+one that is acquired is a host like any other. Servers that come later
+have no mark, and neither have the hosts of an account whose acquisition
+was on before meshi had it: meshi logs in to those by itself. The mark
+goes only with the host. A host that somebody deleted and that a sync
+makes again has none, so do not delete the host of a server that meshi
+must stay out of: leave it alone (`hold`) or archive it.
+
+What counts is when meshi first sees the server, not how old it is. A
+server that the ISP does not list until later is a new one: one that you
+move to the account, one that only [other
+credentials](accounts.md#rotating-credentials) see, or one of a kind that
+the ISP's listings left out until then.
 
 ## Operations
 
@@ -554,13 +601,16 @@ request waiting:
 - `inspect`, when the account's `spec.inspection.auto` is set, for a
   host that is listed, on, has an IPv4 address, has had its details
   read, has no hardware from an inspection yet, is neither claimed nor
-  held, is not kept `Pending` by its acquisition, and whose last
+  held, is not kept `Pending` by its acquisition, did not have its server
+  [there before](#servers-that-were-there-before), and whose last
   inspection did not fail within the last hour. Each sync asks for the
   hosts that are due.
 - `acquire`, when the account's `spec.acquisition.enabled` is set, for a
   host that waits for its acquisition, or whose last one failed more
   than an hour ago, and that is listed, on, has an IPv4 address and has
-  had its details read, is neither claimed, held nor in maintenance, and
+  had its details read, is neither claimed, held nor in maintenance,
+  did not have its server [there
+  before](#servers-that-were-there-before), and
   that meshi has something to log in to with: a login of the server's
   own, or SSH settings of the account that fit it. It runs read-only commands,
   and looks at [what is on the disks](#what-is-on-the-disks), as each
@@ -666,7 +716,7 @@ out of waiting for its acquisition, sets the host's
 `DisksFree` is not `True` ([phases](#phases)). An install that keeps the
 data sets it too, once it may have written. Hosts without the gate, those
 acquired before meshi had decisions or never acquired, keep their phase;
-the UI marks them **Disks: decide** when nobody decided.
+the UI says `decide about its disks` beside it when nobody decided.
 
 A server whose data is kept is never for a cluster, which would erase
 it, nor for anybody else: such a decision frees nobody, and the host is
@@ -781,6 +831,15 @@ both: at every sync the account's value replaces the host's.
   writes a decision only for an `install` that a person asked for on a
   server whose disks look empty: one that lets it write to blank disks
   only.
+- **Log in to a server that was there before.** The servers that are
+  there when an account's acquisition is turned on, which is when the
+  account is added unless you say otherwise, are left to people: meshi
+  neither acquires nor inspects one by itself, whatever the account's
+  settings say, until somebody has looked at it, and it acquires none of
+  them by itself after that either ([servers that were there
+  before](#servers-that-were-there-before)). Hosts of an account without
+  acquisition, or of one whose acquisition was on before meshi told these
+  servers apart, carry no mark: there meshi does what the settings say.
 - **Change a server.** An inspection and an acquisition log in and run
   read-only commands: an inspection only on request or when the
   account's `auto` is set, an acquisition only on request or when the
@@ -845,10 +904,13 @@ both: at every sync the account's value replaces the host's.
   It only reads.
 - **Inspect, with `auto`.** When an account's `spec.inspection.auto` is
   set, the sync worker asks for an `inspect` of each host that is due.
-  It logs in and only reads: the hardware, and what is on the disks.
+  It logs in and only reads: the hardware, and what is on the disks. A
+  server that was there before acquisition was turned on is not due until
+  somebody has looked at it.
 - **Acquire, with acquisition on.** When an account's
   `spec.acquisition.enabled` is set, meshi asks for an `acquire` of
-  each host that is due, a few at a time. It logs in and only reads the
+  each host that is due, a few at a time: only servers that came after
+  acquisition was turned on. It logs in and only reads the
   hardware, the health of the disks and what is on them, and it makes
   the host `Available` or keeps it `Pending`
   ([acquisition](#acquisition)).

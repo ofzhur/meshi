@@ -387,6 +387,16 @@ spec:
                       host in order.
                     format: date-time
                     type: string
+                  arrival:
+                    description: |-
+                      Arrival is Before for a server that was there when a sync first found
+                      the account's acquisition on: something may run on it that nobody told
+                      meshi of, so meshi logs in to it only when somebody asks for that. It
+                      stays, also when the acquisition is turned off. Absent: the server came
+                      later, or a meshi without this field had seen it.
+                    enum:
+                    - Before
+                    type: string
                   at:
                     description: At is when it ended.
                     format: date-time
@@ -662,7 +672,7 @@ spec:
                   failedAt:
                     description: |-
                       FailedAt is when an acquisition last failed; meshi tries again by
-                      itself an hour later.
+                      itself an hour later, but not on a server whose Arrival is Before.
                     format: date-time
                     type: string
                   grandfatheredAt:

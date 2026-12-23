@@ -15,13 +15,15 @@ import (
 // AcquisitionSpec says whether meshi examines an account's hosts before
 // they are Available.
 type AcquisitionSpec struct {
-	// Enabled has meshi log in to each host of the account over SSH, with
-	// the settings of Inspection, read its hardware and the health of its
-	// disks (read-only commands) and compare it with what the provider
-	// says, before the host is Available. It looks at what is on the disks
-	// as well. Hosts that are Available when it is turned on stay
-	// Available; the others wait. Off: a host is Available once its
-	// details were read.
+	// Enabled has each host of the account examined before it is Available:
+	// meshi logs in to it over SSH, with the settings of Inspection, reads
+	// its hardware and the health of its disks (read-only commands) and
+	// compares it with what the provider says. It looks at what is on the
+	// disks as well. Hosts that are Available when it is turned on stay
+	// Available; the others wait. To the servers that are there then meshi
+	// logs in only when somebody asks for it (status.acquisition.arrival of
+	// the host), to those that come later by itself. Off: a host is
+	// Available once its details were read.
 	// +optional
 	Enabled bool `json:"enabled,omitempty"`
 }
@@ -60,6 +62,10 @@ const (
 	// the host.
 	AcquiredRuledOut = "RuledOut"
 )
+
+// ArrivalBefore (HostAcquisition.Arrival): the server was there when a sync
+// first found its account's acquisition on.
+const ArrivalBefore = "Before"
 
 // Results of an acquisition (HostAcquisition.Result).
 const (
@@ -102,6 +108,15 @@ const MaxAcquisitionNote = 256
 // accepted the host without one. It stays when the account's acquisition
 // is turned off; the Acquired condition says what holds now.
 type HostAcquisition struct {
+	// Arrival is Before for a server that was there when a sync first found
+	// the account's acquisition on: something may run on it that nobody told
+	// meshi of, so meshi logs in to it only when somebody asks for that. It
+	// stays, also when the acquisition is turned off. Absent: the server came
+	// later, or a meshi without this field had seen it.
+	// +kubebuilder:validation:Enum=Before
+	// +optional
+	Arrival string `json:"arrival,omitempty"`
+
 	// Expected is the hardware the provider names: its memory and its
 	// disks, as the provider's catalog or API has them, never mixed with
 	// what an inspection found. Every refresh writes it.
@@ -146,7 +161,7 @@ type HostAcquisition struct {
 	// +optional
 	AcquiredAt *metav1.Time `json:"acquiredAt,omitempty"`
 	// FailedAt is when an acquisition last failed; meshi tries again by
-	// itself an hour later.
+	// itself an hour later, but not on a server whose Arrival is Before.
 	// +optional
 	FailedAt *metav1.Time `json:"failedAt,omitempty"`
 	// GrandfatheredAt is when the host stayed Available as the account's
@@ -207,6 +222,18 @@ func AcquiredCondition(h *MeshiHost) *metav1.Condition {
 func AwaitsAcquisition(h *MeshiHost) bool {
 	c := AcquiredCondition(h)
 	return c != nil && c.Status == metav1.ConditionFalse
+}
+
+// WasThereBefore says whether a host's server was there when its account's
+// acquisition was turned on (HostAcquisition.Arrival).
+func WasThereBefore(h *MeshiHost) bool {
+	return h.Status.Acquisition != nil && h.Status.Acquisition.Arrival == ArrivalBefore
+}
+
+// LookedAt says whether meshi read a host's hardware on the server itself
+// yet: with an inspection, or with an acquisition that went through.
+func LookedAt(h *MeshiHost) bool {
+	return h.Status.Hardware != nil && h.Status.Hardware.Source == HardwareSourceSSH
 }
 
 // Acceptable says whether an accept changes anything for a host: its

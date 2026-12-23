@@ -279,7 +279,7 @@ describe('a server whose data is kept', () => {
     hostOf(state).phase = 'Pending';
     renderApp({ state });
     await waitFor(() =>
-      expect(screen.getAllByTestId('phase-badge').map((b) => b.title)).toContain('Pending: its data is to be kept: it can be installed, not claimed'),
+      expect(screen.getByRole('link', { name: 'its data is to be kept' })).toHaveAttribute('title', 'its data is to be kept: it can be installed, not claimed'),
     );
   });
 

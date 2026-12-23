@@ -165,7 +165,7 @@ describe('applyHostEvent', () => {
 });
 
 describe('changesNotAcquired', () => {
-  const waiting = { state: 'waiting', message: 'the server is off' } as const;
+  const waiting = { state: 'waiting', message: 'the server is off', arrival: '' } as const;
 
   it('says when an event changes whether its account counts the host', () => {
     const { qc, detail } = setup();
@@ -175,7 +175,7 @@ describe('changesNotAcquired', () => {
     expect(changesNotAcquired(qc, { type: 'MODIFIED', object: pending })).toBe(true);
 
     applyHostEvent(qc, { type: 'MODIFIED', object: pending });
-    expect(changesNotAcquired(qc, { type: 'MODIFIED', object: { ...pending, acquisition: { state: 'inProgress', message: '' } } })).toBe(false);
+    expect(changesNotAcquired(qc, { type: 'MODIFIED', object: { ...pending, acquisition: { state: 'inProgress', message: '', arrival: '' } } })).toBe(false);
     // The listing no longer has it: kept by that, not by its acquisition.
     expect(changesNotAcquired(qc, { type: 'MODIFIED', object: { ...pending, phase: 'Missing' } })).toBe(true);
     expect(changesNotAcquired(qc, { type: 'DELETED', object: pending })).toBe(true);
@@ -352,7 +352,7 @@ describe('LiveConnection', () => {
     expect(isInvalid(qc, qk.accounts(''))).toBe(false);
 
     fresh();
-    const waiting: Host = { ...host, phase: 'Pending', acquisition: { state: 'waiting', message: '' } };
+    const waiting: Host = { ...host, phase: 'Pending', acquisition: { state: 'waiting', message: '', arrival: '' } };
     push(`event: host\ndata: ${JSON.stringify({ type: 'MODIFIED', object: waiting })}\n\n`);
     await vi.waitFor(() => expect(isInvalid(qc, qk.accounts(''))).toBe(true));
   });

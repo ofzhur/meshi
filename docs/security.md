@@ -1137,11 +1137,28 @@ disks](#what-is-on-the-disks).
 for it, or by itself with the account's `auto`. With the account's
 [acquisition](accounts.md#acquisition) on, the default for accounts
 added in the UI or through the API, meshi also logs in by itself to
-every host that waits for its acquisition, whatever `auto` says. If the
-account has a password and `passwordToNewHostKey` is on as well, meshi
-then sends the password by itself to the first host key each new host
-presents. An account written in git or with kubectl has acquisition off
-until its `spec.acquisition` turns it on.
+every server that comes to the account later, whatever `auto` says. If
+the account has a password and `passwordToNewHostKey` is on as well,
+meshi then sends the password by itself to the first host key each of
+these servers presents. An account written in git or with kubectl has
+acquisition off until its `spec.acquisition` turns it on.
+
+To the servers that are there when acquisition is turned on, meshi logs
+in only when somebody asks for it: neither `auto` nor the acquisition
+starts a login to one that nobody has looked at, and a login that failed
+is not tried again by itself ([servers that were there
+before](concepts.md#servers-that-were-there-before)). The mark for it is
+in the host's status (`status.acquisition.arrival`), which whoever may
+write the status of `meshihosts` in Kubernetes can change. A host that
+kubectl or the API deletes comes back without it, as a server that is
+new: with acquisition on, meshi then logs in to it by itself. It does so
+too with the servers that only new credentials of the account list, for
+example those of another project, however old they are: [add another
+account](accounts.md#rotating-credentials) for them. A cluster
+whose CRDs are older than meshi does not take the mark; the account's
+sync then fails with a message that says so, and meshi logs in to none of
+its servers. An account that turned acquisition on under an earlier meshi
+goes on as before: its hosts have no mark.
 
 **What an acquisition proves.** It asks the running system, and takes
 its word: which disks it has, how they are, how much memory. A
@@ -1566,6 +1583,8 @@ meshi's safety rails:
   servers that vanish from a listing become `Missing`, they are not
   deleted; inspections and the acquisitions meshi asks for only read,
   also when they look at [what is on the disks](#what-is-on-the-disks).
+  To a server that was there before the account's acquisition was turned
+  on meshi does not even log in before somebody asked for it.
   meshi boots no server into a rescue system, and installs no system,
   unless somebody asked for that operation on that host.
 - **Claimed hosts need `force`.** A power operation on a host that a

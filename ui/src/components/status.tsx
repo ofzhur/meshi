@@ -3,8 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Plug, PlugZap, Power, Server } from 'lucide-react';
-import type { DisksFree, HardwareSource, Host, HostPhase, Operation, PowerState } from '../api/types';
-import { ACQUISITION_LABEL, ACQUISITION_TONE, isNotAcquired } from '../lib/acquisition';
+import type { HardwareSource, Host, HostPhase, Operation, PowerState } from '../api/types';
 import { holdLine } from '../lib/hold';
 import { priceHelp, sinceHelp } from '../lib/price';
 import { providerInfo } from '../lib/providers';
@@ -12,61 +11,29 @@ import { ACTION_LABEL, OPERATION_TONE, PHASE_HELP, PHASE_TONE, POWER_TONE, isOpe
 import { cn } from '../lib/util';
 import { Badge } from './ui/Badge';
 import { Spinner } from './ui/Spinner';
-import { TONE_DOT } from './ui/tones';
+import { TONE_DOT, type Tone } from './ui/tones';
 
 /**
- * A host's phase. Next to Pending it says where the host's acquisition
- * is when that is what keeps it from being Available, with why in its
- * title; a host that its disks keep Pending (the gate, or data that a
- * person decided to keep) has the sentence of DisksFree as its title. A
- * held host's title says who holds it and why; one that is Missing as
- * well is held still, and the badge says so.
+ * A host's phase; tone is that of the words beside it (HostPhase). A held
+ * host's title says who holds it and why; one that is Missing as well is
+ * held still, and the badge says so.
  */
-export function PhaseBadge({
-  phase,
-  acquisition,
-  hold,
-  disks,
-}: {
-  phase: HostPhase;
-  acquisition?: Host['acquisition'];
-  hold?: Host['hold'];
-  disks?: Host['disks'];
-}) {
-  const state = phase === 'Pending' && acquisition && isNotAcquired(acquisition.state) ? acquisition.state : null;
-  const kept = disks?.way === 'keep' || disks?.free?.reason === 'KeepsData';
-  const gated = phase === 'Pending' && !state && (disks?.gate || kept) && disks.free && disks.free.status !== 'True' ? disks.free.message : '';
+export function PhaseBadge({ phase, hold, tone }: { phase: HostPhase; hold?: Host['hold']; tone?: Tone | undefined }) {
   const held = hold ? holdLine(hold) + (hold.note && `\n${hold.note}`) : '';
-  const title = (phase !== 'Held' && held ? `${PHASE_HELP[phase]}\nHeld: ${held}` : held) || (gated && `Pending: ${gated}`);
   return (
     <Badge
-      tone={state ? ACQUISITION_TONE[state] : (PHASE_TONE[phase] ?? 'neutral')}
+      tone={tone ?? PHASE_TONE[phase] ?? 'neutral'}
       dot
-      title={(state && acquisition?.message) || title || PHASE_HELP[phase]}
+      title={(phase !== 'Held' && held ? `${PHASE_HELP[phase]}\nHeld: ${held}` : held) || PHASE_HELP[phase]}
       data-testid="phase-badge"
     >
       {phase}
-      {state && (
-        <>
-          {' '}
-          <span className="font-normal">{ACQUISITION_LABEL[state]}</span>
-        </>
-      )}
       {held && phase !== 'Held' && (
         <>
           {' '}
           <span className="font-normal">held</span>
         </>
       )}
-    </Badge>
-  );
-}
-
-/** The mark of a host that waits for a decision about its disks, with the sentence of DisksFree as its title. */
-export function DecideMark({ free }: { free: DisksFree | null }) {
-  return (
-    <Badge tone="warning" title={free?.message ? `Disks: ${free.message}` : 'Somebody is to decide what happens to its disks'} data-testid="disks-decide">
-      Disks: decide
     </Badge>
   );
 }

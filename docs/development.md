@@ -114,10 +114,11 @@ directory, as [`--database`](install.md#without-kubernetes) runs it, the
 fake Hetzner Robot and Cloud APIs of `internal/fakehetzner` with made-up
 servers, and a small copy of ump's storage of OS profiles
 (`internal/osprofile/osprofiletest`). It needs no cluster and no
-envtest. It seeds three accounts in the namespace `default`,
-`robot-demo`, `cloud-demo` and `existing-demo` (whose servers have
-[logins of their own](#servers-with-a-login-of-their-own)), syncing every
-minute, leaves one server of `robot-demo` alone once it is listed
+envtest. It seeds four accounts in the namespace `default`,
+`robot-demo`, `cloud-demo`, `existing-demo` (whose servers have [logins
+of their own](#servers-with-a-login-of-their-own)) and `takeover-demo`
+(whose servers [were there before](#servers-that-were-there-before)),
+syncing every minute, leaves one server of `robot-demo` alone once it is listed
 (`nbg-backup-01`, so that there is a `Held` host to look at), records [an
 install](hosts.md#installing-an-operating-system) that went through on
 another (`fsn-arm-01`: held after the install, with its Installs panel
@@ -176,14 +177,17 @@ it and removes its temporary directory, the database included.
 The dev server embeds `ui/dist` as it was when it was compiled: build
 the UI first for the UI as it is now, or work on the UI with Vite's dev
 server ([Working on the UI](#working-on-the-ui)). SSH inspections and acquisitions run
-there only on the servers of `existing-demo`. The addresses of all fake
-servers are documentation addresses: the dev server connects meshi to the
-SSH servers behind those of `existing-demo` and to nothing else, so any
-other address fails at once. The hosts of an account you add in the UI
-therefore stay `Pending`: their acquisition fails, until you accept them
-or turn the account's acquisition off. An acquisition through the rescue system waits
-15 minutes for a server that never answers: cancel it. `robot-demo` and
-`cloud-demo` have acquisition off.
+there only on the servers of `existing-demo` and `takeover-demo`. The
+addresses of all fake servers are documentation addresses: the dev server
+connects meshi to the SSH servers behind those of these two accounts and
+to nothing else, so any other address fails at once. The hosts of an
+account you add in the UI therefore stay `Pending`: their servers [were
+there before](concepts.md#servers-that-were-there-before), so meshi
+waits for you, and an inspection or an acquisition that you ask for
+fails, until you accept them or turn the account's acquisition off. An
+acquisition through the rescue system waits 15 minutes for a server that
+never answers: cancel it. `robot-demo` and `cloud-demo` have acquisition
+off.
 
 ### Servers with a login of their own
 
@@ -211,6 +215,22 @@ login…** on their pages. The passwords are the same in every run:
   run no command.
 - A meshi that you run yourself (`--no-meshi`) does not reach them: only
   the dev server's own does.
+
+### Servers that were there before
+
+The account `takeover-demo` is there to try what a person does with
+[servers that were there
+before](concepts.md#servers-that-were-there-before). Its acquisition is on
+and meshi made a key for it, but meshi logs in to neither of its two
+servers until you ask for it:
+
+| Server | The account's key | **Inspect** |
+|---|---|---|
+| `shop-web-01` | somebody put it on the server | gets in; the host says then that it has been looked at. Once it is acquired it waits for a decision about its disks, which have data |
+| `shop-db-01` | refused | fails, and says what to do. The server takes the user `root` on the port 22 with the password `Cobalt-orchard-2026`; the banner has the fingerprint of its host key |
+
+They are SSH servers like those of `existing-demo`: they answer with
+recordings and run no command. The account's key is new in each run.
 
 ### Sign-in in the dev stack
 

@@ -32,12 +32,12 @@ describe('acquisition states', () => {
   });
 
   it('counts the hosts neither archived nor Missing', () => {
-    const acquisition = { state: 'waiting' as const, message: '' };
+    const acquisition = { state: 'waiting' as const, message: '', arrival: '' as const };
     expect(countsNotAcquired({ acquisition, phase: 'Pending' })).toBe(true);
     expect(countsNotAcquired({ acquisition, phase: 'Claimed' })).toBe(true);
     expect(countsNotAcquired({ acquisition, phase: 'Archived' })).toBe(false);
     expect(countsNotAcquired({ acquisition, phase: 'Missing' })).toBe(false);
-    expect(countsNotAcquired({ acquisition: { state: 'acquired', message: '' }, phase: 'Available' })).toBe(false);
+    expect(countsNotAcquired({ acquisition: { state: 'acquired', message: '', arrival: '' }, phase: 'Available' })).toBe(false);
   });
 
   it('links to the hosts not acquired', () => {

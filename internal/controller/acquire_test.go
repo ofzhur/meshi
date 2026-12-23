@@ -384,6 +384,7 @@ func TestAcquireWrites(t *testing.T) {
 	t.Run("meshi stopped", func(t *testing.T) {
 		// its request is still there: it runs again
 		g := newGate(t, []int{101}, nil, nil)
+		g.cameLater()
 		g.discover(101)
 		stopped := func(by string) v1alpha1.OperationRequest {
 			op := g.ask(101, v1alpha1.ActionAcquire, nil)
@@ -466,6 +467,7 @@ func TestAcquireSkipped(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newGate(t, []int{101, 102}, nil, func(o *Options) { o.MaxAutomaticOperationsPerAccount = 1 })
+			g.cameLater()
 			g.discover(101, 102)
 			g.sync()
 			if got := g.requestedOf(101, 102); !slices.Equal(got, []int{101}) {
@@ -650,6 +652,7 @@ func TestLoginText(t *testing.T) {
 // finds something wrong rules it out again.
 func TestAccept(t *testing.T) {
 	g := newGate(t, []int{101, 102}, func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection = nil }, nil)
+	g.cameLater()
 	g.discover(101, 102)
 	g.want(101, v1alpha1.HostPending, v1alpha1.AcquiredWaiting, "no SSH settings")
 	note := strings.Repeat("ü", v1alpha1.MaxAcquisitionNote/2)
@@ -722,6 +725,7 @@ func TestAutoInspectionWaits(t *testing.T) {
 		a.Spec.Inspection.Auto = true
 		a.Spec.Inspection.SSHKeyRef = nil // nothing to acquire with
 	}, nil)
+	g.cameLater()
 	g.discover(101, 102)
 	g.setHost(102, func(h *v1alpha1.MeshiHost) { setAcquired(h, v1alpha1.AcquiredOverridden, "accepted", g.clock.Now()) })
 	g.changeAccount(func(s *v1alpha1.MeshiAccountSpec) {
@@ -733,9 +737,9 @@ func TestAutoInspectionWaits(t *testing.T) {
 	}
 }
 
-// TestAcquisitionOnServer: the gate on a real API server: a new account's
-// hosts are acquired over SSH and Available after, another's without SSH
-// settings wait until they are accepted or its acquisition is off.
+// TestAcquisitionOnServer: the gate on a real API server: servers that come
+// to an account are acquired over SSH and Available after, another's without
+// SSH settings wait until they are accepted or its acquisition is off.
 func TestAcquisitionOnServer(t *testing.T) {
 	s := needSuite(t)
 	ns := s.namespace(t)
@@ -743,15 +747,13 @@ func TestAcquisitionOnServer(t *testing.T) {
 	// nothing on their disks to decide about
 	sshd.SetDisks(inspecttest.DisksEmptyRunning)
 	s.secret(t, ns, "inspection-key", map[string]string{v1alpha1.SSHPrivateKey: string(sshd.ClientKeyPEM)})
-	on := &v1alpha1.AcquisitionSpec{Enabled: true}
 	server := func(id int64) fakehetzner.CloudServer {
 		return fakehetzner.CloudServer{ID: id, Name: fmt.Sprintf("node-%d", id), Type: "cx22", Location: "nbg1", IPv4: sshd.Host, Image: "debian-12"}
 	}
-	s.cloudAccount(t, ns, "cloud-main", []fakehetzner.CloudServer{server(53000011), server(53000012), server(53000013)}, func(a *v1alpha1.MeshiAccount) {
-		a.Spec.Acquisition = on
+	s.cloudAccountLater(t, ns, "cloud-main", []fakehetzner.CloudServer{server(53000011), server(53000012), server(53000013)}, func(a *v1alpha1.MeshiAccount) {
 		a.Spec.Inspection = &v1alpha1.InspectionSpec{SSHKeyRef: &v1alpha1.SecretReference{Name: "inspection-key"}, User: "root", Port: int32(sshd.Port)}
 	})
-	s.cloudAccount(t, ns, "cloud-other", []fakehetzner.CloudServer{server(53000021), server(53000022)}, func(a *v1alpha1.MeshiAccount) { a.Spec.Acquisition = on })
+	s.cloudAccountLater(t, ns, "cloud-other", []fakehetzner.CloudServer{server(53000021), server(53000022)}, nil)
 	waiting := func(name, what string) {
 		t.Helper()
 		s.waitHost(t, ns, name, "waiting", func(h *v1alpha1.MeshiHost) error {

@@ -27,7 +27,7 @@ wait for them:
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
-| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password, also one that is a single server's; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 14 of 18 [parts](#the-parts-in-order) done, the latest of them a login of a server's own, replacing a server's system while its data stays, OS installs on servers outside any cluster, from the UI and the API, and a person deciding what happens to a server's disks |
+| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password, also one that is a single server's; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 15 of 19 [parts](#the-parts-in-order) done, the latest of them a person looking first at the servers that were there before, a login of a server's own, replacing a server's system while its data stays, OS installs on servers outside any cluster, from the UI and the API, and a person deciding what happens to a server's disks |
 | [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: meshi runs on SQLite on one machine, as a package with a service, with Docker Compose or as one binary, with commands for what needs `kubectl` elsewhere; in releases from v0.1.0-rc.2 on. PostgreSQL comes next |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
@@ -313,6 +313,7 @@ for a rescue system and an install a person asks for, they are.
 | What an inspection records: the maker, model and serial numbers, the firmware, the disks' identities | done |
 | Operations of several steps that survive restarts | done |
 | The acquisition gate, through the running system | done |
+| The servers that were there before wait for a person | done |
 | meshi's key on a server after a password login, where the account allows it | planned |
 | A login of a server's own: a user, a port, and a password or a key for one server | done |
 | Acquisition through the rescue system, when a person asks for it | done |
@@ -370,7 +371,8 @@ What changes:
 - **Through the running system.** Done. The `acquire` operation logs in
   with the account's key or password, as `inspect` does, without a
   restart, and reads the disks' health where the login is root. meshi
-  asks for it by itself, for a few hosts of an account at a time. This
+  asks for it by itself on servers that came after acquisition was turned
+  on, for a few hosts of an account at a time. This
   is the usual way.
 - **Through the rescue system**, for servers meshi cannot log in to, or
   that run no system yet. Done, when a person asks for it, with the
@@ -463,7 +465,11 @@ Design points and risks:
   accounts keep the way before until someone turns acquisition on. Hosts
   that are `Available` at that moment stay so. Claimed, held, missing and
   archived hosts and those in maintenance do not: they wait for
-  acquisition once they come back.
+  acquisition once they come back. meshi logs in to none of the servers
+  that are there at that moment by itself: a person looks at each, and
+  takes it or leaves it alone ([servers that were there
+  before](concepts.md#servers-that-were-there-before)). That holds for a
+  new account too, whose servers all were there before.
 
 ### SSH with a password
 

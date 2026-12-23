@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest';
-import { hold } from '../test/fixtures';
+import { hold, hosts } from '../test/fixtures';
 import { afterRelease, checkHoldNote, heldRefusal, heldText, holdDay, holderText, holdLine, releasedHold } from './hold';
 
 const NOW = Date.parse('2026-12-20T09:00:00Z');
@@ -61,14 +61,20 @@ describe('the phase after a release', () => {
     removedAt: null,
     maintenance: false,
     detailsUpdated: '2026-12-12T09:00:00Z',
-    acquisition: { state: 'acquired' as const, message: '' },
+    acquisition: { state: 'acquired' as const, message: '', arrival: '' as const },
   };
 
   it('is the one the host has without its hold', () => {
     expect(afterRelease(host)).toEqual({ phase: 'Available', why: '' });
     expect(afterRelease({ ...host, maintenance: true, detailsUpdated: null }).phase).toBe('Maintenance');
     expect(afterRelease({ ...host, detailsUpdated: null })).toEqual({ phase: 'Pending', why: 'its details were not read yet' });
-    expect(afterRelease({ ...host, acquisition: { state: 'waiting', message: '' } })).toEqual({ phase: 'Pending', why: 'waiting for acquisition' });
+    expect(afterRelease({ ...host, acquisition: { state: 'waiting', message: '', arrival: '' } })).toEqual({ phase: 'Pending', why: 'waiting for acquisition' });
+    const before = { ...host, acquisition: { state: 'waiting' as const, message: '', arrival: 'Before' as const } };
+    expect(afterRelease(before)).toEqual({ phase: 'Pending', why: 'look at it first' });
+    expect(afterRelease({ ...before, hardware: { ...hosts()[0]!.hardware!, source: 'ssh' } })).toEqual({
+      phase: 'Pending',
+      why: 'looked at: take it or leave it alone',
+    });
     expect(afterRelease({ ...host, phase: 'Missing', maintenance: true }).phase).toBe('Missing');
     expect(afterRelease({ ...host, removedAt: '2026-12-18T09:00:00Z' }).phase).toBe('Missing');
   });

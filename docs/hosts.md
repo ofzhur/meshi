@@ -991,7 +991,9 @@ inspection reads the server itself.
    is listed, on, has an IPv4 address, has had its details read, has no
    facts from an inspection yet, is not archived, is not claimed, is
    not [held](#held-hosts-and-release), has no request waiting, is not
-   kept `Pending` by its acquisition and whose last inspection did not
+   kept `Pending` by its acquisition, is not a server that [was there
+   before](concepts.md#servers-that-were-there-before) and whose last
+   inspection did not
    fail within the hour; the account's
    syncs ask for these inspections. With the account's
    [acquisition](#acquisition) on, meshi reads the same facts of each
@@ -1134,8 +1136,10 @@ the namespace can read them there.
 4. Press **Trust this key and log in**. When meshi knows the key already,
    the button says **Save and log in**.
 
-meshi stores the login and uses it at once: it acquires a host that is
-not acquired yet, and inspects any other. [The web
+meshi stores the login and uses it at once. It acquires a host that is
+not acquired yet, and inspects any other. A server that [was there
+before](concepts.md#servers-that-were-there-before) it inspects as well:
+whether to take it you decide after the look. [The web
 UI](ui.md#a-servers-own-login) describes the dialog.
 
 ### Setting the login with the API
@@ -1168,6 +1172,8 @@ Setting a login starts nothing by itself. Ask for `acquire`, or for
 Where the account's [acquisition](accounts.md#acquisition) is on, meshi
 also comes by itself: to a host that waits, at the latest with the
 account's next sync, and to one whose acquisition failed, after an hour.
+To a server that [was there
+before](concepts.md#servers-that-were-there-before) it does not come.
 A `DELETE` of the same address removes the login. The
 [API](api.md#a-login-for-one-server) says when it refuses.
 
@@ -1560,8 +1566,8 @@ Nothing unsets the gate. An acquisition never sets it for a host that is
 acquired or accepted already, nor for hosts of accounts without
 acquisition, hosts that were `Available` when acquisition was turned on,
 or hosts acquired before meshi had decisions, and an `inspect` never
-does: those hosts keep their phase whatever is on their disks, and show
-the mark **Disks: decide** in the hosts table when nobody decided.
+does: those hosts keep their phase whatever is on their disks, and the UI
+says `decide about its disks` beside it when nobody decided.
 
 One decision keeps a host `Pending` without the gate too: that [its data
 is kept](#keeping-the-data). A cluster would erase the data, so the host
@@ -2317,14 +2323,42 @@ says what each failure leaves and what to do.
 
 ## Acquisition
 
-With an account's [acquisition](accounts.md#acquisition) on, meshi
-looks at each of its servers before the host is `Available`: it logs in
+With an account's [acquisition](accounts.md#acquisition) on, each of its
+servers is looked at before the host is `Available`: meshi logs in
 over SSH, reads the hardware, what the disks say of their health and
 [what is on them](#what-is-on-the-disks), and compares the hardware
 with what the provider says the server has. Until
 then the host is `Pending`, and the condition `Acquired` says why
 ([concepts](concepts.md#acquisition)). Nothing is written on the
 server, and nothing is switched.
+
+meshi does this by itself for the servers that come after acquisition was
+turned on. On [the servers that were there
+before](concepts.md#servers-that-were-there-before) something may run, so
+meshi logs in to one of them only when somebody asks for it:
+
+1. **Look**: ask for `inspect`. It reads the hardware and what is on the
+   disks, and the host's page shows both. Where the server refuses the
+   account's key, the message names the ways on: put the key on the
+   server, give the server [a login of its
+   own](#a-server-with-a-login-of-its-own), or look at it [through the
+   rescue system](#acquiring-through-the-rescue-system), which restarts it.
+2. **Take it or leave it alone**: ask for `acquire`, or [leave the server
+   alone](#held-hosts-and-release) (`hold`). You may ask for `acquire`
+   without a look before it: it looks as well.
+
+These are the hosts that nobody has decided about yet:
+
+```console
+$ kubectl get mhost -A -o json | jq -r '.items[]
+    | select(.status.acquisition.arrival == "Before" and .status.phase == "Pending")
+    | "\(.metadata.name) \(.status.conditions[] | select(.type == "Acquired") | .message)"'
+robot-main-2345678 this server was there before: look at it, then take it or leave it alone
+robot-main-2345679 this server was there before, and has been looked at: take it or leave it alone
+```
+
+With the API, a host's `acquisition` has `arrival` (`Before`, or `""` for
+the others) and the same `message`.
 
 The hosts of an account that are not acquired, and why:
 
@@ -2337,9 +2371,11 @@ robot-main-2345681 RuledOut: the server has 1 disk, the provider names 2
 $ curl -s -H "Authorization: Bearer $TOKEN" "$API/hosts?account=robot-main&acquisition=waiting,inProgress,failed,ruledOut" | jq -r '.items[].name'
 ```
 
-In the UI, the phase of such a host says so next to `Pending`
-(`waiting for acquisition`, `acquiring`, `acquisition failed`, `ruled
-out`), and its page has an **Acquisition** panel with the checks.
+In the UI, such a host says so beside `Pending` (`waiting for
+acquisition`, `acquiring`, `acquisition failed`, `ruled out`; `look at it
+first` or `looked at: take it or leave it alone` for a server that was
+there before; [all of them](ui.md#the-words-beside-the-phase)), and its
+page has an **Acquisition** panel with the checks.
 
 ### What an acquisition reads and checks
 
@@ -2380,9 +2416,9 @@ memory: passed, the server has 64 GB of 64 GB of memory
 
 | `Acquired` | What to do |
 |---|---|
-| `Waiting` | Read the message. When nothing is in the way, it says that meshi logs in to the host by itself, at most 2 hosts of the account at a time: wait, or ask for `acquire` to have it at once. Otherwise it says what is missing ([hosts stay Pending](troubleshooting.md#hosts-stay-pending)). |
+| `Waiting` | Read the message. When nothing is in the way, it says that meshi logs in to the host by itself, at most 2 hosts of the account at a time: wait, or ask for `acquire` to have it at once. For a server that was there before it says that you look at it and decide. Otherwise it says what is missing ([hosts stay Pending](troubleshooting.md#hosts-stay-pending)). |
 | `InProgress` | Wait: an acquisition takes a little over 4 minutes at most, one through the rescue system longer. When it has to ask the provider for the hardware and hits the rate limit, it waits 5 minutes first (the host's `lastOperation` says so). |
-| `Failed` | The login or the script failed; the message says how. Put it right and ask for `acquire`. meshi also tries again by itself after an hour. Where the server does not let the account in, but you have a user and a password for it, give it [a login of its own](#a-server-with-a-login-of-its-own). Where meshi cannot log in to the server's system at all, ask for [`acquire-rescue`](#acquiring-through-the-rescue-system). |
+| `Failed` | The login or the script failed; the message says how. Put it right and ask for `acquire`. meshi also tries again by itself after an hour, but not on a server that was there before: one like that is `Waiting` again after an `inspect` that went through, and you can still leave it alone. Where the server does not let the account in, but you have a user and a password for it, give it [a login of its own](#a-server-with-a-login-of-its-own). Where meshi cannot log in to the server's system at all, ask for [`acquire-rescue`](#acquiring-through-the-rescue-system). |
 | `RuledOut` | The message names what was found and what was expected. Have the drive or the memory replaced, or the server put right at the ISP, then ask for `acquire`. meshi does not try again by itself. When the host is fine as it is, [accept it](#accepting-a-host). |
 
 `acquire` works on any host but an archived one, also on one that is
@@ -2673,7 +2709,10 @@ accepted again. It comes without what you had given it (labels,
 description, maintenance, a hold, your price and date, [a login of the
 server's own](#a-server-with-a-login-of-its-own)), its last operation,
 its acquisition record (an acceptance with it) and its recorded SSH host
-keys. meshi has no setting that leaves single servers
+keys. A server that [was there
+before](concepts.md#servers-that-were-there-before) counts as one that
+came later after that: with acquisition on, meshi logs in to it by
+itself. meshi has no setting that leaves single servers
 of an account out of the inventory. To keep a server out of clusters,
 [leave it alone](#held-hosts-and-release) or put its host in
 [maintenance](#maintenance) instead of deleting it.

@@ -138,7 +138,7 @@ export function takeUpOperation(
     const note = opNotes.get(req) ?? '';
     op.message = `accepted: ${note}`;
     h.acquisitionRecord = { ...(h.acquisitionRecord ?? acquisitionRecord()), override: { by, at: now, note } };
-    h.acquisition = { state: 'overridden', message: `accepted by ${by}: ${note}` };
+    h.acquisition = { ...h.acquisition, state: 'overridden', message: `accepted by ${by}: ${note}` };
     h.phase = phaseOf(h);
   }
   if (opState === 'Succeeded' && req.action === 'hold') {
@@ -401,10 +401,23 @@ function shownAccount(state: MockState, a: Account): Account {
   return structuredClone({ ...a, acquisition: { ...a.acquisition, notAcquired: own.filter(countsNotAcquired).length } });
 }
 
+const NO_SETTINGS = "the account has no SSH settings: give it a key or a password, enter this server's own login, or accept the host";
+
+/** What a host that waits is told whose server was there before (beforeWaits in internal/controller/arrival.go). */
+function beforeWaits(h: HostDetail): string {
+  if (!h.detailsUpdated) return "the server's details are not read yet";
+  const looked = h.hardware?.source === 'ssh';
+  const next = looked
+    ? 'this server was there before, and has been looked at: take it or leave it alone'
+    : 'this server was there before: look at it, then take it or leave it alone';
+  return h.inspectionConfigured ? next : `${next}; ${NO_SETTINGS}`;
+}
+
 /**
  * Does what the account controller's sync does with the hosts of an
  * account whose acquisition was turned on or off: those Available stay
  * so, the others wait; off, no host waits for one, and the records stay.
+ * The servers that are there as it is turned on are marked for good.
  */
 export function syncAcquisition(state: MockState, namespace: string, name: string): void {
   const a = state.accounts.find((x) => x.namespace === namespace && x.name === name);
@@ -413,13 +426,14 @@ export function syncAcquisition(state: MockState, namespace: string, name: strin
   for (const h of state.hosts) {
     if (h.namespace !== namespace || h.account !== name) continue;
     const { state: was } = h.acquisition;
-    if (!on) h.acquisition = { state: 'notRequired', message: "the account's acquisition is off" };
+    const arrival = on && !a.acquisition?.enabledSince ? 'Before' : h.acquisition.arrival;
+    if (!on) h.acquisition = { state: 'notRequired', message: "the account's acquisition is off", arrival };
     else if (was === '' || was === 'notRequired') {
       h.acquisition =
         phaseOf(h) === 'Available' && !a.acquisition?.enabledSince
-          ? { state: 'grandfathered', message: "the host was Available when the account's acquisition was turned on" }
-          : { state: 'waiting', message: "the account has no SSH settings: give it a key or a password, enter this server's own login, or accept the host" };
-    }
+          ? { state: 'grandfathered', message: "the host was Available when the account's acquisition was turned on", arrival }
+          : { state: 'waiting', message: arrival ? beforeWaits(h) : NO_SETTINGS, arrival };
+    } else h.acquisition = { ...h.acquisition, arrival };
     h.phase = phaseOf(h);
   }
   if (a.acquisition) a.acquisition.enabledSince = on ? (a.acquisition.enabledSince ?? new Date().toISOString()) : null;

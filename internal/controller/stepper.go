@@ -553,7 +553,9 @@ func (r *HostReconciler) finishStepsDone(ctx context.Context, s *stepRun, value 
 // any operation that ends; stepStartedAt, the checkpoint and the progress
 // line go, the step it ended at, the steps that started and its cleanup stay.
 // An acquire-rescue writes the record of the acquisition and the Acquired
-// condition too (endAcquisition), in the same write as the phase. The host's
+// condition too (endAcquisition), in the same write as the phase; one that was
+// cancelled, and cleaned up, leaves a server that was there before to a person
+// again (waitAgain). The host's
 // own login goes first where the operation took away the system that it was
 // to: a restart of meshi after that finds the operation as it is, and ends
 // it. That of a host that was archived meanwhile stays until the operation
@@ -566,9 +568,10 @@ func (r *HostReconciler) finishSteps(ctx context.Context, h *v1alpha1.MeshiHost,
 	op0 := h.Status.LastOperation
 	id, step, cleaning := op0.ID, op0.Step, op0.Cleanup != nil
 	acquiring, enabled := op0.Action == v1alpha1.ActionAcquireRescue, false
+	var acct *v1alpha1.MeshiAccount
 	if acquiring {
 		var err error
-		if enabled, err = r.acquisitionEnabled(ctx, h); err != nil {
+		if acct, enabled, err = r.acquisitionEnabled(ctx, h); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -625,6 +628,9 @@ func (r *HostReconciler) finishSteps(ctx context.Context, h *v1alpha1.MeshiHost,
 				checks = done.checks
 			}
 			endAcquisition(h, op, checks, enabled, now.Time)
+			if acct != nil && cancelled(op) && cleanup == "done" {
+				waitAgain(h, acct, r.Options, now.Time)
+			}
 		}
 		seedHistory(h)
 		recorded = recordOperation(h, requestOf(op), state, msg, now.Time)
