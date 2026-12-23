@@ -79,9 +79,10 @@ envtest: ## Download the envtest binaries (kube-apiserver, etcd) into bin/k8s.
 	@test -x $(BIN)/k8s/$(ENVTEST_K8S_VERSION)/kube-apiserver || $(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(BIN)/k8s -p path >/dev/null
 	@test -x $(BIN)/k8s/$(ENVTEST_K8S_VERSION)/kube-apiserver || { d=$$(ls -d $(BIN)/k8s/k8s/$(ENVTEST_K8S_VERSION)-* 2>/dev/null | head -1); mkdir -p $(BIN)/k8s/$(ENVTEST_K8S_VERSION) && cp $$d/* $(BIN)/k8s/$(ENVTEST_K8S_VERSION)/; }
 
-# How long the tests of one package may take: internal/controller needs seven
-# minutes in CI with the race detector, and go test ends one at ten.
-TEST_TIMEOUT ?= 20m
+# How long the tests of one package may take: internal/controller needs eleven
+# minutes in CI with the race detector, more on a slow runner, and go test
+# ends one at ten.
+TEST_TIMEOUT ?= 30m
 
 # The packages whose tests need a store: they use internal/testenv.
 STORE_PACKAGES = $$(go list -f '{{.ImportPath}} {{join .TestImports " "}} {{join .XTestImports " "}}' ./... | grep ' github.com/ofzhur/meshi/internal/testenv' | cut -d ' ' -f 1)
@@ -91,7 +92,7 @@ test: test-envtest test-sqlite ## Run the Go tests, those that need a store on b
 
 .PHONY: test-envtest
 test-envtest: envtest ## Run the Go tests, with envtest's kube-apiserver and etcd as the store.
-	KUBEBUILDER_ASSETS=$(BIN)/k8s/$(ENVTEST_K8S_VERSION) go test ./... -race -count=1 -timeout=$(TEST_TIMEOUT)
+	MESHI_TEST_STORE=envtest KUBEBUILDER_ASSETS=$(BIN)/k8s/$(ENVTEST_K8S_VERSION) go test ./... -race -count=1 -timeout=$(TEST_TIMEOUT)
 
 .PHONY: test-sqlite
 test-sqlite: ## Run the Go tests that need a store, with SQLite as the store (no envtest).

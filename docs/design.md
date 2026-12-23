@@ -121,7 +121,9 @@ of `status.firstSeen` (`EffectivePrice`, `Since` in `api/v1alpha1`),
 reason, archivedBy, archivedAt, and the effective price and date then,
 `NewArchive`; CEL refuses it together with `consumerRef`), `hold`
 (`HostHold`: reason, operationID, by, at, note; CEL refuses it together
-with `consumerRef` and with `archive`; [below](#holds)). Labels: the
+with `consumerRef` and with `archive`; [below](#holds)), `login`
+(`HostLogin`: user, port, auth, hostKey; CEL refuses a password without a
+host key; [below](#a-hosts-own-login)). Labels: the
 operators', plus the **system labels** the sync worker sets and keeps
 (`meshi.zhurko.de/account`, `/provider`, `/server-id`, `/kind`,
 `/location`, `/product`, `/arch`; the host controller also sets a
@@ -375,14 +377,17 @@ action's permissions.
   capability, ump `ReverseDNS.PTRs` -> `reverseDNS`; a failure of
   that read leaves the entries as they were and is noted in the
   message, not an error.
-- `inspect`: SSH inspection with the account's inspection settings ->
-  `hardware` (source ssh), `inspection`, Inspected condition. The key
+- `inspect`: SSH inspection with the [host's own
+  login](#a-hosts-own-login), or else with the account's inspection
+  settings -> `hardware` (source ssh), `inspection`, Inspected condition.
+  With the account's settings, the key
   first, then the password (password and keyboard-interactive) in one
   connection; the password only to the recorded host key unless
   `passwordToNewHostKey` (else, with a password only, `HostKeyUnknown`
   and no connection; with a key as well, the key alone); a refused
-  login is `LoginRefused`. A `passwordRef` that an account of
-  the namespace names as `credentialsRef` is `SecretNotAllowed`. For an
+  login is `LoginRefused`, and so is one whose password the server wants
+  changed first. A `passwordRef` that an account of the namespace names
+  as `credentialsRef` is `SecretNotAllowed`. For an
   account with a password, an error holds the server's words only from
   a connection in which the password went to the server, and not when
   they hold it; an answer that holds the password, in any letter case,
@@ -569,9 +574,12 @@ without a history entry.
 
 Every reconcile also recomputes `status.phase` (the operators change
 `maintenance`, `archive` and, with kubectl, `hold`, step 2 sets
-`consumerRef`), records the Archived or Restored event, and removes the
-account's owner reference from an archived host (one archived with
-kubectl). An operation request on an archived host ends Failed (`the
+`consumerRef`), records the Archived or Restored event, removes the
+account's owner reference and the login from an archived host (one
+archived with kubectl), says anew what a host waits for that waits for its
+acquisition, and deletes the Secret of a login that is gone (`tidyLogin`).
+That comes last, so that a Secret meshi may not delete holds up nothing
+else. An operation request on an archived host ends Failed (`the
 host is archived: ...`) without running.
 
 ### Holds
@@ -616,12 +624,65 @@ and its cleanup puts that back or removes its own.
   the same checks that refuse a claimed host. A delete with kubectl is
   not held back: there is no finalizer.
 
+### A host's own login
+
+`spec.login` is how meshi logs in to one server's own system, instead of
+the account's `inspection` ([hosts](hosts.md#a-server-with-a-login-of-its-own)).
+`api/v1alpha1/login.go` has what every part asks for: who logs in and on
+which port (`LoginUser`, `LoginPort`: the host's login, else the
+administrator of a system meshi installed, else the account's), which host
+key it must see (`KnownHostKey`), and whether there is anything to log in
+with (`NoLogin`).
+
+- **As a whole.** A login does not take its missing parts from the account.
+  With the account's password and only a port or a host key of the host,
+  whoever may change hosts would choose where the password goes that opens
+  every server of the account.
+- **The Secret** `<host>-login` has the password or the private key
+  (`internal/hostlogin`). Its name is fixed, and its key `login` says which
+  login it is for (`LoginText`: kind, user, port, host key). `Load` gives
+  what is in it to no other login, so that a change of the host alone cannot
+  redirect it. The API writes the host first and the Secret right after it;
+  `Load` therefore reads one that is missing or for another login a second
+  time after 2 seconds.
+- **Two recorded host keys.** What a login of the host's own saw goes into
+  `status.inspection.loginHostKey`, never into `hostKey`: the account's
+  password goes to that one. A login of the account's that goes through
+  writes `hostKey` and clears the other.
+- **Passwords that it does not send.** The server may know the account's
+  password too. `Target.OtherPasswords` names those: with a login of the
+  host's own the account's, and in the look before an install that keeps the
+  data both. `inspect` then shows none of the server's words, and refuses an
+  answer that holds one of them. One that cannot be read ends the login
+  before it begins (`unknownPassword`), since nothing the server says could
+  be recorded.
+- **Which keys say what.** `HostKeys` are all the keys known of the
+  server's own system: the confirmed one, `loginHostKey` and `hostKey`. A
+  system that shows one of them is the server's own, and no rescue system.
+  `SeenHostKeys` are the two that a login saw. Only they may prove that a
+  system is *not* the server's own, or that it is the one to shut down: a
+  key that a person confirmed may be wrong.
+- **What removes it.** `finishSteps` removes the login in a write of its
+  own before it writes the end of an operation, when the action says that
+  the old system is gone (`actionEnds.systemGone`; of an install
+  `oldSystemGone`: the new system answered, or the disks may have been
+  written and nothing says that the old system runs: neither `OldSystem`,
+  nor a start from the disks before the installer was done). The archive
+  removes it in the same write, through the API; for a host that was
+  archived with kubectl, `tidyLogin` does. That runs only while no
+  operation is under way, so an operation keeps the login to its end. Its
+  port tells the old system: a last step that runs again without it would
+  take a server that runs for one that does not answer, and reset it. The
+  Secret goes after that, and only one that meshi made for this very host
+  (`hostlogin.Managed`: its labels, and the host's UID as owner).
+
 ### Inspection
 
 `inspect.Run(ctx, Target{Address, Port, User, Signer, KnownHostKey, Mode})`
 dials with `golang.org/x/crypto/ssh`, checks the host key (the first
 inspection records its SHA256 fingerprint in
-`status.inspection.hostKey`, for a host certificate the fingerprint of
+`status.inspection.hostKey`, or in `loginHostKey` with the host's own
+login, for a host certificate the fingerprint of
 the certificate's key, so a renewed certificate is the same server; a
 different key later is refused with an error saying so, never
 accepted), runs one POSIX shell script of read-only commands
@@ -709,8 +770,10 @@ what it mounted after its time ran out.
   and the condition `Acquired` are as without it. The reasons are
   meshi's words and those of ump's parser, which names a section and a
   line; nothing of the answer is in them. An answer of more than
-  `disks.MaxOutput` (1 MiB), one that holds the account's password (as
-  for the [hardware](security.md#ssh-inspection)), one that says it is
+  `disks.MaxOutput` (1 MiB), one that holds the password meshi logged in
+  with or another that the server may know (as for the
+  [hardware](security.md#ssh-inspection); in the rescue system the account's
+  and that of the host's own login), one that says it is
   from the other kind of system than meshi asked (`from`), and a look
   without root count as failed.
 - **Where it is kept** (`internal/controller/disks.go`). First the
@@ -828,10 +891,10 @@ meshi asks for acquisitions itself (`acquisitionQueue.admit` in
 (`notDue`): Waiting, or Failed with `failedAt` an hour ago
 (`AcquisitionRetry`), listed, on, with an IPv4 address and details read,
 neither archived, claimed, held nor in maintenance, no operation under
-way, the account not paused and with settings that can log in to that
-host. A host that is not admitted carries no request: its place in the
-queue is nowhere but in the order below, worked out from the hosts each
-time.
+way, the account not paused, and something to log in to that host with:
+its own login, or settings of the account. A host that is not admitted
+carries no request: its place in the queue is nowhere but in the order
+below, worked out from the hosts each time.
 
 - **The bounds.** At most `--max-automatic-operations-per-account` hosts
   of an account have a request of meshi's for a `Queued` action, and at
@@ -907,18 +970,19 @@ in that it was armed with. Hardware that leaves the checkpoint less than
 host keys when it arms it, and ump holds the login to them. Hetzner Cloud
 reports none; there the first key counts if the account's
 `passwordToNewHostKey` is on, and ump refuses the entry before the arm
-if it is off. A server that also shows the key in
-`status.inspection.hostKey` started from its disks, as it does when
+if it is off. A server that also shows a key known of its own system
+(`HostKeys`) started from its disks, as it does when
 somebody disarmed the rescue system before the reset: meshi asks for one
 key of each type before it trusts the first one (`notDisks`), and fails
 the step. The rescue system's key is in the checkpoint as long as the
-operation runs. `status.inspection.hostKey` is the key of the system on
-the disks and stays.
+operation runs. The keys in `status.inspection` are those of the system on
+the disks and stay.
 
 **Back to the disks.** `boot-back` finds out which system the server
 runs before it sends anything. It reads the host key the server shows,
-at the rescue system's port and at the account's, without logging in, and
-compares it with the rescue system's and the recorded one. The rescue
+at the rescue system's port and at that of the server's own system
+(`LoginPort`), without logging in, and compares it with the rescue
+system's and the known ones. The rescue
 system answers: it resets the server. The system on the disks answers,
 or nothing does 90 seconds after a reset the provider took: it is done.
 Nothing answers before it sent one: it resets the server 5 minutes after
@@ -1003,7 +1067,8 @@ account's key, the hashes of the resolved profile and of the decision,
 the decision's way and what it loses, ump's checkpoint, the hold before the operation, `boot-back`'s
 record and the provider's warnings; after a half-written install, that
 install's `usedBy` and `status.written` (disk identities and sizes, no
-contents). It never holds a survey or a
+contents); for an install that keeps the data, the SSH port and the host
+keys of the system that is shut down. It never holds a survey or a
 decision's text, nor a secret; of the new system's facts only the image
 version.
 
@@ -1068,10 +1133,14 @@ right before `run-installer` starts the installer, and its end with the
 operation. The history gets `Installed`, and the host's recorded host
 key becomes the new system's: of the keys ump's record lists, the one a
 login with x/crypto's default algorithms is shown, ECDSA before RSA
-before Ed25519 (`loginHostKey`); none where the record lists none. A host whose newest install succeeded with
-an administrator (`RunsInstalledSystem`) is logged in to as that user,
-on port 22, with the account's key only (`loginTarget`), and the rescue
-trip scans port 22 for its system.
+before Ed25519 (`loginHostKey` in `install_disks.go`); none where the
+record lists none. The key that the [host's own
+login](#a-hosts-own-login) saw is cleared, and the login itself goes. A
+host whose newest install succeeded with an administrator
+(`RunsInstalledSystem`) is logged in to as that user, on port 22, with the
+account's key only (`loginTarget`), and the rescue trip scans port 22 for
+its system. A login that somebody sets on such a host later goes before
+that.
 
 **Installable.** The API and the lists ask `osprofile.CheckInstall`:
 ump's `Installation.Check` with a stand-in provider, machine, hostname
@@ -1097,11 +1166,14 @@ gone for a while does not end the install; from the reset on, the 15
 minutes of the table count.
 
 **Down before the reset.** The volumes that stay are mounted while the
-old system runs. ump's `EnterProviderRescue` logs in as `RunningUser`,
-records that it is about to shut the system down, halts it and waits
-until it is down (`Waits.Shutdown`, 5 minutes) and nothing has answered
-for 2 minutes more (`Waits.Quiet`); only then the provider resets. `look`
-therefore must succeed: without a login that can halt the system the install ends
+old system runs. ump's `EnterProviderRescue` logs in as `RunningUser`
+(`LoginUser`, on `LoginPort`) with the account's key, also where the host
+has a login of its own: ump takes no password, and registers at the ISP
+every key that it logs in with. The look does the same. ump records that
+it is about to shut the system down, halts it and waits until it is down
+(`Waits.Shutdown`, 5 minutes) and nothing has answered for 2 minutes more
+(`Waits.Quiet`); only then the provider resets. `look` therefore must
+succeed: without a login that can halt the system the install ends
 there. The record notes when the shutdown went out (`shutAt`), and the
 cleanup follows it. A system that did not go down is not reset, and ump
 takes the shutdown back in its record; the message says that it may
@@ -1133,6 +1205,12 @@ gives one more time, and whose network goes first, may still be cut off,
 and nothing shows it. The two other ways, `erase` and `disks`, shut
 nothing down and do not wait for this.
 
+It also has to be the right port. `look` records the one that it logs in
+on (`LoginPort`), and the install goes by that to its end (`ownPort`):
+somebody may remove the host's login with kubectl meanwhile, or change the
+port in the account's settings, and a firewall may drop what comes to port
+22 while the old system still runs.
+
 **A server that somebody started meanwhile.** Once the reset into the
 rescue system went out, the way back is that of `acquire-rescue`, but the
 server may have been started from its disks since, with the volumes that
@@ -1149,7 +1227,9 @@ stay mounted. `boot-back` is more careful then (`rescueTrip.keep`):
   is not, and the system lets `root` in with the account's key, which the
   rescue systems were given. That login runs nothing. The recorded key of
   a server that was off before is no such key: nobody logged in to it
-  since, and its system may have another one by now.
+  since, and its system may have another one by now. Nor is one that
+  somebody confirmed for the host's own login and that no login saw
+  (`seenOwnKey`).
 - A server that answers for 5 minutes and proves nothing is left, and the
   message says that it runs a system meshi does not know. One look that
   fails at the old system's port, while another program answers on port
@@ -1196,8 +1276,9 @@ server's address could take the shutdown in its place, and the provider
 would then reset the server while it runs. ump therefore asks meshi about
 the host key before it sends the command (`RunningHostKey`,
 `checkRunning`). meshi takes the keys that it knows of this server
-(`knowServer`): the recorded one, that of the look a moment before, and
-those of the systems that an earlier install started there, which its
+(`knowServer`): the recorded ones (`SeenHostKeys`, not one that somebody
+only confirmed), that of the look a moment before, and those of the
+systems that an earlier install started there, which its
 `status.written.run` has. A server of which it knows none is refused, not
 trusted: that is one which was off at the look, and which nobody logged
 in to before, or a rescue system that never answered.
@@ -1306,7 +1387,8 @@ account controller share about an account's key. `Generate` makes an
 Ed25519 key in OpenSSH form with the comment `meshi:<namespace>/<name>`;
 `Describe` gives the public line and both fingerprints of any key;
 `Load` reads the Secret `sshKeyRef` names through the API reader,
-refuses one of meshi's own Secrets (`ispclient.CheckAccountSecret`),
+refuses one of meshi's own Secrets and that of a host's own login
+(`ispclient.CheckAccountSecret`),
 parses `ssh-privatekey` and returns the signer and its `Info` (public
 half, generated or not); `Problem` turns its errors into the fixed
 messages of `status.ssh.message`, which hold no key material.
@@ -1335,8 +1417,12 @@ holds.
 Described in [api.md](api.md). Runs in every replica (not leader
 elected), reads through the manager's cache, writes through the client.
 Archiving and restoring write a JSON patch with a `test` of
-`metadata.resourceVersion`, with strict field validation: the archive
-and the owner reference change in one write, or not at all.
+`metadata.resourceVersion`, with strict field validation: the archive,
+the owner reference and the end of the [host's own
+login](#a-hosts-own-login) are one write, or none.
+To a server the API connects only to read its host key for a login
+(`inspect.HostKey`), at the host's own address and four at once at most;
+the controllers do all else.
 Every request goes through [the request
 pipeline](#the-request-pipeline); every route names the permission it
 needs. Serves the UI's files with an SPA fallback and strict security

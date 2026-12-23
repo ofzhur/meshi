@@ -145,8 +145,8 @@ export function BulkActions({
   };
   const refreshAll = () => run(ACTION_LABEL.refresh, operate.allowed, operateNotes, (h) => act(h, 'refresh', false));
   // Accept is not offered here: it takes one host as it is, for a reason
-  // of its own. A host whose account has no SSH settings is refused, and
-  // the toast says so.
+  // of its own. A host with neither a login of its own nor SSH settings of
+  // its account is refused, and the toast says so.
   const acquireAll = () => run(ACTION_LABEL.acquire, operate.allowed, operateNotes, (h) => act(h, 'acquire', false));
   // A release is not offered here: it frees a host for what may erase its
   // disks, so each is decided on its own page. The answer to a hold is

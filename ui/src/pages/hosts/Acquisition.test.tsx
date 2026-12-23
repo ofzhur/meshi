@@ -89,7 +89,7 @@ describe('acquisition in the hosts list', () => {
     await user.click(acquire);
     // cloud-main has no SSH settings.
     expect(await screen.findByText('Acquire: 1 of 2 failed')).toBeInTheDocument();
-    expect(screen.getByText(/acquire needs inspection settings/)).toBeInTheDocument();
+    expect(screen.getByText(/acquire needs something to log in with: the account has no inspection settings/)).toBeInTheDocument();
     expect(mutations(state).map((r) => [r.path, r.body])).toEqual(
       expect.arrayContaining([
         ['/api/v1/hosts/default/robot-main-2345678/actions', { action: 'acquire' }],

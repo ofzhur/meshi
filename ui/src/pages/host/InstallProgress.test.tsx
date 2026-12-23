@@ -3,9 +3,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { screen, waitFor, within } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
-import type { DiskPlanRequest, HostDetail, HostInstall, Operation } from '../../api/types';
+import type { DiskPlanRequest, HostDetail, HostInstall, Operation, Permission, Session } from '../../api/types';
 import { START_ORDER_HELP } from '../../lib/install';
+import { newHostKeyLabel } from '../../lib/rescue';
 import { installEntry, looked } from '../../test/fixtures';
 import { createMockState, mutations, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { mockDecision, mockPlan, noteDisks } from '../../test/mockDisks';
@@ -78,6 +80,17 @@ async function openRobot(state: MockState, opts: Parameters<typeof renderApp>[0]
   await screen.findByRole('heading', { level: 1, name: 'worker-07' });
   return r;
 }
+
+/** A session that holds exactly these permissions in the namespace default. */
+const holding = (...permissions: Permission[]) =>
+  http.get('*/api/v1/session', () =>
+    HttpResponse.json<Session>({
+      principal: { name: 'token:op', kind: 'Token', method: 'token', mfa: false, authTime: null },
+      session: null,
+      permissions: { default: ['inventory.read', ...permissions] },
+      roles: [],
+    }),
+  );
 
 const groups = () =>
   within(screen.getByRole('list', { name: 'Where the installation is' }))
@@ -206,6 +219,20 @@ describe('how an installation ends', () => {
     const button = await within(screen.getByTestId('install-end')).findByRole('button', { name: 'Install again…' });
     await waitFor(() => expect(button).toBeDisabled());
     expect(screen.getByTestId('install-end-problem')).toHaveTextContent('The account is paused');
+  });
+
+  it.each([
+    ['who may write the account what to turn on', 'accounts.write', 'turn on'],
+    ['others that an admin can', 'hosts.update', 'an admin can turn on'],
+  ] as const)('tells %s where Hetzner Cloud reports no host key for its rescue system', async (_, permission, words) => {
+    const state = stateWith(ended('Failed', 'Nothing was written. worker-07 starts its old system again.'));
+    state.accounts.find((a) => a.name === 'robot-main')!.type = 'hetzner-cloud';
+    await openRobot(state, { overrides: [holding('hosts.operate', 'hosts.install', permission)] });
+    const button = await within(screen.getByTestId('install-end')).findByRole('button', { name: 'Install again…' });
+    await waitFor(() => expect(button).toBeDisabled());
+    expect(screen.getByTestId('install-end-problem')).toHaveTextContent(
+      `Hetzner Cloud reports no host key for its rescue system: ${words} "${newHostKeyLabel(false)}" in the account's SSH settings`,
+    );
   });
 
   it('offers no next step for a server the account does not list any more', async () => {

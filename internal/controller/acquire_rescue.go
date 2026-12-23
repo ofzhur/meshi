@@ -250,7 +250,7 @@ func bootBack(ctx context.Context, s *stepRun) stepOutcome {
 
 // acquired is the outcome of an acquire-rescue that went through: what an
 // acquire records of the same readings, and how the server was brought
-// back. The host key recorded of the server's own system stays: the rescue
+// back. The host keys recorded of the server's own system stay: the rescue
 // system has another, for that one boot.
 func (cp *rescueAcquisition) acquired(s *stepRun, back outcome) outcome {
 	facts := acquisitionFacts{hw: cp.Hardware, readings: *cp.Readings, expected: cp.Expected}
@@ -271,7 +271,7 @@ func (cp *rescueAcquisition) acquired(s *stepRun, back outcome) outcome {
 			if back.mutate != nil {
 				back.mutate(h)
 			}
-			in := login{hw: cp.Hardware, hostKey: recordedHostKey(h), summary: summary, at: cp.Hardware.CollectedAt.Time}
+			in := login{hw: cp.Hardware, summary: summary, at: cp.Hardware.CollectedAt.Time}
 			in.record(h)
 			if rec := acquisitionRecord(h); cp.Expected != nil && rec.Expected == nil {
 				rec.Expected = cp.Expected.DeepCopy()

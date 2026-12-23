@@ -121,10 +121,15 @@ type HostDetail struct {
 	// ReverseDNS are the reverse DNS entries of the host's public
 	// addresses (status.reverseDNS): the primary IPv4 first, then the
 	// other addresses that have one; [] before they were read.
-	ReverseDNS           []PTRRecord `json:"reverseDNS"`
-	Inspection           *Inspection `json:"inspection"`
-	AccountCapabilities  []string    `json:"accountCapabilities"`
-	InspectionConfigured bool        `json:"inspectionConfigured"`
+	ReverseDNS []PTRRecord `json:"reverseDNS"`
+	Inspection *Inspection `json:"inspection"`
+	// Login is the host's own login (spec.login); null when meshi logs in
+	// with the account's SSH settings.
+	Login               *HostLogin `json:"login"`
+	AccountCapabilities []string   `json:"accountCapabilities"`
+	// InspectionConfigured says whether meshi has something to log in to
+	// the server with: a login of the host's own, or the account's.
+	InspectionConfigured bool `json:"inspectionConfigured"`
 	// AcquisitionRecord is the record of the host's acquisitions; null
 	// before there is one.
 	AcquisitionRecord *AcquisitionRecord `json:"acquisitionRecord"`
@@ -481,6 +486,7 @@ func NewHostDetail(h *v1alpha1.MeshiHost, account *v1alpha1.MeshiAccount) HostDe
 		Host:                NewHost(h),
 		Details:             []DetailSection{},
 		ReverseDNS:          []PTRRecord{},
+		Login:               newHostLogin(h),
 		AccountCapabilities: []string{},
 		AcquisitionRecord:   newAcquisitionRecord(h.Status.Acquisition),
 		AccountExists:       account != nil,
@@ -498,11 +504,11 @@ func NewHostDetail(h *v1alpha1.MeshiHost, account *v1alpha1.MeshiAccount) HostDe
 		out.ReverseDNS = append(out.ReverseDNS, PTRRecord{Address: e.Address, Name: e.Name})
 	}
 	if in := h.Status.Inspection; in != nil {
-		out.Inspection = &Inspection{HostKey: in.HostKey, LastInspected: timePtr(in.LastInspected), LastError: in.LastError}
+		out.Inspection = &Inspection{HostKey: v1alpha1.KnownHostKey(h), LastInspected: timePtr(in.LastInspected), LastError: in.LastError}
 	}
 	if account != nil {
 		out.AccountCapabilities = append(out.AccountCapabilities, account.Status.Capabilities...)
-		out.InspectionConfigured = account.Spec.Inspection != nil
+		out.InspectionConfigured = v1alpha1.NoLogin(h, account) == ""
 	}
 	return out
 }

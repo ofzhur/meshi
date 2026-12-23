@@ -37,13 +37,18 @@ const (
 	LabelArch     = Domain + "/arch"
 	// LabelManagedBy (value ManagedByMeshi), with LabelAccount naming
 	// the account, marks a Secret meshi created for an account; it is
-	// owned by the account and goes with it.
+	// owned by the account and goes with it. With LabelHost instead, it
+	// marks the Secret of a host's own login.
 	LabelManagedBy = Domain + "/managed-by"
+	// LabelHost, with LabelManagedBy, names the host (LabelValue) that
+	// meshi made a Secret for: <host>-login, which is owned by the host and
+	// goes with it. It is a label of Secrets, not of hosts.
+	LabelHost = Domain + "/host"
 )
 
 // ManagedByMeshi is the value of LabelManagedBy on the Secrets meshi
 // creates for accounts (the API's <account>-credentials and
-// <account>-ssh).
+// <account>-ssh) and for hosts (<host>-login).
 const ManagedByMeshi = "meshi"
 
 // Annotations.
@@ -106,10 +111,12 @@ const (
 // Secret keys.
 const (
 	// SSHPrivateKey is the key of the private key in an inspection
-	// Secret, as in kubernetes.io/ssh-auth Secrets.
+	// Secret, as in kubernetes.io/ssh-auth Secrets, and in the Secret of a
+	// host's own login.
 	SSHPrivateKey = "ssh-privatekey"
 	// SSHPassword is the key of the login password in an inspection
-	// password Secret, as in Secrets of type kubernetes.io/basic-auth.
+	// password Secret, as in Secrets of type kubernetes.io/basic-auth, and
+	// in the Secret of a host's own login.
 	SSHPassword = "password"
 )
 
@@ -197,12 +204,17 @@ func HostName(account, serverID string) string {
 		sum := sha256.Sum256([]byte(serverID))
 		part = strings.Trim(part+"-"+hex.EncodeToString(sum[:])[:8], "-")
 	}
-	name := account + "-" + part
-	if len(name) > validation.DNS1123SubdomainMaxLength {
-		sum := sha256.Sum256([]byte(name))
-		name = strings.TrimRight(name[:validation.DNS1123SubdomainMaxLength-9], "-.") + "-" + hex.EncodeToString(sum[:])[:8]
+	return cutName(account + "-" + part)
+}
+
+// cutName is an object's name; one that is longer than Kubernetes takes is
+// cut and ends in 8 hexadecimal digits of its hash.
+func cutName(name string) string {
+	if len(name) <= validation.DNS1123SubdomainMaxLength {
+		return name
 	}
-	return name
+	sum := sha256.Sum256([]byte(name))
+	return strings.TrimRight(name[:validation.DNS1123SubdomainMaxLength-9], "-.") + "-" + hex.EncodeToString(sum[:])[:8]
 }
 
 // LabelValue makes a label value of s: characters a label value may not

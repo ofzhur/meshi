@@ -195,7 +195,7 @@ test('a reverse DNS entry is set, shown and removed', async ({ page }) => {
 });
 
 test('an acquisition through the rescue system asks for the typed name', async ({ page, request }) => {
-  // It is not asked for: nothing answers SSH at the dev server's hosts.
+  // It is not asked for: nothing answers SSH at the hosts of robot-demo.
   const host = { namespace: 'default', name: 'robot-demo-2345603' };
   const account = '/api/v1/accounts/default/robot-demo';
   const headers = { Authorization: `Bearer ${ADMIN_TOKEN}` };
@@ -229,7 +229,7 @@ test('an acquisition through the rescue system asks for the typed name', async (
 });
 
 test('an install asks about the disks, then the system, and the typed name on its last page', async ({ page, request }) => {
-  // It is not confirmed: nothing answers SSH at the dev server's hosts.
+  // It is not confirmed: nothing answers SSH at the hosts of robot-demo.
   // hel-ci-01 has an old system only, and nobody decided about it.
   const host = { namespace: 'default', name: 'robot-demo-2345605' };
   const account = '/api/v1/accounts/default/robot-demo';
@@ -362,7 +362,7 @@ test('a server left alone is Held: neither archived nor deleted, and only Releas
 
 test('a server with an installed system is Held: its installs, the reverse DNS offer, and Release…', async ({ page }) => {
   // The dev server records an install on fsn-arm-01 that went through:
-  // the fakes take no SSH logins, so none of its own gets that far.
+  // no server of its starts a rescue system, so none of its own gets that far.
   await openHost(page, { namespace: 'default', name: 'robot-demo-2345607' });
   await expect(page.getByTestId('phase-badge')).toHaveText('Held');
   const banner = page.getByTestId('held-banner');

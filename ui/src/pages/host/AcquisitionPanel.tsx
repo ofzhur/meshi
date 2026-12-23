@@ -2,7 +2,7 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { BadgeCheck, ShieldCheck } from 'lucide-react';
+import { BadgeCheck, KeyRound, ShieldCheck } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { errorMessage } from '../../api/client';
 import { useHostAction } from '../../api/queries';
@@ -24,8 +24,10 @@ import {
 } from '../../lib/acquisition';
 import { formatMemory, summarizeDisks } from '../../lib/format';
 import { hostTitle } from '../../lib/host';
+import { LOGIN_HELP, LOGIN_MISSING, loginProblem } from '../../lib/login';
 import { ACTION_HELP, ACTION_LABEL, isOperationActive } from '../../lib/status';
 import { AcceptDialog } from './AcceptDialog';
+import { LoginDialog } from './LoginDialog';
 
 /** What each state means for the host, and what helps. */
 const STATE_HELP: Record<AcquisitionState, string> = {
@@ -53,9 +55,9 @@ const RESULT_LABEL: Record<AcquisitionRecord['result'], string> = {
 
 /**
  * Where a host's acquisition is, what the last one found, and for those
- * who may ask for them Acquire and Accept…: canOperate is hosts.operate
- * in the host's namespace, canUpdate hosts.update, which accept needs
- * too.
+ * who may ask for them Acquire, Enter login… and Accept…: canOperate is
+ * hosts.operate in the host's namespace, canUpdate hosts.update, which a
+ * login needs, and accept needs too.
  */
 export function AcquisitionPanel({ host, canOperate, canUpdate }: { host: HostDetail; canOperate: boolean; canUpdate: boolean }) {
   const { state, message } = host.acquisition;
@@ -207,16 +209,25 @@ function Table({ label, head, children }: { label: string; head: string[]; child
   );
 }
 
-/** Acquire and Accept…, and what an acquire may do to a host that is Available. */
+/**
+ * Acquire, the server's own login for a host that meshi could not log in
+ * to yet, and Accept…, and what an acquire may do to a host that is
+ * Available.
+ */
 function AcquisitionActions({ host, canOperate, canUpdate }: { host: HostDetail; canOperate: boolean; canUpdate: boolean }) {
   const toast = useToast();
   const acquire = useHostAction();
   const [accepting, setAccepting] = useState(false);
+  const [entering, setEntering] = useState(false);
   const { state } = host.acquisition;
   const archived = host.phase === 'Archived';
   const canAcquire = canOperate && !archived && host.inspectionConfigured;
   const canAccept = canOperate && canUpdate && !archived && isAcceptable(state);
-  if (!canAcquire && !canAccept && !accepting) return null;
+  const canLogin = canUpdate && !archived && (state === 'waiting' || state === 'failed');
+  const loginReason = canLogin ? loginProblem(host) : null;
+  // A dialog stays, whatever becomes of the host's acquisition meanwhile:
+  // somebody types in it.
+  if (!canAcquire && !canAccept && !canLogin && !accepting && !entering) return null;
   const busyReason = isOperationActive(host.lastOperation?.state) ? 'An operation is running on this host' : undefined;
   const mayRuleOut = canAcquire && mayBeRuledOut(state);
   return (
@@ -242,6 +253,17 @@ function AcquisitionActions({ host, canOperate, canUpdate }: { host: HostDetail;
             {ACTION_LABEL.acquire}
           </Button>
         )}
+        {canLogin && (
+          <Button
+            size="sm"
+            icon={<KeyRound className="size-3.5" />}
+            disabled={loginReason !== null}
+            title={loginReason ?? LOGIN_HELP}
+            onClick={() => setEntering(true)}
+          >
+            Enter login…
+          </Button>
+        )}
         {canAccept && (
           <Button
             size="sm"
@@ -254,6 +276,7 @@ function AcquisitionActions({ host, canOperate, canUpdate }: { host: HostDetail;
           </Button>
         )}
       </div>
+      {loginReason === LOGIN_MISSING && <p className="mt-2 text-xs text-muted">{loginReason}.</p>}
       {mayRuleOut && (
         <p className="mt-2 text-xs text-muted" data-testid="acquire-warning">
           An acquisition that finds something wrong takes the host out: it is {ACQUISITION_LABEL.ruledOut}, and does not become
@@ -261,6 +284,7 @@ function AcquisitionActions({ host, canOperate, canUpdate }: { host: HostDetail;
         </p>
       )}
       {accepting && <AcceptDialog host={host} onClose={() => setAccepting(false)} />}
+      {entering && <LoginDialog host={host} canOperate={canOperate} onClose={() => setEntering(false)} />}
     </div>
   );
 }

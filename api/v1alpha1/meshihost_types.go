@@ -112,6 +112,12 @@ type MeshiHostSpec struct {
 	// +optional
 	Hold *HostHold `json:"hold,omitempty"`
 
+	// Login, when set, is how meshi logs in to the server's own system,
+	// instead of the account's SSH settings. A person sets it; its password
+	// or private key is in the Secret <host>-login.
+	// +optional
+	Login *HostLogin `json:"login,omitempty"`
+
 	// ConsumerRef is the object that claimed the host for a cluster (a
 	// MeshiMachine). Set and cleared by the provisioning controller.
 	// +optional
@@ -717,6 +723,11 @@ type InspectionStatus struct {
 	// later inspections refuse another key.
 	// +optional
 	HostKey string `json:"hostKey,omitempty"`
+	// LoginHostKey is the SHA256 fingerprint of the SSH host key that the
+	// host's own login (spec.login) saw last. The account's password never
+	// goes to it: that needs HostKey.
+	// +optional
+	LoginHostKey string `json:"loginHostKey,omitempty"`
 	// LastInspected is when an inspection last went through.
 	// +optional
 	LastInspected *metav1.Time `json:"lastInspected,omitempty"`

@@ -42,7 +42,8 @@ The fields that answer most questions:
 | MeshiHost | `spec.hold` | who left the server alone, since when and why |
 | MeshiHost | `status.history` | the host's last 100 events: phase changes, missing and listed again, operations, archived and restored |
 | MeshiHost | `status.lastOperation` | the last operation: action, state, message, who, when |
-| MeshiHost | `status.inspection` | the recorded host key, the last inspection, its error |
+| MeshiHost | `status.inspection` | the recorded host key, the one that the server's own login saw, the last inspection, its error |
+| MeshiHost | `spec.login` | the [login of the server's own](hosts.md#a-server-with-a-login-of-its-own), where it has one: user, port, kind and host key |
 | MeshiHost | `status.conditions` `Listed`, `Described`, `Inspected` | whether the last listing had the server, whether its details and its inspection went through |
 | MeshiHost | `status.conditions` `Acquired` and `status.acquisition` | why the host is or is not `Available` on an account with acquisition on, and what its last acquisition checked |
 | MeshiHost | `status.disks` | what is on the server's disks, in a sentence, when meshi looked, and why the last look failed (`reason`) |
@@ -137,7 +138,7 @@ growing delay. The condition's reason and message say what is wrong:
 | `InvalidSecret` | `... the credentials secret default/robot-main-credentials: url must be an http or https URL (e.g. https://proxy.example:8443)`, or `url has no host`, `url is no valid URL` | The Secret's `url` is not an absolute `http` or `https` URL with a host (the message leaves the value out). | Correct `url` ([the url key](accounts.md#the-url-key)), or remove it to use Hetzner's API. |
 | `AuthenticationFailed` | `the provider refused the credentials of secret robot-main-credentials: hetzner-robot: authentication failed ...` | The ISP answered the last listing with HTTP 401; `Synced` is `False` with the same reason. | See [bad credentials](#bad-credentials-http-401). |
 | `SecretUnreadable` | `account default/robot-main: reading the credentials secret default/robot-main-credentials: secrets "robot-main-credentials" is forbidden: ...` | meshi's ServiceAccount may not read Secrets in this namespace. | Grant meshi's rights in the namespace, or move the account into a namespace meshi serves ([security](security.md#restricting-meshi-to-namespaces)). |
-| `SecretNotAllowed` | `account default/robot-main: the credentials secret default/meshi-auth-keyring: it is a Secret meshi writes for itself (label meshi.zhurko.de/system-secret); an account cannot use it` | `credentialsRef` names one of meshi's own Secrets (its keyring, sign-in Secrets, ...). meshi does not read it. The host condition `Inspected` says the same of an `inspection.sshKeyRef` or `inspection.passwordRef` that names one, and refuses (`the inspection password secret default/robot-main-credentials holds the ISP credentials of account robot-main; meshi does not send ISP credentials over SSH`) an `inspection.passwordRef` that names a Secret an account of the namespace uses as its credentials. | Point the account at a Secret of its own ([system labels](reference.md#labels-and-annotations-of-meshis-own-secrets)); for the SSH password, a Secret that holds only that password ([SSH password Secret](reference.md#ssh-password-secret)). |
+| `SecretNotAllowed` | `account default/robot-main: the credentials secret default/meshi-auth-keyring: it is a Secret meshi writes for itself (label meshi.zhurko.de/system-secret); an account cannot use it` | `credentialsRef` names one of meshi's own Secrets (its keyring, sign-in Secrets, ...). meshi does not use it. The same goes for one that meshi made for a host's own login: `it is the Secret of a host's own login (label meshi.zhurko.de/host); an account cannot use it`. The host condition `Inspected` says the same of an `inspection.sshKeyRef` or `inspection.passwordRef` that names one, and refuses (`the inspection password secret default/robot-main-credentials holds the ISP credentials of account robot-main; meshi does not send ISP credentials over SSH`) an `inspection.passwordRef` that names a Secret an account of the namespace uses as its credentials. | Point the account at a Secret of its own ([system labels](reference.md#labels-and-annotations-of-meshis-own-secrets)); for the SSH password, a Secret that holds only that password ([SSH password Secret](reference.md#ssh-password-secret)). |
 | `UnsupportedType` | `account default/robot-main: provider type "ovh" is not supported (supported: hetzner-robot, hetzner-cloud)` | The account's type is not one this meshi takes. The CRD refuses unknown types when an account is created, so this happens when the installed CRDs are newer than the running meshi (CRDs upgraded, meshi not, or a downgrade). | Run a meshi as new as its CRDs. |
 | `BuildFailed` | `account default/robot-main: building the hetzner-robot provider: ...` | ump could not build a client from the Secret's settings. | Correct the value the message names. |
 
@@ -325,16 +326,18 @@ message say what it waits for, or what went wrong
 | `Acquired` says | Cause | Fix |
 |---|---|---|
 | `Waiting`, `meshi logs in to it by itself, at most 2 hosts of the account at a time` | Nothing is in the way: the host is in the queue. Every sync asks for the next ones, and so does the end of each acquisition. | Wait. Ask for `acquire` to have the host at once. If no host of the account is `InProgress` for longer than a `syncInterval`: the account is paused, meshi's leader is not running, or the hosts of many accounts wait (the accounts take turns, and one fewer than `--max-concurrent-operations` run over all of them). |
-| `Waiting`, `the account has no SSH settings: give it a key or a password, or accept the host` | meshi has nothing to log in with. | [Set up SSH inspection](accounts.md#ssh-inspection); or [accept](hosts.md#accepting-a-host) the hosts, or turn the account's acquisition off. |
+| `Waiting`, `the account has no SSH settings: give it a key or a password, enter this server's own login, or accept the host` | meshi has nothing to log in with. | [Set up SSH inspection](accounts.md#ssh-inspection); or give the server [a login of its own](hosts.md#a-server-with-a-login-of-its-own); or [accept](hosts.md#accepting-a-host) the hosts, or turn the account's acquisition off. |
+| `Waiting`, `the host's login uses the account's key, and the account has none` | The server has a login of its own that takes the account's key, and somebody removed that key. | Give the account a key, or [set the login](hosts.md#a-server-with-a-login-of-its-own) again with a password or a private key. |
 | `Waiting`, `the server's details are not read yet` | The first refresh is under way. | See the table above. |
 | `Waiting`, `the server is off: meshi acquires it once it is on` | The provider says the server is off. meshi switches nothing on by itself. | Switch it on; the sync that sees it on asks for the acquisition. |
 | `Waiting`, `the power is unknown: ask for acquire` | The provider does not say whether the server is on, so meshi does not try by itself. | Ask for `acquire`: it logs in whatever the power says. |
 | `Waiting`, `no IPv4 address: accept the host` | meshi logs in at the IPv4 address only. | [Accept the host](hosts.md#accepting-a-host). |
-| `Waiting`, `a password goes only to a recorded host key: ...` | The account has a password only, and no login has recorded the server's host key yet. | Give the account a key, or set `inspection.passwordToNewHostKey: true`, knowing the risk ([host keys and passwords](security.md#ssh-inspection)). |
+| `Waiting`, `a password goes only to a recorded host key: ...` | The account has a password only, and no login has recorded the server's host key yet. | Give the account a key; or enter the password as [a login of the server's own](hosts.md#a-server-with-a-login-of-its-own), where you confirm the host key; or set `inspection.passwordToNewHostKey: true`, knowing the risk ([host keys and passwords](security.md#ssh-inspection)). |
 | `Waiting`, `the server is left alone, as it is in use: it waits until it is released` | Somebody [left the server alone](hosts.md#held-hosts-and-release) (`spec.hold`), so meshi does not log in to it by itself. Its phase is `Held`, not `Pending`. | Nothing, as long as it is in use. Ask for `acquire` if you want its checks all the same: it only reads. |
 | `Waiting`, the host is claimed, in maintenance, archived, or the account does not list it | Such a host is not `Pending`; it keeps its place and is acquired once it is released, out of maintenance, restored or listed again. | Nothing. |
 | `InProgress` | An acquisition runs. | Wait: it takes a little over 4 minutes at most, one through the rescue system some minutes, and at most half an hour before it cleans up; when it has to ask the provider for the hardware and hits the rate limit, it waits 5 minutes first (the host's `lastOperation` says so). |
-| `Failed`, `the server does not hold the account's key SHA256:...: add the account's public key ...` | The server refused the key: it is not in the `authorized_keys` of the user the message names. A server that was ordered before the account's key existed does not have it. | Add the public key (the account's card, `status.ssh.publicKey`) to the server, then ask for `acquire`; or acquire the host [through the rescue system](hosts.md#acquiring-through-the-rescue-system), which restarts the server. |
+| `Failed`, `the server does not hold the account's key SHA256:...: add the account's public key ...` | The server refused the key: it is not in the `authorized_keys` of the user the message names. A server that was ordered before the account's key existed does not have it. | Add the public key (the account's card, `status.ssh.publicKey`) to the server, then ask for `acquire`; or, where you have a user and a password for the server, give it [a login of its own](hosts.md#a-server-with-a-login-of-its-own); or acquire the host [through the rescue system](hosts.md#acquiring-through-the-rescue-system), which restarts the server. |
+| `Failed`, `the server does not take the private key of this host's login for root: set the login again` | The server refused the private key of its own login. | [The login of one server does not work](#the-login-of-one-server-does-not-work). |
 | `Failed`, another message | The login or the script failed, as an [inspection](#the-inspection-fails) can. | Fix the cause, then ask for `acquire`; meshi tries again by itself after an hour. A server without a system, or with one nobody can log in to: [acquire it through the rescue system](hosts.md#acquiring-through-the-rescue-system). |
 | `Failed`, `reading the hardware of server ... from the provider failed: ...` | The login went through, and the provider did not answer what hardware the server has. | Ask for `refresh`, then for `acquire`. |
 | `RuledOut` | A check failed: a disk that fails its health check, fewer disks or less memory than the provider names. | Have the server put right, then ask for `acquire`; or accept the host with the reason why it is fine. A hardware RAID controller that shows its drives as one disk is such a reason. |
@@ -342,7 +345,10 @@ message say what it waits for, or what went wrong
 
 After the account's SSH settings change, the hosts that wait are asked
 for with the sync the change starts; those that failed within the hour
-wait for the hour to pass, or for your `acquire`.
+wait for the hour to pass, or for your `acquire`. After you gave a server
+a login of its own, the UI asks for the acquisition at once. With the API
+or kubectl, ask for `acquire` yourself, or wait for the account's next
+sync.
 
 ### A host stays Pending: there is something on its disks
 
@@ -412,8 +418,9 @@ Put it right by hand, in this order:
    switch it off instead (**⋮ → Power off (hard)…**). The rescue system
    runs in memory, and meshi wrote nothing on the disks.
 4. **See that it is back.** The server answers with its own SSH host key,
-   the one in the host's `status.inspection.hostKey` where meshi recorded
-   one; the rescue system has another. A server without a system answers
+   the one in the host's `status.inspection` (`hostKey`, or `loginHostKey`
+   for a login of the server's own) where meshi recorded one; the rescue
+   system has another. A server without a system answers
    nothing any more.
 
 Then ask for the acquisition again if it is still needed. The account's
@@ -606,10 +613,10 @@ no interval makes a whole listing fit, and some hosts keep showing
 | `409` `conflict` on a cancel, `is running and runs to its end` | An operation of one step that runs cannot be stopped. | Wait for it; `lastOperation` shows how it went. |
 | `404` `not_found` on a cancel, `has no operation request <id>` | The operation ended meanwhile, or the ID is not the one in the host's annotation. | Read the host again; cancel the request it shows. |
 | `409` `conflict`, the account `is not there; nothing can run its operations` | The host's account does not exist (a host created by hand, or one whose account is being deleted). | Delete the host. |
-| `422` `invalid` for `inspect` or `acquire` | The account has no inspection settings. | [Set up SSH inspection](accounts.md#ssh-inspection). |
+| `422` `invalid` for `inspect` or `acquire`, `... needs something to log in with: ...` | The account has no inspection settings, and the host has no login of its own; or the host's login uses the account's key, and the account has none. | [Set up SSH inspection](accounts.md#ssh-inspection), or give the server [a login of its own](hosts.md#a-server-with-a-login-of-its-own). |
 | `422` `invalid`, `confirm: type the host's name to confirm (...)` | An `acquire-rescue` or an `install` without the host's name, or with another one. | Send the host's object name as `confirm` ([acquiring through the rescue system](hosts.md#acquiring-through-the-rescue-system)). |
 | `422` `invalid`, `acquire-rescue needs the account's SSH key: ...`, or `install needs the account's SSH key: ...` | The account has no SSH key, or a password only. The rescue system is armed with a key. | Give the account a key; meshi can [make one](accounts.md#1-generate-a-key). It need not be on the server. |
-| `422` `invalid`, `Hetzner Cloud reports no host key for its rescue system: ...` | meshi cannot check that it talks to the rescue system of that server, and the account does not say that the first key counts. | Set `inspection.passwordToNewHostKey: true`, knowing the risk ([security](security.md#ssh-inspection)); no password goes there. |
+| `422` `invalid`, `Hetzner Cloud reports no host key for its rescue system: turn on "Trust a rescue system's first host key" in the account's SSH settings (...)`; for an account with a password, `turn on "Send the password to a new host key"` | meshi cannot check that it talks to the rescue system of that server, and the account does not say that the first key counts. | Turn the checkbox on, knowing the risk ([security](security.md#ssh-inspection)): the host's **⋮** menu leads to it, for those who may write the account ([the UI](ui.md#editing-an-account)). Without the UI, set `inspection.passwordToNewHostKey: true`. No password goes to the rescue system; an account that has one then also sends it to a new server's first host key. |
 | `422` `invalid`, `acquire-rescue needs an IPv4 address ...` | meshi reaches the rescue system at the IPv4 address only. | [Accept the host](hosts.md#accepting-a-host). |
 | `409` `conflict` for `acquire-rescue` or `install`, `does not list the server of ...` | The host is `Missing`. | [Hosts are Missing](#hosts-are-missing). |
 | `409` `conflict` for `acquire-rescue`, `the disks of ... may be half-written by an install, and acquire-rescue would start the server from them: install again, or release it first` | The host is held for an install that failed once its installer may have written. `acquire-rescue` ends by starting the server from its disks. `force` does not change that. | [Install again](hosts.md#installing-again), or [release the host](hosts.md#releasing-a-host) once the server may start from what is on its disks. |
@@ -693,6 +700,7 @@ To withdraw a request that has not run yet, see
 | `the operation did not finish within 10m0s` | An operation of one step took longer than 10 minutes (an ISP that did not answer, an action that never completed). | Check the server at the ISP, then retry. |
 | An inspection error | See [inspections](#inspections). | |
 | `the server does not hold the account's key SHA256:...` | An `acquire` with a key the server refused. | [Hosts stay Pending](#hosts-stay-pending). |
+| `the server does not take the private key of this host's login ...`, `the Secret ...-login ...` | A login of the server's own that does not work. | [The login of one server does not work](#the-login-of-one-server-does-not-work). |
 | `the host needs no accept: ...` | An `accept` by annotation on a host that does not wait for an acquisition. | Nothing. |
 | `... of acquire-rescue failed: ...` | An acquisition through the rescue system failed. | The table below. |
 | `... of install failed: ...` | An install failed. | [An install failed](#an-install-failed). |
@@ -765,7 +773,7 @@ decision stays.
 | `... has data, and nobody decided what happens to it`, `... decided something else about ...`, `the decision about the disks of ... was taken back: nothing was written` | The decision changed, was taken back or ran out between the request and the first write, or a server that looked empty does not any more. | Look at the server, decide, and ask again with the new decision's hash. |
 | `the installer in ump's storage is too old for this: ...` | The storage (`--ump-storage`) has an installer older than this meshi's ump, or no `install/capabilities.json`; an install that [keeps the data](hosts.md#keeping-the-data) needs the one of ump v0.12.0, and the message says that `keep-plan` is missing. Nothing was changed. | Publish ump's installer of the version the message names in your storage, or use ump's own. |
 | `... did not shut down. Nothing was written, and it was not reset. ...`, `... lets nobody in, so it cannot be shut down cleanly: ...`, `... could not be shut down: ...` | The install was to keep the data, and the server could not be shut down first. | [The server did not shut down](#the-server-did-not-shut-down). |
-| `Nothing was written and ... was not restarted. Its disks could not be looked at before the shutdown: ...` | The install was to keep the data, and the look at the running system failed. | Mend what the message says ([not looked at](#not-looked-at)), then ask again. |
+| `Nothing was written and ... was not restarted. Its disks could not be looked at before the shutdown: ...` | The install was to keep the data, and the look at the running system failed. With `... could not be read, so meshi could not tell whether the server's answer holds it`, meshi did not log in: the Secret with the account's password, or with that of the [server's own login](hosts.md#a-server-with-a-login-of-its-own), is gone or cannot be used. | Mend what the message says ([not looked at](#not-looked-at); for a Secret, correct the account's, or set the server's login again), then ask again. |
 | `ump's storage could not be read 3 times: ...` | meshi could not reach the storage. Nothing was changed. | Check meshi's way to the storage ([the published profiles do not show](#the-published-profiles-do-not-show)), then ask again. |
 | `the storage's entry script does not prove its rescue system: publish ump's scripts of v0.11 or newer` | The storage's script that starts ump's rescue system is older than this meshi needs. Nothing was written; the server starts its old system again. | Publish ump's scripts of v0.11 or newer in your storage. |
 | `... has no runner for the installer (ump-install-run) ...; meshi loads the rescue image of --ump-rescue-version (...)` | The rescue image that `--ump-rescue-version` names cannot run the installer detached. Nothing was written. | Set `ump.rescueVersion` (`--ump-rescue-version`) to an image whose manifest lists `install-run`, or leave it empty for the one this meshi was built with. |
@@ -831,7 +839,7 @@ written, and the hold goes.
 | `ax41-05 did not shut down. Nothing was written, and it was not reset. Stop what hangs there, or look through the rescue system` | The system took longer than 5 minutes to go down. Log in and see what hangs: `systemctl list-jobs`, or a database that writes its memory out. Stop it, then install again. |
 | the same, with `its system took the shutdown and may still go down: once nothing has answered there for 2 minutes, reset it` | The system still shuts down and lets nobody in any more. Wait for it, or look at the provider's console. Once nothing has answered for 2 minutes, [start it again](#start-a-halted-server). |
 | `... may be half-written: install again, or release; its system took the shutdown and may still go down: switch it off at its provider only once nothing has answered there for 2 minutes, then install again` | The same for an install after one that failed while it wrote, and where such an install was cancelled during the shutdown. The volumes that stay are mounted until the system is down. Wait for the 2 minutes, or until the provider's console shows that the system is halted; then switch the server off (`power-off-hard`), and do not `reset` it: that would start what may be half-written. |
-| `ax41-05 lets nobody in, so it cannot be shut down cleanly: ...` or `ax41-05 could not be shut down: its system does not let ... in to do it ...` | meshi has to log in as `root`, or as a user whose `sudo` asks for no password, with the account's key. Let it in ([SSH inspection](accounts.md#ssh-inspection)). Or shut the server down yourself, then switch it off (`power-off-hard`), and ask again: a server that is off needs no shutdown. |
+| `ax41-05 lets nobody in, so it cannot be shut down cleanly: meshi shuts it down with the account's key only. Put that key on the server, look through the rescue system, or choose another way`, or `ax41-05 could not be shut down: its system does not let ... in to do it ...` | meshi has to log in as `root`, or as a user whose `sudo` asks for no password, with the account's key. Let it in ([SSH inspection](accounts.md#ssh-inspection)). The password or private key of a [login of the server's own](hosts.md#a-server-with-a-login-of-its-own) does not do here: meshi takes only the user and the port from it. Or shut the server down yourself, then switch it off (`power-off-hard`), and ask again: a server that is off needs no shutdown. |
 | `ax41-05 could not be shut down: what answers there is not known as its system (host key ...: the server's is another one). ...` | Another host key answers at the server's address than meshi recorded, or than an earlier install left there: another machine, the provider's rescue system, or a system somebody installed since. Look at what runs there. Where it is the server's own system, `inspect` it ([the host key changed](#the-host-key-changed)), then install again. Where it is a rescue system, `reset` the server, or switch it off. |
 | the same with `meshi knows no host key of the server` | The server was off when the install looked at it, somebody switched it on since, and meshi never logged in to it. `inspect` it while it runs, or switch it off, then install again. |
 | `ax41-05 does not answer any more, and nothing says that its system took the command to shut down. ...; the server may be shut down: look at it at its provider, and reset it there if nothing runs` | meshi was restarted while the server shut down, or lost the connection, and came back once nothing answered. The server is most likely down, but it may also be out of reach with its volumes in use. Look at the provider's console. Where nothing runs, [start it again](#start-a-halted-server), then install again. |
@@ -932,11 +940,14 @@ its `Inspected` condition and `status.lastOperation`.
 
 ### The host key changed
 
+For a server without a [login of its
+own](hosts.md#a-server-with-a-login-of-its-own), the message is:
+
 ```
 inspecting 203.0.113.11:22: the SSH host key differs from the recorded one:
 the server answers with SHA256:Xb9..., the first inspection recorded SHA256:4fQ...;
 refusing to log in (if the server was reinstalled, make meshi forget the recorded key:
-with meshi host forget-key, or on Kubernetes by clearing status.inspection.hostKey of its MeshiHost)
+with meshi host forget-key, or on Kubernetes by clearing hostKey and loginHostKey in status.inspection of its MeshiHost)
 ```
 
 The server presents another SSH host key than at its first
@@ -955,8 +966,8 @@ When you trust the new key, delete the recorded fingerprint, the only
 supported way to reset it, and inspect again. On Kubernetes:
 
 ```console
-$ kubectl -n default patch mhost robot-main-2345678 --subresource=status --type=json \
-    -p '[{"op": "remove", "path": "/status/inspection/hostKey"}]'
+$ kubectl -n default patch mhost robot-main-2345678 --subresource=status --type=merge \
+    -p '{"status": {"inspection": {"hostKey": null, "loginHostKey": null}}}'
 $ curl -sS -X POST http://localhost:8080/api/v1/hosts/default/robot-main-2345678/actions \
     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
     -d '{"action": "inspect"}'
@@ -973,6 +984,17 @@ $ meshi host forget-key default/robot-main-2345678
 It refuses while an operation runs on the server, which may log in with
 that key. The next inspection records the key it finds.
 
+**A server with a login of its own** says instead that `this host's login
+was set for SHA256:4fQ...`. That key is the one somebody confirmed. Check
+the new key in the same way, then [set the login
+again](hosts.md#a-server-with-a-login-of-its-own): the dialog shows both
+keys and asks whether the server was reinstalled. A new system often has a
+new password too. `meshi host forget-key` does not help there, and says so:
+`the login of default/robot-main-2345678 names its host key: set the login
+again with the new key, or remove it`. If nobody confirmed a key for the
+login, the message is the first one, and the commands above are right: the
+key is in `status.inspection.loginHostKey` then, and they clear both.
+
 For a server that presents an SSH host certificate, meshi records the
 fingerprint of the certificate's key, so renewing the certificate
 causes no mismatch. A host whose certificate fingerprint an earlier
@@ -986,20 +1008,22 @@ key and clear the recorded one once.
 | `connecting: dial tcp 203.0.113.11:22: connect: connection refused` | Nothing listens on the port: SSH on another port, or the server is in a rescue system or off. | Set `inspection.port`; check the server; [a host left in the rescue system](#a-host-left-in-the-rescue-system). |
 | `connecting: dial tcp 203.0.113.11:22: i/o timeout` | A firewall drops the connection (the Robot firewall, a Cloud Firewall, the server's own), or the server is off. | Allow SSH from the cluster's egress addresses. |
 | `logging in as meshi-inspect: the server refused the key` (reason `LoginRefused`) | The server does not accept the key for that user: the public key is not in the user's `authorized_keys`, the user is another one, or a `from=` restriction does not match the address meshi comes from (behind NAT, the NAT's address). | Authorize the key for the user `inspection.user` names ([setup](accounts.md#2-authorize-it-on-the-servers)); check the server's `sshd` log for the reason. |
-| `the server refused the password`, or `the server refused the key and the password` (reason `LoginRefused`) | The password in the account's password Secret is not the user's, or the user may not log in with a password: for `root`, OpenSSH's default `PermitRootLogin prohibit-password` refuses every password. meshi tried the key first where there is one. | Correct the password ([a password instead of a key](accounts.md#a-password-instead-of-a-key-or-as-well)), or allow password logins for the user. The automatic inspection tries again only after an hour; inspect on request once it is fixed. |
+| `the server refused the password`, or `the server refused the key and the password` (reason `LoginRefused`) | The password in the account's password Secret, or that of the server's own login, is not the user's, or the user may not log in with a password: for `root`, OpenSSH's default `PermitRootLogin prohibit-password` refuses every password. meshi tried the key first where there is one. | Correct the password ([the account's](accounts.md#a-password-instead-of-a-key-or-as-well), or [the server's own login](hosts.md#a-server-with-a-login-of-its-own)), or allow password logins for the user. The automatic inspection tries again only after an hour; inspect on request once it is fixed. |
 | `the server took none of meshi's ways to log in (it offers publickey); it takes no password logins` | The account has a password only, and the server takes keys only (`PasswordAuthentication no` and `KbdInteractiveAuthentication no`). `it takes no key logins` is the other way round. | Give the account a key, or let the server take passwords. |
-| `the server asks for more than the password (a second factor), which meshi does not answer` (reason `LoginRefused`) | The server asks a second question after the password (an OTP, say). meshi answers the password once and nothing more. The password may well be right: the server did not say. | Let meshi's user log in with the password alone, or give the account a key. Do not replace the password for this. |
-| `a password goes only to a recorded host key, and meshi has recorded none for this server` (reason `HostKeyUnknown`) | The account has a password only, and no inspection has recorded the server's host key yet, or it was cleared after a reinstall. meshi did not connect: it sends a password only to a host key it knows. | Give the account a key for the first inspection and check the recorded fingerprint against the server before the password is used ([host keys](accounts.md#host-keys)), or set `inspection.passwordToNewHostKey: true` on the account, knowing the risk ([host keys and passwords](security.md#ssh-inspection)). |
+| `the server asks for more than the password (a second factor, or a new password), which meshi does not answer` (reason `LoginRefused`) | The server asks a second question after the password: for an OTP, say, or for a new password, as this one must be changed first. meshi answers the password once and nothing more. The password may well be right: the server did not say. | Log in by hand to see what it asks. A second factor: let meshi's user log in with the password alone, or give the account a key; do not replace the password for this. A new password: as in the next row. |
+| `the server wants this password changed at the first login, which meshi does not do: log in once by hand, set a new password, and enter that one` (reason `LoginRefused`) | The password is right, but it must be changed before it is good for anything else. The server let meshi in and ran none of its commands. The first password of a new server can be such a one. | Log in once by hand and set a new password. Then enter that one: as [the server's own login](hosts.md#a-server-with-a-login-of-its-own), or as [the account's password](accounts.md#a-password-instead-of-a-key-or-as-well). The account has one password for all its servers, so the others need the new one too; or give the account a key. The automatic inspection tries again only after an hour; inspect on request once it is fixed. |
+| `a password goes only to a recorded host key, and meshi has recorded none for this server` (reason `HostKeyUnknown`) | The account has a password only, and no inspection has recorded the server's host key yet, or it was cleared after a reinstall. meshi did not connect: it sends a password only to a host key it knows. | Give the account a key for the first inspection and check the recorded fingerprint against the server before the password is used ([host keys](accounts.md#host-keys)); or enter the password as [the server's own login](hosts.md#a-server-with-a-login-of-its-own), where you confirm the host key; or set `inspection.passwordToNewHostKey: true` on the account, knowing the risk ([host keys and passwords](security.md#ssh-inspection)). |
 | `the server refused the key ...; the password was not sent` | The key was refused, and the password stayed with meshi because no host key is recorded for the server. | As above: a key the server takes, or `passwordToNewHostKey`. |
-| `what the server said holds the account's password, so meshi does not show it` | What the server said after meshi sent it the password (its error output, why it hung up or ended the command) holds the password: the server sent it back, or the password is so short that it turns up in ordinary text. meshi shows none of it. The reason stays (`LoginRefused`, ...). | Find out why the server sends the password back; if you do not trust it, change the password on the account's other servers and in its Secret, and inspect that server no more with it. A password of a few characters: make it longer. |
-| `meshi leaves out what the server said: for an account with a password, it shows that only from a connection in which the password went to the server` | The account has a password, and meshi did not send it in this connection: the key logged in, or the connection failed before the login. meshi then shows nothing the server said, whatever it was ([security](security.md#ssh-inspection)). | Read the server's `sshd` log, or log in yourself with `ssh -v` to see what it says. |
+| `what the server said holds the password, so meshi does not show it` | What the server said after meshi sent it the password (its error output, why it hung up or ended the command) holds the password: the server sent it back, or the password is so short that it turns up in ordinary text. meshi shows none of it. The reason stays (`LoginRefused`, ...). | Find out why the server sends the password back; if you do not trust it, change the password on the account's other servers and in its Secret, and inspect that server no more with it. A password of a few characters: make it longer. |
+| `meshi leaves out what the server said: for a login with a password, it shows that only from a connection in which the password went to the server` | The account has a password, and meshi did not send it in this connection: the key logged in, or the connection failed before the login. meshi then shows nothing the server said, whatever it was ([security](security.md#ssh-inspection)). | Read the server's `sshd` log, or log in yourself with `ssh -v` to see what it says. |
+| `meshi leaves out what the server said: it may know a password that this login does not send` | The server has a login of its own, and the account has a password, which this server may know too. Or it is the look before an [install that keeps the data](hosts.md#keeping-the-data), which uses the account's key and no password. meshi then shows nothing the server said, whatever it was ([security](security.md#ssh-inspection)). | As above. |
 | `the server's error output is longer than meshi keeps, so meshi does not show it` | The script failed, and the server's error output after a password login passed the 4096 bytes meshi keeps. For an account with a password, meshi shows none of it then, as a password could be cut in two at the limit. | Look at the server: run the script ([what an inspection runs](accounts.md#what-an-inspection-runs)) yourself. |
-| `the server's answer holds the account's password; meshi records none of it` | What the server answered (a CPU or disk model, a serial, an interface name), in any letter case, holds the password, or the password is so short that it turns up in ordinary output. meshi records none of it. | As above. |
+| `the server's answer holds the password; meshi records none of it` | What the server answered (a CPU or disk model, a serial, an interface name), in any letter case, holds the password, or the password is so short that it turns up in ordinary output. meshi records none of it. | As above. |
 | `no SSH handshake in time` | Something accepted the connection but did not speak SSH within 60 seconds. | Check what listens on the port. |
 | `the inspection script did not finish in time` | The commands took more than 60 seconds (a hung disk can stall `lsblk`). `the acquisition script did not finish in time` is the same for an `acquire`, which has 3 minutes. The look at the disks after it has a time of its own ([not looked at](#not-looked-at)). | Look at the server. |
 | `the server's answer describes more hardware than meshi keeps of a host` | What the server says it has (disks, interfaces, models, serial numbers) is larger than the 256 KiB meshi records of one host. No real server says that much. meshi records none of it. | Find out why the server answers so: run the script ([what an inspection runs](accounts.md#what-an-inspection-runs)) yourself. |
 | `the host has no IPv4 address to inspect` | meshi logs in at the host's IPv4 address only; an IPv6-only server cannot be inspected. | None within meshi. |
-| `account robot-main has no inspection settings (spec.inspection)` | An `inspect` or `acquire` requested by annotation on an account without inspection (the API refuses such a request with `422`). | [Set up SSH inspection](accounts.md#ssh-inspection). |
+| `account robot-main has no inspection settings (spec.inspection)` | An `inspect` or `acquire` requested by annotation on an account without inspection (the API refuses such a request with `422`), for a host without a login of its own. | [Set up SSH inspection](accounts.md#ssh-inspection), or give the server [a login of its own](hosts.md#a-server-with-a-login-of-its-own). |
 | `... runs a system meshi installed, which lets in ump with the account's key only` | meshi installed the server's system, which lets its administrator in with the account's key only, and the account has a password only ([logging in to an installed server](hosts.md#logging-in-to-an-installed-server)). | Give the account the key the install used. |
 | `logging in as ump: the server refused the key` on a server meshi installed | The account's key changed after the install: meshi puts the new one on no installed server. | Put the account's new public key in the administrator's `authorized_keys` on the server. |
 
@@ -1018,6 +1042,41 @@ The API refuses a key with a passphrase when you send it; a Secret you
 create yourself is checked when an inspection reads it, and by the
 account controller, which says what is wrong in the account's
 `status.ssh` ([below](#the-account-shows-no-ssh-key-or-says-why-not)).
+
+### The login of one server does not work
+
+A server with a [login of its
+own](hosts.md#a-server-with-a-login-of-its-own) is logged in to with that,
+and not with the account's settings. Besides the messages above, there are
+these:
+
+| Message contains | Cause | Fix |
+|---|---|---|
+| `the Secret robot-main-2345678-login of this host's login is not there: set the login again` | The Secret with the password or the private key is gone: somebody deleted it, a backup without it was restored, or it was never made with kubectl. | [Set the login](hosts.md#a-server-with-a-login-of-its-own) again. |
+| `the Secret robot-main-2345678-login is not for this login: ...` | The user, the port, the kind or the host key in the host's `spec.login` was changed without the Secret, or the text in a Secret of your own has a mistake. meshi sends the password to no login but its own. | Set the login again. For a Secret that you made, put the text from the message into its key `login`. |
+| `the Secret robot-main-2345678-login has no password`, or `has no ssh-privatekey` | A Secret that you made has the value under another name, or it is empty. | Store it under that name ([the login's Secret](reference.md#host-login-secret)). |
+| `the Secret robot-main-2345678-login is one meshi writes for itself ...` (reason `SecretNotAllowed`) | The Secret carries the label `meshi.zhurko.de/system-secret`. | Make it without the label. |
+| `the server does not take the private key of this host's login for root: set the login again` | The server refused the private key: it has not got the public half for that user, or the user is another one. An `inspect` says `the server refused the key`. | Set the login again with the right user and key. |
+| `this host's login was set for SHA256:...` (reason `HostKeyMismatch`) | The server shows another host key than the one somebody confirmed. | [The host key changed](#the-host-key-changed). |
+| `the host's login uses the account's key, and the account has none` | The login is for the account's key, and that is gone. | Give the account a key, or set the login again with a password or a private key. |
+| `the account's password could not be read, so meshi could not tell whether the server's answer holds it: ...` | The account has a password, and its Secret is gone or cannot be used. This login does not send that password, but the server may know it. meshi records nothing it cannot search for the password, so it did not log in. | Correct the account's password Secret, or take the password out of the account. |
+
+Setting a login fails like this:
+
+| Answer | Cause | Fix |
+|---|---|---|
+| `a password needs hostKey: it goes only to a host key that somebody confirmed` (kubectl) | `spec.login` has `auth: Password` and no `hostKey`. | Add the server's host key ([which one](hosts.md#the-servers-host-key)). |
+| the dialog cannot read the host key: `nothing answered on port 22 within 10 seconds`, `the server refuses connections on port 22`, `what answers on port 22 did not show an SSH host key` | SSH is on another port, the server is off, or a firewall is in the way: the server's, the ISP's, or a [network policy](helm.md#network-policy) of the cluster that does not know the port. | Type the right port, or let meshi through. A login with a password cannot be set without the key. |
+| `409`, `the Secret robot-main-2345678-login was not made by meshi: change it there, or delete it` | Somebody made the Secret with kubectl. meshi does not write over it. | Change it with kubectl, or delete it and try again. |
+| `409`, `... has inspect, asked for by alice; wait for it` | An operation is asked for or runs on the host. It may log in. | Wait for it, or cancel it. |
+| `409`, `... is not listed by its account any more, and its address may be another server's by now` | The host is `Missing`. | [Hosts are Missing](#hosts-are-missing). |
+| `500`, and the message names the MeshiHost CRD | The cluster's CRDs are older than meshi and do not know `spec.login`. | [Upgrade the CRDs](install.md#crds-and-new-fields). |
+
+**The login is gone, and nobody removed it.** meshi removes it after an
+install and when the host is archived ([when meshi removes the
+login](hosts.md#when-meshi-removes-the-login)). In the audit log, the
+event of the install says `login`: `removed`; an archive in the UI or with
+the API has an event of its own.
 
 ### The server refuses meshi's new key
 
@@ -1050,6 +1109,7 @@ only on such a change or when it is resumed). `status.ssh.message` says why mesh
 |---|---|
 | `secret robot-main-ssh is not there` | Create it in the account's namespace, or correct `sshKeyRef`. |
 | `secret robot-main-ssh is one meshi writes for itself (label meshi.zhurko.de/system-secret); an account cannot use it` | Name a Secret of your own. |
+| `secret robot-main-ssh is the one of a host's own login (label meshi.zhurko.de/host); an account cannot use it` | Name another Secret: this one is for a single server. |
 | `secret robot-main-ssh has no ssh-privatekey` | Store the key under `ssh-privatekey` ([SSH inspection](accounts.md#3-store-the-key-in-a-secret)). |
 | `the ssh-privatekey of secret robot-main-ssh is protected by a passphrase; meshi needs a key without one` | Store a key without a passphrase (`ssh-keygen -p -N '' -f ./meshi-inspect` removes it from a copy). |
 | `the ssh-privatekey of secret robot-main-ssh is no private key meshi can read (OpenSSH or PEM; ed25519, ECDSA or RSA)` | Store a private key in one of those forms, not the public one. |
@@ -1112,11 +1172,11 @@ earlier look found stays beside the reason
 | `its answer could not be read: section ..., line ...` | A program on the server answers otherwise than ump expects. The reason never repeats what it said. | [Tell us](#asking-for-help) the reason, the server's system and its version. |
 | `its answer could not be read: the output ends in the section ..., before its end` | The script did not run to its end: something on the server ended it, or, with `none`, it never started (a forced `command=` in `authorized_keys`). | Look at the key's line in `authorized_keys`, then try again. |
 | `the server's answer is longer than 1 MiB` | The server names more than any real one. meshi keeps nothing of it. | Find out why the server answers so. |
-| `the server's answer holds the account's password; meshi records none of it` | As for [an inspection](#the-inspection-fails): a name on the disks holds the password, or the password is so short that it turns up in ordinary names. | A longer password, or another name. |
+| `the server's answer holds the password; meshi records none of it` | As for [an inspection](#the-inspection-fails): a name on the disks holds the password, or the password is so short that it turns up in ordinary names. | A longer password, or another name. |
 | `the server does not run Linux: ...` | The look is for Linux only. | Look through the rescue system, with `acquire-rescue`. |
 | `the system's root is not in memory: ...` | After an `acquire-rescue`: the system that answered is no rescue system, so meshi started and mounted nothing. | Check at the ISP what the server booted, then try again. |
 | `ump is installing a system on the server at this moment: ...` | After an `acquire-rescue`: ump's installer runs in the rescue system, so its disks are left alone. | Wait until the install has ended, then try again. |
-| `the account's password could not be read, ...` | After an `acquire-rescue` on an account that has a password as well: its Secret is gone or could not be read, so meshi could not check that the answer does not hold it. | Correct the account's password Secret. |
+| `the password could not be read, so meshi could not tell whether the answer holds it` | After an `acquire-rescue` where the account or the [server's own login](hosts.md#a-server-with-a-login-of-its-own) has a password: its Secret is gone or could not be read, so meshi could not check that the answer does not hold it. meshi's log says which. | Correct the account's password Secret, or set the server's login again. |
 | `the server answered another look than meshi asked for` | The answer says that it comes from a rescue system where meshi asked the server's own system, or the other way round: something on the server answers in the place of the look. meshi keeps nothing of it. | Find out why the server answers so. |
 | `meshi could not store what the look found` | The store refused or lost the write; the log has the error. With `is forbidden` there, meshi lacks rights that this version needs: `rbac.create` is `false`, or the Roles are your own. | With `is forbidden`, give meshi the chart's rules ([rights](helm.md#rights)), then request `inspect`. Otherwise look at meshi's log, and try again. |
 | In the UI or the API: `what the last look found was written by another version of meshi, and this one cannot read it` | meshi was downgraded. | Request `inspect`: this meshi looks again. |

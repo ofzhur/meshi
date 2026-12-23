@@ -125,6 +125,8 @@ type Server struct {
 	// (Authorize), in their wire form.
 	keys     [][]byte
 	password string
+	// user is the only one the server lets in; "": every one.
+	user string
 	// secondFactor is a second keyboard-interactive prompt after the
 	// password, which no answer satisfies; "": none.
 	secondFactor string
@@ -252,6 +254,15 @@ func (s *Server) SetPassword(password string) {
 	s.cfg = s.config()
 }
 
+// SetUser makes the server let only user in, whatever the login brings;
+// "" lets every one in. New connections see it.
+func (s *Server) SetUser(user string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.user = user
+	s.cfg = s.config()
+}
+
 // Authorize lets key in as well as ClientSigner's: a key meshi made for
 // an account, say. New connections see it.
 func (s *Server) Authorize(key ssh.PublicKey) {
@@ -306,15 +317,17 @@ func (s *Server) attempt(method string, accepted bool) {
 
 // config is the server's configuration with its host keys and login
 // methods: ClientSigner's key and those Authorize added, and the
-// password when there is one; s.mu is held.
+// password when there is one, of the user when there is one; s.mu is held.
 func (s *Server) config() *ssh.ServerConfig {
 	allowed := append([][]byte{s.ClientSigner.PublicKey().Marshal()}, s.keys...)
 	password, second := s.password, s.secondFactor
+	user := s.user
+	known := func(c ssh.ConnMetadata) bool { return user == "" || c.User() == user }
 	refused := errors.New("refused")
 	cfg := &ssh.ServerConfig{}
 	if s.offers(MethodPublicKey) {
-		cfg.PublicKeyCallback = func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			ok := slices.ContainsFunc(allowed, func(k []byte) bool { return string(k) == string(key.Marshal()) })
+		cfg.PublicKeyCallback = func(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			ok := known(c) && slices.ContainsFunc(allowed, func(k []byte) bool { return string(k) == string(key.Marshal()) })
 			s.attempt(MethodPublicKey, ok)
 			if !ok {
 				return nil, refused
@@ -323,8 +336,8 @@ func (s *Server) config() *ssh.ServerConfig {
 		}
 	}
 	if password != "" && s.offers(MethodPassword) {
-		cfg.PasswordCallback = func(_ ssh.ConnMetadata, given []byte) (*ssh.Permissions, error) {
-			ok := subtle.ConstantTimeCompare(given, []byte(password)) == 1
+		cfg.PasswordCallback = func(c ssh.ConnMetadata, given []byte) (*ssh.Permissions, error) {
+			ok := known(c) && subtle.ConstantTimeCompare(given, []byte(password)) == 1
 			s.attempt(MethodPassword, ok)
 			if !ok {
 				return nil, refused
@@ -333,9 +346,9 @@ func (s *Server) config() *ssh.ServerConfig {
 		}
 	}
 	if password != "" && s.offers(MethodKeyboardInteractive) {
-		cfg.KeyboardInteractiveCallback = func(_ ssh.ConnMetadata, challenge ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+		cfg.KeyboardInteractiveCallback = func(c ssh.ConnMetadata, challenge ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
 			answers, err := challenge("", "", []string{"Password: "}, []bool{false})
-			ok := err == nil && len(answers) == 1 && subtle.ConstantTimeCompare([]byte(answers[0]), []byte(password)) == 1
+			ok := err == nil && known(c) && len(answers) == 1 && subtle.ConstantTimeCompare([]byte(answers[0]), []byte(password)) == 1
 			if ok && second != "" {
 				// recorded first: the client may hang up at the question
 				s.attempt(MethodKeyboardInteractive, false)

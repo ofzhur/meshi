@@ -199,6 +199,8 @@ func TestLoad(t *testing.T) {
 	}
 	system := managed(priv)
 	system.Labels = map[string]string{secrets.LabelSystemSecret: secrets.SystemSecretValue}
+	ofHost := managed(priv)
+	ofHost.Labels = map[string]string{v1alpha1.LabelManagedBy: "meshi", v1alpha1.LabelHost: "robot-main-2345678"}
 	for _, tt := range []struct {
 		name    string
 		secret  *corev1.Secret
@@ -231,6 +233,13 @@ func TestLoad(t *testing.T) {
 			},
 			"the inspection secret default/robot-main-ssh: it is a Secret meshi writes for itself (label meshi.zhurko.de/system-secret)",
 			"secret robot-main-ssh is one meshi writes for itself (label meshi.zhurko.de/system-secret); an account cannot use it"},
+		{"a host's login", ofHost,
+			func(err error) bool {
+				var e *ispclient.Error
+				return errors.Is(err, ispclient.ErrHostSecret) && errors.As(err, &e) && e.Reason == ispclient.ReasonSecretNotAllowed
+			},
+			"the inspection secret default/robot-main-ssh: it is the Secret of a host's own login (label meshi.zhurko.de/host)",
+			"secret robot-main-ssh is the one of a host's own login (label meshi.zhurko.de/host); an account cannot use it"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var objs []client.Object

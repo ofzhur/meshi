@@ -11,12 +11,11 @@ created and kept current by meshi's sync worker. This page is about
 working with them: reading the inventory, finding hosts, putting them in
 maintenance, leaving servers alone, describing and labeling them, giving
 them your price and date, running operations, getting hardware facts,
-seeing what is on a server's disks and deciding what happens to them,
-getting hosts acquired, dealing
-with hosts that went missing, and
-archiving servers you gave up. How meshi thinks about hosts is in
-[concepts](concepts.md); every field is in the [resource
-reference](reference.md).
+giving a server a login of its own, seeing what is on a server's disks
+and deciding what happens to them, getting hosts acquired, dealing with
+hosts that went missing, and archiving servers you gave up. How meshi
+thinks about hosts is in [concepts](concepts.md); every field is in the
+[resource reference](reference.md).
 
 The examples use the accounts `robot-main` (`hetzner-robot`) and
 `cloud-main` (`hetzner-cloud`) in the namespace `default`. Add `-n
@@ -35,7 +34,8 @@ API=http://localhost:8080/api/v1
 The `viewer` token is enough for the requests that only read. With
 sign-in sessions, what a person may do depends on their role in the
 host's namespace: `viewer` reads, `operator` runs operations, changes
-labels, maintenance, descriptions, prices and dates, archives and
+labels, maintenance, descriptions, prices, dates and [a server's own
+login](#a-server-with-a-login-of-its-own), archives and
 restores hosts, and leaves servers alone and releases them, `admin` also
 forces power actions on claimed hosts and deletes hosts
 ([roles](authentication.md#roles-and-permissions)). The API itself is
@@ -502,8 +502,8 @@ annotation ([concepts](concepts.md#operations)).
 | Action | `hetzner-robot` | `hetzner-cloud` | Needs |
 |---|---|---|---|
 | `refresh` | reads the server's record from Robot (contract, addresses, features, power state and reset types, rescue system), its product's hardware from Robot's product catalog and the [reverse DNS](#reverse-dns) entries of its addresses | reads the server from the Cloud API (type, image, location, networks, traffic, protection, reverse DNS entries) and its server type's hardware | the provider's `describe` capability |
-| `inspect` | logs in over SSH, reads the hardware ([hardware facts](#hardware-facts)) and looks at [what is on the disks](#what-is-on-the-disks), with read-only commands | the same | inspection settings on the account |
-| `acquire` | logs in over SSH, reads the hardware and the health of the disks and looks at what is on them, with read-only commands, and checks the hardware against what Robot's catalog names ([acquisition](#acquisition)); asks Robot for it only when no refresh has read it yet | the same, against the hardware the Cloud API names | inspection settings on the account |
+| `inspect` | logs in over SSH, reads the hardware ([hardware facts](#hardware-facts)) and looks at [what is on the disks](#what-is-on-the-disks), with read-only commands | the same | inspection settings on the account, or [a login of the server's own](#a-server-with-a-login-of-its-own) |
+| `acquire` | logs in over SSH, reads the hardware and the health of the disks and looks at what is on them, with read-only commands, and checks the hardware against what Robot's catalog names ([acquisition](#acquisition)); asks Robot for it only when no refresh has read it yet | the same, against the hardware the Cloud API names | the same as `inspect` |
 | `acquire-rescue` | arms Robot's rescue system with the account's SSH key, restarts the server into it, reads there what `acquire` reads, and starts the server from its disks again ([acquiring through the rescue system](#acquiring-through-the-rescue-system)) | the same with Hetzner Cloud's rescue system | the `rescue` and `power` capabilities, an SSH key on the account (not a password only), on Hetzner Cloud its `passwordToNewHostKey` too, an IPv4 address, a host that is listed and not claimed, the host's name to confirm, and the permission `hosts.update` besides `hosts.operate` |
 | `accept` | takes a host that is not acquired as it is, for the reason its `note` gives ([accepting a host](#accepting-a-host)); asks neither the server nor Robot anything | the same | a host that waits for its acquisition, failed it or is ruled out, the parameter `note`, and the permission `hosts.update` besides `hosts.operate` |
 | `power-on` | presses the power button; nothing when the server is on | the `poweron` action | the `power` capability |
@@ -565,7 +565,7 @@ The API refuses a request at once:
 | `422` | an `install` whose profile cannot be installed on the host: one the storage does not publish, or the namespace does not have, one that does not resolve, one for another architecture than the server's, or one ump's installer does not cover (the profile's reason, as the [list of profiles](profiles.md#whether-a-profile-can-be-installed) shows it); where the decision [keeps the data](#keeping-the-data), also one whose system cannot take the old one's place (`NixOS cannot be put into existing partitions yet: choose disk by disk`) |
 | `422` | an `accept` or a `hold` whose `note` is longer than 256 bytes, or has control characters |
 | `422` | a `set-rdns` whose `ip` is not one of the host's public addresses, or whose `name` is no host name |
-| `422` | `inspect` or `acquire` on a host whose account has no inspection settings |
+| `422` | `inspect` or `acquire` on a host that meshi has nothing to log in to with: its account has no inspection settings and it has no [login of its own](#a-server-with-a-login-of-its-own), or that login uses the account's key and the account has none |
 | `422` | `acquire-rescue` or `install` on a host without an IPv4 address, of an account without an SSH key, or of a Hetzner Cloud account without `passwordToNewHostKey` |
 | `422` | an action whose capability the account's provider lacks (`describe` for `refresh`, `power` for the power actions, `rescue` and `power` for `acquire-rescue`, `rdns` for `set-rdns`); checked once the account has synced and reported its capabilities |
 
@@ -983,6 +983,8 @@ inspection reads the server itself.
    accounts](accounts.md#ssh-inspection) walks through it, and says
    when meshi sends a password
    ([a password instead of a key](accounts.md#a-password-instead-of-a-key-or-as-well)).
+   A server that needs another user, port, key or password gets [a login
+   of its own](#a-server-with-a-login-of-its-own).
 2. Ask for an inspection: `inspect` from the UI, the API or kubectl
    ([operations](#operations)). Or set `auto: true` in the account's
    inspection settings, and meshi inspects by itself every host that
@@ -1073,7 +1075,213 @@ a server that answers with another key, and say so in the operation's
 message and `status.inspection.lastError`; meshi never accepts the new
 key by itself. After a reinstall, check the new key and
 clear the recorded one as [ISP accounts](accounts.md#host-keys) shows;
-[security](security.md#ssh-inspection) explains the trust model.
+[security](security.md#ssh-inspection) explains the trust model. For a
+server with a login of its own, the key is in
+`status.inspection.loginHostKey` instead
+([the server's host key](#the-servers-host-key)).
+
+## A server with a login of its own
+
+meshi logs in to all servers of an account in the same way: with the
+[SSH settings of the account](accounts.md#ssh-inspection). Sometimes one
+server is different. The ISP handed it over with a user and a password,
+and it does not know the account's key. Or its SSH answers on another
+port. Give such a server a login of its own:
+
+- **a user and a port**: `root` and `22`, unless you say otherwise;
+- **what to log in with**: a password, a private key for this server, or
+  the account's key, for a server that only needs another user or port.
+
+The other servers of the account keep the account's settings. For this
+one they do not count any more: a login counts as a whole, and what you
+leave out of it has its default, not the account's value. The account
+needs no SSH settings for it, unless the login uses the account's key.
+With a password, meshi first tries the account's key, where there is
+one; with a private key, it tries only that one.
+
+If the account has a password, meshi never sends it with this login. It
+must be able to read it all the same: it [looks for it in what the server
+says](security.md#ssh-inspection), and does not log in without that.
+
+**What meshi uses it for.** To look at the running system: for `inspect`
+and `acquire`, when you ask for them and when meshi runs them [by
+itself](#acquisition), and for the look before an
+[install](#installing-an-operating-system). meshi only reads with it. It
+does not put the account's key on the server either.
+
+**What it is not for.** A rescue system does not know it. So
+`acquire-rescue` and `install` need an SSH key on the account all the
+same. An install that [keeps the data](#keeping-the-data) looks at the
+running system and shuts it down with the account's key too: of the
+server's own login it takes only the user, the port and the host key.
+
+You need the permission `hosts.update` to set, change or remove a login:
+the role `operator` has it. Everybody who may see the host sees the user,
+the port, the kind and the host key of its login. meshi never shows the
+password or the key again. On Kubernetes, whoever may read the Secrets of
+the namespace can read them there.
+
+### Setting the login in the UI
+
+1. Open the host's page. While the host waits to be acquired, or its
+   acquisition failed, press **Enter login…** in the panel
+   **Acquisition**. Otherwise press **Set login…** in the panel **SSH
+   inspection**.
+2. Type the password. Change the user or the port if they are not `root`
+   and `22`.
+3. The dialog shows the server's host key. Compare it with what the
+   server's console says, if you can ([why](#the-servers-host-key)).
+4. Press **Trust this key and log in**. When meshi knows the key already,
+   the button says **Save and log in**.
+
+meshi stores the login and uses it at once: it acquires a host that is
+not acquired yet, and inspects any other. [The web
+UI](ui.md#a-servers-own-login) describes the dialog.
+
+### Setting the login with the API
+
+Ask first which host key the server shows. meshi sends no password for
+that:
+
+```console
+$ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"port": 22}' "$API/hosts/default/robot-main-2345678/login/host-key" \
+    | jq '{hostKey, keyType, known, problem}'
+```
+
+Compare the `hostKey` with the server's, and send it back with the
+password. Here the password is in the file `pw`, so that it does not end
+up in the history of your shell. Delete the file afterwards:
+
+```console
+$ jq -n --rawfile pw ./pw --arg hostKey 'SHA256:pFYxIHsPxiuI6Mr1Jv8yD1aZbGQ5vYk7mCq0nLxWt2E' \
+    '{auth: "Password", user: "root", port: 22, password: ($pw | rtrimstr("\n")), hostKey: $hostKey}' |
+  curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    --data-binary @- "$API/hosts/default/robot-main-2345678/login" | jq .login
+```
+
+For a private key, send `"auth": "Key"` and `sshPrivateKey` in place of
+`password`; for the account's key, `"auth": "AccountKey"` and neither.
+
+Setting a login starts nothing by itself. Ask for `acquire`, or for
+`inspect` where the host is acquired already ([operations](#operations)).
+Where the account's [acquisition](accounts.md#acquisition) is on, meshi
+also comes by itself: to a host that waits, at the latest with the
+account's next sync, and to one whose acquisition failed, after an hour.
+A `DELETE` of the same address removes the login. The
+[API](api.md#a-login-for-one-server) says when it refuses.
+
+### Setting the login with kubectl
+
+A login is in two places: the host's `spec.login`, and a Secret with the
+password. The Secret's name is the host's name and `-login`. Make the
+Secret first, then change the host. The password is in the file `pw`
+here, which you delete afterwards:
+
+```console
+$ kubectl create secret generic robot-main-2345678-login --from-file=password=pw \
+    --from-literal=login='Password root 22 SHA256:pFYxIHsPxiuI6Mr1Jv8yD1aZbGQ5vYk7mCq0nLxWt2E'
+$ kubectl patch mhost robot-main-2345678 --type merge \
+    -p '{"spec":{"login":{"auth":"Password","user":"root","port":22,"hostKey":"SHA256:pFYxIHsPxiuI6Mr1Jv8yD1aZbGQ5vYk7mCq0nLxWt2E"}}}'
+```
+
+- **Both must name the same login.** The Secret's `login` has the kind, the
+  user, the port and the host key of `spec.login`, with one space between
+  them. If they differ, meshi does not log in, and the message has the
+  text that belongs into the Secret. So nobody who may change the host,
+  but not its Secret, can have the password sent somewhere else.
+- **A private key** goes into the Secret's key `ssh-privatekey`
+  (`--from-file=ssh-privatekey=<file>`), without a passphrase, and the
+  kind is `Key`. Without a host key, leave the last word of `login` out:
+  `Key root 22`.
+- **The account's key** needs no Secret, only `spec.login` with the kind
+  `AccountKey`.
+- **A change** with `--type merge` keeps what it does not name, an old
+  `hostKey` too. Name all four fields; `"hostKey": null` takes the host
+  key away.
+- **The Secret is yours.** meshi neither changes nor deletes a Secret that
+  you made. While it is there, the UI and the API refuse to set another
+  login for this host (`409`). When the login goes, delete the Secret
+  yourself.
+- **A login set in the UI** has a Secret of the same name, which meshi made.
+  To go on with kubectl, remove that login first; meshi then deletes its
+  Secret.
+
+This removes a login:
+
+```console
+$ kubectl patch mhost robot-main-2345678 --type json -p '[{"op": "remove", "path": "/spec/login"}]'
+$ kubectl delete secret robot-main-2345678-login   # only one that you made
+```
+
+[Without Kubernetes](install.md#without-kubernetes), the UI and the API
+do all of this. The [reference](reference.md#hostlogin) has the fields.
+
+### The server's host key
+
+Every SSH server has a host key: it proves that you talk to that server
+and not to somebody in between. A password that goes to the wrong machine
+is lost. So meshi sends one only to a host key that a person confirmed,
+and shows you the key before you do.
+
+meshi cannot tell whether the key is the right one. If the ISP offers a
+console for the server, or shows its host keys, compare them. On the
+server, this lists them:
+
+```console
+# for k in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$k"; done
+```
+
+A server usually has several keys, one per type. meshi uses the first
+that the server has of these: ECDSA, RSA, ED25519. The dialog says which
+type it shows. For a login with kubectl, take the key of that type from
+the list. Without a console, `ssh-keyscan 203.0.113.11 | ssh-keygen -lf -`
+shows the keys that your machine sees; like the dialog, it cannot tell
+whether they are the right ones. The API's answer
+([above](#setting-the-login-with-the-api)) is always the key that meshi
+uses, also for a server with a host certificate.
+
+A login with a private key or the account's key may go without a
+confirmed host key, since such a key never leaves meshi. meshi then
+holds the server to the host key it knows already, or trusts the first
+one it sees and records it in `status.inspection.loginHostKey`.
+
+**When the server shows another key later**, meshi does not log in, and
+the operation fails (`HostKeyMismatch`). If the server was reinstalled or
+replaced, set the login again, with the new key and the new password. If
+nobody did that, find out first: somebody may be in between.
+
+### A password that must be changed first
+
+Some ISPs set a password that only opens the server once: it asks for a
+new one at the first login. meshi does not do that for you. It says `the
+server wants this password changed at the first login`, and the inspection
+or the acquisition fails. Log in once by hand, set a new password, and
+enter that one in meshi.
+
+### When meshi removes the login
+
+- **After an install.** The new system knows the account's key, and the
+  old password is gone with the old system. An install that failed or was
+  cancelled removes the login too, if it may have begun to write to the
+  disks. One that ended before that leaves it, and so does one after which
+  the server runs its old system again.
+- **When you archive the host.** A restored host uses the account's
+  settings; set the login again if it still needs one. With kubectl, a
+  host can be archived while an operation of several steps runs: the login
+  then goes once that has cleaned up.
+- **When the host is deleted**, also with its account.
+
+meshi then deletes the password as well, where it made the Secret itself.
+Nothing else removes a login: neither `acquire-rescue`, nor maintenance,
+nor a hold or its release, nor a server that goes
+[missing](#missing-hosts). The login of a missing host cannot be set,
+because its address may be another server's by now; it can be removed.
+
+When a login does not work,
+[troubleshooting](troubleshooting.md#the-login-of-one-server-does-not-work)
+has the messages. What a login of a server's own protects, and what it
+does not, is in [security](security.md#a-login-of-the-servers-own).
 
 ## What is on the disks
 
@@ -1619,7 +1827,9 @@ files are (`keptRoot`), who asked, when, and how it ended
 ([HostInstall](reference.md#hostinstall)). The history gets an entry
 `Installed` with the system, the hostname, the profile and the new host
 key. The operation's event in the audit log carries the decision's hash
-and way, and how many things were lost and how much they held.
+and way, how many things were lost and how much they held, and whether
+the install removed [the server's own
+login](#when-meshi-removes-the-login).
 
 ### Logging in to an installed server
 
@@ -1628,7 +1838,9 @@ meshi logs in to a system it installed as the profile's administrator
 only; the account's port, user and password are for other servers. A
 `look`, an `inspect` and an `acquire` do the same. When the account's key
 changes, put its new public key on the installed servers yourself: meshi
-writes it to none.
+writes it to none. A [login of the server's
+own](#a-server-with-a-login-of-its-own) that the server had before is gone
+with the old system. One that you set later goes before all of this.
 
 ## Keeping the data
 
@@ -1756,7 +1968,11 @@ $ kubectl get mdisks robot-main-2345678 -o jsonpath='{.status.lastCheck.plan}' |
   folders and databases that are no volume of their own. Or keep the old
   system's files.
 - **Let meshi in as `root`, or as a user whose `sudo` asks for no
-  password.** The server is shut down over SSH. A server that lets nobody
+  password.** The server is shut down over SSH, always with the account's
+  key. If the server has [a login of its
+  own](#a-server-with-a-login-of-its-own), meshi takes the user and the
+  port from it, but not its password or private key: put the account's
+  public key on the server for that user. A server that lets nobody
   in is not installed this way, unless it is off.
 - **Name volumes in `/etc/fstab` by `UUID=` or `LABEL=`**, not as the
   kernel names them (`/dev/sdb1`): the rescue system may name them
@@ -1797,7 +2013,7 @@ The steps are [those of any install](#its-steps). These differ:
 | Step | With the data kept |
 |---|---|
 | `check` | the installer in ump's storage must be able to say what it would write (the capability `keep-plan`, ump v0.12.0); else the install ends here, with nothing changed |
-| `look` | must go through: the server is off, or lets meshi in as somebody who can shut it down, and its disks can be read. Otherwise the install ends with `Nothing was written and robot-main-2345678 was not restarted.` or `robot-main-2345678 lets nobody in, so it cannot be shut down cleanly: …` |
+| `look` | must go through: the server is off, or lets meshi in as somebody who can shut it down, and its disks can be read. Otherwise the install ends with `Nothing was written and robot-main-2345678 was not restarted.` or `robot-main-2345678 lets nobody in, so it cannot be shut down cleanly: meshi shuts it down with the account's key only. …` |
 | `enter-provider-rescue` | arms the rescue system, **shuts the running system down** over SSH and waits until it is down: it has 5 minutes to go down, and counts as down once nothing has answered there for 2 minutes. Only then the provider resets the server, so that the volumes that stay are unmounted first |
 | `check-disks` | compares the disks with the decision, then asks the installer what it would write, compares that with the decision too, and stores it in `status.lastCheck.plan`. Anything it would format that you did not agree to, or not keep that you were promised, ends the install with nothing written |
 | `run-installer` | writes only while the installer's plan is still the one that was compared |
@@ -1837,7 +2053,10 @@ could take the shutdown in its place. Otherwise the install ends with
 with nothing written and nothing reset. The look at the running system
 records the key, so this happens only where something else answers than
 before, or where a server that meshi never logged in to was off when it
-was to be looked at, and somebody switched it on since.
+was to be looked at, and somebody switched it on since. The host key that
+somebody confirmed for a [login of the server's
+own](#a-server-with-a-login-of-its-own) does not count until meshi has
+logged in to a system that shows it.
 
 Cancelled, or ended by a difference, before the first write, the server
 starts its old system again, as in every install, also where it was
@@ -2163,7 +2382,7 @@ memory: passed, the server has 64 GB of 64 GB of memory
 |---|---|
 | `Waiting` | Read the message. When nothing is in the way, it says that meshi logs in to the host by itself, at most 2 hosts of the account at a time: wait, or ask for `acquire` to have it at once. Otherwise it says what is missing ([hosts stay Pending](troubleshooting.md#hosts-stay-pending)). |
 | `InProgress` | Wait: an acquisition takes a little over 4 minutes at most, one through the rescue system longer. When it has to ask the provider for the hardware and hits the rate limit, it waits 5 minutes first (the host's `lastOperation` says so). |
-| `Failed` | The login or the script failed; the message says how. Put it right and ask for `acquire`. meshi also tries again by itself after an hour. Where meshi cannot log in to the server's system, ask for [`acquire-rescue`](#acquiring-through-the-rescue-system). |
+| `Failed` | The login or the script failed; the message says how. Put it right and ask for `acquire`. meshi also tries again by itself after an hour. Where the server does not let the account in, but you have a user and a password for it, give it [a login of its own](#a-server-with-a-login-of-its-own). Where meshi cannot log in to the server's system at all, ask for [`acquire-rescue`](#acquiring-through-the-rescue-system). |
 | `RuledOut` | The message names what was found and what was expected. Have the drive or the memory replaced, or the server put right at the ISP, then ask for `acquire`. meshi does not try again by itself. When the host is fine as it is, [accept it](#accepting-a-host). |
 
 `acquire` works on any host but an archived one, also on one that is
@@ -2206,7 +2425,8 @@ account does not list. Nor does it run on a host held for an install
 that did not go through: its disks may be half-written, and
 `acquire-rescue` ends by starting the server from them ([installing
 again](#installing-again)). The account needs an SSH key, as the rescue
-system is armed with it. A Hetzner Cloud account also needs
+system is armed with it, also where the server has [a login of its
+own](#a-server-with-a-login-of-its-own). A Hetzner Cloud account also needs
 `passwordToNewHostKey`: Hetzner Cloud does not say which host key its
 rescue system has, and the setting has meshi trust the first one it
 shows ([accounts](accounts.md#a-password-instead-of-a-key-or-as-well)).
@@ -2294,7 +2514,9 @@ when a listing last had the server, and the `Listed` condition's
 `lastTransitionTime` when it went missing. The sync worker records a
 `NotListed` warning event on the host and a `HostsMissing` event on
 the account. A `Missing` host is not counted in the inventory's
-capacity or monthly cost, and is never claimed.
+capacity or monthly cost, and is never claimed. It keeps [a login of the
+server's own](#a-server-with-a-login-of-its-own), but none can be set for
+it: its address may be another server's by now.
 
 Only a successful listing makes a host `Missing`. When an account
 cannot sync (wrong credentials, a rate limit, the ISP's API down), its
@@ -2372,6 +2594,9 @@ What meshi keeps doing for an archived host:
 - It has no owner reference to its account, so it stays when the
   account is deleted. An account added again with the same name finds
   it and leaves it archived.
+- It has no [login of its own](#a-server-with-a-login-of-its-own) any
+  more: meshi removes it with the archiving, and its password too, where
+  meshi made the Secret.
 
 You can still correct its record: its price, date, description and
 labels. The archive's price and date follow a corrected price or date.
@@ -2380,7 +2605,8 @@ Maintenance does not apply to an archived host.
 **Restore** a host (on its page or the Archive page, or `DELETE
 $API/hosts/<namespace>/<name>/archive`) to count it again. It gets its
 owner reference back, and its phase is what it would be without the
-archive (`Missing` if the ISP no longer lists the server). A host whose
+archive (`Missing` if the ISP no longer lists the server). A login of the
+server's own does not come back: set it again. A host whose
 account was deleted cannot be restored (`409`, and the UI's Restore is
 off): nothing would sync it, and it would count as the live server its
 last listing had, for good. Add the account again first, or delete the
@@ -2444,9 +2670,10 @@ If the account still lists the server, the next sync creates the host
 again, as a new object: `Pending` until its details are read and, where
 the account's [acquisition](#acquisition) is on, until it is acquired or
 accepted again. It comes without what you had given it (labels,
-description, maintenance, a hold, your price and date), its last
-operation, its acquisition record (an acceptance with it) and its
-recorded SSH host key. meshi has no setting that leaves single servers
+description, maintenance, a hold, your price and date, [a login of the
+server's own](#a-server-with-a-login-of-its-own)), its last operation,
+its acquisition record (an acceptance with it) and its recorded SSH host
+keys. meshi has no setting that leaves single servers
 of an account out of the inventory. To keep a server out of clusters,
 [leave it alone](#held-hosts-and-release) or put its host in
 [maintenance](#maintenance) instead of deleting it.

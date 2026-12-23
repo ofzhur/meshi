@@ -32,7 +32,7 @@ import { decisionWay } from '../lib/decision';
 import { checkHoldNote, heldRefusal, heldText, holdDay, holderText } from '../lib/hold';
 import { compareHosts, hostTitle } from '../lib/host';
 import { checkPTRName } from '../lib/rdns';
-import { ACTION_PERMISSION, stepsActive } from '../lib/status';
+import { ACTION_PERMISSION, isOperationActive, stepsActive } from '../lib/status';
 import { accounts, acquisitionRecord, FAKE_KEYS, fakeSSH, hosts, info, ONE_STEP, providerTypes } from './fixtures';
 import {
   apiError,
@@ -49,7 +49,8 @@ import {
   type RecordedRequest,
 } from './mockAuth';
 import { mockDecision, mockFree, mockPlan, noteDisks } from './mockDisks';
-import { installed, installParamProblems, installParams, installRefusal } from './mockInstall';
+import { installed, installParamProblems, installParams, installRefusal, newHostKeyRefusal } from './mockInstall';
+import { createMockLogins, dropLogin, knownKey, loginHandlers, noLogin, type MockLogins } from './mockLogin';
 import { createMockProfiles, profileHandlers, type MockProfiles } from './mockProfiles';
 
 export { ADMIN_TOKEN, VIEWER_TOKEN, type RecordedRequest } from './mockAuth';
@@ -70,6 +71,8 @@ export interface MockState {
   operationRequests: Record<string, Operation>;
   /** What the last looks at the hosts' disks found, by "namespace/name". */
   disks: Record<string, HostDisks>;
+  /** The host keys the servers show (mockLogin.ts). */
+  logins: MockLogins;
   /** The OS profiles: the storage's and those of your own (mockProfiles.ts). */
   profiles: MockProfiles;
   /** meshi's --multi-namespace: info says multiNamespace whatever the namespaces in use. */
@@ -90,6 +93,7 @@ export function createMockState(): MockState {
     auth: createMockAuth(),
     operationRequests: {},
     disks: {},
+    logins: createMockLogins(),
     profiles: createMockProfiles(),
   };
 }
@@ -314,7 +318,7 @@ function rescueRefusal(h: HostDetail, a: Account | undefined): string {
     return "acquire-rescue needs the account's SSH key: meshi arms the rescue system with it; a password does not open one";
   }
   if (a.type === 'hetzner-cloud' && !a.inspection.passwordToNewHostKey) {
-    return 'Hetzner Cloud reports no host key for its rescue system: set spec.inspection.passwordToNewHostKey to trust the first key it shows';
+    return newHostKeyRefusal(a.inspection.passwordSet);
   }
   return h.ipv4 ? '' : 'acquire-rescue needs an IPv4 address to reach the rescue system at, and the server has none';
 }
@@ -353,9 +357,9 @@ function holdRefusal(h: HostDetail, action: Operation['action'], waiting: Operat
   return h.hold ? apiError(409, 'conflict', heldText(h)) : null;
 }
 
-/** The requests that changed something, for assertions; a plan about the disks changes nothing. */
+/** The requests that changed something, for assertions; a plan about the disks and reading a host key change nothing. */
 export function mutations(state: MockState): RecordedRequest[] {
-  return state.requests.filter((r) => r.method !== 'GET' && !r.path.endsWith('/disks/plan'));
+  return state.requests.filter((r) => r.method !== 'GET' && !/\/(disks\/plan|login\/host-key)$/.test(r.path));
 }
 
 const API = '*/api/v1';
@@ -367,6 +371,7 @@ function toHost(h: HostDetail) {
     acquisitionRecord: _ar,
     accountCapabilities: _c,
     inspectionConfigured: _ic,
+    login: _l,
     accountExists: _ae,
     history: _h,
     installs: _in,
@@ -413,7 +418,7 @@ export function syncAcquisition(state: MockState, namespace: string, name: strin
       h.acquisition =
         phaseOf(h) === 'Available' && !a.acquisition?.enabledSince
           ? { state: 'grandfathered', message: "the host was Available when the account's acquisition was turned on" }
-          : { state: 'waiting', message: 'the account has no SSH settings: give it a key or a password, or accept the host' };
+          : { state: 'waiting', message: "the account has no SSH settings: give it a key or a password, enter this server's own login, or accept the host" };
     }
     h.phase = phaseOf(h);
   }
@@ -631,11 +636,21 @@ export function handlers(state: MockState) {
   const findHost = (ns: string, name: string) => state.hosts.find((h) => h.namespace === ns && h.name === name);
   const findAccount = (ns: string, name: string) => state.accounts.find((a) => a.namespace === ns && a.name === name);
   /** A host's detail as the API answers it: whether its account is there is read now. */
-  const detail = (h: HostDetail): HostDetail => structuredClone({ ...shown(state, h), accountExists: findAccount(h.namespace, h.account) !== undefined });
+  const detail = (h: HostDetail): HostDetail =>
+    structuredClone({
+      ...shown(state, h),
+      // The key a login must see: with one confirmed for the host's own login, that.
+      inspection: h.inspection && { ...h.inspection, hostKey: knownKey(h) },
+      accountExists: findAccount(h.namespace, h.account) !== undefined,
+    });
+  /** The operation that is requested of a host, waits, runs or cleans up. */
+  const busyWith = (h: HostDetail): Operation | null =>
+    state.operationRequests[`${h.namespace}/${h.name}`] ?? (isOperationActive(h.lastOperation?.state) ? h.lastOperation : null);
 
   return [
     ...authHandlers(state.auth, recordRequest),
     ...profileHandlers(API, state.profiles, { accept, reads, need }),
+    ...loginHandlers(API, state.logins, { accept, reads, need, findHost, findAccount, busyWith, detail }),
 
     http.get(`${API}/info`, async ({ request }) => {
       const { denied, caller } = await accept(request);
@@ -881,6 +896,8 @@ export function handlers(state: MockState) {
       const busy = cleaningUp(h);
       if (busy) return busy;
       const at = new Date(Math.floor(Date.now() / 1000) * 1000).toISOString().replace('.000Z', 'Z');
+      // As the API: the server is given up, and its login with it.
+      dropLogin(h, findAccount(h.namespace, h.account));
       // As the API: the host's effective price and date now; and as the
       // host controller then, an Archived history entry.
       h.archive = { reason, archivedBy: caller.principal.name, archivedAt: at, price: h.price ? { ...h.price } : null, since: h.since, sinceSource: h.sinceSource };
@@ -999,7 +1016,7 @@ export function handlers(state: MockState) {
         return apiError(409, 'conflict', `meshihost ${key} is claimed by ${h.consumer.kind} ${h.consumer.namespace}/${h.consumer.name}; ${body.action} needs force`);
       }
       if ((body.action === 'inspect' || body.action === 'acquire') && !h.inspectionConfigured) {
-        return apiError(422, 'invalid', `action: ${body.action} needs inspection settings (a key or a password for SSH) on ${h.account}`);
+        return apiError(422, 'invalid', `action: ${body.action} needs something to log in with: ${noLogin(h, findAccount(h.namespace, h.account))}`);
       }
       if (body.action === 'acquire-rescue') {
         if (h.phase === 'Missing') {

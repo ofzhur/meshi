@@ -29,6 +29,7 @@ import (
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/auth/authz"
+	"github.com/ofzhur/meshi/internal/hostlogin"
 	"github.com/ofzhur/meshi/internal/secrets"
 	"github.com/ofzhur/meshi/internal/sshkey"
 )
@@ -331,14 +332,7 @@ func checkInspection(p *problems, in *inspectionInput, old *v1alpha1.InspectionS
 	case in.SSHPrivateKey.Null && in.ExistingSecret != "":
 		p.add("inspection", "sshPrivateKey null removes the key and existingSecret names one; give one of them")
 	case key != "":
-		if _, err := ssh.ParsePrivateKey([]byte(key)); err != nil {
-			var pme *ssh.PassphraseMissingError
-			if errors.As(err, &pme) {
-				p.add("inspection.sshPrivateKey", "is protected by a passphrase; meshi needs a key without one")
-			} else {
-				p.add("inspection.sshPrivateKey", "is not an SSH private key meshi can read: %v", err)
-			}
-		}
+		checkPrivateKey(p, "inspection.sshPrivateKey", key)
 	case in.ExistingSecret != "":
 		checkSecretName(p, "inspection.existingSecret", in.ExistingSecret)
 	}
@@ -366,6 +360,20 @@ func checkInspection(p *problems, in *inspectionInput, old *v1alpha1.InspectionS
 	}
 	if in.Port < 0 || in.Port > 65535 {
 		p.add("inspection.port", "must be between 1 and 65535, not %d", in.Port)
+	}
+}
+
+// checkPrivateKey checks an SSH private key: one that meshi can read, and
+// so without a passphrase.
+func checkPrivateKey(p *problems, field, key string) {
+	_, err := ssh.ParsePrivateKey([]byte(key))
+	var pme *ssh.PassphraseMissingError
+	switch {
+	case err == nil:
+	case errors.As(err, &pme):
+		p.add(field, "is protected by a passphrase; meshi needs a key without one")
+	default:
+		p.add(field, "is not an SSH private key meshi can read: %v", err)
 	}
 }
 
@@ -441,8 +449,8 @@ func isSystemSecret(sec *corev1.Secret) bool {
 
 // checkAccountSecret adds a problem when the Secret an account names
 // (existingSecret, inspection.existingSecret) is a Secret meshi writes
-// for itself. A Secret that is not there passes: the account controller
-// reports it.
+// for itself, or the one it made for a host's own login. A Secret that is
+// not there passes: the account controller reports it.
 func (s *Server) checkAccountSecret(ctx context.Context, p *problems, field, ns, name string) error {
 	var sec corev1.Secret
 	if err := s.reader.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &sec); err != nil {
@@ -451,8 +459,11 @@ func (s *Server) checkAccountSecret(ctx context.Context, p *problems, field, ns,
 		}
 		return fmt.Errorf("reading %s: %w", secretRef(ns, name), err)
 	}
-	if isSystemSecret(&sec) {
+	switch {
+	case isSystemSecret(&sec):
 		p.add(field, "%s is a Secret meshi writes for itself (label %s); an account cannot use it", secretRef(ns, name), secrets.LabelSystemSecret)
+	case hostlogin.OfHost(&sec):
+		p.add(field, "%s is the one of a host's own login (label %s); an account cannot use it", secretRef(ns, name), v1alpha1.LabelHost)
 	}
 	return nil
 }
@@ -1419,7 +1430,7 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) err
 // disownArchived removes an archived host's owner references to its
 // account, so that deleting the account leaves the host.
 func (s *Server) disownArchived(ctx context.Context, h *v1alpha1.MeshiHost) error {
-	err := s.patchHostLocked(ctx, h.Namespace, h.Name, h.DeepCopy(), func(h *v1alpha1.MeshiHost) ([]map[string]any, error) {
+	err := s.patchHostLocked(ctx, h.Namespace, h.Name, h.DeepCopy(), "metadata.ownerReferences", func(h *v1alpha1.MeshiHost) ([]map[string]any, error) {
 		kept := slices.DeleteFunc(slices.Clone(h.OwnerReferences), v1alpha1.IsAccountOwner)
 		switch {
 		case h.Spec.Archive == nil || len(kept) == len(h.OwnerReferences):

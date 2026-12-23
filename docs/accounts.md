@@ -376,10 +376,11 @@ To use a Secret you created yourself, send `"existingSecret":
 two is required.
 
 The API refuses (`422`) an account whose Secret is one meshi writes for
-itself (labeled `meshi.zhurko.de/system-secret`), and, while sign-in
-sessions are on, an account in meshi's own namespace, where its users,
-sessions and keys live ([REST API](api.md#accounts)). An account made
-with kubectl that names such a Secret is not `Ready`, with the reason
+itself (labeled `meshi.zhurko.de/system-secret`) or made for a host's own
+login (labeled `meshi.zhurko.de/host`), and, while sign-in sessions are
+on, an account in meshi's own namespace, where its users, sessions and
+keys live ([REST API](api.md#accounts)). An account made with kubectl that
+names a Secret with one of these labels is not `Ready`, with the reason
 `SecretNotAllowed`.
 
 **Managed Secrets.** A Secret the API creates (the credentials, an
@@ -414,16 +415,21 @@ servers, a refresh reads each one's details, and then the hosts wait,
    them at once. meshi acquires at most 2 hosts of an account at a
    time. A host it could not log in to it tries again after an hour;
    **Acquire** tries at once.
-3. **Acquire a host through the ISP's rescue system**, for a server
+3. **Give a server a login of its own**, where only one or a few are
+   different: the ISP sent you a user and a password for this server, or
+   its SSH is on another port. **Enter login…** on the host's page asks
+   for them, and meshi acquires the host at once ([a server with a login
+   of its own](hosts.md#a-server-with-a-login-of-its-own)).
+4. **Acquire a host through the ISP's rescue system**, for a server
    meshi cannot log in to, or one that has no system yet. Somebody asks
    for it on the host's page and types the host's name: the server
    restarts into the rescue system and back, and whatever runs on it
    stops. It needs the account's key, not the key on the server
    ([acquiring through the rescue
    system](hosts.md#acquiring-through-the-rescue-system)).
-4. **Accept the hosts as they are**, one by one, with a note that says
+5. **Accept the hosts as they are**, one by one, with a note that says
    why ([accepting a host](hosts.md#accepting-a-host)).
-5. **Turn acquisition off** in the account's edit dialog. Every host
+6. **Turn acquisition off** in the account's edit dialog. Every host
    whose details were read is `Available` then, unseen.
 
 Then **decide about the disks.** An acquisition also looks at what is on
@@ -962,7 +968,8 @@ account's, as for the key (`root` and `22` unless you set others).
   password, in one connection: by password login, then by
   keyboard-interactive login, where it answers the password to the
   server's prompts. It answers one round of prompts; when a server asks
-  again (a second factor), meshi gives no answer and the login fails.
+  again (a second factor, or a new password), meshi gives no answer and
+  the login fails.
 - **Only to a host key meshi knows.** meshi sends the password only to
   a server whose host key an inspection or an acquisition has recorded
   ([host keys](#host-keys)), after a login with the key, say. A server
@@ -1001,6 +1008,10 @@ account's, as for the key (`root` and `22` unless you set others).
   tried, never the password. The automatic inspection and acquisition
   try a host again only after an hour, so a wrong password does not
   hammer the server. Correct it and inspect, or acquire, on request.
+- **A password that must be changed at the first login** does not work:
+  the server lets meshi in and runs nothing. The inspection fails with a
+  message that says so (reason `LoginRefused`). Log in once by hand, set
+  a new password, and give the account that one.
 
 **What a password cannot do that a key can.** A key in
 `authorized_keys` can be held to meshi's addresses (`from=`) and to
@@ -1008,7 +1019,9 @@ commands without forwarding or a terminal (`restrict`)
 ([above](#2-authorize-it-on-the-servers)). A password has no such
 limits: whoever has it logs in from anywhere, with all the user may do.
 And one password per account opens every server that has it. Prefer a
-key; use a password where you cannot put a key on the servers yet.
+key; use a password where you cannot put a key on the servers yet. For a
+password that only one server has, give that server [a login of its
+own](hosts.md#a-server-with-a-login-of-its-own) instead.
 meshi does not yet put the key it made on a server after a password
 login: you add it ([roadmap](roadmap.md#ssh-with-a-password)).
 
@@ -1046,7 +1059,9 @@ passwordRef or both: meshi logs in with a key or a password`). meshi
 refuses, before any login, a `passwordRef` that names a Secret an
 account of the namespace uses as its credentials (reason
 `SecretNotAllowed`): a Robot web service user's Secret holds a
-`password` too, and meshi would send it to every server it inspects.
+`password` too, and meshi would send it to every server it inspects. It
+refuses the Secret that it made for [a server's own
+login](hosts.md#a-server-with-a-login-of-its-own) in the same way.
 Give your password Secret a name the API never writes (not
 `<name>-ssh-password`): a new password through the API or the UI goes
 only into a Secret the API made, and for yours you change the Secret.
@@ -1214,7 +1229,7 @@ such as
 inspecting 203.0.113.11:22: the SSH host key differs from the recorded one:
 the server answers with SHA256:Xb9..., the first inspection recorded SHA256:4fQ...;
 refusing to log in (if the server was reinstalled, make meshi forget the recorded key:
-with meshi host forget-key, or on Kubernetes by clearing status.inspection.hostKey of its MeshiHost)
+with meshi host forget-key, or on Kubernetes by clearing hostKey and loginHostKey in status.inspection of its MeshiHost)
 ```
 
 A new host key is expected after a reinstall. Anything else (the same
@@ -1232,8 +1247,8 @@ records the new key (an account with a password only needs
 `passwordToNewHostKey` for that one inspection, or a key):
 
 ```console
-$ kubectl -n default patch mhost robot-main-2345678 --subresource=status --type=json \
-    -p '[{"op": "remove", "path": "/status/inspection/hostKey"}]'
+$ kubectl -n default patch mhost robot-main-2345678 --subresource=status --type=merge \
+    -p '{"status": {"inspection": {"hostKey": null, "loginHostKey": null}}}'
 ```
 
 `--subresource` needs kubectl 1.24 or newer, and you need `patch` on
@@ -1246,6 +1261,15 @@ $ meshi host forget-key default/robot-main-2345678
 
 These are the only supported ways to reset a host key. The trust model
 is described in [security](security.md#ssh-inspection).
+
+**A server with a login of its own** has its key elsewhere. The key that
+somebody confirmed for the login is in `spec.login.hostKey`: when the
+server shows another one, set the login again with the new key
+([the server's host key](hosts.md#the-servers-host-key)). `meshi host
+forget-key` refuses while the login names a key. Without a confirmed key,
+meshi records the one it sees in `status.inspection.loginHostKey`, and
+both ways above clear that one too. meshi never sends the account's
+password to a key that only the server's own login saw.
 
 A rescue system has a host key of its own, new at each boot. meshi keeps
 it only for the operation that needs it, never in
@@ -1305,8 +1329,10 @@ dialog. Both need `accounts.write`.
 **When meshi acquires by itself.** It asks for an acquisition of each
 host that waits and is listed, on, has an IPv4 address and has had its
 details read, once the account has a key, or a password it may send to
-that host. The host first seen longest ago comes first, at most 2 of an
-account at a time (`--max-automatic-operations-per-account`; Helm:
+that host, or the server has [a login of its
+own](hosts.md#a-server-with-a-login-of-its-own). The host first seen
+longest ago comes first, at most 2 of an account at a time
+(`--max-automatic-operations-per-account`; Helm:
 `maxAutomaticOperationsPerAccount`), and all accounts together leave a
 worker free for people's requests, unless there is only one
 (`maxConcurrentOperations: 1`); the accounts take turns. A host whose
@@ -1315,7 +1341,8 @@ wait for their first. One that is ruled out is not: ask for `acquire`
 when the server is put right, or accept the host.
 
 An account without inspection settings can have acquisition on: its
-hosts then wait until someone accepts them.
+hosts then wait until someone gives them a login of their own or accepts
+them.
 
 meshi never acquires a host [through the rescue
 system](hosts.md#acquiring-through-the-rescue-system) by itself: that

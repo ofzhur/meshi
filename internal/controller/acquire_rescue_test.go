@@ -114,6 +114,8 @@ type rescueHost struct {
 	// writeSteps is the step the operation was at with each write of the
 	// host's status, "cleanup" once it cleans up.
 	writeSteps []string
+	// again is when the last reconcile asked to run again.
+	again time.Duration
 	// log is the host controller's log; the zero value logs nothing.
 	log logr.Logger
 }
@@ -125,6 +127,10 @@ type rescueSetup struct {
 	account func(*v1alpha1.MeshiAccount)
 	host    func(*v1alpha1.MeshiHost)
 	machine func(*installtest.Options)
+	// login gives the host a login of its own, a password for root on port
+	// 2222, where the system on its disks answers: the account knows
+	// nothing of that port, and only the host's login saw the host key.
+	login bool
 }
 
 // rescueHost makes a fake ISP with a server somebody can log in to, its
@@ -164,6 +170,9 @@ func (s *testSuite) rescueHost(t *testing.T, setup rescueSetup) *rescueHost {
 	recording := inspecttest.DisksEmpty
 	d.disks = &recording
 	d.addHost(setup)
+	if setup.login {
+		s.giveLogin(t, d.key, v1alpha1.HostLogin{Auth: v1alpha1.LoginPassword, Port: 2222, HostKey: d.runningKey()}, ownPassword)
+	}
 	return d
 }
 
@@ -206,6 +215,9 @@ func (d *rescueHost) addHost(setup rescueSetup) {
 	t, ctx := d.t, context.Background()
 	t.Helper()
 	opts := installtest.Options{Address: d.address, Off: setup.off, BootTime: 20 * time.Millisecond, Exec: d.exec, Effect: d.effect}
+	if setup.login {
+		opts.RunningPort = 2222
+	}
 	if setup.machine != nil {
 		setup.machine(&opts)
 	}
@@ -244,6 +256,9 @@ func (d *rescueHost) addHost(setup rescueSetup) {
 	}
 	if setup.off {
 		status.Power = v1alpha1.PowerOff
+	}
+	if in := status.Inspection; setup.login {
+		in.HostKey, in.LoginHostKey = "", in.HostKey
 	}
 	want := &v1alpha1.MeshiHost{Status: status}
 	if setup.host != nil {
@@ -405,6 +420,7 @@ func (d *rescueHost) once() ctrl.Result {
 	if err != nil {
 		d.t.Fatalf("reconcile: %v", err)
 	}
+	d.again = res.RequeueAfter
 	return res
 }
 
@@ -896,7 +912,8 @@ func TestAcquireRescueBackUnanswered(t *testing.T) {
 		// answers: the server answers again after that reset; unknown: meshi
 		// knows no host key of the system on its disks.
 		answers, unknown bool
-		back             bool
+		// login: the host has a login of its own.
+		login, back bool
 	}{
 		{name: "a gateway's error"},
 		{name: "meshi stops", stops: true},
@@ -906,11 +923,12 @@ func TestAcquireRescueBackUnanswered(t *testing.T) {
 		{name: "meshi stops, and the server answers again", stops: true, answers: true, back: true},
 		{name: "the server answers again, with a key nobody knows", answers: true, unknown: true},
 		{name: "a known rescue system answers again", forward: true, answers: true, unknown: true, back: true},
+		{name: "the server answers again, a login of its own", answers: true, login: true, back: true},
 	} {
 		for _, typ := range bothTypes {
 			t.Run(tc.name+", "+string(typ), func(t *testing.T) {
 				t.Parallel()
-				setup := rescueSetup{typ: typ}
+				setup := rescueSetup{typ: typ, login: tc.login}
 				if tc.unknown {
 					// its SSH port is one meshi does not look at
 					setup.machine = func(o *installtest.Options) { o.RunningPort = 2222 }
@@ -1108,8 +1126,8 @@ func TestAcquireRescueDisksBooted(t *testing.T) {
 					t.Errorf("%d shutdowns, %d times the power cut, want %d and %d", soft, hard, tc.soft, tc.hard)
 				}
 			}
-			if h.Status.Hardware != nil || recordedHostKey(h) != recordedHostKey(before) {
-				t.Errorf("hardware %+v, host key %q", h.Status.Hardware, recordedHostKey(h))
+			if h.Status.Hardware != nil || !slices.Equal(v1alpha1.SeenHostKeys(h), v1alpha1.SeenHostKeys(before)) {
+				t.Errorf("hardware %+v, host keys %q", h.Status.Hardware, v1alpha1.SeenHostKeys(h))
 			}
 		})
 	}
@@ -1329,7 +1347,7 @@ func TestAcquireRescueRefused(t *testing.T) {
 			setup: rescueSetup{account: func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection.SSHKeyRef.Name = "rescue-ssh-2" }},
 		},
 		{
-			name: "Hetzner Cloud without the leave to trust the first key", typ: cloudType, message: "set spec.inspection.passwordToNewHostKey to trust the first key it shows",
+			name: "Hetzner Cloud without the leave to trust the first key", typ: cloudType, message: `turn on "Trust a rescue system's first host key" in the account's SSH settings (spec.inspection.passwordToNewHostKey)`,
 			setup: rescueSetup{account: func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection.PasswordToNewHostKey = false }},
 		},
 		{

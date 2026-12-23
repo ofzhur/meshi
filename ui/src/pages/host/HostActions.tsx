@@ -2,8 +2,9 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { EllipsisVertical, Hand, HardDriveDownload, LifeBuoy, Power, PowerOff, RefreshCw, RotateCcw, ScanSearch, Zap, ZapOff } from 'lucide-react';
+import { EllipsisVertical, Hand, HardDriveDownload, KeyRound, LifeBuoy, Power, PowerOff, RefreshCw, RotateCcw, ScanSearch, Zap, ZapOff } from 'lucide-react';
 import { useId, useState } from 'react';
+import { useNavigate } from 'react-router';
 import { errorMessage } from '../../api/client';
 import { useAccounts, useHostAction } from '../../api/queries';
 import type { HostAction, HostDetail } from '../../api/types';
@@ -16,7 +17,7 @@ import { mayBeRuledOut } from '../../lib/acquisition';
 import { heldText } from '../../lib/hold';
 import { hostTitle, showsObjectName } from '../../lib/host';
 import { installProblem } from '../../lib/install';
-import { rescueProblem } from '../../lib/rescue';
+import { newHostKeyPath, newHostKeyProblem, rescueProblem } from '../../lib/rescue';
 import { ACTION_HELP, ACTION_LABEL, isOperationActive } from '../../lib/status';
 import { HoldDialog } from './HoldPanels';
 import { InstallDialog } from './InstallDialog';
@@ -56,20 +57,25 @@ function claimedBy(host: HostDetail): string {
  * which leaving the server alone and an acquisition through the rescue
  * system need, and canForce hosts.force: power actions on a claimed host
  * need it. canInstall says whether they hold hosts.install: installing an
- * operating system needs it.
+ * operating system needs it. canWriteAccount says whether they hold
+ * accounts.write: where the account's SSH settings keep the rescue system
+ * shut, the menu leads there.
  */
 export function HostActions({
   host,
   canUpdate,
   canForce,
   canInstall = false,
+  canWriteAccount = false,
 }: {
   host: HostDetail;
   canUpdate: boolean;
   canForce: boolean;
   canInstall?: boolean;
+  canWriteAccount?: boolean;
 }) {
   const toast = useToast();
+  const navigate = useNavigate();
   const mutation = useHostAction();
   const [confirm, setConfirm] = useState<HostAction | null>(null);
   const [confirmError, setConfirmError] = useState<string | null>(null);
@@ -94,6 +100,13 @@ export function HostActions({
   const offersHold = canUpdate && host.hold === null;
   const holdReason = busyReason ?? (claimed ? `Claimed by ${claimedBy(host)}: what is on it is the cluster's` : undefined);
   const menuReason = powerReason && (!offersHold || holdReason) ? powerReason : undefined;
+  const rescueReason = canUpdate ? rescueProblem(host, account, canWriteAccount) : null;
+  const installReason = canInstall ? installProblem(host, account, canWriteAccount) : null;
+  // A setting of the account is in the way of an item, and nothing before
+  // it: whoever may change it gets there from the menu. An item that is off
+  // cannot hold a link.
+  const newHostKey = account ? newHostKeyProblem(account, canWriteAccount) : null;
+  const leadsToSetting = canWriteAccount && newHostKey !== null && [rescueReason, installReason].includes(newHostKey);
 
   /** Runs an action; one confirmed in a dialog reports a refusal there. */
   const run = (action: HostAction, force = false, inDialog = false) => {
@@ -227,7 +240,7 @@ export function HostActions({
           <MenuItem
             danger
             icon={<LifeBuoy className="size-3.5" />}
-            reason={rescueProblem(host, account) ?? undefined}
+            reason={rescueReason ?? undefined}
             onSelect={() => ask('acquire-rescue')}
           >
             Acquire through rescue…
@@ -237,10 +250,15 @@ export function HostActions({
           <MenuItem
             danger
             icon={<HardDriveDownload className="size-3.5" />}
-            reason={installProblem(host, account) ?? undefined}
+            reason={installReason ?? undefined}
             onSelect={() => setInstalling(true)}
           >
             Install OS…
+          </MenuItem>
+        )}
+        {leadsToSetting && (
+          <MenuItem icon={<KeyRound className="size-3.5" />} onSelect={() => void navigate(newHostKeyPath(host))}>
+            Open the account&apos;s SSH settings…
           </MenuItem>
         )}
       </Menu>

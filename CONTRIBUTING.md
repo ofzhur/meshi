@@ -124,10 +124,10 @@ ui-test` for UI changes.
   anything destructive by itself.
 - **Go code** is `gofmt`ed and `go vet` clean, and its errors say what
   failed and on what.
-- **Open it as a draft while you still push to it.** CI runs two jobs
-  on a pull request once it is ready for review, the checks and the
-  packages, and skips one that changes only documentation; the longer
-  checks run on request ([CI](docs/development.md#ci)).
+- **Open it as a draft while you still push to it.** CI runs
+  on a pull request once it is ready for review, the checks, the Go tests
+  and the packages, and skips one that changes only documentation; the
+  longer checks run on request ([CI](docs/development.md#ci)).
 
 ## File headers
 

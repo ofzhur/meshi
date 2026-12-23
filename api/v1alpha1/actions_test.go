@@ -122,7 +122,10 @@ func TestRescueProblem(t *testing.T) {
 		{"Cloud that trusts the first key", ProviderHetznerCloud, &InspectionSpec{SSHKeyRef: &SecretReference{Name: "k"}, PasswordToNewHostKey: true}, "192.0.2.11", ""},
 		{"no SSH settings", ProviderHetznerRobot, nil, "192.0.2.11", "needs the account's SSH key"},
 		{"a password only", ProviderHetznerRobot, &InspectionSpec{PasswordRef: &SecretReference{Name: "p"}}, "192.0.2.11", "a password does not open one"},
-		{"Cloud", ProviderHetznerCloud, &InspectionSpec{SSHKeyRef: &SecretReference{Name: "k"}}, "192.0.2.11", "set spec.inspection.passwordToNewHostKey"},
+		{"Cloud", ProviderHetznerCloud, &InspectionSpec{SSHKeyRef: &SecretReference{Name: "k"}}, "192.0.2.11",
+			`turn on "Trust a rescue system's first host key" in the account's SSH settings (spec.inspection.passwordToNewHostKey)`},
+		{"Cloud with a password as well", ProviderHetznerCloud, &InspectionSpec{SSHKeyRef: &SecretReference{Name: "k"}, PasswordRef: &SecretReference{Name: "p"}}, "192.0.2.11",
+			`turn on "Send the password to a new host key" in the account's SSH settings (spec.inspection.passwordToNewHostKey)`},
 		{"no IPv4", ProviderHetznerRobot, &InspectionSpec{SSHKeyRef: &SecretReference{Name: "k"}}, "", "needs an IPv4 address"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

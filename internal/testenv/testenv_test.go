@@ -11,14 +11,14 @@ import (
 )
 
 // TestSelection: a suite skips when its store cannot run here, and fails
-// when there is no such store.
+// when somebody selected that store, or one that there is not.
 func TestSelection(t *testing.T) {
 	for _, c := range []struct {
 		store, assets string
 		skip, fail    string // what the reason or the error says
 	}{
 		{store: "", skip: "KUBEBUILDER_ASSETS is not set"},
-		{store: "envtest", skip: "KUBEBUILDER_ASSETS is not set"},
+		{store: "envtest", fail: noAssets},
 		{store: "envtest", assets: "bin/k8s"},
 		{store: "sqlite"},
 		{store: "sqlite3", fail: "MESHI_TEST_STORE=sqlite3: there are envtest and sqlite"},
@@ -35,8 +35,11 @@ func TestSelection(t *testing.T) {
 		if c.fail == "" {
 			continue
 		}
-		// Also for a test that names its store itself.
-		for _, own := range []Store{"", SQLite} {
+		stores := []Store{""}
+		if _, err := Selected(); err != nil {
+			stores = append(stores, SQLite) // also for a test that names its store itself
+		}
+		for _, own := range stores {
 			if _, err := (&Environment{Store: own}).Start(); err == nil || err.Error() != c.fail {
 				t.Errorf("%+v: the start with the store %q says %v", c, own, err)
 			}

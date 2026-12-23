@@ -49,13 +49,24 @@ function sameMap(a: Record<string, string>, b: Record<string, string>): boolean 
 /**
  * Edits an account. The account may change while the dialog is open (a
  * new SSH key): what it shows follows, the form keeps what was entered.
+ * With atNewHostKey it opens at the checkbox that trusts a new host key,
+ * where the account has SSH settings; ticking it stays with the person, who
+ * reads the warning beside it.
  */
-export function EditAccountDialog({ account, onClose }: { account: Account | null; onClose: () => void }) {
+export function EditAccountDialog({
+  account,
+  atNewHostKey = false,
+  onClose,
+}: {
+  account: Account | null;
+  atNewHostKey?: boolean;
+  onClose: () => void;
+}) {
   if (!account) return null;
-  return <EditAccount account={account} onClose={onClose} />;
+  return <EditAccount account={account} atNewHostKey={atNewHostKey && account.inspection !== null} onClose={onClose} />;
 }
 
-function EditAccount({ account, onClose }: { account: Account; onClose: () => void }) {
+function EditAccount({ account, atNewHostKey, onClose }: { account: Account; atNewHostKey: boolean; onClose: () => void }) {
   const id = useId();
   const toast = useToast();
   const multi = useMultiNamespace();
@@ -72,7 +83,7 @@ function EditAccount({ account, onClose }: { account: Account; onClose: () => vo
   const [labels, setLabels] = useState<KeyValueRow[]>(() => rowsFromMap(account.hostLabels));
   const [rotate, setRotate] = useState(false);
   const [credentials, setCredentials] = useState<Record<string, string>>({});
-  const [inspMode, setInspMode] = useState<InspectionMode>('keep');
+  const [inspMode, setInspMode] = useState<InspectionMode>(atNewHostKey ? 'change' : 'keep');
   const [insp, setInsp] = useState<InspectionForm>(() => inspectionFormOf(account.inspection));
   const acquires = account.acquisition?.enabled ?? false;
   const [acquire, setAcquire] = useState(acquires);
@@ -220,7 +231,7 @@ function EditAccount({ account, onClose }: { account: Account; onClose: () => vo
           )}
         </section>
 
-        <section aria-label="SSH inspection" className="grid gap-3 rounded-lg border border-border p-3">
+        <section aria-label="SSH inspection" className="grid min-w-0 gap-3 rounded-lg border border-border p-3">
           <p className="text-sm font-medium">SSH inspection</p>
           <p className="-mt-2 text-xs text-muted" data-testid="inspection-now">
             {account.inspection ? `Now: ${inspectionSummary(account.inspection, account.type)}.` : 'Not set up.'}
@@ -228,6 +239,8 @@ function EditAccount({ account, onClose }: { account: Account; onClose: () => vo
           <SSHKeyBlock
             account={account}
             canWrite
+            // The public key's one line is cut, not the texts below it.
+            className="min-w-0"
             onNewKey={() =>
               // The account has a key now: "No key" would take it away.
               setInsp((f) => (f.keySaved ? f : { ...f, keySaved: true, keyMode: f.keyMode === 'none' ? 'keep' : f.keyMode }))
@@ -245,7 +258,14 @@ function EditAccount({ account, onClose }: { account: Account; onClose: () => vo
             ]}
           />
           {inspMode === 'change' && (
-            <InspectionFields provider={account.type} value={insp} onChange={setInsp} errors={errors} showToggle={false} />
+            <InspectionFields
+              provider={account.type}
+              value={insp}
+              onChange={setInsp}
+              errors={errors}
+              showToggle={false}
+              focusNewHostKey={atNewHostKey}
+            />
           )}
           {inspMode === 'remove' && (
             <p className="text-xs text-muted">

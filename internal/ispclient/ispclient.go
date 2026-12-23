@@ -48,7 +48,8 @@ const (
 	ReasonBuildFailed      = "BuildFailed"
 	// ReasonSecretNotAllowed: the credentials Secret is one meshi writes
 	// for itself (label secrets.LabelSystemSecret: the session keyring,
-	// a user's password); an account cannot use it.
+	// a user's password), or that of a host's own login; an account cannot
+	// use it.
 	ReasonSecretNotAllowed = "SecretNotAllowed"
 )
 
@@ -245,16 +246,25 @@ func (c *Cache) Get(ctx context.Context, acct *v1alpha1.MeshiAccount) (*Account,
 	return a, nil
 }
 
-// ErrSystemSecret is CheckAccountSecret's error.
-var ErrSystemSecret = errors.New("it is a Secret meshi writes for itself (label " + secrets.LabelSystemSecret + "); an account cannot use it")
+// CheckAccountSecret's errors.
+var (
+	ErrSystemSecret = errors.New("it is a Secret meshi writes for itself (label " + secrets.LabelSystemSecret + "); an account cannot use it")
+	ErrHostSecret   = errors.New("it is the Secret of a host's own login (label " + v1alpha1.LabelHost + "); an account cannot use it")
+)
 
 // CheckAccountSecret refuses a Secret an account may not read: one meshi
-// writes for itself, with the label secrets.LabelSystemSecret (whatever
-// its value). The account's credentials Secret and its inspection key
-// are read only after it.
+// writes for itself, with the label secrets.LabelSystemSecret, and one that
+// it made for a host's own login, with the label v1alpha1.LabelHost
+// (whatever their values). The password of the second would go to every
+// server of the account, and not only to the host key that somebody
+// confirmed for the one server. The account's credentials Secret, its
+// inspection key and its inspection password are read only after it.
 func CheckAccountSecret(sec *corev1.Secret) error {
 	if _, ok := sec.Labels[secrets.LabelSystemSecret]; ok {
 		return ErrSystemSecret
+	}
+	if _, ok := sec.Labels[v1alpha1.LabelHost]; ok {
+		return ErrHostSecret
 	}
 	return nil
 }

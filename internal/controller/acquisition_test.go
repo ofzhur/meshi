@@ -54,6 +54,8 @@ type gate struct {
 	failStatus string
 	// failPatch has the other writes of a host fail: its name.
 	failPatch string
+	// failSecrets has the deletes of Secrets fail.
+	failSecrets bool
 	// asked are the addresses the inspections logged in to.
 	asked []string
 	// inspect answers an inspection or an acquisition; nil: the reading of
@@ -109,6 +111,12 @@ func newGate(t *testing.T, ids []int, mutate func(*v1alpha1.MeshiAccount), opts 
 					return errors.New("the API server did not answer")
 				}
 				return c.Patch(ctx, obj, patch, opts...)
+			},
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if _, ok := obj.(*corev1.Secret); ok && g.failSecrets {
+					return errors.New("the API server did not answer")
+				}
+				return c.Delete(ctx, obj, opts...)
 			},
 			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 				if _, ok := obj.(*v1alpha1.MeshiHost); ok && g.failStatus == obj.GetName() {
@@ -562,6 +570,9 @@ func TestWaitingMessages(t *testing.T) {
 	password := func(a *v1alpha1.MeshiAccount) {
 		a.Spec.Inspection.SSHKeyRef, a.Spec.Inspection.PasswordRef = nil, &v1alpha1.SecretReference{Name: "inspection-password"}
 	}
+	own := func(l v1alpha1.HostLogin) func(*v1alpha1.MeshiHost) {
+		return func(h *v1alpha1.MeshiHost) { h.Spec.Login = &l }
+	}
 	for _, tc := range []struct {
 		name  string
 		acct  func(*v1alpha1.MeshiAccount)
@@ -570,7 +581,7 @@ func TestWaitingMessages(t *testing.T) {
 		phase v1alpha1.HostPhase
 	}{
 		{name: "due"},
-		{name: "no settings", acct: func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection = nil }, want: "the account has no SSH settings: give it a key or a password, or accept the host"},
+		{name: "no settings", acct: func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection = nil }, want: "the account has no SSH settings: give it a key or a password, enter this server's own login, or accept the host"},
 		{name: "settings without a key", acct: func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection = &v1alpha1.InspectionSpec{User: "root"} }, want: "the account has no SSH settings"},
 		{name: "no details", host: func(h *v1alpha1.MeshiHost) { h.Status.DetailsUpdated = nil }, want: "details are not read yet"},
 		{name: "no address", host: func(h *v1alpha1.MeshiHost) { h.Status.Addresses.IPv4 = "" }, want: "no IPv4 address: accept the host"},
@@ -588,9 +599,20 @@ func TestWaitingMessages(t *testing.T) {
 		{name: "archived", host: func(h *v1alpha1.MeshiHost) { h.Spec.Archive = &v1alpha1.HostArchive{Reason: "spare"} }, want: "once it is restored", phase: v1alpha1.HostArchived},
 		{name: "missing", host: func(h *v1alpha1.MeshiHost) { h.Status.Conditions[0].Status = metav1.ConditionFalse }, want: "once it is listed again", phase: v1alpha1.HostMissing},
 		{name: "a password, no recorded key", acct: password,
-			want: "a password goes only to a recorded host key: give the account a key, or set spec.inspection.passwordToNewHostKey"},
+			want: "a password goes only to a recorded host key: give the account a key, enter this server's own login, or set spec.inspection.passwordToNewHostKey"},
 		{name: "a password, a recorded key", acct: password, host: func(h *v1alpha1.MeshiHost) { h.Status.Inspection = &v1alpha1.InspectionStatus{HostKey: "SHA256:test"} }},
 		{name: "a password to a new key", acct: func(a *v1alpha1.MeshiAccount) { password(a); a.Spec.Inspection.PasswordToNewHostKey = true }},
+		{name: "a password of its own, no settings", acct: func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection = nil },
+			host: own(v1alpha1.HostLogin{Auth: v1alpha1.LoginPassword, HostKey: "SHA256:test"})},
+		{name: "a password of its own, no recorded key for the account's", acct: password, host: own(v1alpha1.HostLogin{Auth: v1alpha1.LoginPassword, HostKey: "SHA256:test"})},
+		{name: "a key of its own", acct: password, host: own(v1alpha1.HostLogin{Auth: v1alpha1.LoginKey})},
+		{name: "the account's key for another user", host: own(v1alpha1.HostLogin{User: "debian"})},
+		{name: "the account's key, and it has none", acct: password, host: own(v1alpha1.HostLogin{User: "debian"}),
+			want: "the host's login uses the account's key, and the account has none"},
+		{name: "a password of its own, off", host: func(h *v1alpha1.MeshiHost) {
+			own(v1alpha1.HostLogin{Auth: v1alpha1.LoginPassword, HostKey: "SHA256:test"})(h)
+			h.Status.Power = v1alpha1.PowerOff
+		}, want: "the server is off: meshi acquires it once it is on"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			now := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)

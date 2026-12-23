@@ -111,6 +111,8 @@ DEV_STORE=kubernetes` runs the same tests with a Kubernetes API server
 from envtest. The browsers come from `PLAYWRIGHT_BROWSERS_PATH`; install
 them with `npx playwright install chromium` where none are present. The
 tests change the dev server's hosts, so they run one at a time.
+`e2e/login.spec.ts` logs in to the dev server's own SSH servers, with the
+logins in `e2e/env.ts`; each of its tests puts their hosts back.
 
 That is the `token` suite, meshi as a quick start runs it. `E2E_SUITE`
 picks another:

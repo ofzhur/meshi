@@ -30,6 +30,8 @@ var (
 	testCfg    *rest.Config
 	testClient client.Client
 	skipReason string
+	// testFiles are the files of the database; none with envtest.
+	testFiles func() ([]string, error)
 )
 
 // processLog holds what client-go (klog) and controller-runtime's global
@@ -78,7 +80,7 @@ func runSuite(m *testing.M) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	testCfg, testClient = cfg, c
+	testCfg, testClient, testFiles = cfg, c, env.DatabaseFiles
 	return m.Run()
 }
 

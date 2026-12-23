@@ -652,7 +652,7 @@ func (s *Server) checkAction(ctx context.Context, h *v1alpha1.MeshiHost, in *act
 	if info, _ := lookupAction(in.Action); info.HostOnly {
 		return s.checkHostOnlyAction(h, in.Action)
 	}
-	if v, ok := h.Annotations[v1alpha1.AnnotationOperation]; ok {
+	if v, ok := openRequest(h); ok {
 		return errConflict("%s has %s that is not done yet; wait for it", hostRef(h.Namespace, h.Name), requestName(v))
 	}
 	if v1alpha1.StepsActive(h) {
@@ -677,8 +677,8 @@ func (s *Server) checkAction(ctx context.Context, h *v1alpha1.MeshiHost, in *act
 		}
 		return fmt.Errorf("reading %s: %w", accountRef(h.Namespace, acctName), err)
 	}
-	if in.Action == v1alpha1.ActionInspect && acct.Spec.Inspection == nil {
-		return errInvalid("action: inspect needs inspection settings (a key or a password for SSH) on %s", accountRef(acct.Namespace, acct.Name))
+	if why := v1alpha1.NoLogin(h, &acct); in.Action == v1alpha1.ActionInspect && why != "" {
+		return errInvalid("action: inspect needs something to log in with: %s", why)
 	}
 	if err := checkAcquisitionAction(h, &acct, in.Action); err != nil {
 		return err
@@ -755,7 +755,14 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) error {
 		return errInvalid("confirm: type the host's name to confirm (%s)", name)
 	}
 	in.Params = params
-	h, err := s.getHost(r.Context(), ns, name)
+	read := s.getHost
+	if in.Action == v1alpha1.ActionInspect || in.Action == v1alpha1.ActionAcquire {
+		// The UI asks for one of them right after it set the host's login.
+		// The cache may not have that yet, and the refusal of a host that
+		// meshi has nothing to log in to with would be wrong.
+		read = s.freshHost
+	}
+	h, err := read(r.Context(), ns, name)
 	if err != nil {
 		return err
 	}
@@ -840,7 +847,7 @@ func (s *Server) handleCancelOperation(w http.ResponseWriter, r *http.Request) e
 	ctx, cancel := writeContext(r)
 	defer cancel()
 	var answer *Operation
-	err = s.patchHostLocked(ctx, ns, name, h, func(h *v1alpha1.MeshiHost) ([]map[string]any, error) {
+	err = s.patchHostLocked(ctx, ns, name, h, "metadata.annotations", func(h *v1alpha1.MeshiHost) ([]map[string]any, error) {
 		op, err := s.cancellable(r, w, h, id)
 		if err != nil {
 			return nil, err

@@ -90,7 +90,7 @@ var installCode = actionCode{
 		}
 		return rec.cleanup(slices.Contains(op.Started, v1alpha1.StepHold))
 	},
-	ends: &actionEnds{note: installNote, record: endInstall, audit: installAudit},
+	ends: &actionEnds{note: installNote, record: endInstall, audit: installAudit, systemGone: oldSystemGone},
 }
 
 // installLook is how soon a step that waits for the server looks again;
@@ -202,6 +202,10 @@ type installRecord struct {
 	// completely (knowServer).
 	Keys []string       `json:"keys,omitempty"`
 	Prev *writtenSystem `json:"prev,omitempty"`
+	// Port is the SSH port of the server's own system, as look found it in
+	// the host's login or the account's settings: that system stays on it,
+	// whatever becomes of those (rescueTrip.ownPort).
+	Port int `json:"port,omitempty"`
 	// ShutAt is when the shutdown of the running system was recorded, right
 	// before it went out; nil while none may have, and once ump took it
 	// back: the system did not shut down. Told says that ump took one back,
@@ -301,6 +305,21 @@ func (rec *installRecord) verified() bool {
 	return !rec.Unwritten && rec.Rescue != nil && rec.Rescue.Step == install.StepDone && rec.Rescue.System != nil
 }
 
+// oldSystemGone says whether an install took the system away that the server
+// ran before: the new one answered, or the disks may have been written and
+// nothing says that the old one runs again. It does where verify found it,
+// started from a disk that was left alone, and where the server was started
+// from its disks before the installer was done, which may not have run at all:
+// what runs from them then is the old system (leftRuns).
+func oldSystemGone(op *v1alpha1.OperationStatus) bool {
+	rec, err := readInstallRecord(op.Checkpoint)
+	if err != nil {
+		return false
+	}
+	runs := rec.OldSystem || rec.Left == leftRuns && !rec.installerDone()
+	return rec.verified() || rec.mayHaveWritten() && !runs
+}
+
 // imageMayRun says whether ump's rescue system may run on the server: this
 // install jumped into it, or may have. leave-rescue moves ump's checkpoint
 // to its end; where it was before is kept (LeftFrom).
@@ -328,6 +347,7 @@ func (rec *installRecord) trip(s *stepRun) *rescueTrip {
 	if rec.keeps() {
 		t.keep = &keptDisks{
 			knows: rec.knows,
+			port:  rec.Port,
 			signer: func(ctx context.Context) (ssh.Signer, error) {
 				signer, _, err := rec.key(ctx, s)
 				return signer, err
@@ -634,10 +654,10 @@ func (run *installRun) installation(ctx context.Context, p *rescueProvider) *ins
 		RequireProvedImage: true, DetachedOnly: true,
 		Progress: run.note,
 		Record:   func(ctx context.Context, cp install.Checkpoint) error { return run.save(ctx, cp) },
-		Dial:     s.r.Options.Dial, RunningPort: runningPort(s.host, s.account), Waits: installWaits,
+		Dial:     s.r.Options.Dial, RunningPort: run.trip.ownPort(), Waits: installWaits,
 	}
 	if rec := run.rec; rec.keeps() {
-		in.RunningUser, in.RunningHostKey = runningUser(s.host, s.account), rec.checkRunning
+		in.RunningUser, in.RunningHostKey = v1alpha1.LoginUser(s.host, s.account), rec.checkRunning
 		if rec.Prev != nil {
 			in.RunningUser, in.RunningPort = rec.Prev.Admin, 22
 		}

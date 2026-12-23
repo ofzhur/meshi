@@ -6,13 +6,19 @@ package authtest
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -38,6 +44,7 @@ import (
 	"github.com/ofzhur/meshi/internal/inspect/inspecttest"
 	"github.com/ofzhur/meshi/internal/manager"
 	"github.com/ofzhur/meshi/internal/secrets"
+	"github.com/ofzhur/meshi/internal/testenv"
 )
 
 // leakConfig is auth.yaml of TestLeak: every sign-in method.
@@ -447,8 +454,255 @@ func TestLeakSSHPassword(t *testing.T) {
 	}
 }
 
-// plantKey reads the private key meshi made back from the Secret name in
-// the first inventory namespace and registers it, the whole PEM, its
+// TestLeakHostLogin gives a host a login of its own through the API: it
+// reads the server's host key, sets a password that the API refuses, one
+// while the secret store does not answer, a password, a private key, a
+// password again, removes the login and sets it once more, and checks that
+// the server saw no login of all that. Then it logs in with a wrong password
+// and the right one, to a server that sends the password back as well, and
+// with the key, which the server refuses first. The installation's leak check
+// then searches the logs, the audit logs, the API's answers, the events, the
+// host (its conditions, last operation and history) and what was on its
+// disks, and this test the files of the database, where the login's Secret
+// is encrypted; it also checks that the audit log says what happened to the
+// login.
+func TestLeakHostLogin(t *testing.T) {
+	needEnv(t)
+	t.Parallel()
+	in := newInstallation(t, "leak-login")
+	inv := in.inv[0]
+
+	first := in.sentinel("the host's password", "host-password")
+	second := in.sentinel("the host's second password", "host-password-2")
+	refused := in.sentinel("a refused password of the host", "host-refused")
+	unwritten := in.sentinel("a password of the host that is not written", "host-unwritten")
+	for _, v := range []string{first, second, refused, unwritten} {
+		// as a []byte in JSON or in a log line
+		in.secret("a password of the host in base64", base64.StdEncoding.EncodeToString([]byte(v)))
+	}
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(priv, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := string(pem.EncodeToMemory(block))
+
+	token := in.sentinel("cloud token", "cloud-token")
+	sshd, err := inspecttest.Start(inspecttest.AMDRyzenNVMe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sshd.Close() })
+	sshd.SetPassword(first)
+	in.fakeCloudWith(fakehetzner.NewCloud(token, []fakehetzner.CloudServer{{
+		ID: 52000061, Name: "own-login", Type: "cpx31", Location: "nbg1", IPv4: "203.0.113.61", IPv6Net: "2001:db8:c2:6::/64", Image: "ubuntu-24.04",
+	}}))
+	a := in.startReplica("a", func(o *manager.Options) {
+		*o = o.WithTesting(manager.Testing{
+			SkipNameValidation: true, AuthConfigInterval: 100 * time.Millisecond, PasswordHash: cheapHash,
+			Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if addr != "203.0.113.61:22" {
+					return nil, fmt.Errorf("a test connects to %s", addr)
+				}
+				return new(net.Dialer).DialContext(ctx, network, fmt.Sprintf("%s:%d", sshd.Host, sshd.Port))
+			},
+		})
+	})
+	name := v1alpha1.HostName("own-login", "52000061")
+	host := "/api/v1/hosts/" + inv + "/" + name
+
+	expect(t, in.bearer(a, in.adminToken, http.MethodPost, "/api/v1/accounts", map[string]any{
+		"namespace": inv, "name": "own-login", "type": "hetzner-cloud", "credentials": map[string]string{"token": token},
+		// the hosts are Available without a login
+		"acquisition": map[string]any{"enabled": false},
+	}), http.StatusCreated)
+	type hostLogin struct {
+		Auth, User, HostKey string
+		Port                int
+	}
+	detail := func(got *answer) (d struct {
+		Phase, IPv4 string
+		Login       *hostLogin
+	}) {
+		t.Helper()
+		expect(t, got, http.StatusOK)
+		got.decode(t, &d)
+		return d
+	}
+	eventually(t, "the host refreshed, with its address", 30*time.Second, func() error {
+		got := in.bearer(a, in.adminToken, http.MethodGet, host, nil)
+		if got.code != http.StatusOK {
+			return fmt.Errorf("%v", got)
+		}
+		if h := detail(got); h.Phase == "" || h.Phase == "Pending" || h.IPv4 == "" {
+			return fmt.Errorf("phase %q, IPv4 %q", h.Phase, h.IPv4)
+		}
+		return nil
+	})
+
+	t.Log("the host key, a password that is refused and one that is not written")
+	var shown struct{ Address, HostKey, Problem string }
+	got := in.bearer(a, in.adminToken, http.MethodPost, host+"/login/host-key", nil)
+	expect(t, got, http.StatusOK)
+	got.decode(t, &shown)
+	if shown.Address != "203.0.113.61" || shown.HostKey != sshd.HostKeyFingerprint() || shown.Problem != "" {
+		t.Fatalf("the host key read: %+v, want %s", shown, sshd.HostKeyFingerprint())
+	}
+	password := func(value string) map[string]any {
+		return map[string]any{"auth": "Password", "password": value, "hostKey": shown.HostKey}
+	}
+	// 409 while the first refresh is not done
+	set := func(body map[string]any, want hostLogin) {
+		t.Helper()
+		var d struct{ Login *hostLogin }
+		eventually(t, "the login set", 30*time.Second, func() error {
+			got := in.bearer(a, in.adminToken, http.MethodPut, host+"/login", body)
+			if got.code != http.StatusOK {
+				return fmt.Errorf("%v", got)
+			}
+			got.decode(t, &d)
+			return nil
+		})
+		if d.Login == nil || *d.Login != want {
+			t.Errorf("the login is %+v, want %+v", d.Login, want)
+		}
+	}
+	failed(t, in.bearer(a, in.adminToken, http.MethodPut, host+"/login", password(refused+"\n")))
+	failed(t, in.bearer(a, in.adminToken, http.MethodPut, host+"/login", map[string]any{"auth": refused, "user": refused + " ", "hostKey": refused, "password": key, "sshPrivateKey": refused}))
+	failed(t, in.bearer(a, in.viewerToken, http.MethodPut, host+"/login", password(refused)))
+	a.wire.secretsDown.Store(true)
+	if got := in.bearer(a, in.adminToken, http.MethodPut, host+"/login", password(unwritten)); got.code < 500 {
+		t.Errorf("without the secret store: %v", got)
+	}
+	a.wire.secretsDown.Store(false)
+	if d := detail(in.bearer(a, in.adminToken, http.MethodGet, host, nil)); d.Login != nil {
+		t.Errorf("refused logins left %+v", d.Login)
+	}
+
+	t.Log("a password, a key, a password again, none, and a password in the end")
+	set(password(first), hostLogin{Auth: "Password", User: "root", Port: 22, HostKey: shown.HostKey})
+	set(map[string]any{"auth": "Key", "user": "debian", "port": 2222, "sshPrivateKey": key}, hostLogin{Auth: "Key", User: "debian", Port: 2222})
+	pub := in.plantKey("the host's private key", v1alpha1.HostLoginSecretName(name))
+	set(password(second), hostLogin{Auth: "Password", User: "root", Port: 22, HostKey: shown.HostKey})
+	for range 2 {
+		if d := detail(in.bearer(a, in.adminToken, http.MethodDelete, host+"/login", nil)); d.Login != nil {
+			t.Errorf("the removed login is %+v", d.Login)
+		}
+	}
+	set(password(first), hostLogin{Auth: "Password", User: "root", Port: 22, HostKey: shown.HostKey})
+	detail(in.bearer(a, in.adminToken, http.MethodGet, host, nil))
+	expect(t, in.bearer(a, in.adminToken, http.MethodGet, "/api/v1/hosts", nil), http.StatusOK)
+
+	for change, auth := range map[string]string{"set": "Password", "replaced": "Key", "removed": ""} {
+		in.waitEvent("api.write with login "+change, func(e audit.Event) bool {
+			return e.Event == audit.APIWrite && e.Details["login"] == change && e.Details["loginAuth"] == auth && e.Actor.Name == "token:admin" &&
+				strings.HasSuffix(e.Details["path"], "/"+name+"/login")
+		})
+	}
+	if got := sshd.Attempts(); len(got) != 0 {
+		t.Errorf("the SSH server saw %d logins, want none: a login that is set starts nothing", len(got))
+	}
+
+	// run asks for an action, waits for its end, and returns its message;
+	// want is its state, "" for any
+	run := func(action, want string) string {
+		t.Helper()
+		var op struct{ Operation struct{ ID string } }
+		eventually(t, "the "+action+" asked for", 30*time.Second, func() error {
+			got := in.bearer(a, in.adminToken, http.MethodPost, host+"/actions", map[string]string{"action": action})
+			if got.code != http.StatusAccepted {
+				return fmt.Errorf("%v", got)
+			}
+			got.decode(t, &op)
+			return nil
+		})
+		var h struct {
+			LastOperation struct{ ID, State, Message string }
+		}
+		eventually(t, "the "+action+" "+op.Operation.ID, 30*time.Second, func() error {
+			in.bearer(a, in.adminToken, http.MethodGet, host, nil).decode(t, &h)
+			if h.LastOperation.ID != op.Operation.ID || (h.LastOperation.State != "Succeeded" && h.LastOperation.State != "Failed") {
+				return fmt.Errorf("last operation %s", in.mask(fmt.Sprintf("%+v", h.LastOperation)))
+			}
+			return nil
+		})
+		if want != "" && h.LastOperation.State != want {
+			t.Errorf("%s %s, want %s: %s", action, h.LastOperation.State, want, in.mask(h.LastOperation.Message))
+		}
+		return h.LastOperation.Message
+	}
+	t.Log("logins with a wrong password and with the right one, to a server that sends it back")
+	sshd.SetPassword(second)
+	for _, action := range []string{"inspect", "acquire"} {
+		if msg := run(action, "Failed"); !strings.Contains(msg, "the server refused the password") {
+			t.Errorf("%s with a wrong password: %s", action, in.mask(msg))
+		}
+	}
+	sshd.SetPassword(first)
+	sshd.SetDisks(inspecttest.DisksData)
+	run("inspect", "Succeeded")
+	sshd.SetDisks(inspecttest.DisksData + "\n" + first + "\n")
+	run("inspect", "Succeeded")
+	sshd.SetStderr(first + "\n")
+	run("inspect", "")
+	sshd.SetOutput(inspecttest.AMDRyzenNVMe+"\n"+first+"\n", 0)
+	run("acquire", "")
+	sshd.SetOutput("", 1)
+	run("inspect", "Failed")
+	sshd.SetStderr("")
+	sshd.SetOutput(inspecttest.AMDRyzenNVMe, 0)
+
+	t.Log("logins with the key, which the server refuses first")
+	set(map[string]any{"auth": "Key", "sshPrivateKey": key}, hostLogin{Auth: "Key", User: "root", Port: 22})
+	if msg := run("acquire", "Failed"); !strings.Contains(msg, "the server does not take the private key of this host's login for root") {
+		t.Errorf("a key that the server refuses: %s", in.mask(msg))
+	}
+	sshd.Authorize(pub)
+	run("inspect", "Succeeded")
+	var h v1alpha1.MeshiHost
+	if err := testClient.Get(t.Context(), client.ObjectKey{Namespace: inv, Name: name}, &h); err != nil {
+		t.Fatal(err)
+	}
+	if i := h.Status.Inspection; i == nil || i.LoginHostKey != shown.HostKey || i.HostKey != "" {
+		t.Errorf("the host's inspection is %+v, want the host key %s of its own login alone", i, shown.HostKey)
+	}
+	in.checkDatabase(v1alpha1.HostLoginSecretName(name))
+}
+
+// checkDatabase searches the files of the database, which has the Secret
+// name, for every secret value: the Secrets in it are encrypted. It does
+// nothing with envtest.
+func (in *installation) checkDatabase(name string) {
+	in.t.Helper()
+	files, err := testFiles()
+	if err != nil || testenv.OnSQLite() != (len(files) > 0) {
+		in.t.Fatalf("the files of the database: %v, %v", files, err)
+	}
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	found := len(files) == 0
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			in.t.Fatal(err)
+		}
+		found = found || strings.Contains(string(data), name)
+		for _, v := range in.secrets {
+			if strings.Contains(string(data), v.value) {
+				in.t.Errorf("%s is in the database's file %s", v.label, filepath.Base(f))
+			}
+		}
+	}
+	if !found {
+		in.t.Errorf("no file of the database has the Secret %s", name)
+	}
+}
+
+// plantKey reads a private key that meshi keeps back from the Secret name
+// in the first inventory namespace and registers it, the whole PEM, its
 // base64 body and each line of it, and the base64 of the whole PEM (a
 // []byte in a log line or in JSON), as values that must not leak; it
 // returns the public half.
@@ -469,7 +723,7 @@ func (in *installation) plantKey(label, name string) ssh.PublicKey {
 	in.secret(label, append(whole, body...)...)
 	signer, err := ssh.ParsePrivateKey([]byte(priv))
 	if err != nil {
-		in.t.Fatalf("the generated key does not parse: %v", err)
+		in.t.Fatalf("the key does not parse: %v", err)
 	}
 	return signer.PublicKey()
 }

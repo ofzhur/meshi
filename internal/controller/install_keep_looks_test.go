@@ -532,13 +532,16 @@ func TestInstallKeepResumedSilent(t *testing.T) {
 // from its disks: its old system runs, with nothing written. The message says
 // neither that the old root is gone nor that the server is in the rescue
 // system. The next install shuts that system down, which hangs, with the
-// volumes mounted: the message does not say to cut its power at once.
+// volumes mounted: the message does not say to cut its power at once. A login
+// of the host's own stays for that: it is to the system that runs.
 func TestInstallKeepStartedWhileWriting(t *testing.T) {
 	s := needSuite(t)
 	for _, typ := range bothTypes {
 		t.Run(string(typ), func(t *testing.T) {
 			t.Parallel()
-			d, decision := s.keepHost(t, rescueSetup{typ: typ}, nil)
+			// one of them has a login of its own, which is to that system
+			login := typ == robotType
+			d, decision := s.keepHost(t, rescueSetup{typ: typ, login: login}, nil)
 			before := d.srv.Disks()
 			d.install(decision)
 			d.stopRecord = func(cp *rescueAcquisition) bool {
@@ -561,6 +564,7 @@ func TestInstallKeepStartedWhileWriting(t *testing.T) {
 			if same := sameThings(before, d.srv.Disks(), replacedVolumes); len(same) != len(replacedVolumes) {
 				t.Errorf("of the old system only %q are as before", same)
 			}
+			d.expectLogin(login, login)
 			d.restarted = nil
 			d.srv.Configure(func(o *installtest.Options) { o.ShutdownTime = -1 })
 			req := d.install(decision)
@@ -586,7 +590,8 @@ func TestInstallKeepLooksFarApart(t *testing.T) {
 	for _, down := range []bool{false, true} {
 		t.Run(map[bool]string{false: "in the rescue system", true: "shut down"}[down], func(t *testing.T) {
 			t.Parallel()
-			d, decision := s.keepHost(t, rescueSetup{typ: robotType}, nil)
+			// what was shut down answers on the port of the host's own login
+			d, decision := s.keepHost(t, rescueSetup{typ: robotType, login: down}, nil)
 			before := d.srv.Disks()
 			var silent atomic.Bool
 			var up atomic.Pointer[time.Time]

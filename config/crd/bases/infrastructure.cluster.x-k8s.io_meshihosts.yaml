@@ -266,6 +266,53 @@ spec:
                 required:
                 - reason
                 type: object
+              login:
+                description: |-
+                  Login, when set, is how meshi logs in to the server's own system,
+                  instead of the account's SSH settings. A person sets it; its password
+                  or private key is in the Secret <host>-login.
+                properties:
+                  auth:
+                    default: AccountKey
+                    description: |-
+                      Auth is what meshi logs in with: AccountKey (the account's key, with
+                      this user and port), Password (the password in the Secret
+                      <host>-login; the account's key, when it has one, is tried first) or
+                      Key (the private key in that Secret, and not the account's).
+                    enum:
+                    - AccountKey
+                    - Password
+                    - Key
+                    type: string
+                  hostKey:
+                    description: |-
+                      HostKey is the SHA256 fingerprint of the server's SSH host key that
+                      somebody confirmed for this login ("SHA256:..."; of a host
+                      certificate, the certificate's key). The login goes to no other key. A
+                      password needs it; without it, a login with a key trusts the key that
+                      the server showed meshi before, or else the first one it shows.
+                    pattern: ^(SHA256:[A-Za-z0-9+/]{43})?$
+                    type: string
+                  port:
+                    default: 22
+                    description: Port is the SSH port; 22 by default.
+                    format: int32
+                    maximum: 65535
+                    minimum: 1
+                    type: integer
+                  user:
+                    default: root
+                    description: User is the login name; root by default.
+                    maxLength: 64
+                    minLength: 1
+                    pattern: ^[^\p{Z}\x00-\x1f\x7f-\x9f]+$
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: 'a password needs hostKey: it goes only to a host key that
+                    somebody confirmed'
+                  rule: self.auth != 'Password' || (has(self.hostKey) && size(self.hostKey)
+                    > 0)
               maintenance:
                 description: Maintenance takes the host out of provisioning.
                 type: boolean
@@ -1184,6 +1231,12 @@ spec:
                   lastInspected:
                     description: LastInspected is when an inspection last went through.
                     format: date-time
+                    type: string
+                  loginHostKey:
+                    description: |-
+                      LoginHostKey is the SHA256 fingerprint of the SSH host key that the
+                      host's own login (spec.login) saw last. The account's password never
+                      goes to it: that needs HostKey.
                     type: string
                 type: object
               installs:

@@ -4,6 +4,7 @@
 
 import { CircleAlert, Plus } from 'lucide-react';
 import { useState } from 'react';
+import { useSearchParams } from 'react-router';
 import { errorMessage } from '../../api/client';
 import { useAccounts, useDeleteAccount, useHosts } from '../../api/queries';
 import type { Account } from '../../api/types';
@@ -15,12 +16,19 @@ import { Card, EmptyState, Skeleton } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
 import { plural } from '../../lib/format';
 import { useMultiNamespace, useNamespace } from '../../lib/namespace';
+import { NEW_HOST_KEY_SETTING } from '../../lib/rescue';
 import { ACCOUNT_WRITE_PERMISSIONS, canInList, readOnlyHere } from '../hosts/permissions';
 import { ReadOnlyBadge } from '../hosts/ReadOnlyBadge';
 import { AccountCard } from './AccountCard';
 import { AddAccountDialog } from './AddAccountDialog';
 import { EditAccountDialog } from './EditAccountDialog';
 
+/**
+ * The accounts, a card each. ?edit=<namespace>/<name> opens the edit dialog
+ * of an account for those who may write it, and &setting=new-host-key opens
+ * it at that checkbox: a host's menu leads there (newHostKeyPath). Both stay
+ * in the address while the dialog is open.
+ */
 export function AccountsPage() {
   const auth = useAuth();
   const [ns] = useNamespace();
@@ -28,7 +36,10 @@ export function AccountsPage() {
   // Adding needs accounts.write in the namespace shown, or in some
   // namespace when all are shown; each card asks for its own.
   const canAdd = canInList(auth, 'accounts.write', ns);
-  const accounts = useAccounts(ns);
+  const [params, setParams] = useSearchParams();
+  const edit = params.get('edit');
+  const accounts = useAccounts(ns, edit !== null);
+  const [openedAt] = useState(Date.now);
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<Account | null>(null);
   const [deleting, setDeleting] = useState<Account | null>(null);
@@ -37,6 +48,28 @@ export function AccountsPage() {
   const toast = useToast();
 
   const items = accounts.data?.items ?? [];
+
+  // The dialog fills its form once, as it opens, and saving writes the SSH
+  // settings as a whole. From a list read before this page opened it would
+  // put back what somebody changed since.
+  const linked =
+    accounts.dataUpdatedAt < openedAt
+      ? undefined
+      : items.find((a) => `${a.namespace}/${a.name}` === edit && auth.can('accounts.write', a.namespace));
+  const closeEdit = () => {
+    setEditing(null);
+    if (edit === null && !params.has('setting')) return;
+    setParams(
+      (p) => {
+        const n = new URLSearchParams(p);
+        n.delete('edit');
+        n.delete('setting');
+        return n;
+      },
+      // Going back leads to where the link was, not to the dialog again.
+      { replace: true },
+    );
+  };
 
   return (
     <div className="space-y-4">
@@ -117,8 +150,11 @@ export function AccountsPage() {
 
       <AddAccountDialog open={adding} onClose={() => setAdding(false)} namespace={ns} />
       <EditAccountDialog
-        account={editing && (items.find((a) => a.namespace === editing.namespace && a.name === editing.name) ?? editing)}
-        onClose={() => setEditing(null)}
+        account={
+          editing ? (items.find((a) => a.namespace === editing.namespace && a.name === editing.name) ?? editing) : (linked ?? null)
+        }
+        atNewHostKey={!editing && params.get('setting') === NEW_HOST_KEY_SETTING}
+        onClose={closeEdit}
       />
       {deleting && (
         <ConfirmDialog

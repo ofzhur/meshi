@@ -369,6 +369,25 @@ func TestSavedRun(t *testing.T) {
 	}
 }
 
+// TestOwnPort: an install that keeps the data goes by the port that it
+// recorded. One that a meshi without that field began goes by what meshi
+// knows now, and so does any other action.
+func TestOwnPort(t *testing.T) {
+	h := &v1alpha1.MeshiHost{Spec: v1alpha1.MeshiHostSpec{Login: &v1alpha1.HostLogin{Auth: v1alpha1.LoginAccountKey, Port: 2222}}}
+	for name, tc := range map[string]struct {
+		rec  installRecord
+		want int
+	}{
+		"recorded":           {installRecord{Way: umpdisks.WayKeep, Port: 2022}, 2022},
+		"without a record":   {installRecord{Way: umpdisks.WayKeep}, 2222},
+		"the data is erased": {installRecord{Way: umpdisks.WayErase, Port: 2022}, 2222},
+	} {
+		if got := tc.rec.trip(&stepRun{host: h, account: &v1alpha1.MeshiAccount{}}).ownPort(); got != tc.want {
+			t.Errorf("%s: port %d, want %d", name, got, tc.want)
+		}
+	}
+}
+
 // TestKnowServer: the host keys that may answer before the shutdown are the
 // one that inspections recorded and those of an earlier install's systems on
 // this very server; and an install whose installer was done left a system

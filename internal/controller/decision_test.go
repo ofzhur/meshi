@@ -6,6 +6,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -764,7 +765,8 @@ func TestUpgradeKeepsPhases(t *testing.T) {
 	}
 	sum := hostdisks.Summary(s, seen.Time)
 	scheme := runtime.NewScheme()
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	// core: it looks for the Secrets of hosts' own logins
+	if err := errors.Join(corev1.AddToScheme(scheme), v1alpha1.AddToScheme(scheme)); err != nil {
 		t.Fatal(err)
 	}
 	listed := func(status metav1.ConditionStatus) []metav1.Condition {

@@ -767,7 +767,10 @@ export interface HostDetail extends Host {
    */
   reverseDNS: PTRRecord[];
   accountCapabilities: string[];
+  /** Whether meshi has something to log in to the server with: the host's own login, or the account's SSH settings. */
   inspectionConfigured: boolean;
+  /** The login of the host's own, which goes before the account's SSH settings; null without one. */
+  login: HostLogin | null;
   /** Whether the host's account is there: an archived host outlives it. */
   accountExists: boolean;
   /** The host's life, oldest first, at most 100 entries. */
@@ -777,6 +780,43 @@ export interface HostDetail extends Host {
    * 10: an entry from the moment the installer was started.
    */
   installs: HostInstall[];
+}
+
+/** What a host's own login logs in with: the account's key, a password of the host's own, or a private key of its own. */
+export type LoginAuth = 'AccountKey' | 'Password' | 'Key';
+
+/** How meshi logs in to one server, instead of with its account's SSH settings. The password or the key is in no answer. */
+export interface HostLogin {
+  auth: LoginAuth;
+  user: string;
+  port: number;
+  /** The fingerprint of the host key somebody confirmed for this login; "" when nobody did. */
+  hostKey: string;
+}
+
+/** PUT …/login: the whole login, the password or the key with it each time: what is left out is not kept. */
+export interface HostLoginInput {
+  auth: LoginAuth;
+  user: string;
+  port: number;
+  /** For Password only, which needs hostKey too. */
+  password?: string;
+  /** For Key only. */
+  sshPrivateKey?: string;
+  hostKey?: string;
+}
+
+/** POST …/login/host-key: the host key the server shows now, read without logging in. */
+export interface HostKeyAnswer {
+  address: string;
+  port: number;
+  /** "SHA256:…"; "" when it could not be read, and problem says why. */
+  hostKey: string;
+  /** As SSH names it, ecdsa-sha2-nistp256. */
+  keyType: string;
+  /** The key a person confirmed or a login of meshi's saw last; "" when meshi knows none. */
+  known: string;
+  problem: string;
 }
 
 /** An operating system meshi installed on a host (status.installs). */

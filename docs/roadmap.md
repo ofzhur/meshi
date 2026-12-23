@@ -27,7 +27,7 @@ wait for them:
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
-| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 13 of 17 [parts](#the-parts-in-order) done, the latest of them replacing a server's system while its data stays, OS installs on servers outside any cluster, from the UI and the API, and a person deciding what happens to a server's disks |
+| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password, also one that is a single server's; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 14 of 18 [parts](#the-parts-in-order) done, the latest of them a login of a server's own, replacing a server's system while its data stays, OS installs on servers outside any cluster, from the UI and the API, and a person deciding what happens to a server's disks |
 | [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: meshi runs on SQLite on one machine, as a package with a service, with Docker Compose or as one binary, with commands for what needs `kubectl` elsewhere; in releases from v0.1.0-rc.2 on. PostgreSQL comes next |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
@@ -263,7 +263,8 @@ claims across namespaces.
 
 Planned after the [inventory fixes](#first-inventory-fixes), before
 [secrets in Vault](#then-secrets-in-vault) and [step
-2](#step-2-provisioning). Reverse DNS, SSH with a password, the keys
+2](#step-2-provisioning). Reverse DNS, SSH with a password, [a login of a
+server's own](hosts.md#a-server-with-a-login-of-its-own), the keys
 meshi generates ([a key meshi makes](#os-installs-without-a-cluster)),
 what an inspection records, acquisition through the running system and,
 when a person asks for it, through the rescue system
@@ -313,6 +314,7 @@ for a rescue system and an install a person asks for, they are.
 | Operations of several steps that survive restarts | done |
 | The acquisition gate, through the running system | done |
 | meshi's key on a server after a password login, where the account allows it | planned |
+| A login of a server's own: a user, a port, and a password or a key for one server | done |
 | Acquisition through the rescue system, when a person asks for it | done |
 | What is on the disks, seen at acquisition | done |
 | Rescue boots by meshi itself for hosts that are off, where the account allows it | planned |
@@ -498,6 +500,11 @@ inspections and for acquisition through the running system:
   addresses with `from=` and `restrict` in `authorized_keys`, a password
   cannot, and one password for a whole account opens every server that
   has it.
+- **For one server.** A server with a user, a port, a password or a key
+  that no other server of the account has gets [a login of its
+  own](hosts.md#a-server-with-a-login-of-its-own). Its password goes only to
+  a host key that a person confirmed, and meshi removes the login once an
+  install has replaced the server's system.
 
 Left for later: meshi putting the key it generated for the account on a
 server after a password login (an opt-in per account, with `from=` and
@@ -666,9 +673,11 @@ parts](#the-parts-in-order).
   disks than the provider names, or less than 95% of the memory it
   names. A person may accept such a host all the same, with a note,
   which is recorded ([accepting a host](hosts.md#accepting-a-host)).
-- **Credentials per host**: answered: one user and password per
-  account, next to the key ([SSH with a password](#ssh-with-a-password));
-  a per-host override only if it is asked for.
+- **Credentials per host**: answered and built: one user and password per
+  account, next to the key ([SSH with a password](#ssh-with-a-password)),
+  and for a server that is different [a login of its
+  own](hosts.md#a-server-with-a-login-of-its-own), which replaces the
+  account's settings as a whole.
 - **meshi's key after a password login**: answered: meshi keeps using
   the password; an opt-in per account will put the key meshi generated
   for the account on the server once, recorded in the host's history.

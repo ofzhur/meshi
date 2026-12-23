@@ -882,7 +882,8 @@ func loginHostKey(lines []string) ssh.PublicKey {
 
 // markInstalled completes the install's entry in status.installs with the
 // new system, Succeeded; gives inspections the new system's host key, or
-// none for the next one to take on first use; and adds the history entry.
+// none for the next one to take on first use, and drops the one that the
+// host's own login saw of the old system; and adds the history entry.
 // An entry that ended already is left as it is, so that this happens once.
 func markInstalled(h *v1alpha1.MeshiHost, id, by string, params map[string]string, sys newSystem, msg string, now time.Time) {
 	i := slices.IndexFunc(h.Status.Installs, func(in v1alpha1.HostInstall) bool { return in.OperationID == cutBytes(id, 64) })
@@ -898,7 +899,7 @@ func markInstalled(h *v1alpha1.MeshiHost, id, by string, params map[string]strin
 	if h.Status.Inspection == nil {
 		h.Status.Inspection = &v1alpha1.InspectionStatus{}
 	}
-	h.Status.Inspection.HostKey = sys.hostKey
+	h.Status.Inspection.HostKey, h.Status.Inspection.LoginHostKey = sys.hostKey, ""
 	keyText := "host key taken on first use"
 	if sys.hostKey != "" {
 		keyText = "host key " + sys.hostKey

@@ -17,7 +17,9 @@ import type {
   HostDetail,
   HostDisks,
   HostFilters,
+  HostKeyAnswer,
   HostList,
+  HostLoginInput,
   HostPatch,
   Info,
   LogoutAnswer,
@@ -381,6 +383,18 @@ export class ApiClient {
   /** Takes the decision about the disks back, as it was read (resourceVersion). */
   removeDiskDecision(namespace: string, name: string, resourceVersion: string) {
     return this.request<HostDisks>('DELETE', `/hosts/${seg(namespace)}/${seg(name)}/disks/decision?resourceVersion=${seg(resourceVersion)}`);
+  }
+  /** Reads the host key the server shows on a port; it logs in to nothing and changes nothing. */
+  readHostKey(namespace: string, name: string, port: number, signal?: AbortSignal) {
+    return this.request<HostKeyAnswer>('POST', `/hosts/${seg(namespace)}/${seg(name)}/login/host-key`, { port }, signal);
+  }
+  /** Sets or replaces the host's own login. */
+  setHostLogin(namespace: string, name: string, login: HostLoginInput) {
+    return this.request<HostDetail>('PUT', `/hosts/${seg(namespace)}/${seg(name)}/login`, login);
+  }
+  /** Removes the host's own login, with its password or key. */
+  removeHostLogin(namespace: string, name: string) {
+    return this.request<HostDetail>('DELETE', `/hosts/${seg(namespace)}/${seg(name)}/login`);
   }
   patchHost(namespace: string, name: string, patch: HostPatch) {
     return this.request<HostDetail>('PATCH', `/hosts/${seg(namespace)}/${seg(name)}`, patch);

@@ -480,7 +480,7 @@ the safety rails around operations.
 
 ## A host's page
 
-![The page of nbg-app-01: the last operation, hardware from the Robot catalog with its disks, the provider's details, the server's facts with the price you set, maintenance and the description](images/ui-host.png)
+![The page of nbg-app-01: the last operation, hardware from the Robot catalog, the panels about its acquisition and its disks, the server's facts with the price you set, maintenance, the description and the labels, and Set login… in the panel SSH inspection](images/ui-host.png)
 
 A host's page is `/hosts/<namespace>/<name>`, at the host's object
 name, such as `/hosts/default/robot-main-2345604`. Above it, **Hosts**
@@ -507,7 +507,7 @@ right ask meshi for an [operation](hosts.md#operations):
 | Button | Shown | Asks first |
 |---|---|---|
 | **Refresh** | when the account's provider can describe servers | no |
-| **Inspect** | when the account has inspection settings | no |
+| **Inspect** | when meshi has something to log in with: the account's inspection settings, or [the server's own login](#a-servers-own-login) | no |
 | **Power on** | when the host is not on | no |
 | **Power off** | when the host is not off | yes |
 | **Reboot** | always | yes |
@@ -516,6 +516,7 @@ right ask meshi for an [operation](hosts.md#operations):
 | **⋮ → Reset…** | always | yes, and you type the host's object name |
 | **⋮ → Acquire through rescue…** | with `hosts.update` too; off, with the reason, on a claimed host, on a server [left alone](#held-hosts) and where the rescue system would not let meshi in | yes, and you type the host's object name |
 | **⋮ → Install OS…** | with `hosts.install` too; off, with the reason, where the API would refuse the install | a dialog of up to three pages; the last one wants the host's object name typed ([installing a system](#installing-a-system)) |
+| **⋮ → Open the account's SSH settings…** | with `accounts.write` too, where one of the two items above is off because a Hetzner Cloud account does not trust a rescue system's first host key | no; it opens [the account's dialog](#editing-an-account) at that checkbox |
 
 **Acquire** and **Accept…** are in the [Acquisition
 panel](#the-panels).
@@ -537,9 +538,13 @@ panel](#the-panels).
   registered at the ISP and that a rescue system someone else armed is
   left alone. The item is off, with the reason under it, on a claimed or
   a missing host, when the provider has no rescue system meshi can
-  start, when the account has no SSH key, when a Hetzner Cloud account
-  does not trust a rescue system's first host key, and when the server
-  has no IPv4 address.
+  start, when the account has no SSH key, when the server has no IPv4
+  address, and when a Hetzner Cloud account has the checkbox **Trust a
+  rescue system's first host key** off (with a password, **Send the
+  password to a new host key**). The reason names the checkbox, and
+  **Open the account's SSH settings…** below leads to it. Without
+  `accounts.write` in the namespace the reason says that an admin can
+  turn it on.
 - On a claimed host every power action asks, and offers **Force it**.
   Without `hosts.force` in the namespace the power buttons are off and
   say why, and so is the **⋮** menu.
@@ -592,10 +597,12 @@ The item is off, with the reason under it, while an operation runs,
 on a claimed or a missing host, on a server somebody left alone, where
 the host's details are not read yet or it is not acquired, where the
 provider has no rescue system meshi can start, on a paused account,
-where the account has no SSH key, where a Hetzner Cloud account does
-not trust a rescue system's first host key, and where the server has
-no IPv4 address. A server with data that nobody decided about is not
-a reason: the dialog asks.
+where the account has no SSH key, where a Hetzner Cloud account has
+the checkbox **Trust a rescue system's first host key** off (with a
+password, **Send the password to a new host key**), and where the
+server has no IPv4 address. For the checkbox, **Open the account's SSH
+settings…** below leads to it. A server with data that nobody decided
+about is not a reason: the dialog asks.
 
 The dialog asks about the disks first, then about the system, and
 shows what happens on its last page:
@@ -721,6 +728,66 @@ server's data](hosts.md#keeping-the-data). **Release** ends the hold.
 Everybody else reads that releasing needs the permission
 `hosts.install`.
 
+### A server's own login
+
+A server that an ISP just handed over often has a user and a password,
+and does not know the account's key. For such a server you give meshi
+[a login of its own](hosts.md#a-server-with-a-login-of-its-own). Two
+buttons open the dialog, both with `hosts.update`:
+
+- **Enter login…** in the panel **Acquisition**, while the host waits to
+  be acquired or its last acquisition failed.
+- **Set login…** in the panel **SSH inspection**; **Change login…** when
+  the server has one.
+
+![Login for old-web-01: the user root, the port 22, the password typed, the server's host key with its fingerprint that nobody has confirmed yet, and the button Trust this key and log in](images/ui-host-login.png)
+
+Type the password and press the button at the bottom right. That is all
+for a new server: the user `root` and the port `22` are filled in.
+
+- **Log in with** offers the **Password**, a **Private key** (without a
+  passphrase) and **The account's key**. The last one is for a server
+  that only needs another user or port; it is off when the account has
+  no SSH key.
+- A password that must be changed at the first login does not work here:
+  log in by hand and change it first.
+- meshi never shows a password or key that is set. Every change needs it
+  again.
+
+A password goes only to a host key that somebody confirmed. So meshi
+reads the server's key when the dialog opens, and again when you leave
+the port's field with another port. It does not log in for that. The
+button says what you agree to:
+
+| The server's key | The dialog | The button |
+|---|---|---|
+| nobody confirmed it yet | shows its type and its fingerprint. Compare it, if you can see the server's key somewhere else, such as in its console | **Trust this key and log in** |
+| the one meshi knows | says so | **Save and log in** |
+| another one than meshi knows | shows both, and asks for the tick **The server was reinstalled or replaced: trust this key**. If nobody reinstalled the server, do not tick it: somebody may be in between | **Trust this key and log in**, off without the tick |
+| could not be read | says why, and offers **Read again** | off for a password; **Save** for a key: the login is stored, and meshi does not log in now. A key that somebody confirmed for the login before stays |
+
+The button stands below the key. On a low screen you scroll past the key
+to get to it, and **Enter** in a field shows you a new key first, if it was
+not on the screen yet. A press counts only for the key that was there when
+it began.
+
+The dialog closes when the login is stored. Then meshi logs in with it:
+it acquires a host that is not acquired yet, and inspects any other. If
+that is refused, for example because the account is paused, a message
+says so, and the login stays. Without `hosts.operate` the button ends in
+**save**: the login is only stored, for the next time meshi logs in.
+
+The account's SSH settings do not count for this server while it has a
+login of its own. **Remove this login** in the dialog brings them back;
+it asks once. meshi removes the login by itself when it installs a
+system on the server or when you archive the host.
+
+The buttons are off while an operation runs on the host, and on a
+`Missing` host: its address may be another server's by now. The login that
+a `Missing` host has can still be removed: **Remove login…** stands in
+place of **Change login…** there, and asks once. An archived host has
+neither button.
+
 ### The panels
 
 - **Hardware**: where the facts come from (`source: catalog`,
@@ -746,9 +813,11 @@ Everybody else reads that releasing needs the permission
   provider names next to those the server has; and the checks, each
   `passed`, `failed` or `not checked`, with what it found. On an account
   whose acquisition is off it says so. **Acquire** (with
-  `hosts.operate`, for an account with inspection settings) asks for an
+  `hosts.operate`, where meshi has something to log in with) asks for an
   acquisition now; on a host that is `Available`, the panel says that
-  one that finds something wrong takes the host out. **Accept…** (with
+  one that finds something wrong takes the host out. **Enter login…**
+  (with `hosts.update`), for a host that waits or failed, opens the
+  dialog for [the server's own login](#a-servers-own-login). **Accept…** (with
   `hosts.operate` and `hosts.update`) is there for a host that waits,
   failed or is ruled out: the host then counts as acquired as it is. It
   asks for a **Note** that says why (at most 256 bytes), which the
@@ -777,8 +846,8 @@ Everybody else reads that releasing needs the permission
 
   A look that is more than a week old says so. When the last look
   failed, the panel says why, and shows what the one before it found.
-  **Look at the disks**, or **Look again** (with `hosts.operate`, for an
-  account with inspection settings), is the same as **Inspect**. Where a
+  **Look at the disks**, or **Look again** (with `hosts.operate`, where
+  meshi has something to log in with), is the same as **Inspect**. Where a
   look failed, or nobody looked, **Look through the rescue system…**
   (with `hosts.update` too) opens the dialog of **Acquire through
   rescue…**: it restarts the server, so it asks for the host's name.
@@ -875,7 +944,13 @@ Everybody else reads that releasing needs the permission
 - **SSH inspection**: when the host was last inspected or acquired, the
   fingerprint of its SSH host key, and the last error. While an
   inspection runs it says `Benihime is logged in over SSH, reads the
-  hardware and looks at the disks. This takes up to two minutes.`
+  hardware and looks at the disks. This takes up to two minutes.` For a
+  server with a login of its own, the row **Login** says which one
+  (`this server's own: root, port 22, password`). **Set login…** or
+  **Change login…** (with `hosts.update`) opens the dialog for [the
+  server's own login](#a-servers-own-login), also before anybody
+  inspected the host; on a `Missing` host **Remove login…** is all that
+  is left.
 - **Timeline**: **Since**, the day the server came to you, when its
   server was first and last seen, and when its details were read.
   Since has a badge: `yours` for a date you set, `first seen` for the
@@ -902,7 +977,9 @@ Everybody else reads that releasing needs the permission
   characters) and archives the host
   ([archiving a host](hosts.md#archiving-a-host)). When the ISP still
   lists the server and does not say it is cancelled, the dialog warns
-  that the ISP may still bill it. Off for a claimed host, for a held one
+  that the ISP may still bill it. For a host with a [login of its
+  own](#a-servers-own-login) it says that the login is deleted, and that
+  a restored host needs it again. Off for a claimed host, for a held one
   (the panel says who holds it; release it first) and while an operation
   is pending or running.
 
@@ -933,8 +1010,8 @@ host goes back to the archive.
 Times such as `3 minutes ago` show the exact time when you hover over
 them.
 
-Maintenance, the description, the labels, the price and the date,
-**Archive…** and **Restore** need `hosts.update` in the host's
+Maintenance, the description, the labels, the price and the date, the
+server's own login, **Archive…** and **Restore** need `hosts.update` in the host's
 namespace, and **Delete from inventory** `hosts.delete`; without `hosts.update`, the price and the date have no
 pencil. With
 none of them, the page shows `read-only` next to the host's title
@@ -1101,7 +1178,8 @@ Then **Next**, and fill in the account:
   each new host by itself, whatever **Inspect automatically** says, and
   the host is `Available` only once it passes the checks
   ([acquisition](accounts.md#acquisition)). Without inspection settings
-  the hosts wait until someone accepts them, and the dialog says so.
+  the hosts wait until someone accepts them, or enters [a
+  login](#a-servers-own-login) for each, and the dialog says so.
 
 **Add account** creates it. The account appears at once; its hosts
 follow with the first sync. A setting the API refuses is marked at its
@@ -1136,9 +1214,22 @@ and host labels (the list replaces the account's labels), and:
 
 Only what you changed is sent.
 
+The dialog has an address: `/accounts?edit=default/cloud-main` opens it
+for an account, for those who may write it, once the page has read the
+accounts: the form holds the settings as they are now. With
+`&setting=new-host-key` it opens at the checkbox for [a new host
+key](#inspection-settings): SSH inspection is on **Change**, the key and
+the password stay as they are, and the checkbox has the focus. It is not
+ticked: read the warning beside it, tick it, and **Save**. **⋮ → Open
+the account's SSH settings…** on a [host's page](#operations) leads there.
+Closing the dialog takes both out of the address.
+
 ### Inspection settings
 
-The SSH inspection part of both dialogs:
+The SSH inspection part of both dialogs. The settings are for all
+servers of the account. A server that needs another user, port, key or
+password gets [a login of its own](#a-servers-own-login) on its page,
+and meshi then uses that one.
 
 - The key: **meshi makes a key** (the default for new settings: an
   account you add, or **Set up**; meshi makes an Ed25519 key in the
@@ -1173,9 +1264,10 @@ The SSH inspection part of both dialogs:
   check it before you add a password to an account that has a key
   ([security](security.md#ssh-inspection)). On a Hetzner Cloud account
   it also has meshi trust the first host key a rescue system shows,
-  which an acquisition through the rescue system needs there. With a key
-  and no password the same checkbox is there as **Trust a rescue
-  system's first host key**, for Hetzner Cloud accounts only.
+  which an acquisition through the rescue system and an installation
+  need there. With a key and no password the same checkbox is there as
+  **Trust a rescue system's first host key**, for Hetzner Cloud accounts
+  only.
 - **User** (default `root`) and **Port** (default `22`).
 - **Inspect automatically**: meshi inspects the account's hosts by
   itself, once each ([which ones](accounts.md#running-inspections)).
@@ -1446,7 +1538,7 @@ everyone is `admin`.
 | | `viewer` | `operator` | `admin` | `user-admin` |
 |---|---|---|---|---|
 | Hosts page | search, filters, sorting; no checkboxes | selection and bulk actions | the same | no hosts (no inventory permission) |
-| A host's page | everything shown, nothing to change | operations, acquiring and accepting, deciding about the disks, installing a system, leaving the server alone and releasing it, reverse DNS, maintenance, description, labels, price and date, archive and restore | also **Force it** and delete | none |
+| A host's page | everything shown, nothing to change | operations, acquiring and accepting, deciding about the disks, installing a system, leaving the server alone and releasing it, reverse DNS, the server's own login, maintenance, description, labels, price and date, archive and restore | also **Force it** and delete | none |
 | Archive | the archived hosts | **Restore** | the same | none |
 | Accounts | the cards, with when each account was created | **Sync now** | also add, pause, resume, edit, delete | no accounts |
 | OS profiles | both lists, and every profile's text | the same | also **New profile**, edit, delete | none |
@@ -1518,7 +1610,8 @@ and the contrast ratios.
 - Screen readers hear the hosts count and the selection count when
   they change, a host's operation state and message when they change
   (not the times that tick), and the messages at the bottom right
-  (errors as alerts). The live indicator is a status. Phase dots,
+  (errors as alerts), and in the dialog for a server's own login the
+  server's key once it is read. The live indicator is a status. Phase dots,
   icons and copy buttons have names, such as `Phase Available`, `In
   maintenance` and `Copy IPv4 address of worker-07
   (robot-main-2345678)`: a copy button in the table, like a row's

@@ -144,6 +144,10 @@ type actionEnds struct {
 	// record writes the action's own record of the end, in the write of
 	// the end, with op's state and message set.
 	record func(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus, now time.Time)
+	// systemGone says whether the operation took the system away that the
+	// server ran before it: the host's own login, which was to that one,
+	// goes as the operation ends.
+	systemGone func(op *v1alpha1.OperationStatus) bool
 	// audit are details the operation's audit event adds.
 	audit func(op *v1alpha1.OperationStatus) map[string]string
 }

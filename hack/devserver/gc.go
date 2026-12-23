@@ -23,8 +23,9 @@ const gcInterval = 2 * time.Second
 
 // collectOrphans stands in for Kubernetes' garbage collector, which
 // envtest does not run (it is part of kube-controller-manager): until ctx
-// ends, it deletes the MeshiHosts and Secrets whose owning MeshiAccounts
-// are all gone, as a cluster does when an account is deleted.
+// ends, it deletes the MeshiHosts, MeshiHostDisks and Secrets whose owning
+// MeshiAccounts or MeshiHosts are all gone, as a cluster does when an account
+// or a host is deleted.
 func collectOrphans(ctx context.Context, c client.Client, log logr.Logger) {
 	t := time.NewTicker(gcInterval)
 	defer t.Stop()
@@ -35,22 +36,27 @@ func collectOrphans(ctx context.Context, c client.Client, log logr.Logger) {
 		case <-t.C:
 		}
 		if err := collectOnce(ctx, c, log); err != nil && ctx.Err() == nil {
-			log.Error(err, "collecting the objects of deleted accounts")
+			log.Error(err, "collecting the objects of deleted accounts and hosts")
 		}
 	}
 }
 
-// collectOnce deletes the orphans of one pass. The dependents are listed
-// before the accounts, so an owner a dependent names either is in the
-// account list or was deleted.
+// collectOnce deletes the orphans of one pass; what belongs to a host it
+// deletes goes with the next one. The dependents are listed before their
+// owners, so an owner a dependent names either is in its list or was
+// deleted.
 func collectOnce(ctx context.Context, c client.Client, log logr.Logger) error {
-	var hosts v1alpha1.MeshiHostList
-	if err := c.List(ctx, &hosts); err != nil {
-		return fmt.Errorf("listing meshihosts: %w", err)
+	var disks v1alpha1.MeshiHostDisksList
+	if err := c.List(ctx, &disks); err != nil {
+		return fmt.Errorf("listing meshihostdisks: %w", err)
 	}
 	var secrets corev1.SecretList
 	if err := c.List(ctx, &secrets); err != nil {
 		return fmt.Errorf("listing secrets: %w", err)
+	}
+	var hosts v1alpha1.MeshiHostList
+	if err := c.List(ctx, &hosts); err != nil {
+		return fmt.Errorf("listing meshihosts: %w", err)
 	}
 	var accounts v1alpha1.MeshiAccountList
 	if err := c.List(ctx, &accounts); err != nil {
@@ -62,7 +68,11 @@ func collectOnce(ctx context.Context, c client.Client, log logr.Logger) error {
 	}
 	var objs []client.Object
 	for i := range hosts.Items {
+		live[hosts.Items[i].UID] = true
 		objs = append(objs, &hosts.Items[i])
+	}
+	for i := range disks.Items {
+		objs = append(objs, &disks.Items[i])
 	}
 	for i := range secrets.Items {
 		objs = append(objs, &secrets.Items[i])
@@ -73,22 +83,22 @@ func collectOnce(ctx context.Context, c client.Client, log logr.Logger) error {
 		}
 		uid := o.GetUID()
 		if err := c.Delete(ctx, o, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
-			return fmt.Errorf("deleting %T %s/%s of a deleted account: %w", o, o.GetNamespace(), o.GetName(), err)
+			return fmt.Errorf("deleting %T %s/%s of a deleted owner: %w", o, o.GetNamespace(), o.GetName(), err)
 		}
-		log.Info("deleted an object of a deleted account", "kind", fmt.Sprintf("%T", o), "namespace", o.GetNamespace(), "name", o.GetName())
+		log.Info("deleted an object of a deleted owner", "kind", fmt.Sprintf("%T", o), "namespace", o.GetNamespace(), "name", o.GetName())
 	}
 	return nil
 }
 
-// orphaned says whether every owner of o is a MeshiAccount that is gone
-// (and it has one).
+// orphaned says whether every owner of o is a MeshiAccount or a MeshiHost
+// that is gone (and it has one).
 func orphaned(o client.Object, live map[types.UID]bool) bool {
 	refs := o.GetOwnerReferences()
 	if len(refs) == 0 {
 		return false
 	}
 	for _, r := range refs {
-		if r.Kind != "MeshiAccount" || r.APIVersion != v1alpha1.GroupVersion.String() || live[r.UID] {
+		if (r.Kind != "MeshiAccount" && r.Kind != "MeshiHost") || r.APIVersion != v1alpha1.GroupVersion.String() || live[r.UID] {
 			return false
 		}
 	}

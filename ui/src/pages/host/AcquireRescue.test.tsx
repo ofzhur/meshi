@@ -5,8 +5,8 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
-import type { Account, HostDetail, Session } from '../../api/types';
-import { rescueProblem } from '../../lib/rescue';
+import type { Account, HostDetail, Permission, Session } from '../../api/types';
+import { newHostKeyLabel, newHostKeyPath, rescueProblem } from '../../lib/rescue';
 import { acquisitionRecord, fakeSSH } from '../../test/fixtures';
 import { createMockState, mutations, takeUpOperation, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { renderApp } from '../../test/render';
@@ -28,6 +28,25 @@ function claim(h: HostDetail) {
   h.phase = 'Claimed';
 }
 
+/** Gives cloud-main a key, and no leave to trust a rescue system's first host key. */
+function cloudWithKey(state: MockState): Account {
+  const a = accountOf(state, 'cloud-main');
+  a.inspection = { sshKeySecret: 'cloud-main-ssh', passwordSet: false, passwordToNewHostKey: false, user: 'root', port: 22, auto: false };
+  a.ssh = fakeSSH('first', 'default', 'cloud-main', true);
+  return a;
+}
+
+/** A session that holds exactly these permissions in all namespaces. */
+const holding = (...permissions: Permission[]) =>
+  http.get('*/api/v1/session', () =>
+    HttpResponse.json<Session>({
+      principal: { name: 'token:admin', kind: 'Token', method: 'token', mfa: false, authTime: null },
+      session: null,
+      permissions: { '*': ['inventory.read', ...permissions] },
+      roles: [],
+    }),
+  );
+
 /** Opens a host's page and its danger menu, once the account was read. */
 async function openMenu(state: MockState, name = ROBOT, opts: Parameters<typeof renderApp>[0] = {}) {
   const r = renderApp({ path: `/hosts/default/${name}`, state, ...opts });
@@ -43,7 +62,7 @@ describe('why a host cannot be acquired through the rescue system', () => {
   const robot = accountOf(state);
   const noKey = { ...robot, inspection: { ...robot.inspection!, sshKeySecret: '', passwordSet: true } };
   const cloud = { ...robot, type: 'hetzner-cloud' };
-  const cases: { name: string; host?: Partial<HostDetail>; account?: Account; want: RegExp | null }[] = [
+  const cases: { name: string; host?: Partial<HostDetail>; account?: Account; canWriteAccount?: boolean; want: RegExp | null }[] = [
     { name: 'nothing in the way', account: robot, want: null },
     { name: 'the account not read yet', want: null },
     { name: 'a host that is off', host: { power: 'off' }, account: robot, want: null },
@@ -57,13 +76,24 @@ describe('why a host cannot be acquired through the rescue system', () => {
     { name: 'no power', host: { accountCapabilities: ['inventory', 'rescue'] }, account: robot, want: /no rescue system meshi can start/ },
     { name: 'no SSH settings', account: { ...robot, inspection: null }, want: /no SSH key/ },
     { name: 'a password only', account: noKey, want: /no SSH key/ },
-    { name: 'Hetzner Cloud', account: cloud, want: /allow the first one in the account's SSH settings/ },
+    { name: 'Hetzner Cloud', account: cloud, want: /: turn on "Trust a rescue system's first host key" in the account's SSH settings$/ },
+    {
+      name: 'Hetzner Cloud, for an operator',
+      account: cloud,
+      canWriteAccount: false,
+      want: /: an admin can turn on "Trust a rescue system's first host key" in the account's SSH settings$/,
+    },
+    {
+      name: 'Hetzner Cloud with a password as well: the checkbox has another name',
+      account: { ...cloud, inspection: { ...cloud.inspection!, passwordSet: true } },
+      want: /: turn on "Send the password to a new host key" in the account's SSH settings$/,
+    },
     { name: 'Hetzner Cloud, allowed', account: { ...cloud, inspection: { ...cloud.inspection!, passwordToNewHostKey: true } }, want: null },
     { name: 'no IPv4 address', host: { ipv4: '' }, account: robot, want: /no IPv4 address/ },
   ];
   for (const c of cases) {
     it(c.name, () => {
-      const got = rescueProblem({ ...hostOf(state), ...c.host }, c.account);
+      const got = rescueProblem({ ...hostOf(state), ...c.host }, c.account, c.canWriteAccount ?? true);
       if (c.want) expect(got).toMatch(c.want);
       else expect(got).toBeNull();
     });
@@ -139,25 +169,81 @@ describe('acquire through rescue', () => {
 
   it('is off with the reason on a Hetzner Cloud account that does not trust the first host key', async () => {
     const state = createMockState();
-    const a = accountOf(state, 'cloud-main');
-    a.inspection = { sshKeySecret: 'cloud-main-ssh', passwordSet: false, passwordToNewHostKey: false, user: 'root', port: 22, auto: false };
-    a.ssh = fakeSSH('first', 'default', 'cloud-main', true);
+    cloudWithKey(state);
     await openMenu(state, CLOUD);
     const item = screen.getByRole('menuitem', { name: ITEM });
     await waitFor(() => expect(item).toBeDisabled());
-    expect(item).toHaveTextContent('Hetzner Cloud reports no host key for its rescue system');
+    expect(item).toHaveTextContent(
+      `Hetzner Cloud reports no host key for its rescue system: turn on "${newHostKeyLabel(false)}" in the account's SSH settings`,
+    );
+  });
+
+  it('leads from there to the checkbox in the account, once for both items that are off', async () => {
+    const state = createMockState();
+    cloudWithKey(state);
+    const { user, router } = await openMenu(state, CLOUD);
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: ITEM })).toBeDisabled());
+    const items = screen.getAllByRole('menuitem');
+    expect(items.map((i) => i.textContent)).toEqual([
+      'Leave this server alone…',
+      'Power off (hard)…',
+      'Reset…',
+      expect.stringMatching(/^Acquire through rescue….*turn on/),
+      expect.stringMatching(/^Install OS….*turn on/),
+      "Open the account's SSH settings…",
+    ]);
+    // The arrow keys go past the items that are off.
+    await user.keyboard('{End}');
+    expect(items[5]).toHaveFocus();
+    await user.keyboard('{ArrowUp}');
+    expect(items[2]).toHaveFocus();
+    await user.keyboard('{ArrowDown}{Enter}');
+    const dialog = await screen.findByRole('dialog', { name: 'Edit cloud-main' });
+    expect(router.state.location.pathname + router.state.location.search).toBe(newHostKeyPath({ namespace: 'default', account: 'cloud-main' }));
+    expect(within(dialog).getByRole('checkbox', { name: newHostKeyLabel(false) })).toHaveFocus();
+    expect(mutations(state)).toEqual([]);
+  });
+
+  it.each([
+    ['Acquire through rescue…', 'hosts.update', ITEM],
+    ['Install OS…', 'hosts.install', /^Install OS…/],
+  ] as const)('leads there also where %s is the only one of the two', async (_, permission, off) => {
+    const state = createMockState();
+    cloudWithKey(state);
+    await openMenu(state, CLOUD, { overrides: [holding('hosts.operate', permission, 'accounts.write')] });
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: off })).toBeDisabled());
+    expect(screen.getAllByRole('menuitem').filter((i) => /rescue…|Install OS…/.test(i.textContent ?? ''))).toHaveLength(1);
+    expect(screen.getByRole('menuitem', { name: /SSH settings…$/ })).toBeEnabled();
+  });
+
+  it('says who can turn it on, without a way there, to those who may not write the account', async () => {
+    const state = createMockState();
+    cloudWithKey(state);
+    await openMenu(state, CLOUD, { overrides: [holding('hosts.operate', 'hosts.update')] });
+    const item = screen.getByRole('menuitem', { name: ITEM });
+    await waitFor(() => expect(item).toBeDisabled());
+    expect(item).toHaveTextContent(`: an admin can turn on "${newHostKeyLabel(false)}" in the account's SSH settings`);
+    expect(screen.queryByRole('menuitem', { name: /SSH settings…$/ })).not.toBeInTheDocument();
+  });
+
+  it('does not lead to the account where something else is in the way first, or nothing is', async () => {
+    const claimed = createMockState();
+    cloudWithKey(claimed);
+    claim(hostOf(claimed, CLOUD));
+    const first = await openMenu(claimed, CLOUD);
+    expect(screen.getByRole('menuitem', { name: ITEM })).toHaveTextContent('Never on a claimed host');
+    expect(screen.queryByRole('menuitem', { name: /SSH settings…$/ })).not.toBeInTheDocument();
+    first.unmount();
+
+    const trusts = createMockState();
+    cloudWithKey(trusts).inspection!.passwordToNewHostKey = true;
+    await openMenu(trusts, CLOUD);
+    expect(screen.getByRole('menuitem', { name: ITEM })).toBeEnabled();
+    expect(screen.queryByRole('menuitem', { name: /SSH settings…$/ })).not.toBeInTheDocument();
   });
 
   it('is not there without hosts.update, nor for a viewer', async () => {
-    const operateOnly = http.get('*/api/v1/session', () =>
-      HttpResponse.json<Session>({
-        principal: { name: 'token:admin', kind: 'Token', method: 'token', mfa: false, authTime: null },
-        session: null,
-        permissions: { '*': ['inventory.read', 'hosts.operate'] },
-        roles: [],
-      }),
-    );
-    const first = await openMenu(createMockState(), ROBOT, { overrides: [operateOnly] });
+    const first = await openMenu(createMockState(), ROBOT, { overrides: [holding('hosts.operate')] });
     expect(screen.getByRole('menuitem', { name: 'Reset…' })).toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: ITEM })).not.toBeInTheDocument();
     first.unmount();

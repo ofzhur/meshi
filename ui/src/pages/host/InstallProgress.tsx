@@ -7,6 +7,7 @@ import { useState } from 'react';
 import { useProfile } from '../../api/profiles';
 import { useAccounts, useHostDisks } from '../../api/queries';
 import type { HostDetail, HostInstall, OSProfile, Operation, PublishedProfile } from '../../api/types';
+import { useAuth } from '../../auth/auth-context';
 import { Button } from '../../components/ui/Button';
 import { disksVersion } from '../../lib/disks';
 import {
@@ -112,6 +113,7 @@ const HEADINGS: Record<Exclude<InstallEndKind, 'installed'>, string> = {
  * hosts.install in the host's namespace.
  */
 export function InstallEnd({ host, op, canInstall }: { host: HostDetail; op: Operation; canInstall: boolean }) {
+  const { can } = useAuth();
   const disks = useHostDisks(host.namespace, host.name, disksVersion(host));
   const accounts = useAccounts(host.namespace);
   const account = accounts.data?.items.find((a) => a.namespace === host.namespace && a.name === host.account);
@@ -127,7 +129,7 @@ export function InstallEnd({ host, op, canInstall }: { host: HostDetail; op: Ope
   const after = afterwardsText(afterwards, entry);
   const heldByIt = host.hold?.reason === 'Install';
   // what keeps the menu item off keeps this one off: the API would refuse at the end
-  const problem = installProblem(host, account);
+  const problem = installProblem(host, account, can('accounts.write', host.namespace));
   return (
     <div className="basis-full space-y-1.5" data-testid="install-end" data-kind={kind}>
       <p className="font-semibold text-fg" data-testid="install-end-heading">

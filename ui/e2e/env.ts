@@ -13,6 +13,28 @@ export const VIEWER_TOKEN = 'e2e-viewer-token-for-playwright-tests-only';
 // in the UI talk to that fake.
 export const CLOUD_TOKEN = 'e2e-cloud-token';
 
+// The servers of the account existing-demo (hack/devserver/logins.go): each
+// has a login of its own, which meshi does not know. On the port 22 of
+// old-git-01 its Git service answers, with a host key of its own.
+export const EXISTING_ACCOUNT = 'existing-demo';
+export const OLD_WEB = {
+  namespace: 'default',
+  name: `${EXISTING_ACCOUNT}-2345701`,
+  title: 'old-web-01',
+  user: 'root',
+  port: 22,
+  password: 'Juniper-harvest-2026',
+};
+export const OLD_GIT = {
+  namespace: 'default',
+  name: `${EXISTING_ACCOUNT}-2345702`,
+  title: 'old-git-01',
+  user: 'admin',
+  port: 2222,
+  gitPort: 22,
+  password: 'Walnut-compass-2026',
+};
+
 // The sign-in suites (E2E_SUITE=auth, the auth-*.spec.ts files) run
 // against dev servers of their own:
 //

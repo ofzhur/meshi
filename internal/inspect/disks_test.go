@@ -225,8 +225,8 @@ func TestLookInRescue(t *testing.T) {
 	}
 }
 
-// TestLookHoldsPassword: an answer that holds the account's password, as
-// it is, escaped or in another case, is dropped whole.
+// TestLookHoldsPassword: an answer that holds the password, as it is,
+// escaped or in another case, is dropped whole.
 func TestLookHoldsPassword(t *testing.T) {
 	const password = "Correct Horse-Battery"
 	for name, label := range map[string]string{
@@ -250,6 +250,34 @@ func TestLookHoldsPassword(t *testing.T) {
 		dropped := res.Disks.Survey == nil && res.Disks.Reason == ErrPasswordInAnswer.Error()
 		if want := name != "none"; dropped != want {
 			t.Errorf("%s: %+v", name, res.Disks)
+		}
+	}
+}
+
+// TestLookHoldsOneOfPasswords: a rescue system's disks may hold the
+// account's password and the host's own; either has the answer dropped, and
+// "" stands for none.
+func TestLookHoldsOneOfPasswords(t *testing.T) {
+	const account, host = "Correct Horse-Battery", "Staple-7Qx"
+	for name, tc := range map[string]struct {
+		label     string
+		passwords []string
+		dropped   bool
+	}{
+		"the first":        {`Correct\040Horse-Battery`, []string{account, host}, true},
+		"the last":         {"staple-7qx", []string{account, host}, true},
+		"after none":       {host, []string{"", host}, true},
+		"neither":          {"backup", []string{account, host}, false},
+		"none to look for": {host, []string{"", ""}, false},
+		"none given":       {host, nil, false},
+	} {
+		s := answers(func(_ context.Context, script string, stdout, _ io.Writer) (int, error) {
+			_, err := io.WriteString(stdout, inspecttest.DisksAnswer(strings.Replace(inspecttest.DisksData, "label=backup", "label="+tc.label, 1), script))
+			return 0, err
+		})
+		look := LookAtDisks(t.Context(), s, disks.Options{}, tc.passwords...)
+		if dropped := look.Survey == nil && look.Reason == ErrPasswordInAnswer.Error(); dropped != tc.dropped || !dropped && look.Survey == nil {
+			t.Errorf("%s: %+v", name, look)
 		}
 	}
 }
