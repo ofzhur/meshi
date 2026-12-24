@@ -1976,9 +1976,9 @@ handler over it.
 - `internal/manager/settings.go` finds the database of the service for
   them.
 
-`/readyz` fails while the database cannot be read, and the log has the
-cause. `/healthz` does not: a restart would not mend it. When the
-database fails a request, the store answers `503`, or `500` when the
+`/readyz` ([ready](#ready)) fails while the database cannot be read, and
+the log has the cause. `/healthz` does not: a restart would not mend it.
+When the database fails a request, the store answers `503`, or `500` when the
 file or an object in it is damaged or nobody has thought of the cause;
 `inprocess.IsFailure` knows both, and also a request whose time was over
 before the store answered: writes go one after the other, and one may
@@ -2201,6 +2201,11 @@ follows no link in the place of one of its files.
   rest, and a port that is taken would end a meshi that had just said it
   was ready. Without that variable, as in a container or a terminal,
   `internal/sdnotify` does nothing.
+- **A start has five minutes** (`TimeoutStartSec`), and not the 90 seconds
+  that systemd gives by itself. An update may have to change the whole
+  database, in one transaction, and with sign-in sessions a start may wait
+  a minute for them. A start that is ended in the middle would begin again
+  from nothing, each time.
 - **A user of its own**, `meshi`, that stays. A user that systemd makes
   for each start (`DynamicUser=`) would be nobody's the moment meshi is
   stopped, and then nobody could run a command on the database. Whoever is
@@ -2334,6 +2339,33 @@ Every request, on every path, passes in this order:
 
 In auth mode `none` step 7 makes every request `admin`'s, named by
 `--proxy-user-header` when a trusted proxy sends it.
+
+### Ready
+
+`/readyz` asks whether this process can serve people, and has the same
+checks on both ports (`internal/manager/readiness.go`):
+
+- **The probe port** is controller-runtime's. It runs the checks for each
+  request, waits for them without a limit, and names those that failed.
+- **The API port** is open to anybody, and a load balancer asks there, so
+  that the port that people use is the one that is asked. It answers `ok`
+  or `not ready`. All who ask within a second share one run of the checks,
+  and a caller who goes away does not end it. The request's context has no
+  say at all: Go ends it also for a client that has only closed its sending
+  side and waits for the answer. After 3 seconds the answer is `not ready`,
+  whatever still hangs, and no second run starts beside a run that does.
+- **The log** has each change, with the check and its cause. Requests to
+  `/readyz` are no errors in it, whatever they got.
+
+The checks ask for reads, not for writes. A replica that cannot write still
+shows everything to the shared tokens, and to a sign-in session until it
+ends. That is soon: the activity of a session is a write, so a session ends
+`sessions.idleTimeout` after the last one that could be stored, and there
+is no new one. If the replica said no, a full disk would take the UI and
+the API from everybody at once, and from the tokens too. Nor do the checks
+ask who leads. A replica that does not lead takes requests as the leader
+does, so it is ready too, and says so to systemd ([the
+service](#the-service)).
 
 ### Sessions across replicas
 

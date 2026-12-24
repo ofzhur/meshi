@@ -228,6 +228,30 @@ networkPolicy:
           kubernetes.io/metadata.name: ingress-nginx
 ```
 
+### A load balancer or a monitor
+
+`GET /readyz`, on the port of the UI and the API, answers `200` with `ok`
+when a meshi can serve people, and `503` with `not ready` when it cannot.
+Nobody has to sign in for it, and any host name is fine:
+
+```console
+$ curl -sS https://meshi.example.com/readyz
+ok
+```
+
+- **In the cluster** there is nothing to set up. The chart has Kubernetes
+  ask the same on another port, and the Service leads only to pods that
+  are ready.
+- **A load balancer that asks the pods itself**, as those of some clouds
+  do: give it the path `/readyz` and the container's port 8080, and let it
+  in with `networkPolicy.apiFrom` when you use that. Each replica answers
+  for itself, so one that is not ready gets nobody until it is.
+- **A monitor** asks the address that people open. Behind an
+  authenticating proxy, let that path through without a sign-in.
+
+[Health checks](reference.md#health-checks) says what is behind the
+answer, and what it does not say.
+
 ### Behind an authenticating proxy
 
 `api.auth.mode: none` (`--auth-mode none`) turns token checks off:
@@ -999,7 +1023,8 @@ $ sudo meshi token show admin
 ```
 
 The first line starts meshi, now and at every boot, and returns when it
-is ready. The second prints the admin token. Browse to
+is ready, for which it has five minutes. The second prints the admin
+token. Browse to
 <http://127.0.0.1:8080> on that machine, paste the token, and add an
 account under **Accounts → Add account**. From another machine, open a
 tunnel first and use the same address there:
@@ -1474,6 +1499,29 @@ possible. With a longer one meshi starts all the same, and so it does on
 a file system that has no sockets. It logs a WARNING then, and while it
 runs only `database backup` and `database check` work; the other commands
 need it stopped.
+
+### Is meshi ready?
+
+```console
+$ curl -sS http://127.0.0.1:8080/readyz
+ok
+```
+
+`ok`, with the status `200`, means that people can use meshi. `not ready`,
+with `503`, means that they cannot, or not all of it, such as while meshi
+cannot read the database; its log says why. Nobody needs a token for this,
+so a program that watches over meshi can ask it, and through a web server
+in front too: `https://meshi.example.com/readyz`.
+
+With a full disk it stays `ok`, as meshi can still be read, but nothing can
+be changed. With the shared tokens everything can still be seen then. With
+sign-in sessions that lasts 15 minutes only: meshi cannot store that
+somebody is active, so it signs them out, and nobody can sign in again
+before there is room on the disk. So watch `meshi_database_errors_total` of
+the [metrics](reference.md#metrics) too. [Health
+checks](reference.md#health-checks) has the rest. The files for Docker
+Compose have no `healthcheck`, as the image has no program that could ask:
+ask from outside.
 
 ### Back up and restore
 

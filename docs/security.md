@@ -1900,7 +1900,10 @@ On 8080, everything under `/api/v1` needs a token or a session except
 routes (`/api/v1/auth/login/...`, `/api/v1/auth/logout`, and
 `/auth/login/<provider>` and `/auth/callback/<provider>` for providers).
 These, `/healthz`, `/readyz`, the API description and the UI's static
-files hold no inventory data. While sign-in sessions are off, the
+files hold no inventory data. `/readyz` says `ok` or `not ready` there and
+not why, whatever somebody adds to the request, and its checks run once a
+second at most, however many ask. The names of the checks and their errors
+are on 8081 and in the log. While sign-in sessions are off, the
 sign-in and administration routes answer `404`.
 
 Without Kubernetes, all three listen on `127.0.0.1` until the flags say

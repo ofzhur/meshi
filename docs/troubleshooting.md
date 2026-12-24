@@ -1503,6 +1503,42 @@ connection ends after a fixed time, the proxy's timeout cut it.
   and compression for `/api/v1/events`, and set the idle timeout above
   25 seconds.
 
+### /readyz says not ready
+
+`/readyz` on the port of the API has no reason in its answer, as anybody
+can ask it, and `not ready` means that this meshi sends people away. The
+reason is in its log, once, when a check begins to fail:
+
+```
+"logger":"meshi.readiness","msg":"meshi is not ready, and /readyz says so","check":"database","cause":"..."
+```
+
+`meshi is ready now, and /readyz says so` follows when it is over. As long
+as no check hangs, the port 8081 names all of them:
+
+```console
+$ kubectl -n meshi-system port-forward deploy/meshi 8081:8081
+$ curl -sS 'http://localhost:8081/readyz?verbose'
+```
+
+Without Kubernetes, on the machine itself, the second line is enough.
+With Docker Compose that port is in the container only: read the log.
+
+| Check | Why it fails | What to do |
+|---|---|---|
+| `auth` | meshi has just started, and does not have the sign-in sessions yet. It gives up after a minute, and is ready with shared tokens only. | Wait. If the log says `sign-in sessions stay off`, it says why. |
+| `cache` | meshi reads a kind of object for the first time, or may not read it. | Wait. If it stays so, look for errors about `list` or `watch` in the log, such as a CRD that is missing or a right that meshi does not have. |
+| `database` | The database cannot be read. | [The API answers 503 unavailable](#the-api-answers-503-unavailable). |
+| `api` | meshi starts or ends just now. | Wait. |
+
+`"cause":"no answer within 3s"` means that the check hangs. The port 8081
+does not answer then: it waits for the check, without a limit. The log has
+the name. For the database it is most often the disk that hangs, such as
+one of the network that is gone.
+
+A load balancer that gets a `404` asks `/readyz/`, or a path below it:
+write it without a slash at the end.
+
 ### The UI is blank behind an Ingress
 
 meshi serves the UI at the root path, and the UI loads its files from
@@ -1537,6 +1573,16 @@ $ sudo systemctl start meshi
 
 Docker goes on trying, and `docker compose up -d` takes a changed
 `compose.yaml`.
+
+`meshi.service: start operation timed out. Terminating.` means that meshi
+was not ready within five minutes. That can be a very slow disk, or an
+update that has to change a large database. Give it more time with `sudo
+systemctl edit meshi`:
+
+```ini
+[Service]
+TimeoutStartSec=30min
+```
 
 When the database does not open, meshi writes one line and ends with
 exit code 1:
@@ -1619,10 +1665,17 @@ itself. `the database did not answer in time` in the log means that a
 request waited in vain, 30 seconds for a change: another program keeps
 the database locked, such as a shell of SQLite, or the disk hangs.
 
-`/readyz` fails only when the database cannot be read either; then the
-log has the cause once, as `the database cannot be read`, and `the
-database can be read again` when it is over. Two
-[metrics](reference.md#metrics) tell you earlier:
+With sign-in sessions people are signed out while that lasts, with `You
+were signed out after 15 minutes without activity.` also when they were
+active: meshi could not store that they were, and the log has `the activity
+of a session could not be recorded`. Nobody can sign in again before there
+is room. The shared tokens go on to work in the API.
+
+`/readyz` says `ok` as long as the database can be read, and `not ready`
+when it cannot; then the log has the cause once, as `the database cannot
+be read`, and `the database can be read again` when it is over. So `ok`
+does not mean that the disk has room. Two [metrics](reference.md#metrics)
+tell you of that:
 `meshi_database_errors_total` and `meshi_database_size_bytes`.
 
 ## Asking for help

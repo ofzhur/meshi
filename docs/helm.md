@@ -79,7 +79,9 @@ flags of [the design](design.md#flags-meshi):
 ```
 
 and `extraArgs` after them. [Flags](reference.md#flags) explains
-each. The pod runs as user and group 65532,
+each. Kubernetes asks the port `health`; a load balancer that asks the
+pods itself asks `/readyz` on the port `http` ([health
+checks](reference.md#health-checks)). The pod runs as user and group 65532,
 non-root, with a read-only root file system (and an `emptyDir` on
 `/tmp`), no capabilities, no privilege escalation and the
 `RuntimeDefault` seccomp profile: the Pod Security Standard

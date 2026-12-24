@@ -12,8 +12,8 @@ inventory, `MeshiOSProfile` for OS profiles of your own, and `MeshiUser`,
 `MeshiRoleBinding` and `MeshiSession` of sign-in. Then the
 sign-in configuration file `auth.yaml`, the conditions, labels,
 annotations, events, Secrets, owner references and names, and at the
-end meshi's flags and commands, its audit events, its metrics and the
-API's error codes.
+end meshi's flags and commands, its audit events, its health checks, its
+metrics and the API's error codes.
 The inventory types are defined in `api/v1alpha1`, the sign-in types in
 `api/auth/v1alpha1`; the CRDs generated from them are in
 `config/crd/bases`. What the objects mean is in
@@ -2259,7 +2259,7 @@ meshi is the server.
 | `--database` | `$MESHI_DATABASE`, else none | `sqlite:<file>`: keep everything in this SQLite database, and reach no Kubernetes. The file is made when it does not exist, its directory is not. None: meshi keeps everything in Kubernetes. The flag with an empty value is refused; an empty variable counts as none |
 | `--database-key-file` | the database's name with `.key` after it | the file with the key that encrypts the secrets in the database; made when it does not exist. Refused without `--database`, and with an empty value |
 | `--api-bind-address` | `:8080`; with `--database` `127.0.0.1:8080` | the address of the API and the UI |
-| `--health-probe-bind-address` | `:8081`; with `--database` `127.0.0.1:8081` | the address of `/healthz` and `/readyz`; `0` turns them off |
+| `--health-probe-bind-address` | `:8081`; with `--database` `127.0.0.1:8081` | the address of the [health checks](#health-checks) with their details; `0` turns this port off, and `/healthz` and `/readyz` stay on the port of the API |
 | `--metrics-bind-address` | `:8082`; with `--database` `127.0.0.1:8082` | the address of the Prometheus metrics; `0` turns them off |
 | `--leader-elect` | `false` | elect a leader among the replicas; only the leader runs the controllers (the chart turns it on). Refused with `--database`: only one meshi at a time has a database open |
 | `--leader-election-namespace` | the pod's namespace | the namespace of the leader election Lease. Refused with `--database` |
@@ -2439,6 +2439,60 @@ that reached the decision about the disks adds `decision` (its hash),
 `login`: `removed`. Where meshi was stopped right after it removed the
 login, the event does not say so. The login of a host that somebody
 archived with kubectl goes without an audit event; meshi's log says it.
+
+## Health checks
+
+meshi answers two questions, each on two ports. They need no sign-in.
+
+| Question | On `--api-bind-address` (8080), for anybody | On `--health-probe-bind-address` (8081), for whoever runs meshi |
+|---|---|---|
+| `GET /healthz`: does it run? | `200 ok` | `200 ok` |
+| `GET /readyz`: can it serve people? | `200 ok`, or `503 not ready`, and nothing more | `200 ok`, or `500` with the checks and which of them failed. `/readyz?verbose` always lists them, and `/readyz/<check>` asks one and says why it failed |
+
+A load balancer, or a program that watches over meshi, asks `/readyz` on
+the port of the API. With `ok` people can use this meshi. With `not ready`
+send them to another replica, if there is one. There is no need to start
+that meshi again: it says `ok` by itself when the reason is gone. The
+reason is in its log
+([troubleshooting](troubleshooting.md#readyz-says-not-ready)).
+
+- **Each replica answers for itself**, whether it leads or not. Both
+  ports have the same checks.
+- **On the port of the API the answer comes within 3 seconds.** A check
+  that takes longer has failed. The answer is up to one second old: the
+  checks run once in that time, however many ask.
+- **The port 8081 has no such limit.** It runs the checks for each
+  request, and one that hangs holds the answer up for as long as it does:
+  who asks there needs a limit of their own.
+- **Any host name goes**, also one that is not in `--allowed-hosts`, as a
+  load balancer asks by address.
+- **Only these two paths**: `/readyz/` and `/readyz/<check>` are `404` on
+  the port of the API.
+
+| Check | It passes |
+|---|---|
+| `ping` | always |
+| `cache` | once meshi has read its objects into memory. It goes on to pass while the Kubernetes API does not answer: what is in memory can still be seen, and changes fail. The leader ends then after some seconds, as it cannot keep its Lease, and starts again |
+| `api` | while meshi listens on the port of the API |
+| `auth` | with `--auth-config`: once meshi has read `auth.yaml` and tried to turn sign-in sessions on. Before that it would sign out who comes with one |
+| `database` | with `--database`: while meshi can read the database. It need not be able to write |
+
+So `ok` does not say that changes can be saved. While they cannot, as with
+a full disk or a Kubernetes API that does not answer:
+
+- **The shared tokens go on to work** and show what meshi has read: in the
+  API, and in the UI when [sign-in sessions](authentication.md#sessions)
+  are off.
+- **Sign-in sessions end soon.** That somebody is active is a change too.
+  When meshi cannot store it, it signs people out 15 minutes
+  (`sessions.idleTimeout`) after the last activity that it could store,
+  also in the middle of their work. A new session is a change as well, so
+  nobody can sign in until changes can be saved again.
+
+`meshi_database_errors_total` of the [metrics](#metrics) counts what could
+not be saved in the database: watch that beside `/readyz`. Nor does `ok`
+say that the ISPs answer, or that the accounts are synced: the metrics and
+the accounts' [conditions](#meshiaccount-conditions) do.
 
 ## Metrics
 

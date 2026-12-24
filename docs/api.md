@@ -2059,7 +2059,13 @@ give. It holds no token or secret.
 
 ## Other endpoints (no `/api/v1`, no authentication)
 
-- `GET /healthz`, `GET /readyz` on the API port too (`ok`).
+- `GET /healthz`: `200` with the text `ok`, as long as meshi runs.
+- `GET /readyz`: `200` with the text `ok` when this replica can serve
+  people, else `503` with the text `not ready`. It is for load balancers
+  and monitors, and says nothing more, whatever the query is. The answer
+  is up to one second old, and comes within 3 seconds
+  ([what it asks](reference.md#health-checks)). Paths below `/healthz` and
+  `/readyz` are `404`.
 - `/auth/login/{provider}` and `/auth/callback/{provider}`
   ([Sign-in](#sign-in)).
 - Anything else not under `/api/` serves the UI: a file of the build if
