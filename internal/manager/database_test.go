@@ -492,6 +492,9 @@ func TestRunOnDatabase(t *testing.T) {
 	if code, body, err := get(m.health+"/readyz/database", ""); err != nil || code != http.StatusOK {
 		t.Errorf("the readiness check of the database: %d %s (%v)", code, body, err)
 	}
+	if code, body, err := get(m.api+"/readyz", ""); err != nil || code != http.StatusOK || body != "ok" {
+		t.Errorf("readiness on the API port: %d %s (%v)", code, body, err)
+	}
 	if code, _, _ := get(m.health+"/healthz/database", ""); code != http.StatusNotFound {
 		t.Errorf("the liveness has a check of the database: %d", code)
 	}
@@ -549,6 +552,17 @@ func TestRunOnDatabase(t *testing.T) {
 		if code, body, _ := get(m.health+"/readyz", ""); code != http.StatusInternalServerError || !strings.Contains(body, "[-]database failed") {
 			t.Errorf("readiness without the database: %d %s", code, body)
 		}
+	}
+	// The API port says so too, and no more: anybody can ask it. Its answers
+	// count for a second.
+	waitFor(t, "/readyz of the API port without the database", 30*time.Second, func() error {
+		if code, body, err := get(m.api+"/readyz", ""); err != nil || code != http.StatusServiceUnavailable || body != "not ready" {
+			return fmt.Errorf("%d %q (%v)", code, body, err)
+		}
+		return nil
+	})
+	if code, body, err := get(m.api+"/healthz", ""); err != nil || code != http.StatusOK || body != "ok" {
+		t.Errorf("liveness on the API port without the database: %d %q (%v)", code, body, err)
 	}
 	if l := m.log.String(); len(regexp.MustCompile(`"level":"error".*"logger":"database".*the database cannot be read.*"error":"sql: database is closed"`).FindAllString(l, -1)) != 1 {
 		t.Errorf("the log lacks the cause, or repeats it:\n%s", l)
@@ -666,8 +680,10 @@ func TestDatabaseFailure(t *testing.T) {
 	if code, body := m.send(http.MethodGet, "/api/v1/osprofiles", ""); code != http.StatusOK {
 		t.Errorf("a read: %d %s", code, body)
 	}
-	if code, body, err := get(m.health+"/readyz", ""); err != nil || code != http.StatusOK {
-		t.Errorf("readiness: %d %s (%v)", code, body, err)
+	for _, port := range []string{m.health, m.api} {
+		if code, body, err := get(port+"/readyz", ""); err != nil || code != http.StatusOK || body != "ok" {
+			t.Errorf("readiness, %s: %d %s (%v)", port, code, body, err)
+		}
 	}
 	if _, text, _ := get(m.metrics+"/metrics", ""); !regexp.MustCompile(`meshi_database_errors_total\{type="write"\} [1-9]`).MatchString(text) {
 		t.Error("the metrics count no error")

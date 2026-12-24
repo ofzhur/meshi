@@ -134,11 +134,12 @@ type env struct {
 	rec     *audit.MemoryRecorder
 	logs    *logLines
 
-	mu      sync.Mutex
-	hidden  map[string]bool // names the cache does not show yet
-	getErr  error           // makes the cache's Gets fail
-	apiGets atomic.Int32
-	patches atomic.Int32
+	mu       sync.Mutex
+	hidden   map[string]bool // names the cache does not show yet
+	getErr   error           // makes the cache's Gets fail
+	patchErr error           // makes the writes of a status fail
+	apiGets  atomic.Int32
+	patches  atomic.Int32
 }
 
 func newScheme(t testing.TB) *runtime.Scheme {
@@ -187,6 +188,12 @@ func (e *env) replica(keys Keys) *Store {
 		},
 		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 			e.patches.Add(1)
+			e.mu.Lock()
+			err := e.patchErr
+			e.mu.Unlock()
+			if err != nil {
+				return err
+			}
 			return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
 		},
 	})
@@ -1110,6 +1117,29 @@ func TestActivityWrites(t *testing.T) {
 	wantValid(t, sess, err)
 	e.clock.Add(time.Second)
 	_, err = e.check(c)
+	wantEnded(t, err, authz.ReasonIdle)
+}
+
+// TestActivityNotStored: while nothing can be stored, as with a full disk, a
+// session goes on, and ends 15 minutes after the last activity that was
+// stored, also when somebody works with it all the time. The documents tell
+// people so (reference.md, "Health checks").
+func TestActivityNotStored(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	alice := e.user(t, "alice")
+	_, c := e.userSession(t, alice)
+	e.patchErr = errors.New("the disk is full")
+	for range 89 { // up to 14:50 of activity every 10 seconds
+		e.clock.Add(10 * time.Second)
+		sess, err := e.check(c)
+		wantValid(t, sess, err)
+		if err := e.store.Touch(ctx, sess); (err != nil) != (e.clock.Now().Sub(t0) > ActivityInterval) {
+			t.Fatalf("Touch after %s: %v", e.clock.Now().Sub(t0), err)
+		}
+	}
+	e.clock.Add(10 * time.Second)
+	_, err := e.check(c)
 	wantEnded(t, err, authz.ReasonIdle)
 }
 

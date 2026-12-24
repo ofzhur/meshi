@@ -285,7 +285,7 @@ func (d *Database) Close() error {
 
 // ready is the readiness check "database": it passes while meshi can read
 // the database. One that cannot be written, as with a full disk, does not
-// count: meshi then still shows everything.
+// count: reads go on.
 func (d *Database) ready(req *http.Request) error { return d.store.Ping(req.Context()) }
 
 // absolute is file as the log names it: nobody has to know the directory
@@ -300,9 +300,9 @@ func absolute(file string) string {
 // addDatabase adds to mgr what meshi has with a database only: the
 // readiness check, the socket for its commands, and the message that says
 // that meshi is ready.
-func addDatabase(mgr ctrl.Manager, opts Options, srv *apiserver.Server, stack *authStack, rec audit.Recorder, log logr.Logger) error {
-	if err := mgr.AddReadyzCheck("database", opts.database.ready); err != nil {
-		return fmt.Errorf("adding the database readiness check: %w", err)
+func addDatabase(mgr ctrl.Manager, opts Options, ready *readiness, srv *apiserver.Server, stack *authStack, rec audit.Recorder, log logr.Logger) error {
+	if err := ready.add("database", opts.database.ready); err != nil {
+		return err
 	}
 	commands, err := opts.database.commands(mgr, opts, stack, rec, log.WithName("commands"))
 	if err != nil {
@@ -332,7 +332,14 @@ type welcome struct {
 	log    logr.Logger
 }
 
-var _ manager.Runnable = (*welcome)(nil)
+var (
+	_ manager.Runnable               = (*welcome)(nil)
+	_ manager.LeaderElectionRunnable = (*welcome)(nil)
+)
+
+// NeedLeaderElection is false: a meshi that does not lead serves the UI as
+// well, and systemd ends a service that does not say that it is ready.
+func (w *welcome) NeedLeaderElection() bool { return false }
 
 // Start implements manager.Runnable. The manager calls it when its cache
 // has synced.
