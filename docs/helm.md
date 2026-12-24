@@ -310,7 +310,7 @@ accounts:
     existingSecret: robot-main-credentials
     description: Dedicated servers of the platform team
     syncInterval: 30m
-    paused: false
+    paused: false               # true: no syncs, no operations
     hostLabels:
       env: prod
     inspection:                 # optional SSH hardware inspection: a key, a password or both
@@ -387,8 +387,19 @@ Things to know:
   again). Its archived hosts stay: they have no owner, and a new account
   of the same name leaves them archived. `keep: true` leaves the account
   in place when it leaves the values or the release is uninstalled.
-- An account from values is Helm's: change it in the values, not with
-  the UI, or the next upgrade puts the values back.
+- **An account from values is Helm's**: change it in the values, not with
+  the UI. `passwordToNewHostKey` is as `registerKey` above: the chart
+  writes a `false` too, and what the values do not name stays as the UI
+  has it. So a `false` in the values turns off what somebody turned on in
+  the UI. With Helm 3, and with Helm 4 for a release that Helm 3
+  installed, it does so when that `false` is new, without a word. With
+  Helm 4, for a release that it installed itself, the upgrade ends with a
+  conflict that names the field, until you give it `--force-conflicts`.
+- **An upgrade does not resume an account that somebody paused in the
+  UI**, also where the values say `paused: false`: the operations that
+  wait for that would start. Resume it in the UI or with kubectl. A
+  `paused: true` in the values pauses the account, and it goes on when the
+  values stop saying so.
 - With `watchNamespaces`, every account's namespace must be one of them.
 
 ## Metrics

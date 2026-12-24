@@ -93,7 +93,7 @@ export function IdentityProviderPage() {
         <ProviderReadiness provider={provider} />
         <span className="text-xs text-muted">{presetLabel(provider.type)}</span>
       </div>
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <Panel title="Provider">
           <ProviderFacts provider={provider} />
           <p className="mt-3 text-xs text-muted">Defined in the Helm values or auth.yaml; change it there.</p>

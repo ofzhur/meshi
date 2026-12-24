@@ -645,7 +645,7 @@ describe('archiving a host', () => {
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Archive' }));
     await screen.findByTestId('archived-banner');
     expect(screen.queryAllByTestId('history-entry').filter((e) => e.dataset.type === 'Archived')).toHaveLength(0);
-    await waitFor(() => expect(screen.getAllByTestId('history-entry')[0]).toHaveAttribute('data-type', 'Archived'), { timeout: 4000 });
+    await waitFor(() => expect(screen.getAllByTestId('history-entry')[0]).toHaveAttribute('data-type', 'Archived'));
   });
 
   it('gives no billing warning for a server the ISP no longer lists or has cancelled', async () => {

@@ -54,7 +54,7 @@ export function AccountCard({
   const hostsLink = multi ? `${withNamespace('/', account.namespace)}&${accountParam}` : `/?${accountParam}`;
 
   return (
-    <Card className="flex flex-col" aria-label={`Account ${account.name}`} data-testid="account-card">
+    <Card className="flex flex-col wrap-anywhere" aria-label={`Account ${account.name}`} data-testid="account-card">
       <div className="flex items-start gap-3 px-4 pt-4">
         <ProviderMark type={account.type} size="lg" />
         <div className="min-w-0 flex-1">

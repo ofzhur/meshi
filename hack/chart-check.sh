@@ -173,16 +173,24 @@ if grep -q 'passwordToNewHostKey' "$work/robot-main.yaml"; then fail "full: want
 grep -A1 -x '    passwordRef:' "$work/cloud-main.yaml" | has '      name: cloud-main-root-password' - ||
 	fail "full: want cloud-main's passwordRef"
 has '    passwordToNewHostKey: true' "$work/cloud-main.yaml" || fail "full: want cloud-main's passwordToNewHostKey"
+has '  paused: true' "$work/cloud-main.yaml" || fail "full: want cloud-main paused"
+if grep -q 'paused' "$work/robot-main.yaml"; then fail "full: want no paused on robot-main, which does not say"; fi
 if grep -q 'sshKeyRef' "$work/cloud-main.yaml"; then fail "full: want no sshKeyRef on cloud-main, which has a password only"; fi
 # robot-main has its key kept at the ISP; for cloud-main, which does not say,
 # the chart writes nothing.
 has '    registerKey: true' "$work/robot-main.yaml" || fail "full: want robot-main's registerKey"
 if grep -q 'registerKey' "$work/cloud-main.yaml"; then fail "full: want no registerKey on cloud-main"; fi
 # A false is written: helm leaves alone what the chart does not name, so the
-# values could not turn off what the UI turned on.
+# values could not turn off what the UI turned on. Not that of paused: an
+# upgrade must not resume an account that somebody paused in the UI.
+off='accounts[0].name=a,accounts[0].type=hetzner-robot,accounts[0].existingSecret=s,accounts[0].paused=false'
+off+=',accounts[0].inspection.existingSecret=k,accounts[0].inspection.passwordToNewHostKey=false,accounts[0].inspection.registerKey=false'
 "$HELM" template "$RELEASE" "$CHART" -n "$NAMESPACE" "${KUBE_VERSION[@]}" "${API_VERSIONS[@]}" \
-	--set 'accounts[0].name=a,accounts[0].type=hetzner-robot,accounts[0].existingSecret=s,accounts[0].inspection.existingSecret=k,accounts[0].inspection.registerKey=false' >"$work/register-off.yaml"
-has '    registerKey: false' "$work/register-off.yaml" || fail "registerKey=false: want it in the account"
+	--set "$off" >"$work/off.yaml"
+for line in '    passwordToNewHostKey: false' '    registerKey: false'; do
+	has "$line" "$work/off.yaml" || fail "a value that is false: want \"$line\" in the account"
+done
+if grep -qx '  paused: .*' "$work/off.yaml"; then fail "paused=false: want no paused in the account"; fi
 # robot-main has its hosts acquired; cloud-main does not say, so the chart
 # writes nothing, whatever the default for new accounts is.
 grep -A1 -x '  acquisition:' "$work/robot-main.yaml" | has '    enabled: true' - ||
