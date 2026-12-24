@@ -110,6 +110,26 @@ async function openShownHost(page: Page, host: ShownHost): Promise<ShownHost> {
   return host;
 }
 
+/** A window as narrow as a phone's. */
+export const PHONE = { width: 390, height: 844 };
+
+/**
+ * Opens the page at path, waits until it shows its heading and has loaded,
+ * and fails when it is wider than the window: only a box in it, such as a
+ * table's, may scroll sideways.
+ */
+export async function expectFits(page: Page, path: string, heading: string): Promise<void> {
+  await page.goto(path);
+  await expect(page.getByRole('heading', { level: 1, name: heading, exact: true })).toBeVisible();
+  // The grey bars that stand for what is on its way.
+  await expect(page.locator('main .animate-pulse')).toHaveCount(0);
+  const { width, room } = await page.evaluate(() => {
+    const { scrollWidth, clientWidth } = document.documentElement;
+    return { width: scrollWidth, room: clientWidth };
+  });
+  expect.soft(width, `the width of ${path} in a window with room for ${room}`).toBeLessThanOrEqual(room);
+}
+
 /** The monthly cost in euros, as the hosts page's cost card shows it. */
 export async function monthlyEuros(page: Page): Promise<number> {
   await page.goto('/');

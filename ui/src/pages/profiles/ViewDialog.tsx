@@ -75,7 +75,6 @@ export function ViewOwnDialog({ profile: p, onClose }: { profile: OSProfile; onC
 function YAML({ name, yaml }: { name: string; yaml: string }) {
   return (
     <div className="relative">
-      <CopyButton value={yaml} what={`the YAML of ${name}`} className="absolute top-2 right-2" />
       <pre
         tabIndex={0}
         aria-label={`The YAML of ${name}`}
@@ -83,6 +82,8 @@ function YAML({ name, yaml }: { name: string; yaml: string }) {
       >
         {yaml}
       </pre>
+      {/* After the box, which is positioned too (index.css) and would cover it. */}
+      <CopyButton value={yaml} what={`the YAML of ${name}`} className="absolute top-2 right-2" />
     </div>
   );
 }

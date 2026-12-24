@@ -96,7 +96,7 @@ export function HostPage() {
 /** A part of the page that the words beside a phase lead to (usePlace). */
 function Place({ id, children }: { id: string; children: ReactNode }) {
   return (
-    <div id={id} tabIndex={-1} className="scroll-mt-36 rounded-xl md:scroll-mt-20">
+    <div id={id} tabIndex={-1} className="scroll-mt-52 rounded-xl md:scroll-mt-28 xl:scroll-mt-20">
       {children}
     </div>
   );
@@ -243,7 +243,7 @@ function HostView({ host }: { host: HostDetail }) {
         <ArchivedBanner ref={bannerRef} host={host} canUpdate={canUpdate} namespace={ns} onRestored={() => setFocusAfter('title')} />
       )}
 
-      <div className="grid gap-4 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <div className="min-w-0 space-y-4 lg:col-span-2">
           <HardwarePanel host={host} />
           <Place id={ACQUISITION_PLACE}>
@@ -370,7 +370,7 @@ function HostSkeleton() {
         <Skeleton className="h-6 w-72" />
         <Skeleton className="h-3 w-96" />
       </Card>
-      <div className="grid gap-4 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Card className="h-64 lg:col-span-2">
           <span className="sr-only">Loading</span>
         </Card>

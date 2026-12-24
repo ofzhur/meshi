@@ -358,9 +358,12 @@ crds:
 # goes there. `registerKey: true` has each sync register the public half of
 # the account's key at the ISP when it is not there, so that you can choose
 # it when you order a server; without it the chart leaves the setting alone,
-# which is off until somebody turns it on in the UI. Accounts are rendered
-# once the cluster serves the CRDs: on a first install that also installs
-# them, run `helm upgrade` once more (NOTES says so).
+# which is off until somebody turns it on in the UI. The same holds for
+# `passwordToNewHostKey`; a `false` goes into the account like a `true`.
+# `paused: true` pauses the account; a `false` does not resume one that
+# somebody paused in the UI (docs/helm.md, "Accounts from values"). Accounts
+# are rendered once the cluster serves the CRDs: on a first install that also
+# installs them, run `helm upgrade` once more (NOTES says so).
 accounts: []
 # - name: robot-main
 #   namespace: default

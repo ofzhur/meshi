@@ -181,7 +181,7 @@ function HardwareBody({ hw, kind }: { hw: Hardware; kind: string }) {
   const machine = machineFacts(hw);
   return (
     <div className="space-y-5">
-      <div className="grid gap-5 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
         <div>
           <Sub icon={<Cpu className="size-3.5" />}>Processor and memory</Sub>
           <DefinitionList
@@ -565,7 +565,7 @@ export function ProviderDetailsPanel({ host }: { host: HostDetail }) {
       {host.details.length === 0 ? (
         <p className="text-sm text-muted">Not read yet. Refresh reads the provider&apos;s details.</p>
       ) : (
-        <div className="grid gap-5 md:grid-cols-2">
+        <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
           {host.details.map((section) => (
             <section key={section.name} aria-label={section.name}>
               <h3 className="mb-2 text-xs font-semibold tracking-wide text-muted uppercase">{section.name}</h3>

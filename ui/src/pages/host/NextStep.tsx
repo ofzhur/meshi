@@ -74,7 +74,7 @@ export function NextStep({ host }: { host: HostDetail }) {
           role="group"
           aria-label="Next step"
           data-testid="next-step"
-          className="mt-3 scroll-mt-36 rounded-lg border border-accent/30 bg-accent-soft/50 px-3 py-2 text-sm md:scroll-mt-20"
+          className="mt-3 scroll-mt-52 rounded-lg border border-accent/30 bg-accent-soft/50 px-3 py-2 text-sm md:scroll-mt-28 xl:scroll-mt-20"
         >
           <p className="break-words" data-testid="next-step-message">
             {message.charAt(0).toUpperCase() + message.slice(1)}.

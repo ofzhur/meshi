@@ -7,9 +7,11 @@ Accounts from values (GitOps). Each names a credentials Secret that
 exists, and for SSH inspection a key Secret, a password Secret or both.
 Its hosts are acquired only when it says so (acquisition), and its key is
 registered at the ISP only then (inspection.registerKey): the defaults for
-new accounts are the API's. registerKey is written as the values have it,
-false too: helm changes no field that the chart leaves out, and the UI may
-have turned it on.
+new accounts are the API's. passwordToNewHostKey and registerKey are written
+as the values have them, false too: helm changes no field that the chart
+leaves out, and the UI may have turned it on. paused is written only when it
+is true: an upgrade must not resume an account that somebody paused in the
+UI, as the operations that wait for that would start.
 Rendered only when the cluster serves the MeshiAccount API: Helm cannot
 create objects of a CRD it installs in the same release, so on a first
 install that brings the CRDs the accounts come with the next upgrade
@@ -59,8 +61,8 @@ spec:
     passwordRef:
       name: {{ . }}
     {{- end }}
-    {{- if .passwordToNewHostKey }}
-    passwordToNewHostKey: true
+    {{- if hasKey . "passwordToNewHostKey" }}
+    passwordToNewHostKey: {{ .passwordToNewHostKey }}
     {{- end }}
     user: {{ .user | default "root" }}
     port: {{ .port | default 22 }}

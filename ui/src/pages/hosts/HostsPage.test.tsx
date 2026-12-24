@@ -197,9 +197,10 @@ describe('hosts page', () => {
     const { user, router, state } = renderApp();
     await waitForRows(5);
     await user.type(screen.getByRole('searchbox', { name: 'Search hosts' }), 'worker');
+    // The first letters are searched too when typing them takes longer, and may find the same host.
+    await waitFor(() => expect(router.state.location.search).toContain('q=worker'));
+    await waitFor(() => expect(state.requests.some((r) => r.path === '/api/v1/hosts?q=worker')).toBe(true));
     await waitFor(() => expect(rowNames()).toEqual(['robot-main-2345678']));
-    expect(router.state.location.search).toContain('q=worker');
-    expect(state.requests.some((r) => r.path === '/api/v1/hosts?q=worker')).toBe(true);
     expect(screen.getByRole('list', { name: 'Active filters' })).toHaveTextContent('worker');
   });
 

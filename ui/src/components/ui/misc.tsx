@@ -10,11 +10,14 @@ export function Tooltip({
   content,
   children,
   side = 'top',
+  align = 'center',
   className,
 }: {
   content: ReactNode;
   children: ReactNode;
   side?: 'top' | 'bottom';
+  /** 'end' beside the window's right edge: a centred one would reach past it, and widen the page, hidden too. */
+  align?: 'center' | 'end';
   className?: string;
 }) {
   const id = useId();
@@ -26,9 +29,10 @@ export function Tooltip({
         id={id}
         role="tooltip"
         className={cn(
-          'pointer-events-none absolute left-1/2 z-50 w-max max-w-72 -translate-x-1/2 rounded-md bg-stone-900 px-2 py-1 text-xs font-normal text-white opacity-0 shadow-lg transition-opacity delay-300 dark:bg-slate-700',
+          'pointer-events-none absolute z-50 w-max max-w-72 rounded-md bg-stone-900 px-2 py-1 text-xs font-normal text-white opacity-0 shadow-lg transition-opacity delay-300 dark:bg-slate-700',
           'group-focus-within/tt:opacity-100 group-hover/tt:opacity-100',
           side === 'top' ? 'bottom-full mb-1.5' : 'top-full mt-1.5',
+          align === 'center' ? 'left-1/2 -translate-x-1/2' : 'right-0',
         )}
       >
         {content}
