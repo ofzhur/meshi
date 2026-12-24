@@ -367,6 +367,12 @@ func testOwnSystemRestarts(t *testing.T, s *testSuite, o ownSetup) {
 		t.Run("at "+stop, func(t *testing.T) {
 			d, ask := s.ownHost(t, o)
 			d.stopEffect = stop
+			if e == "shutdown" {
+				// on a slow machine it would be down before the next host
+				// controller looks, which cannot tell that from a way there
+				// that is gone, and rightly leaves the server as it is
+				d.downOnceSeen()
+			}
 			check(t, d, ask)
 		})
 	}
