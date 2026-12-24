@@ -26,12 +26,12 @@ import (
 // a full disk, there is no update. An update that fails leaves the database
 // as it was, and takes the copy away again: a service that is started again
 // and again would fill the disk with them.
-func (s *Store) catchUp(ctx context.Context, file string, steps []migration, objects int) error {
+func (d *sqliteDialect) catchUp(ctx context.Context, steps []migration, objects int) error {
 	var was versions
 	copied := ""
-	err := migrate(ctx, s.writer, steps, objects, func(have versions) (err error) {
+	err := migrate(ctx, d.writer, steps, objects, func(have versions) (err error) {
 		was = have
-		copied, err = (&File{name: file, lock: s.lock}).keepOlder(ctx, have, time.Now())
+		copied, err = (&File{name: d.file, lock: d.lock}).keepOlder(ctx, have, time.Now())
 		return err
 	})
 	if copied == "" {
@@ -40,14 +40,14 @@ func (s *Store) catchUp(ctx context.Context, file string, steps []migration, obj
 	if err != nil {
 		// The database says whether it is what it was. When it cannot, the
 		// copy stays.
-		if now, readErr := versionsIn(context.WithoutCancel(ctx), s.writer); readErr == nil && now == was {
+		if now, readErr := versionsIn(context.WithoutCancel(ctx), d.writer); readErr == nil && now == was {
 			_ = os.Remove(copied)
 		}
 		return err
 	}
-	s.log.Info("WARNING: this meshi has brought the database up to date, and an older one does not open it any more. "+
+	d.log.Info("WARNING: this meshi has brought the database up to date, and an older one does not open it any more. "+
 		"The copy is the database from before. To go back, stop meshi, put the older version in its place, "+
-		"and have that one restore the copy (meshi database restore)", "file", file, "copy", copied, "opensWith", releaseOf(was))
+		"and have that one restore the copy (meshi database restore)", "file", d.file, "copy", copied, "opensWith", releaseOf(was))
 	return nil
 }
 

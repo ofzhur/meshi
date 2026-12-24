@@ -6,7 +6,6 @@ package sqlstore
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -55,20 +54,15 @@ type Store struct {
 	keys     atomic.Pointer[Keys]
 	keyFile  string
 	rotating sync.Mutex
-	lock     *fileLock
-	// writer has one connection, so writes run one after the other.
-	// readers has several: in WAL mode they never wait for a write, nor a
-	// write for them. The one exception is emptyLog, which waits a moment
-	// for the reads that are running and holds the writer meanwhile.
-	writer, readers *sql.DB
+	// db is the database. writer and readers run single statements on it
+	// (dialect.open).
+	db              dialect
+	writer, readers querier
 	server          *inprocess.Server
 	changes         hub
 	metrics         *storeMetrics
 	// unreadable says that the last Ping failed.
 	unreadable atomic.Bool
-	// logWaits says that the write-ahead log may hold deleted Secrets, and
-	// that keepLogClean has yet to empty it.
-	logWaits atomic.Bool
 
 	// stop ends the background work, which done waits for.
 	stop   context.CancelFunc
@@ -87,14 +81,15 @@ func openWith(ctx context.Context, opts Options, lock *fileLock) (*Store, error)
 	if opts.Log.GetSink() == nil {
 		opts.Log = logr.Discard()
 	}
-	s := &Store{log: opts.Log, lock: lock, server: inprocess.NewServer(opts.Log), metrics: newStoreMetrics(), stop: func() {}}
+	db := &sqliteDialect{log: opts.Log, file: opts.File, lock: lock}
+	s := &Store{log: opts.Log, db: db, server: inprocess.NewServer(opts.Log), metrics: newStoreMetrics(), stop: func() {}}
 	if err := s.open(ctx, opts); err != nil {
-		return nil, errors.Join(advise(err), s.Close())
+		return nil, errors.Join(s.db.advise(err), s.Close())
 	}
 	background, stop := context.WithCancel(context.Background())
 	s.stop = stop
 	s.done.Go(func() { s.compactRegularly(background) })
-	s.done.Go(func() { s.keepLogClean(background, emptyLogInterval) })
+	s.done.Go(func() { s.db.background(background) })
 	return s, nil
 }
 
@@ -103,38 +98,20 @@ func (s *Store) open(ctx context.Context, opts Options) (err error) {
 	if s.kinds, err = loadKinds(opts.CRDs); err != nil {
 		return fmt.Errorf("the kinds of the database: %w", err)
 	}
-	file, err := databaseFile(opts.File)
-	if err != nil {
+	if s.writer, s.readers, err = s.db.open(ctx); err != nil {
 		return err
 	}
-	if s.lock == nil {
-		if s.lock, err = lockDatabase(file); err != nil {
-			return err
-		}
-	}
-	if err := checkRights(file); err != nil {
-		return fmt.Errorf("opening the database %s: %w", file, err)
-	}
-	if err := checkForeign(ctx, file); err != nil {
-		return fmt.Errorf("opening the database %s: %w", file, err)
-	}
-	if err := makePrivate(file, s.log); err != nil {
-		return err
-	}
-	if s.writer, s.readers, err = connect(file); err != nil {
-		return err
-	}
-	s.metrics.file = file
+	s.metrics.sizes = s.db.sizes
 	// Before the update: a wrong name is no reason for one.
 	if _, err := os.Stat(opts.KeyFile); opts.KeyFileMustExist && errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("there is no key file %s: name the one that meshi is started with (--database-key-file), or put it back from its backup%s", opts.KeyFile, lostKeyAdvice)
 	}
-	if err := s.catchUp(ctx, file, migrations, objectVersion); err != nil {
-		return fmt.Errorf("opening the database %s: %w", file, err)
+	if err := s.db.update(ctx); err != nil {
+		return fmt.Errorf("opening the database %s: %w", s.db.name(), err)
 	}
-	used, err := usedKeys(ctx, s.writer)
+	used, err := usedKeys(ctx, s.writer, s.db.keyID())
 	if err != nil {
-		return fmt.Errorf("opening the database %s: %w", file, err)
+		return fmt.Errorf("opening the database %s: %w", s.db.name(), err)
 	}
 	var keys Keys
 	if len(opts.lost) > 0 {
@@ -146,14 +123,9 @@ func (s *Store) open(ctx context.Context, opts Options) (err error) {
 	if s.keyFile, err = filepath.Abs(opts.KeyFile); err != nil {
 		return err
 	}
-	// A crash may have left deleted Secrets in the write-ahead log.
-	err = s.emptyLog(ctx)
-	if errors.Is(err, errLogInUse) {
-		s.logWaits.Store(true) // a program that reads the database, such as a backup, is no reason not to start
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("opening the database %s: %w", file, err)
+	// A crash may have come between a write and what cleans up after it.
+	if err := s.db.clean(ctx); err != nil {
+		return fmt.Errorf("opening the database %s: %w", s.db.name(), err)
 	}
 	return nil
 }
@@ -178,7 +150,7 @@ const pingTimeout = 2 * time.Second
 func (s *Store) Ping(ctx context.Context) error {
 	limited, cancel := context.WithTimeout(ctx, pingTimeout)
 	defer cancel()
-	err := s.read(limited, func(tx *sql.Tx) error {
+	err := s.read(limited, func(tx querier) error {
 		_, err := revision(limited, tx)
 		return err
 	})
@@ -205,42 +177,9 @@ func (s *Store) Close() error {
 		s.server.Close()
 		s.stop()
 		s.done.Wait()
-		err = s.closeConnections()
-		if s.lock != nil {
-			err = errors.Join(err, s.lock.release())
-		}
+		err = s.db.close()
 	})
 	return err
-}
-
-// closeConnections closes every connection to the database, the writer's
-// last: the last one to close empties the write-ahead log into the
-// database and removes it. Nothing new begins on them any more.
-func (s *Store) closeConnections() error {
-	var err error
-	if s.readers != nil {
-		waitUnused(s.readers)
-		err = s.readers.Close()
-	}
-	if s.writer != nil {
-		waitUnused(s.writer)
-		// A connection whose statement was interrupted leaves the log when it
-		// closes. The driver has dropped such a one, and Ping makes another.
-		// Should that fail, the next start empties the log.
-		_ = s.writer.PingContext(context.Background())
-		err = errors.Join(err, s.writer.Close())
-	}
-	return err
-}
-
-// waitUnused waits until no connection of db is in use. database/sql rolls
-// the transaction of a cancelled request back in the background (endedBy),
-// and db.Close does not wait for that: the file would still be open when
-// the lock is released.
-func waitUnused(db *sql.DB) {
-	for db.Stats().InUse > 0 {
-		time.Sleep(time.Millisecond)
-	}
 }
 
 // How long the store keeps what is gone.

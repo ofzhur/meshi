@@ -135,7 +135,7 @@ func newFeed(s *Store, k *kind, namespace string, sel *selection, since int64) *
 // revisions.
 func (f *feed) next(ctx context.Context) ([]event, error) {
 	var out []event
-	err := f.store.read(ctx, func(tx *sql.Tx) error {
+	err := f.store.read(ctx, func(tx querier) error {
 		rev, err := revision(ctx, tx)
 		if err != nil {
 			return err
@@ -155,7 +155,7 @@ func (f *feed) next(ctx context.Context) ([]event, error) {
 }
 
 // everything is every selected object, as added.
-func (f *feed) everything(ctx context.Context, tx *sql.Tx) ([]event, error) {
+func (f *feed) everything(ctx context.Context, tx querier) ([]event, error) {
 	records, err := f.store.list(ctx, tx, f.kind, f.namespace)
 	if err != nil {
 		return nil, err
@@ -170,7 +170,7 @@ func (f *feed) everything(ctx context.Context, tx *sql.Tx) ([]event, error) {
 }
 
 // changes are the events between f.since and rev.
-func (f *feed) changes(ctx context.Context, tx *sql.Tx, rev int64) ([]event, error) {
+func (f *feed) changes(ctx context.Context, tx querier, rev int64) ([]event, error) {
 	forgotten, err := compacted(ctx, tx, f.kind)
 	if err != nil {
 		return nil, err
@@ -215,7 +215,7 @@ func (f *feed) changes(ctx context.Context, tx *sql.Tx, rev int64) ([]event, err
 // resume fills in shown for a watcher that begins at f.since. An object
 // that has not changed after it is one the watcher has if it matches now.
 // For the others nobody knows: see hadBefore.
-func (f *feed) resume(ctx context.Context, tx *sql.Tx) error {
+func (f *feed) resume(ctx context.Context, tx querier) error {
 	f.shown = map[string]bool{}
 	if f.selection.everything() {
 		return nil
@@ -232,7 +232,7 @@ func (f *feed) resume(ctx context.Context, tx *sql.Tx) error {
 
 // deleted are the tombstones after f.since, as records with the last
 // state of the object.
-func (f *feed) deleted(ctx context.Context, tx *sql.Tx) ([]*record, error) {
+func (f *feed) deleted(ctx context.Context, tx querier) ([]*record, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT namespace, name, created, rev, data FROM tombstones
 		WHERE kind = ? AND rev > ? AND (? = '' OR namespace = ?) ORDER BY rev`, f.kind.id(), f.since, f.namespace, f.namespace)
 	if err != nil {

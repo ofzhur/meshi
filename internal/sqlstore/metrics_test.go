@@ -83,7 +83,7 @@ func TestMetrics(t *testing.T) {
 		t.Errorf("the last write was at %v, and now is %v", after[last], now)
 	}
 
-	_, err = s.writer.ExecContext(t.Context(), `PRAGMA max_page_count = 1`)
+	_, err = sqliteOf(s).writer.ExecContext(t.Context(), `PRAGMA max_page_count = 1`)
 	must(t, err)
 	big := newHost("robot-main-3")
 	big.Annotations = map[string]string{"note": string(make([]byte, 100<<10))}
@@ -105,7 +105,7 @@ func TestPing(t *testing.T) {
 	s := openTest(t, opts)
 	exec := func(stmt string) {
 		t.Helper()
-		_, err := s.writer.ExecContext(t.Context(), stmt)
+		_, err := sqliteOf(s).writer.ExecContext(t.Context(), stmt)
 		must(t, err)
 	}
 	// check compares what the log says of the failures, and their number.

@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -271,7 +270,7 @@ func (tx *writeTx) insert(ctx context.Context, r *record) error {
 	if err := tx.requireOwners(ctx, r, r.object.GetOwnerReferences()); err != nil {
 		return err
 	}
-	data, sealed, err := tx.store.encode(r)
+	data, sealed, err := tx.encode(r)
 	if err != nil {
 		return err
 	}
@@ -284,7 +283,7 @@ func (tx *writeTx) insert(ctx context.Context, r *record) error {
 	}
 	n, err := tx.exec(ctx, `INSERT INTO objects (kind, namespace, name, uid, created, rev, written, data, sealed)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (kind, namespace, name) DO NOTHING`,
-		r.kind.id(), r.namespace, r.name, r.uid, rev, rev, time.Now().Unix(), data, sealed)
+		r.kind.id(), r.namespace, r.name, r.uid, rev, rev, tx.clock().Unix(), data, sealed)
 	if err != nil {
 		return err
 	}
@@ -309,7 +308,7 @@ func checkSize(data string, sealed []byte, limit int) error {
 // fails with errLost when that is no longer the stored one. limit is the
 // most the object may take. The owners in the table owners stay.
 func (tx *writeTx) update(ctx context.Context, r *record, limit int) error {
-	data, sealed, err := tx.store.encode(r)
+	data, sealed, err := tx.encode(r)
 	if err != nil {
 		return err
 	}
@@ -321,7 +320,7 @@ func (tx *writeTx) update(ctx context.Context, r *record, limit int) error {
 		return err
 	}
 	n, err := tx.exec(ctx, `UPDATE objects SET rev = ?, written = ?, data = ?, sealed = ? WHERE kind = ? AND namespace = ? AND name = ? AND rev = ?`,
-		rev, time.Now().Unix(), data, sealed, r.kind.id(), r.namespace, r.name, r.rev)
+		rev, tx.clock().Unix(), data, sealed, r.kind.id(), r.namespace, r.name, r.rev)
 	if err != nil {
 		return err
 	}
@@ -366,12 +365,12 @@ func (tx *writeTx) remove(ctx context.Context, r *record) error {
 		return err
 	}
 	// The data of a Secret goes with its row: the tombstone has none.
-	data, _, err := tx.store.encode(r)
+	data, _, err := tx.encode(r)
 	if err != nil {
 		return err
 	}
 	if _, err := tx.exec(ctx, `INSERT INTO tombstones (rev, kind, namespace, name, created, deleted, data) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		rev, r.kind.id(), r.namespace, r.name, r.created, time.Now().Unix(), data); err != nil {
+		rev, r.kind.id(), r.namespace, r.name, r.created, tx.clock().Unix(), data); err != nil {
 		return err
 	}
 	r.setRevision(rev)

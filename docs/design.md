@@ -2058,6 +2058,12 @@ object's key and revision; what is in it is the business of the CRDs.
 | `tombstones` | the deletions of the last hour, for the watches |
 | `compactions` | per kind, up to which revision the deletions are forgotten: a watch from before gets `410` |
 
+The statements on them are plain SQL, and the rules of the API above them
+know nothing of the database. What only SQLite has is behind one interface,
+`dialect` in `internal/sqlstore`: opening the file, transactions and their
+revisions, the tables and their updates, the write-ahead log, and what an
+error means. A test keeps SQLite's driver to the files of that side.
+
 ### The files
 
 - **The database**, with SQLite's write-ahead log beside it. A write is

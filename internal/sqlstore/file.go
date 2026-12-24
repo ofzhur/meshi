@@ -234,7 +234,7 @@ func (n *KeyNeed) settled() bool { return len(n.Lost) == 0 && len(n.Behind) == 0
 
 // keysNeeded compares the Secrets in db with keyFile.
 func keysNeeded(ctx context.Context, db querier, keyFile string) (*KeyNeed, error) {
-	used, err := usedKeys(ctx, db)
+	used, err := usedKeys(ctx, db, sqliteKeyID)
 	if err != nil {
 		return nil, err
 	}

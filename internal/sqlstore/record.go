@@ -37,7 +37,7 @@ func (r *record) setRevision(rev int64) {
 	r.object.SetResourceVersion(strconv.FormatInt(rev, 10))
 }
 
-// bound names the object for Keys.seal.
+// bound names the object for Key.seal.
 func (r *record) bound() []byte { return bound(r.kind.id(), r.namespace, r.name, r.uid) }
 
 func bound(kind, namespace, name, uid string) []byte {
@@ -65,7 +65,7 @@ func (e *damagedError) Unwrap() error { return e.cause }
 // encode is what the columns data and sealed keep of r: the object's JSON
 // without its resourceVersion and, for a kind with encrypted data, without
 // the data, which sealed has.
-func (s *Store) encode(r *record) (data string, sealed []byte, err error) {
+func (tx *writeTx) encode(r *record) (data string, sealed []byte, err error) {
 	o := maps.Clone(r.object.Object)
 	if meta, ok := o["metadata"].(map[string]any); ok {
 		meta = maps.Clone(meta)
@@ -78,7 +78,7 @@ func (s *Store) encode(r *record) (data string, sealed []byte, err error) {
 			if err != nil {
 				return "", nil, err
 			}
-			if sealed, err = s.keys.Load().seal(plain, r.bound()); err != nil {
+			if sealed, err = tx.sealKey().seal(plain, r.bound()); err != nil {
 				return "", nil, err
 			}
 		}

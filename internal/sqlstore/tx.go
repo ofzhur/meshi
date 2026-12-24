@@ -19,8 +19,8 @@ type querier interface {
 
 // read runs fn in a read transaction: everything fn reads is the state of
 // one moment, whatever is written meanwhile.
-func (s *Store) read(ctx context.Context, fn func(tx *sql.Tx) error) error {
-	tx, err := s.readers.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+func (s *Store) read(ctx context.Context, fn func(tx querier) error) error {
+	tx, err := s.db.beginRead(ctx)
 	if err != nil {
 		return err
 	}
@@ -49,12 +49,9 @@ func revision(ctx context.Context, db querier) (rev int64, err error) {
 // on and the write.
 var errLost = errors.New("the object changed meanwhile")
 
-// writeTx is one write transaction. The database has one writer, so write
-// transactions run one after the other, and each takes its revisions
-// (next) in that order: who has read revision n has read everything up to
-// n.
+// writeTx is one write transaction, with what the Store does after it.
 type writeTx struct {
-	*sql.Tx
+	transaction
 	store *Store
 	// changed are the kinds whose watches have something to read.
 	changed map[string]bool
@@ -65,16 +62,16 @@ type writeTx struct {
 // write runs fn in a write transaction and then tells the watches. With
 // dryRun nothing of it stays.
 func (s *Store) write(ctx context.Context, dryRun bool, fn func(tx *writeTx) error) error {
-	inner, err := s.writer.BeginTx(ctx, nil)
+	inner, err := s.db.beginWrite(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = inner.Rollback() }()
-	tx := &writeTx{Tx: inner, store: s, changed: map[string]bool{}}
+	tx := &writeTx{transaction: inner, store: s, changed: map[string]bool{}}
 	if err := fn(tx); err != nil || dryRun {
 		return endedBy(ctx, err)
 	}
-	if err := inner.Commit(); err != nil {
+	if err := inner.commit(ctx, tx.changed); err != nil {
 		return endedBy(ctx, err) // nothing was stored
 	}
 	for k := range tx.changed {
@@ -84,16 +81,14 @@ func (s *Store) write(ctx context.Context, dryRun bool, fn func(tx *writeTx) err
 		s.metrics.wrote()
 	}
 	if tx.secretsFreed {
-		s.cleanLog(context.WithoutCancel(ctx))
+		_ = s.db.clean(context.WithoutCancel(ctx)) // the write has succeeded in any case
 	}
 	return nil
 }
 
-// next is the next revision.
-func (tx *writeTx) next(ctx context.Context) (rev int64, err error) {
-	err = tx.QueryRowContext(ctx, `UPDATE meta SET rev = rev + 1 WHERE id = 1 RETURNING rev`).Scan(&rev)
-	return rev, err
-}
+// sealKey is the key that seals what tx writes: the first one in the key
+// file.
+func (tx *writeTx) sealKey() Key { return (*tx.store.keys.Load())[0] }
 
 // exec runs a statement and returns how many rows it changed.
 func (tx *writeTx) exec(ctx context.Context, query string, args ...any) (int64, error) {
@@ -126,7 +121,7 @@ func (s *Store) compact(ctx context.Context, tombstonesBefore, eventsBefore time
 	}); err != nil {
 		return err
 	}
-	s.cleanLog(ctx) // which also keeps its file from growing for ever
+	_ = s.db.clean(ctx) // which also keeps SQLite's log from growing for ever
 	return nil
 }
 

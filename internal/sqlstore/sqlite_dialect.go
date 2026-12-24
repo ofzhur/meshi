@@ -1,0 +1,151 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package sqlstore
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"sync/atomic"
+	"time"
+
+	"github.com/go-logr/logr"
+)
+
+// sqliteDialect is a database in an SQLite file. What can be done with the
+// file without a Store is File's.
+type sqliteDialect struct {
+	log logr.Logger
+	// file is the database, as Options name it until open finds it.
+	file string
+	// lock is nil until open takes it, unless the caller of openWith has it.
+	lock *fileLock
+	// writer has one connection, so writes run one after the other.
+	// readers has several: in WAL mode they never wait for a write, nor a
+	// write for them. The one exception is emptyLog, which waits a moment
+	// for the reads that are running and holds the writer meanwhile.
+	writer, readers *sql.DB
+	// logWaits says that the write-ahead log may hold deleted Secrets, and
+	// that keepLogClean has yet to empty it.
+	logWaits atomic.Bool
+}
+
+var _ dialect = (*sqliteDialect)(nil)
+
+func (d *sqliteDialect) open(ctx context.Context) (writer, readers querier, err error) {
+	file, err := databaseFile(d.file)
+	if err != nil {
+		return nil, nil, err
+	}
+	d.file = file
+	if d.lock == nil {
+		if d.lock, err = lockDatabase(file); err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := checkRights(file); err != nil {
+		return nil, nil, fmt.Errorf("opening the database %s: %w", file, err)
+	}
+	if err := checkForeign(ctx, file); err != nil {
+		return nil, nil, fmt.Errorf("opening the database %s: %w", file, err)
+	}
+	if err := makePrivate(file, d.log); err != nil {
+		return nil, nil, err
+	}
+	if d.writer, d.readers, err = connect(file); err != nil {
+		return nil, nil, err
+	}
+	return d.writer, d.readers, nil
+}
+
+func (d *sqliteDialect) update(ctx context.Context) error {
+	return d.catchUp(ctx, migrations, objectVersion)
+}
+
+func (d *sqliteDialect) background(ctx context.Context) { d.keepLogClean(ctx, emptyLogInterval) }
+
+func (d *sqliteDialect) close() error {
+	err := d.closeConnections()
+	if d.lock != nil {
+		err = errors.Join(err, d.lock.release())
+	}
+	return err
+}
+
+// closeConnections closes every connection to the database, the writer's
+// last: the last one to close empties the write-ahead log into the
+// database and removes it. Nothing new begins on them any more.
+func (d *sqliteDialect) closeConnections() error {
+	var err error
+	if d.readers != nil {
+		waitUnused(d.readers)
+		err = d.readers.Close()
+	}
+	if d.writer != nil {
+		waitUnused(d.writer)
+		// A connection whose statement was interrupted leaves the log when it
+		// closes. The driver has dropped such a one, and Ping makes another.
+		// Should that fail, the next start empties the log.
+		_ = d.writer.PingContext(context.Background())
+		err = errors.Join(err, d.writer.Close())
+	}
+	return err
+}
+
+// waitUnused waits until no connection of db is in use. database/sql rolls
+// the transaction of a cancelled request back in the background (endedBy),
+// and db.Close does not wait for that: the file would still be open when
+// the lock is released.
+func waitUnused(db *sql.DB) {
+	for db.Stats().InUse > 0 {
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func (d *sqliteDialect) name() string { return d.file }
+
+// sizes has the files that are there.
+func (d *sqliteDialect) sizes() map[string]int64 {
+	out := map[string]int64{}
+	for label, file := range map[string]string{"database": d.file, "log": d.file + "-wal"} {
+		if st, err := os.Stat(file); err == nil {
+			out[label] = st.Size()
+		}
+	}
+	return out
+}
+
+// beginRead needs no word about the state it sees: SQLite has no other than
+// that of one moment.
+func (d *sqliteDialect) beginRead(ctx context.Context) (snapshot, error) {
+	return d.readers.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+}
+
+func (d *sqliteDialect) beginWrite(ctx context.Context) (transaction, error) {
+	tx, err := d.writer.BeginTx(ctx, nil)
+	return sqliteWrite{tx}, err
+}
+
+// sqliteWrite is a write transaction on the one connection of the writer.
+type sqliteWrite struct{ *sql.Tx }
+
+func (tx sqliteWrite) next(ctx context.Context) (rev int64, err error) {
+	err = tx.QueryRowContext(ctx, `UPDATE meta SET rev = rev + 1 WHERE id = 1 RETURNING rev`).Scan(&rev)
+	return rev, err
+}
+
+func (sqliteWrite) clock() time.Time { return time.Now() }
+
+func (tx sqliteWrite) commit(context.Context, map[string]bool) error { return tx.Commit() }
+
+// sqliteKeyID is keyID for SQLite, where sealed is a BLOB.
+var sqliteKeyID = `CAST(substr(sealed, 1, ` + strconv.Itoa(keyIDSize) + `) AS TEXT)`
+
+func (*sqliteDialect) keyID() string { return sqliteKeyID }
+
+func (*sqliteDialect) advise(err error) error { return advise(err) }

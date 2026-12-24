@@ -76,6 +76,9 @@ func openTest(t testing.TB, opts Options) *Store {
 	return s
 }
 
+// sqliteOf is what s has of SQLite.
+func sqliteOf(s *Store) *sqliteDialect { return s.db.(*sqliteDialect) }
+
 func closeTest(t testing.TB, s *Store) {
 	t.Helper()
 	if err := s.Close(); err != nil {

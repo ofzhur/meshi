@@ -8,11 +8,15 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"strings"
 	"syscall"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
+
+	"github.com/ofzhur/meshi/internal/inprocess"
 )
 
 // advise adds to err, for which the database did not open, what the person
@@ -74,4 +78,22 @@ func adviceForCode(code int) string {
 		return adviceRights
 	}
 	return ""
+}
+
+// failure knows the result codes of SQLite.
+func (*sqliteDialect) failure(err error) *apierrors.StatusError {
+	var e *sqlite.Error
+	if errors.As(err, &e) {
+		switch e.Code() & 0xff { // the rest of the code is the detail
+		case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
+			return inprocess.Failure(http.StatusServiceUnavailable, "another program has locked the database")
+		case sqlite3.SQLITE_FULL:
+			return inprocess.Failure(http.StatusServiceUnavailable, "the disk of the database is full")
+		case sqlite3.SQLITE_IOERR, sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_NOMEM:
+			return inprocess.Failure(http.StatusServiceUnavailable, "the file of the database cannot be read or written")
+		case sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB:
+			return inprocess.Failure(http.StatusInternalServerError, "the file of the database is damaged")
+		}
+	}
+	return inprocess.Failure(http.StatusInternalServerError, "the database failed")
 }

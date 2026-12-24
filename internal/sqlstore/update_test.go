@@ -223,8 +223,8 @@ func catchUpTo(t *testing.T, opts Options, steps []migration) error {
 	defer func() { must(t, errors.Join(readers.Close(), writer.Close())) }()
 	f := openFile(t, opts.File)
 	defer func() { must(t, f.Close()) }()
-	s := &Store{writer: writer, lock: f.lock, log: opts.Log}
-	return s.catchUp(t.Context(), f.Name(), steps, objectVersion)
+	d := &sqliteDialect{log: opts.Log, file: f.Name(), lock: f.lock, writer: writer}
+	return d.catchUp(t.Context(), steps, objectVersion)
 }
 
 // TestUpdateFails: an update that fails after the copy leaves the database

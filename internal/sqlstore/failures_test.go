@@ -64,7 +64,7 @@ func TestFullDisk(t *testing.T) {
 
 	limit := func(pages string) {
 		t.Helper()
-		_, err := s.writer.ExecContext(t.Context(), `PRAGMA max_page_count = `+pages)
+		_, err := sqliteOf(s).writer.ExecContext(t.Context(), `PRAGMA max_page_count = `+pages)
 		must(t, err)
 	}
 	limit("1") // SQLite takes the pages there are
@@ -174,12 +174,12 @@ func TestLongReadAtStart(t *testing.T) {
 	opts.Log = log.logger()
 	s = openTest(t, opts)
 	must(t, newClient(t, s).Delete(t.Context(), newSecret("x", "")))
-	if !s.logWaits.Load() {
+	if !sqliteOf(s).logWaits.Load() {
 		t.Error("nobody is to empty the log later")
 	}
 	ctx, stop := context.WithCancel(t.Context())
 	var done sync.WaitGroup
-	done.Go(func() { s.keepLogClean(ctx, time.Millisecond) })
+	done.Go(func() { sqliteOf(s).keepLogClean(ctx, time.Millisecond) })
 	for deadline := time.Now().Add(20 * time.Second); log.String() == "" && time.Now().Before(deadline); {
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -205,7 +205,7 @@ func TestDamagedRow(t *testing.T) {
 		`UPDATE objects SET data = substr(data, 1, 20) WHERE name = 'bad' AND kind LIKE 'meshihosts%'`,
 		`UPDATE objects SET sealed = CAST(substr(sealed, 1, length(sealed) - 1) AS BLOB) WHERE name = 'bad' AND kind = 'secrets'`,
 	} {
-		_, err := s.writer.ExecContext(t.Context(), stmt)
+		_, err := sqliteOf(s).writer.ExecContext(t.Context(), stmt)
 		must(t, err)
 	}
 	bad := newHost("bad")
@@ -226,7 +226,7 @@ func TestMissingTable(t *testing.T) {
 	opts := testOptions(t)
 	opts.Log = log.logger()
 	s := openTest(t, opts)
-	_, err := s.writer.ExecContext(t.Context(), `DROP TABLE owners`)
+	_, err := sqliteOf(s).writer.ExecContext(t.Context(), `DROP TABLE owners`)
 	must(t, err)
 	checkFailure(t, newClient(t, s).Create(t.Context(), newHost("robot-main-1")), opts, log, http.StatusInternalServerError, "the database failed", "no such table: owners")
 }
@@ -318,7 +318,7 @@ func TestClose(t *testing.T) {
 // the write-ahead log is in the database.
 func checkClosed(t *testing.T, s *Store, opts Options) {
 	t.Helper()
-	if w, r := s.writer.Stats().OpenConnections, s.readers.Stats().OpenConnections; w+r > 0 {
+	if w, r := sqliteOf(s).writer.Stats().OpenConnections, sqliteOf(s).readers.Stats().OpenConnections; w+r > 0 {
 		t.Errorf("after the close, %d connections for writing and %d for reading are open", w, r)
 	}
 	if _, err := os.Stat(opts.File + "-wal"); !errors.Is(err, fs.ErrNotExist) {
@@ -330,8 +330,10 @@ func checkClosed(t *testing.T, s *Store, opts Options) {
 // rolled back when no request is running any more. Close waits for it.
 func TestCloseWaits(t *testing.T) {
 	for what, begin := range map[string]func(s *Store) (*sql.Tx, error){
-		"a read":  func(s *Store) (*sql.Tx, error) { return s.readers.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true}) },
-		"a write": func(s *Store) (*sql.Tx, error) { return s.writer.BeginTx(t.Context(), nil) },
+		"a read": func(s *Store) (*sql.Tx, error) {
+			return sqliteOf(s).readers.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+		},
+		"a write": func(s *Store) (*sql.Tx, error) { return sqliteOf(s).writer.BeginTx(t.Context(), nil) },
 	} {
 		t.Run(what, func(t *testing.T) {
 			opts := testOptions(t)
@@ -363,7 +365,7 @@ func TestCloseAfterInterrupt(t *testing.T) {
 	must(t, newClient(t, s).Create(t.Context(), newHost("robot-main-1")))
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	if _, err := s.writer.ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT COUNT(*) FROM n`); err == nil {
+	if _, err := sqliteOf(s).writer.ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT COUNT(*) FROM n`); err == nil {
 		t.Fatal("an endless statement has ended")
 	}
 	closeTest(t, s)
@@ -377,7 +379,7 @@ func TestCancelledTransaction(t *testing.T) {
 	s := openTest(t, testOptions(t))
 	// rolledBack cancels tx and waits until it is rolled back. A statement
 	// in the middle of that may fail with another error.
-	rolledBack := func(cancel func(), tx *sql.Tx) (err error) {
+	rolledBack := func(cancel func(), tx querier) (err error) {
 		cancel()
 		for !errors.Is(err, sql.ErrTxDone) {
 			_, err = revision(context.Background(), tx)
@@ -392,17 +394,17 @@ func TestCancelledTransaction(t *testing.T) {
 				if _, err := tx.next(ctx); err != nil {
 					return err
 				}
-				if err := rolledBack(cancel, tx.Tx); !errors.Is(err, sql.ErrTxDone) {
+				if err := rolledBack(cancel, tx); !errors.Is(err, sql.ErrTxDone) {
 					return err
 				}
 				return nil
 			})
 		},
 		"before a statement": func(ctx context.Context, cancel func()) error {
-			return s.write(ctx, false, func(tx *writeTx) error { return rolledBack(cancel, tx.Tx) })
+			return s.write(ctx, false, func(tx *writeTx) error { return rolledBack(cancel, tx) })
 		},
 		"in a read": func(ctx context.Context, cancel func()) error {
-			return s.read(ctx, func(tx *sql.Tx) error { return rolledBack(cancel, tx) })
+			return s.read(ctx, func(tx querier) error { return rolledBack(cancel, tx) })
 		},
 	} {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -427,7 +429,7 @@ func TestLateWrite(t *testing.T) {
 	c := newClient(t, s)
 	log.lines = nil // the word about the new key
 	// The one writer is busy.
-	before, err := s.writer.BeginTx(t.Context(), nil)
+	before, err := sqliteOf(s).writer.BeginTx(t.Context(), nil)
 	must(t, err)
 
 	gone, cancel := context.WithCancel(t.Context())
@@ -502,11 +504,11 @@ func TestDeleteAfterChange(t *testing.T) {
 		o := newHost("robot-main-1")
 		must(t, c.Create(t.Context(), o))
 		deleted := make(chan error, 1)
-		waits := s.writer.Stats().WaitCount
+		waits := sqliteOf(s).writer.Stats().WaitCount
 		must(t, s.write(t.Context(), false, func(tx *writeTx) error {
 			go func() { deleted <- c.Delete(t.Context(), o.DeepCopy()) }()
 			// When it waits for the writer, it has read the host.
-			for deadline := time.Now().Add(10 * time.Second); s.writer.Stats().WaitCount == waits; time.Sleep(time.Millisecond) {
+			for deadline := time.Now().Add(10 * time.Second); sqliteOf(s).writer.Stats().WaitCount == waits; time.Sleep(time.Millisecond) {
 				if time.Now().After(deadline) {
 					return errors.New("the delete does not come to its write")
 				}
