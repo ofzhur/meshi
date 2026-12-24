@@ -100,8 +100,11 @@ type rescueHost struct {
 	atEffect   func()
 	stopped    bool
 	stoppedAt  *rescueAcquisition
-	writes     int
-	cancel     context.CancelFunc
+	// following is closed once what afterEffect was to do is done: the ISP's
+	// answers wait for that.
+	following chan struct{}
+	writes    int
+	cancel    context.CancelFunc
 	// atWrite is called before each write of the host's status, with the
 	// checkpoint in it; an error is the API server's answer.
 	atWrite func(*rescueAcquisition) error
@@ -203,6 +206,12 @@ func (d *rescueHost) watched(api http.Handler) http.Handler {
 			d.mu.Unlock()
 		}
 		api.ServeHTTP(w, req)
+		d.mu.Lock()
+		following := d.following
+		d.mu.Unlock()
+		if following != nil {
+			<-following
+		}
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		d.asks = append(d.asks, req.Method+" "+req.URL.Path)
@@ -377,6 +386,26 @@ func (d *rescueHost) effect(name string) {
 		at()
 	case cancel != nil:
 		cancel()
+	}
+}
+
+// afterEffect does something right after a side effect that a request to the ISP
+// has (named as in stopEffect), and before meshi gets the answer to that request.
+// atEffect is called with the fakes' locks held, so what needs one of them cannot
+// be done there, and beside it meshi may be faster.
+func (d *rescueHost) afterEffect(name string, do func()) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.stopped, d.stopEffect = false, name
+	d.atEffect = func() {
+		done := make(chan struct{})
+		d.mu.Lock()
+		d.following = done
+		d.mu.Unlock()
+		go func() {
+			defer close(done)
+			do()
+		}()
 	}
 }
 
@@ -919,11 +948,11 @@ func TestAcquireRescueSilent(t *testing.T) {
 	s := needSuite(t)
 	rescueCases(t, func(t *testing.T, setup rescueSetup) {
 		d := s.rescueHost(t, setup)
-		d.stopEffect = "reset 1"
+		starts := "reset 1"
 		if setup.off && setup.typ == robotType {
-			d.stopEffect = "power-on 1"
+			starts = "power-on 1"
 		}
-		d.atEffect = func() { go d.srv.Cut(time.Hour) }
+		d.afterEffect(starts, func() { d.srv.Cut(time.Hour) })
 		req := d.request(false)
 		h := d.run("")
 		d.srv.Cut(0)
@@ -989,7 +1018,7 @@ func TestAcquireRescueBackUnanswered(t *testing.T) {
 				if tc.forward {
 					d.run(v1alpha1.StepBootBack)
 				} else {
-					d.stopEffect, d.atEffect = "reset 1", func() { go d.srv.Cut(time.Hour) }
+					d.afterEffect("reset 1", func() { d.srv.Cut(time.Hour) })
 					d.until("the reset", func(*v1alpha1.MeshiHost) bool { return d.srv.Count("reset") == 1 })
 				}
 				d.srv.Cut(time.Hour)

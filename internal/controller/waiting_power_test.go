@@ -22,14 +22,9 @@ import (
 // not say what came of that: the host says that nobody knows which system runs.
 func (d *rescueHost) goesDownUnseen() {
 	d.t.Helper()
-	// (in the fake's own handler, which holds its lock)
-	refused := make(chan struct{})
-	d.stopped, d.stopEffect, d.atEffect = false, fmt.Sprintf("power-off %d", d.srv.Count("power-off")+1), func() {
-		go func() { d.noPower(); close(refused) }()
-	}
+	d.afterEffect(fmt.Sprintf("power-off %d", d.srv.Count("power-off")+1), d.noPower)
 	d.ask(v1alpha1.ActionPowerOff, nil)
 	h := d.run("")
-	<-refused
 	d.stopped, d.stopEffect, d.atEffect = false, "", nil
 	if d.typ == cloudType {
 		d.cloud.ClearFailures()
