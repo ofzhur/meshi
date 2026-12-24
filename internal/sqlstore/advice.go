@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"strings"
 	"syscall"
 
 	"modernc.org/sqlite"
@@ -15,10 +16,11 @@ import (
 )
 
 // advise adds to err, for which the database did not open, what the person
-// who started meshi can do about it. The errors that are made here say it
-// themselves; this is for those of the system and of SQLite.
+// who started meshi can do about it, unless it says that already. The
+// errors that are made here say it themselves; this is for those of the
+// system and of SQLite.
 func advise(err error) error {
-	if text := adviceFor(err); text != "" {
+	if text := adviceFor(err); text != "" && !strings.Contains(err.Error(), text) {
 		return fmt.Errorf("%w: %s", err, text)
 	}
 	return err

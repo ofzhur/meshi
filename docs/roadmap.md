@@ -770,7 +770,9 @@ meshi's own test suites pass on it as they do on an API server.
 **Built: meshi on one machine.** `meshi --database sqlite:<file>` is the
 whole program: controllers, API and UI, with everything in that file and
 no connection to any cluster. [Installation](install.md#without-kubernetes)
-says how to run it, and what is missing.
+says how to run it, and what is missing. An update keeps the database from
+before it, and with the older version you can [go back to
+it](install.md#update-and-go-back).
 
 **Built: the commands.** What needs `kubectl` on Kubernetes, the program
 does itself on a database: the shared tokens, the first administrator's

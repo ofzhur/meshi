@@ -26,9 +26,9 @@
 // SQLite only: pruning and defaults when reading, ratcheting, and 410
 // Expired. So is the end of old Events.
 //
-// A new kind needs its CRD file and a new objectVersion (below), and no
-// other code here. Secrets, Events and Leases have no CRD; their rules are
-// in builtin.go.
+// A new kind needs its CRD file and a new version of the objects (below),
+// and no other code here. Secrets, Events and Leases have no CRD; their
+// rules are in builtin.go.
 //
 // # What is different
 //
@@ -76,20 +76,26 @@
 //
 // The database says which tables and which objects it holds. A meshi that
 // knows less than that does not open it; one that knows more updates it
-// when it opens it, in one transaction.
+// when it opens it, in one transaction, once a copy of it as it was lies
+// beside it (Store.catchUp). An older meshi opens that copy.
 //
 //   - The version of the tables is the length of migrations. It changes
 //     when the tables, their columns or what is in a column change: add a
 //     migration at its end. Migrations that a release has run stay as they
 //     are.
-//   - objectVersion is the version of the objects. Raise it with a change
-//     of a CRD after which an older meshi must not write the objects any
-//     more, because it would drop, misread or leave behind something: a
-//     new kind (an older meshi does not delete its objects with their
-//     owner, and nothing else would later), a new field, a new value of an
-//     enum or a wider range, another meaning of an old field. Another
-//     description, a narrower rule, or a new default needs no new number.
-//     The same holds for the rules in builtin.go.
+//   - The version of the objects goes up with a change of a CRD after which
+//     an older meshi must not write the objects any more, because it would
+//     drop, misread or leave behind something: a new kind (an older meshi
+//     does not delete its objects with their owner, and nothing else would
+//     later), a new field, a new value of an enum or a wider range, another
+//     meaning of an old field. Another description, a narrower rule, or a
+//     new default needs no new number. The same holds for the rules in
+//     builtin.go.
+//
+// All changes between two releases share one step: only what a release has
+// written has to be told apart. Whether the number of these sources is
+// released already says formats in version.go, whose first line then has
+// the release's name.
 //
 // # PostgreSQL later
 //
@@ -98,8 +104,8 @@
 //
 //   - sqlite.go opens the file, with its pragmas and its lock, and wal.go
 //     empties the write-ahead log.
-//   - file.go and check.go are about the file altogether: VACUUM INTO,
-//     integrity_check, and the names beside the database.
+//   - file.go, check.go and update.go are about the file altogether: VACUUM
+//     INTO, integrity_check, and the names beside the database.
 //   - failureOf, adviceFor and readVersions know the errors, and
 //     readVersions reads sqlite_master.
 //   - The placeholders are question marks.

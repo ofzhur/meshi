@@ -2227,30 +2227,81 @@ follows no link in the place of one of its files.
 The database says which tables and which objects it holds. A meshi that
 knows less than that refuses to open it, instead of dropping fields it
 does not know; one that knows more brings it up to date when it opens
-it, in one transaction.
+it, in one transaction, and makes a copy of it first.
 
 - **The version of the tables** is the number of migrations
   (`version.go`). Change a table by adding a migration at the end. One
   that a release has run never changes.
-- **The version of the objects** (`objectVersion`). Raise it when a CRD
-  changes so that an older meshi would drop, misread or leave behind
-  something: a new kind (an older meshi would not delete its objects with
-  their owner), a new field, a new value of an enum, a wider range,
-  another meaning. A description, a narrower rule or a new default needs
-  no new number: defaults are applied when an object is read.
+- **The version of the objects.** It goes up by one when a CRD changes so
+  that an older meshi would drop, misread or leave behind something: a new
+  kind (an older meshi would not delete its objects with their owner), a
+  new field, a new value of an enum, a wider range, another meaning. A
+  description, a narrower rule or a new default needs no new number:
+  defaults are applied when an object is read. The first releases did not
+  keep to this: v0.1.0-rc.2 to v0.1.0-rc.4 all have objects of version 1,
+  and v0.1.0-rc.2 drops the fields that the later two have added.
 
-`TestObjectVersion` compares the CRDs with a recorded hash and fails
-when they change, until somebody has decided about the number; its
-message says how.
+**The copy** (`update.go`). The packages start a new version on the
+database by themselves, and people have to be able to go back. So before
+an update there is a copy beside the database,
+`<database>.for-<release>-<time>`, named for the newest release that opens
+it ([going back](install.md#update-and-go-back)). It is what `database
+backup` writes, and `database restore` takes it.
 
-Both numbers are 1 so far, so no meshi has changed the database of an
-older one yet. The release candidates before v0.1.0 keep the version of
-the objects at 1, new fields too: v0.1.0-rc.2 opens the database of a
-later candidate and drops at its first write of an object the fields it
-does not know, such as the decisions about the disks ([going
-back](install.md#update-and-go-back)). The first that does has to leave a copy beside it before:
-the package starts a new version on the database by itself, and people
-have to be able to go back. `TestNoRewrite` fails until that is there.
+- It is made while the transaction of the update has the lock on writing,
+  so it is the database that the update changes. It is whole and on the
+  disk under its name before the update is stored.
+- When it cannot be made, as on a full disk, there is no update: meshi
+  ends, says why, and the older version still opens the database.
+- An update that fails takes its copy away again, or a service that is
+  started again and again would fill the disk. A killed one leaves the
+  database as it was, or the updated one with its copy.
+- meshi deletes no copy of an update that went through, and never writes
+  over a file.
+
+**One step for each release.** Only what a release has written has to be
+told apart, so all changes between two releases share one number. The table
+`formats` in `version.go` has a line for each release: the two versions,
+the hash of its CRDs, the release before it, and its name. Before them is
+the line of these sources. Whether its version is released is in that line:
+
+- **It has no name of a release**: no release has written this version. A
+  change of the CRDs sets the hash in it anew. The number goes up only when
+  it is still that of the last release, and an older meshi would drop,
+  misread or leave behind something after this change.
+- **It has a name**: that line stays as it is, and the change puts a new one
+  in front of it, with the next number or the same.
+
+`TestObjectVersion` compares the CRDs with the hash of the first line. When
+they differ, it fails, says which of these cases it is, and prints the line
+to write. A release writes its name into the first line before its tag
+([releasing](development.md#releasing)); `TestFormats` fails in the
+release's own checks when it is not there.
+
+**When pull requests meet.** Every line is one line of the file, so git
+reports a conflict when two pull requests change the CRDs, or when a release
+came in between. Whoever resolves it takes the lines of `main`, runs the
+test again, and decides for all that has changed since the last release.
+Git takes any other resolution too, so the tests look for the wrong ones:
+
+- **The number was decided before a release that came in between.** That
+  release has the same number then, and would open the newer database. A
+  line names the release that it was decided after, and `TestObjectVersion`
+  fails when a newer one has a line.
+- **The line of a release has changed, or is lost.** A release writes its
+  line into `testdata/releases.txt` as well, which no other change touches.
+  `TestFormats` compares the two.
+- **Two lines have no name of a release.** `TestObjectVersion` says which
+  one is left over.
+
+Two builds of `main` between the same releases have the same number. The
+older one opens the database of the newer one, and drops the fields that it
+does not know.
+
+**With Kubernetes** there is nothing of this. The CRDs are the cluster's,
+and the API server drops what the installed ones lack when an object is
+written next. Going back means older CRDs, and what they drop is gone
+([CRDs and new fields](install.md#crds-and-new-fields)).
 
 ### Reads after writes
 
@@ -2483,8 +2534,9 @@ with `-ldflags -X`.
   SQLite and says why.
 - The store (`internal/sqlstore`): the contract on both stores, and on
   SQLite alone what only a database has: versions, keys, the lock, a
-  process killed in the middle of its writes, a full disk, a damaged
-  row, slow and late watches, a backup while others write.
+  process killed in the middle of its writes or of an update, a database
+  of v0.1.0-rc.4, a full disk, a damaged row, slow and late watches, a
+  backup while others write.
 - The commands: each one on a stopped meshi and through the socket of a
   running one, in `internal/command`, and again with the real binary in
   `cmd/meshi`, where `database rotate-key` and `database restore` are
