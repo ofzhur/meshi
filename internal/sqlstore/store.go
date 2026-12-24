@@ -40,6 +40,10 @@ type Options struct {
 	// Log gets what callers must not see: the causes of failures. The
 	// zero value logs nothing.
 	Log logr.Logger
+
+	// lost are the keys that the database needs and KeyFile may lack, for
+	// File.ForgetKey, which deletes what they have sealed.
+	lost []string
 }
 
 // Store keeps Kubernetes objects in an SQLite file. See the package's
@@ -123,7 +127,7 @@ func (s *Store) open(ctx context.Context, opts Options) (err error) {
 	s.metrics.file = file
 	// Before the update: a wrong name is no reason for one.
 	if _, err := os.Stat(opts.KeyFile); opts.KeyFileMustExist && errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("there is no key file %s: name the one that meshi is started with (--database-key-file), or put it back from its backup", opts.KeyFile)
+		return fmt.Errorf("there is no key file %s: name the one that meshi is started with (--database-key-file), or put it back from its backup%s", opts.KeyFile, lostKeyAdvice)
 	}
 	if err := s.catchUp(ctx, file, migrations, objectVersion); err != nil {
 		return fmt.Errorf("opening the database %s: %w", file, err)
@@ -132,8 +136,10 @@ func (s *Store) open(ctx context.Context, opts Options) (err error) {
 	if err != nil {
 		return fmt.Errorf("opening the database %s: %w", file, err)
 	}
-	keys, err := openKeys(opts.KeyFile, used, s.log)
-	if err != nil {
+	var keys Keys
+	if len(opts.lost) > 0 {
+		keys = readKeyRing(opts.KeyFile).keys // none where there is no such file
+	} else if keys, err = openKeys(opts.KeyFile, used, s.log); err != nil {
 		return err
 	}
 	s.keys.Store(&keys)

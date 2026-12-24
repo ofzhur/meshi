@@ -1086,7 +1086,8 @@ $ sudo -u meshi meshi database backup /var/backups/meshi/meshi-2026-12-17.db
 ```
 
 The key and the tokens are the rest of it. Keep them somewhere else than
-the database:
+the database; without the key, the secrets in the backup are
+[lost](#when-the-key-is-lost):
 
 ```console
 $ sudo install -d -m 0700 /root/meshi-keys
@@ -1181,7 +1182,8 @@ $ docker compose run --rm -v "$PWD/backup:/backup" meshi database backup /backup
 ```
 
 The key and the tokens are the [rest of the
-backup](#back-up-and-restore). They come out of the container with:
+backup](#back-up-and-restore); without the key, the secrets in it are
+[lost](#when-the-key-is-lost). They come out of the container with:
 
 ```console
 $ mkdir -m 700 keys
@@ -1422,7 +1424,7 @@ The first start makes them, for the user who runs meshi and nobody else
 | File | Holds |
 |---|---|
 | `meshi.db` | everything meshi keeps. What Kubernetes keeps in Secrets (ISP credentials, SSH keys and passwords, the secrets of sign-in) is encrypted in it |
-| `meshi.db.key` | the key of those secrets; `--database-key-file` names another place |
+| `meshi.db.key` | the key of those secrets; `--database-key-file` names another place. Keep a copy of it, apart from the backups of the database: without it [the secrets are lost](#when-the-key-is-lost) |
 | `tokens/admin`, `tokens/viewer` | the API tokens of the two roles, each a random one |
 | `meshi.db-wal`, `meshi.db-shm` | the newest changes, while meshi runs or after a crash; they belong to the database |
 | `meshi.db.lock` | nothing: meshi holds it while it has the database open |
@@ -1449,7 +1451,7 @@ protects.
 
 What people do with `kubectl` where meshi runs on Kubernetes, the program
 does itself. Each command works while meshi runs and while it is stopped,
-only `database restore` needs it stopped:
+only `database restore` and `database forget-key` need it stopped:
 
 ```console
 $ meshi token show admin
@@ -1557,7 +1559,8 @@ copy `meshi.db` itself while meshi runs: the newest changes are in
 
 Keep the key apart from the database. Together they are your ISP
 credentials in the clear. Without the key nobody can read them again,
-and you would have to add every account's credentials anew. The key does
+and you would have to [enter every account's credentials
+anew](#when-the-key-is-lost). The key does
 not change by itself, so one copy of it is enough until you run
 `database rotate-key`; the database changes all the time. `database
 backup` prints the ID of the key that the backup needs, as `database
@@ -1703,6 +1706,171 @@ interrupted, the key file has both keys, the database opens, and the next
 
 Give every database a key file of its own. The command removes every key
 that this database does not need, and another one could need it.
+
+### When the key is lost
+
+The key file `meshi.db.key` opens the secrets in the database. When it is
+gone, with every copy of it, nobody can read them again, and meshi does
+not start. Everything else is still there: the servers, their notes,
+prices, labels and history, the accounts, the profiles and the users.
+`meshi database forget-key` gives the secrets up and keeps the rest, and
+then you enter the credentials again.
+
+**How you notice.** meshi does not start, and [its
+log](#without-kubernetes) ends with one line:
+
+```
+meshi: the key file /var/lib/meshi/meshi.db.key is missing, and the database holds secrets sealed with the key 1f0c9a3e: put the key file back from its backup. Only when no copy of the key is left: see 'meshi help database forget-key'
+```
+
+Or the line says that the key is `not in the key file`, or that the file
+`holds no key` or has a line that is `not a key`: there is a file, and it
+is another one, or damaged. A meshi that runs has read the key when it
+started, and goes on without the file. `meshi database check` tells you
+then.
+
+**Look for the key first.** Most often it is only in another place, and
+nothing is lost:
+
+- Does meshi still run? Then leave it running until you have looked: it
+  works as before as long as nobody stops it.
+- Which file does meshi read? `--database-key-file` names it, with the
+  package in `/etc/meshi/meshi.env`. The name may be wrong, or the disk
+  or the volume with the file not mounted.
+- Is there a copy? In `/root/meshi-keys` or the directory `keys`, if you
+  made the backup as [above](#back-up-and-restore), in the backup of the
+  machine, or on the machine where this meshi ran before.
+- Is it the right one? The message and `meshi database check` name the ID
+  of the key that the database needs. A copy from before `meshi database
+  rotate-key` is another key. `forget-key` says which keys a file has.
+- Does the message name a line that is `not a key`? One such line is
+  enough, and meshi does not read the file, also when the key is intact in
+  another line. Put `#` before that line, and start meshi. A whole key has
+  44 characters, and the last one is `=`.
+
+Put the file back in its place, for the user who runs meshi (`chown`, and
+`chmod 600`), and start meshi. That is all.
+
+**What is lost without it**, and what stays:
+
+| Gone | Stays |
+|---|---|
+| the accounts' credentials at the ISP | the accounts and their settings |
+| the SSH keys that meshi made or you gave it, and the SSH passwords | the servers, with notes, labels, prices, dates and history |
+| the password or the key of a server with a login of its own | which user, port and host key that login has |
+| passwords, authenticator apps and recovery codes of local users | the users, their roles and emails |
+| the client secrets of identity providers | `auth.yaml` |
+| the sessions: everybody signs in again | the shared tokens, which are files |
+
+The servers themselves go on as they are. Nothing restarts, and meshi
+asks the ISP for nothing before it has credentials again.
+
+**Step by step:**
+
+1. Stop meshi, and run the command at a terminal. With the package:
+
+   ```console
+   $ sudo systemctl stop meshi
+   $ sudo -u meshi meshi database forget-key
+   ```
+
+   With Docker Compose:
+
+   ```console
+   $ docker compose stop
+   $ docker compose run --rm meshi database forget-key
+   ```
+
+   With the binary, `meshi database forget-key --database
+   "sqlite:$HOME/meshi/meshi.db"`.
+
+2. Read what it says. It lists by name what is lost: each account, each
+   server with a login of its own, each user, each client secret. Nothing
+   has changed yet. When it is right, type `forget`.
+
+   The command refuses when the key file has the key, also when another
+   line of the file is damaged, when it belongs to another database, and
+   when a file beside it has the key. It refuses too when such a file may
+   have the key and the user who runs meshi has no right to read it. Read
+   what it says about the file then, before you move anything away.
+
+3. Now meshi has a new key in `meshi.db.key`. Copy the file to where you
+   keep such things, [apart from the backups](#back-up-and-restore) of the
+   database. Keep what the command printed too: it is the list for the
+   next steps.
+
+4. Start meshi: `sudo systemctl start meshi`, or `docker compose up -d`.
+
+5. Sign in. A shared token, if you have one, works as before: `meshi token
+   show admin`. A person with a password needs a new one, and for the
+   first of them you make it on the machine (`sudo meshi …` with the
+   package):
+
+   ```console
+   $ meshi user reset-password alice --reason "the key of the database was lost"
+   ```
+
+   It prints a password for one sign-in. The other users show **No
+   password** in the UI, where a user-admin resets them. Who had an
+   authenticator app sets it up again.
+
+6. Give each account new credentials. It shows `SecretNotFound` until
+   then. Make them at the ISP, a new API token or a new web service
+   password, and enter them with **Edit** and [**Rotate
+   credentials**](accounts.md#rotating-credentials). A sync starts at once.
+
+7. Give each account a new SSH key with [**New key…**](accounts.md#a-new-key),
+   and its SSH password if it had one. The servers still have only the old
+   public key. Add the new one to their `authorized_keys` where meshi is
+   to log in; an install and the rescue system take the new key by
+   themselves.
+
+8. For a server with [a login of its
+   own](hosts.md#a-server-with-a-login-of-its-own), set that login again:
+   until then meshi cannot log in there, and says so at its next look.
+   Write a provider's client secret with `meshi secret set`, as when you
+   set it up.
+
+**Afterwards at the ISP.** The old credentials still work there, and
+whoever finds the old key and an old copy of the database can read them.
+So delete the old API tokens, and change the web service password if you
+have not yet. The command names the public keys that meshi had put there:
+delete them when no server needs them any more, and take the old line out
+of the servers' `authorized_keys`.
+
+**Servers in the middle of something.** The command names them. meshi
+cannot log in any more to a server that [waits in the rescue
+system](hosts.md#a-server-that-waits-in-the-rescue-system), and says so at
+the host: move it there again once the account has its new key. An
+operation that was under way when meshi stopped cannot go on. Most end as
+failed at once. An install, or anything else with several steps, tries for
+some time first, and until then the account takes no new SSH key: wait for
+it, or cancel it. Look at that server then, as an install may have left it
+in the rescue system.
+
+**Only a backup is left**, and its key is gone. `meshi database restore`
+refuses such a backup. Put it in the place of the database yourself, and
+then go on with the steps above. With the package:
+
+```console
+$ sudo systemctl stop meshi
+$ sudo -u meshi mkdir -m 700 /var/lib/meshi/before
+$ sudo -u meshi sh -c 'mv /var/lib/meshi/meshi.db* /var/lib/meshi/before/'
+$ sudo -u meshi cp /var/backups/meshi/meshi-2026-12-17.db /var/lib/meshi/meshi.db
+$ sudo -u meshi meshi database forget-key
+```
+
+**One of several keys.** The key file can hold more than one key, such as
+after an interrupted `rotate-key`. When one of them is lost, only what
+that one had encrypted goes, and the key file stays as it is.
+
+**When the key turns up after all.** `forget-key` keeps the database until
+then beside it, as `meshi.db.before-<time>`. Stop meshi, add the line with
+the old key to the key file, below the new one, and restore that copy with
+`meshi database restore`: all of it is there again, as it was then. What
+you have changed since is not in it. The database until this moment is
+kept in the same way. Delete the copies when you do not need them any
+more.
 
 ### What you do with kubectl elsewhere
 

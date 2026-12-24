@@ -20,7 +20,7 @@ import (
 )
 
 // File is a database's file, for what can be done with it without a Store:
-// Backup, Check and Restore.
+// Backup, Check, Restore and ForgetKey.
 type File struct {
 	name string
 	// lock is nil while another process has the database open.
@@ -533,7 +533,7 @@ func inOneFile(ctx context.Context, file string) error {
 // that to have the newest changes.
 func (f *File) keep(ctx context.Context, damaged bool, now time.Time) (_ *Restored, err error) {
 	done := &Restored{File: f.name}
-	old := f.name + keptSuffix + now.UTC().Format(keptTime)
+	old := f.keptName(now)
 	all := append([]string{""}, besides...)
 	if !slices.ContainsFunc(all, func(suffix string) bool { return hasContent(f.name + suffix) }) {
 		removeDatabase(f.name)
@@ -588,12 +588,17 @@ func (f *File) keep(ctx context.Context, damaged bool, now time.Time) (_ *Restor
 	return done, syncDirectory(dir)
 }
 
-// keptSuffix is in the name of a database that Restore keeps, before the
-// time.
+// keptSuffix is in the name of a database that Restore or ForgetKey keeps,
+// before the time.
 const keptSuffix = ".before-"
 
 // keptTime is the form of the time in the name of a file that is kept.
 const keptTime = "20060102T150405Z"
+
+// keptName is the name under which the database until now is kept.
+func (f *File) keptName(now time.Time) string {
+	return f.name + keptSuffix + now.UTC().Format(keptTime)
+}
 
 // dropSecondNames removes the second names that a killed Restore has given
 // the database and not used: they are no copies of what it was then, but

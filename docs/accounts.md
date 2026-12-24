@@ -697,7 +697,8 @@ For an account whose Secret meshi manages (created in the UI or with
 or with the API. Send every setting the account needs (`login` and
 `password` for Robot, `token` for Cloud): the API replaces those in the
 managed Secret and keeps a `url` set there with kubectl, which the API
-itself does not take. Put `{"credentials": {"token": "<new token>"}}`
+itself does not take. When that Secret, `<name>-credentials`, is gone, it
+makes it again. Put `{"credentials": {"token": "<new token>"}}`
 into a file and send it:
 
 ```console

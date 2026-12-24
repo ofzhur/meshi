@@ -130,7 +130,7 @@ func openKeys(file string, used []string, log logr.Logger) (Keys, error) {
 	if errors.Is(err, fs.ErrNotExist) {
 		if len(used) > 0 {
 			return nil, fmt.Errorf("the key file %s is missing, and the database holds secrets sealed with the key %s: "+
-				"put the key file back from its backup", file, strings.Join(used, " and the key "))
+				"put the key file back from its backup%s", file, strings.Join(used, " and the key "), lostKeyAdvice)
 		}
 		made, err := makeKeyFile(file)
 		if err != nil {
@@ -146,10 +146,14 @@ func openKeys(file string, used []string, log logr.Logger) (Keys, error) {
 			return nil, fmt.Errorf("the database's key file: %w", err)
 		}
 	} else if err != nil {
-		return nil, fmt.Errorf("the database's key file: %w", err)
+		advice := ""
+		if unread := (*fs.PathError)(nil); len(used) > 0 && !errors.As(err, &unread) { // it is there, and no key file any more
+			advice = lostKeyAdvice
+		}
+		return nil, fmt.Errorf("the database's key file: %w%s", err, advice)
 	}
 	if err := lacksKey(file, keys, used); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w%s", err, lostKeyAdvice)
 	}
 	return keys, nil
 }
@@ -182,21 +186,24 @@ func readKeys(file string, log logr.Logger) (Keys, error) {
 // that seals first. Empty lines and lines that begin with # do not count.
 type keyLines []keyLine
 
-// keyLine is one line, with the key it holds, if it holds one.
+// keyLine is one line, with the key it holds, if it holds one. bad says why
+// a line that should hold one does not.
 type keyLine struct {
 	text string
 	key  *Key
+	bad  error
 }
 
 // readKeyLines reads a key file, and changes nothing on it. No error
-// quotes it.
+// quotes it. The lines are there beside an error about one of them: the
+// others may still be keys.
 func readKeyLines(file string) (keyLines, error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err
 	}
 	var out keyLines
-	for i, line := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSuffix(string(b), "\n"), "\n") {
 		text := strings.TrimSpace(line)
 		if text == "" || text[0] == '#' {
 			out = append(out, keyLine{text: line})
@@ -204,16 +211,23 @@ func readKeyLines(file string) (keyLines, error) {
 		}
 		raw, err := base64.StdEncoding.DecodeString(text)
 		if err != nil {
-			return nil, fmt.Errorf("%s, line %d: not a key in base64: %s", file, i+1, rightKeyFile)
+			out = append(out, keyLine{text: text, bad: errors.New("not a key in base64")})
+			continue
 		}
 		k, err := newKey(raw)
 		if err != nil {
-			return nil, fmt.Errorf("%s, line %d: %w: %s", file, i+1, err, rightKeyFile)
+			out = append(out, keyLine{text: text, bad: err})
+			continue
 		}
 		out = append(out, keyLine{text: text, key: &k})
 	}
+	for i, l := range out {
+		if l.bad != nil {
+			return out, fmt.Errorf("%s, line %d: %w: %s", file, i+1, l.bad, rightKeyFile)
+		}
+	}
 	if len(out.keys()) == 0 {
-		return nil, fmt.Errorf("%s holds no key: %s", file, rightKeyFile)
+		return out, fmt.Errorf("%s holds no key: %s", file, rightKeyFile)
 	}
 	return out, nil
 }

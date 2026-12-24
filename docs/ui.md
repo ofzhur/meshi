@@ -1448,7 +1448,7 @@ and host labels (the list replaces the account's labels), and:
 - **Rotate credentials**: for an account whose Secret meshi made, tick
   it and enter every setting anew (the fields start empty); **Save**
   replaces them in the Secret, keeps a `url` set there with kubectl, and
-  starts a sync. For a Secret of your own the box is off: change that
+  starts a sync. When that Secret is gone, it makes it again. For a Secret of your own the box is off: change that
   Secret instead ([rotating
   credentials](accounts.md#rotating-credentials)). With acquisition on,
   the dialog says that meshi logs in by itself to servers that only the
@@ -1635,7 +1635,7 @@ state. `you` marks your own user.
 | `Locked` | too many failed sign-ins; unlocks by itself after the lockout, or with **Unlock…** |
 | `Inactive` | no sign-in for `users.inactiveAfter`; a user-admin reactivates it |
 | `Disabled` | cannot sign in; its sessions ended |
-| `No password` | made with kubectl; cannot sign in until its password is reset |
+| `No password` | made with kubectl, or its password went with [a lost key](install.md#when-the-key-is-lost) of the database; cannot sign in until its password is reset |
 
 **New local user** asks for the **User name** (lower-case letters,
 digits and `-`; the name to sign in with, it cannot change), a

@@ -164,13 +164,13 @@ func databaseCheck(ctx context.Context, e *Env, _ Call, a *Answer) error {
 // kindNames are the objects that a person knows, in the order in which
 // contents has them.
 var kindNames = []struct{ kind, one string }{
-	{"meshiaccounts.infrastructure.cluster.x-k8s.io", "account"},
-	{"meshihosts.infrastructure.cluster.x-k8s.io", "host"},
+	{kindAccounts, "account"},
+	{kindHosts, "host"},
 	{"meshiosprofiles.infrastructure.cluster.x-k8s.io", "OS profile"},
-	{"meshiusers.auth.meshi.zhurko.de", "user"},
+	{kindUsers, "user"},
 	{"meshirolebindings.auth.meshi.zhurko.de", "role binding"},
 	{"meshisessions.auth.meshi.zhurko.de", "session"},
-	{"secrets", "secret"},
+	{kindSecrets, "secret"},
 }
 
 // contents says how many objects there are of each kind that a person

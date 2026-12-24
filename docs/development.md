@@ -388,8 +388,9 @@ $ cd ui && npm run dev
   operations, a backup put back in another directory, and no secret in
   the raw files, the log or what a command says that is not there to show
   it. Every command runs against a running and a stopped meshi, and
-  `database rotate-key` and `database restore` are killed at random
-  moments. With every way to name a cluster set to a trap, nothing
+  `database rotate-key`, `database restore` and `database forget-key` are
+  killed at random moments. A meshi whose key file is lost is followed to
+  its new credentials. With every way to name a cluster set to a trap, nothing
   connects to it. On macOS a sandbox keeps the process from the network.
 - **UI** (`make ui-test`): Vitest and Testing Library, the API mocked.
 - **End to end** (`make ui-e2e`): Playwright drives Chromium against the

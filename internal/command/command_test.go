@@ -693,7 +693,7 @@ func TestStoppedKey(t *testing.T) {
 	refused := func() {
 		t.Helper()
 		for _, args := range [][]string{{"user", "list"}, {"secret", "set", "meshi-idp-corp", "other"}, {"database", "rotate-key", "--yes"}} {
-			s.want(1, "", `^meshi `+args[0]+` `+args[1]+`: there is no key file `+regexp.QuoteMeta(beside)+`: name the one that meshi is started with \(--database-key-file\), or put it back from its backup\n$`, value, args...)
+			s.want(1, "", `^meshi `+args[0]+` `+args[1]+`: there is no key file `+regexp.QuoteMeta(beside)+`: name the one that meshi is started with \(--database-key-file\), or put it back from its backup\. Only when no copy of the key is left: see 'meshi help database forget-key'\n$`, value, args...)
 		}
 		if made, err := filepath.Glob(s.file("*.key*")); err != nil || len(made) != 0 {
 			t.Errorf("beside the database is %v (%v)", made, err)
