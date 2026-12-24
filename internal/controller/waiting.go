@@ -92,6 +92,8 @@ const (
 	lookAtIt    = ": look at it, and check again"
 	unaskedText = "it runs a system that meshi does not know and that does not let meshi in" + lookAtIt
 	unsureText  = "it runs a system that meshi does not know and that did not say what it runs from" + lookAtIt
+	// closedText is said of one that shows no host key.
+	closedText = "a system runs there that takes no SSH connection, and nobody knows which" + lookAtIt
 	// earlyText is said of one that answers while a restart may be under way.
 	earlyText = "a system that meshi does not know answers there: check again in 5 minutes"
 )
@@ -129,6 +131,9 @@ type waitingLook struct {
 	// why says what was found, for foundLocked, foundKeyless, foundUnasked and
 	// foundOther, and what kept meshi from looking for foundNothing.
 	why string
+	// closed says, with foundSilent, that something runs there all the same: it
+	// refused the connection, or took it and showed no host key.
+	closed bool
 	// fresh is, with foundThere, the host key of a rescue system that an
 	// operation left the server in without having seen it, and freshKey the
 	// fingerprint of the account's key that it lets in; "" for the one that
@@ -242,7 +247,8 @@ func (r *HostReconciler) lookWaiting(ctx context.Context, h *v1alpha1.MeshiHost,
 			return look
 		}
 		if whole.Err() == nil && t.at != sightUnsure {
-			look.found = foundSilent
+			// (the pinned key was seen where the connection broke off after it)
+			look.found, look.closed = foundSilent, shown == nil && t.at != sightSilent
 		} else {
 			look.why = "the failure is on meshi's own side"
 			if err != nil {

@@ -1559,9 +1559,10 @@ system](hosts.md#installing-an-operating-system)):
 server, hard, into the ISP's rescue system, with either `then`, and
 whatever runs on it stops ([what it
 does](hosts.md#acquiring-through-the-rescue-system));
-for `install`, which restarts it twice and writes a new system to its
-disks; and for a `release` with `disks` `free` where something may be
-lost.
+for `install`, which restarts it twice, or once where it [waits in the
+rescue system](hosts.md#an-install-on-a-server-that-waits), and writes a new
+system to its disks; and for a `release` with `disks` `free` where
+something may be lost.
 The other actions ignore it, and a request by annotation has none.
 
 `params` of `{}` or `null` are none. The API writes an

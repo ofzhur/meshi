@@ -27,7 +27,7 @@ wait for them:
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
-| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password, also one that is a single server's; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 16 of 20 [parts](#the-parts-in-order) done, the latest of them a server that waits in the rescue system for its install, a person looking first at the servers that were there before, a login of a server's own, replacing a server's system while its data stays, OS installs on servers outside any cluster, from the UI and the API, and a person deciding what happens to a server's disks |
+| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password, also one that is a single server's; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 17 of 21 [parts](#the-parts-in-order) done, the latest of them a server that waits in the rescue system for its install, an install that starts from there, a person looking first at the servers that were there before, a login of a server's own, replacing a server's system while its data stays, OS installs on servers outside any cluster, from the UI and the API, and a person deciding what happens to a server's disks |
 | [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: meshi runs on SQLite on one machine, as a package with a service, with Docker Compose or as one binary, with commands for what needs `kubectl` elsewhere; in releases from v0.1.0-rc.2 on. PostgreSQL comes next |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
@@ -325,6 +325,7 @@ for a rescue system and an install a person asks for, they are.
 | A person decides what happens to a server's disks | done |
 | The account's rule for the disks of new servers | planned |
 | OS installs without a cluster: the install, the record | done |
+| An install starts in the rescue system where the server waits | done |
 | Replacing the system and keeping the data | done |
 | Erasing the disks on release | planned |
 
@@ -402,7 +403,10 @@ What changes:
   with password logins turned off, and nothing of its own runs until
   somebody installs on it or starts it from its disks ([a server that
   waits](hosts.md#a-server-that-waits-in-the-rescue-system)). meshi looks
-  at it every ten minutes, and says on the host when it left. The phase
+  at it every ten minutes, and says on the host when it left. An install
+  that erases [starts from
+  there](hosts.md#an-install-on-a-server-that-waits), without a restart
+  before ump's rescue system runs. The phase
   does not depend on it, and meshi moves no server there by itself and
   brings none back after a restart. Planned: the old system is shut down
   in order before the restart, which is a hard reset until then; an

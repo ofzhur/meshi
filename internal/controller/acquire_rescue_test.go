@@ -87,6 +87,8 @@ type rescueHost struct {
 	// requests counts the requests to the ISP, and stopRequest stops meshi
 	// right after the ISP carried out the n-th.
 	requests, stopRequest int
+	// asks are the requests to the ISP, "POST /reset/321".
+	asks []string
 	// stopWrite stops meshi right after its n-th write of the host's
 	// status, stopRecord right after the first one with such a checkpoint,
 	// stopEffect right after the side effect of that name (the n-th of it:
@@ -203,6 +205,7 @@ func (d *rescueHost) watched(api http.Handler) http.Handler {
 		api.ServeHTTP(w, req)
 		d.mu.Lock()
 		defer d.mu.Unlock()
+		d.asks = append(d.asks, req.Method+" "+req.URL.Path)
 		if d.requests++; !d.stopped && d.cancel != nil && d.requests == d.stopRequest {
 			d.stopped = true
 			d.cancel()

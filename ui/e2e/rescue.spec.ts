@@ -120,3 +120,40 @@ test('a server is left in the rescue system, is looked at there, and starts from
     { action: 'reset' },
   ]);
 });
+
+test('an install starts in the rescue system where the server waits', async ({ page, request }) => {
+  test.setTimeout(8 * 60_000);
+  const act = async (data: object) => {
+    expect((await request.post(`${HOST_API}/actions`, { headers, data })).status()).toBe(202);
+    return ended(request);
+  };
+  await ended(request);
+  // A try that failed may have installed it, or have left it held.
+  if ((await read(request)).phase === 'Held') expect(await act({ action: 'release' })).toBe('release Succeeded');
+  expect(await act({ action: 'acquire-rescue', confirm: SPARE.name, params: { then: 'wait' } })).toBe('acquire-rescue Succeeded');
+  await signIn(page, ADMIN_TOKEN, HOST_PAGE);
+  const panel = page.getByTestId('rescue-panel');
+  await expect(panel.getByTestId('rescue-state')).toHaveText('ready');
+  await expect(panel).toContainText('An install starts from there, without a restart before it.');
+
+  await panel.getByRole('button', { name: 'Install OS…' }).click();
+  const dialog = page.getByRole('dialog', { name: `Install an operating system on ${SPARE.title}` });
+  await expect(dialog.getByRole('radio', { name: /Erase everything and start over/ })).toBeChecked();
+  await dialog.getByRole('button', { name: 'Next' }).click();
+  await dialog.getByRole('radio', { name: 'ubuntu-24.04' }).check();
+  await dialog.getByRole('button', { name: 'Next' }).click();
+
+  const last = page.getByRole('dialog', { name: `Install Ubuntu 24.04 on ${SPARE.title}` });
+  const steps = last.getByTestId('install-steps');
+  await expect(steps).toContainText('meshi looks at the disks again, in the rescue system where the server waits.');
+  await expect(steps).toContainText('the server is not restarted before ump\'s rescue system runs.');
+  await expect(last.getByTestId('install-from-there')).toContainText('If nothing answers there for 2 minutes');
+  await last.getByLabel(`Type ${SPARE.name} to confirm`).fill(SPARE.name);
+  await last.getByRole('button', { name: 'Erase 1 disk and install' }).click();
+  await expect(last).toBeHidden();
+
+  await expect.poll(() => ended(request), { timeout: RESCUE_TIMEOUT }).toBe('install Succeeded');
+  await expect(panel.getByTestId('rescue-state')).toHaveText('not there');
+  await expect(panel.getByTestId('rescue-said')).toContainText('token:admin installed ubuntu-24.04 on it');
+  expect(await read(request)).toMatchObject({ phase: 'Held', rescue: { state: 'NotThere', by: 'token:admin' } });
+});

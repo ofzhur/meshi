@@ -250,9 +250,12 @@ which starts the rescue system where that is armed:
   the server in the rescue system if you ask for that ([a server that waits
   there](hosts.md#a-server-that-waits-in-the-rescue-system)). **Check
   again** and **Start from its disks…** work too.
-- **Install OS…** goes through as well, there and on the server as it is at
-  first: the machine answers as ump's installer does, and has the new system
-  on its disks afterwards. The host is held then, as after every install.
+- **Install OS…** goes through as well: on the server as it is at first,
+  which is reset into the rescue system for it, and on the server that waits
+  there, which [goes on from
+  there](hosts.md#an-install-on-a-server-that-waits). The machine answers as
+  ump's installer does, and has the new system on its disks afterwards. The
+  host is held then, as after every install.
 
 The account's key is new in each run, and the server is as before when you
 start the dev server again.

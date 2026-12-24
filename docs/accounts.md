@@ -85,7 +85,7 @@ What meshi spends:
 | An inspection | none (SSH to the server) |
 | An acquisition | none (SSH to the server), or 1 for the product catalog when no refresh has read the server's hardware yet |
 | An acquisition through the rescue system | about 10 to 14: the account's keys, the rescue system's state, arming and disarming it, the server's power, two resets |
-| An [install](hosts.md#installing-an-operating-system) | about 9 to 13: the account's keys, the server's firewall, the rescue system's state, arming and disarming it, the server's power, the reset into it, and in a cleanup the reset back; the reboot into the new system is the server's own |
+| An [install](hosts.md#installing-an-operating-system) | about 9 to 13: the account's keys, the server's firewall, the rescue system's state, arming and disarming it, the server's power, the reset into it, and in a cleanup the reset back; the reboot into the new system is the server's own. On a server that [waits in the rescue system](hosts.md#an-install-on-a-server-that-waits) about one, after the installer: whether the rescue system is armed |
 
 A sync every `syncInterval` costs `(ready servers + 1, and 1 more with
 registerKey) × 60 / interval in minutes` requests an hour. Keep syncs to

@@ -109,8 +109,9 @@ function Said({
             {by && `, asked for by ${holderText(by)}`}.
           </p>
           <p className="text-muted">
-            The server runs the ISP&apos;s rescue system, from memory, and not its own system. Whoever has the account&apos;s key gets in
-            as root; password logins are off. After a restart it starts from its disks.
+            The server runs the ISP&apos;s rescue system, from memory, and not its own system. An install starts from there, without a
+            restart before it. Whoever has the account&apos;s key gets in as root; password logins are off. After a restart it starts
+            from its disks.
           </p>
         </>
       ) : (

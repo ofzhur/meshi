@@ -191,6 +191,20 @@ type installRecord struct {
 	// that runs again.
 	AfterWhy string `json:"afterWhy,omitempty"`
 
+	// Silent, Closed and Blind are, of an install that is to start in the rescue
+	// system that the server waits in (install_waiting.go), how long nothing has
+	// answered check there, how long a system has run there that takes no SSH
+	// connection, and how long meshi could not look; Returns is how often a later
+	// step had check look again. Anew is why the server is restarted into a fresh
+	// rescue system although it was in one, and Stranger what is known of the
+	// system that runs there and that nobody knows, which ends the install.
+	Silent   *stretch `json:"silent,omitempty"`
+	Closed   *stretch `json:"closed,omitempty"`
+	Blind    *stretch `json:"blind,omitempty"`
+	Returns  int      `json:"returns,omitempty"`
+	Anew     string   `json:"anew,omitempty"`
+	Stranger string   `json:"stranger,omitempty"`
+
 	// The rest is of an install that keeps the data (install_keep.go).
 
 	// Kept is how many volumes and partitions with data the decision leaves
@@ -340,7 +354,8 @@ func (rec *installRecord) imageMayRun() bool {
 // trip is the way through the rescue system of a step with this record.
 func (rec *installRecord) trip(s *stepRun) *rescueTrip {
 	t := &rescueTrip{
-		s: s, rec: &rec.rescueRecord, checkpoint: rec.String, image: rec.imageMayRun,
+		s: s, rec: &rec.rescueRecord, checkpoint: rec.String,
+		image: func() bool { return rec.imageMayRun() || rec.jumped() },
 		signer: func(ctx context.Context) (ssh.Signer, error) {
 			signer, _, err := rec.key(ctx, s)
 			return signer, err
@@ -522,6 +537,9 @@ func beginInstall(ctx context.Context, s *stepRun, spec bool) (run *installRun, 
 	if rec.Rescue == nil {
 		return nil, stepFailed(errors.New("the operation's checkpoint does not say how far it went")), false
 	}
+	if rec.Stranger != "" {
+		return nil, stepFailed(strangerThere(s.host, rec.Stranger)), false
+	}
 	if !holdsFor(s.host, s.id) {
 		return nil, stepFailed(errHoldGone(s.host)), false
 	}
@@ -625,12 +643,17 @@ func (run *installRun) lastLine() string {
 
 // save records ump's checkpoint, before a side effect, with ump's last
 // progress line; while a system that took the shutdown goes down, with what
-// is waited for then, which ump's line does not say.
+// is waited for then, which ump's line does not say. Before the restart of a
+// server that was in a rescue system, the line says why (says).
 func (run *installRun) save(ctx context.Context, cp install.Checkpoint) error {
 	run.rec.keep(cp, run.s.r.now())
 	run.rec.noteReset(run.s.r.now())
 	run.rec.noteShutdown(run.s.r.now())
+	run.rec.noteJump(run.s.r.now(), run.s.step == v1alpha1.StepLoadImage)
 	line := run.lastLine()
+	if run.s.step == v1alpha1.StepEnterProviderRescue {
+		line = run.rec.says(line)
+	}
 	if run.rec.ShutAt != nil && halted(run.rec.Rescue) {
 		line = fmt.Sprintf("the server shuts down: it is reset once it has answered nothing for %s", installWaits.Quiet)
 	}
@@ -734,37 +757,19 @@ func checkInstall(ctx context.Context, s *stepRun) stepOutcome {
 	if err != nil {
 		return stepFailed(quoting(err))
 	}
-	state, err := p.PowerState(ctx, in.Machine)
-	if err != nil {
-		return stepFailed(run.trip.failed(fmt.Errorf("reading the power of server %s failed: %w", in.Machine.ID, err)))
-	}
-	rec.Power, rec.Rescue, rec.ResetAt, rec.Back = v1alpha1.PowerState(state), &cp, nil, nil
-	if waited, note := s.r.lookWaited(ctx, h, acct, rec.Power); note != nil {
-		rec.Waited = waited
-		if err := s.recordWith(ctx, rec.String(), "", note); err != nil {
-			return stepFailed(err)
-		}
-		if rec.keeps() {
-			if problem := v1alpha1.WaitingKeepProblem(s.host); problem != "" {
-				return stepFailed(errors.New(problem))
-			}
-			// it goes on with the system on the disks only, once that let it in
-			rec.Waited = nil
+	progress := "the server waits in the rescue system: looking at its disks there next"
+	var there *waitingLook
+	if h.Status.Waiting != nil && !rec.keeps() {
+		out, ok := stepOutcome{}, false
+		if there, out, ok = run.lookThere(ctx, cp); !ok {
+			return out
 		}
 	}
-	progress := fmt.Sprintf("the power is %s; looking at the disks before the restart next", state)
-	warnings, err := install.Warnings(ctx, in)
-	if err != nil {
-		logf.FromContext(ctx).Info("the provider did not say what stands in the way of the install", "error", err.Error())
-	}
-	rec.Warnings = nil
-	for _, w := range warnings {
-		if len(rec.Warnings) < maxWarnings {
-			rec.Warnings = append(rec.Warnings, truncate(oneLine(w), 256))
+	if !rec.startsThere() {
+		out, ok := stepOutcome{}, false
+		if progress, out, ok = run.askProvider(ctx, p, in, cp, there); !ok {
+			return out
 		}
-	}
-	if len(rec.Warnings) > 0 {
-		progress = "warning: " + strings.Join(rec.Warnings, "; ")
 	}
 	if err := in.CheckStorage(ctx); err != nil {
 		switch {
@@ -784,6 +789,52 @@ func checkInstall(ctx context.Context, s *stepRun) stepOutcome {
 		}
 	}
 	return stepNext(v1alpha1.StepLook).with(rec.String(), progress)
+}
+
+// askProvider begins the way through the provider's rescue system: it reads
+// the server's power and what the provider says stands in the way, and whether
+// a server that was left in the rescue system is there still. there is the look
+// that said so already; nil for none. progress says what was found; ok false:
+// check ends with out.
+func (run *installRun) askProvider(ctx context.Context, p *rescueProvider, in *install.Installation, cp install.Checkpoint, there *waitingLook) (progress string, out stepOutcome, ok bool) {
+	s, rec := run.s, run.rec
+	state, err := p.PowerState(ctx, in.Machine)
+	if err != nil {
+		return "", stepFailed(run.trip.failed(fmt.Errorf("reading the power of server %s failed: %w", in.Machine.ID, err))), false
+	}
+	rec.Power, rec.Rescue, rec.ResetAt, rec.Back = v1alpha1.PowerState(state), &cp, nil, nil
+	if there == nil && s.host.Status.Waiting != nil {
+		there = s.r.lookWaiting(ctx, s.host, s.account)
+		there.close()
+	}
+	if waited, note := s.r.waitedBy(s.host, there, rec.Power); note != nil {
+		rec.Waited = waited
+		if err := s.recordWith(ctx, rec.String(), "", note); err != nil {
+			return "", stepFailed(err), false
+		}
+		if rec.keeps() {
+			if problem := v1alpha1.WaitingKeepProblem(s.host); problem != "" {
+				return "", stepFailed(errors.New(problem)), false
+			}
+			// it goes on with the system on the disks only, once that let it in
+			rec.Waited = nil
+		}
+	}
+	progress = fmt.Sprintf("the power is %s; looking at the disks before the restart next", state)
+	warnings, err := install.Warnings(ctx, in)
+	if err != nil {
+		logf.FromContext(ctx).Info("the provider did not say what stands in the way of the install", "error", err.Error())
+	}
+	rec.Warnings = nil
+	for _, w := range warnings {
+		if len(rec.Warnings) < maxWarnings {
+			rec.Warnings = append(rec.Warnings, truncate(oneLine(w), 256))
+		}
+	}
+	if len(rec.Warnings) > 0 {
+		progress = "warning: " + strings.Join(rec.Warnings, "; ")
+	}
+	return rec.says(progress), stepOutcome{}, true
 }
 
 // checkArch refuses a profile whose architectures lack the server's: the
@@ -820,6 +871,11 @@ func umpStep(step string, call func(context.Context, *install.Installation, *ins
 		}
 		if out, ok := run.resumed(step); ok {
 			return out
+		}
+		if step == v1alpha1.StepEnterProviderRescue {
+			if out, ends := run.beforeArm(ctx); ends {
+				return out
+			}
 		}
 		if step == v1alpha1.StepEnterProviderRescue || step == v1alpha1.StepWaitImage {
 			if err := run.withDecision(ctx); err != nil {
@@ -870,6 +926,7 @@ func (run *installRun) call(ctx context.Context, step string, call func(context.
 	run.rec.keep(cp, run.s.r.now())
 	run.rec.noteReset(run.s.r.now())
 	run.rec.noteShutdown(run.s.r.now())
+	run.rec.noteJump(run.s.r.now(), notLoaded(err))
 	if step == v1alpha1.StepLoadImage && err != nil && run.rec.Answered != nil && !run.trip.showedNoKey(err) {
 		run.trip.answered(ctx, nil)
 	}
@@ -950,6 +1007,9 @@ func (run *installRun) after(ctx context.Context, step string, before install.St
 		next = v1alpha1.StepTakeDecision
 	}
 	again := func(after time.Duration, why string) stepOutcome {
+		if step == v1alpha1.StepEnterProviderRescue {
+			why = rec.says(why)
+		}
 		return stepAgain(after).with(rec.String(), oneLine(why))
 	}
 	var changed *install.DisksChanged
@@ -1119,6 +1179,9 @@ func loadImage(ctx context.Context, s *stepRun) stepOutcome {
 		return stepAgain(installLook).with(run.rec.String(), "another install loads ump's rescue image now; this one waits")
 	}
 	defer slot.give(s.id)
+	if run.rec.startsThere() && !run.rec.jumped() {
+		return run.loadThere(ctx)
+	}
 	return run.call(ctx, v1alpha1.StepLoadImage, install.LoadImage)
 }
 
@@ -1363,6 +1426,9 @@ func installNote(op *v1alpha1.OperationStatus) string {
 		return "the new system may be half-written: install again, or release" + rec.downNote()
 	case rec.mayHaveWritten(), rec.Earlier:
 		return "the disks may be half-written: install again, or release" + rec.downNote()
+	case rec.Stranger != "":
+		// the message says it
+		return ""
 	case rec.Waited != nil:
 		return rec.waitedNote()
 	}

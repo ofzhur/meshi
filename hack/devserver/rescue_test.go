@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -42,7 +43,8 @@ func TestRescueServers(t *testing.T) {
 
 // TestServeRescue: in the running dev server an acquisition through the rescue
 // system leaves the server of rescue-demo there. An inspection says that it is
-// ready there, and a reset starts it from its disks.
+// ready there, and a reset starts it from its disks. An install starts from
+// there, without another restart before the new system.
 func TestServeRescue(t *testing.T) {
 	d := startDevserver(t)
 	b := newBrowser(t, d.base)
@@ -116,5 +118,28 @@ func TestServeRescue(t *testing.T) {
 			}
 			return nil
 		})
+
+		do(map[string]any{"action": v1alpha1.ActionAcquireRescue, "confirm": name, "params": map[string]string{"then": "wait"}})
+		var plan struct {
+			Hash            string `json:"hash"`
+			ResourceVersion string `json:"resourceVersion"`
+		}
+		wish := map[string]any{"way": "erase"}
+		if code, _, out := b.do(http.MethodPost, path+"/disks/plan", wish); code != http.StatusOK || json.Unmarshal([]byte(out), &plan) != nil || plan.Hash == "" {
+			t.Fatalf("the plan for %s: %d %s", srv.name, code, out)
+		}
+		wish["hash"], wish["resourceVersion"] = plan.Hash, plan.ResourceVersion
+		if code, _, out := b.do(http.MethodPut, path+"/disks/decision", wish); code != http.StatusOK {
+			t.Fatalf("deciding about %s: %d %s", srv.name, code, out)
+		}
+		before := len(machine.Effects())
+		h = do(map[string]any{"action": v1alpha1.ActionInstall, "confirm": name,
+			"params": map[string]string{"profile": "ubuntu-24.04", "hostname": srv.name, "decision": plan.Hash}})
+		if h.Phase != v1alpha1.HostHeld || h.Rescue == nil || h.Rescue.State != string(v1alpha1.WaitingNotThere) {
+			t.Errorf("%s after an install: %s, %+v", srv.name, h.Phase, h.Rescue)
+		}
+		if got, want := machine.Effects()[before:], []string{"entry", "install", "reboot"}; !slices.Equal(got, want) {
+			t.Errorf("the install did %q to %s, want %q", got, srv.name, want)
+		}
 	}
 }

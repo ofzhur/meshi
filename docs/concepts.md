@@ -834,8 +834,9 @@ both: at every sync the account's value replaces the host's.
   only on an operation request that someone made: a power action, or an
   `acquire-rescue` or `install`, each of which restarts the server
   twice (once where an `acquire-rescue` is to leave it in the rescue
-  system). An `install` that keeps the server's data shuts it down first,
-  and resets no system that runs and did not take the shutdown.
+  system, and once where an `install` finds it waiting there). An
+  `install` that keeps the server's data shuts it down first, and resets
+  no system that runs and did not take the shutdown.
 - **Leave a server alone, or release it.** Only people do, on an
   operation request or with kubectl. An `install` that a person asked
   for holds its host, and only a person releases it. meshi neither
@@ -899,18 +900,22 @@ both: at every sync the account's value replaces the host's.
   host's addresses; and `acquire-rescue` and `install`, which register
   the account's public key there if the ISP does not have it, arm the
   rescue system, reset the server into it, disarm it, and reset the
-  server back, switch it off again, leave it in the rescue system where
-  the person asked for that or, after an install, start it from
-  its disks. The key stays at the ISP: meshi removes none
-  ([accounts](accounts.md#the-key-at-the-isp)). Renaming and cancelling
-  it does not do.
+  server back (an `install` on a server that waits in the rescue system
+  needs none of that, and [starts from
+  there](hosts.md#an-install-on-a-server-that-waits)), switch it off
+  again, leave it in the rescue system where the person asked for that or,
+  after an install, start it from its disks. The key stays at the ISP:
+  meshi removes none ([accounts](accounts.md#the-key-at-the-isp)).
+  Renaming and cancelling it does not do.
 - **Boot a server into a rescue system.** It does so only for an
   `acquire-rescue` or an `install` that someone asked for, on that host.
   No setting of an account has it do so by itself, and a server that
   waited there and restarted is not brought back. An `acquire-rescue`
   leaves a rescue system alone that somebody else armed, and fails; an
   `install` disarms it and arms the ISP's rescue system again with the
-  account's key.
+  account's key. An `install` that finds in the place of the rescue system
+  where a server waited a system that nobody knows restarts nothing, and
+  ends.
 - **Make or replace an SSH key.** meshi makes a key for an account only
   when someone turns SSH on for it through the API or the UI without a
   key of their own, and a new key only when someone asks for one. It
