@@ -64,12 +64,10 @@ func newKey(raw []byte) (Key, error) {
 	return Key{id: hex.EncodeToString(sum[:])[:keyIDSize], aead: aead}, nil
 }
 
-// seal encrypts plain with the first key. The result is the key's id, the
-// nonce and the ciphertext. bound is checked when it is opened: it names
-// the object, so a sealed value that is copied to another row does not
-// open there.
-func (ks Keys) seal(plain, bound []byte) ([]byte, error) {
-	k := ks[0]
+// seal encrypts plain with k. The result is the key's id, the nonce and the
+// ciphertext. bound is checked when it is opened: it names the object, so a
+// sealed value that is copied to another row does not open there.
+func (k Key) seal(plain, bound []byte) ([]byte, error) {
 	nonce := make([]byte, k.aead.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
@@ -98,9 +96,9 @@ func (ks Keys) open(sealed, bound []byte) ([]byte, error) {
 func sealedWith(sealed []byte) string { return string(sealed[:min(keyIDSize, len(sealed))]) }
 
 // usedKeys are the ids of the keys that the database's Secrets are sealed
-// with.
-func usedKeys(ctx context.Context, db querier) ([]string, error) {
-	rows, err := db.QueryContext(ctx, `SELECT DISTINCT CAST(substr(sealed, 1, ?) AS TEXT) FROM objects WHERE sealed IS NOT NULL`, keyIDSize)
+// with. keyID is the dialect's.
+func usedKeys(ctx context.Context, db querier, keyID string) ([]string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT DISTINCT `+keyID+` FROM objects WHERE sealed IS NOT NULL`)
 	if err != nil {
 		return nil, err
 	}

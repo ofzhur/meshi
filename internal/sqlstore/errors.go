@@ -13,8 +13,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"modernc.org/sqlite"
-	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/ofzhur/meshi/internal/inprocess"
 )
@@ -49,30 +47,11 @@ func (s *Store) status(a access, err error) metav1.Status {
 	default:
 		s.metrics.failed(a)
 		s.log.Error(err, "the database failed")
-		out = failureOf(err)
+		out = s.db.failure(err)
 	}
 	st := out.Status()
 	st.TypeMeta = metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}
 	return st
-}
-
-// failureOf is the status of an error of SQLite: 503 for what may pass,
-// so that clients try again, and 500 for the rest.
-func failureOf(err error) *apierrors.StatusError {
-	var e *sqlite.Error
-	if errors.As(err, &e) {
-		switch e.Code() & 0xff { // the rest of the code is the detail
-		case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
-			return inprocess.Failure(http.StatusServiceUnavailable, "another program has locked the database")
-		case sqlite3.SQLITE_FULL:
-			return inprocess.Failure(http.StatusServiceUnavailable, "the disk of the database is full")
-		case sqlite3.SQLITE_IOERR, sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_NOMEM:
-			return inprocess.Failure(http.StatusServiceUnavailable, "the file of the database cannot be read or written")
-		case sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB:
-			return inprocess.Failure(http.StatusInternalServerError, "the file of the database is damaged")
-		}
-	}
-	return inprocess.Failure(http.StatusInternalServerError, "the database failed")
 }
 
 // newConflict is the API server's answer to a write that is based on an

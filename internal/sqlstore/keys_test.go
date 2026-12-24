@@ -148,7 +148,7 @@ func TestNoSecretInErrors(t *testing.T) {
 	}
 
 	// A row that was copied to another object does not open there.
-	_, err := s.writer.ExecContext(t.Context(), `UPDATE objects SET sealed = (SELECT sealed FROM objects WHERE name = 'frozen') WHERE name = 'robot-main-credentials'`)
+	_, err := sqliteOf(s).writer.ExecContext(t.Context(), `UPDATE objects SET sealed = (SELECT sealed FROM objects WHERE name = 'frozen') WHERE name = 'robot-main-credentials'`)
 	must(t, err)
 	err = c.Get(t.Context(), client.ObjectKeyFromObject(secret), secret)
 	if !apierrors.IsInternalError(err) {

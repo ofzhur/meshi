@@ -7,7 +7,6 @@ package sqlstore
 import (
 	"cmp"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -183,7 +182,7 @@ func (e *endpoint) list(w http.ResponseWriter, req *request) error {
 	}
 	var records []*record
 	var rev int64
-	if err := e.store.read(req.Context(), func(tx *sql.Tx) error {
+	if err := e.store.read(req.Context(), func(tx querier) error {
 		if rev, err = revision(req.Context(), tx); err != nil {
 			return err
 		}

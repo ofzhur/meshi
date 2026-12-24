@@ -77,7 +77,7 @@
 // The database says which tables and which objects it holds. A meshi that
 // knows less than that does not open it; one that knows more updates it
 // when it opens it, in one transaction, once a copy of it as it was lies
-// beside it (Store.catchUp). An older meshi opens that copy.
+// beside it (sqliteDialect.catchUp). An older meshi opens that copy.
 //
 //   - The version of the tables is the length of migrations. It changes
 //     when the tables, their columns or what is in a column change: add a
@@ -97,29 +97,37 @@
 // released already says formats in version.go, whose first line then has
 // the release's name.
 //
+// # What is SQLite's
+//
+// The rules of the API are the same whatever keeps the objects, and so are
+// nearly all statements. The rest is behind the interface dialect: opening
+// and closing, how transactions begin, count and end, the tables and their
+// updates, the id of the key in what is sealed, what an error means, and what
+// a deletion leaves behind. sqliteDialect has it, in sqlite.go, the files
+// sqlite_*.go, wal.go and update.go. Only sqlite.go and sqlite_*.go import
+// the driver, and TestDriver checks that.
+//
+// File is about a file altogether, and not behind the interface: file.go and
+// check.go have backups, restores and checks (VACUUM INTO, integrity_check,
+// and the names beside the database).
+//
 // # PostgreSQL later
 //
-// The statements are few, and written so that another database can take
-// them. These places know SQLite:
+// It needs a dialect of its own; the interface says what the Store counts on.
+// Beside that, some places still take it for granted that one process has the
+// database, in a file on its own machine:
 //
-//   - sqlite.go opens the file, with its pragmas and its lock, and wal.go
-//     empties the write-ahead log.
-//   - file.go, check.go and update.go are about the file altogether: VACUUM
-//     INTO, integrity_check, and the names beside the database.
-//   - failureOf, adviceFor and readVersions know the errors, and
-//     readVersions reads sqlite_master.
-//   - The placeholders are question marks.
-//   - sealed is a BLOB. usedKeys and sealedWithOtherKeys read the key's id
-//     from it with CAST(... AS TEXT), which gives something else for a
-//     bytea.
-//   - Store.read counts on one state of the database for the whole
-//     transaction. SQLite has no other; PostgreSQL needs REPEATABLE READ
-//     for it, or a feed and a list would miss changes without a word.
-//   - The one writer connection puts the revisions in the order of the
-//     commits, and nothing changes between what a write reads and what it
-//     writes (requireOwners). With several writers the lock on the row in
-//     meta, which UPDATE meta in writeTx.next takes, has to come first in
-//     every write.
 //   - hub wakes the watches of this process only. Several need something
-//     like NOTIFY.
+//     like NOTIFY, and a dialect cannot call the Store.
+//   - A read that fails ends its watch, and a write that fails is not tried
+//     again. Over a network a connection breaks now and then, and after a
+//     commit it may be unknown whether it was stored. Neither can just run a
+//     second time. writeTx.delete has marked its object by then, and would
+//     store nothing. A feed whose first read fails takes the next one for a
+//     later one, and would leave out a DELETED.
+//   - compactRegularly goes by the clock of this process, and the rows have
+//     the time of transaction.clock.
+//   - RotateKey changes the key file of this machine, and nobody else has
+//     one. The first key in it seals (writeTx.sealKey), also before the others
+//     have that key.
 package sqlstore

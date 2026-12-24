@@ -89,7 +89,7 @@ func (l *Lost) read(ctx context.Context, db *sql.DB, name string, kinds []string
 		return failed(err)
 	}
 	l.versions = v
-	used, err := usedKeys(ctx, tx)
+	used, err := usedKeys(ctx, tx, sqliteKeyID)
 	if err != nil {
 		return failed(err)
 	}
@@ -102,7 +102,7 @@ func (l *Lost) read(ctx context.Context, db *sql.DB, name string, kinds []string
 	}
 	l.Kinds = r.Kinds
 	for _, id := range l.Keys {
-		found, err := objectsIn(ctx, tx, `sealed IS NOT NULL AND CAST(substr(sealed, 1, ?) AS TEXT) = ?`, keyIDSize, id)
+		found, err := objectsIn(ctx, tx, `sealed IS NOT NULL AND `+sqliteKeyID+` = ?`, id)
 		if err != nil {
 			return failed(err)
 		}
@@ -458,7 +458,7 @@ func (s *Store) forget(ctx context.Context, ids []string, amendments []Amendment
 			}
 			for _, id := range ids {
 				// Without the sealed data, which could not be opened.
-				records, err := s.queryColumns(ctx, tx, k, `data, NULL`, `sealed IS NOT NULL AND CAST(substr(sealed, 1, ?) AS TEXT) = ?`, keyIDSize, id)
+				records, err := s.queryColumns(ctx, tx, k, `data, NULL`, `sealed IS NOT NULL AND `+s.db.keyID()+` = ?`, id)
 				if err != nil {
 					return err
 				}
@@ -476,7 +476,7 @@ func (s *Store) forget(ctx context.Context, ids []string, amendments []Amendment
 				return err
 			}
 		}
-		used, err := usedKeys(ctx, tx)
+		used, err := usedKeys(ctx, tx, s.db.keyID())
 		if err != nil {
 			return err
 		}

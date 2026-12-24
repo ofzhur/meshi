@@ -63,7 +63,7 @@ func (s *Store) RotateKey(ctx context.Context) (*Rotation, error) {
 // with it from now on. It refuses a file that has lost a key since the
 // store read it, as it would otherwise write that loss down.
 func (s *Store) addKey(ctx context.Context) (id string, err error) {
-	used, err := usedKeys(ctx, s.writer)
+	used, err := usedKeys(ctx, s.writer, s.db.keyID())
 	if err != nil {
 		return "", err
 	}
@@ -93,7 +93,7 @@ func (s *Store) addKey(ctx context.Context) (id string, err error) {
 // dropKeys takes the keys out of the key file that no Secret is sealed
 // with, except the first one, and returns their ids.
 func (s *Store) dropKeys(ctx context.Context) (removed []string, err error) {
-	used, err := usedKeys(ctx, s.writer)
+	used, err := usedKeys(ctx, s.writer, s.db.keyID())
 	if err != nil {
 		return nil, err
 	}
@@ -174,14 +174,13 @@ func (s *Store) Reseal(ctx context.Context) (int, error) {
 // sealedWithOtherKeys are the objects of k that the first key did not
 // seal.
 func (tx *writeTx) sealedWithOtherKeys(ctx context.Context, k *kind) ([]*record, error) {
-	first := (*tx.store.keys.Load())[0].id
-	return tx.store.query(ctx, tx, k, `sealed IS NOT NULL AND CAST(substr(sealed, 1, ?) AS TEXT) <> ?`, keyIDSize, first)
+	return tx.store.query(ctx, tx, k, `sealed IS NOT NULL AND `+tx.store.db.keyID()+` <> ?`, tx.sealKey().id)
 }
 
 // reseal writes the sealed data of r again. The object stays as it was,
 // its revision too.
 func (tx *writeTx) reseal(ctx context.Context, r *record) error {
-	_, sealed, err := tx.store.encode(r)
+	_, sealed, err := tx.encode(r)
 	if err != nil {
 		return err
 	}

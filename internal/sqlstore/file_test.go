@@ -222,7 +222,7 @@ func TestBackupInterrupted(t *testing.T) {
 // large adds n MiB to the database of s, so that reading it takes a while.
 func large(t *testing.T, s *Store, n int) {
 	t.Helper()
-	_, err := s.writer.ExecContext(t.Context(), `CREATE TABLE filler AS
+	_, err := sqliteOf(s).writer.ExecContext(t.Context(), `CREATE TABLE filler AS
 		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?) SELECT zeroblob(1048576) AS bytes FROM n`, n)
 	must(t, err)
 }
@@ -350,7 +350,7 @@ func TestCheckWhileRotating(t *testing.T) {
 	var rotations atomic.Int32
 	go func() {
 		for ctx.Err() == nil {
-			s.logWaits.Store(true) // or each rotation would wait a moment for the check to end
+			sqliteOf(s).logWaits.Store(true) // or each rotation would wait a moment for the check to end
 			if _, err := s.RotateKey(t.Context()); err != nil {
 				done <- err
 				return
@@ -855,7 +855,7 @@ func TestRotateKeyFails(t *testing.T) {
 	wantText(t, fmt.Sprint(err), "adding a new key", "no such file")
 	must(t, os.WriteFile(opts.KeyFile, []byte(key), 0o600))
 
-	_, err = s.writer.ExecContext(t.Context(), `UPDATE objects SET sealed = (SELECT sealed FROM objects WHERE name = 'a') WHERE name = 'b'`)
+	_, err = sqliteOf(s).writer.ExecContext(t.Context(), `UPDATE objects SET sealed = (SELECT sealed FROM objects WHERE name = 'a') WHERE name = 'b'`)
 	must(t, err)
 	_, err = s.RotateKey(t.Context())
 	wantText(t, fmt.Sprint(err), "meshi/b in the database cannot be read", "the old keys stay in the key file")
