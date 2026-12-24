@@ -10,7 +10,8 @@
 #     clusterctl's components). Every group of checks runs even when an
 #     earlier one failed, so one run reports every failure.
 #   - Go tests, once for each store: all of them with envtest, and those
-#     that need a store again with SQLite.
+#     that need a store again with SQLite. Each store's run in four parts,
+#     and "Go tests (<store>)" is green when all four are.
 #   - Packages: the deb and rpm packages, built and tested on Debian.
 #
 # Kept small, because each run costs minutes: it skips draft pull
@@ -186,19 +187,23 @@ jobs:
           kubeconform=$(command -v kubeconform || echo bin/kubeconform)
           "$kubeconform" -strict -ignore-missing-schemas -summary -kubernetes-version 1.34.0 out/infrastructure-components.yaml
 
-  # make test, as two jobs: they take a quarter of an hour each, and a
-  # failure on one store hides none on the other.
-  go-tests:
-    name: Go tests (${{ matrix.store }})
+  # make test, in jobs that run side by side: one for each part of each
+  # store's tests, so that a failure in one hides none in another. A test is
+  # in a part by itself (hack/test-part.sh). How many parts there are, and
+  # which one a job runs, comes from the jobs that the list makes: a longer
+  # list is all it takes for more of them, and none can be left out.
+  go-tests-envtest:
+    name: Go test part ${{ matrix.part }} of ${{ strategy.job-total }} (envtest)
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
-    # More than one package may take (TEST_TIMEOUT in the Makefile), so
-    # that go test says which test hangs.
-    timeout-minutes: 40
+    # A part takes up to 9 minutes, and up to 12 with nothing cached. More
+    # than one package may take (TEST_TIMEOUT in the Makefile), so that go
+    # test says which test hangs.
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        store: [envtest, sqlite]
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -221,11 +226,64 @@ jobs:
       # NOTES.txt, which only Helm 4 does without a cluster. The runner's
       # own Helm is whatever its image has.
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
-        if: matrix.store == 'envtest'
         with:
           version: v4.3.3
       - name: Go tests
-        run: make test-${{ matrix.store }}
+        run: make test-envtest PART=$((${{ strategy.job-index }} + 1))/${{ strategy.job-total }}
+
+  # The same without Helm.
+  go-tests-sqlite:
+    name: Go test part ${{ matrix.part }} of ${{ strategy.job-total }} (sqlite)
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No job pushes: keep the token out of .git/config (and out of
+          # build contexts and caches).
+          persist-credentials: false
+          path: meshi
+      - uses: ./meshi/.github/actions/checkout-ump
+        with:
+          ref: ${{ vars.UMP_REF || 'main' }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: meshi/go.mod
+          # As for envtest: they share a cache.
+          cache-dependency-path: |
+            meshi/go.sum
+            meshi/go.mod
+      - name: Go tests
+        run: make test-sqlite PART=$((${{ strategy.job-index }} + 1))/${{ strategy.job-total }}
+
+  # One check for each store, green only when all its parts are. always():
+  # without it GitHub skips the job after a part that failed, and a skipped
+  # check counts as a passed one.
+  go-tests:
+    name: Go tests (${{ matrix.store }})
+    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    needs: [go-tests-envtest, go-tests-sqlite]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        store: [envtest, sqlite]
+    steps:
+      - name: All parts passed
+        working-directory: . # meshi/ is not checked out
+        env:
+          RESULT: ${{ needs[format('go-tests-{0}', matrix.store)].result }}
+        run: |
+          if [[ $RESULT != success ]]; then
+            echo "::error::the parts of the Go tests (${{ matrix.store }}), together: ${RESULT:-no result}"
+            exit 1
+          fi
 
   # The deb and rpm packages, with their service, on one distribution;
   # full.yml has all of them, so a run that it calls leaves this job out.
