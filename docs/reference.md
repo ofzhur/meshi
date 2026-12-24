@@ -2474,7 +2474,7 @@ reason is in its log
 | `ping` | always |
 | `cache` | once meshi has read its objects into memory. It goes on to pass while the Kubernetes API does not answer: what is in memory can still be seen, and changes fail. The leader ends then after some seconds, as it cannot keep its Lease, and starts again |
 | `api` | while meshi listens on the port of the API |
-| `auth` | with `--auth-config`: once meshi has read `auth.yaml` and tried to turn sign-in sessions on. Before that it would sign out who comes with one |
+| `auth` | with `--auth-config`: once meshi has read `auth.yaml` and tried to turn sign-in sessions on. Before that it would sign out who comes with one. With `--auth-mode none`: once it has read the file, as the audit log names nobody behind a proxy that only the file trusts before that |
 | `database` | with `--database`: while meshi can read the database. It need not be able to write |
 
 So `ok` does not say that changes can be saved. While they cannot, as with

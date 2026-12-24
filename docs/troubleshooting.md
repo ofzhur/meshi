@@ -1526,7 +1526,7 @@ With Docker Compose that port is in the container only: read the log.
 
 | Check | Why it fails | What to do |
 |---|---|---|
-| `auth` | meshi has just started, and does not have the sign-in sessions yet. It gives up after a minute, and is ready with shared tokens only. | Wait. If the log says `sign-in sessions stay off`, it says why. |
+| `auth` | meshi has just started, and does not have the sign-in sessions yet. It gives up after a minute, and is ready with shared tokens only. With `--auth-mode none` it has not read `auth.yaml` yet. | Wait. If the log says `sign-in sessions stay off`, it says why. |
 | `cache` | meshi reads a kind of object for the first time, or may not read it. | Wait. If it stays so, look for errors about `list` or `watch` in the log, such as a CRD that is missing or a right that meshi does not have. |
 | `database` | The database cannot be read. | [The API answers 503 unavailable](#the-api-answers-503-unavailable). |
 | `api` | meshi starts or ends just now. | Wait. |

@@ -242,12 +242,14 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 		AcquisitionForNewAccounts: opts.AcquisitionForNewAccounts,
 	}
 	var stack *authStack
+	var authReady healthz.Checker // nil: there is no auth.yaml to wait for
 	switch {
 	case opts.signInPossible():
 		if stack, err = newAuthStack(mgr, opts, rec, log.WithName("auth")); err != nil {
 			return nil, fmt.Errorf("setting up the sign-in: %w", err)
 		}
 		stack.apiOptions(&apiOpts)
+		authReady = stack.ready
 	case opts.AuthConfig != "":
 		// Auth mode none takes allowedHosts, trustedProxies and the audit
 		// settings of auth.yaml; it serves no sign-in.
@@ -258,6 +260,7 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 			return nil, fmt.Errorf("adding the auth configuration's watcher to the manager: %w", err)
 		}
 		apiOpts.AuthConfig = w
+		authReady = configLoaded(w)
 	}
 	srv, err := apiserver.New(apiOpts)
 	if err != nil {
@@ -269,8 +272,8 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 	if err := ready.add("api", apiListening(srv)); err != nil {
 		return nil, err
 	}
-	if stack != nil {
-		if err := ready.add("auth", stack.ready); err != nil {
+	if authReady != nil {
+		if err := ready.add("auth", authReady); err != nil {
 			return nil, err
 		}
 	}
@@ -336,6 +339,18 @@ func apiListening(srv *apiserver.Server) healthz.Checker {
 	return func(*http.Request) error {
 		if !srv.Listening() {
 			return errors.New("the API server does not listen")
+		}
+		return nil
+	}
+}
+
+// configLoaded is a readiness check that passes once auth.yaml has been
+// read. Before that a proxy that only the file trusts is a stranger: what
+// its people do would be in the audit log as anonymous.
+func configLoaded(w *config.Watcher) healthz.Checker {
+	return func(*http.Request) error {
+		if !w.Loaded() {
+			return errors.New("auth.yaml has not been read yet")
 		}
 		return nil
 	}
