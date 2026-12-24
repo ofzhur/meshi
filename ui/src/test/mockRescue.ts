@@ -71,7 +71,7 @@ export function noteRescue(h: HostDetail, req: Operation, op: Operation, now: st
       state: next.state,
       message: next.message,
       runs: next.runs ?? '',
-      since: same && was ? was.since : now,
+      since: same && h.rescue ? h.rescue.since : now,
       readyAt: next.readyAt ?? was?.readyAt ?? null,
       by: next.by,
     };
@@ -98,10 +98,11 @@ export function noteRescue(h: HostDetail, req: Operation, op: Operation, now: st
     change({ state: 'NotThere', message: `${who} ${ended ? words.done : `asked to ${power.asked}`}`, runs, by }, again);
   }
   if (req.action === 'install' && was) {
+    // Until the install loads ump's rescue system, or resets the server into a
+    // fresh one, the host says what it said: it has no news as somebody asks.
     const there = stillInRescue(h) || (was.state === 'NotThere' && was.runs === 'Unknown');
-    if (ended) change({ state: 'NotThere', message: `${who} installed ${profile} on it`, by }, again);
-    else if (there) change({ state: 'NotThere', message: `an install runs, asked for by ${who}`, runs: 'Unknown', by }, again);
-    if (there) tookOut.set(req, { done: '', runs: '' });
+    if (ended && there) change({ state: 'NotThere', message: `an install runs, asked for by ${who}`, runs: 'Unknown', by });
+    if (ended) change({ state: 'NotThere', message: `${who} installed ${profile} on it`, by }, there);
   }
   if (!ended) return;
   if (req.action === 'acquire-rescue') {

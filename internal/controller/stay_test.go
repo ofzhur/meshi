@@ -57,7 +57,7 @@ func (d *rescueHost) waiting() *v1alpha1.MeshiHost {
 	d.seen = append(d.seen, drain(d.events)...)
 	d.audit = &audit.MemoryRecorder{}
 	d.mu.Lock()
-	d.writes, d.requests, d.stays, d.cleanupWrite, d.commands, d.writeSteps, d.restarted = 0, 0, 0, 0, nil, nil, nil
+	d.writes, d.requests, d.stays, d.cleanupWrite, d.commands, d.writeSteps, d.restarted, d.asks = 0, 0, 0, 0, nil, nil, nil, nil
 	d.mu.Unlock()
 	d.restart()
 	d.clock.Add(time.Minute)
@@ -95,7 +95,7 @@ func (d *rescueHost) expectTruth(h *v1alpha1.MeshiHost) {
 			!slices.ContainsFunc(d.srv.HostKeys(runs), func(k ssh.PublicKey) bool { return pinned != nil && sameKey(k, pinned) }) {
 			d.t.Errorf("the host says that the server runs the rescue system with the key %q, %q, and it runs %s", w.HostKey, w.Message, runs)
 		}
-	case strings.Contains(w.Message, "left it in the rescue system"):
+	case strings.Contains(w.Message, "left it in the rescue system"), strings.Contains(w.Message, "left it in ump's rescue system"):
 		d.t.Errorf("the host says %q, and not that a rescue system runs there still", w.Message)
 	case strings.Contains(w.Message, "own system runs"), strings.Contains(w.Message, "started it from its disks"):
 		if runs != installtest.SystemRunning {

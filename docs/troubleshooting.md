@@ -451,10 +451,12 @@ Nothing is wrong then. To start it from its disks, ask for an
 | `NotThere`, `... asked to reset it, and nothing answers in the rescue system any more` | A check found nothing 5 minutes or more after somebody asked for a restart. The rescue system would answer by then, so the server's own system starts, and does not answer meshi. | See at the ISP whether its system runs. |
 | `NotThere`, `... asked to reboot it, and the ISP took that: check again whether it still waits`; the same with `switch it off` | The system that runs is only asked to restart or to go down, and the rescue system may pay no heed to it; that of Hetzner Cloud goes down within half a minute. | `inspect`. When it still waits, `reset` starts it from its disks, and `power-off-hard` switches it off. |
 | `NotThere`, `a restart into the rescue system that anna asked for failed, and left it in the rescue system that it had started: ...` | Moving a server that waited failed. meshi does not start it from its disks: nobody asked for that. | Ask for the `acquire-rescue` again, with `then=wait` or `then=back`. |
+| `NotThere`, `an install that anna asked for failed, and left it in ump's rescue system: ...`; the same with `was cancelled` | An [install that started there](hosts.md#an-install-on-a-server-that-waits) had loaded ump's rescue system and then ended before it wrote. Nothing was written; the operation's message says why it ended. meshi does not start the server from its disks: nobody asked for that. | Ask for an `acquire-rescue`, with `then=wait` to have it wait again or `then=back` to start it from its disks, or for the install again. |
 | `NotThere`, `it is in the rescue system that an operation left it in: ...` | A check found the server in such a rescue system. It lets meshi in, and may take a password too. | The same. |
 | `NotThere`, `..., and nothing answers there: look at it at its provider, and check again` | Moving the server failed, and nothing answered after the reset. | See at the ISP what its console shows, then `inspect`. |
 | `NotThere`, `anna asked to start it from its disks, and it runs a system that meshi does not know: look at it, and check again` | The rescue system took connections and showed no host key when meshi was to start the server from its disks, or its own system did. meshi sent no reset, to cut nothing off. | See at the ISP what its console shows. If it is the rescue system, `reset` starts the server from its disks. |
 | `NotThere`, `it runs a system that meshi does not know and that does not let meshi in: look at it, and check again`; or that after `a restart into the rescue system that anna asked for failed, and` | Moving the server failed, and what answers now refuses the account's key. It may be a rescue system, or the server's own. With `runs` `Unknown` a failure of the next operation does not start the server from its disks; with `Leaving` it does. | See at the ISP what its console shows. `reset` starts it from its disks. If its own system runs, put the account's key there, or give the host [its own login](hosts.md#a-server-with-a-login-of-its-own), then `inspect`. |
+| `NotThere`, `a system runs there that takes no SSH connection, and nobody knows which: look at it, and check again` | An [install](hosts.md#an-install-on-a-server-that-waits) ended for that and restarted nothing: for 2 minutes the server refused the connections to its SSH port, or showed no host key. The rescue system does neither. | See at the ISP what its console shows. If nobody uses that system, ask for the install again: it resets the server. |
 | `NotThere`, `..., and nobody has seen since which system it runs: check again` | An operation failed, and its cleanup did not come to its end: the ISP did not take the restart, or the account is gone. The operation's message says more. | `inspect`. If the rescue system runs, `reset` starts the server from its disks. |
 | `NotThere`, `it was off: the rescue system went with its power` | The ISP said that the server was off, as somebody checked it or asked for something else. | Ask for the `acquire-rescue` with `then=wait` again, if it is to wait there. |
 
@@ -851,7 +853,9 @@ host's page the strip says the same, and offers the next step
 ([installing a system from the UI](hosts.md#installing-a-system-from-the-ui)).
 What matters first is whether writing had begun ([how it
 ends](hosts.md#how-it-ends)): before `take-decision` nothing was
-written and the server runs its old system again; after the installer
+written and the server runs its old system again, or [stays in the rescue
+system](hosts.md#an-install-on-a-server-that-waits) where it waited; after
+the installer
 began, the server waits in ump's rescue system and the host stays held.
 The strip draws that line before *installing*.
 
@@ -871,12 +875,20 @@ ax41-05: cancel it first`. Wait for the install, or cancel it.
 nothing written. Its cleanup undoes what the install began: it disarms
 the rescue system, starts the old system again (or switches the server
 off again, if it was off), and puts the hold back as it was. The
-decision stays.
+decision stays. A server that waited in the rescue system stays in it, or in
+ump's rescue system, and the end of the message says which: `the server still
+waits in the rescue system`, or `the server was left in ump's rescue system,
+and not started from its disks`. What starts the old system in this table
+starts none there.
 
 | The message says | Cause | Fix |
 |---|---|---|
 | `Nothing was written and ax41-05 was not restarted. Since anna decided: ...` | The look before the restart found something the decision does not cover. | Look at the server, [decide again](hosts.md#what-happens-to-a-servers-disks) (**Look at it and decide again** in the UI), and ask again. |
 | `Nothing was written. ax41-05 starts its old system again. Since anna decided: ...` | The look in ump's rescue system found something the decision does not cover: something new, a disk replaced, another machine, or a disk layout of the profile that does not fit the disks. Of a server that was off the message says that it is switched off again; where the data is to stay, `... was off before, and is switched off again unless its system runs by then`, and its end says so [where it stays on](#the-server-did-not-shut-down). | As above. A layout that does not fit needs another profile. |
+| `Nothing was written and ax41-05 was not restarted. It is not in the rescue system any more: it runs a system that meshi did not see before. Look at it, then install again` | The server waited in the rescue system, and answers with a host key that meshi does not know: somebody started another system, or another machine has the address. meshi restarts nothing that somebody may use. | Look at its console at the ISP. When you ask again, the install restarts the server into the rescue system, as on any other server. |
+| `Nothing was written and ax41-05 was not restarted. The rescue system does not answer: a system runs there that takes no SSH connection, and nobody knows which. Look at it, then install again` | For 2 minutes the server refused the connections to its SSH port, or took them and showed no host key. So it is on, and what runs there is very likely not the rescue system: somebody may have started another one, whose SSH is off or on another port. | The same. |
+| `meshi could not look at the server in the rescue system that it waits in: ...; the server was not restarted` | For 2 minutes meshi had no network, or could not read the account's key. The server waits on. | Mend what the message says, then ask again. |
+| `the rescue system that the server waits in answers one time and not the next (...); nothing was written` | The rescue system let meshi in for one step and not for the next, three times over. The server waits on. | Look at the network between meshi and the server. Or ask for an `acquire-rescue` with `then=wait`, which gives it a fresh rescue system, and install then. |
 | `... has data, and nobody decided what happens to it`, `... decided something else about ...`, `the decision about the disks of ... was taken back: nothing was written` | The decision changed, was taken back or ran out between the request and the first write, or a server that looked empty does not any more. | Look at the server, decide, and ask again with the new decision's hash. |
 | `the installer in ump's storage is too old for this: ...` | The storage (`--ump-storage`) has an installer older than this meshi's ump, or no `install/capabilities.json`; an install that [keeps the data](hosts.md#keeping-the-data) needs the one of ump v0.12.0, and the message says that `keep-plan` is missing. Nothing was changed. | Publish ump's installer of the version the message names in your storage, or use ump's own. |
 | `... did not shut down. Nothing was written, and it was not reset. ...`, `... lets nobody in, so it cannot be shut down cleanly: ...`, `... could not be shut down: ...` | The install was to keep the data, and the server could not be shut down first. | [The server did not shut down](#the-server-did-not-shut-down). |

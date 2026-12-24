@@ -105,7 +105,9 @@ type rescueRecord struct {
 	Power v1alpha1.PowerState `json:"power,omitempty"`
 	// ResetAt is when the reset into the rescue system was recorded,
 	// right before it went out; nil while none may have, and after the
-	// provider refused it.
+	// provider refused it. For an install that starts in the rescue system
+	// that the server waited in, it is when the jump out of that was
+	// recorded (installRecord.noteJump): nothing resets that server.
 	ResetAt *metav1.Time `json:"resetAt,omitempty"`
 	// Rescue is the checkpoint of ump's library.
 	Rescue *install.Checkpoint `json:"rescue,omitempty"`

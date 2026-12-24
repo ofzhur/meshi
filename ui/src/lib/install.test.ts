@@ -135,8 +135,12 @@ describe('the steps of an install', () => {
     const stays = 'Nothing has been written yet. The server was in the rescue system before, or may have been: meshi does not start it from its disks.';
     expect(installCancelLabel(op(), false, true)).toBe('Cancel…');
     expect(installCancelSentence(op(), false, false, true)).toBe(stays);
+    expect(installCancelSentence(op(), false, false, true, true)).toBe(
+      'Nothing has been written yet: the server stays in the rescue system. meshi does not start it from its disks.',
+    );
     // What was written counts first.
     expect(installCancelSentence(op(), true, false, true)).toMatch(/^An earlier install wrote to the disks/);
+    expect(installCancelSentence(op(), true, false, true, true)).toMatch(/^An earlier install wrote to the disks/);
     expect(installCancelSentence(op({ step: 'run-installer' }), false, false, true)).toMatch(/^The disks are half-written/);
   });
 

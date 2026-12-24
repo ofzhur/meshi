@@ -820,7 +820,7 @@ export function OperationStrip({
           host={host}
           op={cancelling}
           live={op}
-          extra={install && cancelling.action === 'install' && cancelling.state !== 'Pending' ? installCancelSentence(op, before, keeps, waited) : ''}
+          extra={install && cancelling.action === 'install' && cancelling.state !== 'Pending' ? installCancelSentence(op, before, keeps, waited, install.rescue?.state === 'Ready') : ''}
           onClose={() => setCancelling(null)}
         />
       )}

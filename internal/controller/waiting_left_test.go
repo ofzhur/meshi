@@ -39,9 +39,13 @@ func (d *rescueHost) failsToMove(then string) *v1alpha1.MeshiHost {
 // has, so that nobody knows then that this is it.
 const refusedLogin = "a move, and the login is refused"
 
-// leavesThere are operations that restart a server which waits and end in a
-// fresh rescue system, or in ump's: they failed, or somebody cancelled them.
-// runs is the system that the server runs then.
+// inTheFresh is the one of an install that somebody cancels in the rescue system
+// that it started itself: on a server that does not wait ready any more.
+const inTheFresh = "an install is cancelled in the fresh rescue system"
+
+// leavesThere are operations that take a server which waits out of the rescue
+// system and end in a fresh one, or in ump's: they failed, or somebody cancelled
+// them. runs is the system that the server runs then.
 var leavesThere = map[string]struct {
 	leave func(*rescueHost) *v1alpha1.MeshiHost
 	runs  string
@@ -55,6 +59,15 @@ var leavesThere = map[string]struct {
 		return d.run("")
 	}, installtest.SystemRescue},
 	"an install is cancelled": {func(d *rescueHost) *v1alpha1.MeshiHost {
+		d.installAgain()
+		d.run(v1alpha1.StepCheckDisks)
+		d.removeRequest()
+		return d.run("")
+	}, installtest.SystemImage},
+	inTheFresh: {func(d *rescueHost) *v1alpha1.MeshiHost {
+		if v1alpha1.WaitsInRescue(d.host()) {
+			d.failsToMove(v1alpha1.ThenWait)
+		}
 		d.installAgain()
 		d.run(v1alpha1.StepLoadImage)
 		d.removeRequest()
@@ -116,12 +129,17 @@ func (d *rescueHost) lockedOut(then string) *v1alpha1.MeshiHost {
 
 // expectLeft checks that the host says who left its server in a rescue system
 // that is not ready, that it is one with a host key of its own, and that the
-// server's old system was not started.
+// server's old system was not started. An install on a server that waited ready
+// (before) went into ump's rescue system from there, and started no other.
 func (d *rescueHost) expectLeft(h *v1alpha1.MeshiHost, runs string, before *v1alpha1.HostWaiting) {
 	d.t.Helper()
-	d.expectNotStarted(h, runs, "; the server was left in the rescue system, and not started from its disks")
 	op, w := h.Status.LastOperation, h.Status.Waiting
-	if w.State != v1alpha1.WaitingNotThere || w.Runs != v1alpha1.WaitingRunsRescue || !strings.HasSuffix(w.Message, " and left it in the rescue system that it had started: "+notReadyThere) ||
+	in, which := "the rescue system", " that it had started"
+	if op.Action == v1alpha1.ActionInstall && before.State == v1alpha1.WaitingReady {
+		in, which = "ump's rescue system", ""
+	}
+	d.expectNotStarted(h, runs, "; the server was left in "+in+", and not started from its disks")
+	if w.State != v1alpha1.WaitingNotThere || w.Runs != v1alpha1.WaitingRunsRescue || !strings.HasSuffix(w.Message, " and left it in "+in+which+": "+notReadyThere) ||
 		w.By != "admin" || w.OperationID != op.ID || w.ReadyAt != nil || w.Address != d.address || w.Key != d.pub.SHA256 || w.HostKey == before.HostKey {
 		d.t.Errorf("the host says %+v, before %+v", w, before)
 	}
@@ -176,7 +194,10 @@ func TestWaitingLeftThereTwice(t *testing.T) {
 					t.Parallel()
 					d, _ := s.waitingInstallHost(t, typ, eraseWish, nil)
 					w := d.host().Status.Waiting
-					resets := d.srv.Count("reset")
+					resets, want := d.srv.Count("reset"), 2
+					if strings.HasPrefix(first, "an install") && first != inTheFresh {
+						want = 1 // (it starts in the rescue system that the server waits in)
+					}
 					expect := func(h *v1alpha1.MeshiHost, way, runs string) {
 						t.Helper()
 						if way == refusedLogin && typ == cloudType {
@@ -187,9 +208,13 @@ func TestWaitingLeftThereTwice(t *testing.T) {
 						w = h.Status.Waiting
 						d.clock.Add(time.Minute)
 					}
+					if first == inTheFresh {
+						d.failsToMove(v1alpha1.ThenWait)
+						w, resets = d.host().Status.Waiting, resets+1
+					}
 					expect(a.leave(d), first, a.runs)
 					expect(b.leave(d), second, b.runs)
-					if n := d.srv.Count("reset") - resets; n != 2 || slices.Contains(d.srv.Effects(), "power-off") {
+					if n := d.srv.Count("reset") - resets; n != want || slices.Contains(d.srv.Effects(), "power-off") {
 						t.Errorf("the server saw %q", d.srv.Effects())
 					}
 					req := d.move(v1alpha1.ThenWait)

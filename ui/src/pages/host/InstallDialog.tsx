@@ -22,7 +22,7 @@ import { holderText } from '../../lib/hold';
 import { hostTitle } from '../../lib/host';
 import { changedMeanwhile, checkHostname, defaultHostname, goneSummary, installLabel, staysNames, systemTitle, writtenBefore } from '../../lib/install';
 import { showsStaying } from '../../lib/keep';
-import { rescueUnknown, stillInRescue } from '../../lib/waiting';
+import { rescueUnknown, stillInRescue, waitsInRescue } from '../../lib/waiting';
 import { DecideForInstall, DecisionColumns, type InstallStep } from './DisksDecision';
 
 type Page = 'disks' | 'system' | 'confirm';
@@ -472,6 +472,8 @@ function ConfirmPage({
   const changed = changedMeanwhile(answer, chosen);
   const keeps = chosen?.way === 'keep';
   const inRescue = stillInRescue(host);
+  // an install that erases goes on in the rescue system where the server waits
+  const fromThere = waitsInRescue(host) && !keeps;
   // it reads the old system while that runs, and shuts it down
   const runsNothing = keeps && inRescue;
   // nobody knows whether it is in the rescue system: an install that keeps the
@@ -495,9 +497,11 @@ function ConfirmPage({
       <div className="space-y-1.5" data-testid="install-steps">
         <h3 className="font-medium">What happens now</h3>
         <ol className="list-decimal space-y-1 pl-5">
-          <li>meshi looks at the disks again.</li>
+          <li>{fromThere ? 'meshi looks at the disks again, in the rescue system where the server waits.' : 'meshi looks at the disks again.'}</li>
           {keeps ? (
             <KeepShutdown before={before} />
+          ) : fromThere ? (
+            <li>The install goes on from there: the server is not restarted before ump&apos;s rescue system runs.</li>
           ) : (
             <li>{inRescue ? 'The server restarts into a fresh rescue system.' : 'The server restarts into a rescue system. What runs on it stops.'}</li>
           )}
@@ -516,7 +520,16 @@ function ConfirmPage({
           </li>
         </ol>
         <p>Afterwards the server is held until someone releases it.</p>
-        <p className="text-muted">meshi registers the account&apos;s key at the ISP if it is not there, and replaces a rescue system someone else armed.</p>
+        {fromThere && (
+          <p className="text-muted" data-testid="install-from-there">
+            If nothing answers there for 2 minutes, or the server&apos;s own system runs again, or the rescue system does not let meshi in,
+            the server restarts into a fresh one. If a system runs there that nobody knows, the install ends and restarts nothing.
+          </p>
+        )}
+        <p className="text-muted">
+          {fromThere ? 'For a fresh one meshi' : 'meshi'} registers the account&apos;s key at the ISP if it is not there, and replaces a
+          rescue system someone else armed.
+        </p>
         {keeps ? (
           <p className="font-medium" data-testid="install-keeps">
             Stop your databases first: the shutdown ends them, ready or not. Keeping data is no backup.

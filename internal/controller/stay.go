@@ -310,6 +310,15 @@ func (r *HostReconciler) lookWaited(ctx context.Context, h *v1alpha1.MeshiHost, 
 	}
 	look := r.lookWaiting(ctx, h, acct)
 	look.close()
+	return r.waitedBy(h, look, power)
+}
+
+// waitedBy is lookWaited with the look that was had already; nil for a server
+// that was never left there.
+func (r *HostReconciler) waitedBy(h *v1alpha1.MeshiHost, look *waitingLook, power v1alpha1.PowerState) (waited *v1alpha1.HostWaiting, note func(*v1alpha1.MeshiHost)) {
+	if look == nil {
+		return nil, nil
+	}
 	if look.found == foundSilent && power == v1alpha1.PowerOff {
 		look.isOff()
 	}
@@ -325,8 +334,9 @@ func (r *HostReconciler) lookWaited(ctx context.Context, h *v1alpha1.MeshiHost, 
 
 // takesOut is what the record of a step's side effect writes to the host's
 // status of a server that waits in the rescue system: that the operation takes
-// it out, in the write before the reset that does; and what it was, once the
-// provider refused that reset. Until the operation ends, nobody knows which
+// it out, in the write before the reset that does, or before the jump of an
+// install that starts there; and what it was, once the provider refused that
+// reset, or nothing jumped. Until the operation ends, nobody knows which
 // system runs. nil for a server that did not wait.
 func (rec *rescueRecord) takesOut(s *stepRun) func(*v1alpha1.MeshiHost) {
 	if rec.Waited == nil {
@@ -359,13 +369,15 @@ func (rec *rescueRecord) stillWaits(h *v1alpha1.MeshiHost, op *v1alpha1.Operatio
 // waited in the rescue system, once the server shows how the cleanup leaves it
 // (rec.Left); until then out has the step look again. The rescue system stays
 // armed for so long: a server that still starts, and finds it disarmed, would
-// start from its disks. Nothing is sent to it.
+// start from its disks. Nothing is sent to it. So it is after an install's jump
+// out of the rescue system that the server waited in (jumped), where nothing is
+// armed.
 func (t *rescueTrip) settled(ctx context.Context) (out stepOutcome, ok bool) {
 	rec, now := t.rec, t.s.r.now()
 	if rec.Waited == nil || rec.ResetAt == nil || rec.Left != "" {
 		return stepOutcome{}, true
 	}
-	since := rec.ResetAt
+	since := t.leftSince()
 	back := rec.Back != nil && rec.Back.SentAt != nil
 	if back {
 		// (a person had it started from its disks)
@@ -482,6 +494,8 @@ func (rec *rescueRecord) endWaited(h *v1alpha1.MeshiHost, op *v1alpha1.Operation
 		said = failed("it is off again")
 	case rec.Left == "" && rec.wentBack():
 		said = failed("it was started from its disks again")
+	case rec.Left == leftRescue && rec.jumped():
+		said, runs = failed("left it in ump's rescue system: "+notReadyThere), v1alpha1.WaitingRunsRescue
 	case rec.Left == leftRescue:
 		said, runs = failed("left it in the rescue system that it had started: "+notReadyThere), v1alpha1.WaitingRunsRescue
 	case rec.Left == leftOther:
@@ -499,6 +513,10 @@ func (rec *rescueRecord) endWaited(h *v1alpha1.MeshiHost, op *v1alpha1.Operation
 	}
 	if line := rec.leftIn(); runs != "" && line != "" && len(line) <= v1alpha1.MaxWaitingHostKey {
 		w.Address, w.HostKey, w.Key, w.ReadyAt = nonEmpty(rec.Rescue.Address, w.Address), line, key, nil
+		if rec.jumped() && line == rec.Waited.HostKey {
+			// nobody saw another: the one that was made ready
+			w.ReadyAt = rec.Waited.ReadyAt.DeepCopy()
+		}
 	}
 }
 
@@ -530,6 +548,8 @@ func (rec *rescueRecord) waitedNote() string {
 		return "the server was not restarted, and stays in the rescue system"
 	case rec.Left == leftWaits:
 		return "the server still waits in the rescue system"
+	case rec.Left == leftRescue && rec.jumped():
+		return "the server was left in ump's rescue system, and not started from its disks"
 	case rec.Left == leftRescue:
 		return "the server was left in the rescue system, and not started from its disks"
 	case rec.Left == leftRuns:

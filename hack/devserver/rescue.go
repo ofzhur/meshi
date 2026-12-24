@@ -121,7 +121,7 @@ func printRescue(w io.Writer) {
 The server %s of %s restarts when meshi tells its ISP to, and starts
 the rescue system where that is armed: Acquire through rescue… goes through on
 its host's page, and leaves the server there if you ask for that. Install OS…
-goes through too.
+goes through too, and starts from there while the server waits.
 `, srv.name, rescueAccount)
 	}
 }

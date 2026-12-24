@@ -81,6 +81,7 @@ describe('the panel Rescue system', () => {
     const { element, panel } = await open(waitingState());
     expect(panel.getByTestId('rescue-state')).toHaveTextContent('ready');
     expect(panel.getByTestId('rescue-said')).toHaveTextContent('Ready for an install since 12 Dec 09:15, asked for by anna.');
+    expect(element).toHaveTextContent('An install starts from there, without a restart before it.');
     expect(element).toHaveTextContent('Whoever has the account\'s key gets in as root; password logins are off. After a restart it starts from its disks.');
     expect(panel.getByTestId('rescue-checked')).toHaveTextContent(/^meshi checks every 10 minutes\. The last login there that it noted was .+ ago\.$/);
     expect(panel.getByTestId('rescue-checked').querySelector('time')).toHaveAttribute('datetime', rescue().readyAt);
@@ -365,11 +366,16 @@ describe('an install on a server that waits', () => {
     return { ...r, element, dialog: within(element) };
   }
 
-  it('promises no old system, and goes through', async () => {
+  it('starts from there, says when it restarts the server after all, and goes through', async () => {
     const state = decided('erase');
-    const { user, element, dialog } = await toConfirm(state);
+    const { user, element, dialog, queryClient, panel } = await toConfirm(state);
     const steps = dialog.getAllByRole('listitem').map((li) => li.textContent);
-    expect(steps[1]).toBe('The server restarts into a fresh rescue system.');
+    expect(steps[0]).toBe('meshi looks at the disks again, in the rescue system where the server waits.');
+    expect(steps[1]).toBe("The install goes on from there: the server is not restarted before ump's rescue system runs.");
+    expect(dialog.getByTestId('install-from-there')).toHaveTextContent(
+      "If nothing answers there for 2 minutes, or the server's own system runs again, or the rescue system does not let meshi in, the server restarts into a fresh one. If a system runs there that nobody knows, the install ends and restarts nothing.",
+    );
+    expect(element).toHaveTextContent("For a fresh one meshi registers the account's key at the ISP if it is not there, and replaces a rescue system someone else armed.");
     expect(steps[2]).toBe('There it is checked once more. If anything else would be lost, nothing is written and the server stays in the rescue system.');
     expect(element).not.toHaveTextContent('old system starts again');
     // Nothing of its own runs there.
@@ -377,6 +383,25 @@ describe('an install on a server that waits', () => {
     expect(dialog.queryByTestId('install-waits')).not.toBeInTheDocument();
     await user.type(dialog.getByRole('textbox'), `${ROBOT}{Enter}`);
     expect(await screen.findByText('Install requested')).toBeInTheDocument();
+
+    // It waits until the install takes it out, and is gone from there then.
+    await carry(state, queryClient, 'Running');
+    expect(panel.getByTestId('rescue-state')).toHaveTextContent('ready');
+    await carry(state, queryClient);
+    await waitFor(() => expect(panel.getByTestId('rescue-state')).toHaveTextContent('not there'));
+    expect(panel.getByTestId('rescue-said')).toHaveTextContent('installed debian-13 on it');
+    expect(hostOf(state).history.filter((e) => e.type === 'LeftRescue').map((e) => e.message)).toEqual(['an install runs, asked for by token:admin']);
+  });
+
+  it('restarts a server into a fresh rescue system that was left in one, and is not ready there', async () => {
+    const state = decided('erase');
+    const { element, dialog } = await toConfirm(state, () => (hostOf(state).rescue = rescue({ state: 'NotThere', message: LEFT, runs: 'Rescue', readyAt: null })));
+    const steps = dialog.getAllByRole('listitem').map((li) => li.textContent);
+    expect(steps.slice(0, 2)).toEqual(['meshi looks at the disks again.', 'The server restarts into a fresh rescue system.']);
+    expect(dialog.queryByTestId('install-from-there')).not.toBeInTheDocument();
+    expect(element).toHaveTextContent("meshi registers the account's key at the ISP if it is not there");
+    expect(element).not.toHaveTextContent('old system starts again');
+    expect(element).not.toHaveTextContent('Stop your databases first');
   });
 
   it.each([
@@ -439,6 +464,18 @@ describe('an install on a server that waits', () => {
     const { user } = await open(state);
     await user.click(within(screen.getByTestId('last-operation')).getByRole('button', { name: button }));
     expect(screen.getByTestId('cancel-install')).toHaveTextContent(want);
+  });
+
+  it('is cancelled before it took the server out, and the server waits on', async () => {
+    const state = waitingState();
+    const op = operation({ step: 'load-image', stepIndex: 5 });
+    hostOf(state).lastOperation = op;
+    state.operationRequests[KEY] = op;
+    const { user } = await open(state);
+    await user.click(within(screen.getByTestId('last-operation')).getByRole('button', { name: 'Cancel…' }));
+    expect(screen.getByTestId('cancel-install')).toHaveTextContent(
+      /^Nothing has been written yet: the server stays in the rescue system\. meshi does not start it from its disks\.$/,
+    );
   });
 });
 

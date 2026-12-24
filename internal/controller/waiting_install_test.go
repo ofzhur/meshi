@@ -5,6 +5,7 @@
 package controller
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	umpdisks "github.com/ofzhur/ump/pkg/disks"
 	"github.com/ofzhur/ump/pkg/install/installtest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
 	"github.com/ofzhur/meshi/internal/inspect"
@@ -23,7 +25,12 @@ import (
 // where its disks were looked at, with a decision about them.
 func (s *testSuite) waitingInstallHost(t *testing.T, typ v1alpha1.ProviderType, wish umpdisks.Wish, disks *umpdisks.Survey) (*rescueHost, *v1alpha1.DiskDecision) {
 	t.Helper()
-	d := s.installHost(t, rescueSetup{typ: typ, machine: func(o *installtest.Options) {
+	return s.waitingInstallSetup(t, rescueSetup{typ: typ}, wish, disks)
+}
+
+func (s *testSuite) waitingInstallSetup(t *testing.T, setup rescueSetup, wish umpdisks.Wish, disks *umpdisks.Survey) (*rescueHost, *v1alpha1.DiskDecision) {
+	t.Helper()
+	setup.machine = func(o *installtest.Options) {
 		exec := o.Exec
 		o.Exec = func(c *installtest.Command) (int, bool) {
 			if c.Line == inspect.LookCommand && c.System == installtest.SystemRescue {
@@ -33,7 +40,8 @@ func (s *testSuite) waitingInstallHost(t *testing.T, typ v1alpha1.ProviderType, 
 			}
 			return exec(c)
 		}
-	}})
+	}
+	d := s.installHost(t, setup)
 	if disks != nil {
 		if err := d.srv.SetDisks(disks); err != nil {
 			t.Fatal(err)
@@ -50,10 +58,33 @@ func (s *testSuite) waitingInstallHost(t *testing.T, typ v1alpha1.ProviderType, 
 
 var eraseWish = umpdisks.Wish{Way: umpdisks.WayErase}
 
-// TestInstallOnWaiting: an install that erases goes through on a server that
-// waits in the rescue system as on any other: it looks at the disks there first,
-// restarts the server once more, and the host says before that who took the
-// server out.
+// changes are the requests to the ISP since the server waits that ask for more
+// than an answer: those that arm, disarm, restart or switch it, or leave a key.
+func (d *rescueHost) changes() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(d.asks), func(ask string) bool { return strings.HasPrefix(ask, "GET ") })
+}
+
+// expectWaitsOn checks that the server is where it waited before, and that its
+// host says so as it did then: since when, and made ready by whom.
+func (d *rescueHost) expectWaitsOn(h *v1alpha1.MeshiHost, was *v1alpha1.HostWaiting) {
+	d.t.Helper()
+	w := h.Status.Waiting
+	if w.State != v1alpha1.WaitingReady || w.Message != was.Message || w.HostKey != was.HostKey || !w.Since.Equal(&was.Since) || w.ReadyAt == nil || w.By != was.By || w.OperationID != was.OperationID {
+		d.t.Errorf("the host says %+v, before %+v", w, was)
+	}
+	if !d.inPinned(was) || d.srv.Armed() {
+		d.t.Errorf("the server runs %s, its rescue system armed: %t (%q)", d.srv.System(), d.srv.Armed(), d.srv.Effects())
+	}
+	d.expectTruth(h)
+}
+
+// TestInstallOnWaiting: an install that erases goes on in the rescue system that
+// the server waits in: it looks at the disks there, and loads ump's rescue system
+// from there. Nothing is armed and nothing restarts the server before that, the
+// ISP is asked nothing until the new system is to start, and it is never asked
+// for a change. The host says who took the server out before that happens.
 func TestInstallOnWaiting(t *testing.T) {
 	s := needSuite(t)
 	for _, typ := range bothTypes {
@@ -65,17 +96,30 @@ func TestInstallOnWaiting(t *testing.T) {
 			if op := other.run("").Status.LastOperation; op.State != v1alpha1.OperationSucceeded {
 				t.Fatalf("without the rescue system before: %s: %s", op.State, op.Message)
 			}
-			d, decision := s.waitingInstallHost(t, typ, eraseWish, nil)
-			moved := len(d.srv.Effects())
-			req := d.install(decision)
-			h := d.run(v1alpha1.StepEnterProviderRescue)
-			if w := h.Status.Waiting; w.State != v1alpha1.WaitingReady || !strings.Contains(h.Status.LastOperation.Progress, "the disks are as decided") && len(d.srv.Effects()) != moved {
-				t.Errorf("before the restart the host says %+v; %s; the server saw %q", w, h.Status.LastOperation.Progress, d.srv.Effects())
+			before := other.srv.Effects()
+			if !slices.Equal(before[:2], []string{"arm", "reset"}) || len(other.changes()) == 0 {
+				t.Fatalf("one that did not wait saw %q; the ISP was asked %q", before, other.changes())
 			}
-			d.stopEffect, d.atEffect = "reset 2", func() {
+			d, decision := s.waitingInstallHost(t, typ, eraseWish, nil)
+			was, moved, stays := d.host().Status.Waiting, len(d.srv.Effects()), d.stays
+			req := d.install(decision)
+			h := d.run(v1alpha1.StepLook)
+			if got := h.Status.LastOperation.Progress; got != "the server waits in the rescue system: looking at its disks there next" {
+				t.Errorf("after the check: %s", got)
+			}
+			h = d.run(v1alpha1.StepLoadImage)
+			if got := h.Status.LastOperation.Progress; got != "the disks are as decided; loading ump's rescue system from the one that the server waits in next" {
+				t.Errorf("after the look: %s", got)
+			}
+			d.expectWaitsOn(h, was)
+			d.stopEffect, d.atEffect = "entry 1", func() {
 				if w := d.host().Status.Waiting; w.State != v1alpha1.WaitingNotThere || w.Message != "an install runs, asked for by admin" || w.OperationID != req.ID || w.By != "admin" {
-					t.Errorf("at the reset the host says %+v", w)
+					t.Errorf("at the jump the host says %+v", w)
 				}
+			}
+			h = d.run(v1alpha1.StepBootFromDisks)
+			if d.requests != 0 {
+				t.Errorf("up to the end of the installer the ISP was asked %q", d.asks)
 			}
 			h = d.run("")
 			op, w := h.Status.LastOperation, h.Status.Waiting
@@ -85,8 +129,14 @@ func TestInstallOnWaiting(t *testing.T) {
 			if got := d.srv.System(); got != installtest.SystemInstalled {
 				t.Errorf("the server runs %s", got)
 			}
-			if got, want := d.srv.Effects()[moved:], other.srv.Effects(); !slices.Equal(got, want) {
-				t.Errorf("the server saw %q, and one that did not wait %q", got, want)
+			if got, want := d.srv.Effects()[moved:], before[2:]; !slices.Equal(got, want) {
+				t.Errorf("the server saw %q, and one that did not wait %q", got, before)
+			}
+			if got := d.changes(); len(got) != 0 {
+				t.Errorf("the ISP was asked %q", got)
+			}
+			if d.stays != stays {
+				t.Error("password logins were dealt with again")
 			}
 			if w.State != v1alpha1.WaitingNotThere || w.Message != "admin installed "+installProfile+" on it" || w.OperationID != req.ID {
 				t.Errorf("the host says %+v", w)
@@ -97,6 +147,8 @@ func TestInstallOnWaiting(t *testing.T) {
 			if d.loop().due(t) != 0 {
 				t.Error("the loop looks at a server that meshi installed")
 			}
+			d.expectTruth(h)
+			d.expectNoSecrets()
 		})
 	}
 }
@@ -112,17 +164,17 @@ func TestInstallOnWaitingDisksChanged(t *testing.T) {
 	if err := d.srv.SetDisks(survey); err != nil {
 		t.Fatal(err)
 	}
-	effects := d.srv.Effects()
+	was, effects := d.host().Status.Waiting, d.srv.Effects()
 	d.install(decision)
 	h := d.run("")
-	op, w := h.Status.LastOperation, h.Status.Waiting
+	op := h.Status.LastOperation
 	if op.State != v1alpha1.OperationFailed || !strings.Contains(op.Message, "Nothing was written and node-1 was not restarted. Since anna decided: ") {
 		t.Errorf("ended %s: %s", op.State, op.Message)
 	}
-	if got := d.srv.Effects(); !slices.Equal(got, effects) || w.State != v1alpha1.WaitingReady || len(waitingHistory(h)) != 1 {
-		t.Errorf("the server saw %q; the host says %+v", got, w)
+	if got := d.srv.Effects(); !slices.Equal(got, effects) || d.requests != 0 || len(waitingHistory(h)) != 1 {
+		t.Errorf("the server saw %q; the ISP was asked %q; history %q", got, d.asks, waitingHistory(h))
 	}
-	d.expectTruth(h)
+	d.expectWaitsOn(h, was)
 	d.expectNotHeld(h)
 }
 
@@ -167,130 +219,262 @@ func TestInstallKeepOnWaiting(t *testing.T) {
 	}
 }
 
-// TestInstallOnWaitingFails: an install that fails, or that somebody cancels,
-// on a server that waited in the rescue system: nothing starts it from its
-// disks, and the host says how it was left. Before the reset it waits on.
+// otherServer has the disks belong to another machine than the one decided about.
+func (d *rescueHost) otherServer() {
+	d.t.Helper()
+	survey := d.srv.Disks()
+	survey.Machine.UUID = "0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9"
+	if err := d.srv.SetDisks(survey); err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+// withdrawMeanwhile removes the operation request while meshi writes to the host:
+// a patch meets none of its writes.
+func (d *rescueHost) withdrawMeanwhile() {
+	h := d.host()
+	before := h.DeepCopy()
+	delete(h.Annotations, v1alpha1.AnnotationOperation)
+	if err := d.s.c.Patch(context.Background(), h, client.MergeFrom(before)); err != nil {
+		d.t.Errorf("removing the request: %v", err)
+		return
+	}
+	d.s.waitCached(d.t, h)
+}
+
+// entryEnds has ump's entry script end so, and installerEnds its installer.
+func entryEnds(how installtest.Outcome) func(*rescueHost) {
+	return func(d *rescueHost) { d.srv.Configure(func(o *installtest.Options) { o.Entry = how }) }
+}
+
+func installerEnds(how installtest.Outcome) func(*rescueHost) {
+	return func(d *rescueHost) { d.srv.Configure(func(o *installtest.Options) { o.Install = how }) }
+}
+
+// installFails are the ways in which an install that started in the rescue system
+// that the server waits in ends without a new system.
+var installFails = []struct {
+	name string
+	at   string
+	fail func(*rescueHost)
+	// left is what the host says, "" where the server waits on; runs is the
+	// system that runs then, and note is in the message.
+	left, runs, note string
+}{
+	{"cancelled in the check", v1alpha1.StepCheck, (*rescueHost).removeRequestOf, "", installtest.SystemRescue, ""},
+	{"cancelled before the look", v1alpha1.StepLook, (*rescueHost).removeRequestOf, "", installtest.SystemRescue, staysThereNote},
+	{"cancelled before the jump", v1alpha1.StepLoadImage, (*rescueHost).removeRequestOf, "", installtest.SystemRescue, staysThereNote},
+	{"ump's entry script cannot be fetched", v1alpha1.StepLoadImage, entryEnds(installtest.FetchFail), "", installtest.SystemRescue, staysThereNote},
+	{"too little memory", v1alpha1.StepLoadImage, entryEnds(installtest.Refuse), "", installtest.SystemRescue, staysThereNote},
+	{"ump's entry script fails", v1alpha1.StepLoadImage, entryEnds(installtest.Fail), "", installtest.SystemRescue, staysThereNote},
+	{"cancelled as it jumps", v1alpha1.StepLoadImage, func(d *rescueHost) {
+		d.srv.Configure(func(o *installtest.Options) {
+			before := o.Effect
+			o.Effect = func(name string) {
+				if before(name); name == "entry" {
+					d.withdrawMeanwhile()
+				}
+			}
+		})
+	}, "was cancelled, and " + leftInImage, installtest.SystemImage, inImageNote},
+	{"cancelled in ump's rescue system", v1alpha1.StepCheckDisks, (*rescueHost).removeRequestOf, "was cancelled, and " + leftInImage, installtest.SystemImage, inImageNote},
+	{"another machine", v1alpha1.StepCheckDisks, (*rescueHost).otherServer, "failed, and " + leftInImage, installtest.SystemImage, inImageNote},
+	{"the installer refuses", v1alpha1.StepRunInstaller, installerEnds(installtest.Refuse), "failed, and " + leftInImage, installtest.SystemImage, inImageNote},
+	{"the installer fails", v1alpha1.StepRunInstaller, installerEnds(installtest.Fail), "failed, and its disks may be half-written", installtest.SystemImage, ""},
+}
+
+const (
+	leftInImage    = "left it in ump's rescue system: make it ready again, or start it from its disks"
+	staysThereNote = "; the server was not restarted, and stays in the rescue system"
+	inImageNote    = "; the server was left in ump's rescue system, and not started from its disks"
+)
+
+// TestInstallOnWaitingFails: an install that fails, or that somebody cancels, on
+// a server that waited in the rescue system. Before the jump into ump's the
+// server waits on, as it did. After it nothing starts the server from its disks,
+// as nothing of its owner ran since it was moved there, and the host says that it
+// is in ump's. Nothing asks the ISP for anything, and only one whose installer may
+// have written holds the host.
 func TestInstallOnWaitingFails(t *testing.T) {
 	s := needSuite(t)
-	const asked = "an install that admin asked for "
-	for _, tc := range []struct {
-		name string
-		at   string
-		fail func(*rescueHost)
-		// left is what the host says, "" where the server waits on; runs is
-		// the system that runs then.
-		left, runs string
-	}{
-		{"cancelled in the check", v1alpha1.StepCheck, (*rescueHost).removeRequestOf, "", installtest.SystemRescue},
-		{"cancelled before the look", v1alpha1.StepLook, (*rescueHost).removeRequestOf, "", installtest.SystemRescue},
-		{"cancelled before the arm", v1alpha1.StepEnterProviderRescue, (*rescueHost).removeRequestOf, "", installtest.SystemRescue},
-		{"the ISP refuses the reset", v1alpha1.StepEnterProviderRescue, func(d *rescueHost) { d.refuse("/reset/", "") }, "", installtest.SystemRescue},
-		{
-			"cancelled in the fresh rescue system", v1alpha1.StepLoadImage, (*rescueHost).removeRequestOf,
-			asked + "was cancelled, and left it in the rescue system that it had started: make it ready again, or start it from its disks", installtest.SystemRescue,
-		},
-		{
-			"cancelled in ump's rescue system", v1alpha1.StepCheckDisks, (*rescueHost).removeRequestOf,
-			asked + "was cancelled, and ", installtest.SystemImage,
-		},
-		{
-			"another machine", v1alpha1.StepCheckDisks, func(d *rescueHost) {
-				survey := d.srv.Disks()
-				survey.Machine.UUID = "0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9"
-				if err := d.srv.SetDisks(survey); err != nil {
-					d.t.Fatal(err)
+	for _, typ := range bothTypes {
+		for _, tc := range installFails {
+			t.Run(string(typ)+", "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				d, decision := s.waitingInstallHost(t, typ, eraseWish, nil)
+				was, disks := d.host().Status.Waiting, d.srv.Disks()
+				d.install(decision)
+				d.run(tc.at)
+				tc.fail(d)
+				h := d.run("")
+				op, w := h.Status.LastOperation, h.Status.Waiting
+				if op.State != v1alpha1.OperationFailed || !strings.Contains(op.Message, tc.note) {
+					t.Fatalf("ended %s: %s", op.State, op.Message)
 				}
-			}, asked + "failed, and ", installtest.SystemImage,
-		},
-		{
-			"the installer fails", v1alpha1.StepRunInstaller, func(d *rescueHost) {
-				d.srv.Configure(func(o *installtest.Options) { o.Install = installtest.Fail })
-			}, asked + "failed, and its disks may be half-written", installtest.SystemImage,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+				if got := d.srv.System(); got != tc.runs || d.srv.Count("reset") != 1 || d.srv.Count("arm") != 1 {
+					t.Errorf("the server runs %s (%q)", got, d.srv.Effects())
+				}
+				if d.requests != 0 {
+					t.Errorf("the ISP was asked %q", d.asks)
+				}
+				d.expectTruth(h)
+				if strings.Contains(op.Message, "starts its old system") || strings.Contains(op.Message, "runs its old system") || strings.Contains(op.Message, startedOwn) {
+					t.Errorf("the message: %s", op.Message)
+				}
+				if tc.name == "the installer fails" {
+					if h.Spec.Hold == nil || h.Spec.Hold.Reason != v1alpha1.HoldInstall {
+						t.Errorf("the hold is %+v", h.Spec.Hold)
+					}
+				} else {
+					d.expectNotHeld(h)
+					if d.srv.Count("install") != 0 {
+						t.Errorf("the server saw %q", d.srv.Effects())
+					}
+					if tc.name != "another machine" {
+						d.expectDataKept(disks)
+					}
+				}
+				if tc.left == "" {
+					d.expectWaitsOn(h, was)
+					return
+				}
+				if w.State != v1alpha1.WaitingNotThere || w.Message != "an install that admin asked for "+tc.left && !strings.HasPrefix(w.Message, "an install that admin asked for "+tc.left+": ") ||
+					w.By != "admin" || w.OperationID != op.ID {
+					t.Errorf("the host says %+v, want %q", w, tc.left)
+				}
+				if wrote := strings.Contains(tc.left, "half-written"); (w.Runs == v1alpha1.WaitingRunsRescue) == wrote || w.ReadyAt != nil && !wrote {
+					t.Errorf("the host says %+v", w)
+				}
+			})
+		}
+	}
+}
+
+// TestInstallOnWaitingRestarts stops meshi after each write, each request, and at
+// each thing that happens to the server in an install on one that waits. It goes
+// through each time: nothing in it is sent that meshi would not know of
+// afterwards. Nothing resets the server, it is installed once, and it jumps into
+// ump's rescue system once.
+func TestInstallOnWaitingRestarts(t *testing.T) {
+	s := needSuite(t)
+	for _, typ := range bothTypes {
+		t.Run(string(typ), func(t *testing.T) {
 			t.Parallel()
-			d, decision := s.waitingInstallHost(t, robotType, eraseWish, nil)
-			was := d.host().Status.Waiting
+			d, decision := s.waitingInstallHost(t, typ, eraseWish, nil)
+			moved := len(d.srv.Effects())
+			writes := d.diskWrites
 			d.install(decision)
-			d.run(tc.at)
-			tc.fail(d)
-			h := d.run("")
-			op, w := h.Status.LastOperation, h.Status.Waiting
-			if op.State != v1alpha1.OperationFailed {
+			if op := d.run("").Status.LastOperation; op.State != v1alpha1.OperationSucceeded {
 				t.Fatalf("ended %s: %s", op.State, op.Message)
 			}
-			if got := d.srv.System(); got != tc.runs {
-				t.Errorf("the server runs %s (%q)", got, d.srv.Effects())
+			want := d.srv.Effects()
+			stops := d.stops(1)
+			for n := writes + 1; n <= d.diskWrites; n++ {
+				stops[fmt.Sprintf("after disk write %d", n)] = func(d *rescueHost) { d.stopDiskWrite = n }
 			}
-			d.expectTruth(h)
-			if n := d.srv.Count("reset"); n > 2 {
-				t.Errorf("the server saw %q", d.srv.Effects())
+			for _, e := range want[moved:] {
+				stops["at "+e] = func(d *rescueHost) { d.stopEffect = e + " 1" }
 			}
-			if tc.left == "" {
-				if w.State != v1alpha1.WaitingReady || w.HostKey != was.HostKey || !w.Since.Equal(&was.Since) || d.srv.Count("reset") != 1 {
-					t.Errorf("the host says %+v, before %+v; the server saw %q", w, was, d.srv.Effects())
-				}
-				return
+			if len(stops) < 25 {
+				t.Fatalf("%d places to stop at", len(stops))
 			}
-			if w.State != v1alpha1.WaitingNotThere || !strings.HasPrefix(w.Message, tc.left) || w.By != "admin" || w.OperationID != op.ID {
-				t.Errorf("the host says %+v, want %q", w, tc.left)
-			}
-			if tc.runs == installtest.SystemImage && strings.Contains(w.Message, "own system") {
-				t.Errorf("the host says %q", w.Message)
-			}
-			if strings.Contains(op.Message, "starts its old system") || strings.Contains(op.Message, "runs its old system") {
-				t.Errorf("the message: %s", op.Message)
+			for name, stop := range stops {
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					d, decision := s.waitingInstallHost(t, typ, eraseWish, nil)
+					stop(d)
+					req := d.install(decision)
+					h := d.run("")
+					op, w := h.Status.LastOperation, h.Status.Waiting
+					d.expectTruth(h)
+					if d.stopDiskWrite == 0 && d.stopEffect == "" {
+						d.expectStopped()
+					} else if !d.stopped {
+						t.Error("meshi did not stop")
+					}
+					if op.State != v1alpha1.OperationSucceeded || w.Message != "admin installed "+installProfile+" on it" || w.OperationID != req.ID {
+						t.Errorf("ended %s at %s: %s; the host says %+v", op.State, op.Step, op.Message, w)
+					}
+					if got := d.srv.Effects(); !slices.Equal(got, want) {
+						t.Errorf("the server saw %q, want %q", got, want)
+					}
+					if got := d.changes(); len(got) != 0 {
+						t.Errorf("the ISP was asked %q", got)
+					}
+					if in := h.Status.Installs; len(in) != 1 {
+						t.Errorf("installs %+v", in)
+					}
+				})
 			}
 		})
 	}
 }
 
-// TestInstallOnWaitingRestarts stops meshi after each write and each request of
-// an install on a server that waits: it goes through, or fails, and never
-// starts the old system.
-func TestInstallOnWaitingRestarts(t *testing.T) {
+// TestInstallOnWaitingFailsRestarts stops meshi after each write of an install
+// that fails, or that somebody cancels, before the jump and after it. The server
+// ends where it ends without that, the host says so, and nothing resets it.
+func TestInstallOnWaitingFailsRestarts(t *testing.T) {
 	s := needSuite(t)
-	d, decision := s.waitingInstallHost(t, robotType, eraseWish, nil)
-	d.install(decision)
-	if op := d.run("").Status.LastOperation; op.State != v1alpha1.OperationSucceeded {
-		t.Fatalf("ended %s: %s", op.State, op.Message)
-	}
-	stops := d.stops(1)
-	if len(stops) < 15 {
-		t.Fatalf("%d places to stop at", len(stops))
-	}
-	for name, stop := range stops {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range installFails {
+		switch tc.name {
+		case "cancelled before the look", "ump's entry script fails", "cancelled as it jumps", "another machine", "the installer refuses", "the installer fails":
+		default:
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			d, decision := s.waitingInstallHost(t, robotType, eraseWish, nil)
-			stop(d)
-			d.install(decision)
-			h := d.run("")
-			op, w := h.Status.LastOperation, h.Status.Waiting
-			d.expectTruth(h)
-			d.expectStopped()
-			if n := d.srv.Count("reset"); n > 2 || d.srv.Count("install") > 1 {
-				t.Errorf("the server saw %q", d.srv.Effects())
-			}
-			want := "admin installed " + installProfile + " on it"
-			if op.State != v1alpha1.OperationSucceeded {
-				if !d.lostAnswer() && !strings.Contains(op.Message, "look at the server") {
-					t.Errorf("ended %s at %s: %s", op.State, op.Step, op.Message)
+			fail := func(t *testing.T, stop int) *rescueHost {
+				t.Helper()
+				d, decision := s.waitingInstallHost(t, robotType, eraseWish, nil)
+				d.install(decision)
+				d.run(tc.at)
+				before := d.writes
+				tc.fail(d)
+				if stop > 0 {
+					d.stopWrite = before + stop
 				}
-				want = "an install that admin asked for failed, and "
-				if w.State == v1alpha1.WaitingReady {
-					want = readyText
-				}
+				d.run("")
+				d.writes -= before
+				return d
 			}
-			if !strings.HasPrefix(w.Message, want) {
-				t.Errorf("ended %s: %s; the host says %+v", op.State, op.Message, w)
-			}
-			if d.srv.System() == installtest.SystemRunning {
-				t.Errorf("the server runs its old system: %q", d.srv.Effects())
-			}
-			if p := fmt.Sprint(d.restarted); strings.Contains(p, "poweroff") {
-				t.Errorf("the server was switched off: %s", p)
+			d := fail(t, 0)
+			want := d.host()
+			for n := 1; n <= d.writes; n++ {
+				t.Run(fmt.Sprintf("after write %d", n), func(t *testing.T) {
+					t.Parallel()
+					d := fail(t, n)
+					h := d.host()
+					op, w := h.Status.LastOperation, h.Status.Waiting
+					d.expectTruth(h)
+					// (as in expectStopped: a server that boots faster takes fewer looks)
+					if !d.stopped && n <= d.writes {
+						t.Error("meshi did not stop")
+					}
+					// Disks that differ are recorded before the install ends: one that
+					// goes on after that finds the decision changed, in other words.
+					const nothing = "nothing was written"
+					why, end, _ := strings.Cut(op.Message, "; cleanup: ")
+					wantWhy, wantEnd, _ := strings.Cut(want.Status.LastOperation.Message, "; cleanup: ")
+					if op.State != v1alpha1.OperationFailed || end != wantEnd ||
+						why != wantWhy && (!strings.Contains(strings.ToLower(why), nothing) || !strings.Contains(strings.ToLower(wantWhy), nothing)) {
+						t.Errorf("ended %s: %s; without a stop: %s", op.State, op.Message, want.Status.LastOperation.Message)
+					}
+					if w.State != want.Status.Waiting.State || w.Runs != want.Status.Waiting.Runs || w.Message != want.Status.Waiting.Message {
+						t.Errorf("the host says %+v, without a stop %+v", w, want.Status.Waiting)
+					}
+					installs := 1
+					if tc.name == "the installer fails" {
+						// as on any other server, an installer whose failure is all that
+						// was recorded runs once more
+						installs = 2
+					}
+					if d.srv.System() != tc.runs || d.srv.Count("reset") != 1 || tc.left != "" && d.srv.Count("entry") != 1 || d.srv.Count("install") > installs || d.requests != 0 {
+						t.Errorf("the server runs %s: %q; the ISP was asked %q", d.srv.System(), d.srv.Effects(), d.asks)
+					}
+					if (h.Spec.Hold == nil) != (want.Spec.Hold == nil) {
+						t.Errorf("the hold is %+v, without a stop %+v", h.Spec.Hold, want.Spec.Hold)
+					}
+				})
 			}
 		})
 	}

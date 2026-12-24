@@ -765,8 +765,9 @@ groups: *looked again*, *rescue system*, *checking the disks*,
 *installing* says `from here on the disks are written`. Before the
 line the strip says `Nothing has been written yet.`, and **Cancel: the
 old system starts again…** stops it: meshi cleans up, the server starts
-its old system again, and the decision about the disks stays. After the
-line it says `Writing since 20:41.` (UTC), and **Cancel…** says `The
+its old system again, and the decision about the disks stays. A server
+that was in the rescue system before stays in one, and **Cancel…** says so.
+After the line it says `Writing since 20:41.` (UTC), and **Cancel…** says `The
 disks are half-written: the server stays in the rescue system until you
 install again or release it.` Of an install that keeps the data it says
 that the new system may be half-written, and that what was to stay is
@@ -840,7 +841,7 @@ hardware. It says how the server stands:
 
 | Badge | The panel says |
 |---|---|
-| `ready` | since when it is ready for an install, and who asked for it; that whoever has the account's key gets in; and that it starts from its disks after a restart |
+| `ready` | since when it is ready for an install, and who asked for it; that an install starts from there, without a restart before it; that whoever has the account's key gets in; and that it starts from its disks after a restart |
 | `does not answer` | what may be the reason, and since when. meshi goes on checking, and says `ready` again once the server answers |
 | `not there` | how it left the rescue system, such as `it restarted: its own system runs again` or `anna reset it: it starts from its disks`, and when; or why it is not ready there; or that nobody knows which system runs, and what to do |
 
@@ -852,8 +853,9 @@ on a `Missing` or an archived host, and once the server is `not there`.
 The buttons of the panel:
 
 - **Install OS…** opens the dialog of [installing a
-  system](#installing-a-system). While it is off, the reason stands below
-  the buttons.
+  system](#installing-a-system). The install [starts from
+  there](hosts.md#an-install-on-a-server-that-waits). While the button is
+  off, the reason stands below the buttons.
 - **Check again** has meshi log in now, as **Inspect** does. A server that
   is `not there` becomes `ready` when it is there after all, but not in a
   rescue system that nobody made ready: that takes **Acquire through
@@ -887,9 +889,18 @@ dialogs say `may be in the rescue system` then):
 - **Acquire through rescue…** moves it into a fresh rescue system, and
   then back to its disks or not, as you choose. If that fails, or somebody
   cancels it, meshi does not start the server from its disks.
-- An install that erases starts no old system when it stops before it
-  wrote: its dialogs say that the server stays in the rescue system. For a
-  decision that [keeps the data](hosts.md#keeping-the-data) the last page
+- An install that erases goes on in the rescue system where the server
+  waits. Its last page says that meshi looks at the disks there, that the
+  server is not restarted before ump's rescue system runs, and when it is
+  restarted all the same: if nothing answers there for 2 minutes, if its own
+  system runs again, or if the rescue system does not let meshi in. If a
+  system runs there that nobody knows, the install ends and restarts nothing.
+- Such an install starts no old system when it stops before it wrote: its
+  dialogs say that the server stays in the rescue system. After that the
+  panel says `not there` where it left the server in ump's rescue system:
+  **Acquire through rescue…** has it wait again, and **Start from its
+  disks…** starts it.
+- For a decision that [keeps the data](hosts.md#keeping-the-data) the last page
   says to start the server from its disks first, and its button is off. On a
   server that only may be there the button works: the install asks the
   server, and ends before anything restarts if a rescue system runs.

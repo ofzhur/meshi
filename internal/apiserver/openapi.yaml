@@ -1118,7 +1118,10 @@ paths:
 
         `install` installs an operating system on the server: it writes
         the disks that the decision about them names (`decision`, its
-        hash), or, without one, only a server whose disks look empty. The
+        hash), or, without one, only a server whose disks look empty. A
+        server that waits in the rescue system (the host's `rescue` is
+        `Ready`) is installed from there, without a restart before ump's
+        rescue system runs. The
         request must name the host in `confirm` (422). Before anything is
         written, and without asking the ISP or the server, it is refused
         with 409 on a claimed host, whatever `force` says, on a host that
@@ -4132,9 +4135,15 @@ components:
         restarts the server into the provider's rescue system and from
         there into ump's, compares the disks with the decision once more
         right before the first write, installs, starts the new system and
-        looks at its disks again. Needs `hosts.install` and an account
-        whose provider has the `rescue` and `power` capabilities. The host
-        stays `Held` until someone releases it.
+        looks at its disks again. Where the server waits in the provider's
+        rescue system already (the host's `rescue`), meshi looks at the disks
+        there and goes on from there, and does not restart the server before
+        ump's runs. It restarts one that is not there any more, and the
+        operation's progress says why; where a system runs there that nobody
+        knows, the install ends, and the server is not restarted. Needs
+        `hosts.install` and an account whose provider has the `rescue` and
+        `power` capabilities. The host stays `Held` until someone releases
+        it.
       properties:
         profile:
           type: string
@@ -5384,7 +5393,8 @@ components:
           maxLength: 32
           description: |
             `Ready`: the server waits in the rescue system, and let meshi in
-            there when it was last asked; meshi asks every ten minutes.
+            there when it was last asked; meshi asks every ten minutes. An
+            `install` that erases starts from there.
             `NoAnswer`: it waited there, and answers nothing now; meshi asks
             on. `NotThere`: it left the rescue system, or is not ready there
             (`runs`); `message` says what is known, and an `inspect` looks
@@ -5402,8 +5412,9 @@ components:
             Of a server that is `NotThere`: whether it may run a rescue system
             all the same. `Rescue`: it does, as far as meshi knows. It is the
             one that it waited in, which lets in only the key that the account
-            had before, or the one that an operation left it in, and nobody
-            made that one ready. It goes with the next restart. `Unknown`:
+            had before, or the one that an operation left it in (the
+            provider's, or ump's after an `install`), and nobody made that
+            one ready. It goes with the next restart. `Unknown`:
             nobody knows which system runs, and nobody asked for the server's
             own one; an operation that fails, or that somebody cancels, does
             not start it from its disks. `Leaving`: nobody has seen which

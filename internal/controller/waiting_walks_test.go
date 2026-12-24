@@ -172,7 +172,11 @@ func (w *walk) step() {
 	case 5:
 		w.cancelled("a move", func() { w.move(v1alpha1.ThenBack) }, v1alpha1.StepEnterRescue, v1alpha1.StepCollect, v1alpha1.StepBootBack)
 	case 6:
-		w.cancelled("an install", func() { w.installAgain() }, v1alpha1.StepEnterProviderRescue, v1alpha1.StepLoadImage, v1alpha1.StepCheckDisks)
+		first := v1alpha1.StepEnterProviderRescue
+		if v1alpha1.WaitsInRescue(w.host()) {
+			first = v1alpha1.StepLook // (it starts no other rescue system)
+		}
+		w.cancelled("an install", func() { w.installAgain() }, first, v1alpha1.StepLoadImage, v1alpha1.StepCheckDisks)
 	case 7:
 		w.operation("a move whose reset does nothing", func() {
 			w.srv.Configure(func(o *installtest.Options) { o.ResetDoesNotTake = true })

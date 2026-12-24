@@ -1404,7 +1404,8 @@ its power: a `power-on` starts it from its disks, and nothing is open. That
 holds for one that is `Ready` too, so `stay` writes that the server is on:
 the last listing may be from before.
 
-**Taking it out by a reset.** An `acquire-rescue` and an `install` look
+**Taking it out by a reset.** An `acquire-rescue`, and an `install` that
+does not [go on from there](#installs-on-a-server-that-waits), look
 first whether the server is there (`lookWaited`), and record what
 `status.waiting` said (`Waited`). The record that goes before the reset
 says `NotThere` in the same write (`takesOut`). The pinned key is then
@@ -1437,10 +1438,10 @@ that nobody knows, or does not end (`leftOpen`), `endWaited` writes
 starts it, and `Leaving` for one that was in use, which the next one brings
 back.
 
-An `install` looks at the disks in the rescue system that the server waits
-in, before the reset. One that keeps the data is refused by the API and
-again in `check` (`WaitingKeepProblem`), as it needs the old system
-running. On a server that is `Unknown` it is not refused by guess: it logs
+An `install` that erases [goes on
+there](#installs-on-a-server-that-waits). One that keeps the data is refused
+by the API and again in `check` (`WaitingKeepProblem`), as it needs the old
+system running. On a server that is `Unknown` it is not refused by guess: it logs
 in to the system that runs before anything restarts (`lookToKeep`), and ends
 there where that runs from memory. Once that login saw the system on the
 disks, the server is one like any other, and a cleanup starts that again.
@@ -1569,6 +1570,66 @@ request. While the storage cannot be read, a profile counts as
 installable. The API's `checkInstall` adds what depends on the host: the
 account lists it, it is not `Pending` for another reason than its disks,
 the architecture, and the decision rules.
+
+### Installs on a server that waits
+
+An install that erases starts in the rescue system that a server was left in
+([hosts](hosts.md#an-install-on-a-server-that-waits)). The table of the
+actions is the same; `enter-provider-rescue` is not run.
+`internal/controller/install_waiting.go` has what is otherwise.
+
+`check` looks there before it asks the provider anything (`lookThere`), as
+the check every 10 minutes does: only to the pinned host key, with the
+account's key. Where the server is `Ready` after that look, the record gets
+the `status.waiting` that holds (`Waited`) and a checkpoint of ump's at its
+step `load-image`, with the pinned host key as the rescue system's: ump goes
+on from there as if it had entered that system itself. `startsThere` compares
+the two keys, so a record says by itself which way it went. The provider is
+not asked for the power, for what stands in the way or for anything else, and
+nothing is armed. The next step after `look` is `load-image`.
+
+**The jump** is what the reset is on another server. ump saves its checkpoint
+right before ump's rescue system may start; the same write says `NotThere` and
+sets `resetAt` (`noteJump`). From then on (`jumped`) no step looks for the
+server in the old rescue system, and nothing resets it, whatever answers or
+does not: it may run ump's system, or the installer. Only ump's own word that
+its script ended without a jump (`notLoaded`) takes that back. After a
+restart of meshi the step goes on at ump's checkpoint, which looks for the
+image and jumps no second time while that may run.
+
+**When the server is not there**, `check` decides by what the look found:
+
+| The look | `check` |
+|---|---|
+| nothing answered | looks again for 2 minutes (`Silent`; the time that meshi was away does not count), then goes the way through the provider |
+| the server's own system; a rescue system that refuses the key; another key of the account by now; one that nobody made ready; a restart that somebody asked for less than 5 minutes ago | goes the way through the provider at once |
+| a host key that is not known of this server | writes `NotThere`, and the install ends (`endsThere`). The record keeps it (`Stranger`), so that a step that runs again ends too |
+| a refused connection, or one that shows no host key (`closed`): some system runs | looks again for 2 minutes (`Closed`), as one that starts takes no connection for a moment. Then it writes `NotThere` with `runs` `Unknown`, and the install ends in the same way |
+| meshi could not look at all | looks again for 2 minutes (`Blind`), then the install ends |
+
+The way through the provider is the one of every install, in the same step.
+The record keeps why (`Anew`), and the progress says it up to the reset.
+`look` and `load-image` give the server back to `check` (`checkAgain`) where
+they do not get in there any more, before the jump; `look` also where a server
+that was to be reset answers there again. After three times the install ends.
+
+**Between `check` and the reset** a system may come up on a server that did
+not answer. `look` sees it, and `enter-provider-rescue` looks once more before
+it calls ump (`beforeArm`). Both decide in the same way (`cameUp`): a host key
+that nobody knows ends the install, and a system that takes no connection, or
+the rescue system itself, goes back to `check`. If meshi stopped between the
+arm and the reset, `enter-provider-rescue` looks again as well. Then nothing
+goes back to `check`, which would forget the arm: a system that nobody knows
+ends the install, and the cleanup disarms the rescue system.
+
+**Cleanup.** Before the jump there is only the hold to restore, and
+`status.waiting` was not touched. After it `leave-rescue` waits until the
+server shows which system runs (`settled`, counted from the cleanup's start),
+and disarms nothing at the provider, as nothing was armed. There is no
+`boot-back`. `endWaited` pins the host key of ump's rescue system, without
+`readyAt`: a next look knows it, and nothing but a restart into a fresh rescue
+system makes the server ready. Where the installer may have written, the
+cleanup is that of any install.
 
 ### Installs that keep the data
 

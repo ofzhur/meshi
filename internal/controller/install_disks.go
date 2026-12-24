@@ -291,7 +291,9 @@ func changedText(diffs []string) string {
 // is restarted, and compares them with the decision: what nobody agreed to
 // lose ends the install, and the server is not restarted. A server that is
 // off, lets nobody in, or not as root goes on: the look in ump's rescue
-// system counts. One that waits in the rescue system is looked at there.
+// system counts. One that waits in the rescue system is looked at there; where
+// it is not, check decides again, and a system that nobody knows ends the
+// install (install_waiting.go).
 func lookBefore(ctx context.Context, s *stepRun) stepOutcome {
 	run, out, ok := beginInstall(ctx, s, true)
 	if !ok {
@@ -306,7 +308,10 @@ func lookBefore(ctx context.Context, s *stepRun) stepOutcome {
 		return run.lookToKeep(ctx, use)
 	}
 	next := func(progress string) stepOutcome {
-		return stepNext(v1alpha1.StepEnterProviderRescue).with(rec.String(), progress)
+		if rec.startsThere() {
+			return stepNext(v1alpha1.StepLoadImage).with(rec.String(), progress)
+		}
+		return stepNext(v1alpha1.StepEnterProviderRescue).with(rec.String(), rec.says(progress))
 	}
 	if rec.Power == v1alpha1.PowerOff {
 		return next("the server is off: its disks are looked at in the rescue system")
@@ -315,6 +320,9 @@ func lookBefore(ctx context.Context, s *stepRun) stepOutcome {
 	if rec.Waited != nil {
 		there := r.lookWaiting(ctx, s.host, s.account)
 		defer there.close()
+		if out, ends := run.cameUp(ctx, there); ends {
+			return out
+		}
 		if there.found != foundThere {
 			return next("the rescue system that the server waits in did not let meshi in: the disks are looked at after the restart")
 		}
@@ -335,6 +343,9 @@ func lookBefore(ctx context.Context, s *stepRun) stepOutcome {
 		if res.Disks != nil {
 			why = res.Disks.Reason
 		}
+		if rec.startsThere() {
+			return next(fmt.Sprintf("no look in the rescue system that the server waits in (%s): the disks are looked at in ump's", why))
+		}
 		return next(fmt.Sprintf("no look before the restart (%s): the disks are looked at in the rescue system", why))
 	}
 	news := r.keepLook(ctx, s.host, s.id, res.Disks, machineUUID(&res.Hardware))
@@ -344,7 +355,11 @@ func lookBefore(ctx context.Context, s *stepRun) stepOutcome {
 		return stepFailed(&endMessage{text: fmt.Sprintf("Nothing was written and %s was not restarted. Since %s decided: %s",
 			v1alpha1.Title(s.host), v1alpha1.PersonText(use.kept.By), changedText(diffs))})
 	}
-	out = next("the disks are as decided; arming the rescue system next")
+	progress := "the disks are as decided; arming the rescue system next"
+	if rec.startsThere() {
+		progress = "the disks are as decided; loading ump's rescue system from the one that the server waits in next"
+	}
+	out = next(progress)
 	out.mutate = func(h *v1alpha1.MeshiHost) { news.apply(h, now) }
 	return out
 }
