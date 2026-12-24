@@ -515,6 +515,12 @@ an earlier release, CRDs included; meshi's objects stay, except fields
 the older CRDs lack, which go at a host's next write ([CRDs and new
 fields](#crds-and-new-fields)).
 
+Kubernetes keeps meshi's objects, so nothing makes a copy of them before
+an upgrade, and nothing keeps an older release from writing them. That is
+different [without Kubernetes](#update-and-go-back). To be able to go back
+to the state from before, make a backup of the cluster, as of its etcd,
+before you upgrade.
+
 ### CRDs and new fields
 
 A release may add fields to the CRDs, as the one with
@@ -1396,6 +1402,7 @@ The first start makes them, for the user who runs meshi and nobody else
 | `meshi.db-wal`, `meshi.db-shm` | the newest changes, while meshi runs or after a crash; they belong to the database |
 | `meshi.db.lock` | nothing: meshi holds it while it has the database open |
 | `meshi.db.sock` | nothing: the [commands](#commands) reach a running meshi through it |
+| `meshi.db.for-<version>-<time>` | the database from before an update, as [an older version](#update-and-go-back) opens it |
 
 meshi makes the tokens when you do not say how people sign in: not with
 `--tokens-dir`, `--auth-config` or `--auth-mode none`. It writes them into
@@ -1533,10 +1540,33 @@ works on a running meshi too.
 
 ### Update and go back
 
-Make a backup before you change the version of meshi. A newer meshi may
-bring the database up to date when it opens it, and an older one then
-refuses it: `a newer meshi wrote it`. The backup is the way back. Here the
-new version is 0.3.0:
+A newer meshi may bring the database up to date when it opens it for the
+first time. An older one then refuses it: `a newer meshi wrote it`. So the
+newer meshi first puts a copy beside the database, such as
+`meshi.db.for-v0.1.0-rc.4-20261224T101500Z`. The name says which version
+opens it, the newest one that does, and when it was made, in UTC. Its log
+says so once, in a line that begins with `WARNING: this meshi has brought
+the database up to date`. A [command](#commands) that you run before the
+first start of the new version does the same, and says so at the terminal.
+
+The copy is like one of `database backup`: one file, for the user who runs
+meshi only, with the secrets in it encrypted. meshi never writes over one
+and never deletes one. Delete it when you are sure that you do not go back.
+There is none when the new version leaves the database as it is; the older
+one then opens that.
+
+**Before an update:**
+
+- **Make a backup of your own**, on another disk: the copy is on the same
+  one as the database.
+- **Have as much room on the disk** as `meshi.db` needs, once more. When
+  the copy does not fit, meshi does not start and says `make room on the
+  disk`. The database is as it was then, and the older meshi still opens
+  it.
+- **Let operations end.** What waits or runs in the copy can run again
+  after you have gone back, such as a reboot.
+
+Here the new version is 0.3.0:
 
 ```console
 $ sudo -u meshi meshi database backup /var/backups/meshi/before-the-update.db
@@ -1553,65 +1583,57 @@ After an update from v0.1.0-rc.4 or older, look at a server again before
 you [keep its data](hosts.md#keeping-the-data): the older looks do not say
 where the old system mounts its volumes ([upgrade](#upgrade)).
 
-To go back, stop meshi, put the older version in its place, and start it.
-Here that is 0.2.0:
+**To go back**, stop meshi, put the older version in its place, have that
+one restore the copy, and start it. Here that is 0.2.0:
 
 ```console
 $ sudo systemctl stop meshi
 $ sudo apt install --allow-downgrades ./meshi_0.2.0_amd64.deb
+$ sudo ls /var/lib/meshi
+$ sudo -u meshi meshi database restore /var/lib/meshi/meshi.db.for-v0.2.0-20270112T101500Z
 $ sudo systemctl start meshi
 ```
 
 With dnf the second line is `sudo dnf downgrade
-./meshi-0.2.0-1.x86_64.rpm`. With Docker Compose, write the older tag into
-`compose.yaml` and run `docker compose up -d`.
+./meshi-0.2.0-1.x86_64.rpm`. With Docker Compose:
 
-v0.1.0-rc.2 takes no notice of the decisions about the disks, and shows
-the hosts that wait for one as `Available` ([decisions and
-rollback](#crds-and-new-fields)). It opens the database of this version,
-as both keep objects of version 1, and at its first write of an object it
-drops what it does not know: the decision (`spec.decision`), the last
-check of a look (`status.lastCheck`) and the gate (`status.disks.gate`). They do not come back with the next update:
-the decisions are to be made again, and the hosts that waited for one
-stay `Available`. Leave those hosts alone (`hold`) before you go back,
-and decide about their disks again after the update.
+```console
+$ docker compose stop
+$ docker run --rm -v meshi_data:/data busybox ls /data
+```
 
-Let installs end, or cancel them and wait for their cleanup, before you
-go back: v0.1.0-rc.2 does not know the action, ends an install under
-way `Failed` without its cleanup, and may leave the server in a rescue
-system with disks that may be half-written. It drops the installs
-(`status.installs`), and what an install writes to and found afterwards
-(`status.written`, `status.afterwards`). The hosts an install held stay
-held, and its logins to the servers meshi installed use the account's
-port, user and password again, which those servers do not take.
+Then write the older tag into `compose.yaml`, and go on with the name of
+the copy:
 
-A decision to [keep a server's data](hosts.md#keeping-the-data) means
-nothing to a version from before it, v0.1.0-rc.4 included: such a host
-without the gate becomes `Available` with its data on it. Leave these
-hosts alone too before you go back, and finish an install that failed
-while it wrote ([what is dropped](#crds-and-new-fields)).
+```console
+$ docker compose run --rm meshi database restore /var/lib/meshi/meshi.db.for-v0.2.0-20270112T101500Z
+$ docker compose up -d
+```
 
-A version from before [a server's own
-login](hosts.md#a-server-with-a-login-of-its-own), v0.1.0-rc.4 included,
-logs in to such a server as its account says, and drops the login when it
-writes the host. The password stays in the database until you update again.
-Remove these logins before you go back, and set them again after the
-update.
+What you have then is the state from right before the update:
 
-A version that does not know [the servers that were there
-before](concepts.md#servers-that-were-there-before), v0.1.0-rc.4
-included, logs in to those that wait by itself, and drops the mark when
-it writes the host. Leave the ones it must not log in to alone (`hold`)
-before you go back.
+- **What has changed since then is lost**: new accounts, notes, users, the
+  history, decisions about disks, logins of servers. `database restore`
+  keeps the database until now as `meshi.db.before-<time>`. When you update
+  again, the newer version can restore that one.
+- **The servers are as they are**, and meshi finds them again. It does not
+  know what the newer version has done with them. So let installs end, or
+  cancel them and wait for their cleanup, before you go back, and [start
+  the servers from their
+  disks](hosts.md#a-server-that-waits-in-the-rescue-system) that wait in
+  the rescue system. Keys that meshi has registered at an ISP stay there.
+- **Servers left alone since the update** (`hold`) are not marked any more.
+  Note them before you go back, and leave them alone again after it. Where
+  their account has [acquisition](accounts.md#acquisition) or `auto`
+  inspections, the older version may log in to them as soon as it starts.
+- **After `database rotate-key`**, the copy needs the key file from before
+  that ([a new key](#give-the-database-a-new-key)).
 
-A version from before [`registerKey`](accounts.md#the-key-at-the-isp),
-v0.1.0-rc.4 included, drops the setting when it writes the account. The
-keys stay at the ISP. Turn the setting on again after the update.
-
-When the older meshi refuses the database, restore the backup from before
-the update with it, as above. What has changed since then is lost: new
-accounts, notes, users and the history. The servers themselves are as they
-are, and meshi finds them again.
+v0.1.0-rc.2, v0.1.0-rc.3 and v0.1.0-rc.4 open each other's databases, so a
+copy named for v0.1.0-rc.4 can be of any of them. Restore it with the one
+that you had. An older one of them drops what it does not know: v0.1.0-rc.2
+shows the hosts that wait for a decision about their disks as `Available`,
+loses these decisions, and ends an install under way without its cleanup.
 
 ### Give the database a new key
 

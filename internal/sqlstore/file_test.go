@@ -458,7 +458,7 @@ func TestCheck(t *testing.T) {
 	bad("1 secrets do not open with their key", "meshi/robot-main-2")
 	changeClosed(t, opts.File, `UPDATE meta SET object_version = 99`)
 	bad("a newer meshi wrote it")
-	changeClosed(t, opts.File, `UPDATE meta SET object_version = 1`)
+	changeClosed(t, opts.File, `UPDATE meta SET object_version = ?`, objectVersion)
 
 	// Pages of nonsense in the middle.
 	raw := []byte(readText(t, opts.File))

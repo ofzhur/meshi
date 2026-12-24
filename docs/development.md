@@ -494,7 +494,10 @@ meshi listens on it.
 
 After a change of the types or their markers, `TestObjectVersion` in
 `internal/sqlstore` fails until you have decided whether [the version of
-the objects](design.md#versions) goes up; its message says what to do.
+the objects](design.md#versions) goes up; its message says what to do. A
+merge that conflicts in `formats` (`internal/sqlstore/version.go`) means
+that somebody else has changed the CRDs, or that a release came in between:
+take the lines of `main`, and run the test again.
 
 ### No real accounts
 
@@ -722,6 +725,16 @@ Before tagging:
 
 - **Generated files are current**: `make generate chart-docs` changes
   nothing.
+- **The format of the database has the release's name.** In
+  `internal/sqlstore/version.go`, write the tag into the first line of
+  `formats`, whose last value is empty: `"v0.2.0"`. When the first line has
+  the name of the last release already, nothing has changed since then: put
+  a copy of it before it, whose last two values are the last release and the
+  new one. Then run `go test -run TestFormats ./internal/sqlstore`. It
+  prints the line for `internal/sqlstore/testdata/releases.txt`: put it
+  before the others there. From then on, the next change of the CRDs takes a
+  new line ([versions](design.md#versions)). The tests that run for the tag
+  fail without the name, and nothing is published.
 - **The documents speak of this release.** While there are only
   pre-releases, README.md ("Which release?") and
   [install.md](install.md) ("What is in a release") name the newest one,

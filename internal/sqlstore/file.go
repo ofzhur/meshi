@@ -533,7 +533,7 @@ func inOneFile(ctx context.Context, file string) error {
 // that to have the newest changes.
 func (f *File) keep(ctx context.Context, damaged bool, now time.Time) (_ *Restored, err error) {
 	done := &Restored{File: f.name}
-	old := f.name + keptSuffix + now.UTC().Format("20060102T150405Z")
+	old := f.name + keptSuffix + now.UTC().Format(keptTime)
 	all := append([]string{""}, besides...)
 	if !slices.ContainsFunc(all, func(suffix string) bool { return hasContent(f.name + suffix) }) {
 		removeDatabase(f.name)
@@ -591,6 +591,9 @@ func (f *File) keep(ctx context.Context, damaged bool, now time.Time) (_ *Restor
 // keptSuffix is in the name of a database that Restore keeps, before the
 // time.
 const keptSuffix = ".before-"
+
+// keptTime is the form of the time in the name of a file that is kept.
+const keptTime = "20060102T150405Z"
 
 // dropSecondNames removes the second names that a killed Restore has given
 // the database and not used: they are no copies of what it was then, but

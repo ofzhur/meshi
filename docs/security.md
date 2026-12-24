@@ -989,6 +989,11 @@ one machine take their place:
   the place of another. A backup, a copied file or a lost disk without
   the key gives none of them away. A deleted secret is overwritten, also
   in the write-ahead log.
+- **An update leaves a copy** of the database beside it
+  (`meshi.db.for-<version>-<time>`), for [going
+  back](install.md#update-and-go-back). It has the mode `0600`, and the
+  same key opens it. As in any backup, a secret that you delete or change
+  afterwards stays in it: delete the copy when you do not need it any more.
 - **What it does not protect.** Everything else in the database is
   readable: server names, addresses, prices, labels, OS profiles with
   their scripts, users and their emails, who asked for what. Who has the

@@ -73,8 +73,8 @@ type Store struct {
 }
 
 // Open opens the database, makes it when it is missing, and brings an
-// older one up to date. One process at a time can have a file open: the
-// error for a second one is an ErrInUse.
+// older one up to date, with a copy beside it of how it was. One process at
+// a time can have a file open: the error for a second one is an ErrInUse.
 func Open(ctx context.Context, opts Options) (*Store, error) { return openWith(ctx, opts, nil) }
 
 // openWith is Open for a caller that may have the database's lock already.
@@ -121,15 +121,16 @@ func (s *Store) open(ctx context.Context, opts Options) (err error) {
 		return err
 	}
 	s.metrics.file = file
-	if err := migrate(ctx, s.writer, migrations, objectVersion); err != nil {
+	// Before the update: a wrong name is no reason for one.
+	if _, err := os.Stat(opts.KeyFile); opts.KeyFileMustExist && errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("there is no key file %s: name the one that meshi is started with (--database-key-file), or put it back from its backup", opts.KeyFile)
+	}
+	if err := s.catchUp(ctx, file, migrations, objectVersion); err != nil {
 		return fmt.Errorf("opening the database %s: %w", file, err)
 	}
 	used, err := usedKeys(ctx, s.writer)
 	if err != nil {
 		return fmt.Errorf("opening the database %s: %w", file, err)
-	}
-	if _, err := os.Stat(opts.KeyFile); opts.KeyFileMustExist && errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("there is no key file %s: name the one that meshi is started with (--database-key-file), or put it back from its backup", opts.KeyFile)
 	}
 	keys, err := openKeys(opts.KeyFile, used, s.log)
 	if err != nil {
