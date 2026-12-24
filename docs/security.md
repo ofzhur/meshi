@@ -592,7 +592,7 @@ administrators cannot change them.
 | `secret.set` | `meshi secret set` wrote a value into a Secret of meshi's namespace: the Secret and the key, never the value |
 | `account.key.registered` | a sync [registered the public half of an account's key](#what-meshi-leaves-at-the-isp) at the ISP, with its name there and its fingerprint; the actor is `meshi:account-controller` |
 | `host.key.forgotten` | `meshi host forget-key` removed a server's recorded SSH host keys, with their fingerprints |
-| `database.key.rotated`, `database.restored` | a new key for [meshi's database](#meshis-database), with key IDs only; a backup put in its place, with where the database until then is kept |
+| `database.key.rotated`, `database.key.forgotten`, `database.restored` | a new key for [meshi's database](#meshis-database), with key IDs only; the secrets of a lost key deleted, with how many and where the database until then is kept; a backup put in its place, with the same |
 | `bootstrap.created`, `bootstrap.used`, `bootstrap.expired` | the first administrator's password |
 | `access.denied` | every `403`, and every `404` for a namespace the person cannot read |
 | `disks.decided`, `disks.decision-removed` | a decision about a server's disks saved or taken back through the API, with the person as the actor, or by a release (`disks=free`, `disks=ask`), recorded by the host controller with the actor `meshi:host-controller`, `operationID` and `requestedBy` ([deciding about the disks](#deciding-about-the-disks)) |
@@ -1004,6 +1004,13 @@ one machine take their place:
 - **Keep the key apart from the database** in your backups, and make one:
   without it the secrets are lost ([back up and
   restore](install.md#back-up-and-restore)).
+- **A lost key** opens nothing for anybody, and meshi has no way around
+  it. `meshi database forget-key` deletes what it had encrypted and keeps
+  the rest ([how](install.md#when-the-key-is-lost)). It runs only when
+  somebody asks for it, on a meshi that is stopped; meshi itself never
+  does it. The credentials that are gone here still work at the ISP and on
+  the servers. When you do not know where the key went, treat them as
+  after a leak: make new ones, and delete the old ones there.
 - **After a leak of the key**, `meshi database rotate-key` encrypts every
   secret with a new one ([how](install.md#give-the-database-a-new-key)).
   It does not help for a copy of the database that somebody has with the

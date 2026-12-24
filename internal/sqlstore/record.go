@@ -125,7 +125,12 @@ func unmarshalObject(b []byte, into *map[string]any) error {
 
 // query reads the objects of a kind for which the condition where holds.
 func (s *Store) query(ctx context.Context, db querier, k *kind, where string, args ...any) ([]*record, error) {
-	rows, err := db.QueryContext(ctx, `SELECT namespace, name, uid, created, rev, data, sealed FROM objects WHERE kind = ? AND `+where,
+	return s.queryColumns(ctx, db, k, `data, sealed`, where, args...)
+}
+
+// queryColumns is query with what to read as the columns data and sealed.
+func (s *Store) queryColumns(ctx context.Context, db querier, k *kind, columns, where string, args ...any) ([]*record, error) {
+	rows, err := db.QueryContext(ctx, `SELECT namespace, name, uid, created, rev, `+columns+` FROM objects WHERE kind = ? AND `+where,
 		append([]any{k.id()}, args...)...)
 	if err != nil {
 		return nil, err

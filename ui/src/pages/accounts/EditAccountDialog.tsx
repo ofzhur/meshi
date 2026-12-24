@@ -214,7 +214,7 @@ function EditAccount({ account, atNewHostKey, onClose }: { account: Account; atN
               <span className="block text-xs text-muted">
                 {managedSecret ? (
                   <>
-                    Replaces the data of the Secret <span className="font-mono">{account.credentialsSecret}</span>.
+                    Replaces the data of the Secret <span className="font-mono">{account.credentialsSecret}</span>, or makes it again when it is gone.
                     {acquires && ' Servers that only the new credentials list count as new: meshi logs in to them by itself.'}
                   </>
                 ) : (

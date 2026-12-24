@@ -742,7 +742,7 @@ $ meshi user reset-password alice --reset-mfa --reason "lost phone, ticket 123"
 | `Disabled` | `spec.disabled: true` | refused (`user_disabled`); sessions end at once |
 | `Inactive` | no sign-in for `users.inactiveAfter`, from the last sign-in or the creation | refused (`user_inactive`) until a user-admin reactivates the user (**Reactivate…**), or without Kubernetes `meshi user enable` does |
 | `PendingPasswordChange` | a temporary password is set | password, code, then a new password |
-| `NoCredentials` | a local user made with kubectl, without a password | refused until a reset |
+| `NoCredentials` | a local user without a password: made with kubectl, or its password went with [a lost key](install.md#when-the-key-is-lost) of the database | refused until a reset |
 
 Provider users become inactive the same way. Local users carry the
 finalizer `auth.meshi.zhurko.de/credentials`: meshi deletes the user's

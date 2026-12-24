@@ -1353,7 +1353,7 @@ meshi writes the status; the credentials themselves are in the Secret
 | `Disabled` | `spec.disabled`; refused, and the user's sessions end at once |
 | `Inactive` | no sign-in for `users.inactiveAfter`; refused until a user-admin reactivates the user |
 | `PendingPasswordChange` | allowed; it ends with a password change |
-| `NoCredentials` | a local user without a password (made with kubectl); refused until a reset |
+| `NoCredentials` | a local user without a password (made with kubectl, or lost with [the key of the database](install.md#when-the-key-is-lost)); refused until a reset |
 
 ### MeshiUser conditions
 
@@ -2257,7 +2257,7 @@ meshi is the server.
 | Flag | Default | What it does |
 |---|---|---|
 | `--database` | `$MESHI_DATABASE`, else none | `sqlite:<file>`: keep everything in this SQLite database, and reach no Kubernetes. The file is made when it does not exist, its directory is not. None: meshi keeps everything in Kubernetes. The flag with an empty value is refused; an empty variable counts as none |
-| `--database-key-file` | the database's name with `.key` after it | the file with the key that encrypts the secrets in the database; made when it does not exist. Refused without `--database`, and with an empty value |
+| `--database-key-file` | the database's name with `.key` after it | the file with the key that encrypts the secrets in the database; made when it does not exist. Keep a copy of it, apart from the backups of the database ([when it is lost](install.md#when-the-key-is-lost)). Refused without `--database`, and with an empty value |
 | `--api-bind-address` | `:8080`; with `--database` `127.0.0.1:8080` | the address of the API and the UI |
 | `--health-probe-bind-address` | `:8081`; with `--database` `127.0.0.1:8081` | the address of the [health checks](#health-checks) with their details; `0` turns this port off, and `/healthz` and `/readyz` stay on the port of the API |
 | `--metrics-bind-address` | `:8082`; with `--database` `127.0.0.1:8082` | the address of the Prometheus metrics; `0` turns them off |
@@ -2326,16 +2326,18 @@ or not. Where meshi runs on Kubernetes, a command refuses and prints the
 | `meshi database backup FILE` | writes a copy of the database to a new file, as it is at that moment, with mode `0600`. The key and the tokens are not in it: it says which key it needs and where they are. While a `rotate-key` is under way it waits for the end, 10 seconds at most. It ends with 1, with the backup written, when the key file does not have the key ([back up and restore](install.md#back-up-and-restore)) | |
 | `meshi database restore FILE` | puts a backup, or the copy from before an [update](install.md#update-and-go-back), in the place of the database, after it has checked it, its version and the key file. Only while meshi is stopped. The database until then is kept as `<database>.before-<time>`, and so is a write-ahead log that lies there without its database | when there is a database |
 | `meshi database rotate-key` | puts a new key in front of the key file, encrypts every secret with it, and removes the keys that nothing needs any more ([a new key](install.md#give-the-database-a-new-key)) | always |
+| `meshi database forget-key` | for a [lost key](install.md#when-the-key-is-lost): deletes the secrets that no key in the key file opens, and nothing else, and makes a new key file when there is none. Only while meshi is stopped. It lists by name what is lost, and refuses when the key file has the key, when the file belongs to another database, when a file beside it has the key, and when one of them may have it and cannot be read. The database until then is kept as `<database>.before-<time>` | when there are secrets; at a terminal it asks for the word `forget` |
 | `meshi database check` | reads the whole database and prints whether it is in order, its size, its version and the one this meshi knows, what it holds, and which key encrypts how many secrets | |
 
 The last column says when a command asks first. At a terminal it asks,
-and goes on after `y`. Without a terminal it changes nothing, says what it
-would do, and ends with 1; `--yes` lets it go on.
+and goes on after `y`, or after the word that it asks for. Without a
+terminal it changes nothing, says what it would do, and ends with 1;
+`--yes` lets it go on.
 
 | Flag | What it does |
 |---|---|
 | `--database` | the database, as for the server: `sqlite:<file>`, else `$MESHI_DATABASE`, else the `MESHI_DATABASE` in `/etc/meshi/meshi.env`, the settings of the packaged service |
-| `--database-key-file`, `--tokens-dir`, `--auth-config`, `--system-namespace` | what the server was started with, where it is not the default. With the database from `/etc/meshi/meshi.env` they come from `MESHI_ARGS` there, unless you give them. Needed only while meshi is stopped: one that runs uses its own. Without `--auth-config`, `user reset-password` and `user enable` are refused then, and `user list` leaves out the roles that `auth.yaml` gives and takes the default of 90 days for `users.inactiveAfter`. Without `--tokens-dir` the token commands use the directory `tokens` beside the database, and `token rotate` says so. A command makes no key file: where there is none of that name, it is refused |
+| `--database-key-file`, `--tokens-dir`, `--auth-config`, `--system-namespace` | what the server was started with, where it is not the default. With the database from `/etc/meshi/meshi.env` they come from `MESHI_ARGS` there, unless you give them. Needed only while meshi is stopped: one that runs uses its own. Without `--auth-config`, `user reset-password` and `user enable` are refused then, and `user list` leaves out the roles that `auth.yaml` gives and takes the default of 90 days for `users.inactiveAfter`. Without `--tokens-dir` the token commands use the directory `tokens` beside the database, and `token rotate` says so. A command makes no key file: where there is none of that name, it is refused. Only `database forget-key` makes one |
 | `--yes` | do what cannot be undone without asking |
 | `--reset-mfa` | `user reset-password`: also remove the second factor |
 | `--reason` | why, 3 to 500 characters, for the audit log. `user reset-password` needs it, `user enable` takes it |
@@ -2423,6 +2425,7 @@ commands have no address as `source` and no `requestID`.
 | `secret.set` | `meshi secret set` wrote a value into a Secret; `details` has the `key`, and as `change` what it did, never the value |
 | `host.key.forgotten` | `meshi host forget-key` removed a host's recorded SSH host keys; `details.hostKey` is the fingerprint of the one that the account's login recorded, `details.loginHostKey` of the one that the host's own login saw, each where there was one |
 | `database.key.rotated` | `meshi database rotate-key` made a new key for the secrets in the database; key IDs only |
+| `database.key.forgotten` | `meshi database forget-key` deleted the secrets of a [lost key](install.md#when-the-key-is-lost); `details` has the IDs of the lost key as `keyID` and of the new one as `newKeyID`, how many `secrets` there were, and as `kept` the file with the database until then |
 | `database.restored` | `meshi database restore` put a backup in the place of the database; `details` has `from`, and as `kept` the file with the database until then |
 
 `operation.*` events name the host as `target` and never the requester

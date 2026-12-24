@@ -2079,7 +2079,12 @@ object's key and revision; what is in it is the business of the CRDs.
   key file, the first
   start makes one and says in the log that it needs a backup apart from
   the database: nobody can read the Secrets without it. A key file that
-  lacks a key the database needs is refused.
+  lacks a key the database needs is refused. A database whose key is lost
+  can still be read: everything but the Secrets' data is plain.
+  `File.Lost` names what the key had sealed, and says why the key is most
+  likely not lost at all when a file has it, or may have it and cannot be
+  read, or when the key file is another database's. It looks at each line
+  of a key file: one that is damaged takes no other key with it.
 
 All of them are readable and writable for their user only (`0600`),
 whatever the umask; from files that others have rights on, meshi takes
@@ -2102,6 +2107,13 @@ before and after its state was fixed. `File.Restore` needs the lock. It
 looks at the whole backup and its keys in a copy beside the database,
 links the old database to a second name, and then renames the copy into
 place, so that there is a whole database under the name at each moment.
+`File.ForgetKey` needs the lock too. It keeps a copy of the database as it
+is, deletes the Secrets of a lost key in one transaction, together with
+what other objects say about them, and makes the new key file last:
+killed before the end, there is the old database, or a new one without
+Secrets, for which the next start makes a key. When the transaction fails,
+the copy goes again, unless the database was an older meshi's and has been
+brought up to date before: then only the copy is as it was.
 
 ### The commands
 
@@ -2119,9 +2131,10 @@ nothing itself. Two ways lead to it:
 - **meshi is stopped.** The program takes the lock, opens the store, and
   calls the same function. It makes no key file: one that is missing has
   another name, and a Secret sealed with a new key would keep meshi from
-  starting. Only the reading commands, `database backup` and `database
+  starting. Only `database forget-key`, which leaves no other Secret, makes
+  one. Only the reading commands, `database backup` and `database
   check`, run in the program also while meshi runs, and `database
-  restore` is refused then. Beside a running meshi the program makes no
+  restore` and `database forget-key` are refused then. Beside a running meshi the program makes no
   file there and changes none, not even the lock's: it may be root's, and
   the directory another user's. `database backup` writes its target only.
 

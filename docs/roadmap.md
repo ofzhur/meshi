@@ -778,8 +778,8 @@ it](install.md#update-and-go-back).
 does itself on a database: the shared tokens, the first administrator's
 password, resets, the client secrets of identity providers, a server's
 recorded host key, the session keys, and for the database a backup while
-meshi runs, restore, a check and a new key for the credentials
-([commands](install.md#commands)).
+meshi runs, restore, a check, a new key for the credentials, and a way on
+when that key is lost ([commands](install.md#commands)).
 
 **Built: the packages, and the choice.** deb and rpm packages with a
 service, files for Docker Compose, with HTTPS too, and archives with the

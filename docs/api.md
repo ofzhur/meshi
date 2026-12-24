@@ -860,9 +860,9 @@ AccountPatch: any of `description`, `paused` (`true` or `false`; `null`
 is `422`), `syncInterval` (`""` clears it), `hostLabels` (replaces the
 map), `credentials` (rotates: the managed Secret's data is replaced with
 what you send, which must hold every setting the account needs, checked
-as in create; a `url` set in the Secret with kubectl stays; the account
-syncs at once with the new ones; for an account on an existing Secret
-`409`), `inspection` (as in create, or
+as in create; a `url` set in the Secret with kubectl stays; the Secret
+`<name>-credentials` is made again when it is gone; the account syncs at
+once with the new ones; for an account on an existing Secret `409`), `inspection` (as in create, or
 `null` to remove it; the SSH Secrets the API made, `<name>-ssh` and
 `<name>-ssh-password`, are deleted with it, a Secret named with
 `existingSecret` or by kubectl never), `acquisition` (`{"enabled":

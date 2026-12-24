@@ -666,12 +666,7 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 	credName := in.ExistingSecret
 	if hasCreds {
 		credName = credentialsSecretName(in.Name)
-		sec := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Namespace: in.Namespace, Name: credName, Labels: managedLabels(in.Name)},
-			Type:       corev1.SecretTypeOpaque,
-			Data:       bytesMap(in.Credentials),
-		}
-		if err := createSecret(sec); err != nil {
+		if err := createSecret(credentialsSecret(in.Namespace, in.Name, in.Credentials)); err != nil {
 			return err
 		}
 	}
@@ -1252,14 +1247,30 @@ func (s *Server) patchAccount(ctx context.Context, acct *v1alpha1.MeshiAccount, 
 	return cur, nil
 }
 
+// credentialsSecret is the Secret the API makes for an account's
+// credentials.
+func credentialsSecret(ns, account string, creds map[string]string) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: credentialsSecretName(account), Labels: managedLabels(account)},
+		Type:       corev1.SecretTypeOpaque,
+		Data:       bytesMap(creds),
+	}
+}
+
 // managedCredentials reads the account's credentials Secret, and
-// refuses (409) one that is not there or that meshi does not manage.
+// refuses (409) one that meshi does not manage. nil is one that has the
+// name of the API's own and is gone, such as with the lost key of a
+// database: new credentials make it again. One of another name, which is
+// somebody else's to make, is refused.
 func (s *Server) managedCredentials(ctx context.Context, acct *v1alpha1.MeshiAccount) (*corev1.Secret, error) {
 	key := types.NamespacedName{Namespace: acct.Namespace, Name: acct.Spec.CredentialsRef.Name}
 	var sec corev1.Secret
 	if err := s.reader.Get(ctx, key, &sec); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, errConflict("%s of %s is not there; meshi only replaces credentials it manages", secretRef(key.Namespace, key.Name), accountRef(acct.Namespace, acct.Name))
+			if key.Name == credentialsSecretName(acct.Name) {
+				return nil, nil
+			}
+			return nil, errConflict("%s uses the existing %s, which is not there; make that Secret with the new credentials", accountRef(acct.Namespace, acct.Name), secretRef(key.Namespace, key.Name))
 		}
 		return nil, fmt.Errorf("reading %s: %w", secretRef(key.Namespace, key.Name), err)
 	}
@@ -1270,8 +1281,8 @@ func (s *Server) managedCredentials(ctx context.Context, acct *v1alpha1.MeshiAcc
 }
 
 // rotateCredentials replaces the data of the account's managed
-// credentials Secret. Hidden settings (url), which the API does not
-// take, stay as whoever wrote the Secret set them.
+// credentials Secret, or makes it when it is gone. Hidden settings (url),
+// which the API does not take, stay as whoever wrote the Secret set them.
 func (s *Server) rotateCredentials(ctx context.Context, acct *v1alpha1.MeshiAccount, creds map[string]string) error {
 	key := types.NamespacedName{Namespace: acct.Namespace, Name: acct.Spec.CredentialsRef.Name}
 	t, _ := supportedType(string(acct.Spec.Type))
@@ -1279,6 +1290,13 @@ func (s *Server) rotateCredentials(ctx context.Context, acct *v1alpha1.MeshiAcco
 		sec, err := s.managedCredentials(ctx, acct)
 		if err != nil {
 			return err
+		}
+		if sec == nil {
+			if _, err := s.createOwned(ctx, acct, credentialsSecret(acct.Namespace, acct.Name, creds)); err != nil {
+				return err
+			}
+			s.opts.Log.Info("account credentials set, as their Secret was gone", "account", acct.Namespace+"/"+acct.Name, "secret", key.Name)
+			return nil
 		}
 		data := bytesMap(creds)
 		for _, f := range t.Fields {
@@ -1352,6 +1370,27 @@ func (s *Server) managedSecretThere(ctx context.Context, acct *v1alpha1.MeshiAcc
 	return true, nil
 }
 
+// createOwned makes a Secret like want that the account owns, and returns
+// its resourceVersion. When there is one of that name by now, the error is
+// a conflict: the caller looks again.
+func (s *Server) createOwned(ctx context.Context, acct *v1alpha1.MeshiAccount, want *corev1.Secret) (string, error) {
+	sec, ref := want.DeepCopy(), secretRef(want.Namespace, want.Name)
+	if err := controllerutil.SetOwnerReference(acct, sec, s.opts.Client.Scheme()); err != nil {
+		return "", fmt.Errorf("owning %s: %w", ref, err)
+	}
+	if err := s.opts.Client.Create(ctx, sec); err != nil {
+		switch {
+		case apierrors.IsAlreadyExists(err):
+			return "", apierrors.NewConflict(corev1.Resource("secrets"), want.Name, err)
+		case apierrors.IsNotFound(err):
+			// deleted meanwhile: nothing is made for an owner that is gone
+			return "", errNotFound("%s not found", accountRef(acct.Namespace, acct.Name))
+		}
+		return "", fmt.Errorf("creating %s: %w", ref, err)
+	}
+	return sec.ResourceVersion, nil
+}
+
 // putManagedSecret writes want's data into the Secret of its name that
 // the API manages for the account, or makes it, owned by the account,
 // and returns the Secret's resourceVersion after the write. A Secret of
@@ -1364,22 +1403,8 @@ func (s *Server) putManagedSecret(ctx context.Context, acct *v1alpha1.MeshiAccou
 		var sec corev1.Secret
 		err := s.reader.Get(ctx, nn, &sec)
 		if apierrors.IsNotFound(err) {
-			sec := want.DeepCopy()
-			if err := controllerutil.SetOwnerReference(acct, sec, s.opts.Client.Scheme()); err != nil {
-				return fmt.Errorf("owning %s: %w", secretRef(nn.Namespace, nn.Name), err)
-			}
-			if err := s.opts.Client.Create(ctx, sec); err != nil {
-				switch {
-				case apierrors.IsAlreadyExists(err):
-					return apierrors.NewConflict(corev1.Resource("secrets"), nn.Name, err)
-				case apierrors.IsNotFound(err):
-					// deleted meanwhile: nothing is made for an owner that is gone
-					return errNotFound("%s not found", accountRef(acct.Namespace, acct.Name))
-				}
-				return fmt.Errorf("creating %s: %w", secretRef(nn.Namespace, nn.Name), err)
-			}
-			written = sec.ResourceVersion
-			return nil
+			written, err = s.createOwned(ctx, acct, want)
+			return err
 		}
 		if err != nil {
 			return fmt.Errorf("reading %s: %w", secretRef(nn.Namespace, nn.Name), err)
