@@ -465,6 +465,13 @@ Design points and risks:
   (`passwordToNewHostKey`). At both, the system that answers says what
   it runs from first: one on a disk is not the rescue system. The key
   recorded for the installed system stays apart.
+- **Servers handed over in the rescue system.** Done. An ISP hands over a
+  server in its rescue system that was ordered without an operating
+  system. meshi acquires it there by itself, where the account's key was
+  chosen for it, and keeps no host key of it, as that ends with the next
+  restart ([a server in the ISP's rescue
+  system](accounts.md#a-server-in-the-isps-rescue-system)). It does not
+  wait either for a power that Robot does not tell.
 - **Hosts that exist.** Done. An upgrade changes nothing: existing
   accounts keep the way before until someone turns acquisition on. Hosts
   that are `Available` at that moment stay so. Claimed, held, missing and

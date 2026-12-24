@@ -364,7 +364,7 @@ message say what it waits for, or what went wrong
 | `Waiting`, `the host's login uses the account's key, and the account has none` | The server has a login of its own that takes the account's key, and somebody removed that key. | Give the account a key, or [set the login](hosts.md#a-server-with-a-login-of-its-own) again with a password or a private key. |
 | `Waiting`, `the server's details are not read yet` | The first refresh is under way. | See the table above. |
 | `Waiting`, `the server is off: meshi acquires it once it is on` | The provider says the server is off. meshi switches nothing on by itself. | Switch it on; the sync that sees it on asks for the acquisition. |
-| `Waiting`, `the power is unknown: ask for acquire` | The provider does not say whether the server is on, so meshi does not try by itself. | Ask for `acquire`: it logs in whatever the power says. |
+| `Waiting`, `the power is unknown: ask for acquire` | The provider does not say whether the server is on, and it is not a Robot server that is `ready` and that meshi has a key or a login of its own for: Robot is still setting it up, it is cancelled, a Cloud server is on its way from one state to the next, or the account has a password only. Or the account has a password beside its key, `passwordToNewHostKey` is on and no host key is recorded for the server, so that whoever answers there could get the password. So meshi does not try by itself. | Ask for `acquire`: it logs in whatever the power says. With a password beside the key you can turn `passwordToNewHostKey` off instead: meshi then tries with the key alone. |
 | `Waiting`, `no IPv4 address: accept the host` | meshi logs in at the IPv4 address only. | [Accept the host](hosts.md#accepting-a-host). |
 | `Waiting`, `a password goes only to a recorded host key: ...` | The account has a password only, and no login has recorded the server's host key yet. | Give the account a key; or enter the password as [a login of the server's own](hosts.md#a-server-with-a-login-of-its-own), where you confirm the host key; or set `inspection.passwordToNewHostKey: true`, knowing the risk ([host keys and passwords](security.md#ssh-inspection)). |
 | `Waiting`, `the server is left alone, as it is in use: it waits until it is released` | Somebody [left the server alone](hosts.md#held-hosts-and-release) (`spec.hold`), so meshi does not log in to it by itself. Its phase is `Held`, not `Pending`. | Nothing, as long as it is in use. Ask for `acquire` if you want its checks all the same: it only reads. |
@@ -579,7 +579,11 @@ rate limit leaves the rest of the servers with Robot's contract status
 ([accounts](accounts.md#rate-limit-and-sync-interval)); the next sync
 that gets through fills the power in. From about 190 ready servers on,
 no interval makes a whole listing fit, and some hosts keep showing
-`unknown`.
+`unknown`. A `ready` server that waits for its acquisition does not wait
+for its power: meshi logs in to it by itself where it has a key, and no
+password that could go to an unknown host key
+([acquisition](accounts.md#acquisition)). `auto` inspects only hosts that
+are on.
 
 ### A host has no hardware facts
 
@@ -1019,8 +1023,19 @@ key by itself.
   a channel you trust (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`
   and the other `ssh_host_*_key.pub` files; the fingerprint meshi shows
   is one of them).
-- **Nothing was reinstalled:** do not go on. Something may be between
-  meshi and the server; find out what.
+- **The server is in a rescue system,** which somebody booted. That has a
+  host key of its own. Leave the recorded key as it is, and inspect again
+  once the server runs its own system.
+- **The server was in a rescue system when its key was recorded.** An
+  earlier meshi recorded the key of such a system. meshi now keeps none of a
+  system that runs from memory, but not every system can tell that, for
+  example a rescue system while one of the server's disks is mounted there.
+  The message of the operation that recorded the key then ended with `the
+  server cannot tell whether it runs from memory, as a rescue system does:
+  meshi recorded its host key`. The system with that key is gone: check the
+  new key, and delete the old one.
+- **Nothing was reinstalled, and there was no rescue system:** do not go
+  on. Something may be between meshi and the server; find out what.
 
 When you trust the new key, delete the recorded fingerprint, the only
 supported way to reset it, and inspect again. On Kubernetes:
@@ -1042,14 +1057,17 @@ $ meshi host forget-key default/robot-main-2345678
 ```
 
 It refuses while an operation runs on the server, which may log in with
-that key. The next inspection records the key it finds.
+that key. The next inspection records the key it finds, unless the
+server [runs from memory](accounts.md#host-keys).
 
 **A server with a login of its own** says instead that `this host's login
 was set for SHA256:4fQ...`. That key is the one somebody confirmed. Check
 the new key in the same way, then [set the login
 again](hosts.md#a-server-with-a-login-of-its-own): the dialog shows both
 keys and asks whether the server was reinstalled. A new system often has a
-new password too. `meshi host forget-key` does not help there, and says so:
+new password too. A login that was set while the server was in a rescue
+system ends in this way with the next restart. `meshi host forget-key`
+does not help there, and says so:
 `the login of default/robot-main-2345678 names its host key: set the login
 again with the new key, or remove it`. If nobody confirmed a key for the
 login, the message is the first one, and the commands above are right: the

@@ -623,7 +623,10 @@ request waiting:
   did not have its server [there
   before](#servers-that-were-there-before), and
   that meshi has something to log in to with: a login of the server's
-  own, or SSH settings of the account that fit it. It runs read-only commands,
+  own, or SSH settings of the account that fit it. It does not wait for a
+  power that Hetzner Robot does not tell, where there is a key or a login
+  of the server's own, and [the account's password cannot go to an unknown
+  host key](accounts.md#acquisition). It runs read-only commands,
   and looks at [what is on the disks](#what-is-on-the-disks), as each
   `inspect` does.
   The accounts take turns. Within an account, the hosts that wait for
@@ -859,7 +862,8 @@ both: at every sync the account's value replaces the host's.
   and mounts nothing. Neither ever accepts an SSH host key that
   differs from the one it recorded first, nor sends a password to a host
   key it did not record, unless the account's `passwordToNewHostKey`
-  allows the first one. A recorded key is only as trustworthy as the
+  allows it where none is recorded; of a system that runs from memory, as
+  a rescue system does, none is. A recorded key is only as trustworthy as the
   first login that recorded it, one with the account's key included, and
   meshi sends the password to the address and key in the host's status
   ([security](security.md#ssh-inspection)). The password of a server's

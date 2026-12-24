@@ -1080,7 +1080,11 @@ clear the recorded one as [ISP accounts](accounts.md#host-keys) shows;
 [security](security.md#ssh-inspection) explains the trust model. For a
 server with a login of its own, the key is in
 `status.inspection.loginHostKey` instead
-([the server's host key](#the-servers-host-key)).
+([the server's host key](#the-servers-host-key)). Of a system that runs
+from memory, such as a rescue system, meshi records no key, and the
+message says so. It also says so when meshi recorded the first key of a
+system that cannot tell whether it runs from memory ([host
+keys](accounts.md#host-keys)).
 
 ## A server with a login of its own
 
@@ -1256,6 +1260,16 @@ one it sees and records it in `status.inspection.loginHostKey`.
 the operation fails (`HostKeyMismatch`). If the server was reinstalled or
 replaced, set the login again, with the new key and the new password. If
 nobody did that, find out first: somebody may be in between.
+
+**A login set for a rescue system**, with the host key confirmed, is good
+only until the server restarts: a rescue system has another host key each
+time it starts, and often another password. It is enough to look at a
+server that the ISP hands over like this, and to take it. The message of
+each `inspect` and `acquire` then ends with `this host's login is good only
+until the server restarts`. An
+[install](#installing-an-operating-system) removes the login. Otherwise set
+it again for the system that runs next; meshi sends nothing to the new key
+before that.
 
 ### A password that must be changed first
 
@@ -2444,6 +2458,16 @@ network, for one boot, and that lets the account's SSH key in. **It
 restarts the server twice, and whatever runs on it stops.** meshi never
 does this by itself: somebody asks for it, for one host, with the host's
 name.
+
+A server that is in the ISP's rescue system already, for example because
+it was ordered without an operating system, does not need this. Where that
+system lets meshi in, `acquire` reads the same there and restarts nothing
+([a server in the ISP's rescue
+system](accounts.md#a-server-in-the-isps-rescue-system)). Only parts of old
+systems on the disks can stay `cannot tell`: meshi [starts no
+arrays](#looking-again-and-through-the-rescue-system) in a rescue system
+that it did not start itself. `acquire-rescue` sees those, and restarts the
+server for it.
 
 In the UI, open the menu next to the host's buttons, choose **Acquire
 through rescue…** and type the host's object name. With the API, give

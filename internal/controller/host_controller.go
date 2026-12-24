@@ -677,7 +677,7 @@ func (r *HostReconciler) inspect(ctx context.Context, h *v1alpha1.MeshiHost, acc
 	if err != nil {
 		return r.loginFailed(err)
 	}
-	return outcome{message: "inspected: " + in.summary, arch: in.hw.Arch, mutate: func(h *v1alpha1.MeshiHost) {
+	return outcome{message: "inspected: " + in.summary + in.note, arch: in.hw.Arch, mutate: func(h *v1alpha1.MeshiHost) {
 		in.record(h)
 		if v1alpha1.AcquisitionEnabled(acct) && acquiredReason(h) == v1alpha1.AcquiredWaiting {
 			setWaiting(h, acct, r.Options, r.now())
@@ -716,7 +716,8 @@ type login struct {
 	hw       *v1alpha1.HostHardware
 	readings inspect.Readings
 	// hostKey is the host key the server showed; "" keeps what is recorded
-	// of its own system. own says that the host's own login read it.
+	// of its own system, as that of a system that runs from memory does
+	// (logIn). own says that the host's own login read it.
 	hostKey string
 	own     bool
 	// disks is what the host's status is to say of the disks; nil: what it
@@ -725,6 +726,9 @@ type login struct {
 	// summary says what hardware was found, in a line.
 	summary string
 	at      time.Time
+	// note ends the operation's message where the system that answered is not
+	// one to stay (memoryNote), or may not be (unsureNote); "" else.
+	note string
 }
 
 // record writes what the login read to the host's status. The host key that
@@ -753,6 +757,15 @@ func (l *login) record(h *v1alpha1.MeshiHost) {
 // logIn logs in to the server over SSH (loginTarget), runs the commands of
 // mode and looks at the disks. What the look found is stored before it
 // returns (keepLook).
+//
+// The server may be in its ISP's rescue system without meshi having started
+// that: Robot hands over a server so that was ordered with a key and without
+// a system, and somebody may have booted it by hand. Such a system says that
+// it runs from memory, and has a new host key at each boot. That key is not
+// recorded: the system that runs next would be refused for having another. One
+// that cannot tell, such as a rescue system where somebody mounted a disk, has
+// its key recorded as any system has, or a server that never can tell would
+// have none for good. The message says so when that key is the first.
 func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, mode inspect.Mode, opReq *v1alpha1.OperationRequest) (*login, error) {
 	target, err := r.loginTarget(ctx, h, acct, mode)
 	if err != nil {
@@ -774,10 +787,17 @@ func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct 
 	hw := res.Hardware.DeepCopy()
 	hw.Source = v1alpha1.HardwareSourceSSH
 	hw.CollectedAt = ptrTime(now)
-	return &login{
+	in := &login{
 		hw: hw, readings: res.Readings, hostKey: res.HostKey, own: h.Spec.Login != nil, summary: oneLine(hardwareSummary(hw)), at: now,
 		disks: r.keepLook(ctx, h, opReq.ID, res.Disks, machineUUID(hw)),
-	}, nil
+	}
+	switch {
+	case in.readings.InMemory:
+		in.hostKey, in.note = "", memoryNote(target)
+	case in.readings.InMemoryUnknown && target.KnownHostKey == "":
+		in.note = unsureNote
+	}
+	return in, nil
 }
 
 // loginTarget is the login to the system a server runs: the host's own login
