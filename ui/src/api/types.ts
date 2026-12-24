@@ -233,10 +233,42 @@ export interface HostArchive {
   sinceSource: SinceSource;
 }
 
+/**
+ * Whether a server that was left in the ISP's rescue system waits there: Ready,
+ * NoAnswer (it was there, and nothing answers now), NotThere (it left it). Only
+ * the first two wait; a later meshi may write another word.
+ */
+export const RESCUE_STATES = ['Ready', 'NoAnswer', 'NotThere'] as const;
+export type RescueState = (typeof RESCUE_STATES)[number];
+
+/**
+ * Whether a server that is NotThere may run a rescue system all the same:
+ * Rescue (one runs there, as far as meshi knows, and is not ready), Unknown
+ * (nobody knows which system runs, and nobody asked for the server's own one),
+ * Leaving (nobody has seen which system runs, but the server is in use: somebody
+ * asked that it start from its disks, or an operation on it failed); "" for any
+ * other. A later meshi may write another word.
+ */
+export type RescueRuns = 'Rescue' | 'Unknown' | 'Leaving' | '';
+
+/** A host whose server was left in the rescue system; the rescue system's host key is in no answer. */
+export interface HostRescue {
+  state: RescueState | (string & {});
+  /** What holds, in words: "ready in the rescue system", "it restarted: its own system runs again". */
+  message: string;
+  runs: RescueRuns | (string & {});
+  /** Since when the state holds. */
+  since: string | null;
+  /** When the rescue system last let meshi in, to about half an hour; null for one that nobody made ready. */
+  readyAt: string | null;
+  /** Who moved the server there, or took it out; "" where nobody asked for it. */
+  by: string;
+}
+
 /** One event in a host's life; later releases add types. */
 export interface HistoryEntry {
   time: string | null;
-  /** Discovered, Phase, Missing, Listed, Operation, Archived, Restored, or a later type. */
+  /** Discovered, Phase, Missing, Listed, Operation, Archived, Restored, Installed, InRescue, LeftRescue, or a later type. */
   type: string;
   /** The phase after it (Phase, Listed and Restored entries). */
   phase: string;
@@ -351,6 +383,8 @@ export interface Host {
   acquisition: HostAcquisition;
   /** What meshi saw last on the server's disks, in a line; null when nobody looked. */
   disks: DisksSummary | null;
+  /** Whether the server waits in the ISP's rescue system, or how it left that; null while nobody ever left it there. */
+  rescue: HostRescue | null;
   /** Why the host is held; null when it is not. */
   hold: HostHold | null;
   /** The archive; null when the host is not archived. */
@@ -1375,10 +1409,16 @@ export interface ActionRequest {
   /**
    * The action's parameters: set-rdns takes ip and name (empty removes the
    * entry), accept a note, hold one that may be left out, release disks
-   * (ask or free), inspect folders, install those of InstallParams; the
-   * others none.
+   * (ask or free), inspect folders, install those of InstallParams,
+   * acquire-rescue those of AcquireRescueParams; the others none.
    */
   params?: Record<string, string>;
+}
+
+/** The parameters of acquire-rescue. */
+export interface AcquireRescueParams {
+  /** What becomes of the server then: it stays in the rescue system, or starts from its disks. Left out: back. */
+  then?: 'wait' | 'back';
 }
 
 /** The parameters of install. */

@@ -58,7 +58,7 @@ export const ACTION_HELP: Record<HostAction, string> = {
   acquire:
     "Logs in over SSH, reads the hardware, the disks' health and what is on the disks with commands that only read, and checks the hardware against what the provider says. Where the account's acquisition is on, a host it finds something wrong with, also an Available one, is Pending until an acquisition finds it in order or someone accepts it.",
   'acquire-rescue':
-    "Restarts the server into the ISP's rescue system, reads the hardware, the disks' health and what is on the disks there as root, and starts the server from its disks again.",
+    "Restarts the server into the ISP's rescue system and reads the hardware, the disks' health and what is on the disks there as root. Then the server starts from its disks again, or stays there: you choose.",
   accept: 'Takes the host as it is: it counts as acquired without an acquisition that went through.',
   'power-on': 'Switches the server on.',
   'power-off': 'Asks the operating system to shut down (ACPI).',

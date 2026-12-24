@@ -291,16 +291,26 @@ describe('looking at the disks', () => {
     await user.click(panel.getByRole('button', { name: RESCUE }));
     const dialog = screen.getByRole('dialog', { name: 'Acquire worker-07 through the rescue system?' });
     expect(dialog).toHaveTextContent('Whatever runs on the server stops');
+    expect(within(dialog).getByRole('radio', { name: 'Start it from its disks again' })).toBeChecked();
     const confirm = within(dialog).getByRole('button', { name: 'Acquire through rescue' });
     expect(confirm).toBeDisabled();
     await user.type(within(dialog).getByRole('textbox'), ROBOT);
     await user.click(confirm);
     expect(await screen.findByText('Acquire through rescue requested')).toBeInTheDocument();
     expect(mutations(state)).toEqual([
-      { method: 'POST', path: `/api/v1/hosts/default/${ROBOT}/actions`, body: { action: 'acquire-rescue', confirm: ROBOT } },
+      { method: 'POST', path: `/api/v1/hosts/default/${ROBOT}/actions`, body: { action: 'acquire-rescue', confirm: ROBOT, params: { then: 'back' } } },
     ]);
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(panel.getByRole('button', { name: RESCUE })).toBeDisabled();
+  });
+
+  it('leaves the server in the rescue system after such a look, if somebody chooses that', async () => {
+    const { user, panel, state } = await openPanel(failedState('the server does not answer'));
+    await user.click(panel.getByRole('button', { name: RESCUE }));
+    const dialog = within(screen.getByRole('dialog'));
+    await user.click(dialog.getByRole('radio', { name: 'Leave it in the rescue system, ready for an install' }));
+    await user.type(dialog.getByRole('textbox'), `${ROBOT}{Enter}`);
+    await waitFor(() => expect(mutations(state).map((r) => r.body)).toEqual([{ action: 'acquire-rescue', confirm: ROBOT, params: { then: 'wait' } }]));
   });
 
   it.each([

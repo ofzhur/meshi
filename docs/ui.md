@@ -369,15 +369,23 @@ step.
 | `look at it first` | The server [was there before](concepts.md#servers-that-were-there-before) its account's acquisition was turned on, and nobody has looked at it | [the next step](#servers-that-were-there-before) |
 | `looked at: take it or leave it alone` | The same, and somebody has looked at it | [the next step](#servers-that-were-there-before) |
 | `waiting for acquisition`, `acquiring`, `acquisition failed`, `ruled out` | Its [acquisition](hosts.md#acquisition) | the panel **Acquisition** |
+| `does not answer in the rescue system` | Its server was left in the ISP's rescue system, and [nothing answers there](#a-server-that-waits-in-the-rescue-system) | the panel **Rescue system** |
 | `decide about its disks` | Somebody is to [decide about its disks](hosts.md#what-happens-to-a-servers-disks) | the panel **What happens to its disks** |
 | `its data is to be kept` | A decision [keeps its data](hosts.md#keeping-the-data), so the server is for nobody else | the panel **What happens to its disks** |
 | `decided, not free for others` | Somebody decided about its disks, but not that others may use the server | the panel **What happens to its disks** |
+| `ready in the rescue system` | An install: its server [waits in the ISP's rescue system](#a-server-that-waits-in-the-rescue-system) | the panel **Rescue system** |
 
-A host shows one of them, the first in this order that applies. `decide
-about its disks` also stands beside other phases than `Pending`: a host
-can be `Available` though nobody decided about its disks
+A host shows one of them, the first in this order that applies. Where its
+server is ready in the rescue system and one of the three about the disks
+applies, the words say both: `in the rescue system: decide about its
+disks`.
+
+`decide about its disks` and the words about the rescue system also stand
+beside other phases than `Pending`: a host can be `Available` though
+nobody decided about its disks
 ([which](hosts.md#what-happens-to-a-servers-disks)). The other words
-stand beside `Pending` only.
+stand beside `Pending` only. A `Missing` host says nothing of the rescue
+system, as meshi does not look at its server.
 
 ### Search and filters
 
@@ -479,7 +487,9 @@ The bar runs each action on every selected host:
   dialog says so and offers **Force it**; without it, the API refuses
   power actions on those hosts. When somebody left some of the servers
   alone, the dialog says first who, when and why, also before it
-  switches servers on.
+  switches servers on. When some of them wait in the [rescue
+  system](#a-server-that-waits-in-the-rescue-system), it says how many
+  leave it.
 - **Leave alone…** leaves out the hosts that are held already or claimed
   by a cluster, and the dialog says how many. It does not touch a hold
   that is there.
@@ -565,7 +575,7 @@ right ask meshi for an [operation](hosts.md#operations):
 |---|---|---|
 | **Refresh** | when the account's provider can describe servers | no |
 | **Inspect** | when meshi has something to log in with: the account's inspection settings, or [the server's own login](#a-servers-own-login) | no |
-| **Power on** | when the host is not on | no |
+| **Power on** | when the host is not on | no; yes where the server [does not answer in the rescue system](#a-server-that-waits-in-the-rescue-system) |
 | **Power off** | when the host is not off | yes |
 | **Reboot** | always | yes |
 | **⋮ → Leave this server alone…** | with `hosts.update` too, on a host that is not [held](#held-hosts); off on a claimed one | a dialog with an optional reason |
@@ -590,8 +600,13 @@ panel](#the-panels).
   until the name is right.
 - **Acquire through rescue…** acquires the host [through the ISP's
   rescue system](hosts.md#acquiring-through-the-rescue-system): the
-  server restarts into it and back, and whatever runs on it stops. The
-  dialog says so, step by step, also that the account's SSH key is
+  server restarts into it, and whatever runs on it stops. The restart is a
+  hard reset: its system is not asked to shut down, so stop your databases
+  first. Under **Afterwards** you choose what comes then: **Start it from
+  its disks again**, which is chosen as the dialog opens, or **Leave it in
+  the rescue system, ready for an install** ([a server that
+  waits](#a-server-that-waits-in-the-rescue-system)). The dialog says what
+  happens, step by step, also that the account's SSH key is
   registered at the ISP and that a rescue system someone else armed is
   left alone. The item is off, with the reason under it, on a claimed or
   a missing host, when the provider has no rescue system meshi can
@@ -607,6 +622,9 @@ panel](#the-panels).
   say why, and so is the **⋮** menu.
 - On a [held host](#held-hosts) every power action asks, **Power on**
   too, and the dialog says first who left the server alone, when and why.
+- Where the server waits in the [rescue
+  system](#a-server-that-waits-in-the-rescue-system), the dialogs that
+  switch it off or restart it say that it leaves that.
 - The buttons are off while the host's last operation is pending or
   running (`An operation is running on this host`), and the power
   buttons when the account's provider cannot switch power. Hover over
@@ -638,7 +656,8 @@ key, the ways to look at it all the same are below the message:
 - **Enter login…** (with `hosts.update`), for a user and a password or key
   that the server takes ([a server's own login](#a-servers-own-login));
 - **Look through the rescue system…** (with `hosts.operate` and
-  `hosts.update`), the dialog of **Acquire through rescue…**. The server
+  `hosts.update`), the dialog of **Acquire through rescue…**, with the
+  same choice of what comes afterwards. The server
   restarts, and whatever runs on it stops. A server that is in order is
   acquired by it.
 
@@ -720,7 +739,8 @@ shows what happens on its last page:
    down first, and not reset when it hangs; that what the installer says
    it would write is checked too; that the system goes in the old root's
    place, and what stays is mounted where it was; and `Keeping data is
-   no backup.`
+   no backup.` What is different for a server that waits in the rescue
+   system is [below](#a-server-that-waits-in-the-rescue-system).
 
 The last page wants the host's object name typed (`Type
 robot-main-2345678 to confirm`), also for empty disks. Its button says
@@ -801,6 +821,84 @@ and they may be erased**. That answer is off while a decision [keeps the
 server's data](hosts.md#keeping-the-data). **Release** ends the hold.
 Everybody else reads that releasing needs the permission
 `hosts.install`.
+
+### A server that waits in the rescue system
+
+A server can wait in the ISP's rescue system until somebody installs on
+it, with nothing of its own running ([what that
+means](hosts.md#a-server-that-waits-in-the-rescue-system)). To move one
+there, choose **⋮ → Acquire through rescue…** and, under **Afterwards**,
+**Leave it in the rescue system, ready for an install**. The dialog says
+what that means:
+
+- Its own system does not run then.
+- Whoever has the account's key gets in as root; password logins are off.
+- A server at Hetzner Cloud costs the same as a running one.
+
+From then on the host's page has a panel **Rescue system**, below the
+hardware. It says how the server stands:
+
+| Badge | The panel says |
+|---|---|
+| `ready` | since when it is ready for an install, and who asked for it; that whoever has the account's key gets in; and that it starts from its disks after a restart |
+| `does not answer` | what may be the reason, and since when. meshi goes on checking, and says `ready` again once the server answers |
+| `not there` | how it left the rescue system, such as `it restarted: its own system runs again` or `anna reset it: it starts from its disks`, and when; or why it is not ready there; or that nobody knows which system runs, and what to do |
+
+meshi checks every 10 minutes while the server is `ready` or `does not
+answer`. The panel also says when meshi last got in, to about half an
+hour. It says so when meshi does not check: while the account is paused,
+on a `Missing` or an archived host, and once the server is `not there`.
+
+The buttons of the panel:
+
+- **Install OS…** opens the dialog of [installing a
+  system](#installing-a-system). While it is off, the reason stands below
+  the buttons.
+- **Check again** has meshi log in now, as **Inspect** does. A server that
+  is `not there` becomes `ready` when it is there after all, but not in a
+  rescue system that nobody made ready: that takes **Acquire through
+  rescue…**. Where nothing answers, meshi asks the ISP whether the server is
+  on, and the panel says when it is off.
+- **Start from its disks…** resets the server, and its old system starts
+  again. It asks first, and you type the host's object name. It is there
+  as long as a rescue system runs on the server as far as meshi knows, or
+  may run there, also where the panel says `not there`: after the account
+  got another key, or after a move that failed. Where nobody knows which
+  system runs, the dialog says so. A server that was in use before a move
+  that failed does not have it: use **Reset…** there.
+
+**Check again** and **Start from its disks…** need `hosts.operate`, on a
+claimed host the second one `hosts.force` too, and **Install OS…** needs
+`hosts.install` too. Everybody else reads how the server stands. All
+three are off while an operation runs. An archived host has none.
+
+What else is different while a server waits, is in a rescue system that is
+not ready, or may be in one, as nobody knows which system it runs (the
+dialogs say `may be in the rescue system` then):
+
+- **Reboot**, **Reset…**, **Power off** and **Power off (hard)…** take it
+  out of the rescue system, and their dialogs say so. **Power on** asks
+  first where the server does not answer, may be there, or is off as the
+  ISP says: if it is off, it starts from its disks. **Reboot** and **Power
+  off** only ask the system that runs. Until somebody saw what came of it,
+  the panel says to check again. After a restart do that 5 minutes later: the
+  rescue system may still answer before. The rest of this list does not hold
+  any more then: you asked for the server's own system.
+- **Acquire through rescue…** moves it into a fresh rescue system, and
+  then back to its disks or not, as you choose. If that fails, or somebody
+  cancels it, meshi does not start the server from its disks.
+- An install that erases starts no old system when it stops before it
+  wrote: its dialogs say that the server stays in the rescue system. For a
+  decision that [keeps the data](hosts.md#keeping-the-data) the last page
+  says to start the server from its disks first, and its button is off. On a
+  server that only may be there the button works: the install asks the
+  server, and ends before anything restarts if a rescue system runs.
+- **Archive…**, **Delete from inventory** and the deletion of its account
+  leave the server where it is, and nobody looks at it any more. Each says
+  so before you confirm. **Archive…** and the deletion of the account also
+  say which key still gets in.
+- **Set login…** warns that the host key that the server shows now is the
+  rescue system's. Enter the login once its own system runs again.
 
 ### A server's own login
 
@@ -906,7 +1004,12 @@ neither button.
   panel says `Benihime is logged in over SSH, reads the hardware, checks
   the disks and looks at what is on them. This takes up to four
   minutes.`; for one through the rescue system it says that the server
-  restarts into it and back, and that this takes several minutes.
+  restarts into it, that it then starts from its disks or stays there, as
+  it was asked for, and that this takes several minutes.
+- **Rescue system**, on a host whose server was left in the ISP's rescue
+  system: [whether it still waits
+  there](#a-server-that-waits-in-the-rescue-system), and what you can do
+  with it.
 - **Disks of** the host's title:
   [what is on the server's disks](hosts.md#what-is-on-the-disks), as the
   last look saw it, with when that was and whether the server was
@@ -1052,7 +1155,10 @@ neither button.
   its phase changes, when it went missing and was listed again, the
   operations people asked for (who, and how they ended, a failure in
   red with its message), the systems installed (`Installed, asked by
-  user:anna`), and when it was archived and restored. Ten show; **Show all**
+  user:anna`), when its server came to wait in the rescue system and when
+  it left that (`In the rescue system, asked by user:anna`, `Left the
+  rescue system`, and how), and when it was archived and restored. Ten
+  show; **Show all**
   shows up to 100.
 - **Archive**: **Archive…** asks for an optional reason (at most 1024
   characters) and archives the host
@@ -1060,7 +1166,8 @@ neither button.
   lists the server and does not say it is cancelled, the dialog warns
   that the ISP may still bill it. For a host with a [login of its
   own](#a-servers-own-login) it says that the login is deleted, and that
-  a restored host needs it again. Off for a claimed host, for a held one
+  a restored host needs it again. Of a server that waits in the rescue
+  system it says that it stays there. Off for a claimed host, for a held one
   (the panel says who holds it; release it first) and while an operation
   is pending or running.
 
@@ -1071,7 +1178,8 @@ neither button.
   still lists it, the next sync brings the host back as `Pending`,
   without your labels and description. For a server that [was there
   before](#servers-that-were-there-before) the panel says that meshi
-  forgets that too, and may log in to the new host by itself. A claimed
+  forgets that too, and may log in to the new host by itself. Of a server
+  that waits in the rescue system it says that it stays there. A claimed
   host and a held one
   cannot be deleted, and neither can a host while an operation of
   several steps runs on it: the button is off and says why (cancel the
@@ -1194,7 +1302,9 @@ permission in the account's namespace:
   with it, and so do the Secrets meshi made for it; the servers at the
   provider are not touched. Its archived hosts stay in the archive, and
   the dialog says how many. Keys that meshi registered at the ISP stay
-  there, and the dialog names them. While one of its hosts is claimed by
+  there, and the dialog names them. It also names the servers that [wait in
+  the rescue system](#a-server-that-waits-in-the-rescue-system): they stay
+  there, and still let in the key that they were given. While one of its hosts is claimed by
   a cluster or held, or one of its hosts (archived ones too) has an
   operation of several steps under way, the API refuses, and the dialog
   shows the refusal with the host.

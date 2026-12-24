@@ -47,6 +47,10 @@ export const SHOP_DB = {
   password: 'Cobalt-orchard-2026',
 };
 
+// The server of the account rescue-demo (hack/devserver/rescue.go), which
+// restarts, and starts the ISP's rescue system.
+export const SPARE = { namespace: 'default', name: 'rescue-demo-2345721', title: 'rack-spare-01' };
+
 // The sign-in suites (E2E_SUITE=auth, the auth-*.spec.ts files) run
 // against dev servers of their own:
 //

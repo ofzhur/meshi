@@ -379,12 +379,16 @@ type Target struct {
 	// well, the key is tried first, then the password: by password
 	// login, then keyboard-interactive, answering the password to the
 	// server's prompts. It is sent only to a server whose host key is
-	// KnownHostKey, unless PasswordToNewHostKey is set.
+	// KnownHostKey, unless PasswordToNewHostKey is set, and PasswordHeld not.
 	Password string
 	// PasswordToNewHostKey lets the password go to a server when
 	// KnownHostKey is empty: to the host key it presents first, which
 	// someone between meshi and the server could present as well.
 	PasswordToNewHostKey bool
+	// PasswordHeld says why the password goes to a KnownHostKey only, whatever
+	// PasswordToNewHostKey allows, and what to do about it: it goes into the
+	// errors in place of a word about that setting. Empty: the setting decides.
+	PasswordHeld string
 	// OtherPasswords are passwords that the server may know and that this
 	// login does not send, such as the account's where the host has a login
 	// of its own; "" is none. Nothing Run returns holds one of them, and its
@@ -414,7 +418,7 @@ type Target struct {
 
 // sendsPassword says whether the target's password may go to the server.
 func (t *Target) sendsPassword() bool {
-	return t.Password != "" && (t.KnownHostKey != "" || t.PasswordToNewHostKey)
+	return t.Password != "" && (t.KnownHostKey != "" || t.PasswordToNewHostKey && t.PasswordHeld == "")
 }
 
 // passwords are those that the server may know: the target's, sent or not,
@@ -570,6 +574,9 @@ func run(whole context.Context, t Target) (*Result, error) {
 	if t.Signer == nil && !t.sendsPassword() {
 		// Nothing to try but a password that must not go out: no
 		// connection at all, so no host key is seen or recorded.
+		if t.PasswordHeld != "" {
+			return nil, fmt.Errorf("inspecting %s: %w, and meshi has recorded none for this server: %s", addr, ErrPasswordNeedsHostKey, t.PasswordHeld)
+		}
 		return nil, fmt.Errorf("inspecting %s: %w, and meshi has recorded none for this server: set spec.inspection.passwordToNewHostKey on the account to send the password to the key the server presents first (someone between meshi and the server at that moment gets the password), or give the account a key",
 			addr, ErrPasswordNeedsHostKey)
 	}
@@ -983,8 +990,12 @@ func (l *logins) refusal(err error) string {
 	if t.Password != "" && !l.passwordSent {
 		switch {
 		case !t.sendsPassword():
+			why := "spec.inspection.passwordToNewHostKey sends it to the key the server presents first"
+			if t.PasswordHeld != "" {
+				why = t.PasswordHeld
+			}
 			notes = append(notes, "the password was not sent: "+ErrPasswordNeedsHostKey.Error()+
-				", and meshi has recorded none for this server (spec.inspection.passwordToNewHostKey sends it to the key the server presents first)")
+				", and meshi has recorded none for this server ("+why+")")
 		case !takes(methodPassword, methodKeyboardInteractive):
 			notes = append(notes, "it takes no password logins")
 		}

@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { HOST_PHASES, type DisksFree, type DisksSummary, type Host, type HostAcquisition } from '../api/types';
-import { hosts, NO_DECISION } from '../test/fixtures';
+import { hosts, NO_DECISION, rescue } from '../test/fixtures';
 import { beforeStep, phaseWords } from './phaseWords';
 
 const catalog = hosts()[0]!.hardware!;
@@ -115,6 +115,51 @@ describe('the words beside the phase', () => {
     expect(text({ phase: 'Available', disks: disks('Undecided', { gate: false }) })).toBe('decide about its disks');
     // As the API says it: nobody decides about a server that is claimed or left alone.
     expect(text({ phase: 'Claimed', disks: disks('Undecided', { waits: false }) })).toBeNull();
+  });
+});
+
+describe('the words beside the phase of a server that waits in the rescue system', () => {
+  const ready = rescue();
+  const silent = rescue({ state: 'NoAnswer', message: 'nothing answers there' });
+
+  it('say that it is ready there, also beside other phases, and lead to its panel', () => {
+    expect(phaseWords(host({ phase: 'Available', rescue: ready }))).toEqual({
+      text: 'ready in the rescue system',
+      tone: 'info',
+      why: 'ready in the rescue system',
+      place: 'rescue-system',
+    });
+    for (const phase of ['Pending', 'Available', 'Maintenance', 'Held', 'Claimed'] as const) {
+      expect(text({ phase, rescue: ready })).toBe('ready in the rescue system');
+    }
+    // meshi does not look at these: what it knew says nothing of now.
+    for (const phase of ['Missing', 'Archived'] as const) {
+      expect(text({ phase, rescue: ready })).toBeNull();
+      expect(text({ phase, rescue: silent })).toBeNull();
+    }
+  });
+
+  it('say first what a person is to do, and before the disks that it does not answer', () => {
+    const undecided = disks('Undecided', { gate: false });
+    expect(phaseWords(host({ phase: 'Available', rescue: ready, disks: undecided }))).toMatchObject({
+      text: 'in the rescue system: decide about its disks',
+      tone: 'warning',
+      place: 'disks-decision',
+    });
+    expect(text({ phase: 'Pending', rescue: ready, disks: disks('Decided') })).toBe('in the rescue system: decided, not free for others');
+    expect(phaseWords(host({ phase: 'Available', rescue: silent, disks: undecided }))).toEqual({
+      text: 'does not answer in the rescue system',
+      tone: 'warning',
+      why: 'nothing answers there',
+      place: 'rescue-system',
+    });
+    expect(text({ acquisition: acquisition('ruledOut'), rescue: silent })).toBe('ruled out');
+    expect(text({ acquisition: acquisition('waiting', 'Before'), rescue: silent })).toBe('look at it first');
+  });
+
+  it('are gone once it left the rescue system', () => {
+    expect(text({ phase: 'Available', rescue: rescue({ state: 'NotThere', message: 'anna reset it' }) })).toBeNull();
+    expect(text({ phase: 'Available', rescue: rescue({ state: 'Moving' }) })).toBeNull();
   });
 });
 

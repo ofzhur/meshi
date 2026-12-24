@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest';
-import { hold, hosts } from '../test/fixtures';
+import { hold, hosts, rescue } from '../test/fixtures';
 import { afterRelease, checkHoldNote, heldRefusal, heldText, holdDay, holderText, holdLine, releasedHold } from './hold';
 
 const NOW = Date.parse('2026-12-20T09:00:00Z');
@@ -75,6 +75,11 @@ describe('the phase after a release', () => {
       phase: 'Pending',
       why: 'looked at: take it or leave it alone',
     });
+    // That its server waits in the rescue system keeps no host Pending.
+    for (const state of ['Ready', 'NoAnswer']) {
+      const waiting = { ...hosts()[0]!, rescue: rescue({ state }) };
+      expect(afterRelease(waiting)).toEqual({ phase: 'Available', why: '' });
+    }
     expect(afterRelease({ ...host, phase: 'Missing', maintenance: true }).phase).toBe('Missing');
     expect(afterRelease({ ...host, removedAt: '2026-12-18T09:00:00Z' }).phase).toBe('Missing');
   });

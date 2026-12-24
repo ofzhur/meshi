@@ -8,7 +8,7 @@ import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import { qk } from '../../api/keys';
 import { newHostKeyLabel } from '../../lib/rescue';
-import { FAKE_KEYS, fakeSSH, ONE_STEP } from '../../test/fixtures';
+import { FAKE_KEYS, fakeSSH, ONE_STEP, rescue } from '../../test/fixtures';
 import { createMockState, mutations, oneNamespaceState, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { TOTP_CODE } from '../../test/mockAuth';
 import { renderApp } from '../../test/render';
@@ -810,6 +810,49 @@ describe('accounts page', () => {
     expect(within(screen.getByRole('dialog', { name: 'Delete account cloud-main?' })).getByTestId('archived-stay')).toHaveTextContent(
       'Archived hosts would stay in the archive.',
     );
+  });
+
+  it('names the servers that stay in the rescue system, also those of archived hosts', async () => {
+    const state = createMockState();
+    const host = (name: string) => state.hosts.find((h) => h.name === name)!;
+    host('robot-main-2345678').rescue = rescue();
+    const { user, queryClient } = await openAccounts({ state });
+    await user.click(within(card('robot-main')).getByRole('button', { name: 'Delete' }));
+    const waits = within(screen.getByRole('dialog', { name: 'Delete account robot-main?' })).findByTestId('servers-wait');
+    expect(await waits).toHaveTextContent(
+      "worker-07 stays in the rescue system, where the account's key lets in as root. Start it from its disks first if its old system is to run.",
+    );
+    // Archived in the rescue system, and one that left it.
+    host('robot-main-2345601').rescue = rescue({ state: 'NoAnswer' });
+    host('robot-main-2345679').rescue = rescue({ state: 'NotThere' });
+    await queryClient.invalidateQueries();
+    await waitFor(() =>
+      expect(screen.getByTestId('servers-wait')).toHaveTextContent(
+        /^2 servers stay in the rescue system, where the account's key lets in as root: worker-07, legacy-01\. Start them from their disks first/,
+      ),
+    );
+    // One that is not ready there is in it all the same, and may let in a key that the account does not have any more.
+    host('robot-main-2345679').rescue = rescue({ state: 'NotThere', runs: 'Rescue' });
+    await queryClient.invalidateQueries();
+    await waitFor(() =>
+      expect(screen.getByTestId('servers-wait')).toHaveTextContent(
+        /^3 servers stay in the rescue system, where the account's key, or the one it had before, lets in as root: /,
+      ),
+    );
+    expect(screen.queryByTestId('servers-may-wait')).not.toBeInTheDocument();
+    // One of which nobody knows which system it runs, and one that somebody asked to start from its disks.
+    host('robot-main-2345679').rescue = rescue({ state: 'NotThere', runs: 'Unknown' });
+    host('robot-main-2345601').rescue = rescue({ state: 'NotThere', runs: 'Leaving' });
+    await queryClient.invalidateQueries();
+    await waitFor(() =>
+      expect(screen.getByTestId('servers-may-wait')).toHaveTextContent(
+        /^\S+ may be in the rescue system, where the account's key, or the one it had before, lets in as root\. Start it from its disks first if its old system is to run\.$/,
+      ),
+    );
+    expect(screen.getByTestId('servers-wait')).toHaveTextContent(/^worker-07 stays in the rescue system, where the account's key lets in as root\./);
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await user.click(within(card('cloud-main')).getByRole('button', { name: 'Delete' }));
+    expect(screen.queryByTestId('servers-wait')).not.toBeInTheDocument();
   });
 
   it('keeps the archived hosts of a deleted account', async () => {

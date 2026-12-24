@@ -21,7 +21,7 @@ import (
 // TestObjectVersion fails when they change, and says what to do.
 const (
 	objectVersion = 1
-	crdHash       = "4892cc15e83e647036a640c34d790326f98ebb118f6127cc7d8c342cfd398464"
+	crdHash       = "b170b9f7da0261e28077b340a1ee986d33ef211cf86ace1c201d2df72d9ad07a"
 )
 
 // migration changes the tables from one version to the next.

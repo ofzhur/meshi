@@ -1029,6 +1029,12 @@ must have inspection on (`422` otherwise).
   under way on robot-main-2345678; wait for it or cancel it`). The rescue
   system is armed with the key, and no other gets in; an install gives
   the new system's administrator its public half.
+- A server that [waits in the rescue
+  system](hosts.md#a-server-that-waits-in-the-rescue-system) keeps the old
+  key: whoever has that one can log in there as `root` until the server
+  restarts, and meshi cannot. The host says so (`the account has another
+  key now`). Move the server there again, which gives it the new key, or
+  start it from its disks.
 - meshi logs in to a server it installed with the account's key only, as
   the profile's administrator. After a new key, put its public half on
   such servers yourself: meshi does not.

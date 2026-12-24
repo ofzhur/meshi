@@ -7,16 +7,16 @@
 # with PART have go test call it (-exec) with each package's test program and
 # the program's flags.
 #
-#   make test-sqlite PART=2/4      # the second of four parts
+#   make test-sqlite PART=2/5      # the second of five parts
 #
 # The parts take the tests by turns, in the order in which the program lists
-# them: part 2 of 4 runs the 2nd, the 6th, the 10th and so on. So a new test
-# is in a part by itself, and the four parts together are every test once.
+# them: part 2 of 5 runs the 2nd, the 7th, the 12th and so on. So a new test
+# is in a part by itself, and the five parts together are every test once.
 
 set -euo pipefail
 
 if ! [[ $1 =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || ((BASH_REMATCH[1] > BASH_REMATCH[2])); then
-  echo "PART=$1: want which part of how many, as in PART=2/4" >&2
+  echo "PART=$1: want which part of how many, as in PART=2/5" >&2
   exit 2
 fi
 part=${BASH_REMATCH[1]} parts=${BASH_REMATCH[2]}

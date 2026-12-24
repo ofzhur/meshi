@@ -291,7 +291,7 @@ func changedText(diffs []string) string {
 // is restarted, and compares them with the decision: what nobody agreed to
 // lose ends the install, and the server is not restarted. A server that is
 // off, lets nobody in, or not as root goes on: the look in ump's rescue
-// system counts.
+// system counts. One that waits in the rescue system is looked at there.
 func lookBefore(ctx context.Context, s *stepRun) stepOutcome {
 	run, out, ok := beginInstall(ctx, s, true)
 	if !ok {
@@ -311,15 +311,25 @@ func lookBefore(ctx context.Context, s *stepRun) stepOutcome {
 	if rec.Power == v1alpha1.PowerOff {
 		return next("the server is off: its disks are looked at in the rescue system")
 	}
-	target, err := r.loginTarget(ctx, s.host, s.account, inspect.ModeInspect)
-	if err != nil {
-		return next("no look before the restart: the disks are looked at in the rescue system")
+	var res *inspect.Result
+	if rec.Waited != nil {
+		there := r.lookWaiting(ctx, s.host, s.account)
+		defer there.close()
+		if there.found != foundThere {
+			return next("the rescue system that the server waits in did not let meshi in: the disks are looked at after the restart")
+		}
+		res = &inspect.Result{Disks: r.surveyInRescue(ctx, s.host, s.account, there.conn, false)}
+	} else {
+		target, err := r.loginTarget(ctx, s.host, s.account, inspect.ModeInspect)
+		if err != nil {
+			return next("no look before the restart: the disks are looked at in the rescue system")
+		}
+		if res, err = r.Options.Inspect(ctx, target); err != nil {
+			logf.FromContext(ctx).Info("no look at the disks before the restart", "loginRefused", errors.Is(err, inspect.ErrLoginRefused))
+			return next("the running system did not let meshi in: the disks are looked at in the rescue system")
+		}
 	}
-	res, err := r.Options.Inspect(ctx, target)
 	switch {
-	case err != nil:
-		logf.FromContext(ctx).Info("no look at the disks before the restart", "loginRefused", errors.Is(err, inspect.ErrLoginRefused))
-		return next("the running system did not let meshi in: the disks are looked at in the rescue system")
 	case res.Disks == nil || res.Disks.Survey == nil:
 		why := "the look failed"
 		if res.Disks != nil {
@@ -396,11 +406,12 @@ func checkDisks(ctx context.Context, s *stepRun) stepOutcome {
 // unwrittenEnd says where the cleanup of an install that wrote nothing
 // leaves the server: as it was before the install, on or off; in ump's
 // rescue system where an earlier install may have half-written its disks,
-// which nothing starts. One that was off, and whose data is to stay, is left
-// on where its system runs by then (switchOffKept).
+// which nothing starts, and where it waited in the rescue system before. One
+// that was off, and whose data is to stay, is left on where its system runs by
+// then (switchOffKept).
 func unwrittenEnd(h *v1alpha1.MeshiHost, rec *installRecord) string {
 	switch {
-	case rec.Earlier:
+	case rec.Earlier, rec.Waited != nil:
 		return v1alpha1.Title(h) + " stays in ump's rescue system"
 	case rec.Power == v1alpha1.PowerOff && rec.keeps():
 		return v1alpha1.Title(h) + " was off before, and is switched off again unless its system runs by then"

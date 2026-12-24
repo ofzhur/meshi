@@ -22,6 +22,7 @@ import { holderText } from '../../lib/hold';
 import { hostTitle } from '../../lib/host';
 import { changedMeanwhile, checkHostname, defaultHostname, goneSummary, installLabel, staysNames, systemTitle, writtenBefore } from '../../lib/install';
 import { showsStaying } from '../../lib/keep';
+import { rescueUnknown, stillInRescue } from '../../lib/waiting';
 import { DecideForInstall, DecisionColumns, type InstallStep } from './DisksDecision';
 
 type Page = 'disks' | 'system' | 'confirm';
@@ -470,8 +471,16 @@ function ConfirmPage({
   const id = useId();
   const changed = changedMeanwhile(answer, chosen);
   const keeps = chosen?.way === 'keep';
-  const ok = typed === host.name && !changed;
-  // after an install that wrote, a check that stops this one brings no old system back
+  const inRescue = stillInRescue(host);
+  // it reads the old system while that runs, and shuts it down
+  const runsNothing = keeps && inRescue;
+  // nobody knows whether it is in the rescue system: an install that keeps the
+  // data asks the server first, and goes on with the system on its disks only
+  const unknown = rescueUnknown(host);
+  const stays = inRescue || (unknown && !keeps);
+  const ok = typed === host.name && !changed && !runsNothing;
+  // after an install that wrote, a check that stops this one brings no old system back;
+  // nor does it on a server that is in the rescue system, or may be
   const before = writtenBefore(host, '', answer?.written);
   return (
     <form
@@ -490,7 +499,7 @@ function ConfirmPage({
           {keeps ? (
             <KeepShutdown before={before} />
           ) : (
-            <li>The server restarts into a rescue system. What runs on it stops.</li>
+            <li>{inRescue ? 'The server restarts into a fresh rescue system.' : 'The server restarts into a rescue system. What runs on it stops.'}</li>
           )}
           <li>
             {chosen?.allow === 'anything'
@@ -498,8 +507,8 @@ function ConfirmPage({
               : before
                 ? 'There it is checked once more. An earlier install wrote to the disks already: if anything else would be lost, nothing more is written, and the server stays in the rescue system.'
                 : chosen
-                  ? `There it is checked once more${keeps ? ', and so is what the installer says it would write' : ''}. If anything else would be lost, nothing is written and the old system starts again.`
-                  : 'There it is checked once more. If its disks are not empty after all, nothing is written and the server starts as before.'}
+                  ? `There it is checked once more${keeps ? ', and so is what the installer says it would write' : ''}. If anything else would be lost, nothing is written and ${stays ? 'the server stays in the rescue system' : 'the old system starts again'}.`
+                  : `There it is checked once more. If its disks are not empty after all, nothing is written and the server ${stays ? 'stays in the rescue system' : 'starts as before'}.`}
           </li>
           <li>
             <bdi>{system}</bdi> is installed{keeps && (chosen.keepRoot ? " beside the old system's files" : " in the old root's place")}, and the server starts it.
@@ -513,9 +522,29 @@ function ConfirmPage({
             Stop your databases first: the shutdown ends them, ready or not. Keeping data is no backup.
           </p>
         ) : (
-          chosen && <p className="font-medium">Stop your databases first: the restart ends them, ready or not.</p>
+          chosen && !inRescue && <p className="font-medium">Stop your databases first: the restart ends them, ready or not.</p>
         )}
       </div>
+      {unknown && (
+        <p className="font-medium" data-testid="install-may-wait">
+          {keeps
+            ? 'The server may be in the rescue system. If it is, the install ends before anything restarts: start the server from its disks then.'
+            : 'The server may be in the rescue system. If the install fails, or somebody cancels it, meshi does not start the server from its disks.'}
+        </p>
+      )}
+      {runsNothing && (
+        <p
+          role="alert"
+          className="flex items-start gap-2 rounded-md bg-amber-50 px-3 py-2 text-amber-900 dark:bg-amber-500/10 dark:text-amber-200"
+          data-testid="install-waits"
+        >
+          <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+          <span>
+            The server is in the rescue system, and an install that keeps the data starts from the system on its disks: start it from its
+            disks first.
+          </span>
+        </p>
+      )}
       {changed && (
         <div role="alert" className="rounded-md bg-amber-50 px-3 py-2 text-amber-900 dark:bg-amber-500/10 dark:text-amber-200" data-testid="install-changed">
           <p className="flex items-start gap-2">

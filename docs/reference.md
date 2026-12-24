@@ -455,6 +455,7 @@ rest is the operators' and, in step 2, the provisioning controller's.
 | `lastOperation` | [OperationStatus](#operationstatus) | The last operation asked of the host and how it went. |
 | `inspection` | [InspectionStatus](#inspectionstatus) | The state of the SSH inspection; unset before the first one. |
 | `acquisition` | [HostAcquisition](#hostacquisition) | The record of the host's acquisitions. The condition `Acquired` says what holds now. |
+| `waiting` | [HostWaiting](#hostwaiting) | Whether the server waits in the ISP's rescue system, or how it left it; absent while nobody ever left it there. Only the host controller writes it. |
 | `installs` | list of [HostInstall](#hostinstall) | The installs of an operating system on the server, oldest first: at most 10; the oldest go first. An install gets its entry, `Running`, right before its installer starts; one that ends before has none. Only the host controller writes it. |
 | `conditions` | list of [Condition](#conditions) | `Listed`, `Described`, `Inspected`, `Acquired`, `DisksFree`; one per type. |
 | `history` | list of [HistoryEntry](#historyentry) | The host's life, oldest first: at most 100 entries; the oldest go first. Only meshi's controllers write it. |
@@ -626,9 +627,9 @@ run of them keeps its first entry, even when the message changes;
 | `phase` | string | The phase after it: `Phase`, `Listed` and `Restored` entries. |
 | `action` | string | The operation's action: `Operation` entries. At most 32 characters. |
 | `state` | string | How the operation ended, `Succeeded` or `Failed`: `Operation` entries. At most 32 characters. |
-| `operationID` | string | The operation request's ID: `Operation` and `Installed` entries. At most 64 characters. |
+| `operationID` | string | The operation request's ID: `Operation`, `Installed`, `InRescue` and `LeftRescue` entries. At most 64 characters. |
 | `by` | string | Who asked for the operation, or who archived the host. At most 256 characters. |
-| `message` | string | The operation's message (its first 512 bytes), the reason the host was archived, or what an install installed. At most 1024 characters. |
+| `message` | string | The operation's message (its first 512 bytes), the reason the host was archived, what an install installed, or what holds of a server that waited in the rescue system. At most 1024 characters. |
 
 | Type | Written by | When |
 |---|---|---|
@@ -644,6 +645,8 @@ run of them keeps its first entry, even when the message changes;
 | `DisksRunOut` | the host controller | the decision became older than 30 days |
 | `DisksDecisionRemoved` | the host controller | the decision was taken back, or a release with `disks` `ask` took it away |
 | `Installed` | the host controller | an install went through; `by` is who asked, `message` the system, the hostname, the profile and the new system's host key (`Debian GNU/Linux 13 as web-01.example.com, profile published/debian-13; host key SHA256:…`) |
+| `InRescue` | the host controller | the server waits in the ISP's rescue system: an `acquire-rescue` left it there (`by` is who asked, `ready in the rescue system`), it answers nothing any more, or it answers again or was found there (without `by`). The same one is not added twice within a day |
+| `LeftRescue` | the host controller | the server waits there no more: `by` is who took it out, empty where a check found another system there; `message` is that of [`status.waiting`](#hostwaiting) at that moment |
 
 "Either" is whichever controller writes the host's status first after
 the change.
@@ -801,7 +804,8 @@ A DetailField:
 
 `acquire-rescue` and `install` are the actions of several steps.
 `acquire-rescue` has `check`, `enter-rescue`, `collect`, `leave-rescue`
-and `boot-back`, with the cleanup steps `leave-rescue` and `boot-back`
+and, as its parameter `then` says, `stay` or `boot-back`, with the
+cleanup steps `leave-rescue` and `boot-back`
 ([hosts](hosts.md#acquiring-through-the-rescue-system)). `install` has
 `hold`, `check`, `look`, `enter-provider-rescue`, `load-image`,
 `wait-image`, `check-disks`, `take-decision`, `run-installer`,
@@ -846,7 +850,7 @@ what to do.
 | `result` | string | `Acquired`, `RuledOut` or `Failed` | How the last acquisition that ended went. |
 | `message` | string | at most 1024 characters | Why. |
 | `operationID` | string | at most 64 characters | The ID of its operation request. |
-| `via` | string | `running` or `rescue` | Where it read the hardware, or was to: in the system the server runs (`acquire`) or in the ISP's rescue system (`acquire-rescue`). |
+| `via` | string | `running` or `rescue` | Where it read the hardware, or was to: in the system the server runs (`acquire`) or in the ISP's rescue system (`acquire-rescue`, or `acquire` while the server [waits there](hosts.md#a-server-that-waits-in-the-rescue-system)). |
 | `by` | string | at most 256 characters | Who asked for it; `meshi` for meshi's own. |
 | `at` | time | | When it ended. |
 | `checks` | list of [AcquisitionCheck](#acquisitioncheck) | at most 32, one per name | The checks of the last acquisition that logged in. |
@@ -862,6 +866,28 @@ what to do.
 | `name` | string | required; a lower-case letter, then letters and digits, at most 32 characters | What was checked: `diskHealth`, `diskCount` or `memory`. Later releases may add checks. |
 | `result` | string | required; `passed`, `failed` or `notChecked` | `notChecked` when the server or the provider did not say enough. A host is ruled out only by a check that failed. |
 | `message` | string | at most 1024 characters | What was found and what was expected: `the server has 1 disk, the provider names 2`. |
+
+### HostWaiting
+
+`status.waiting`: whether the server waits in the ISP's rescue system,
+where an `acquire-rescue` with `then=wait` left it
+([hosts](hosts.md#a-server-that-waits-in-the-rescue-system)). It stays
+after the server left, and says how it did. The phase does not depend on
+it. Do not write it: `address` and `hostKey` say where meshi logs in with
+the account's key.
+
+| Field | Type | Validation | Description |
+|---|---|---|---|
+| `state` | string | required; a capital letter, then letters, at most 32 characters | `Ready`: the rescue system that the server was left in let meshi in when it was last asked. `NoAnswer`: it waited there and answers nothing now; meshi asks on. `NotThere`: it left it, or is not ready there; only a person ends this state. Later releases may add states. |
+| `since` | time | required | Since when the state holds. |
+| `message` | string | at most 512 characters | What holds, in a sentence without its full stop. |
+| `by` | string | at most 256 characters | Who moved the server there, or took it out: the principal's name, as in `status.lastOperation`. Empty where nobody asked for it. |
+| `operationID` | string | at most 64 characters | The ID of the operation request that did. |
+| `runs` | string | a capital letter, then letters, at most 32 characters | Of a server that is `NotThere`: whether it may run a rescue system all the same. `Rescue`: one runs there, as far as meshi knows, either the one that it waited in, which does not let meshi in any more, or one that an operation left it in and that nobody made ready. `Unknown`: nobody knows which system runs, and nobody asked for the server's own one; a cleanup does not start it from its disks. `Leaving`: nobody has seen which system runs, but the server is in use, as somebody asked that it start from its disks, or an operation failed on one that had left the rescue system; a cleanup starts it from its disks. Absent: another system runs, or the server is off, as `message` says. Later releases may add values. |
+| `address` | string | at most 64 characters | The IPv4 address at which that rescue system answers, on port 22. |
+| `hostKey` | string | at most 1024 characters, without control characters | The public SSH host key of that rescue system, as a line of `known_hosts` has it, without the address. A rescue system makes a new one at each start: a server that shows this one was not restarted since. |
+| `key` | string | at most 64 characters | The SHA256 fingerprint of the account's key that it lets in as `root`. |
+| `readyAt` | time | | When it last let meshi in, to about half an hour: meshi asks every 10 minutes and writes it down less often. Absent for a rescue system that nobody made ready. |
 
 ### MeshiHost conditions
 
@@ -1766,7 +1792,7 @@ request in JSON:
 | `requestedBy` | string | | Who asked. |
 | `requestedAt` | time | RFC 3339 when given | When. |
 | `force` | boolean | | Lets a power action through on a `Claimed` host. |
-| `params` | map of strings | at most 16; names of a lower-case letter, then letters and digits, at most 32 characters; values of at most 256 bytes of text without control characters; only those the action takes | The action's parameters. `set-rdns` takes `ip`, one of the host's public addresses, and `name`, a fully qualified host name (one trailing dot is dropped), or `""` to remove the entry; both are required. `accept` takes `note`, required: why the host is taken as it is, 1 to 256 bytes, spaces around it dropped. `hold` takes the same `note`, why the server is left alone, and it may be left out. `release` takes `disks`, what happens to the decision about the disks: `ask` (the default) takes it back, `free` writes one that frees them for others. `inspect` takes `folders`, `"true"`, which measures the largest folders on each system's root and needs `hosts.install` in the API. `install` takes `profile`, required, the name of an OS profile (a DNS subdomain name); `profileSource`, `published` (the default) or `own`, a `MeshiOSProfile` in the host's namespace; `hostname`, required, the new system's (lower-case letters, digits and hyphens, labels of at most 63 characters joined by dots, at most 253 in all); and `decision`, the hash of the decision about the disks that the person saw (64 lower-case hexadecimal digits), left out only for a server whose disks look empty and that nobody decided about. No other action takes any. Never a secret: anyone who reads the host reads them, and the API records them in its audit log and log. A meshi older than this field ignores it. |
+| `params` | map of strings | at most 16; names of a lower-case letter, then letters and digits, at most 32 characters; values of at most 256 bytes of text without control characters; only those the action takes | The action's parameters. `set-rdns` takes `ip`, one of the host's public addresses, and `name`, a fully qualified host name (one trailing dot is dropped), or `""` to remove the entry; both are required. `accept` takes `note`, required: why the host is taken as it is, 1 to 256 bytes, spaces around it dropped. `hold` takes the same `note`, why the server is left alone, and it may be left out. `release` takes `disks`, what happens to the decision about the disks: `ask` (the default) takes it back, `free` writes one that frees them for others. `inspect` takes `folders`, `"true"`, which measures the largest folders on each system's root and needs `hosts.install` in the API. `acquire-rescue` takes `then`: `back` (the default) starts the server from its disks at the end, `wait` leaves it in the rescue system. `install` takes `profile`, required, the name of an OS profile (a DNS subdomain name); `profileSource`, `published` (the default) or `own`, a `MeshiOSProfile` in the host's namespace; `hostname`, required, the new system's (lower-case letters, digits and hyphens, labels of at most 63 characters joined by dots, at most 253 in all); and `decision`, the hash of the decision about the disks that the person saw (64 lower-case hexadecimal digits), left out only for a server whose disks look empty and that nobody decided about. No other action takes any. Never a secret: anyone who reads the host reads them, and the API records them in its audit log and log. A meshi older than this field ignores it. |
 
 The actions, what each needs and whether it runs again after an
 interruption:
@@ -1776,7 +1802,7 @@ interruption:
 | `refresh` | `hosts.operate` | `describe` | | yes |
 | `inspect` | `hosts.operate`; with `folders`, `hosts.install` too | | `folders`, optional | yes |
 | `acquire` | `hosts.operate` | | | yes |
-| `acquire-rescue` | `hosts.operate` and `hosts.update` | `rescue` and `power` | | at the step it was at |
+| `acquire-rescue` | `hosts.operate` and `hosts.update` | `rescue` and `power` | `then`, optional | at the step it was at |
 | `accept` | `hosts.operate` and `hosts.update` | | `note` | yes |
 | `power-on`, `power-off`, `power-off-hard` | `hosts.operate` | `power` | | yes |
 | `reboot`, `reset` | `hosts.operate` | `power` | | no |
@@ -1804,7 +1830,8 @@ whether a host can be left alone, the capabilities, and for an
 alone, whatever `force` says, that the account has an SSH key (on
 Hetzner Cloud also `passwordToNewHostKey`), and that the host has an
 IPv4 address. For an `install` it checks the same, the profile, the
-decision about the disks against the request's `decision`, and the disks
+decision about the disks against the request's `decision`, that a server
+whose data is to stay does not wait in the rescue system, and the disks
 against the decision twice, the second time right before the first
 write; none of that can be skipped. The one exception: while the
 decision is marked as used by an install that ended, the disks that the
@@ -1954,6 +1981,8 @@ its objects. The sync worker reports as
 | `MeshiHost` | `OperationWaiting` | Normal | an operation request waits: for its paused account, or 5 minutes after a rate limit |
 | `MeshiHost` | `OperationSucceeded` | Normal | an operation went through |
 | `MeshiHost` | `OperationFailed` | Warning | an operation failed, was refused, withdrawn (`cancelled`) or interrupted; an operation asked of an archived host fails with `the host is archived` |
+| `MeshiHost` | `InRescue` | Normal, Warning | the server waits in the ISP's rescue system: it was left there, or answers there again, or was found there; as a warning, it does not answer any more |
+| `MeshiHost` | `LeftRescue` | Normal, Warning | the server waits there no more: somebody took it out; as a warning, a check found that it left it |
 
 `Archived` and `Restored` come from whichever of the two writes the
 host's new phase first. `kubectl describe` shows an object's events.
@@ -2388,7 +2417,7 @@ commands have no address as `source` and no `requestID`.
 | `disks.decided` | a person saved a decision about a server's disks through the API, or a release with `disks=free` wrote one (the actor `meshi:host-controller`, with `operationID` and `requestedBy` in `details`); `details` has `way`, `allow`, `source`, `free`, `hash`, how many things are lost (`lost`), how much they hold (`lostUsed`, bytes) and up to 20 of their names (`lostNames`, then `and 14 more`); never a folder's name, never the note |
 | `disks.decision-removed` | a person took a decision back through the API, or a release with `disks=ask` did (as above); `details` as for `disks.decided`, of the decision taken back |
 | `api.read` | a read, with `audit.reads: true` only |
-| `operation.succeeded` | an operation on a host went through; recorded by the host controller (actor `meshi:host-controller`, kind `System`) when the host's history gets the entry, so not for meshi's own `refresh` and `inspect`, nor for an `acquire` of its own that was no longer due |
+| `operation.succeeded` | an operation on a host went through; recorded by the host controller (actor `meshi:host-controller`, kind `System`) when the host's history gets the entry, so not for meshi's own `refresh` and `inspect`, nor for an `acquire` of its own that was no longer due. `details` has for an `acquire-rescue`, whichever way it ended, `then` (`back` or `wait`), also where the request did not name it |
 | `operation.failed` | an operation failed, was refused or was interrupted; for meshi's own requests, only the first of failures that repeat |
 | `operation.cancelled` | an operation was cancelled, or a waiting request withdrawn |
 | `secret.set` | `meshi secret set` wrote a value into a Secret; `details` has the `key`, and as `change` what it did, never the value |

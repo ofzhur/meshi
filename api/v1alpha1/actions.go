@@ -51,6 +51,9 @@ const (
 	StepCollect = "collect"
 	// StepLeaveRescue disarms the rescue system where it is still armed.
 	StepLeaveRescue = "leave-rescue"
+	// StepStay leaves the server in the rescue system, where nobody gets in
+	// with a password any more.
+	StepStay = "stay"
 	// StepBootBack starts the server from its disks again, or switches it
 	// off again.
 	StepBootBack = "boot-back"
@@ -87,6 +90,21 @@ const (
 	// ReleaseFree decides that everything on the disks may be erased, by
 	// others too.
 	ReleaseFree = "free"
+)
+
+// ParamThen is the parameter of acquire-rescue that says where the server is
+// left once its hardware was read: ThenBack or ThenWait. Without it the
+// server goes back.
+const ParamThen = "then"
+
+// The values of ParamThen.
+const (
+	// ThenBack starts the server from its disks again, or switches it off
+	// again where it was off.
+	ThenBack = "back"
+	// ThenWait leaves it in the rescue system, ready for an install
+	// (status.waiting).
+	ThenWait = "wait"
 )
 
 // The limits of an operation request's parameters.
@@ -218,7 +236,8 @@ type ActionInfo struct {
 // acquire-rescue has several steps: one run of enter-rescue waits for the
 // server for a part of its limit and looks again later, and collect has an
 // acquisition's 3 minutes, the 3 minutes and 15 seconds of the look in a
-// rescue system (RescueLookTimeout) and the time the connection takes.
+// rescue system (RescueLookTimeout) and the time the connection takes. Its
+// last step is stay or boot-back, as its parameter then says.
 var actionTable = map[string]ActionInfo{
 	ActionRefresh: {Permission: PermissionHostsOperate, Capabilities: []string{CapabilityDescribe}, Steps: oneStep(ActionRefresh, 10*time.Minute)},
 	ActionInspect: {
@@ -243,11 +262,13 @@ var actionTable = map[string]ActionInfo{
 		Confirm:      true,
 		Unclaimed:    true,
 		SparesHeld:   true,
+		Params:       []ActionParam{{Name: ParamThen, Check: CheckThen}},
 		Steps: []ActionStep{
 			{Name: StepCheck, Limit: time.Minute},
 			{Name: StepEnterRescue, Limit: 4 * time.Minute},
 			{Name: StepCollect, Limit: 6*time.Minute + 30*time.Second},
 			{Name: StepLeaveRescue, Limit: time.Minute},
+			{Name: StepStay, Limit: 30 * time.Second},
 			{Name: StepBootBack, Limit: 2 * time.Minute},
 		},
 		CleanupSteps: []ActionStep{
@@ -572,6 +593,14 @@ func CheckFolders(v string) (string, error) {
 func CheckReleaseDisks(v string) (string, error) {
 	if v != ReleaseAsk && v != ReleaseFree {
 		return "", fmt.Errorf("%q is neither %s nor %s", truncateText(v, 64), ReleaseAsk, ReleaseFree)
+	}
+	return v, nil
+}
+
+// CheckThen checks acquire-rescue's then: wait or back.
+func CheckThen(v string) (string, error) {
+	if v != ThenWait && v != ThenBack {
+		return "", fmt.Errorf("%q is neither %s nor %s", truncateText(v, 64), ThenWait, ThenBack)
 	}
 	return v, nil
 }

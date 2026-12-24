@@ -79,13 +79,13 @@ envtest: ## Download the envtest binaries (kube-apiserver, etcd) into bin/k8s.
 	@test -x $(BIN)/k8s/$(ENVTEST_K8S_VERSION)/kube-apiserver || $(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(BIN)/k8s -p path >/dev/null
 	@test -x $(BIN)/k8s/$(ENVTEST_K8S_VERSION)/kube-apiserver || { d=$$(ls -d $(BIN)/k8s/k8s/$(ENVTEST_K8S_VERSION)-* 2>/dev/null | head -1); mkdir -p $(BIN)/k8s/$(ENVTEST_K8S_VERSION) && cp $$d/* $(BIN)/k8s/$(ENVTEST_K8S_VERSION)/; }
 
-# PART=2/4 runs the second of four parts of the tests, as CI's jobs do
+# PART=2/5 runs the second of five parts of the tests, as CI's jobs do
 # (hack/test-part.sh); without it all of them run.
 PART =
 
 # How long the tests of one package may take, before go test ends them and
 # says which one hangs. On CI's machines internal/controller, the longest,
-# needs up to 24 minutes as a whole, and up to 8 for one of four parts.
+# needs up to 37 minutes as a whole, and up to 10 for one of five parts.
 TEST_TIMEOUT ?= $(if $(PART),25m,60m)
 
 GO_TEST = go test -race -count=1 -timeout=$(TEST_TIMEOUT) $(if $(PART),-exec '$(CURDIR)/hack/test-part.sh $(PART)')
@@ -94,7 +94,7 @@ GO_TEST = go test -race -count=1 -timeout=$(TEST_TIMEOUT) $(if $(PART),-exec '$(
 STORE_PACKAGES = $$(go list -f '{{.ImportPath}} {{join .TestImports " "}} {{join .XTestImports " "}}' ./... | grep ' github.com/ofzhur/meshi/internal/testenv' | cut -d ' ' -f 1)
 
 .PHONY: test
-test: test-envtest test-sqlite ## Run the Go tests, those that need a store on both: envtest and SQLite (PART=2/4: the second of four parts).
+test: test-envtest test-sqlite ## Run the Go tests, those that need a store on both: envtest and SQLite (PART=2/5: the second of five parts).
 
 .PHONY: test-envtest
 test-envtest: envtest ## Run the Go tests, with envtest's kube-apiserver and etcd as the store.

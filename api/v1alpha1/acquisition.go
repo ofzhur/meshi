@@ -79,7 +79,7 @@ const (
 	// AcquiredViaRunning: in the system the server runs (acquire).
 	AcquiredViaRunning = "running"
 	// AcquiredViaRescue: in the provider's rescue system
-	// (acquire-rescue).
+	// (acquire-rescue, or acquire of a server that waits there).
 	AcquiredViaRescue = "rescue"
 )
 
@@ -138,7 +138,8 @@ type HostAcquisition struct {
 	OperationID string `json:"operationID,omitempty"`
 	// Via is where that acquisition read the hardware, or was to: running
 	// (the system the server runs, acquire) or rescue (the provider's
-	// rescue system, acquire-rescue).
+	// rescue system: acquire-rescue, or acquire while the server waits
+	// there).
 	// +kubebuilder:validation:Enum=running;rescue
 	// +optional
 	Via string `json:"via,omitempty"`

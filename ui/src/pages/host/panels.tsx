@@ -43,6 +43,7 @@ import { ispPriceText } from '../../lib/price';
 import { groupPTRs } from '../../lib/rdns';
 import { ACTION_LABEL, isCancellable, isOperationActive, stepsActive, stepText } from '../../lib/status';
 import { cn } from '../../lib/util';
+import { mayBeInRescue } from '../../lib/waiting';
 import { InstallEnd, InstallProgress } from './InstallProgress';
 import { LoginDialog } from './LoginDialog';
 import { PriceDialog } from './PriceDialog';
@@ -739,8 +740,9 @@ export function InspectionPanel({ host, canOperate, canUpdate }: { host: HostDet
  * permission in the host's namespace). An install shows where it is
  * and how it ended with the host's detail (detail), and offers the next
  * step to a principal with hosts.operate and hosts.install (canInstall).
- * Where an earlier install wrote to the disks, cancelling one before
- * its line brings no old system back either, and it says so.
+ * Where an earlier install wrote to the disks, or the server was in the
+ * rescue system before, or may have been, cancelling one before its line
+ * brings no old system back either, and it says so.
  */
 export function OperationStrip({
   host,
@@ -760,6 +762,8 @@ export function OperationStrip({
   const disks = useHostDisks(host.namespace, host.name, install ? disksVersion(install) : null);
   const before = install ? writtenBefore(install, op.id, disks.data?.written) : false;
   const keeps = install ? installKeeps(install, op, disks.data?.decision) : false;
+  // (one that keeps the data goes on only with the system on the disks)
+  const waited = install && !keeps ? mayBeInRescue(install) : false;
   const took = formatDuration(op.startedAt, op.finishedAt);
   const step = stepText(op);
   const announced = `Last operation ${ACTION_LABEL[op.action] ?? op.action}: ${op.state}${step ? `, ${step}` : ''}${op.message ? `. ${op.message}` : ''}`;
@@ -795,7 +799,7 @@ export function OperationStrip({
       )}
       {canCancel && isCancellable(op) && (
         <Button size="sm" variant="ghost" className="ml-auto" icon={<CircleStop className="size-3.5" />} onClick={() => setCancelling(op)}>
-          {install && op.state !== 'Pending' ? installCancelLabel(op, before) : 'Cancel…'}
+          {install && op.state !== 'Pending' ? installCancelLabel(op, before, waited) : 'Cancel…'}
         </Button>
       )}
       {install && stepsActive(op) && <InstallProgress host={install} op={op} before={before} keeps={keeps} />}
@@ -816,7 +820,7 @@ export function OperationStrip({
           host={host}
           op={cancelling}
           live={op}
-          extra={install && cancelling.action === 'install' && cancelling.state !== 'Pending' ? installCancelSentence(op, before, keeps) : ''}
+          extra={install && cancelling.action === 'install' && cancelling.state !== 'Pending' ? installCancelSentence(op, before, keeps, waited) : ''}
           onClose={() => setCancelling(null)}
         />
       )}

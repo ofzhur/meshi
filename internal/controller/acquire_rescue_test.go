@@ -80,6 +80,13 @@ type rescueHost struct {
 	// none at all; looks are the scripts that came.
 	disks *string
 	looks []string
+	// stay answers the script that closes the rescue system for passwords;
+	// without it that succeeds. stays counts the scripts.
+	stay  func(*installtest.Command) (int, bool)
+	stays int
+	// requests counts the requests to the ISP, and stopRequest stops meshi
+	// right after the ISP carried out the n-th.
+	requests, stopRequest int
 	// stopWrite stops meshi right after its n-th write of the host's
 	// status, stopRecord right after the first one with such a checkpoint,
 	// stopEffect right after the side effect of that name (the n-th of it:
@@ -194,6 +201,12 @@ func (d *rescueHost) watched(api http.Handler) http.Handler {
 			d.mu.Unlock()
 		}
 		api.ServeHTTP(w, req)
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.requests++; !d.stopped && d.cancel != nil && d.requests == d.stopRequest {
+			d.stopped = true
+			d.cancel()
+		}
 	})
 }
 
@@ -295,14 +308,17 @@ func (d *rescueHost) namespaceOf() string {
 	return ns
 }
 
-// exec answers the script that reads the hardware and the one that looks
-// at the disks, in the rescue system only.
+// exec answers the script that reads the hardware, the one that looks at the
+// disks and the one that closes the system for passwords, in the rescue system
+// only.
 func (d *rescueHost) exec(c *installtest.Command) (int, bool) {
 	switch {
 	case c.System != installtest.SystemRescue:
 		return 0, false
 	case c.Line == inspect.LookCommand:
 		return d.look(c)
+	case c.Line == stayCommand:
+		return d.staying(c)
 	case c.Line != inspect.AcquireCommand:
 		return 0, false
 	}
@@ -312,6 +328,20 @@ func (d *rescueHost) exec(c *installtest.Command) (int, bool) {
 	d.commands = append(d.commands, c.User+" "+c.Line)
 	_, _ = io.WriteString(c.Stdout, d.output)
 	return d.status, true
+}
+
+func (d *rescueHost) staying(c *installtest.Command) (int, bool) {
+	if script, _ := io.ReadAll(c.Stdin); string(script) != stayScript || c.User != "root" {
+		d.t.Errorf("%s was to run %q", c.User, script)
+	}
+	d.mu.Lock()
+	d.stays++
+	stay := d.stay
+	d.mu.Unlock()
+	if stay == nil {
+		return 0, true
+	}
+	return stay(c)
 }
 
 func (d *rescueHost) look(c *installtest.Command) (int, bool) {

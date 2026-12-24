@@ -380,7 +380,9 @@ happens to it`.
 - A server that does not let meshi in, or has no system yet, can be
   acquired through the ISP's rescue system (`acquire-rescue`). That
   restarts the server, so meshi never does it by itself: a person asks
-  for it.
+  for it. The server goes back to its disks then, or [waits in the rescue
+  system](hosts.md#a-server-that-waits-in-the-rescue-system) where the
+  person asked for that; its phase does not depend on it.
 
 What an acquisition reads, its checks and what to do with a host that
 does not get through are in [hosts](hosts.md#acquisition); the setting
@@ -441,7 +443,7 @@ used (`accept`, `hold`, `release`):
 | `refresh` | reads the provider's details of the server, the hardware the provider states and the reverse DNS entries of its addresses |
 | `inspect` | logs in over SSH, reads the hardware and looks at [what is on the disks](#what-is-on-the-disks) (read-only commands) |
 | `acquire` | logs in over SSH, reads the hardware and the health of the disks, checks them against what the provider says ([acquisition](#acquisition)), and looks at what is on the disks (read-only commands) |
-| `acquire-rescue` | restarts the server into the ISP's rescue system, reads there what `acquire` reads, and starts it from its disks again ([hosts](hosts.md#acquiring-through-the-rescue-system)) |
+| `acquire-rescue` | restarts the server into the ISP's rescue system, reads there what `acquire` reads, and starts it from its disks again ([hosts](hosts.md#acquiring-through-the-rescue-system)), or leaves it there; takes the parameter `then`, `wait` or `back`, which may be left out: `back` ([a server that waits](hosts.md#a-server-that-waits-in-the-rescue-system)) |
 | `accept` | takes a host that is not acquired as it is; takes the parameter `note`, why; asks neither the server nor the provider anything |
 | `power-on` | switches the server on |
 | `power-off` | asks the operating system to shut down (ACPI) |
@@ -831,7 +833,8 @@ both: at every sync the account's value replaces the host's.
 - **Switch power.** A sync only reads the power state. Power changes
   only on an operation request that someone made: a power action, or an
   `acquire-rescue` or `install`, each of which restarts the server
-  twice. An `install` that keeps the server's data shuts it down first,
+  twice (once where an `acquire-rescue` is to leave it in the rescue
+  system). An `install` that keeps the server's data shuts it down first,
   and resets no system that runs and did not take the shutdown.
 - **Leave a server alone, or release it.** Only people do, on an
   operation request or with kubectl. An `install` that a person asked
@@ -872,7 +875,11 @@ both: at every sync the account's value replaces the host's.
   interrupts what runs on the server, and writes nothing on its disks
   either. To see what is on them it starts arrays and volumes read-only
   and mounts file systems read-only there, and takes all of it back.
-  It does so only in a rescue system that this very operation started.
+  It does so only in a rescue system that this very operation started, or
+  that an earlier one left the server in because somebody asked for that.
+  In such a system, before the server stays there, meshi turns password
+  logins off. That changes the rescue system in the server's memory, and
+  no disk; meshi asks it first what it runs from.
   An `install` writes a new system to a server only on a person's
   request, and on that request only to the disks that a decision names.
   A server with anything on its disks is refused without one. Right
@@ -892,13 +899,15 @@ both: at every sync the account's value replaces the host's.
   host's addresses; and `acquire-rescue` and `install`, which register
   the account's public key there if the ISP does not have it, arm the
   rescue system, reset the server into it, disarm it, and reset the
-  server back, switch it off again or, after an install, start it from
+  server back, switch it off again, leave it in the rescue system where
+  the person asked for that or, after an install, start it from
   its disks. The key stays at the ISP: meshi removes none
   ([accounts](accounts.md#the-key-at-the-isp)). Renaming and cancelling
   it does not do.
 - **Boot a server into a rescue system.** It does so only for an
   `acquire-rescue` or an `install` that someone asked for, on that host.
-  No setting of an account has it do so by itself. An `acquire-rescue`
+  No setting of an account has it do so by itself, and a server that
+  waited there and restarted is not brought back. An `acquire-rescue`
   leaves a rescue system alone that somebody else armed, and fails; an
   `install` disarms it and arms the ISP's rescue system again with the
   account's key.
@@ -948,6 +957,14 @@ both: at every sync the account's value replaces the host's.
   recognised, they read samples, to see whether they hold zeros. They
   never report the names or contents of files, users or passwords
   ([security](security.md#what-is-on-the-disks)).
+- **Look whether a server still waits in the rescue system.** Somebody may
+  have asked that a server stay there. Every 10 minutes, and as it
+  starts, meshi logs in to each of these servers with the account's key,
+  and only to the host key of the rescue system that it left the server
+  in. It runs nothing there and asks the ISP nothing. What it finds is in
+  the host's `status.waiting`, and a change is in its history. A server
+  that left the rescue system is not looked at again
+  ([hosts](hosts.md#what-the-host-says)).
 - **Read ump's storage.** When someone lists the published OS profiles
   or looks at one, and when meshi checks a profile of your own, it reads
   the list, the named entries and the profile from ump's storage, over
@@ -970,7 +987,9 @@ both: at every sync the account's value replaces the host's.
   started its own system in place of the rescue system is left as it
   runs, also when it was off before, and so is one that answers with a
   system meshi does not know and cannot log in to, or refuses its
-  connections. Where the data is to stay and the server may run the
+  connections. A server that was in the rescue system before the
+  operation, or may have been, as nobody knows, is never started from its
+  disks: it stays as it is. Where the data is to stay and the server may run the
   system on its disks, it is only asked to shut down, and left on where
   it does not. A server that an install shut down and did not reset is
   started again once it is down; one that still runs, that runs a system
@@ -1004,7 +1023,8 @@ both: at every sync the account's value replaces the host's.
   login](hosts.md#when-meshi-removes-the-login)).
 
 The three requests it makes by itself, with the look at the disks that
-belongs to two of them, and its reading of ump's storage, change
+belongs to two of them, its looks at the servers that wait in the rescue
+system, and its reading of ump's storage, change
 nothing. Registering the key adds one public key at the ISP and changes
 no server. The cleanup changes a server only after an operation that
 someone asked for, and only to undo what that operation started.

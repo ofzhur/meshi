@@ -148,7 +148,8 @@ type actionEnds struct {
 	// server ran before it: the host's own login, which was to that one,
 	// goes as the operation ends.
 	systemGone func(op *v1alpha1.OperationStatus) bool
-	// audit are details the operation's audit event adds.
+	// audit are details the operation's audit event adds. The operation may
+	// have ended before it had a checkpoint.
 	audit func(op *v1alpha1.OperationStatus) map[string]string
 }
 
@@ -310,8 +311,10 @@ func (s *stepRun) recordWith(ctx context.Context, checkpoint, progress string, a
 	// The write is on a copy: one that fails changes it all the same, and
 	// what the cleanup undoes is read from the record the API server has.
 	written := fresh.DeepCopy()
+	var waited *v1alpha1.HostWaiting
 	err = patchStatus(ctx, r.patcher(), written, func(h *v1alpha1.MeshiHost) {
 		op := h.Status.LastOperation
+		waited = h.Status.Waiting.DeepCopy()
 		gaveUp, refused = !s.same(h), nil
 		if gaveUp {
 			return
@@ -342,6 +345,7 @@ func (s *stepRun) recordWith(ctx context.Context, checkpoint, progress string, a
 		return fmt.Errorf("recording the start of %s: %w", s.step, err)
 	}
 	s.host = written
+	r.tellWaiting(written, waited)
 	if gaveUp {
 		return errGaveUp
 	}

@@ -10,8 +10,8 @@
 #     clusterctl's components). Every group of checks runs even when an
 #     earlier one failed, so one run reports every failure.
 #   - Go tests, once for each store: all of them with envtest, and those
-#     that need a store again with SQLite. Each store's run in four parts,
-#     and "Go tests (<store>)" is green when all four are.
+#     that need a store again with SQLite. Each store's run in five parts,
+#     and "Go tests (<store>)" is green when all five are.
 #   - Packages: the deb and rpm packages, built and tested on Debian.
 #
 # Kept small, because each run costs minutes: it skips draft pull
@@ -203,7 +203,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -240,7 +240,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

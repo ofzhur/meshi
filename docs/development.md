@@ -62,7 +62,7 @@ A release needs a released ump ([releasing](#releasing)).
 | Target | What it does |
 |---|---|
 | `make build` | `bin/meshi`, with whatever `ui/dist` holds (run `make ui-deps ui-build` first for a binary with the UI) |
-| `make test` | the Go tests with the race detector, those that need a store on both: `make test-envtest`, then `make test-sqlite`; with `PART=2/4` each runs [the second of four parts](#the-parts-of-the-go-tests) |
+| `make test` | the Go tests with the race detector, those that need a store on both: `make test-envtest`, then `make test-sqlite`; with `PART=2/5` each runs [the second of five parts](#the-parts-of-the-go-tests) |
 | `make test-envtest` | all Go tests, with envtest as the store (downloads envtest first) |
 | `make test-sqlite` | the Go tests that need a store, with SQLite as the store; needs no envtest |
 | `make test-short` | the Go unit tests only |
@@ -114,12 +114,15 @@ directory, as [`--database`](install.md#without-kubernetes) runs it, the
 fake Hetzner Robot and Cloud APIs of `internal/fakehetzner` with made-up
 servers, and a small copy of ump's storage of OS profiles
 (`internal/osprofile/osprofiletest`). It needs no cluster and no
-envtest. It seeds four accounts in the namespace `default`,
+envtest. It seeds five accounts in the namespace `default`,
 `robot-demo`, `cloud-demo`, `existing-demo` (whose servers have [logins
-of their own](#servers-with-a-login-of-their-own)) and `takeover-demo`
-(whose servers [were there before](#servers-that-were-there-before)),
-syncing every minute, gives `cloud-demo` a key that its first sync
-[registers at the fake project](accounts.md#the-key-at-the-isp), leaves
+of their own](#servers-with-a-login-of-their-own)), `takeover-demo`
+(whose servers [were there before](#servers-that-were-there-before)) and
+`rescue-demo` (whose server [starts a rescue
+system](#a-server-that-starts-a-rescue-system)),
+syncing every minute, gives `cloud-demo` and `rescue-demo` a key that
+their first sync
+[registers at their fakes](accounts.md#the-key-at-the-isp), leaves
 one server of `robot-demo` alone once it is listed (`nbg-backup-01`, so
 that there is a `Held` host to look at), records [an
 install](hosts.md#installing-an-operating-system) that went through on
@@ -179,17 +182,18 @@ it and removes its temporary directory, the database included.
 The dev server embeds `ui/dist` as it was when it was compiled: build
 the UI first for the UI as it is now, or work on the UI with Vite's dev
 server ([Working on the UI](#working-on-the-ui)). SSH inspections and acquisitions run
-there only on the servers of `existing-demo` and `takeover-demo`. The
+there only on the servers of `existing-demo`, `takeover-demo` and
+`rescue-demo`. The
 addresses of all fake servers are documentation addresses: the dev server
-connects meshi to the SSH servers behind those of these two accounts and
+connects meshi to the SSH servers behind those of these three accounts and
 to nothing else, so any other address fails at once. The hosts of an
 account you add in the UI therefore stay `Pending`: their servers [were
 there before](concepts.md#servers-that-were-there-before), so meshi
 waits for you, and an inspection or an acquisition that you ask for
 fails, until you accept them or turn the account's acquisition off. An
 acquisition through the rescue system waits 15 minutes for a server that
-never answers: cancel it. `robot-demo` and `cloud-demo` have acquisition
-off.
+never answers: cancel it. The one of `rescue-demo` answers. `robot-demo`,
+`cloud-demo` and `rescue-demo` have acquisition off.
 
 ### Servers with a login of their own
 
@@ -233,6 +237,25 @@ servers until you ask for it:
 
 They are SSH servers like those of `existing-demo`: they answer with
 recordings and run no command. The account's key is new in each run.
+
+### A server that starts a rescue system
+
+The account `rescue-demo` is there to try what restarts a server. Its one
+server, `rack-spare-01`, has an old Debian on its disks and takes the
+account's key. It is played by the fake machine of ump's tests
+(`installtest`), which its fake Robot resets and switches off and on, and
+which starts the rescue system where that is armed:
+
+- **Acquire through rescue…** goes through in some ten seconds, and leaves
+  the server in the rescue system if you ask for that ([a server that waits
+  there](hosts.md#a-server-that-waits-in-the-rescue-system)). **Check
+  again** and **Start from its disks…** work too.
+- **Install OS…** goes through as well, there and on the server as it is at
+  first: the machine answers as ump's installer does, and has the new system
+  on its disks afterwards. The host is held then, as after every install.
+
+The account's key is new in each run, and the server is as before when you
+start the dev server again.
 
 ### Sign-in in the dev stack
 
@@ -445,6 +468,14 @@ fails the suites.
 The suites write the database's errors to standard error, with their
 causes, which the answers to requests leave out.
 
+`TestWaitingWalks` (`internal/controller`) takes servers that [waited in
+the rescue system](hosts.md#a-server-that-waits-in-the-rescue-system)
+through random events, and compares after each what the server runs with
+what the host says. Each walk is made from a seed. A usual run takes a few
+fixed ones; `MESHI_TEST_WALKS=300` takes the seeds 1 to 300, some 20 minutes
+with the race detector. A failure lists the events, and the command that
+walks them again.
+
 A test that needs a store starts a `testenv.Environment`
 (`internal/testenv`), not envtest itself. What differs between the
 stores is there too: `CreateNamespace` (SQLite has none to create),
@@ -535,8 +566,8 @@ by side:
 | Job | What |
 |---|---|
 | Check | gofmt, `go vet`, the generated files (`make generate` must change nothing: run it after you change the types or their markers, and commit what it writes), `TestChartValueSets`, which needs helm, the UI (`npm ci`, lint, type-check, tests, build), `make build`, and the chart with Helm 4 (`make chart-check`, the chart's README up to date, `make release-manifests` validated with kubeconform) |
-| Go tests (envtest) | `make test-envtest`: all Go tests, with Helm 4 for `TestChartValueSets`; in four parts, "Go test part 1 of 4 (envtest)" and so on |
-| Go tests (sqlite) | `make test-sqlite`: those that need a store, on SQLite; in four parts as well |
+| Go tests (envtest) | `make test-envtest`: all Go tests, with Helm 4 for `TestChartValueSets`; in five parts, "Go test part 1 of 5 (envtest)" and so on |
+| Go tests (sqlite) | `make test-sqlite`: those that need a store, on SQLite; in five parts as well |
 | Packages | the deb and rpm packages, built, and tested on Debian 13 with the service |
 
 In Check each group of checks runs even when an earlier one failed, so
@@ -597,12 +628,12 @@ false`), so a later step cannot push with it.
 
 ### The parts of the Go tests
 
-Each store's tests run in four jobs side by side. "Go tests (envtest)" and
+Each store's tests run in five jobs side by side. "Go tests (envtest)" and
 "Go tests (sqlite)" test nothing themselves: each is green only when all
-four parts of its store are. To run a part that failed on your machine:
+five parts of its store are. To run a part that failed on your machine:
 
 ```console
-$ make test-sqlite PART=2/4
+$ make test-sqlite PART=2/5
 ```
 
 One test alone runs as [on any store](#two-stores).

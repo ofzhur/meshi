@@ -63,7 +63,7 @@ func TestParts(t *testing.T) {
 func TestPartRefused(t *testing.T) {
 	for _, part := range []string{"", "2", "0/4", "5/4", "2/4/6", "-1/4", "2/4 ", "a/b"} {
 		out, err := exec.Command("./test-part.sh", part, "true").CombinedOutput()
-		if err == nil || !strings.Contains(string(out), "as in PART=2/4") {
+		if err == nil || !strings.Contains(string(out), "as in PART=2/5") {
 			t.Errorf("PART=%s: %v, %s", part, err, out)
 		}
 	}

@@ -678,6 +678,24 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
   a host. The keys stay at the ISP ([accounts](accounts.md#the-key-at-the-isp)):
   note `status.keysAtISP` before you roll back if you want to remove
   them there.
+- **Servers that wait in the rescue system, and `helm rollback`**: the
+  release with [them](hosts.md#a-server-that-waits-in-the-rescue-system)
+  added the parameter `then` of `acquire-rescue` and `status.waiting` to
+  MeshiHost. With CRDs older than meshi an `acquire-rescue` with
+  `then=wait` fails at its last step, with a message that names the CRD,
+  and the server goes back to its disks. A release before it refuses a
+  request with `then`, looks at no server that waits, and knows nothing of
+  it: its `inspect` refuses such a server, which shows another host key than
+  its own system's, and its older CRDs drop `status.waiting` at the next
+  write of the host. The servers stay in the rescue system until somebody
+  restarts them. Start them from their disks before you roll back, or note
+  which they are. This lists them:
+
+  ```console
+  $ kubectl get mhost -A -o json | jq -r '.items[]
+      | select(.status.waiting | .state == "Ready" or .state == "NoAnswer" or .runs == "Rescue" or .runs == "Unknown")
+      | "\(.metadata.namespace)/\(.metadata.name)"'
+  ```
 - **The key at the ISP and `helm rollback`**: the release with
   [`registerKey`](accounts.md#the-key-at-the-isp) added
   `spec.inspection.registerKey` and `status.ssh.atISP` to MeshiAccount.

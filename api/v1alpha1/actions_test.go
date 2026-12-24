@@ -87,7 +87,7 @@ func TestAcquireRescueAction(t *testing.T) {
 		t.Fatalf("acquire-rescue: %+v, %v", info, info.Check())
 	}
 	if info.Permission != PermissionHostsUpdate || !reflect.DeepEqual(info.Capabilities, []string{CapabilityRescue, CapabilityPower}) ||
-		!info.Confirm || !info.Unclaimed || info.Queued || len(info.Params) != 0 || info.Deadline != 30*time.Minute {
+		!info.Confirm || !info.Unclaimed || info.Queued || !reflect.DeepEqual(info.ParamNames(), []string{ParamThen}) || info.Params[0].Required || info.Deadline != 30*time.Minute {
 		t.Errorf("acquire-rescue: %+v", info)
 	}
 	for _, tt := range []struct {
@@ -97,7 +97,7 @@ func TestAcquireRescueAction(t *testing.T) {
 	}{
 		{"steps", info.Steps, []ActionStep{
 			{"check", time.Minute}, {"enter-rescue", 4 * time.Minute}, {"collect", 390 * time.Second},
-			{"leave-rescue", time.Minute}, {"boot-back", 2 * time.Minute},
+			{"leave-rescue", time.Minute}, {"stay", 30 * time.Second}, {"boot-back", 2 * time.Minute},
 		}},
 		{"cleanup steps", info.CleanupSteps, []ActionStep{{"leave-rescue", time.Minute}, {"boot-back", 2 * time.Minute}}},
 	} {
@@ -321,6 +321,16 @@ func TestCheckParams(t *testing.T) {
 			errs: []string{"params.note"}, texts: []string{"say why the host is accepted"}},
 		{name: "no note", action: ActionAccept,
 			errs: []string{"params.note"}, texts: []string{"is required"}},
+		{name: "stay in the rescue system", action: ActionAcquireRescue, params: map[string]string{"then": "wait"},
+			want: map[string]string{"then": "wait"}},
+		{name: "go back", action: ActionAcquireRescue, params: map[string]string{"then": "back"},
+			want: map[string]string{"then": "back"}},
+		{name: "neither", action: ActionAcquireRescue, params: map[string]string{"then": "Wait"},
+			errs: []string{"params.then"}, texts: []string{`"Wait" is neither wait nor back`}},
+		{name: "an empty then", action: ActionAcquireRescue, params: map[string]string{"then": ""},
+			errs: []string{"params.then"}, texts: []string{`"" is neither wait nor back`}},
+		{name: "then of another action", action: ActionAcquire, params: map[string]string{"then": "wait"},
+			errs: []string{"params"}, texts: []string{"acquire takes no parameters"}},
 		{name: "a hold's note, trimmed", action: ActionHold, params: map[string]string{"note": " runs the old shop "},
 			want: map[string]string{"note": "runs the old shop"}},
 		{name: "a hold's longest note", action: ActionHold, params: map[string]string{"note": long[1:]},

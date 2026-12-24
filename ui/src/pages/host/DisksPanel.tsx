@@ -33,6 +33,7 @@ import {
 import { formatDiskSize, formatNumber, plural } from '../../lib/format';
 import { hostTitle } from '../../lib/host';
 import { noLoginText } from '../../lib/login';
+import { BUSY } from '../../lib/power';
 import { rescueProblem } from '../../lib/rescue';
 import { ACTION_HELP, ACTION_LABEL, isOperationActive } from '../../lib/status';
 import { cn } from '../../lib/util';
@@ -132,8 +133,6 @@ function Reason({ host, reason, survey, canUpdate }: { host: HostDetail; reason:
   );
 }
 
-const BUSY = 'An operation is running on this host';
-
 /** Looks at the disks: an inspection, as the host's Inspect button asks for it. */
 function LookButton({ host, again }: { host: HostDetail; again: boolean }) {
   const toast = useToast();
@@ -210,10 +209,10 @@ export function RescueLook({
           error={error}
           canForce={false}
           onClose={() => setAsking(false)}
-          onConfirm={() => {
+          onConfirm={(_, then) => {
             setError(null);
             mutation.mutate(
-              { host, action, confirm: host.name },
+              { host, action, confirm: host.name, params: { then } },
               {
                 onSuccess: () => {
                   toast.success(`${ACTION_LABEL[action]} requested`, `${hostTitle(host)}: the operation runs in the background.`);

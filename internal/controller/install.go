@@ -634,7 +634,7 @@ func (run *installRun) save(ctx context.Context, cp install.Checkpoint) error {
 	if run.rec.ShutAt != nil && halted(run.rec.Rescue) {
 		line = fmt.Sprintf("the server shuts down: it is reset once it has answered nothing for %s", installWaits.Quiet)
 	}
-	return run.s.record(ctx, run.rec.String(), line)
+	return run.s.recordWith(ctx, run.rec.String(), line, run.rec.takesOut(run.s))
 }
 
 // installation is what ump's library gets for a step: the account's
@@ -652,7 +652,7 @@ func (run *installRun) installation(ctx context.Context, p *rescueProvider) *ins
 		RequireProvedImage: true, DetachedOnly: true,
 		Progress: run.note,
 		Record:   func(ctx context.Context, cp install.Checkpoint) error { return run.save(ctx, cp) },
-		Dial:     s.r.Options.Dial, RunningPort: run.trip.ownPort(), Waits: installWaits,
+		Dial:     s.r.Options.Dial, RunningPort: run.trip.runningPort(), Waits: installWaits,
 	}
 	if rec := run.rec; rec.keeps() {
 		in.RunningUser, in.RunningHostKey = v1alpha1.LoginUser(s.host, s.account), rec.checkRunning
@@ -739,6 +739,19 @@ func checkInstall(ctx context.Context, s *stepRun) stepOutcome {
 		return stepFailed(run.trip.failed(fmt.Errorf("reading the power of server %s failed: %w", in.Machine.ID, err)))
 	}
 	rec.Power, rec.Rescue, rec.ResetAt, rec.Back = v1alpha1.PowerState(state), &cp, nil, nil
+	if waited, note := s.r.lookWaited(ctx, h, acct, rec.Power); note != nil {
+		rec.Waited = waited
+		if err := s.recordWith(ctx, rec.String(), "", note); err != nil {
+			return stepFailed(err)
+		}
+		if rec.keeps() {
+			if problem := v1alpha1.WaitingKeepProblem(s.host); problem != "" {
+				return stepFailed(errors.New(problem))
+			}
+			// it goes on with the system on the disks only, once that let it in
+			rec.Waited = nil
+		}
+	}
 	progress := fmt.Sprintf("the power is %s; looking at the disks before the restart next", state)
 	warnings, err := install.Warnings(ctx, in)
 	if err != nil {
@@ -1226,6 +1239,11 @@ func leaveInstall(ctx context.Context, s *stepRun) stepOutcome {
 		rec.LeftFrom, rec.LeftStarted, rec.Unwritten = cp.Step, cp.Started, !wrote
 	}
 	t := rec.trip(s)
+	if !rec.mayHaveWritten() {
+		if out, ok := t.settled(ctx); !ok {
+			return out
+		}
+	}
 	if err := t.leave(ctx); err != nil {
 		return stepFailed(err)
 	}
@@ -1345,6 +1363,8 @@ func installNote(op *v1alpha1.OperationStatus) string {
 		return "the new system may be half-written: install again, or release" + rec.downNote()
 	case rec.mayHaveWritten(), rec.Earlier:
 		return "the disks may be half-written: install again, or release" + rec.downNote()
+	case rec.Waited != nil:
+		return rec.waitedNote()
 	}
 	return rec.keepNote()
 }
@@ -1367,6 +1387,18 @@ func endInstall(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus, now time.Ti
 		sys := rec.newSystem(op.Params[v1alpha1.ParamProfile])
 		msg := fmt.Sprintf("%s is installed as %s, but nobody could look at its disks afterwards: %s", sys.name, op.Params[v1alpha1.ParamHostname], op.Message)
 		markInstalled(h, op.ID, op.RequestedBy, op.Params, sys, msg, now)
+	}
+	if err == nil {
+		wrote := ""
+		switch {
+		case rec.OldSystem:
+			rec.Left = leftRuns
+		case rec.installerDone():
+			wrote = "nobody saw the new system run: look at it"
+		case rec.mayHaveWritten(), rec.Earlier:
+			wrote = "its disks may be half-written"
+		}
+		rec.endWaited(h, op, rec.verified(), "installed "+op.Params[v1alpha1.ParamProfile]+" on it", wrote, rec.Key, now)
 	}
 	id := cutBytes(op.ID, 64)
 	for i := range h.Status.Installs {

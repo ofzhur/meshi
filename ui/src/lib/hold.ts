@@ -84,7 +84,7 @@ export function afterRelease(
   if (host.phase === 'Missing' || host.removedAt !== null) return { phase: 'Missing', why: "its account's last listing did not have it" };
   if (host.maintenance) return { phase: 'Maintenance', why: 'it is in maintenance as well' };
   if (!host.detailsUpdated) return { phase: 'Pending', why: 'its details were not read yet' };
-  const waits = phaseWords({ ...host, phase: 'Pending', hardware: host.hardware ?? null, disks: null });
+  const waits = phaseWords({ ...host, phase: 'Pending', hardware: host.hardware ?? null, disks: null, rescue: null });
   if (waits) return { phase: 'Pending', why: waits.text };
   if (host.disks?.gate && !freeDisks && host.disks.word !== 'blank') return { phase: 'Pending', why: 'somebody is to decide what happens to its disks' };
   return { phase: 'Available', why: '' };

@@ -382,9 +382,9 @@ func (r *HostReconciler) skipAcquire(acct *v1alpha1.MeshiAccount, why string) ou
 // the provider says the server has. finish writes the record and the
 // condition from the checks (endAcquisition).
 func (r *HostReconciler) runAcquire(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) outcome {
-	in, err := r.logIn(ctx, h, acct, inspect.ModeAcquire, opReq)
+	in, look, err := r.readServer(ctx, h, acct, inspect.ModeAcquire, opReq)
 	if err != nil {
-		return r.loginFailed(err)
+		return look.with(r, r.loginFailed(err))
 	}
 	facts := acquisitionFacts{hw: in.hw, readings: in.readings}
 	if rec := h.Status.Acquisition; rec != nil {
@@ -399,18 +399,18 @@ func (r *HostReconciler) runAcquire(ctx context.Context, h *v1alpha1.MeshiHost, 
 				out = rateLimited("reading the hardware", err)
 			}
 			out.mutate = in.record
-			return out
+			return look.with(r, out)
 		}
 		facts.expected = asked
 	}
 	checks := checkAcquisition(facts)
 	ruledOut, why := verdict(checks)
-	msg := fmt.Sprintf("acquired: %s; %s", in.summary, why)
+	msg := fmt.Sprintf("acquired%s: %s; %s", in.where(), in.summary, why)
 	if ruledOut {
-		msg = fmt.Sprintf("ruled out: %s (%s)", why, in.summary)
+		msg = fmt.Sprintf("ruled out%s: %s (%s)", in.where(), why, in.summary)
 	}
 	msg += in.note
-	return outcome{
+	return look.with(r, outcome{
 		message: msg,
 		arch:    in.hw.Arch,
 		checks:  checks,
@@ -420,7 +420,7 @@ func (r *HostReconciler) runAcquire(ctx context.Context, h *v1alpha1.MeshiHost, 
 				rec.Expected = asked.DeepCopy()
 			}
 		},
-	}
+	})
 }
 
 // askExpected asks the provider what hardware the server has, for a host

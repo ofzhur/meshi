@@ -15,6 +15,7 @@ import type {
   HostDisks,
   HostHold,
   HostInstall,
+  HostRescue,
   Info,
   KeyAtISP,
   ProviderType,
@@ -101,6 +102,7 @@ const base = {
   acquisition: { state: '' as const, message: '', arrival: '' as const },
   acquisitionRecord: null,
   disks: null,
+  rescue: null,
   hold: null,
   archive: null,
   historyAt: null,
@@ -142,6 +144,11 @@ export function acquisitionRecord(r: Partial<AcquisitionRecord> = {}): Acquisiti
 /** A hold as bob takes it on 17 December 2026 for a server in use. */
 export function hold(h: Partial<HostHold> = {}): HostHold {
   return { reason: 'InUse', operationID: '3k9x1m5q7a2t9', by: 'user:bob', at: '2026-12-17T10:00:00Z', note: 'runs the old shop', ...h };
+}
+
+/** What a host says of its server that somebody left in the rescue system: ready there, unless r says otherwise. */
+export function rescue(r: Partial<HostRescue> = {}): HostRescue {
+  return { state: 'Ready', message: 'ready in the rescue system', runs: '', since: '2026-12-12T09:15:00Z', readyAt: '2026-12-12T09:45:00Z', by: 'user:anna', ...r };
 }
 
 /** An installation as the host controller records it: anna's of Debian 13 on 17 December 2026, ended well. */

@@ -481,8 +481,8 @@ const (
 	// and looks at what is on the disks.
 	ActionAcquire = "acquire"
 	// ActionAcquireRescue reads the same in the provider's rescue system:
-	// it restarts the server into it, and from its disks again
-	// afterwards.
+	// it restarts the server into it, and from its disks again afterwards,
+	// or leaves it there (parameter then).
 	ActionAcquireRescue = "acquire-rescue"
 	// ActionAccept makes a host that waits for its acquisition, or that
 	// failed it, Available as it is (parameter note).
@@ -671,6 +671,13 @@ const (
 	// HistoryInstalled: an install went through; By is who asked, Message
 	// the system, the hostname, the profile and the host key.
 	HistoryInstalled = "Installed"
+	// HistoryInRescue: the server waits in the rescue system, or whether it
+	// answers there changed; By is who moved it there, Message what holds
+	// now.
+	HistoryInRescue = "InRescue"
+	// HistoryLeftRescue: the server waits in the rescue system no more; By is
+	// who took it out, Message what is known of it.
+	HistoryLeftRescue = "LeftRescue"
 )
 
 // MaxHistory is how many entries status.history keeps; the oldest go
@@ -683,8 +690,8 @@ type HistoryEntry struct {
 	Time metav1.Time `json:"time"`
 	// Type is what happened: Discovered, Phase, Missing, Listed,
 	// Operation, Archived, Restored, DisksDecided, DisksChanged,
-	// DisksRunOut, DisksDecisionRemoved or Installed; later releases add
-	// types.
+	// DisksRunOut, DisksDecisionRemoved, Installed, InRescue or LeftRescue;
+	// later releases add types.
 	// +kubebuilder:validation:MaxLength=32
 	// +kubebuilder:validation:Pattern=`^[A-Z][A-Za-z]*$`
 	Type string `json:"type"`
@@ -812,6 +819,13 @@ type MeshiHostStatus struct {
 	// condition says whether the host waits for one.
 	// +optional
 	Acquisition *HostAcquisition `json:"acquisition,omitempty"`
+
+	// Waiting says whether the server waits in the ISP's rescue system, ready
+	// for an install, or how it left it; absent while nobody ever left it
+	// there (acquire-rescue with then=wait). It says nothing of the phase.
+	// Only the host controller writes it.
+	// +optional
+	Waiting *HostWaiting `json:"waiting,omitempty"`
 
 	// Installs are the installs of an operating system on the server,
 	// oldest first, at most 10 (the oldest go; MaxInstalls). An install

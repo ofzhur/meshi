@@ -90,6 +90,10 @@ var errArmUnknown = errors.New("meshi stopped while it armed the rescue system, 
 // boot the rescue system.
 var errOtherSystem = errors.New("after its reset the server runs another system than the provider's rescue system")
 
+// errOldRescue is why a server that waited in the rescue system is not taken
+// for one that the reset started again.
+var errOldRescue = errors.New("the server still runs the rescue system that it waited in")
+
 // errReadToken is what Hetzner Cloud's 403 says of a rescue boot.
 var errReadToken = errors.New("the account's Hetzner Cloud token has Read permission only: a rescue boot needs a Read & Write token")
 
@@ -123,12 +127,18 @@ type rescueRecord struct {
 	// Own is there once the server was seen to run its own system again after
 	// the reset, and not the rescue system.
 	Own *ownSystem `json:"own,omitempty"`
+	// Waited is what status.waiting said, right before, of a server that waited
+	// in the rescue system or is still there: a cleanup does not start it from
+	// its disks. nil for any other.
+	Waited *v1alpha1.HostWaiting `json:"waited,omitempty"`
 	// Back is the way back: bootBack's record.
 	Back *rescueBack `json:"back,omitempty"`
 	// Left is how the cleanup left the server (leftRuns and the like), for
 	// the message; "" where nothing is to be said of it, or the cleanup did
-	// not come to it.
-	Left string `json:"left,omitempty"`
+	// not come to it. LeftKey is, with leftRescue, the host key that the rescue
+	// system showed then, where nothing else here holds it (leftIn).
+	Left    string `json:"left,omitempty"`
+	LeftKey string `json:"leftKey,omitempty"`
 }
 
 // rescueBack is bootBack's record of the reset back to the disks, or of
@@ -146,6 +156,9 @@ type rescueBack struct {
 	// rate limit: nobody asked the system then, and the wait is as long as
 	// the time it has.
 	AskedAt *metav1.Time `json:"askedAt,omitempty"`
+	// Done says that bootBack came to its end: what the server was left as is in
+	// Left, "" for as it was before.
+	Done bool `json:"done,omitempty"`
 	// HostKey is the host key the rescue system showed, where the way into
 	// it pinned none (it never let meshi in).
 	HostKey string `json:"hostKey,omitempty"`
@@ -204,17 +217,30 @@ func (st *stretch) lasted(d time.Duration) bool {
 // cleanup says what is left to undo, as the cleanup steps that do it:
 // nothing while no arm of this operation may have gone out, so that a
 // rescue system someone else armed stays armed; the arm, while no reset
-// may have; else both.
+// may have; else both. A server that waited in the rescue system is not
+// started from its disks: its old system stopped when it was moved there.
 func (rec *rescueRecord) cleanup() []string {
 	switch {
 	case rec.Rescue == nil || rec.Rescue.Rescue == nil:
 		return nil
+	case rec.ResetAt != nil && rec.Waited != nil:
+		return []string{v1alpha1.StepLeaveRescue}
 	case rec.ResetAt != nil:
 		return []string{v1alpha1.StepLeaveRescue, v1alpha1.StepBootBack}
 	case rec.Rescue.Rescue.Armed:
 		return []string{v1alpha1.StepLeaveRescue}
 	}
 	return nil
+}
+
+// waitedIn says whether a host key is that of the rescue system in which the
+// server waited before the operation.
+func (rec *rescueRecord) waitedIn(key ssh.PublicKey) bool {
+	if rec.Waited == nil {
+		return false
+	}
+	pinned := parseHostKey(rec.Waited.HostKey)
+	return pinned != nil && sameKey(pinned, key)
 }
 
 // noteReset keeps ResetAt in step with ump's checkpoint, which says
@@ -284,9 +310,20 @@ func (t *rescueTrip) ownPort() int {
 	return v1alpha1.LoginPort(t.s.host, t.s.account)
 }
 
-// save records the checkpoint, before a side effect.
+// save records the checkpoint, before a side effect. The write that says that a
+// server which waits in the rescue system is reset says that it leaves it, too
+// (takesOut).
 func (t *rescueTrip) save(ctx context.Context, progress string) error {
-	return t.s.record(ctx, t.checkpoint(), progress)
+	return t.s.recordWith(ctx, t.checkpoint(), progress, t.rec.takesOut(t.s))
+}
+
+// runningPort is the SSH port of the system that the server runs before its
+// reset: that of the rescue system where it waits in one.
+func (t *rescueTrip) runningPort() int {
+	if t.rec.Waited != nil {
+		return rescuePort
+	}
+	return t.ownPort()
 }
 
 // lookAgain ends the run of the step: the server needs more time.
@@ -308,7 +345,7 @@ func (t *rescueTrip) entry(ctx context.Context, p *rescueProvider) *install.Resc
 	s := t.s
 	return &install.RescueEntry{
 		Provider: p, Machine: ispclient.Machine(s.host),
-		Dial: s.r.Options.Dial, RunningPort: t.ownPort(), Waits: rescueWaits,
+		Dial: s.r.Options.Dial, RunningPort: t.runningPort(), Waits: rescueWaits,
 		ArmedBefore: install.RefuseArmed,
 		Record: func(ctx context.Context, _ install.Checkpoint) error {
 			t.rec.noteReset(s.r.now())
@@ -340,11 +377,14 @@ func (t *rescueTrip) entryWith(ctx context.Context, p *rescueProvider, signer ss
 // own login. ump's library refuses the key it read before the reset itself; a
 // server that was off showed none. The known key may be of another type than
 // the one shown, so that the server is asked for one of each, once, and is not
-// trusted while it does not answer that.
+// trusted while it does not answer that. The rescue system that a server waited
+// in before the reset is not the one that the reset starts either.
 func (t *rescueTrip) notDisks(ctx context.Context, shown ssh.PublicKey) error {
 	known := v1alpha1.HostKeys(t.s.host)
 	isKnown := func(key ssh.PublicKey) bool { return slices.Contains(known, ssh.FingerprintSHA256(key)) }
 	switch {
+	case t.rec.waitedIn(shown):
+		return errOldRescue
 	case len(known) == 0:
 		return nil
 	case isKnown(shown):
@@ -445,6 +485,10 @@ func (t *rescueTrip) leave(ctx context.Context) error {
 		logf.FromContext(ctx).Info("the rescue system stays armed: disarming it would restart the server, which runs its own system")
 		return nil
 	}
+	if t.rec.Waited != nil && t.s.cleaning && p.RescueReboots(ispclient.Machine(t.s.host)) {
+		logf.FromContext(ctx).Info("the rescue system stays armed: disarming it would restart the server, which waited there, from its disks")
+		return nil
+	}
 	return t.failed(install.LeaveRescue(ctx, t.entry(ctx, p), t.rec.Rescue))
 }
 
@@ -463,6 +507,16 @@ func (t *rescueTrip) bootBack(ctx context.Context) stepOutcome {
 	if t.rec.ResetAt == nil && t.rec.Back.SentAt == nil {
 		return stepDone(outcome{message: "the server was not reset"})
 	}
+	out := t.wayBack(ctx)
+	if out.done != nil {
+		t.rec.Back.Done = true
+		out = out.with(t.checkpoint(), "")
+	}
+	return out
+}
+
+// wayBack is bootBack for a server that was reset into the rescue system.
+func (t *rescueTrip) wayBack(ctx context.Context) stepOutcome {
 	p, err := t.provider(ctx)
 	if err != nil {
 		return stepFailed(err)
@@ -793,6 +847,9 @@ const (
 	// host key; or, where data on the disks is to stay, any that nothing proves
 	// to be one of the two others.
 	systemUnknown
+	// systemWaited: the rescue system that the server waited in before the
+	// operation (Waited): no reset restarted it.
+	systemWaited
 )
 
 // look says which system the server shows, and the host key it showed. The
@@ -822,9 +879,21 @@ func (t *rescueTrip) look(ctx context.Context) (rescueSystem, ssh.PublicKey) {
 	if !pinned {
 		rescue = parseHostKey(back.HostKey)
 	}
+	if !pinned && (t.rec.Waited != nil || t.keep == nil && mayRunThere(t.s.host.Status.Waiting)) {
+		// What ran before the reset is no proof of the server's own system where
+		// that may have been a rescue system: one that an operation started and
+		// nobody could log in to, or one that ran on although somebody asked for a
+		// restart. A reset that did nothing leaves it there. (Each start of a
+		// rescue system makes a new key: once this operation's was seen, what
+		// shows the key from before runs from the disks.)
+		running = nil
+	}
 	keys, all := t.hostKeys(ctx, nil)
 	for _, key := range keys {
 		switch {
+		case t.rec.waitedIn(key):
+			// (ump's checkpoint has it as the key of the system that ran before)
+			return systemWaited, key
 		case running != nil && sameKey(running, key), slices.Contains(known, ssh.FingerprintSHA256(key)):
 			return systemDisks, key
 		case image != nil && sameKey(image, key):
@@ -930,9 +999,14 @@ var errHostKeyRead = errors.New("the host key is read")
 // a system is asked once for each type, also over several looks where it does
 // not take the connections, and is known again by any key that it showed.
 func (t *rescueTrip) hostKeys(ctx context.Context, shown ssh.PublicKey) (keys []ssh.PublicKey, all bool) {
+	return t.hostKeysAt(ctx, rescuePort, shown)
+}
+
+// hostKeysAt is hostKeys at another port.
+func (t *rescueTrip) hostKeysAt(ctx context.Context, port int, shown ssh.PublicKey) (keys []ssh.PublicKey, all bool) {
 	rec := t.rec
 	if shown == nil {
-		if shown = t.hostKeyAt(ctx, rescuePort); shown == nil {
+		if shown = t.hostKeyAt(ctx, port); shown == nil {
 			return nil, false
 		}
 	}
@@ -941,7 +1015,7 @@ func (t *rescueTrip) hostKeys(ctx context.Context, shown ssh.PublicKey) (keys []
 		rec.NotAsked = slices.DeleteFunc(slices.Clone(hostKeyTypes), func(typ string) bool { return typ == shown.Type() })
 	}
 	for len(rec.NotAsked) > 0 {
-		key := t.hostKeyAt(ctx, rescuePort, rec.NotAsked...)
+		key := t.hostKeyAt(ctx, port, rec.NotAsked...)
 		if key == nil {
 			break
 		}
