@@ -62,7 +62,7 @@ A release needs a released ump ([releasing](#releasing)).
 | Target | What it does |
 |---|---|
 | `make build` | `bin/meshi`, with whatever `ui/dist` holds (run `make ui-deps ui-build` first for a binary with the UI) |
-| `make test` | the Go tests with the race detector, those that need a store on both: `make test-envtest`, then `make test-sqlite` |
+| `make test` | the Go tests with the race detector, those that need a store on both: `make test-envtest`, then `make test-sqlite`; with `PART=2/4` each runs [the second of four parts](#the-parts-of-the-go-tests) |
 | `make test-envtest` | all Go tests, with envtest as the store (downloads envtest first) |
 | `make test-sqlite` | the Go tests that need a store, with SQLite as the store; needs no envtest |
 | `make test-short` | the Go unit tests only |
@@ -535,13 +535,13 @@ by side:
 | Job | What |
 |---|---|
 | Check | gofmt, `go vet`, the generated files (`make generate` must change nothing: run it after you change the types or their markers, and commit what it writes), `TestChartValueSets`, which needs helm, the UI (`npm ci`, lint, type-check, tests, build), `make build`, and the chart with Helm 4 (`make chart-check`, the chart's README up to date, `make release-manifests` validated with kubeconform) |
-| Go tests (envtest) | `make test-envtest`: all Go tests, with Helm 4 for `TestChartValueSets` |
-| Go tests (sqlite) | `make test-sqlite`: those that need a store, on SQLite |
+| Go tests (envtest) | `make test-envtest`: all Go tests, with Helm 4 for `TestChartValueSets`; in four parts, "Go test part 1 of 4 (envtest)" and so on |
+| Go tests (sqlite) | `make test-sqlite`: those that need a store, on SQLite; in four parts as well |
 | Packages | the deb and rpm packages, built, and tested on Debian 13 with the service |
 
 In Check each group of checks runs even when an earlier one failed, so
-one run reports every failure. The Go tests take longest, about a quarter
-of an hour on each store. The workflow does not run:
+one run reports every failure. The Go tests take longest, up to nine
+minutes for a part. The workflow does not run:
 
 - for a draft pull request; it runs once the draft is marked ready, so
   open one as a draft while you still push to it;
@@ -594,6 +594,33 @@ SHAs. The workflows' token may only read the repository (`permissions:
 contents: read`; the release jobs that publish may also write packages
 and releases), and checkouts do not keep it (`persist-credentials:
 false`), so a later step cannot push with it.
+
+### The parts of the Go tests
+
+Each store's tests run in four jobs side by side. "Go tests (envtest)" and
+"Go tests (sqlite)" test nothing themselves: each is green only when all
+four parts of its store are. To run a part that failed on your machine:
+
+```console
+$ make test-sqlite PART=2/4
+```
+
+One test alone runs as [on any store](#two-stores).
+
+No list says which test is in which part. Each part goes through all
+packages and takes their tests by turns, in the order in which `go test
+-list` names them (`hack/test-part.sh`), so a new test or package is in a
+part by itself. It moves the tests after it to other parts: run a part on
+the sources that it failed on. No test may count on another one that ran
+before it. The script asks each package's test program for its list with
+`-test.short`, and the package fails in every part when it gets anything
+else than names, or nothing: a `TestMain` prints nothing to the standard
+output and always calls `m.Run`.
+
+When a part takes more than ten minutes, add 5 to both lists `part:` in
+`ci.yml`; how many parts there are follows from the list. `go test` ends a
+package after `TEST_TIMEOUT` (`Makefile`) and says which test hangs, and
+the jobs may take longer than that.
 
 ## Releasing
 

@@ -79,25 +79,31 @@ envtest: ## Download the envtest binaries (kube-apiserver, etcd) into bin/k8s.
 	@test -x $(BIN)/k8s/$(ENVTEST_K8S_VERSION)/kube-apiserver || $(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(BIN)/k8s -p path >/dev/null
 	@test -x $(BIN)/k8s/$(ENVTEST_K8S_VERSION)/kube-apiserver || { d=$$(ls -d $(BIN)/k8s/k8s/$(ENVTEST_K8S_VERSION)-* 2>/dev/null | head -1); mkdir -p $(BIN)/k8s/$(ENVTEST_K8S_VERSION) && cp $$d/* $(BIN)/k8s/$(ENVTEST_K8S_VERSION)/; }
 
-# How long the tests of one package may take: internal/controller needs eleven
-# minutes in CI with the race detector, more on a slow runner, and go test
-# ends one at ten.
-TEST_TIMEOUT ?= 30m
+# PART=2/4 runs the second of four parts of the tests, as CI's jobs do
+# (hack/test-part.sh); without it all of them run.
+PART =
+
+# How long the tests of one package may take, before go test ends them and
+# says which one hangs. On CI's machines internal/controller, the longest,
+# needs up to 24 minutes as a whole, and up to 8 for one of four parts.
+TEST_TIMEOUT ?= $(if $(PART),25m,60m)
+
+GO_TEST = go test -race -count=1 -timeout=$(TEST_TIMEOUT) $(if $(PART),-exec '$(CURDIR)/hack/test-part.sh $(PART)')
 
 # The packages whose tests need a store: they use internal/testenv.
 STORE_PACKAGES = $$(go list -f '{{.ImportPath}} {{join .TestImports " "}} {{join .XTestImports " "}}' ./... | grep ' github.com/ofzhur/meshi/internal/testenv' | cut -d ' ' -f 1)
 
 .PHONY: test
-test: test-envtest test-sqlite ## Run the Go tests, those that need a store on both: envtest and SQLite.
+test: test-envtest test-sqlite ## Run the Go tests, those that need a store on both: envtest and SQLite (PART=2/4: the second of four parts).
 
 .PHONY: test-envtest
 test-envtest: envtest ## Run the Go tests, with envtest's kube-apiserver and etcd as the store.
-	MESHI_TEST_STORE=envtest KUBEBUILDER_ASSETS=$(BIN)/k8s/$(ENVTEST_K8S_VERSION) go test ./... -race -count=1 -timeout=$(TEST_TIMEOUT)
+	MESHI_TEST_STORE=envtest KUBEBUILDER_ASSETS=$(BIN)/k8s/$(ENVTEST_K8S_VERSION) $(GO_TEST) ./...
 
 .PHONY: test-sqlite
 test-sqlite: ## Run the Go tests that need a store, with SQLite as the store (no envtest).
 	@test -n "$(STORE_PACKAGES)" || { echo "STORE_PACKAGES in the Makefile finds no package whose tests use internal/testenv" >&2; exit 1; }
-	MESHI_TEST_STORE=sqlite go test $(STORE_PACKAGES) ./internal/inprocess ./internal/sqlstore -race -count=1 -timeout=$(TEST_TIMEOUT)
+	MESHI_TEST_STORE=sqlite $(GO_TEST) $(STORE_PACKAGES) ./internal/inprocess ./internal/sqlstore
 
 .PHONY: test-short
 test-short: ## Run the Go unit tests only (no envtest).

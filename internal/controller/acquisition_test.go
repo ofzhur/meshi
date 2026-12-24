@@ -73,7 +73,9 @@ func gateServer(id int) fakehetzner.CloudServer {
 }
 
 // newGate makes the account cloud-main with the servers of ids; mutate
-// changes it before it is created, opts the controllers' options.
+// changes it before it is created, opts the controllers' options. Each gate
+// has a store and a clock of its own: a test that lets days pass runs beside
+// others (t.Parallel).
 func newGate(t *testing.T, ids []int, mutate func(*v1alpha1.MeshiAccount), opts func(*Options)) *gate {
 	t.Helper()
 	scheme := runtime.NewScheme()
@@ -801,6 +803,7 @@ func TestAcquisitionQueueOfAllAccounts(t *testing.T) {
 // keeps failing gets one history entry and one audit event, not one an
 // hour.
 func TestAcquisitionRetry(t *testing.T) {
+	t.Parallel()
 	g := newGate(t, []int{101}, nil, nil)
 	g.cameLater()
 	g.discover(101)
