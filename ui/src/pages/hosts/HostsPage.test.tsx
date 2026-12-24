@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { applyHostEvent } from '../../api/live';
 import { toHost } from '../../api/queries';
 import type { PermissionMap, Session } from '../../api/types';
-import { ONE_STEP } from '../../test/fixtures';
+import { ONE_STEP, rescue } from '../../test/fixtures';
 import { createMockState, mutations, oneNamespaceState, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { TOTP_CODE } from '../../test/mockAuth';
 import { renderApp } from '../../test/render';
@@ -394,6 +394,54 @@ describe('hosts page', () => {
       ]),
     );
     expect(await screen.findByRole('img', { name: 'Operation power-off pending' })).toBeInTheDocument();
+  });
+
+  it('says before a bulk power action how many of the servers leave the rescue system', async () => {
+    const state = createMockState();
+    for (const [name, r] of [
+      ['robot-main-2345678', rescue()],
+      ['robot-main-2345679', rescue({ state: 'NoAnswer' })],
+      ['cloud-main-41000001', rescue({ state: 'NotThere' })],
+    ] as const) {
+      state.hosts.find((h) => h.name === name)!.rescue = r;
+    }
+    const { user } = renderApp({ state });
+    await waitForRows(5);
+    // The word beside the phase, for those that wait.
+    const words = (name: string) => within(screen.getAllByTestId('host-row').find((r) => hostLink(r)?.dataset.hostName === name)!).queryByTestId('phase-words');
+    expect(words('robot-main-2345678')).toHaveTextContent('ready in the rescue system');
+    expect(words('robot-main-2345679')).toHaveTextContent('does not answer in the rescue system');
+    expect(words('cloud-main-41000001')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('checkbox', { name: 'Select all hosts on this page' }));
+    const says = async (item: string, dialog: RegExp) => {
+      await user.click(within(screen.getByRole('toolbar', { name: 'Bulk actions' })).getByRole('button', { name: 'Power' }));
+      await user.click(screen.getByRole('menuitem', { name: item }));
+      const said = within(screen.getByRole('dialog', { name: dialog })).getByTestId('leaves-rescue').textContent;
+      await user.click(screen.getByRole('button', { name: 'Cancel' }));
+      return said;
+    };
+    expect(await says('Reboot…', /^Reboot \d hosts\?$/)).toBe('2 of them are in the rescue system, and leave it: they start from their disks.');
+    expect(await says('Power off…', /^Power off \d hosts\?$/)).toBe(
+      '2 of them are in the rescue system, and leave it: switched on again, they start from their disks.',
+    );
+    expect(await says('Power on…', /^Power on \d hosts\?$/)).toBe(
+      '1 of them was left in the rescue system. If it is off, it starts from its disks now.',
+    );
+    expect(mutations(state)).toEqual([]);
+  });
+
+  it('says it of a server that may be in the rescue system, and not of one that somebody asked to start from its disks', async () => {
+    const state = createMockState();
+    state.hosts.find((h) => h.name === 'robot-main-2345678')!.rescue = rescue({ state: 'NotThere', runs: 'Unknown' });
+    state.hosts.find((h) => h.name === 'robot-main-2345679')!.rescue = rescue({ state: 'NotThere', runs: 'Leaving' });
+    const { user } = renderApp({ state });
+    await waitForRows(5);
+    await user.click(screen.getByRole('checkbox', { name: 'Select all hosts on this page' }));
+    await user.click(within(screen.getByRole('toolbar', { name: 'Bulk actions' })).getByRole('button', { name: 'Power' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Reboot…' }));
+    expect(within(screen.getByRole('dialog', { name: /^Reboot \d hosts\?$/ })).getByTestId('leaves-rescue')).toHaveTextContent(
+      '1 of them may be in the rescue system, and leaves it then: it starts from its disks.',
+    );
   });
 
   it('marks a host whose operation request waits for the host controller', async () => {

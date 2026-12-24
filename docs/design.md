@@ -143,7 +143,9 @@ the host controller only, so the sync, which rewrites `addresses`, never
 drops it), `power`, `price` (decimal string), `hardware`, `details`
 (ump's describe sections as text), `firstSeen`, `lastSeen`,
 `detailsUpdated`, `lastOperation`, `inspection`, `acquisition` (the
-record of the host's acquisitions, [below](#acquisition)), conditions
+record of the host's acquisitions, [below](#acquisition)), `waiting`
+(whether the server waits in the rescue system,
+[below](#a-server-that-waits-there)), conditions
 `Listed`, `Described`, `Inspected`, `Acquired`, and `history`
 (`HistoryEntry`, at most `MaxHistory` = 100, `AppendHistory` drops the
 oldest; written by the controllers only; the type is a pattern, not an
@@ -450,7 +452,9 @@ action's permissions.
   a connection in which the password went to the server, and not when
   they hold it; an answer that holds the password, in any letter case,
   is refused: the script's sections as sent and the facts as recorded
-  (`inspect.Run`).
+  (`inspect.Run`). A server that was left in the rescue system is read
+  there while it runs it ([below](#a-server-that-waits-there)); so it is
+  with `acquire`.
 - `acquire`: the login of `inspect`, with the script's acquisition
   mode; `hardware`, `inspection` and the Inspected condition as
   `inspect` writes them, then the checks, the record and the Acquired
@@ -461,7 +465,9 @@ action's permissions.
   `override`; asks neither the server nor the provider anything.
 - `power-on`, `power-off` (ACPI), `power-off-hard`, `reboot` (ACPI),
   `reset` (hard): ump `Power`. Refused on a claimed host unless
-  `force`. The host's power is read again after the action.
+  `force`. The host's power is read again after the action. On a server
+  that waits in the rescue system the write of `Running` says that it
+  leaves it ([below](#a-server-that-waits-there)).
 - `set-rdns` (params `ip`, `name`): checks that `ip` is one of the
   host's public addresses (`HasAddress`: the IPv4, inside the IPv6
   prefix, or an address `reverseDNS` lists), then ump
@@ -1074,7 +1080,9 @@ entry.
 ### Acquisition through the rescue system
 
 `acquire-rescue` reads what `acquire` reads in the provider's rescue
-system ([hosts](hosts.md#acquiring-through-the-rescue-system)). A person
+system ([hosts](hosts.md#acquiring-through-the-rescue-system)). Its last
+step starts the server from its disks again (`boot-back`), or leaves it
+there with the parameter `then` `wait` ([`stay`](#a-server-that-waits-there)). A person
 asks for it: no queue, sync or controller writes such a request. The way
 into the rescue system and back is ump's `pkg/install` (`EnterRescue`,
 `LeaveRescue`). `internal/controller/rescue.go` is meshi's part of that
@@ -1099,7 +1107,8 @@ from inside.
 | `enter-rescue` | 4 minutes; it looks again every 15 seconds until 15 minutes after the reset, or until [the server's own system](#the-servers-own-system-answers) answers | by ump's checkpoint: what may have gone out is not sent again |
 | `collect` | 6 minutes 30 seconds, of which the look at the disks has 3 minutes 15 seconds | runs again: it only reads |
 | `leave-rescue` | 1 minute | runs again: it disarms what is still armed |
-| `boot-back` | 2 minutes; it looks again every 15 seconds | by its own record |
+| `stay` (with `then` `wait`) | 30 seconds; it tries again every 15 seconds until 2 minutes after its start, while the server does not answer | runs again: what it changes is the same twice |
+| `boot-back` (without) | 2 minutes; it looks again every 15 seconds | by its own record |
 
 The whole operation has 30 minutes, its cleanup 30 more.
 
@@ -1110,8 +1119,9 @@ registered, both host keys), whether the system behind the rescue
 system's key was asked what it runs from (`asked`), when it last
 answered (`answered`), the host keys that the server showed last
 (`shown`, `notAsked`), the server's own system where it answered instead
-(`own`), `boot-back`'s record, and what `collect` read. It holds no
-secret. Every step that logs in reads the key again and fails when it is
+(`own`), what `status.waiting` said before of a server that waited in the
+rescue system (`waited`), `boot-back`'s record, and what `collect` read.
+It holds no secret. Every step that logs in reads the key again and fails when it is
 another one: the rescue system lets only that key in that it was armed
 with. Hardware that leaves the checkpoint less than 2 KiB fails
 `collect`.
@@ -1269,6 +1279,171 @@ or under way (`checkKeyInUse`).
 through `Options.Dial` (nil: a `net.Dialer`): inspections, acquisitions,
 the rescue entry and the host key look-ups. Tests put servers of their
 own behind it.
+
+### A server that waits there
+
+A server can stay in the rescue system, ready for an install
+([hosts](hosts.md#a-server-that-waits-in-the-rescue-system)):
+`acquire-rescue` with `then` `wait`, which a person asks for.
+`status.waiting` (`HostWaiting`) has what meshi knows of it: the state
+(`Ready`, `NoAnswer` or `NotThere`), the message, who moved it, whether a
+server that is `NotThere` may run a rescue system all the same (`runs`, for
+the UI, the API and the controller alike; nothing decides by the message),
+and the address, the pinned host key and the key's fingerprint, by which meshi
+knows that system again. Whoever may write it decides which host key
+meshi takes for the rescue system's
+([security](security.md#servers-that-wait-in-the-rescue-system)). It
+stays after the server left. The phase does not depend on it
+(`ComputePhase` does not read it).
+
+**The step `stay`** (`stay.go`) runs after `leave-rescue`, so that
+nothing is armed any more. It logs in with the pinned key, asks what the
+system runs from (`install.AskRoot`) and goes on only for one that runs
+from memory; so what follows cannot touch a disk. Then it sends a script
+that turns password logins off in the SSH server there: a file whose name
+comes before those of the provider, as the first value that `sshd` reads
+counts; `sshd -t`; a reload; `sshd -T`, which has to say no for both ways
+that take a password; and `*` for `root`'s password hash, which leaves
+logins with a key alone. The configuration says what the service will do,
+and only the service what it does. So the step logs in once more, and
+looks at the ways to log in that the service offers before it does
+(`offers`), for up to 10 seconds, as a reload takes a moment. It tries no
+password itself. When a password is still taken, or the script failed, the
+operation fails, and its cleanup takes the server back.
+
+The last write of the operation has the end of it, `status.waiting` and
+the entry in the history in one, with strict field validation
+(`outcome.strict`), as `hold` has it: a CRD from before `status.waiting`
+would drop the field without a word, and a server would wait there of
+which nobody knows. Where the API server refuses the field, nothing is
+written, and the cleanup starts the server from its disks. A provider
+that restarts a server as its rescue system is disarmed cannot have it
+wait there; `check` refuses that before anything happens (`staysThere`).
+
+**One look** (`lookWaiting`, `waiting.go`) is a login at port 22 as
+`root` with the account's key only and to the pinned host key only, and
+the end of the connection. No password goes anywhere, and nothing is asked
+of the ISP. It has 15 seconds. A server that shows another key is asked
+for one of each type, without a login, to tell its own system
+(`HostKeys`) from an unknown one; where nothing answers on port 22 the
+port of the server's own system is tried as well. An unknown one is asked
+what it runs from (`askUnseen`) where the server is `NotThere` and may run a
+rescue system that no operation saw. There are three answers: it runs from
+memory (`Rescue`), it runs from a disk (`runs` goes), and nobody could ask
+it, as it refuses the login or gives no answer (`foundUnasked`: `Unknown`).
+After a power action that asked for the server's own system it counts as that
+one, but only once a restart is over: before, it may be the rescue system,
+and no password is to go there. `Leaving` after an operation of several steps
+does not end so, as the server may never have left the rescue system; the
+history's entry of the operation says which it was (`askedFor`). Only an
+operation that somebody asked for gets there: the loop looks at no server
+that is `NotThere`. A look that nothing answers ends `Leaving` after such a
+power action once the restart is over (`backLimit`, 5 minutes), as the rescue
+system would answer by then; it leaves everything else as it is. Until then a look that finds
+the rescue system does not end `Leaving` either, and changes the message
+only: that system answers until it goes down. After a `power-on` it counts
+at once: a server that was off does not show it again. A failure on meshi's
+own side (no free port, no network, a cancelled context), or a Secret that
+could not be read, says nothing about the server (`foundNothing`).
+
+**The loop** (`waitingLoop`) runs in the leader beside the reconcilers,
+with four workers of its own: a server that does not answer keeps none of
+the operations from running, nor an operation the loop. It reads the
+hosts from the cache once a minute and holds their turns in memory. Each
+server has its turn every 10 minutes, at a second that its name gives
+(`waitingSlot`), so that many are spread; as meshi starts all are due.
+Three looks in a row without an answer, a minute apart and within 5
+minutes, make a server `NoAnswer`, and so does one that lost the account's
+key three times `NotThere`; a server with such tries goes first. The
+loop does not look at a host that is archived or `Missing`, that has an
+operation, or whose account is paused, and drops what it found where an
+operation began meanwhile, which says itself what becomes of the server.
+After `NotThere` it looks no more. The write is locked as every status
+write, and there is none while nothing changed, but for `readyAt` each
+half an hour. A change of the state adds an entry to the history
+(`changeWaiting`) and records an event (`tellWaiting`); the same entry is
+not added twice within a day, so that a bad network does not fill the
+history.
+
+A host that nobody ever left there has no `status.waiting`, and costs the
+loop a glance at the cache, and every operation nothing: no request, no
+login, no write.
+
+**An inspection and an acquisition** of a host with `status.waiting` begin
+with a look (`readServer`, `waiting_inspect.go`). Where the rescue system
+is there, that same login reads the server, as `collect` does. The host's
+own login and its password, the account's password and the recorded host
+keys are for the server's own system, and neither used nor changed. The
+rescue system may be one that an operation left the server in and nobody
+made ready (it has no `readyAt`): it is read as well, and the server stays
+`NotThere`, as only `stay` turns the passwords off. Where
+another system runs, they read that as ever. Where the look saw nothing on
+a server that may be in the rescue system (`MayBeInRescue`), and no host key
+of its own system is known, they end there: a login would take the first
+host key that it sees for the server's own. That of a server that is
+`Leaving` goes on, but the key of a system that says that it runs from
+memory, or does not say, is not recorded. As long as the server may run a
+rescue system (`mayRunThere`), the account's password is held back from a
+new host key (`PasswordHeld`). Either way the look's result goes into the
+same write as the operation's end.
+
+**A power action writes first.** The write that sets the operation to
+`Running` also says that the server leaves the rescue system, and who
+asked (`powerTakesOut`), and sets `arrival` to `Before`: the system that
+starts then may be in somebody's use
+([above](#servers-that-were-there-before)). So an answer that gets lost
+leaves no server that looks as if it waited. It does so on every server
+that may run a rescue system (`mayRunThere`): one that waits, and one that
+is `NotThere` with `runs`. A restart sets `Leaving`, a switch-off `Unknown`,
+as nobody asked for the server's own system with that. A `power-on` of a server
+that is on does nothing, and writes nothing (`onAlready`). The end of the action
+says what became of it (`powerTookOut`): the ISP's word that the server is
+off ends `Unknown`, and nothing but a look, or the next operation, ends
+`Leaving`. A server that the ISP said was off lost the rescue system with
+its power: a `power-on` starts it from its disks, and nothing is open. That
+holds for one that is `Ready` too, so `stay` writes that the server is on:
+the last listing may be from before.
+
+**Taking it out by a reset.** An `acquire-rescue` and an `install` look
+first whether the server is there (`lookWaited`), and record what
+`status.waiting` said (`Waited`). The record that goes before the reset
+says `NotThere` in the same write (`takesOut`). The pinned key is then
+one more key that the fresh rescue system must not have (`notDisks`): a
+server that still shows it was not restarted. The key that the server
+showed right before the reset (ump's `HostKeys.Running`) proves the
+server's own system elsewhere, but not here, until this operation saw its
+rescue system: it may be the key of a rescue system that let nobody in. So
+`look` asks that system what it runs from, and the server stays `Unknown`
+where that gives no answer. A cleanup never starts such
+a server from its disks: the old system stopped when the server was moved
+there first, and nobody asked for it since. That holds for the second
+operation in a row that fails as well, as `lookWaited` goes by
+`MayBeInRescue`: `Rescue` and `Unknown` count, `Leaving` does not, unless
+the look finds the rescue system there. The cleanup has only `leave-rescue`,
+which waits for up to 5 minutes until the server shows which system it runs
+before it disarms the rescue system (`settled`): a server that still
+starts, and finds it disarmed, would start from its disks. The end says
+how the server was left (`endWaited`), and restores `status.waiting`
+where no reset went out or none restarted the server. Where the server may
+be in the fresh rescue system, or in ump's, the address, the host key and
+the account's key of that one take the place of the old ones, without
+`readyAt`.
+
+A server that does not wait any more is brought back (`boot-back`), and
+`status.waiting` stays as it was. But where the cleanup ends with a system
+that nobody knows, or does not end (`leftOpen`), `endWaited` writes
+`NotThere` with the operation's sentence: a rescue system may run there.
+`runs` is `Unknown` for a server that was off, so that no later cleanup
+starts it, and `Leaving` for one that was in use, which the next one brings
+back.
+
+An `install` looks at the disks in the rescue system that the server waits
+in, before the reset. One that keeps the data is refused by the API and
+again in `check` (`WaitingKeepProblem`), as it needs the old system
+running. On a server that is `Unknown` it is not refused by guess: it logs
+in to the system that runs before anything restarts (`lookToKeep`), and ends
+there where that runs from memory. Once that login saw the system on the
+disks, the server is one like any other, and a cleanup starts that again.
 
 ### OS installs
 
@@ -2237,7 +2412,9 @@ with `-ldflags -X`.
   `fakehetzner` passes a server's arm, resets and power on to the Machine
   a test gives it (`SetMachine`), `Options.Dial` the connections; ump's
   real providers talk to the fake APIs in between. Without a Machine the
-  fakes keep what a server runs themselves (`Booted`).
+  fakes keep what a server runs themselves (`Booted`). The Machine takes
+  keys only; the tests of `stay` put an SSH server before it that takes the
+  password which the provider gave out.
 - UI: Vitest and Testing Library for components; Playwright end to end
   against `hack/devserver` (with `--auth=all`: fake providers and local
   users, in Chromium, Firefox and WebKit).

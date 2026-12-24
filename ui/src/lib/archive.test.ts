@@ -56,6 +56,20 @@ describe('describeEntry', () => {
     ).toEqual({ text: 'Installed, asked by user:anna', detail: 'Debian 13 as web-01.example.com, profile published/debian-13', failed: false });
   });
 
+  it('says that a server came to wait in the rescue system, and how it left', () => {
+    const at = '2026-12-01T09:00:00Z';
+    expect(describeEntry(historyEntry({ time: at, type: 'InRescue', by: 'user:anna', message: 'ready in the rescue system' }))).toEqual({
+      text: 'In the rescue system, asked by user:anna',
+      detail: 'ready in the rescue system',
+      failed: false,
+    });
+    expect(describeEntry(historyEntry({ time: at, type: 'LeftRescue', message: 'it restarted: its own system runs again' }))).toEqual({
+      text: 'Left the rescue system',
+      detail: 'it restarted: its own system runs again',
+      failed: false,
+    });
+  });
+
   it("shows an entry of a later meshi's kind by its type", () => {
     expect(describeEntry(historyEntry({ time: '2026-12-01T09:00:00Z', type: 'Moved', message: 'to another account' }))).toEqual({
       text: 'Moved',

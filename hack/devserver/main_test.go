@@ -422,6 +422,7 @@ func TestPrintBanner(t *testing.T) {
 		"port 22 is its Git service, with a host key of its own: " + sshd.at["192.0.2.42:22"].HostKeyFingerprint() + "\n",
 		"private key   " + sshd.keyFile + "\n",
 		"shop-web-01   has the account's key: Inspect gets in\n",
+		"The server rack-spare-01 of rescue-demo restarts when meshi tells its ISP to",
 		"shop-db-01    refuses the account's key; root, port 22, password Cobalt-orchard-2026\n                host key " + sshd.at["192.0.2.52:22"].HostKeyFingerprint() + "\n",
 	} {
 		if !strings.Contains(b.String(), want) {
@@ -462,7 +463,7 @@ func TestSeed(t *testing.T) {
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).Build()
 	ctx := context.Background()
-	if err := seed(ctx, c, "http://127.0.0.1:1", "http://127.0.0.1:2", "http://127.0.0.1:3"); err != nil {
+	if err := seed(ctx, c, "http://127.0.0.1:1", "http://127.0.0.1:2", "http://127.0.0.1:3", "http://127.0.0.1:4"); err != nil {
 		t.Fatal(err)
 	}
 	var robot v1alpha1.MeshiAccount
@@ -504,6 +505,24 @@ func TestSeed(t *testing.T) {
 	}
 	if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: "existing-demo-credentials"}, &sec); err != nil || sec.StringData["url"] != "http://127.0.0.1:3" {
 		t.Errorf("the secret of existing-demo: %v %v", sec.StringData, err)
+	}
+	// The server of this one takes the account's key, and its host waits for nobody.
+	var spare v1alpha1.MeshiAccount
+	if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: rescueAccount}, &spare); err != nil {
+		t.Fatal(err)
+	}
+	if in := spare.Spec.Inspection; in == nil || !in.RegisterKey || in.Auto || v1alpha1.AcquisitionEnabled(&spare) {
+		t.Errorf("rescue-demo: acquisition %+v, inspection %+v", spare.Spec.Acquisition, in)
+	}
+	signer, info, err := sshkey.Load(ctx, c, &spare)
+	if err != nil || !info.Generated {
+		t.Fatalf("the key of rescue-demo: %+v, %v", info, err)
+	}
+	if pub, err := rescueKey(ctx, c); err != nil || !bytes.Equal(pub.Marshal(), signer.PublicKey().Marshal()) {
+		t.Errorf("rescueKey answers another key, %v", err)
+	}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: "rescue-demo-credentials"}, &sec); err != nil || sec.StringData["url"] != "http://127.0.0.1:4" {
+		t.Errorf("the secret of rescue-demo: %v %v", sec.StringData, err)
 	}
 }
 
@@ -877,7 +896,7 @@ func TestServeNoMeshi(t *testing.T) {
 		t.Fatal(err)
 	}
 	var accounts v1alpha1.MeshiAccountList
-	if err := c.List(ctx, &accounts); err != nil || len(accounts.Items) != 4 {
+	if err := c.List(ctx, &accounts); err != nil || len(accounts.Items) != 5 {
 		t.Errorf("%d demo accounts (%v)", len(accounts.Items), err)
 	}
 	if err := db.Close(); err != nil {

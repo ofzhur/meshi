@@ -1,0 +1,127 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/netip"
+
+	"github.com/ofzhur/ump/pkg/disks"
+	"github.com/ofzhur/ump/pkg/install/installtest"
+	"golang.org/x/crypto/ssh"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/ofzhur/meshi/api/v1alpha1"
+	"github.com/ofzhur/meshi/internal/controller"
+	"github.com/ofzhur/meshi/internal/fakehetzner"
+	"github.com/ofzhur/meshi/internal/inspect"
+	"github.com/ofzhur/meshi/internal/inspect/inspecttest"
+	"github.com/ofzhur/meshi/internal/sshkey"
+)
+
+// rescueAccount is the seeded account of a server that restarts when its
+// ISP's API is told so, and that starts the rescue system where that is
+// armed: an acquisition through the rescue system goes through there, and
+// can leave the server in it ("A server that waits in the rescue system" in
+// docs/hosts.md). The account's acquisition is off, so its host is Available
+// at once.
+const rescueAccount = "rescue-demo"
+
+// rescueSpare is the server of rescueAccount.
+const rescueSpare = 2345721
+
+// rescueServers are the servers of rescueAccount: one with an old system on
+// its disks, which lets the account's key in.
+func rescueServers() []existingServer {
+	return []existingServer{
+		{number: rescueSpare, name: "rack-spare-01", product: "AX41-NVMe", dc: "NBG1-DC3", ipv4: "192.0.2.61", ipv6Net: "2001:db8:10:f::",
+			user: "root", port: 22, accountKey: true,
+			facts: inspecttest.AcquireAMDRyzenNVMe, disks: inspecttest.DisksOldSystem},
+	}
+}
+
+// stayCommand is what internal/controller runs in the rescue system that a
+// server is to stay in, to turn its password logins off.
+const stayCommand = "sh -s -- stay"
+
+// rescueKey is the public half of the key that seed made for rescueAccount.
+func rescueKey(ctx context.Context, c client.Client) (ssh.PublicKey, error) {
+	acct := &v1alpha1.MeshiAccount{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: rescueAccount}, acct); err != nil {
+		return nil, fmt.Errorf("reading account %s/%s: %w", namespace, rescueAccount, err)
+	}
+	signer, _, err := sshkey.Load(ctx, c, acct)
+	if err != nil {
+		return nil, fmt.Errorf("the key of account %s: %w", rescueAccount, err)
+	}
+	return signer.PublicKey(), nil
+}
+
+// startRescue starts what plays the rescueServers, and has their fake Robot
+// restart them. The rescue system lets in the keys that it was armed with, as
+// the ISP's does.
+func (s *sshServers) startRescue(robot *fakehetzner.Robot, accountKey ssh.PublicKey) error {
+	for _, srv := range rescueServers() {
+		addr, err := netip.ParseAddr(srv.ipv4)
+		if err != nil {
+			return fmt.Errorf("the address of %s: %w", srv.name, err)
+		}
+		survey, err := inspecttest.SurveyOf(srv.disks)
+		if err != nil {
+			return fmt.Errorf("the disks of %s: %w", srv.name, err)
+		}
+		m, err := installtest.Start(installtest.Options{Address: srv.ipv4, ImageVersion: controller.DefaultRescueVersion, Exec: answers(srv.facts)})
+		if err != nil {
+			return fmt.Errorf("starting what plays %s: %w", srv.name, err)
+		}
+		s.machines[addr] = m
+		if err := m.SetDisks(survey); err != nil {
+			return fmt.Errorf("the disks of %s: %w", srv.name, err)
+		}
+		if srv.accountKey {
+			m.Allow(installtest.SystemRunning, srv.user, accountKey)
+		}
+		if err := robot.SetMachine(srv.number, m); err != nil {
+			return fmt.Errorf("having the fake Robot restart %s: %w", srv.name, err)
+		}
+	}
+	return nil
+}
+
+// answers has a machine answer meshi's own scripts: those that read the
+// hardware with facts. What is on its disks it knows itself, also after an
+// install.
+func answers(facts string) func(*installtest.Command) (int, bool) {
+	return func(c *installtest.Command) (int, bool) {
+		switch c.Line {
+		case inspect.LookCommand:
+			c.Line = disks.Command
+			return 0, false
+		case inspect.Command, inspect.AcquireCommand:
+			_, _ = io.Copy(io.Discard, c.Stdin)
+			_, _ = io.WriteString(c.Stdout, facts)
+			return 0, true
+		case stayCommand:
+			// it takes keys only anyway
+			_, _ = io.Copy(io.Discard, c.Stdin)
+			return 0, true
+		}
+		return 0, false
+	}
+}
+
+// printRescue says in the banner what the rescueServers are there for.
+func printRescue(w io.Writer) {
+	for _, srv := range rescueServers() {
+		fmt.Fprintf(w, `
+The server %s of %s restarts when meshi tells its ISP to, and starts
+the rescue system where that is armed: Acquire through rescue… goes through on
+its host's page, and leaves the server there if you ask for that. Install OS…
+goes through too.
+`, srv.name, rescueAccount)
+	}
+}

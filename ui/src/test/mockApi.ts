@@ -52,6 +52,7 @@ import { mockDecision, mockFree, mockPlan, noteDisks } from './mockDisks';
 import { installed, installParamProblems, installParams, installRefusal, newHostKeyRefusal } from './mockInstall';
 import { createMockLogins, dropLogin, knownKey, loginHandlers, noLogin, type MockLogins } from './mockLogin';
 import { createMockProfiles, profileHandlers, type MockProfiles } from './mockProfiles';
+import { noteRescue, rescueParamProblems, rescueThen } from './mockRescue';
 
 export { ADMIN_TOKEN, VIEWER_TOKEN, type RecordedRequest } from './mockAuth';
 
@@ -184,6 +185,7 @@ export function takeUpOperation(
     h.reverseDNS.sort((a, b) => (a.address === h.ipv4 ? -1 : b.address === h.ipv4 ? 1 : a.address.localeCompare(b.address)));
     op.message = removed ? `removed the reverse DNS entry of ${set.ip}` : `set the reverse DNS of ${set.ip} to ${set.name}`;
   }
+  noteRescue(h, req, op, now, installParams.get(req)?.profile ?? '');
   h.lastOperation = op;
   if (opState === 'Succeeded' || opState === 'Failed') delete state.operationRequests[key];
   return op;
@@ -230,6 +232,7 @@ function paramProblems(action: Operation['action'], params: Record<string, strin
     ];
   }
   if (action === 'install') return installParamProblems(params);
+  if (action === 'acquire-rescue') return rescueParamProblems(params);
   if (action !== 'set-rdns') return keys.length ? [`params: ${action} takes no parameters`] : [];
   const out: string[] = [];
   for (const k of keys) if (k !== 'ip' && k !== 'name') out.push(`params.${k}: set-rdns takes no parameter ${k} (it takes ip and name)`);
@@ -1086,6 +1089,7 @@ export function handlers(state: MockState) {
       }
       if (body.action === 'accept' || body.action === 'hold') opNotes.set(op, (body.params?.note ?? '').trim());
       if (body.action === 'release') opDisks.set(op, body.params?.disks ?? 'ask');
+      if (body.action === 'acquire-rescue') rescueThen.set(op, body.params?.then === 'wait' ? 'wait' : 'back');
       if (body.action === 'install' && body.params) {
         const { profile = '', profileSource, hostname = '', decision } = body.params;
         installParams.set(op, { profile, profileSource: profileSource === 'own' ? 'own' : 'published', hostname, ...(decision ? { decision } : {}) });

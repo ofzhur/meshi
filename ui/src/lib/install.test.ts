@@ -131,6 +131,15 @@ describe('the steps of an install', () => {
     expect(installCancelSentence(op({ step: 'run-installer' }), true)).toMatch(/^The disks are half-written/);
   });
 
+  it('promises no old system where the server was in the rescue system before, or may have been', () => {
+    const stays = 'Nothing has been written yet. The server was in the rescue system before, or may have been: meshi does not start it from its disks.';
+    expect(installCancelLabel(op(), false, true)).toBe('Cancel…');
+    expect(installCancelSentence(op(), false, false, true)).toBe(stays);
+    // What was written counts first.
+    expect(installCancelSentence(op(), true, false, true)).toMatch(/^An earlier install wrote to the disks/);
+    expect(installCancelSentence(op({ step: 'run-installer' }), false, false, true)).toMatch(/^The disks are half-written/);
+  });
+
   it('sees an earlier write in what an install writes to, or in the earlier installs', () => {
     const halfMessage =
       'Writing had begun: the image could not be fetched to its end. The old system is gone. It waits in the rescue system; cleanup: done; the disks may be half-written: install again, or release';

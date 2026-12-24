@@ -17,8 +17,10 @@ import { mayBeRuledOut } from '../../lib/acquisition';
 import { heldText } from '../../lib/hold';
 import { hostTitle, showsObjectName } from '../../lib/host';
 import { installProblem } from '../../lib/install';
+import { BUSY, claimedBy, POWER, powerProblem } from '../../lib/power';
 import { newHostKeyPath, newHostKeyProblem, rescueProblem } from '../../lib/rescue';
 import { ACTION_HELP, ACTION_LABEL, isOperationActive } from '../../lib/status';
+import { leavesRescue, rescueUnknown, stillInRescue, type RescueThen } from '../../lib/waiting';
 import { HoldDialog } from './HoldPanels';
 import { InstallDialog } from './InstallDialog';
 
@@ -43,13 +45,6 @@ const CONFIRM: Record<HostAction, 'none' | 'dialog' | 'type'> = {
   // In a dialog of its own (InstallDialog.tsx), which asks for the name.
   install: 'none',
 };
-
-const POWER: HostAction[] = ['power-on', 'power-off', 'power-off-hard', 'reboot', 'reset'];
-
-/** Who claimed a host, for the sentences about force. */
-function claimedBy(host: HostDetail): string {
-  return host.consumer ? `${host.consumer.kind} ${host.consumer.namespace}/${host.consumer.name}` : 'a cluster';
-}
 
 /**
  * The operations of a host, for a principal with hosts.operate in its
@@ -84,15 +79,10 @@ export function HostActions({
 
   const caps = host.accountCapabilities;
   const active = isOperationActive(host.lastOperation?.state);
-  const canPower = caps.includes('power');
   const canDescribe = caps.length === 0 || caps.includes('describe');
   const claimed = host.phase === 'Claimed';
-  const busyReason = active ? 'An operation is running on this host' : undefined;
-  const forceReason =
-    claimed && !canForce
-      ? `Claimed by ${claimedBy(host)}: power actions need force, and force needs the permission hosts.force`
-      : undefined;
-  const powerReason = busyReason ?? (canPower ? forceReason : "The account's provider cannot switch power");
+  const busyReason = active ? BUSY : undefined;
+  const powerReason = powerProblem(host, canForce);
   const accounts = useAccounts(host.namespace);
   const account = accounts.data?.items.find((a) => a.namespace === host.namespace && a.name === host.account);
   // Leaving a server alone asks nothing of it or its provider; a claimed
@@ -109,11 +99,11 @@ export function HostActions({
   const leadsToSetting = canWriteAccount && newHostKey !== null && [rescueReason, installReason].includes(newHostKey);
 
   /** Runs an action; one confirmed in a dialog reports a refusal there. */
-  const run = (action: HostAction, force = false, inDialog = false) => {
+  const run = (action: HostAction, force = false, inDialog = false, then: RescueThen = 'back') => {
     setConfirmError(null);
     mutation.mutate(
       // The API checks the name that was typed for this one too.
-      { host, action, force, confirm: action === 'acquire-rescue' ? host.name : undefined },
+      { host, action, force, ...(action === 'acquire-rescue' ? { confirm: host.name, params: { then } } : {}) },
       {
         onSuccess: () => {
           toast.success(`${ACTION_LABEL[action]} requested`, `${hostTitle(host)}: the operation runs in the background.`);
@@ -134,8 +124,9 @@ export function HostActions({
 
   const request = (action: HostAction) => {
     // A claimed host needs force for power actions, and whoever switches
-    // a held one reads first who left it alone: always ask then.
-    if (CONFIRM[action] === 'none' && !((claimed || host.hold) && POWER.includes(action))) run(action);
+    // a held one reads first who left it alone, or one that leaves the
+    // rescue system what starts then: always ask then.
+    if (CONFIRM[action] === 'none' && !((claimed || host.hold || leavesRescue(host, action)) && POWER.includes(action))) run(action);
     else ask(action);
   };
 
@@ -274,16 +265,22 @@ export function HostActions({
           error={confirmError}
           onClose={() => setConfirm(null)}
           canForce={canForce}
-          onConfirm={(force) => run(confirm, force, true)}
+          onConfirm={(force, then) => run(confirm, force, true, then)}
         />
       )}
     </div>
   );
 }
 
-/** Asks before an action: what it does to the server, and for the hardest ones the host's object name. */
+/**
+ * Asks before an action: what it does to the server, and for the hardest ones
+ * the host's object name. An acquisition through the rescue system also asks
+ * what becomes of the server then. fromDisks is a reset of a server that is in
+ * the rescue system, or may be, asked for by what it does there.
+ */
 export function ActionConfirm({
   action,
+  fromDisks = false,
   host,
   busy,
   error,
@@ -292,27 +289,36 @@ export function ActionConfirm({
   onConfirm,
 }: {
   action: HostAction;
+  fromDisks?: boolean;
   host: HostDetail;
   busy: boolean;
   error: string | null;
   canForce: boolean;
   onClose: () => void;
-  onConfirm: (force: boolean) => void;
+  onConfirm: (force: boolean, then: RescueThen) => void;
 }) {
   const id = useId();
   const [force, setForce] = useState(false);
+  const [then, setThen] = useState<RescueThen>('back');
   const claimed = canForce && host.phase === 'Claimed' && POWER.includes(action);
   const hard = CONFIRM[action] === 'type';
+  const leaves = fromDisks ? '' : leavesRescue(host, action);
   return (
     <ConfirmDialog
       open
       onClose={onClose}
-      onConfirm={() => onConfirm(force)}
+      onConfirm={() => onConfirm(force, then)}
       busy={busy}
       error={error}
       danger={action !== 'power-on'}
-      title={action === 'acquire-rescue' ? `Acquire ${hostTitle(host)} through the rescue system?` : `${ACTION_LABEL[action]} ${hostTitle(host)}?`}
-      confirmLabel={ACTION_LABEL[action]}
+      title={
+        action === 'acquire-rescue'
+          ? `Acquire ${hostTitle(host)} through the rescue system?`
+          : fromDisks
+            ? `Start ${hostTitle(host)} from its disks?`
+            : `${ACTION_LABEL[action]} ${hostTitle(host)}?`
+      }
+      confirmLabel={fromDisks ? 'Start from its disks' : ACTION_LABEL[action]}
       typeToConfirm={hard ? host.name : undefined}
       typeToConfirmWhat="the host's object name"
     >
@@ -321,8 +327,30 @@ export function ActionConfirm({
           {heldText(host)}.{host.hold.note && <span className="font-normal"> “{host.hold.note}”</span>}
         </p>
       )}
-      <p>{ACTION_HELP[action]}</p>
-      {action === 'acquire-rescue' && <RescueSteps host={host} />}
+      {fromDisks && rescueUnknown(host) ? (
+        <p>
+          meshi does not know which system the server runs: it may be the rescue system. meshi resets it at once, and it starts from its
+          disks. If its own system runs already, that is not asked to shut down: stop your databases first.
+        </p>
+      ) : fromDisks ? (
+        <p>
+          The old system starts again. The server is not ready for an install then. meshi resets it at once, and whatever runs in the
+          rescue system stops.
+        </p>
+      ) : (
+        <p>{ACTION_HELP[action]}</p>
+      )}
+      {leaves && (
+        <p className="font-medium" data-testid="leaves-rescue">
+          {leaves}
+        </p>
+      )}
+      {action === 'acquire-rescue' && (
+        <>
+          <Afterwards host={host} then={then} onThen={setThen} />
+          <RescueSteps host={host} then={then} />
+        </>
+      )}
       <p className="text-xs text-muted">
         Server #{host.serverID} of account {host.account}
         {showsObjectName(host) && (
@@ -345,15 +373,63 @@ export function ActionConfirm({
   );
 }
 
+/** What becomes of the server after an acquisition through the rescue system, and what each means. */
+function Afterwards({ host, then, onThen }: { host: HostDetail; then: RescueThen; onThen: (then: RescueThen) => void }) {
+  const id = useId();
+  const choice = (value: RescueThen, label: string, help: string) => (
+    <div className="flex items-start gap-2">
+      <input
+        type="radio"
+        id={`${id}-${value}`}
+        name={`${id}-then`}
+        checked={then === value}
+        onChange={() => onThen(value)}
+        aria-describedby={`${id}-${value}-help`}
+        className="mt-1 size-3.5 shrink-0 accent-[var(--c-accent)]"
+      />
+      <div>
+        <label htmlFor={`${id}-${value}`}>{label}</label>
+        <p id={`${id}-${value}-help`} className="text-xs text-muted">
+          {help}
+        </p>
+      </div>
+    </div>
+  );
+  return (
+    <fieldset className="space-y-1.5" data-testid="rescue-then">
+      <legend className="mb-1 font-medium">Afterwards</legend>
+      {choice('back', 'Start it from its disks again', 'A second reset, and its own system runs again.')}
+      {choice(
+        'wait',
+        'Leave it in the rescue system, ready for an install',
+        `Its own system does not run then. Whoever has the account's key gets in as root; password logins are off.${
+          host.provider === 'hetzner-cloud' ? ' It costs the same as a running server.' : ''
+        }`,
+      )}
+    </fieldset>
+  );
+}
+
 /** What an acquisition through the rescue system does to the server and at the ISP. */
-function RescueSteps({ host }: { host: HostDetail }) {
+function RescueSteps({ host, then }: { host: HostDetail; then: RescueThen }) {
+  const inRescue = stillInRescue(host);
+  const back = then === 'back';
   return (
     <ul className="list-disc space-y-1.5 pl-4 text-xs text-muted" data-testid="rescue-steps">
       <li>
-        Whatever runs on the server stops: meshi resets it into the rescue system, a hard reset, and resets it back to its
-        disks.
+        Whatever runs on the server stops: meshi resets it into {inRescue ? 'a fresh' : 'the'} rescue system, a hard reset, and{' '}
+        {back ? 'resets it back to its disks' : 'leaves it there'}.
       </li>
-      <li>A server that is off is switched on for it, and off again at the end.</li>
+      {/* A rescue system has nothing to shut down. */}
+      {!inRescue && <li>Its system is not asked to shut down: stop your databases first.</li>}
+      <li>A server that is off is switched on for it, and {back ? 'off again at the end' : 'stays on'}.</li>
+      {inRescue && <li>If it fails, or somebody cancels it, meshi does not start the server from its disks.</li>}
+      {rescueUnknown(host) && (
+        <li>
+          The server may be in the rescue system already. If this fails, or somebody cancels it, meshi does not start the server from its
+          disks.
+        </li>
+      )}
       <li>meshi registers the account&apos;s SSH key at the ISP if it is not there. The key stays there.</li>
       <li>A rescue system someone else armed is left alone: the operation fails.</li>
       {mayBeRuledOut(host.acquisition.state) && (

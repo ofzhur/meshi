@@ -20,9 +20,10 @@ import { AccountLink } from '../../components/AccountLink';
 import { heldRefusal } from '../../lib/hold';
 import { hostTitle, showsObjectName } from '../../lib/host';
 import { hostsListPath, useMultiNamespace, useNamespace, withNamespace } from '../../lib/namespace';
-import { ACQUISITION_PLACE, DECISION_PLACE } from '../../lib/phaseWords';
+import { ACQUISITION_PLACE, DECISION_PLACE, RESCUE_PLACE } from '../../lib/phaseWords';
 import { ACTION_LABEL, ACTION_PERMISSION, stepsActive } from '../../lib/status';
 import { objectKey } from '../../lib/util';
+import { mayBeInRescue, rescueUnknown } from '../../lib/waiting';
 import { AcquisitionPanel } from './AcquisitionPanel';
 import { ArchivedBanner, ArchivePanel } from './ArchivePanels';
 import { DisksDecision } from './DisksDecision';
@@ -43,6 +44,7 @@ import {
   StatusBadges,
   TimesPanel,
 } from './panels';
+import { RescuePanel } from './RescuePanel';
 import { ReadOnlyBadge } from '../hosts/ReadOnlyBadge';
 import { SettingsPanel } from './SettingsPanel';
 
@@ -246,6 +248,17 @@ function HostView({ host }: { host: HostDetail }) {
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <div className="min-w-0 space-y-4 lg:col-span-2">
           <HardwarePanel host={host} />
+          {host.rescue && (
+            <Place id={RESCUE_PLACE}>
+              <RescuePanel
+                host={host}
+                canOperate={canOperate}
+                canForce={can('hosts.force', host.namespace)}
+                canInstall={canInstall}
+                canWriteAccount={can('accounts.write', host.namespace)}
+              />
+            </Place>
+          )}
           <Place id={ACQUISITION_PLACE}>
             <AcquisitionPanel host={host} canOperate={canOperate} canUpdate={canUpdate} />
           </Place>
@@ -315,6 +328,14 @@ function DeleteHostPanel({ host }: { host: HostDetail }) {
         <p className="mt-2 text-sm text-muted" data-testid="delete-forgets">
           meshi forgets with it that a person looks at this server first: it may log in to the new host by itself. To keep meshi
           out, {host.phase === 'Archived' ? 'leave it in the archive' : 'leave the server alone or archive it'} instead.
+        </p>
+      )}
+      {mayBeInRescue(host) && (
+        <p className="mt-2 text-sm text-muted" data-testid="delete-waits">
+          {rescueUnknown(host)
+            ? 'The server may be in the rescue system, and meshi forgets that.'
+            : 'The server stays in the rescue system, and meshi forgets that it is there.'}{' '}
+          Start it from its disks first if its old system is to run.
         </p>
       )}
       <Button

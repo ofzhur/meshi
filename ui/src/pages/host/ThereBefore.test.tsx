@@ -230,7 +230,7 @@ describe('a refused inspection', () => {
     const dialog = within(screen.getByRole('dialog', { name: 'Acquire worker-07 through the rescue system?' }));
     await user.type(dialog.getByRole('textbox'), ROBOT);
     await user.click(dialog.getByRole('button', { name: 'Acquire through rescue' }));
-    await waitFor(() => expect(mutations(state)[0]?.body).toEqual({ action: 'acquire-rescue', confirm: ROBOT }));
+    await waitFor(() => expect(mutations(state)[0]?.body).toEqual({ action: 'acquire-rescue', confirm: ROBOT, params: { then: 'back' } }));
   });
 
   it.each<[string, Partial<AccountInspection>, string, string | null]>([

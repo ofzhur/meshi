@@ -35,6 +35,9 @@ type ownSystem struct {
 	// Says is what that system says of itself and of the disk it runs from
 	// (asks); "" where a host key or a port told that it is the server's own.
 	Says string `json:"says,omitempty"`
+	// Waited says that it is not the server's own system but the rescue system
+	// that the server waited in before: the reset did not restart it.
+	Waited bool `json:"waited,omitempty"`
 }
 
 // askTimeout is how long the question what a system runs from may take, with the
@@ -129,14 +132,20 @@ func (t *rescueTrip) ownRuns(ctx context.Context, err error) (out stepOutcome, o
 		return stepOutcome{}, false
 	}
 	seen, _ := t.look(ctx)
-	own = seen == systemDisks || seen != systemInRescue && errors.Is(err, install.ErrOwnSystem)
+	own = seen == systemDisks || seen == systemWaited || seen != systemInRescue && errors.Is(err, install.ErrOwnSystem)
 	switch {
 	case !own && (t.rec.Own == nil || !passed(t.rec.ResetAt, rescueAnswers, now)):
 		return stepOutcome{}, false
 	case t.rec.Own != nil:
+		if own {
+			t.rec.Own.Waited = seen == systemWaited
+		}
 		return stepFailed(t.ownError(err)), true
 	}
-	t.rec.Own = &ownSystem{Says: truncate(t.says, maxOwnSays)}
+	t.rec.Own = &ownSystem{Says: truncate(t.says, maxOwnSays), Waited: seen == systemWaited}
+	if t.rec.Own.Waited {
+		return t.lookAgain("the reset did not restart the server; meshi looks once more"), true
+	}
 	return t.lookAgain("the server " + startedOwn + " again, not into the rescue system; meshi looks once more"), true
 }
 
@@ -147,6 +156,9 @@ const maxOwnSays = 512
 // after the reset (Own): what happened, that nothing was changed, and what a
 // person does.
 func (t *rescueTrip) ownError(err error) error {
+	if t.rec.Own.Waited {
+		return &endMessage{err: err, text: v1alpha1.Title(t.s.host) + " still runs the rescue system that it waited in: the reset did not restart it. Look at it at its provider, then try again"}
+	}
 	var b strings.Builder
 	b.WriteString(v1alpha1.Title(t.s.host) + " " + startedOwn + " again, not into the rescue system")
 	if t.rec.Power != v1alpha1.PowerOff {
@@ -247,6 +259,8 @@ func leftText(how string) string {
 		return "the server was off before, and is still on: its system may run, so meshi does not cut its power; look at it, and switch it off at its provider unless its system runs"
 	case leftUnknown:
 		return "the server may be shut down: look at it at its provider, and reset it there if nothing runs"
+	case leftWaits:
+		return "the server still waits in the rescue system"
 	}
 	return ""
 }
@@ -258,7 +272,7 @@ func rescueNote(note func(*v1alpha1.OperationStatus) string) func(*v1alpha1.Oper
 	return func(op *v1alpha1.OperationStatus) string {
 		var rec rescueRecord
 		var says []string
-		if err := json.Unmarshal([]byte(op.Checkpoint), &rec); err == nil && rec.Own != nil &&
+		if err := json.Unmarshal([]byte(op.Checkpoint), &rec); err == nil && rec.Own != nil && !rec.Own.Waited &&
 			(op.Cleanup == nil || !strings.Contains(op.Cleanup.Message, startedOwn)) {
 			says = append(says, "the server "+startedOwn+" again, not into the rescue system, and nothing was changed there")
 		}

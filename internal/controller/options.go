@@ -7,7 +7,9 @@
 // and keeps a MeshiHost per server, and the host controller
 // (HostReconciler), which runs the operations asked of hosts (refresh,
 // inspect, acquire, acquire-rescue, accept, power, reverse DNS, install)
-// and records their outcome. Both run in the leader only.
+// and records their outcome. Both run in the leader only, and so does the
+// loop that looks at the servers which wait in the rescue system
+// (waitingLoop).
 //
 // The two write different fields of a host's status, each with a merge
 // patch of only what it changed, locked to the resourceVersion it read
@@ -241,7 +243,8 @@ func (o Options) withDefaults(mgr ctrl.Manager) Options {
 	return o
 }
 
-// Setup registers the reconcilers with the manager, sharing one
+// Setup registers the reconcilers with the manager, and the loop that looks at
+// the servers which wait in the rescue system (waitingLoop), sharing one
 // ispclient.Cache (opts.Cache, or a new one) and one queue of
 // acquisitions.
 func Setup(mgr ctrl.Manager, opts Options) error {
@@ -249,7 +252,11 @@ func Setup(mgr ctrl.Manager, opts Options) error {
 	if err := (&AccountReconciler{}).SetupWithManager(mgr, opts); err != nil {
 		return err
 	}
-	if err := (&HostReconciler{}).SetupWithManager(mgr, opts); err != nil {
+	hosts := &HostReconciler{}
+	if err := hosts.SetupWithManager(mgr, opts); err != nil {
+		return err
+	}
+	if err := mgr.Add(&waitingLoop{r: hosts}); err != nil {
 		return err
 	}
 	return (&OSProfileReconciler{}).SetupWithManager(mgr, opts)

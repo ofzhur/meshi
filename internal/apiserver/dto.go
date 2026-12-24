@@ -70,6 +70,9 @@ type Host struct {
 	// Disks is what meshi saw last on the server's disks; null when nobody
 	// looked yet.
 	Disks *DisksSummary `json:"disks"`
+	// Rescue says whether the server waits in the provider's rescue system,
+	// or how it left it; null while nobody ever left it there.
+	Rescue *HostRescue `json:"rescue"`
 	// Archive is the host's archive; null when it is not archived.
 	Archive *HostArchive `json:"archive"`
 	// Hold is who holds the host as it is, and why; null when nobody
@@ -98,6 +101,26 @@ type HostArchive struct {
 	// Price, else the effective date now. null without either.
 	Since       *string `json:"since"`
 	SinceSource string  `json:"sinceSource"`
+}
+
+// HostRescue is a host's status.waiting, without the keys of the rescue
+// system.
+type HostRescue struct {
+	// State is Ready, NoAnswer, NotThere or one a later meshi wrote, and
+	// Message what holds.
+	State   string `json:"state"`
+	Message string `json:"message"`
+	// Runs says of a server that is NotThere whether it may run a rescue system
+	// all the same: Rescue, Unknown, Leaving or one a later meshi wrote; "" for
+	// any other.
+	Runs string `json:"runs"`
+	// Since is since when the state holds, ReadyAt when the rescue system last
+	// let meshi in, to about half an hour.
+	Since   *time.Time `json:"since"`
+	ReadyAt *time.Time `json:"readyAt"`
+	// By is who moved the server there, or took it out; "" where nobody asked
+	// for it.
+	By string `json:"by"`
 }
 
 // HostHold is a host's spec.hold.
@@ -420,6 +443,7 @@ func NewHost(h *v1alpha1.MeshiHost) Host {
 		LastOperation:  hostOperation(h),
 		Acquisition:    newHostAcquisition(h),
 		Disks:          newDisksSummary(h),
+		Rescue:         newRescue(h),
 		Archive:        newArchive(h),
 		Hold:           newHold(h),
 		Conditions:     newConditions(st.Conditions),
@@ -441,6 +465,16 @@ func NewHost(h *v1alpha1.MeshiHost) Host {
 		out.Since = &since
 	}
 	return out
+}
+
+// newRescue converts a host's status.waiting; nil when its server was never
+// left in the rescue system.
+func newRescue(h *v1alpha1.MeshiHost) *HostRescue {
+	w := h.Status.Waiting
+	if w == nil {
+		return nil
+	}
+	return &HostRescue{State: string(w.State), Message: w.Message, Runs: string(w.Runs), Since: timePtr(&w.Since), ReadyAt: timePtr(w.ReadyAt), By: w.By}
 }
 
 // newHold converts a host's spec.hold; nil when nobody holds it.
@@ -787,13 +821,21 @@ func newOperation(op *v1alpha1.OperationStatus) *Operation {
 // stepPlace is where an operation of several steps under way is: its
 // step's place (from 1; 0 when it is not there) among the action's steps
 // in the table, or among its cleanup's steps while it cleans up, how
-// many there are, and whether it cleans up.
+// many there are, and whether it cleans up. An acquire-rescue leaves the
+// server in the rescue system or brings it back: it runs one of those steps.
 func stepPlace(op *v1alpha1.OperationStatus) (int, int, bool) {
 	if c := op.Cleanup; c != nil {
 		return slices.Index(c.Steps, op.Step) + 1, len(c.Steps), true
 	}
 	info, _ := lookupAction(op.Action)
 	names := info.StepNames()
+	if op.Action == v1alpha1.ActionAcquireRescue {
+		skipped := v1alpha1.StepStay
+		if op.Params[v1alpha1.ParamThen] == v1alpha1.ThenWait {
+			skipped = v1alpha1.StepBootBack
+		}
+		names = slices.DeleteFunc(names, func(name string) bool { return name == skipped })
+	}
 	return slices.Index(names, op.Step) + 1, len(names), false
 }
 

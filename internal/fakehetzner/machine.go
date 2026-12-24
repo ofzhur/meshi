@@ -223,10 +223,12 @@ func (r *Robot) arm(s *robotServer, fingerprints []string) error {
 	for _, fp := range fingerprints {
 		lines = append(lines, r.keyByFingerprint(fp).Data)
 	}
-	keys, err := s.boots.machine.Arm(lines)
-	if err == nil {
-		s.rescue.hostKeys, err = r.hostKeys.of(keys)
+	if _, err := s.boots.machine.Arm(lines); err != nil {
+		return err
 	}
+	// (the Machine's Effect may have armed it once more, which makes new keys)
+	var err error
+	s.rescue.hostKeys, err = r.hostKeys.of(s.boots.machine.HostKeys(installtest.SystemRescue))
 	return err
 }
 

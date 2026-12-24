@@ -16,6 +16,7 @@ import { newHostKeyLabel } from '../lib/rescue';
 import { apiError } from './mockAuth';
 import { mockFree, noteDisks } from './mockDisks';
 import type { MockProfiles } from './mockProfiles';
+import { stillInRescue, waitsInRescue } from './mockRescue';
 
 /** The parameters of the install requests waiting, by request. */
 export const installParams = new WeakMap<Operation, InstallParams>();
@@ -120,6 +121,9 @@ export function installRefusal(
   if (params.decision !== d.hash) return apiError(409, 'conflict', `${holderText(d.by)} decided something else about ${title} ${ago(d.at, now)}`);
   const free = mockFree(kept, now, h);
   if (free.reason === 'Changed' || free.reason === 'RunOut') return apiError(409, 'conflict', free.message);
+  if (d.way === 'keep' && stillInRescue(h)) {
+    return apiError(409, 'conflict', `${title} ${waitsInRescue(h) ? 'waits' : 'is still'} in the rescue system, and an install that keeps the data starts from the system on its disks: start it from its disks first`);
+  }
   if (d.way === 'keep' && profile.keepReason) return apiError(422, 'invalid', `params.profile: ${profile.keepReason}`);
   return null;
 }

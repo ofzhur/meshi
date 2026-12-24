@@ -155,6 +155,13 @@ type outcome struct {
 	// checks are what an acquire or acquire-rescue that went through
 	// checked.
 	checks []v1alpha1.AcquisitionCheck
+	// via is where an acquire read the hardware, or was to, where that is
+	// not the system that the server runs from its disks (AcquiredViaRescue).
+	via string
+	// strict names a field of the host's status that the end of an operation
+	// of several steps must not lose: a CRD that does not know it fails the
+	// operation (finishSteps).
+	strict string
 }
 
 func failed(err error) outcome { return outcome{err: err} }
@@ -309,6 +316,7 @@ func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) (
 				msg = "interrupted: the request was removed while the operation ran and meshi was stopped; how it went is unknown"
 			}
 			op.State, op.Message, op.FinishedAt = v1alpha1.OperationFailed, msg, now.DeepCopy()
+			powerTookOut(h, op)
 			closed = op.DeepCopy()
 			if op.Action == v1alpha1.ActionAcquire && (ran || acquiredReason(h) == v1alpha1.AcquiredInProgress) {
 				endAcquisition(h, closed, nil, enabled, now.Time)
@@ -424,12 +432,13 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 
 	started := metav1.NewTime(r.now())
 	var change phaseChange
+	var waited *v1alpha1.HostWaiting
 	began, notAnyMore := false, ""
 	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
 		// A request withdrawn or replaced meanwhile (the write is locked
 		// to the host as read, and a conflict reads it again), or a host
 		// archived, does not run: nothing reaches the provider.
-		began, notAnyMore = false, ""
+		began, notAnyMore, waited = false, "", h.Status.Waiting.DeepCopy()
 		if h.Annotations[v1alpha1.AnnotationOperation] != value || isArchived(h) {
 			return
 		}
@@ -448,6 +457,7 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 			startAcquisition(h, opReq.Action, started.Time)
 		}
 		h.Status.LastOperation = operationStatus(opReq, v1alpha1.OperationRunning, "", &started, nil)
+		powerTakesOut(h, h.Status.LastOperation, started.Time)
 		change = setPhase(h, started.Time)
 		h.Status.ObservedGeneration = h.Generation
 		began = true
@@ -473,10 +483,14 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 		return ctrl.Result{}, nil
 	}
 	recordPhaseEvent(r.Recorder, h, change)
+	r.tellWaiting(h, waited)
 	log.Info("running the operation")
 	r.event(h, nil, corev1.EventTypeNormal, EventOperationStarted, opReq.Action, "%s requested by %s", opReq.Action, requester(opReq))
 
 	limit := oneStepLimit(info, opReq.Action)
+	if h.Status.Waiting != nil {
+		limit += waitingLimit // the look before it (readServer)
+	}
 	opCtx, cancel := context.WithTimeout(ctx, limit)
 	out := r.do(opCtx, h, &acct, opReq)
 	timedOut := errors.Is(opCtx.Err(), context.DeadlineExceeded)
@@ -673,17 +687,17 @@ func archOf(hw *v1alpha1.HostHardware) string {
 // somebody has looked at it now. One whose server was there before waits
 // again, where an acquisition failed before this look (waitAgain).
 func (r *HostReconciler) inspect(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opReq *v1alpha1.OperationRequest) outcome {
-	in, err := r.logIn(ctx, h, acct, inspect.ModeInspect, opReq)
+	in, look, err := r.readServer(ctx, h, acct, inspect.ModeInspect, opReq)
 	if err != nil {
-		return r.loginFailed(err)
+		return look.with(r, r.loginFailed(err))
 	}
-	return outcome{message: "inspected: " + in.summary + in.note, arch: in.hw.Arch, mutate: func(h *v1alpha1.MeshiHost) {
+	return look.with(r, outcome{message: "inspected" + in.where() + ": " + in.summary + in.note, arch: in.hw.Arch, mutate: func(h *v1alpha1.MeshiHost) {
 		in.record(h)
 		if v1alpha1.AcquisitionEnabled(acct) && acquiredReason(h) == v1alpha1.AcquiredWaiting {
 			setWaiting(h, acct, r.Options, r.now())
 		}
 		waitAgain(h, acct, r.Options, r.now())
-	}}
+	}})
 }
 
 // loginFailed is the outcome of an inspection or an acquisition that read
@@ -720,6 +734,9 @@ type login struct {
 	// (logIn). own says that the host's own login read it.
 	hostKey string
 	own     bool
+	// inRescue says that the server was read in the rescue system that it was
+	// left in (readInRescue).
+	inRescue bool
 	// disks is what the host's status is to say of the disks; nil: what it
 	// says already.
 	disks *diskNews
@@ -729,6 +746,15 @@ type login struct {
 	// note ends the operation's message where the system that answered is not
 	// one to stay (memoryNote), or may not be (unsureNote); "" else.
 	note string
+}
+
+// where names the system that was read, in the message of an operation, where
+// that is not the server's own.
+func (l *login) where() string {
+	if l.inRescue {
+		return " in the rescue system"
+	}
+	return ""
 }
 
 // record writes what the login read to the host's status. The host key that
@@ -765,7 +791,9 @@ func (l *login) record(h *v1alpha1.MeshiHost) {
 // recorded: the system that runs next would be refused for having another. One
 // that cannot tell, such as a rescue system where somebody mounted a disk, has
 // its key recorded as any system has, or a server that never can tell would
-// have none for good. The message says so when that key is the first.
+// have none for good. The message says so when that key is the first. Where the
+// server may run the rescue system that it was left in, the first key of such a
+// system is not recorded either: once nothing leaves that open any more, it is.
 func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, mode inspect.Mode, opReq *v1alpha1.OperationRequest) (*login, error) {
 	target, err := r.loginTarget(ctx, h, acct, mode)
 	if err != nil {
@@ -794,6 +822,8 @@ func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct 
 	switch {
 	case in.readings.InMemory:
 		in.hostKey, in.note = "", memoryNote(target)
+	case in.readings.InMemoryUnknown && target.KnownHostKey == "" && mayRunThere(h.Status.Waiting):
+		in.hostKey, in.note = "", leftUnsureNote
 	case in.readings.InMemoryUnknown && target.KnownHostKey == "":
 		in.note = unsureNote
 	}
@@ -805,6 +835,9 @@ func (r *HostReconciler) logIn(ctx context.Context, h *v1alpha1.MeshiHost, acct 
 // the host key inspections recorded. A system meshi installed
 // (v1alpha1.RunsInstalledSystem) lets in the install's administrator, on port
 // 22, with the account's key only: what only root reads stays empty there.
+// While the server may run a rescue system that it was left in, the account's
+// password goes to no new host key, whatever the account allows: it is meant
+// for the server's own system.
 func (r *HostReconciler) loginTarget(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, mode inspect.Mode) (inspect.Target, error) {
 	spec := acct.Spec.Inspection
 	if spec == nil && h.Spec.Login == nil {
@@ -829,6 +862,9 @@ func (r *HostReconciler) loginTarget(ctx context.Context, h *v1alpha1.MeshiHost,
 		return target, nil
 	}
 	target.PasswordToNewHostKey = spec.PasswordToNewHostKey
+	if mayRunThere(h.Status.Waiting) {
+		target.PasswordHeld = "the server may still run the rescue system that it was left in; check again once its own system runs"
+	}
 	if spec.SSHKeyRef == nil && spec.PasswordRef == nil {
 		return inspect.Target{}, fmt.Errorf("account %s has neither a key nor a password for inspections (spec.inspection.sshKeyRef, spec.inspection.passwordRef)", acct.Name)
 	}
@@ -1003,11 +1039,14 @@ func (r *HostReconciler) wait(ctx context.Context, h *v1alpha1.MeshiHost, opReq 
 	last := h.Status.LastOperation
 	already := last != nil && last.ID == opReq.ID && last.State == v1alpha1.OperationPending && last.Message == msg
 	var change phaseChange
+	var waited *v1alpha1.HostWaiting
 	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+		waited = h.Status.Waiting.DeepCopy()
 		if out.mutate != nil {
 			out.mutate(h)
 		}
 		h.Status.LastOperation = operationStatus(opReq, v1alpha1.OperationPending, msg, nil, nil)
+		powerTookOut(h, h.Status.LastOperation)
 		change = setPhase(h, r.now())
 		h.Status.ObservedGeneration = h.Generation
 	})
@@ -1018,6 +1057,7 @@ func (r *HostReconciler) wait(ctx context.Context, h *v1alpha1.MeshiHost, opReq 
 		return ctrl.Result{}, err
 	}
 	recordPhaseEvent(r.Recorder, h, change)
+	r.tellWaiting(h, waited)
 	if !already {
 		r.event(h, nil, corev1.EventTypeNormal, EventOperationWaiting, opReq.Action, "%s waits: %s", opReq.Action, msg)
 	}
@@ -1044,14 +1084,20 @@ func (r *HostReconciler) finish(ctx context.Context, h *v1alpha1.MeshiHost, valu
 	var change phaseChange
 	var ended *v1alpha1.OperationStatus
 	recorded := false
+	var waited *v1alpha1.HostWaiting
 	key := client.ObjectKeyFromObject(h)
 	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+		waited = h.Status.Waiting.DeepCopy()
 		if out.mutate != nil {
 			out.mutate(h)
 		}
 		h.Status.LastOperation = operationStatus(opReq, state, msg, started, &now)
+		powerTookOut(h, h.Status.LastOperation)
 		if opReq.Action == v1alpha1.ActionAcquire && (started != nil || acquiredReason(h) == v1alpha1.AcquiredInProgress) {
 			endAcquisition(h, h.Status.LastOperation, out.checks, enabled, now.Time)
+			if out.via != "" {
+				acquisitionRecord(h).Via = out.via
+			}
 		}
 		seedHistory(h)
 		recorded = recordOperation(h, opReq, state, msg, now.Time)
@@ -1067,6 +1113,7 @@ func (r *HostReconciler) finish(ctx context.Context, h *v1alpha1.MeshiHost, valu
 		return ctrl.Result{}, err
 	}
 	recordPhaseEvent(r.Recorder, h, change)
+	r.tellWaiting(h, waited)
 	if err := r.labelArch(ctx, h, out.arch); err != nil {
 		return ctrl.Result{}, err
 	}

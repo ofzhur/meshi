@@ -100,6 +100,10 @@ func memoryNote(target inspect.Target) string {
 // refused until somebody clears that key.
 const unsureNote = "; the server cannot tell whether it runs from memory, as a rescue system does: meshi recorded its host key"
 
+// leftUnsureNote ends the message of such a login to a server that may run the
+// rescue system that it was left in: its host key is not recorded yet.
+const leftUnsureNote = "; the server cannot tell whether it runs from memory, as a rescue system does, and it was left in one: meshi keeps no host key of it yet"
+
 // hostPassword is the password of a host's own login; "" where that has
 // none.
 func (r *HostReconciler) hostPassword(ctx context.Context, h *v1alpha1.MeshiHost) (string, error) {

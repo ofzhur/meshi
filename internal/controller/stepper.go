@@ -424,10 +424,24 @@ func (r *HostReconciler) runCleanupStep(ctx context.Context, h *v1alpha1.MeshiHo
 		if out.checkpoint != nil {
 			// the message says how this step left things too
 			h.Status.LastOperation.Checkpoint = *out.checkpoint
+			out.recordsLast()
 		}
 		return r.finishSteps(ctx, h, value, v1alpha1.OperationFailed, cl.Message+"; cleanup: done", out.done, "done")
 	}
 	return unfinished("%s ended without saying how it went", step)
+}
+
+// recordsLast has the write that ends the operation begin with the checkpoint of
+// its last step, for what the action records then (actionEnds.record): also on
+// the fresh copy that a conflict brings.
+func (o stepOutcome) recordsLast() {
+	mutate := o.done.mutate
+	o.done.mutate = func(h *v1alpha1.MeshiHost) {
+		h.Status.LastOperation.Checkpoint = *o.checkpoint
+		if mutate != nil {
+			mutate(h)
+		}
+	}
 }
 
 // withProgress sets the progress line, and the checkpoint when given.
@@ -444,8 +458,9 @@ func (r *HostReconciler) stepEnd(ctx context.Context, s *stepRun, out stepOutcom
 		return false, &checkpointError{step: s.step}
 	}
 	wrote := false
+	var waited *v1alpha1.HostWaiting
 	err := patchStatus(ctx, r.patcher(), s.host, func(h *v1alpha1.MeshiHost) {
-		wrote = false
+		wrote, waited = false, h.Status.Waiting.DeepCopy()
 		op := h.Status.LastOperation
 		if !sameStep(op, s.id, s.step, s.cleaning) {
 			return
@@ -466,6 +481,9 @@ func (r *HostReconciler) stepEnd(ctx context.Context, s *stepRun, out stepOutcom
 	})
 	if apierrors.IsNotFound(err) {
 		return false, nil
+	}
+	if err == nil {
+		r.tellWaiting(s.host, waited)
 	}
 	return wrote, err
 }
@@ -545,6 +563,9 @@ func (r *HostReconciler) finishStepsDone(ctx context.Context, s *stepRun, value 
 			return ctrl.Result{}, err
 		}
 	}
+	if out.checkpoint != nil {
+		out.recordsLast()
+	}
 	return r.finishSteps(ctx, s.host, value, v1alpha1.OperationSucceeded, out.done.message, out.done, "")
 }
 
@@ -605,9 +626,15 @@ func (r *HostReconciler) finishSteps(ctx context.Context, h *v1alpha1.MeshiHost,
 	msg = truncate(msg, 4096)
 	var change phaseChange
 	var ended *v1alpha1.OperationStatus
+	var waited *v1alpha1.HostWaiting
 	recorded := false
-	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
-		ended, recorded = nil, false
+	p, before := r.patcher(), h
+	if done != nil && done.strict != "" {
+		// the write changes h also where the API server refuses it
+		p, before = strictly(p), h.DeepCopy()
+	}
+	err := patchStatus(ctx, p, h, func(h *v1alpha1.MeshiHost) {
+		ended, recorded, waited = nil, false, h.Status.Waiting.DeepCopy()
 		if !sameStep(h.Status.LastOperation, id, step, cleaning) {
 			return
 		}
@@ -638,6 +665,10 @@ func (r *HostReconciler) finishSteps(ctx context.Context, h *v1alpha1.MeshiHost,
 		h.Status.ObservedGeneration = h.Generation
 		ended = op.DeepCopy()
 	})
+	if done != nil && done.strict != "" && unknownField(err) {
+		info, _ := lookupAction(op0.Action)
+		return r.endForward(ctx, before, value, info, stepsTable[op0.Action], v1alpha1.CleanupFailed, oldCRD(done.strict))
+	}
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return ctrl.Result{}, nil
@@ -649,6 +680,7 @@ func (r *HostReconciler) finishSteps(ctx context.Context, h *v1alpha1.MeshiHost,
 		return ctrl.Result{RequeueAfter: stepRequeue}, nil
 	}
 	recordPhaseEvent(r.Recorder, h, change)
+	r.tellWaiting(h, waited)
 	log := logf.FromContext(ctx)
 	if state == v1alpha1.OperationSucceeded {
 		log.Info("the operation succeeded", "result", msg)

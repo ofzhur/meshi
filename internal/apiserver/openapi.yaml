@@ -1108,7 +1108,10 @@ paths:
         with `force` also `hosts.force` (403 otherwise).
 
         `acquire-rescue` restarts the server, hard, into the provider's
-        rescue system and from its disks again afterwards: the request must
+        rescue system. With `then` `back`, and without `then`, it starts it
+        from its disks again afterwards; with `then` `wait` it leaves it
+        there, with password logins turned off, ready for an install (the
+        host's `rescue`). The request must
         name the host in `confirm`, else it is refused with 422. It never
         runs on a claimed host or on one that somebody left alone, whatever
         `force` says (409).
@@ -1127,7 +1130,11 @@ paths:
         decided what happens to it'), when the decision has changed or run
         out (the message of the condition `DisksFree`), when it is another
         than `decision` ('anna decided something else about ax41-05 2
-        minutes ago'), and when an installation that runs took it; with 422
+        minutes ago'), when an installation that runs took it, and, where the
+        decision keeps the data, while the server is in the rescue system
+        ('ax41-05 waits in the rescue system, and an install that keeps the
+        data starts from the system on its disks: start it from its disks
+        first'); with 422
         when the account has no SSH key, when it is of Hetzner Cloud and
         its `inspection.passwordToNewHostKey` is off, when the host has no
         IPv4 address, for a profile that is not there, one whose
@@ -4029,8 +4036,8 @@ components:
       additionalProperties: false
       description: |
         An action and, for `set-rdns`, `accept`, `install`, `hold`,
-        `release` and `inspect`, its parameters. The other actions take
-        none: `params` must then be left out, `null` or `{}`.
+        `release`, `inspect` and `acquire-rescue`, its parameters. The other
+        actions take none: `params` must then be left out, `null` or `{}`.
       properties:
         action:
           $ref: "#/components/schemas/ActionName"
@@ -4061,6 +4068,7 @@ components:
             - $ref: "#/components/schemas/HoldParams"
             - $ref: "#/components/schemas/ReleaseParams"
             - $ref: "#/components/schemas/InspectParams"
+            - $ref: "#/components/schemas/AcquireRescueParams"
             - type: object
               maxProperties: 0
             - type: "null"
@@ -4199,6 +4207,23 @@ components:
             Measures the folders two levels deep on each system's root, not
             only the known data folders. Needs `hosts.install`; only those
             who hold it see the names.
+    AcquireRescueParams:
+      type: object
+      additionalProperties: false
+      description: The parameter of `acquire-rescue`. It may be left out.
+      properties:
+        then:
+          type: string
+          enum: [wait, back]
+          default: back
+          description: |
+            Where the server is left once its hardware and its disks were
+            read. `back` starts it from its disks again, or switches it off
+            again where it was off. `wait` leaves it in the rescue system,
+            ready for an install, for as long as nobody restarts it; password
+            logins are turned off there first, and a server that would still
+            take one is started from its disks again.
+          example: wait
     PTRRecord:
       type: object
       required: [address, name]
@@ -4214,7 +4239,7 @@ components:
       type: object
       required: [namespace, name, account, provider, serverID, serverName, kind, product, location, providerStatus, arch,
         ipv4, ipv6, power, phase, maintenance, description, labels, hardware, price, providerPrice, consumer, since,
-        sinceSource, firstSeen, lastSeen, removedAt, detailsUpdated, lastOperation, acquisition, disks, archive, hold,
+        sinceSource, firstSeen, lastSeen, removedAt, detailsUpdated, lastOperation, acquisition, disks, rescue, archive, hold,
         historyAt, conditions, createdAt]
       properties:
         namespace:
@@ -4330,6 +4355,15 @@ components:
             `GET /api/v1/hosts/{namespace}/{name}/disks`.
           oneOf:
             - $ref: "#/components/schemas/DisksSummary"
+            - type: "null"
+        rescue:
+          description: |
+            Whether the server waits in the provider's rescue system, or how
+            it left it (`status.waiting`); null while nobody ever left it
+            there (`acquire-rescue` with `then` `wait`). It says nothing of
+            the host's `phase`.
+          oneOf:
+            - $ref: "#/components/schemas/HostRescue"
             - type: "null"
         archive:
           description: The host's archive (`spec.archive`); null when it is not archived.
@@ -5247,7 +5281,8 @@ components:
           description: |
             Where it read the hardware, or was to: in the system the server
             runs (`running`, an `acquire`) or in the provider's rescue system
-            (`rescue`, an `acquire-rescue`). "" without one, and for one from
+            (`rescue`, an `acquire-rescue`, or an `acquire` of a server that
+            waits there). "" without one, and for one from
             before meshi told the two apart.
         by:
           type: string
@@ -5339,6 +5374,65 @@ components:
         sinceSource:
           type: string
           enum: [manual, firstSeen, ""]
+    HostRescue:
+      type: object
+      required: [state, message, runs, since, readyAt, by]
+      properties:
+        state:
+          type: string
+          pattern: "^[A-Z][A-Za-z]*$"
+          maxLength: 32
+          description: |
+            `Ready`: the server waits in the rescue system, and let meshi in
+            there when it was last asked; meshi asks every ten minutes.
+            `NoAnswer`: it waited there, and answers nothing now; meshi asks
+            on. `NotThere`: it left the rescue system, or is not ready there
+            (`runs`); `message` says what is known, and an `inspect` looks
+            again. Later releases may add states.
+          example: Ready
+        message:
+          type: string
+          description: What holds, in a sentence without its full stop.
+          example: ready in the rescue system
+        runs:
+          type: string
+          pattern: "^([A-Z][A-Za-z]*)?$"
+          maxLength: 32
+          description: |
+            Of a server that is `NotThere`: whether it may run a rescue system
+            all the same. `Rescue`: it does, as far as meshi knows. It is the
+            one that it waited in, which lets in only the key that the account
+            had before, or the one that an operation left it in, and nobody
+            made that one ready. It goes with the next restart. `Unknown`:
+            nobody knows which system runs, and nobody asked for the server's
+            own one; an operation that fails, or that somebody cancels, does
+            not start it from its disks. `Leaving`: nobody has seen which
+            system runs, but the server is in use, as somebody asked that it
+            start from its disks, or an operation failed on one that had left
+            the rescue system.
+            Empty when it runs another system or is off, as `message` says,
+            and in the other states. Later releases may add values.
+          example: ""
+        since:
+          description: Since when the state holds.
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
+        readyAt:
+          description: |
+            When the rescue system last let meshi in, to about half an hour:
+            meshi asks more often than it writes that down. null for one that
+            nobody made ready.
+          oneOf:
+            - $ref: "#/components/schemas/Time"
+            - type: "null"
+        by:
+          type: string
+          description: |
+            Who moved the server there, or took it out, the principal's name
+            (`user:alice`, `token:admin`); "" where nobody asked for it, as
+            after a power cut.
+          example: user:alice
     HostHold:
       type: object
       required: [reason, operationID, by, at, note]
@@ -5390,7 +5484,9 @@ components:
           type: string
           description: |
             What happened: Discovered, Phase, Missing, Listed, Operation,
-            Archived, Restored or Installed (an install went through). Later
+            Archived, Restored, Installed (an install went through), InRescue
+            (the server waits in the rescue system, or whether it answers
+            there changed) or LeftRescue (it waits there no more). Later
             releases add types (Claimed and Released with clusters).
           example: Archived
         phase:

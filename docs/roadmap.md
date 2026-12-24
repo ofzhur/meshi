@@ -27,7 +27,7 @@ wait for them:
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
-| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password, also one that is a single server's; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 15 of 19 [parts](#the-parts-in-order) done, the latest of them a person looking first at the servers that were there before, a login of a server's own, replacing a server's system while its data stays, OS installs on servers outside any cluster, from the UI and the API, and a person deciding what happens to a server's disks |
+| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password, also one that is a single server's; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 16 of 20 [parts](#the-parts-in-order) done, the latest of them a server that waits in the rescue system for its install, a person looking first at the servers that were there before, a login of a server's own, replacing a server's system while its data stays, OS installs on servers outside any cluster, from the UI and the API, and a person deciding what happens to a server's disks |
 | [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: meshi runs on SQLite on one machine, as a package with a service, with Docker Compose or as one binary, with commands for what needs `kubectl` elsewhere; in releases from v0.1.0-rc.2 on. PostgreSQL comes next |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
@@ -317,6 +317,7 @@ for a rescue system and an install a person asks for, they are.
 | meshi's key on a server after a password login, where the account allows it | planned |
 | A login of a server's own: a user, a port, and a password or a key for one server | done |
 | Acquisition through the rescue system, when a person asks for it | done |
+| A server that waits in the rescue system, when a person moves it there | done |
 | What is on the disks, seen at acquisition | done |
 | Rescue boots by meshi itself for hosts that are off, where the account allows it | planned |
 | OS profiles: ump's published ones and your own | done |
@@ -396,6 +397,17 @@ What changes:
   number and `efibootmgr` output are not read. The script's acquisition
   mode adds the BMC (IPMI: its presence, MAC and IP address, not the
   whole `ipmitool lan print`) and a health summary per disk.
+- **A server that waits in the rescue system.** Done, when a person asks
+  for it: an `acquire-rescue` with `then=wait` leaves the server there,
+  with password logins turned off, and nothing of its own runs until
+  somebody installs on it or starts it from its disks ([a server that
+  waits](hosts.md#a-server-that-waits-in-the-rescue-system)). meshi looks
+  at it every ten minutes, and says on the host when it left. The phase
+  does not depend on it, and meshi moves no server there by itself and
+  brings none back after a restart. Planned: the old system is shut down
+  in order before the restart, which is a hard reset until then; an
+  account whose servers have to wait there before they are `Available`;
+  and a server that a restart took out goes back.
 - **What is on the disks.** Done. An acquisition, either way, and an
   inspection also look at the partitions, volumes and file systems, with
   ump's `pkg/disks`, and the host says whether there is data, an old

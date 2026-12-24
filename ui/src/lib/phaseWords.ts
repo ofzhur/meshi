@@ -14,6 +14,7 @@ export const ACQUISITION_PLACE = 'acquisition';
 export const DECISION_PLACE = 'disks-decision';
 /** The next steps at the top of the page, for a server that was there before. */
 export const NEXT_STEP_PLACE = 'next-step';
+export const RESCUE_PLACE = 'rescue-system';
 
 export interface PhaseWords {
   text: string;
@@ -24,7 +25,7 @@ export interface PhaseWords {
   place: string;
 }
 
-type Waiting = Pick<Host, 'phase' | 'detailsUpdated' | 'acquisition' | 'disks' | 'hardware'>;
+type Waiting = Pick<Host, 'phase' | 'detailsUpdated' | 'acquisition' | 'disks' | 'hardware' | 'rescue'>;
 
 /**
  * Whose turn it is with a server that was there when its account's
@@ -46,8 +47,12 @@ const BEFORE_TEXT = {
 
 /**
  * The one text beside a host's phase, the first that applies: what keeps
- * it Pending, or that somebody is to decide about its disks, which
- * hosts of other phases say too. null for a host that waits for nothing.
+ * it Pending, that nothing answers in the rescue system where its server
+ * waits, that somebody is to decide about its disks, or that the server is
+ * ready there; the last three on hosts of other phases too. What the disks
+ * of a server that is ready there wait for says both, as nothing else in the
+ * hosts table tells such a server from the others. null for a host that waits
+ * for nothing.
  */
 export function phaseWords(host: Waiting): PhaseWords | null {
   if (host.phase === 'Pending') {
@@ -57,7 +62,21 @@ export function phaseWords(host: Waiting): PhaseWords | null {
     if (step) return { text: BEFORE_TEXT[step], tone: 'info', why: message, place: NEXT_STEP_PLACE };
     if (isNotAcquired(state)) return { text: ACQUISITION_LABEL[state], tone: ACQUISITION_TONE[state], why: message, place: ACQUISITION_PLACE };
   }
-  return diskWords(host);
+  const rescue = rescueWords(host);
+  if (rescue?.tone === 'warning') return rescue;
+  const disks = diskWords(host);
+  return rescue && disks ? { ...disks, text: `in the rescue system: ${disks.text}` } : (disks ?? rescue);
+}
+
+/**
+ * What meshi says of a server that waits in the rescue system; nothing of an
+ * archived or missing one, which it does not look at.
+ */
+function rescueWords({ phase, rescue }: Waiting): PhaseWords | null {
+  if (phase === 'Archived' || phase === 'Missing') return null;
+  const words = (text: string, tone: Tone): PhaseWords => ({ text, tone, why: rescue?.message ?? '', place: RESCUE_PLACE });
+  if (rescue?.state === 'NoAnswer') return words('does not answer in the rescue system', 'warning');
+  return rescue?.state === 'Ready' ? words('ready in the rescue system', 'info') : null;
 }
 
 /** What a host's disks have it wait for. */

@@ -356,6 +356,41 @@ func TestInstallKeepProfiles(t *testing.T) {
 	}
 }
 
+// TestInstallKeepWaiting: an install that keeps the data needs the system on
+// the disks, which does not run on a server that is in the rescue system, ready
+// there or not: it is refused before anything is written. One that left the
+// rescue system is as any other, and one of which nobody knows which system it
+// runs is asked by the install.
+func TestInstallKeepWaiting(t *testing.T) {
+	const keeps = " in the rescue system, and an install that keeps the data starts from the system on its disks: start it from its disks first"
+	for _, tt := range []struct {
+		state   v1alpha1.WaitingState
+		runs    v1alpha1.WaitingRuns
+		problem string
+	}{
+		{v1alpha1.WaitingReady, "", "worker-2345678 waits" + keeps},
+		{v1alpha1.WaitingNoAnswer, "", "worker-2345678 waits" + keeps},
+		{v1alpha1.WaitingNotThere, v1alpha1.WaitingRunsRescue, "worker-2345678 is still" + keeps},
+		{v1alpha1.WaitingNotThere, v1alpha1.WaitingRunsUnknown, ""},
+		{v1alpha1.WaitingNotThere, v1alpha1.WaitingRunsLeaving, ""},
+		{v1alpha1.WaitingNotThere, "", ""},
+	} {
+		h, kept := lvmHost(t, nil, waitsInRescue(tt.state, "x", "user:anna"))
+		h.Status.Waiting.Runs = tt.runs
+		hash := decidedKeep(t, kept).Hash
+		e := newEnvWith(t, envConfig{opts: withStorage(t, osprofiletest.New())}, robotAccount(withKey), h, kept)
+		rec := e.admin(http.MethodPost, actionsPath, installBody(hash, nil))
+		if tt.problem == "" {
+			expectStatus(t, rec, http.StatusAccepted)
+			continue
+		}
+		expectError(t, rec, http.StatusConflict, CodeConflict, tt.problem)
+		if v, ok := e.getHost(ns, hostName).Annotations[v1alpha1.AnnotationOperation]; ok {
+			t.Errorf("a refused install left the request %s", v)
+		}
+	}
+}
+
 // TestReleaseFreeKeepsData: while a decision keeps a server's data, no
 // release gives the server to others; one that asks does.
 func TestReleaseFreeKeepsData(t *testing.T) {

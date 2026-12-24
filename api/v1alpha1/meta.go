@@ -142,9 +142,9 @@ type OperationRequest struct {
 	// Force lets a power action through on a claimed host.
 	Force bool `json:"force,omitempty"`
 	// Params are the action's parameters, strings by name (set-rdns: ip
-	// and name; accept and hold: note; inspect: folders; release: disks);
-	// an action that takes none has none. They are no secrets: anyone who
-	// reads the host reads them.
+	// and name; accept and hold: note; inspect: folders; release: disks;
+	// acquire-rescue: then); an action that takes none has none. They are no
+	// secrets: anyone who reads the host reads them.
 	// CheckParams says what an action takes; a meshi older than the field
 	// ignores it.
 	Params map[string]string `json:"params,omitempty"`

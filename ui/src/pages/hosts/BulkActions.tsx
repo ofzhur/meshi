@@ -24,6 +24,7 @@ import { isSystemLabel, validateLabelKey, validateLabelValue } from '../../lib/l
 import { useMultiNamespace } from '../../lib/namespace';
 import { ACTION_HELP, ACTION_LABEL } from '../../lib/status';
 import { settleAll } from '../../lib/util';
+import { selectionLeavesRescue } from '../../lib/waiting';
 import { skippedNote, splitByNamespace } from './permissions';
 
 type Pending =
@@ -370,6 +371,7 @@ function PowerConfirm({
 }) {
   const [force, setForce] = useState(false);
   const id = useId();
+  const leaves = selectionLeavesRescue(hosts, action);
   return (
     <ConfirmDialog
       open
@@ -382,6 +384,11 @@ function PowerConfirm({
     >
       <HeldSentences hosts={hosts} />
       <p>{ACTION_HELP[action]}</p>
+      {leaves && (
+        <p className="font-medium" data-testid="leaves-rescue">
+          {leaves}
+        </p>
+      )}
       <HostNames hosts={hosts} />
       <SkippedNotes notes={notes} />
       {claimed > 0 && (

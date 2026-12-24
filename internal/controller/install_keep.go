@@ -125,7 +125,9 @@ func (rec *installRecord) keepCleanup() []string {
 // also where the host has a login of its own: that one says who logs in, on
 // which port and to which host key. No password goes out, and the server may
 // know two of them (passwords). The port of this look is the one that counts
-// from here on (installRecord.Port).
+// from here on (installRecord.Port). One that runs from memory is no system
+// that could be shut down for its data: the server may have been left in a
+// rescue system that nobody saw (v1alpha1.WaitingRunsUnknown).
 func (run *installRun) lookToKeep(ctx context.Context, use *diskUse) stepOutcome {
 	s, rec, r := run.s, run.rec, run.s.r
 	title := v1alpha1.Title(s.host)
@@ -189,12 +191,22 @@ func (run *installRun) lookToKeep(ctx context.Context, use *diskUse) stepOutcome
 			return next(fmt.Sprintf("no look before the restart (%s): the disks are looked at in the rescue system", why))
 		}
 		return stepFailed(&endMessage{text: fmt.Sprintf(unseen, title, why)})
+	case res.Readings.InMemory && mayRunThere(s.host.Status.Waiting):
+		return stepFailed(&endMessage{text: fmt.Sprintf("Nothing was written and %s was not restarted. It runs from memory, as a rescue system does, and an install that keeps the data starts from the system on its disks: start it from its disks first", title)})
 	}
 	if key := res.HostKey; key != "" && !slices.Contains(rec.Keys, key) {
 		// none was recorded: the system that shows this one is as decided
 		rec.Keys = append(rec.Keys, key)
 	}
-	return run.lookedToKeep(ctx, use, res.Disks, machineUUID(&res.Hardware))
+	out := run.lookedToKeep(ctx, use, res.Disks, machineUUID(&res.Hardware))
+	if was := out.mutate; was != nil && !res.Readings.InMemoryUnknown {
+		now := r.now()
+		out.mutate = func(h *v1alpha1.MeshiHost) {
+			was(h)
+			ownRuns(h, now)
+		}
+	}
+	return out
 }
 
 // lookedToKeep keeps a look at the system that the server runs and compares
@@ -755,6 +767,9 @@ const (
 	leftOnUnseen = "on-unseen"
 	// leftUnknown: nothing says whether it runs.
 	leftUnknown = "unknown"
+	// leftWaits: it runs the rescue system that it waited in before the
+	// operation, which no reset restarted.
+	leftWaits = "waits"
 )
 
 // leftAs is how a cleanup without boot-back leaves the server, by one look at

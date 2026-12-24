@@ -7,7 +7,7 @@ import { useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { errorMessage } from '../../api/client';
 import { useAccounts, useDeleteAccount, useHosts } from '../../api/queries';
-import type { Account } from '../../api/types';
+import type { Account, Host } from '../../api/types';
 import { useAuth } from '../../auth/auth-context';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { Mascot } from '../../components/Mascot';
@@ -15,10 +15,12 @@ import { Button } from '../../components/ui/Button';
 import { Card, EmptyState, Skeleton } from '../../components/ui/misc';
 import { useToast } from '../../components/ui/toast-context';
 import { plural } from '../../lib/format';
+import { hostTitle } from '../../lib/host';
 import { ispKeyName } from '../../lib/ispKey';
 import { useMultiNamespace, useNamespace } from '../../lib/namespace';
 import { providerLabel } from '../../lib/providers';
 import { NEW_HOST_KEY_SETTING } from '../../lib/rescue';
+import { keysThatLetIn, rescueUnknown, stillInRescue } from '../../lib/waiting';
 import { ACCOUNT_WRITE_PERMISSIONS, canInList, readOnlyHere } from '../hosts/permissions';
 import { ReadOnlyBadge } from '../hosts/ReadOnlyBadge';
 import { AccountCard } from './AccountCard';
@@ -189,13 +191,18 @@ export function AccountsPage() {
 /**
  * What deleting an account takes with it: its hosts go, its archived
  * hosts stay (they have no owner), and so do the keys meshi registered at
- * the ISP. Until the counts are read, the account's last listing says how
- * many hosts it has.
+ * the ISP and the servers that are in the rescue system, or may be. Until the
+ * counts are read, the account's last listing says how many hosts it has.
  */
 function DeleteAccountText({ account }: { account: Account }) {
   const of = { namespace: account.namespace, account: account.name };
-  const live = useHosts(of).data?.total;
-  const archived = useHosts({ ...of, phase: ['Archived'] }).data?.total ?? 0;
+  const hosts = useHosts(of).data;
+  const archive = useHosts({ ...of, phase: ['Archived'] }).data;
+  const live = hosts?.total;
+  const archived = archive?.total ?? 0;
+  const all = [...(hosts?.items ?? []), ...(archive?.items ?? [])];
+  const waiting = all.filter(stillInRescue);
+  const maybe = all.filter(rescueUnknown);
   return (
     <>
       <p>
@@ -207,6 +214,20 @@ function DeleteAccountText({ account }: { account: Account }) {
           ? `Its ${plural(archived, 'archived host')} ${archived === 1 ? 'stays' : 'stay'} in the archive, without an account.`
           : 'Archived hosts would stay in the archive.'}
       </p>
+      {waiting.length > 0 && (
+        <p className="mt-2 font-medium break-words" data-testid="servers-wait">
+          {waiting.length === 1
+            ? `${namesOf(waiting)} stays in the rescue system, where ${keysThatLetIn(waiting)} lets in as root. Start it from its disks first if its old system is to run.`
+            : `${plural(waiting.length, 'server')} stay in the rescue system, where ${keysThatLetIn(waiting)} lets in as root: ${namesOf(waiting)}. Start them from their disks first if their old systems are to run.`}
+        </p>
+      )}
+      {maybe.length > 0 && (
+        <p className="mt-2 font-medium break-words" data-testid="servers-may-wait">
+          {maybe.length === 1
+            ? `${namesOf(maybe)} may be in the rescue system, where ${keysThatLetIn(maybe)} lets in as root. Start it from its disks first if its old system is to run.`
+            : `${plural(maybe.length, 'server')} may be in the rescue system, where ${keysThatLetIn(maybe)} lets in as root: ${namesOf(maybe)}. Start them from their disks first if their old systems are to run.`}
+        </p>
+      )}
       {account.keysAtISP.length > 0 && (
         <p className="mt-2 wrap-anywhere" data-testid="keys-stay">
           Keys that meshi registered at {providerLabel(account.type)} stay there:{' '}
@@ -216,4 +237,10 @@ function DeleteAccountText({ account }: { account: Account }) {
       )}
     </>
   );
+}
+
+/** The names of a few hosts, and how many more there are. */
+function namesOf(hosts: Host[]): string {
+  const shown = hosts.slice(0, 8).map(hostTitle).join(', ');
+  return hosts.length > 8 ? `${shown} and ${hosts.length - 8} more` : shown;
 }

@@ -235,6 +235,7 @@ session routes); unknown JSON fields are `400`.
             "decision": "None", "way": "", "by": "", "decidedAt": null, "gate": false,
             "free": {"status": "False", "reason": "Undecided", "message": "there is something on its disks: decide what happens to it"},
             "waits": true},
+  "rescue": null,
   "archive": null,
   "hold": null,
   "historyAt": "2026-12-12T10:01:04Z",
@@ -252,9 +253,9 @@ session routes); unknown JSON fields are `400`.
   accounts and change at the ISP. The UI names a host by `serverName`,
   or by `name` where `serverName` is empty.
 - `hardware`, `price`, `providerPrice`, `consumer`, `since`,
-  `lastOperation`, `disks`, `archive`, `hold`, the times other than
-  `createdAt` are `null` when unknown; strings are `""`, lists `[]`, maps `{}` (never
-  `null`).
+  `lastOperation`, `disks`, `rescue`, `archive`, `hold`, the times other
+  than `createdAt` are `null` when unknown; strings are `""`, lists `[]`,
+  maps `{}` (never `null`).
 - `price` is the price that counts: the one set by hand (`spec.price`,
   `source` `manual`) where there is one, else the provider's (`source`
   `provider`). `providerPrice` is the provider's alone, whichever wins.
@@ -275,6 +276,31 @@ session routes); unknown JSON fields are `400`.
   watches hosts reads the detail again when `historyAt` changes. Times
   are to the second: an entry recorded in the same second as the one
   before leaves `historyAt` as it was.
+- `rescue` says whether the server [waits in the ISP's rescue
+  system](hosts.md#a-server-that-waits-in-the-rescue-system), or how it
+  left it; `null` while nobody ever left it there:
+
+  ```json
+  {"state": "Ready", "message": "ready in the rescue system", "runs": "",
+   "since": "2026-12-23T18:40:12Z", "readyAt": "2026-12-23T19:10:12Z", "by": "user:anna"}
+  ```
+
+  `state` is `Ready` (it let meshi in when it was last asked), `NoAnswer`
+  (it waited there, and nothing answers now), `NotThere` (it left the
+  rescue system, or is not ready there), or one a later release adds.
+  `runs` says of a server that is `NotThere` whether it may run a rescue
+  system all the same: `Rescue` (one runs there, as far as meshi knows),
+  `Unknown` (nobody knows which system runs, and nobody asked for the
+  server's own one), `Leaving` (nobody has seen which system runs, but the
+  server is in use: somebody asked that it start from its disks, or an
+  operation on it failed), or one a later release adds;
+  `""` for any other server.
+  `message` says what holds, `since` since when the state
+  does, and `readyAt` when the rescue system last let meshi in, to about
+  half an hour (`null` for one that nobody made ready). `by` is who moved the server there, or
+  took it out; `""` where nobody asked for it, as after a power cut. The
+  host's `phase` does not depend on it. The host keys and the rest of
+  [`status.waiting`](reference.md#hostwaiting) are not in the answer.
 - `archive` is `null` unless the host is archived (`phase`
   `Archived`):
 
@@ -1451,6 +1477,7 @@ Action:
 {"action": "set-rdns", "params": {"ip": "192.0.2.17", "name": "mail.example.com"}}
 {"action": "accept", "params": {"note": "hardware RAID, both drives are there"}}
 {"action": "acquire-rescue", "confirm": "robot-main-2345678"}
+{"action": "acquire-rescue", "params": {"then": "wait"}, "confirm": "robot-main-2345678"}
 {"action": "hold", "params": {"note": "runs the old shop"}}
 {"action": "release"}
 {"action": "release", "params": {"disks": "free"}, "confirm": "robot-main-2345678"}
@@ -1464,7 +1491,8 @@ Action:
 `set-rdns`, `install`, `hold`, `release`
 ([what each does](hosts.md#what-each-action-does)). `params` are the
 action's parameters, strings by name; only `set-rdns`, `accept`,
-`hold`, `release`, `inspect` and `install` take any. `accept` takes:
+`hold`, `release`, `inspect`, `acquire-rescue` and `install` take any.
+`accept` takes:
 
 - `note`: why the host is taken as it is, one line of 1 to 256 bytes;
   spaces around it are dropped.
@@ -1490,6 +1518,15 @@ action's parameters, strings by name; only `set-rdns`, `accept`,
   system's root as well (the 64 largest), not only the known data
   folders, and needs `hosts.install`. Their names are shown only to
   people with that right.
+
+`acquire-rescue` takes:
+
+- `then`: where the server is left once it was read. `back` (the default)
+  starts it from its disks again, or switches it off again where it was
+  off. `wait` leaves it in the rescue system, ready for an install, until
+  somebody restarts it
+  ([hosts](hosts.md#a-server-that-waits-in-the-rescue-system)); the
+  host's `rescue` says so from then on. Any other value is `422`.
 
 `set-rdns` takes:
 
@@ -1519,8 +1556,9 @@ system](hosts.md#installing-an-operating-system)):
   operation fails with Hetzner's message.
 
 `confirm` is the host's name, for `acquire-rescue`: it restarts the
-server into the ISP's rescue system and back, and whatever runs on it
-stops ([what it does](hosts.md#acquiring-through-the-rescue-system));
+server, hard, into the ISP's rescue system, with either `then`, and
+whatever runs on it stops ([what it
+does](hosts.md#acquiring-through-the-rescue-system));
 for `install`, which restarts it twice and writes a new system to its
 disks; and for a `release` with `disks` `free` where something may be
 lost.
@@ -1546,8 +1584,8 @@ read: that event has only the method, path and status. It answers:
   or is not the host's name (`confirm: type the host's name to confirm
   (robot-main-2345678)`),
 - `422` for `params` the action does not take (any for an action other
-  than `set-rdns`, `accept`, `hold`, `release`, `inspect` and `install`,
-  or other names than theirs), a
+  than `set-rdns`, `accept`, `hold`, `release`, `inspect`,
+  `acquire-rescue` and `install`, or other names than theirs), a
   missing one, or one the action refuses (`params.name:
   "worker_1.example.com" is no host name: ...`), and for an `ip` that is
   not one of the host's public addresses,
@@ -1583,6 +1621,10 @@ read: that event has only the method, path and status. It answers:
   holds (the message of `Changed` or `RunOut`), and one another install
   has taken (`an installation is under way on worker-07: cancel it
   first`),
+- `409` for `install` with a decision of the way `keep` while the server
+  waits in the rescue system (`worker-07 waits in the rescue system, and an
+  install that keeps the data starts from the system on its disks: start it
+  from its disks first`),
 - `409` for `accept` unless the host's acquisition is `waiting`,
   `failed` or `ruledOut` (`... needs no accept: it is acquired`),
 - `409` for `hold` on a claimed host (`worker-07 is claimed by
@@ -1638,7 +1680,9 @@ operation of several steps, which `acquire-rescue` and `install` are. `step` is
 the step under way, forward or of its cleanup, or the one it ended at.
 While it runs, `stepIndex` is the step's place (from 1) among the
 action's steps, or among the cleanup's steps while `cleanup` is `true`,
-and `stepCount` how many there are; both are `0` otherwise. `progress`
+and `stepCount` how many there are; both are `0` otherwise. An
+`acquire-rescue` ends with `stay` or with `boot-back`, as its `then` says,
+and has five steps either way. `progress`
 is its last progress line while it runs, empty once it ended. The
 checkpoint, the parameters and the started steps of
 `status.lastOperation` are not shown.

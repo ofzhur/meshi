@@ -7,7 +7,7 @@ import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import type { Account, HostDetail, Permission, Session } from '../../api/types';
 import { newHostKeyLabel, newHostKeyPath, rescueProblem } from '../../lib/rescue';
-import { acquisitionRecord, fakeSSH } from '../../test/fixtures';
+import { acquisitionRecord, fakeSSH, rescue } from '../../test/fixtures';
 import { createMockState, mutations, takeUpOperation, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { renderApp } from '../../test/render';
 
@@ -108,6 +108,8 @@ describe('acquire through rescue', () => {
     const dialog = screen.getByRole('dialog', { name: 'Acquire worker-07 through the rescue system?' });
     expect(dialog).toHaveTextContent("Restarts the server into the ISP's rescue system");
     expect(dialog).toHaveTextContent('Whatever runs on the server stops');
+    expect(dialog).toHaveTextContent('meshi resets it into the rescue system, a hard reset, and resets it back to its disks');
+    expect(dialog).toHaveTextContent('Its system is not asked to shut down: stop your databases first');
     expect(dialog).toHaveTextContent('A server that is off is switched on for it, and off again at the end');
     expect(dialog).toHaveTextContent("registers the account's SSH key at the ISP if it is not there");
     expect(dialog).toHaveTextContent('A rescue system someone else armed is left alone');
@@ -124,9 +126,83 @@ describe('acquire through rescue', () => {
     await user.click(confirm);
     expect(await screen.findByText('Acquire through rescue requested')).toBeInTheDocument();
     expect(mutations(state)).toEqual([
-      { method: 'POST', path: `/api/v1/hosts/default/${ROBOT}/actions`, body: { action: 'acquire-rescue', confirm: ROBOT } },
+      { method: 'POST', path: `/api/v1/hosts/default/${ROBOT}/actions`, body: { action: 'acquire-rescue', confirm: ROBOT, params: { then: 'back' } } },
     ]);
     expect(await screen.findByTestId('operation-state')).toHaveTextContent('Acquire through rescue: Pending');
+  });
+
+  it('asks what becomes of the server then: from its disks again unless somebody chooses to leave it there', async () => {
+    const state = createMockState();
+    const { user } = await openMenu(state);
+    await user.click(screen.getByRole('menuitem', { name: ITEM }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Acquire worker-07 through the rescue system?' }));
+    const then = within(dialog.getByRole('group', { name: 'Afterwards' }));
+    const back = then.getByRole('radio', { name: 'Start it from its disks again' });
+    const wait = then.getByRole('radio', { name: 'Leave it in the rescue system, ready for an install' });
+    expect(back).toBeChecked();
+    expect(back).toHaveAccessibleDescription('A second reset, and its own system runs again.');
+    expect(wait).not.toBeChecked();
+    // A dedicated server costs what it costs.
+    expect(wait).toHaveAccessibleDescription(
+      "Its own system does not run then. Whoever has the account's key gets in as root; password logins are off.",
+    );
+    await user.click(wait);
+    const steps = dialog.getByTestId('rescue-steps');
+    expect(steps).toHaveTextContent('meshi resets it into the rescue system, a hard reset, and leaves it there');
+    expect(steps).toHaveTextContent('Its system is not asked to shut down');
+    expect(steps).toHaveTextContent('A server that is off is switched on for it, and stays on');
+    expect(steps).not.toHaveTextContent('back to its disks');
+    await user.type(dialog.getByRole('textbox'), `${ROBOT}{Enter}`);
+    await screen.findByText('Acquire through rescue requested');
+    expect(mutations(state).map((r) => r.body)).toEqual([{ action: 'acquire-rescue', confirm: ROBOT, params: { then: 'wait' } }]);
+  });
+
+  it('says of a server at Hetzner Cloud that it costs the same while it waits', async () => {
+    const state = createMockState();
+    cloudWithKey(state).inspection!.passwordToNewHostKey = true;
+    const { user } = await openMenu(state, CLOUD);
+    await user.click(screen.getByRole('menuitem', { name: ITEM }));
+    expect(screen.getByRole('radio', { name: /^Leave it in the rescue system/ })).toHaveAccessibleDescription(
+      /password logins are off\. It costs the same as a running server\.$/,
+    );
+  });
+
+  it('says of a server that waits there already that it goes into a fresh one, and is not started from its disks by a failure', async () => {
+    const state = createMockState();
+    hostOf(state).rescue = rescue();
+    const { user } = await openMenu(state);
+    await user.click(screen.getByRole('menuitem', { name: ITEM }));
+    const steps = screen.getByTestId('rescue-steps');
+    expect(steps).toHaveTextContent('meshi resets it into a fresh rescue system, a hard reset, and resets it back to its disks');
+    expect(steps).toHaveTextContent('If it fails, or somebody cancels it, meshi does not start the server from its disks');
+    expect(steps).not.toHaveTextContent('databases');
+    await user.click(screen.getByRole('radio', { name: /^Leave it in the rescue system/ }));
+    expect(steps).toHaveTextContent('a hard reset, and leaves it there');
+  });
+
+  it('says of a server that may be there that a failure does not start it from its disks', async () => {
+    const state = createMockState();
+    hostOf(state).rescue = rescue({ state: 'NotThere', runs: 'Unknown' });
+    const { user } = await openMenu(state);
+    await user.click(screen.getByRole('menuitem', { name: ITEM }));
+    const steps = screen.getByTestId('rescue-steps');
+    expect(steps).toHaveTextContent('meshi resets it into the rescue system, a hard reset, and resets it back to its disks');
+    expect(steps).toHaveTextContent(
+      'The server may be in the rescue system already. If this fails, or somebody cancels it, meshi does not start the server from its disks.',
+    );
+    // Its own system may run as well.
+    expect(steps).toHaveTextContent('stop your databases first');
+  });
+
+  it('says nothing of that for a server that somebody asked to start from its disks', async () => {
+    const state = createMockState();
+    hostOf(state).rescue = rescue({ state: 'NotThere', runs: 'Leaving' });
+    const { user } = await openMenu(state);
+    await user.click(screen.getByRole('menuitem', { name: ITEM }));
+    const steps = screen.getByTestId('rescue-steps');
+    expect(steps).toHaveTextContent('stop your databases first');
+    expect(steps).not.toHaveTextContent('may be in the rescue system');
+    expect(steps).not.toHaveTextContent('If it fails');
   });
 
   it('warns that the host may be ruled out, where its acquisition counts', async () => {
@@ -274,6 +350,8 @@ describe('acquire through rescue', () => {
     renderApp({ path: `/hosts/default/${ROBOT}`, state });
     expect(await screen.findByTestId('operation-step')).toHaveTextContent('step 2 of 5: enter-rescue');
     expect(screen.getByTestId('acquisition-panel')).toHaveTextContent("meshi restarts the server into the ISP's rescue system");
+    // What was asked for is not in the operation.
+    expect(screen.getByTestId('acquisition-panel')).toHaveTextContent('Then the server starts from its disks again, or stays there, as it was asked for');
   });
 
   it('says in the record where the hardware was read', async () => {

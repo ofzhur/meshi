@@ -722,7 +722,8 @@ spec:
                     description: |-
                       Via is where that acquisition read the hardware, or was to: running
                       (the system the server runs, acquire) or rescue (the provider's
-                      rescue system, acquire-rescue).
+                      rescue system: acquire-rescue, or acquire while the server waits
+                      there).
                     enum:
                     - running
                     - rescue
@@ -1212,8 +1213,8 @@ spec:
                       description: |-
                         Type is what happened: Discovered, Phase, Missing, Listed,
                         Operation, Archived, Restored, DisksDecided, DisksChanged,
-                        DisksRunOut, DisksDecisionRemoved or Installed; later releases add
-                        types.
+                        DisksRunOut, DisksDecisionRemoved, Installed, InRescue or LeftRescue;
+                        later releases add types.
                       maxLength: 32
                       pattern: ^[A-Z][A-Za-z]*$
                       type: string
@@ -1601,6 +1602,91 @@ spec:
                 maxItems: 256
                 type: array
                 x-kubernetes-list-type: atomic
+              waiting:
+                description: |-
+                  Waiting says whether the server waits in the ISP's rescue system, ready
+                  for an install, or how it left it; absent while nobody ever left it
+                  there (acquire-rescue with then=wait). It says nothing of the phase.
+                  Only the host controller writes it.
+                properties:
+                  address:
+                    description: |-
+                      Address is the IPv4 address at which the rescue system that the server
+                      was left in answers, on port 22.
+                    maxLength: 64
+                    type: string
+                  by:
+                    description: |-
+                      By is who moved the server there, or took it out: the principal's
+                      name as in status.lastOperation; empty where nobody asked for it, as
+                      after a power cut.
+                    maxLength: 256
+                    type: string
+                  hostKey:
+                    description: |-
+                      HostKey is the public SSH host key of that rescue system, as a line of
+                      known_hosts has it without the address. The server runs that system
+                      for as long as it shows this key: a rescue system makes a new one at
+                      each start.
+                    maxLength: 1024
+                    pattern: ^[^\x00-\x1f\x7f-\x9f]*$
+                    type: string
+                  key:
+                    description: |-
+                      Key is the SHA256 fingerprint of the account's SSH key that it lets in
+                      as root.
+                    maxLength: 64
+                    type: string
+                  message:
+                    description: Message says why, in a sentence without its full
+                      stop.
+                    maxLength: 512
+                    type: string
+                  operationID:
+                    description: |-
+                      OperationID is the operation request's ID that moved it there, or took
+                      it out.
+                    maxLength: 64
+                    type: string
+                  readyAt:
+                    description: |-
+                      ReadyAt is when it last let meshi in there, to about half an hour:
+                      meshi asks more often than it writes that down. A rescue system that
+                      the server was left in without being made ready there has none.
+                    format: date-time
+                    type: string
+                  runs:
+                    description: |-
+                      Runs says of a server that is NotThere whether it may run a rescue system
+                      all the same: Rescue (one runs there, as far as meshi knows, and is not
+                      ready for an install), Unknown (nobody knows which system runs, and nobody
+                      asked for the server's own one) or Leaving (nobody has seen which system
+                      runs, but the server is in use: somebody asked that it start from its
+                      disks, or an operation on it failed). Absent for any other: another system
+                      runs, or the server is off, as message says. The CRD checks its form, not a
+                      list, as that of state.
+                    maxLength: 32
+                    minLength: 1
+                    pattern: ^[A-Z][A-Za-z]*$
+                    type: string
+                  since:
+                    description: Since is since when this state holds.
+                    format: date-time
+                    type: string
+                  state:
+                    description: |-
+                      State is Ready (it waits there and let meshi in when it was last
+                      asked), NoAnswer (it waited there and answers nothing now) or NotThere
+                      (it left it, or is not ready there: message says what is known). The CRD
+                      checks its form, not a list, so that a later release may add one.
+                    maxLength: 32
+                    minLength: 1
+                    pattern: ^[A-Z][A-Za-z]*$
+                    type: string
+                required:
+                - since
+                - state
+                type: object
             type: object
         required:
         - spec

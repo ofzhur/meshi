@@ -47,6 +47,7 @@ The fields that answer most questions:
 | MeshiHost | `status.conditions` `Listed`, `Described`, `Inspected` | whether the last listing had the server, whether its details and its inspection went through |
 | MeshiHost | `status.conditions` `Acquired` and `status.acquisition` | why the host is or is not `Available` on an account with acquisition on, and what its last acquisition checked |
 | MeshiHost | `status.disks` | what is on the server's disks, in a sentence, when meshi looked, and why the last look failed (`reason`) |
+| MeshiHost | `status.waiting` | whether the server [waits in the ISP's rescue system](hosts.md#a-server-that-waits-in-the-rescue-system), or how it left that |
 | MeshiOSProfile | `status.conditions` `Valid` | whether ump takes the profile, and why not |
 
 ```console
@@ -423,8 +424,51 @@ when nobody decided.
 
 ### A host left in the rescue system
 
-An `acquire-rescue` that fails or is cancelled disarms the rescue system
-and starts the server from its disks again, or switches it off again. A
+A server may be in the rescue system because somebody wants it there: an
+`acquire-rescue` with `then=wait` [leaves it
+there](hosts.md#a-server-that-waits-in-the-rescue-system). The host says
+so in `status.waiting`, with who asked for it, and its `state` is `Ready`:
+
+```console
+$ kubectl -n default get mhost robot-main-2345678 -o jsonpath='{.status.waiting.state} {.status.waiting.by}: {.status.waiting.message}{"\n"}'
+Ready user:anna: ready in the rescue system
+```
+
+Nothing is wrong then. To start it from its disks, ask for an
+`acquire-rescue` with `then=back`, or for a `reset`.
+
+| `status.waiting` says | Cause | Fix |
+|---|---|---|
+| `NoAnswer`, `nothing answers there: it may be off, or out of meshi's reach` | Three looks within 5 minutes found nothing: the server is off, or something is between it and meshi. | See at the ISP whether it is on. The host says `Ready` again within 10 minutes once the rescue system answers; `inspect` looks at once. |
+| `NotThere`, `it restarted: its own system runs again` | Somebody or something restarted the server; the rescue system is gone with that. meshi does not bring it back. | Ask for the `acquire-rescue` with `then=wait` again, if it is to wait there. |
+| `NotThere`, `it runs a system that meshi did not see before` | Another host key answers: a rescue system that somebody else started, or a system of the server's own that meshi never logged in to. | Look at its console at the ISP. |
+| `NotThere`, `the account has another key now: ...` | The account's key changed, and the rescue system knows the old one. | The old key still opens it. Move the server there again, or start it from its disks with a `reset`. |
+| `NotThere`, `it still runs that rescue system, which refuses the account's key now` | Somebody changed the keys in the rescue system. | The same. |
+| `NotThere`, `meshi cannot log in to that rescue system any more: ...` | The account's key Secret is gone, or holds no key. | Put the Secret right, then `inspect`: the host says `Ready` again. |
+| `NotThere`, `... asked to reset it, and nothing says that this went through: check again whether it still waits` | The ISP refused a power action, or its answer was lost. | `inspect`: it reads the server where it is, and says so. |
+| `NotThere`, `... asked to reset it, and the rescue system still answers there: check again in 5 minutes` | A check came less than 5 minutes after somebody asked for a restart, and the rescue system had not gone down yet. | `inspect` again 5 minutes after the request: the host says `Ready` when the server is still there. |
+| `NotThere`, `... asked to reset it, and a system that meshi does not know answers there: check again in 5 minutes` | The same, where the system that answers refuses the account's key: it may be the rescue system, or the server's own. | The same. After the 5 minutes it counts as the server's own. |
+| `NotThere`, `... asked to reset it, and nothing answers in the rescue system any more` | A check found nothing 5 minutes or more after somebody asked for a restart. The rescue system would answer by then, so the server's own system starts, and does not answer meshi. | See at the ISP whether its system runs. |
+| `NotThere`, `... asked to reboot it, and the ISP took that: check again whether it still waits`; the same with `switch it off` | The system that runs is only asked to restart or to go down, and the rescue system may pay no heed to it; that of Hetzner Cloud goes down within half a minute. | `inspect`. When it still waits, `reset` starts it from its disks, and `power-off-hard` switches it off. |
+| `NotThere`, `a restart into the rescue system that anna asked for failed, and left it in the rescue system that it had started: ...` | Moving a server that waited failed. meshi does not start it from its disks: nobody asked for that. | Ask for the `acquire-rescue` again, with `then=wait` or `then=back`. |
+| `NotThere`, `it is in the rescue system that an operation left it in: ...` | A check found the server in such a rescue system. It lets meshi in, and may take a password too. | The same. |
+| `NotThere`, `..., and nothing answers there: look at it at its provider, and check again` | Moving the server failed, and nothing answered after the reset. | See at the ISP what its console shows, then `inspect`. |
+| `NotThere`, `anna asked to start it from its disks, and it runs a system that meshi does not know: look at it, and check again` | The rescue system took connections and showed no host key when meshi was to start the server from its disks, or its own system did. meshi sent no reset, to cut nothing off. | See at the ISP what its console shows. If it is the rescue system, `reset` starts the server from its disks. |
+| `NotThere`, `it runs a system that meshi does not know and that does not let meshi in: look at it, and check again`; or that after `a restart into the rescue system that anna asked for failed, and` | Moving the server failed, and what answers now refuses the account's key. It may be a rescue system, or the server's own. With `runs` `Unknown` a failure of the next operation does not start the server from its disks; with `Leaving` it does. | See at the ISP what its console shows. `reset` starts it from its disks. If its own system runs, put the account's key there, or give the host [its own login](hosts.md#a-server-with-a-login-of-its-own), then `inspect`. |
+| `NotThere`, `..., and nobody has seen since which system it runs: check again` | An operation failed, and its cleanup did not come to its end: the ISP did not take the restart, or the account is gone. The operation's message says more. | `inspect`. If the rescue system runs, `reset` starts the server from its disks. |
+| `NotThere`, `it was off: the rescue system went with its power` | The ISP said that the server was off, as somebody checked it or asked for something else. | Ask for the `acquire-rescue` with `then=wait` again, if it is to wait there. |
+
+A `then=wait` that fails with `the MeshiHost CRD in the cluster ... is
+older than meshi and does not know status.waiting` needs [meshi's
+CRDs](install.md#crds-and-new-fields) of the same release. The server went
+back to its disks. One that fails with `the rescue system still takes
+passwords over SSH after they were turned off there` found a rescue system
+that meshi could not close; so does `password logins could not be turned
+off in the rescue system: ...`, which says why.
+
+Every other `acquire-rescue` takes the server back. One that fails or is
+cancelled disarms the rescue system and starts the server from its disks
+again, or switches it off again, unless the server waited there before. A
 message that ends in `; cleanup did not finish at <step> (...): ...; see
 troubleshooting` says that this did not go through, and what may be
 left: meshi tried for 30 minutes, or the account was deleted meanwhile.

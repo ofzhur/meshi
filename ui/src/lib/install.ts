@@ -173,11 +173,12 @@ export function writtenBefore(host: Pick<HostDetail, 'installs'>, opID: string, 
 
 /**
  * What Cancel… says of an install: before the line the old system starts
- * again; after it, or where an earlier install wrote (before), the server
- * stays in the rescue system.
+ * again; after it, where an earlier install wrote (before), or where the
+ * server was in the rescue system before, or may have been (waited), it does
+ * not.
  */
-export function installCancelLabel(op: Operation, before: boolean): string {
-  return mayHaveWritten(op) || before ? 'Cancel…' : 'Cancel: the old system starts again…';
+export function installCancelLabel(op: Operation, before: boolean, waited = false): string {
+  return mayHaveWritten(op) || before || waited ? 'Cancel…' : 'Cancel: the old system starts again…';
 }
 
 /**
@@ -190,8 +191,12 @@ function mayShutDown(op: Operation): boolean {
   return !op.cleanup && INSTALL_STEPS.findIndex((s) => s === op.step) <= INSTALL_STEPS.indexOf('enter-provider-rescue');
 }
 
-/** The sentence the cancel dialog adds for an install; keeps for one that keeps the data. */
-export function installCancelSentence(op: Operation, before: boolean, keeps = false): string {
+/**
+ * The sentence the cancel dialog adds for an install; keeps for one that keeps
+ * the data, waited for a server that was in the rescue system before, or may
+ * have been.
+ */
+export function installCancelSentence(op: Operation, before: boolean, keeps = false, waited = false): string {
   if (keeps && mayHaveWritten(op)) {
     return 'The new system may be half-written, and what was to stay is not touched: the server stays in the rescue system until you install again, decide about its disks again, or release it.';
   }
@@ -200,6 +205,7 @@ export function installCancelSentence(op: Operation, before: boolean, keeps = fa
     return 'An earlier install wrote to the disks. The server stays as it is, and may stay shut down where this install shut it down: the message says so then.';
   }
   if (before) return 'An earlier install wrote to the disks: the server stays in the rescue system until you install again or release it.';
+  if (waited) return 'Nothing has been written yet. The server was in the rescue system before, or may have been: meshi does not start it from its disks.';
   if (keeps) return 'Nothing has been written yet: the old system starts again. A server that hangs while it shuts down is not reset: the message says so then.';
   return 'Nothing has been written yet: the old system starts again.';
 }
