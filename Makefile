@@ -75,8 +75,12 @@ vet: ## go vet.
 	go vet ./...
 
 .PHONY: envtest
-envtest: ## Download the envtest binaries (kube-apiserver, etcd) into bin/k8s.
-	@test -x $(BIN)/k8s/$(ENVTEST_K8S_VERSION)/kube-apiserver || $(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(BIN)/k8s -p path >/dev/null
+envtest: ## Download the envtest binaries (kube-apiserver, etcd) into bin/k8s; three tries, as GitHub refuses one now and then.
+	@test -x $(BIN)/k8s/$(ENVTEST_K8S_VERSION)/kube-apiserver || for pause in 10 30 0; do \
+		$(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(BIN)/k8s -p path >/dev/null && break; \
+		test $$pause -gt 0 || exit 1; \
+		echo "envtest: trying again in $$pause s" >&2; sleep $$pause; \
+	done
 	@test -x $(BIN)/k8s/$(ENVTEST_K8S_VERSION)/kube-apiserver || { d=$$(ls -d $(BIN)/k8s/k8s/$(ENVTEST_K8S_VERSION)-* 2>/dev/null | head -1); mkdir -p $(BIN)/k8s/$(ENVTEST_K8S_VERSION) && cp $$d/* $(BIN)/k8s/$(ENVTEST_K8S_VERSION)/; }
 
 # PART=2/5 runs the second of five parts of the tests, as CI's jobs do
