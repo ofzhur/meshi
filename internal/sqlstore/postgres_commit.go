@@ -43,7 +43,9 @@ func (tx *postgresWrite) compact(ctx context.Context, before time.Time) error {
 	return err
 }
 
-// commit stores the revision and ends the transaction.
+// commit stores the revision, tells the other processes, and ends the
+// transaction, in one message. The server tells them when the transaction is
+// stored, and nothing when it is not.
 //
 // It goes on when ctx ends or the connection breaks: a COMMIT that has been
 // sent may be stored, and to cancel one that waits for a standby would store
@@ -94,7 +96,7 @@ func (e *postgresEnd) run() {
 	rev := strconv.FormatInt(e.rev, 10)
 	statements := `INSERT INTO commits (id, rev, written) VALUES ('` + e.mark + `', ` + rev + `, ` + strconv.FormatInt(e.at.Unix(), 10) + `); COMMIT`
 	if e.rev != e.began {
-		statements = `UPDATE meta SET rev = ` + rev + ` WHERE id = 1; ` + statements
+		statements = `UPDATE meta SET rev = ` + rev + ` WHERE id = 1; ` + announce(e.rev, e.changed) + statements
 	}
 	err := e.finish(e.d.ending, statements)
 	var broken *noAnswerError
@@ -109,7 +111,7 @@ func (e *postgresEnd) run() {
 		// The caller has woken the watches when he left. What is stored they
 		// could not see then.
 		for kind := range e.changed {
-			e.d.wake(kind)
+			e.d.changes.wake(kind)
 		}
 	}
 }

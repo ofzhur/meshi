@@ -73,7 +73,9 @@ func Create() (db Database, drop func() error, err error) {
 		`CREATE ROLE `+name+` LOGIN PASSWORD '`+db.Password+`'`,
 		`CREATE DATABASE `+name+` OWNER `+name+` TEMPLATE template0 ENCODING 'UTF8'`,
 		// So that no database but its own waits for the standby that a test
-		// makes the server wait for.
+		// makes the server wait for. A write that announces itself (NOTIFY)
+		// still waits for one of that database, as the server ends them one
+		// after the other: so such a test is short.
 		`ALTER DATABASE `+name+` SET synchronous_commit = local`,
 	); err != nil {
 		return Database{}, nil, errors.Join(err, drop())

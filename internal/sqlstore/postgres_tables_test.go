@@ -47,7 +47,7 @@ func schemaOf(t *testing.T, opts Options) string {
 // make its tables.
 func openDialect(t *testing.T, opts Options, log logr.Logger) *postgresDialect {
 	t.Helper()
-	d := newPostgresDialect(*opts.Postgres, log, func(string) {})
+	d := newPostgresDialect(*opts.Postgres, log, &hub{})
 	_, _, err := d.open(t.Context())
 	t.Cleanup(func() { must(t, d.close()) })
 	must(t, err)

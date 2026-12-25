@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 // sqliteDialect is a database in an SQLite file. What can be done with the
@@ -120,6 +121,9 @@ func (d *sqliteDialect) sizes() map[string]int64 {
 	return out
 }
 
+// metrics has none: the files are all there is to say about.
+func (*sqliteDialect) metrics() []prometheus.Collector { return nil }
+
 // limit is none: the file is on this machine, and what waits for it ends with
 // its client.
 func (*sqliteDialect) limit(access) time.Duration { return 0 }
@@ -163,6 +167,11 @@ func (sqliteWrite) clock() time.Time { return time.Now() }
 func (sqliteWrite) compact(context.Context, time.Time) error { return nil }
 
 func (tx sqliteWrite) commit(context.Context, map[string]bool) error { return tx.Commit() }
+
+func (*sqliteDialect) untilCompaction() time.Duration { return compactInterval }
+
+// resumes is false: a file that cannot be read is no matter of a short break.
+func (*sqliteDialect) resumes(error) bool { return false }
 
 // sqliteKeyID is keyID for SQLite, where sealed is a BLOB.
 var sqliteKeyID = `CAST(substr(sealed, 1, ` + strconv.Itoa(keyIDSize) + `) AS TEXT)`

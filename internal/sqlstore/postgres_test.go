@@ -417,7 +417,7 @@ func TestPostgresClosed(t *testing.T) {
 		must(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM pg_stat_activity WHERE datname = $1`, opts.Postgres.Database).Scan(&n))
 		return n
 	}
-	if n := sessions(); n < 2 || n > 1+postgresReaders {
+	if n := sessions(); n < 2 || n > 1+1+postgresReaders { // one listens
 		t.Errorf("the open store has %d sessions", n)
 	}
 	closeTest(t, s)

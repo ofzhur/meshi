@@ -37,6 +37,7 @@ const (
 	lockNotAvailable   = "55P03"
 	queryCanceled      = "57014"
 	cannotConnectNow   = "57P03"
+	limitExceeded      = "54000"
 )
 
 // sqlState is the code of err, or "" when it does not come from the server.
@@ -88,6 +89,13 @@ func (*postgresDialect) mayRepeat(err error) bool {
 	return errors.As(err, &aborted) || broke(err) || sqlState(err) == deadlockDetected || sqlState(err) == serializationFails
 }
 
+// resumes is for a watch whose read has failed. It goes on with all that may
+// pass: also when the server lets nobody in for a while, or when the time of
+// the read was over.
+func (d *postgresDialect) resumes(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || d.failure(err).ErrStatus.Code == http.StatusServiceUnavailable
+}
+
 // failure knows the codes of PostgreSQL.
 func (*postgresDialect) failure(err error) *apierrors.StatusError {
 	soon := func(message string) *apierrors.StatusError {
@@ -111,7 +119,8 @@ func (*postgresDialect) failure(err error) *apierrors.StatusError {
 		return soon("the server of the database cannot be reached")
 	case code == queryCanceled, code == deadlockDetected, code == serializationFails:
 		return soon("the database did not end the request")
-	case class(code) == "53", class(code) == "58": // resources, and the system below the server
+	case class(code) == "53", class(code) == "58", // resources, and the system below the server
+		code == limitExceeded: // the queue of its notifications, when some other program does not read them
 		return soon("the server of the database is out of order")
 	case code == dataCorrupted, code == indexCorrupted:
 		return inprocess.Failure(http.StatusInternalServerError, "the database is damaged")

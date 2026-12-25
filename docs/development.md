@@ -485,16 +485,25 @@ The crash ends every connection to the server, those of other tests too. So
 that test runs only with `MESHI_TEST_POSTGRES_ALONE=true`, which `make
 test-postgres-store` sets.
 
+Some tests of the store start further processes, from their own test program,
+and stop, kill or cut off one of them in the middle of a write. Those take up
+to a minute, as they wait for the time-outs of the server, and run beside each
+other. `TestPostgresCutOff` puts its process into a network namespace on the
+bridge of the server's container. So it needs Linux, a server in a container
+on the same machine, and `sudo` without a password. Without them it is
+skipped, but not where `CI` is set: there it fails.
+
 With none of the variables set the suites that need a store are skipped,
 and with `-short` they are on any store. With `MESHI_TEST_STORE=envtest`,
 as `make test-envtest` sets it, they fail without `KUBEBUILDER_ASSETS`, and
 with `postgres` without `MESHI_TEST_POSTGRES`, so that a run without tests
 does not pass for a good one. The store's own tests (`internal/sqlstore`, and
 its contract on the database) need no envtest and run with `-short` too,
-except what starts a second process: the crash test, and a part of the test
-of the lock. They are for SQLite unless `MESHI_TEST_STORE` is `postgres`:
-`fileOptions` skips a test about the file then, and `postgresOptions` one
-about PostgreSQL otherwise. A value that names no store fails the suites.
+except what starts a second process: the crash test, a part of the test of
+the lock, and the tests with several processes on PostgreSQL. They are for
+SQLite unless `MESHI_TEST_STORE` is `postgres`: `fileOptions` skips a test
+about the file then, and `postgresOptions` one about PostgreSQL otherwise. A
+value that names no store fails the suites.
 
 The suites write the database's errors to standard error, with their
 causes, which the answers to requests leave out.
