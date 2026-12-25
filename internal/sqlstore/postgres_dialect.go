@@ -10,6 +10,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 // postgresDialect is a database on a PostgreSQL server.
@@ -29,8 +31,11 @@ import (
 type postgresDialect struct {
 	log logr.Logger
 	at  Postgres
-	// wake wakes the watches of a kind.
-	wake func(kind string)
+	// changes wakes the watches of this process.
+	changes *hub
+	// lockWait and listening are the metrics.
+	lockWait  prometheus.Histogram
+	listening prometheus.Gauge
 
 	config          *pgx.ConnConfig
 	writer, readers *sql.DB
@@ -44,8 +49,18 @@ type postgresDialect struct {
 
 var _ dialect = (*postgresDialect)(nil)
 
-func newPostgresDialect(at Postgres, log logr.Logger, wake func(kind string)) *postgresDialect {
-	d := &postgresDialect{log: log, at: at, wake: wake}
+func newPostgresDialect(at Postgres, log logr.Logger, changes *hub) *postgresDialect {
+	d := &postgresDialect{log: log, at: at, changes: changes,
+		lockWait: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:    "meshi_database_lock_wait_seconds",
+			Help:    "How long writes waited for those before them, of this and of other processes, before they had the lock of the writes. Those that gave up count too.",
+			Buckets: []float64{.0005, .001, .0025, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 15, 20},
+		}),
+		listening: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "meshi_database_listening",
+			Help: "1 while the database tells this process of the writes of other processes, 0 while the process has to look for them every few seconds.",
+		}),
+	}
 	d.ending, d.giveUp = context.WithCancel(context.Background())
 	return d
 }
@@ -65,9 +80,9 @@ func (d *postgresDialect) update(ctx context.Context) error {
 	return d.catchUp(ctx, postgresMigrations, objectVersion)
 }
 
-// background has nothing to do: the server removes by itself what writes
-// have replaced (autovacuum).
-func (*postgresDialect) background(context.Context) {}
+// background hears of the writes of other processes. What writes have
+// replaced, the server removes by itself (autovacuum).
+func (d *postgresDialect) background(ctx context.Context) { (&lookout{d: d}).run(ctx) }
 
 // closeWait is how long close waits for the end of a COMMIT.
 const closeWait = 5 * time.Second
@@ -100,6 +115,10 @@ func (d *postgresDialect) sizes() map[string]int64 {
 	return map[string]int64{"database": size}
 }
 
+func (d *postgresDialect) metrics() []prometheus.Collector {
+	return []prometheus.Collector{d.lockWait, d.listening}
+}
+
 func (*postgresDialect) limit(a access) time.Duration {
 	if a == accessWrite {
 		return writeLimit
@@ -111,6 +130,13 @@ func (*postgresDialect) limit(a access) time.Duration {
 // log and its backups for a while; a Secret among it is encrypted.
 func (*postgresDialect) clean(context.Context) error { return nil }
 
+// untilCompaction is about compactInterval. Several processes that have
+// started together do not come at the same moment then. What one of them has
+// removed, the next one does not find any more.
+func (*postgresDialect) untilCompaction() time.Duration {
+	return compactInterval*4/5 + rand.N(compactInterval*2/5)
+}
+
 // postgresKeyID is keyID for PostgreSQL, where sealed is a BYTEA.
 var postgresKeyID = `encode(substr(sealed, 1, ` + strconv.Itoa(keyIDSize) + `), 'escape')`
 
@@ -118,9 +144,10 @@ func (*postgresDialect) keyID() string { return postgresKeyID }
 
 // abandonedSettings let the server end a transaction whose meshi is frozen
 // or cut off: after idleTimeout between two statements, and after 11 s in the
-// middle of a message, where the first one does not run. They end with the
-// transaction, as all settings here do: the session may go on to other
-// clients (pgbouncer).
+// middle of a message when the network is gone, where the first one does not
+// run. What they leave, a write that waits for the lock ends (endAbandoned).
+// They end with the transaction, as all settings here do: the session may go
+// on to other clients (pgbouncer).
 var abandonedSettings = `SET LOCAL idle_in_transaction_session_timeout = ` + milliseconds(idleTimeout) + `; ` +
 	`SET LOCAL tcp_keepalives_idle = 5; SET LOCAL tcp_keepalives_interval = 2; SET LOCAL tcp_keepalives_count = 3; `
 
@@ -151,6 +178,7 @@ func (d *postgresDialect) beginWrite(ctx context.Context) (transaction, error) {
 	if end, ok := ctx.Deadline(); ok {
 		statement, whole = milliseconds(time.Until(end)), milliseconds(time.Until(end)+idleTimeout)
 	}
+	asked := time.Now()
 	tx, results, err := d.begin(ctx, d.writer, `BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE; `+abandonedSettings+
 		`SET LOCAL lock_timeout = `+milliseconds(lockTimeout)+`; SET LOCAL statement_timeout = `+statement+`; `+
 		// Servers before 17 do not have this one.
@@ -159,10 +187,13 @@ func (d *postgresDialect) beginWrite(ctx context.Context) (transaction, error) {
 		// Whether a write waits for a standby is up to who runs the server.
 		`SELECT set_config('synchronous_commit', 'local', true) WHERE current_setting('synchronous_commit') = 'off'; `+
 		`SELECT m.rev, (extract(epoch FROM clock_timestamp()) * 1000000)::bigint FROM (SELECT rev FROM meta WHERE id = 1 FOR UPDATE) m`)
-	if err != nil {
-		if sqlState(err) == lockNotAvailable {
-			d.logWriters(context.WithoutCancel(ctx))
+	if inVain := sqlState(err) == lockNotAvailable; err == nil || inVain || ctx.Err() != nil {
+		d.lockWait.Observe(time.Since(asked).Seconds())
+		if inVain {
+			d.endAbandoned(context.WithoutCancel(ctx))
 		}
+	}
+	if err != nil {
 		return nil, err
 	}
 	out := &postgresWrite{postgresTx: tx, d: d}
@@ -195,11 +226,23 @@ func scanRow(results []*pgconn.Result, into ...any) error {
 	return nil
 }
 
-// logWriters names the transactions that may hold the lock of the writes.
-func (d *postgresDialect) logWriters(ctx context.Context) {
+// endAbandoned names the transactions that may hold the lock of the writes, in
+// the log, and ends those of meshi that no setting ends (abandonedSettings).
+//
+// That is where the server has waited for its client for a while in the middle
+// of a message: to read the rest of it, or to hand over an answer. The time
+// for an idle transaction does not run then, and the kernel of a frozen
+// process still answers the keepalives. Nothing of such a transaction is
+// stored, and when its process goes on after all, the write begins again
+// (mayRepeat). A COMMIT that waits for a standby waits for no client.
+func (d *postgresDialect) endAbandoned(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, pingTimeout)
 	defer cancel()
-	rows, err := d.readers.QueryContext(ctx, `SELECT pid, application_name, state, coalesce(wait_event, ''), xact_start::text FROM pg_stat_activity
+	rows, err := d.readers.QueryContext(ctx, `SELECT pid, application_name, state, coalesce(wait_event, ''), xact_start::text,
+			CASE WHEN state = 'active' AND wait_event IN ('ClientRead', 'ClientWrite') AND clock_timestamp() - state_change > `+milliseconds(idleTimeout)+` * interval '1 ms'
+					AND split_part(application_name, ' ', 1) = '`+applicationName+`'
+				THEN pg_terminate_backend(pid) ELSE false END
+		FROM pg_stat_activity
 		WHERE datname = current_database() AND usename = current_user AND backend_xid IS NOT NULL ORDER BY xact_start`)
 	if err != nil {
 		return // the request that waited in vain has its error
@@ -209,10 +252,15 @@ func (d *postgresDialect) logWriters(ctx context.Context) {
 	for rows.Next() {
 		var pid int
 		var program, state, waits, since string
-		if err := rows.Scan(&pid, &program, &state, &waits, &since); err != nil {
+		var ended bool
+		if err := rows.Scan(&pid, &program, &state, &waits, &since, &ended); err != nil {
 			return
 		}
-		sessions = append(sessions, strings.TrimSpace(fmt.Sprintf("%d (%s) since %s: %s %s", pid, program, since, state, waits)))
+		session := strings.TrimSpace(fmt.Sprintf("%d (%s) since %s: %s %s", pid, program, since, state, waits))
+		if ended {
+			session += ", whose client did not go on: ended"
+		}
+		sessions = append(sessions, session)
 	}
 	d.log.Info("a write waited in vain for the one before it to end; these sessions are in a write", "waited", lockTimeout.String(), "sessions", sessions)
 }

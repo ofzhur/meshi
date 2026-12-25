@@ -31,7 +31,9 @@ var (
 // none of them, and a process may open several databases.
 type storeMetrics struct {
 	// sizes are those of the database (dialect), nil until it is open.
-	sizes     func() map[string]int64
+	sizes func() map[string]int64
+	// own are those that only this kind of database has (dialect).
+	own       []prometheus.Collector
 	requests  *prometheus.HistogramVec
 	errors    *prometheus.CounterVec
 	lastWrite atomic.Int64 // Unix milliseconds, 0 for never
@@ -76,6 +78,9 @@ func (m *storeMetrics) Describe(ch chan<- *prometheus.Desc) {
 	ch <- lastWriteDesc
 	m.requests.Describe(ch)
 	m.errors.Describe(ch)
+	for _, c := range m.own {
+		c.Describe(ch)
+	}
 }
 
 // Collect implements prometheus.Collector.
@@ -90,4 +95,7 @@ func (m *storeMetrics) Collect(ch chan<- prometheus.Metric) {
 	}
 	m.requests.Collect(ch)
 	m.errors.Collect(ch)
+	for _, c := range m.own {
+		c.Collect(ch)
+	}
 }

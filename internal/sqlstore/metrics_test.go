@@ -59,6 +59,11 @@ func TestMetrics(t *testing.T) {
 			t.Errorf("at the start %s is %v (there: %v)", name, v, ok)
 		}
 	}
+	for _, name := range []string{"meshi_database_lock_wait_seconds", "meshi_database_listening"} {
+		if _, ok := before[name]; ok != onPostgres() { // on SQLite there is nobody else to wait for or to hear of
+			t.Errorf("at the start %s is there: %v", name, ok)
+		}
+	}
 	if onPostgres() { // an empty database has some megabytes
 		if got := before["meshi_database_size_bytes database"]; got < 1<<20 || got > 1<<30 {
 			t.Errorf("the size of the database is %v", got)
@@ -84,6 +89,9 @@ func TestMetrics(t *testing.T) {
 	after := gathered(t, s)
 	if after[write] != 2 || after[badWrite] != 0 || after[badRead] != 0 {
 		t.Errorf("after two writes, of which one is refused: %v", after)
+	}
+	if waits := after["meshi_database_lock_wait_seconds"]; onPostgres() && waits < 2 { // the compaction waits too
+		t.Errorf("%v waits for the lock after two writes", waits)
 	}
 	if now := float64(time.Now().UnixMilli()) / 1000; after[last] > now || after[last] < now-60 {
 		t.Errorf("the last write was at %v, and now is %v", after[last], now)

@@ -115,8 +115,9 @@
 //
 // # PostgreSQL
 //
-// Nothing outside the tests selects it yet (Options.Postgres). It is for one
-// process so far.
+// Nothing outside the tests selects it yet (Options.Postgres). Several
+// processes may have the database open, each with watches of its own, and all
+// of them may write.
 //
 //   - Every write begins with a lock on the row of meta, which has the
 //     counter. So writes run one after the other, whoever makes them, and
@@ -131,8 +132,13 @@
 //     (postgresEnd): each write leaves a row in the table commits, which is
 //     there or not. If the server waits for a standby, its answer does too.
 //     While the server does not say, nobody knows whether the write is stored,
-//     and the client gets inprocess.Unknown. A read is not repeated, and a
-//     watch whose read fails ends: the clients begin both again.
+//     and the client gets inprocess.Unknown. A read is not repeated: its
+//     client begins it again.
+//   - Nobody may keep the lock of the writes by standing still. The server ends
+//     a transaction whose process is frozen or cut off after some 10 s
+//     (abandonedSettings), and what it does not end itself, the first write that
+//     has waited for 15 s does (postgresDialect.endAbandoned). Nothing of it is
+//     stored.
 //   - The server is not in this process, and each statement takes the time of
 //     the way there and back. So what a write does to many objects goes in
 //     few messages (transaction.execAll).
@@ -140,9 +146,46 @@
 //     is made before an update: that is up to who runs the server. Several
 //     processes may start at once: one makes or updates the tables.
 //
-// What is still missing for several processes: hub wakes the watches of this
-// process only; a server that another one has replaced, and that lacks the
-// last writes, is not noticed; and RotateKey changes the key file of this
-// machine, while the first key in it seals (writeTx.sealKey), also before the
-// others have that key.
+// # Several processes
+//
+// What a process sees of the writes of the others, on PostgreSQL:
+//
+//   - A read or a list has every write that was answered before it began,
+//     whichever process made it. So has a write: conflicts, owners and names
+//     that are taken are the same for all.
+//   - A watch, and with it a cache, comes a little later. A write announces
+//     itself, and the watches of its kinds read then: usually after some
+//     milliseconds, as those of the process that wrote. An announcement can get
+//     lost, so each process also looks at the counter every 5 s, and every
+//     second while it cannot listen (lookout). So a watch is 5 s late at most
+//     while the connections of its process work. They may also die without a
+//     word, as when a firewall between has forgotten them. If new ones work, a
+//     watch is 14 s late at most then: 10 s until a look has failed, and twice
+//     2 s, for it may be given two dead readers before a new one
+//     (postgresDialect.pool). A read that was on its way at that moment, or
+//     that began within a second after another one, ends only after its 30 s.
+//     When all four readers have one, the watches wait for that.
+//   - Each watch has every change, once, and in the order of the revisions,
+//     which is the same in all processes. Only the changes that came while it
+//     was busy may be one event, as with one process.
+//   - The resourceVersion of one process is good in every other one: for an
+//     update, and for a watch that goes on there.
+//
+// A watch that cannot read the database, for its connection is broken or the
+// server is away, keeps its place and tries again, for as long as its client is
+// there (Store.follow). After more than an hour it gets 410. So does one that
+// needs a deletion that is forgotten (compactions), whichever process forgot
+// it: every process forgets them, one after the other. The time for that goes
+// by the clock of the server.
+//
+// The announcements go to every user of the database. They have the revision
+// and the kinds, and no names. The server ends the transactions that announce
+// something one after the other, those of its other databases too: where
+// somebody else's waits for a standby, meshi's writes wait for that, and fail
+// after 15 s.
+//
+// What is still missing for several processes: a server that another one has
+// replaced, and that lacks the last writes, is not noticed; and RotateKey
+// changes the key file of this machine, while the first key in it seals
+// (writeTx.sealKey), also before the others have that key.
 package sqlstore

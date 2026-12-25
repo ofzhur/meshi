@@ -33,6 +33,8 @@ const (
 	silence
 	// lie lets the server do it, and hands over p.lies in place of the answer.
 	lie
+	// hold keeps the message back until p.held is closed.
+	hold
 )
 
 // proxy stands between a store and its server. It reads what the store says,
@@ -46,8 +48,16 @@ type proxy struct {
 	closed atomic.Bool
 	// cancels counts the requests to cancel a statement.
 	cancels atomic.Int32
-	// lies is the answer of a lie, and set before the script.
+	// deaf has the connections that listen from now on hear nothing: to the
+	// server they listen for something else.
+	deaf atomic.Bool
+	// made counts the connections, and those up to the number lost are dead:
+	// see lose.
+	made, lost atomic.Int64
+	// lies is the answer of a lie, and held ends a hold. They are set before
+	// the script.
 	lies []byte
+	held chan struct{}
 
 	mu    sync.Mutex
 	on    func(message string) fault
@@ -105,6 +115,11 @@ func (p *proxy) away(yes bool) {
 	}
 }
 
+// lose lets nothing more through on the connections that are there, in neither
+// direction, and tells nobody. New ones work. So it is when a firewall between
+// has forgotten them.
+func (p *proxy) lose() { p.lost.Store(p.made.Load()) }
+
 func (p *proxy) cutAll() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -156,6 +171,13 @@ func (p *proxy) accept() {
 	}
 }
 
+// listens is the message with which a store listens.
+const listens = "QLISTEN " + channel + "\x00"
+
+// looks is the message with which it looks at the counter on the connection
+// that listens.
+const looks = "QSELECT rev FROM meta WHERE id = 1\x00"
+
 // cancelRequest is the first number of a connection that is to cancel a
 // statement of another one.
 const cancelRequest = 80877102
@@ -167,6 +189,8 @@ func (p *proxy) serve(c net.Conn) {
 		return
 	}
 	forget := p.keep(c, s)
+	number := p.made.Add(1)
+	lost := func() bool { return number <= p.lost.Load() }
 	var muted, ends, lying atomic.Bool
 	var answers sync.WaitGroup
 	answers.Go(func() {
@@ -176,7 +200,7 @@ func (p *proxy) serve(c net.Conn) {
 			if n > 0 && lying.CompareAndSwap(true, false) {
 				n = copy(buf, p.lies)
 			}
-			if muted.Load() && n > 0 {
+			if (muted.Load() || lost()) && n > 0 {
 				n = 0
 				if ends.Load() {
 					forget()
@@ -186,7 +210,7 @@ func (p *proxy) serve(c net.Conn) {
 				break
 			}
 		}
-		if !muted.Load() || ends.Load() {
+		if !muted.Load() && !lost() || ends.Load() {
 			forget() // else the client learns nothing about it
 		}
 	})
@@ -206,6 +230,9 @@ func (p *proxy) serve(c net.Conn) {
 		if _, err := io.ReadFull(c, body); err != nil {
 			return
 		}
+		if lost() {
+			continue
+		}
 		if first && binary.BigEndian.Uint32(body) == cancelRequest {
 			p.cancels.Add(1)
 		}
@@ -220,6 +247,11 @@ func (p *proxy) serve(c net.Conn) {
 				muted.Store(true)
 			case lie:
 				lying.Store(true)
+			case hold:
+				<-p.held
+			}
+			if p.deaf.Load() && string(head[:1])+string(body) == listens {
+				copy(body, `LISTEN other`)
 			}
 		}
 		first = false

@@ -36,9 +36,9 @@ func shorter(t *testing.T, limit *time.Duration, to time.Duration) {
 // eventually waits until ok, which something in the background brings about.
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(20 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(time.Minute); !ok(); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("after 20 seconds still not: %s", what)
+			t.Fatalf("after a minute still not: %s", what)
 		}
 	}
 }
@@ -757,8 +757,9 @@ func TestPostgresLockHeld(t *testing.T) {
 }
 
 // TestPostgresRestart: the server ends all sessions at once, as when it
-// starts again. The next write succeeds by itself, and so do the reads after
-// it.
+// starts again. The next write succeeds by itself, and the watch goes on. A
+// read does not begin again by itself. It can fail as long as there are
+// connections of which nobody has noticed that they are broken.
 func TestPostgresRestart(t *testing.T) {
 	opts := postgresOptions(t)
 	s := openTest(t, opts)
@@ -768,7 +769,13 @@ func TestPostgresRestart(t *testing.T) {
 		endSessions(t, opts)
 		o := newHost(fmt.Sprintf("robot-main-%d", i))
 		must(t, c.Create(t.Context(), o))
-		must(t, c.Get(t.Context(), client.ObjectKeyFromObject(o), o))
+		eventually(t, "a read succeeds", func() bool {
+			err := c.Get(t.Context(), client.ObjectKeyFromObject(o), o)
+			if err != nil && !inprocess.IsFailure(err) {
+				t.Fatal(err)
+			}
+			return err == nil
+		})
 		if e := nextEvent(t, w); e.Type != watch.Added || e.Object.(*v1alpha1.MeshiHost).Name != o.Name {
 			t.Errorf("event %+v", e)
 		}

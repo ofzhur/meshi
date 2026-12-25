@@ -28,8 +28,8 @@ type Options struct {
 	// not its directory.
 	File string
 	// Postgres is the database when it is not a file. It must be there, and
-	// Open makes the tables in it when it is empty. One process at a time may
-	// have it open; nothing refuses a second one.
+	// Open makes the tables in it when it is empty. Several processes may have
+	// it open, with the same keys in their KeyFile.
 	Postgres *Postgres
 	// KeyFile holds the keys of the Secrets (Keys). Open makes it, with
 	// one new key, when it is missing and the database holds no Secret.
@@ -67,6 +67,9 @@ type Store struct {
 	metrics         *storeMetrics
 	// unreadable says that the last Ping failed.
 	unreadable atomic.Bool
+	// watchesAway is how many watches cannot read the database at the moment
+	// (outage).
+	watchesAway atomic.Int32
 
 	// stop ends the background work, which done waits for.
 	stop   context.CancelFunc
@@ -88,7 +91,7 @@ func openWith(ctx context.Context, opts Options, lock *fileLock) (*Store, error)
 	}
 	s := &Store{log: opts.Log, server: inprocess.NewServer(opts.Log), metrics: newStoreMetrics(), stop: func() {}}
 	if opts.Postgres != nil {
-		s.db = newPostgresDialect(*opts.Postgres, opts.Log, s.changes.wake)
+		s.db = newPostgresDialect(*opts.Postgres, opts.Log, &s.changes)
 	} else {
 		s.db = &sqliteDialect{log: opts.Log, file: opts.File, lock: lock}
 	}
@@ -110,7 +113,7 @@ func (s *Store) open(ctx context.Context, opts Options) (err error) {
 	if s.writer, s.readers, err = s.db.open(ctx); err != nil {
 		return err
 	}
-	s.metrics.sizes = s.db.sizes
+	s.metrics.sizes, s.metrics.own = s.db.sizes, s.db.metrics()
 	// Before the update: a wrong name is no reason for one.
 	if _, err := os.Stat(opts.KeyFile); opts.KeyFileMustExist && errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("there is no key file %s: name the one that meshi is started with (--database-key-file), or put it back from its backup%s", opts.KeyFile, lostKeyAdvice)
@@ -146,7 +149,8 @@ func (s *Store) RESTConfig(fieldManager string) *rest.Config {
 	return s.server.Config(&endpoint{store: s, fieldManager: fieldManager})
 }
 
-// pingTimeout bounds Ping.
+// pingTimeout bounds Ping, and what else only asks whether the database
+// answers.
 const pingTimeout = 2 * time.Second
 
 // Ping reads a little from the database, and fails when that is not
@@ -202,19 +206,22 @@ const (
 	eventTTL = time.Hour
 )
 
-// compactRegularly removes old deletions and Events until ctx ends.
+// compactRegularly removes old deletions and Events until ctx ends. It has as
+// much time as a request, for other writes wait for it. Each process that has
+// the database open does it.
 func (s *Store) compactRegularly(ctx context.Context) {
-	tick := time.NewTicker(compactInterval)
-	defer tick.Stop()
 	for {
-		if err := s.compact(ctx, tombstoneTTL, eventTTL); err != nil && ctx.Err() == nil {
+		limited, cancel := s.limited(ctx, accessWrite)
+		err := s.compact(limited, tombstoneTTL, eventTTL)
+		cancel()
+		if err != nil && ctx.Err() == nil {
 			s.metrics.failed(accessWrite)
 			s.log.Error(err, "removing old deletions and events from the database; trying again later")
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
+		case <-time.After(s.db.untilCompaction()):
 		}
 	}
 }

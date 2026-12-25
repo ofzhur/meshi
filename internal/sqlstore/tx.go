@@ -80,10 +80,10 @@ func (s *Store) limited(ctx context.Context, a access) (context.Context, context
 // database broke.
 const maxRepeats = 2
 
-// repeatPause is a little longer than the second after which the driver asks
-// an idle connection whether it still works. When a server ends, all
-// connections break at once, and the next attempt must not get another of
-// them. (A variable for the tests.)
+// repeatPause is a little longer than the second after which an idle
+// connection is asked whether it still works (postgresDialect.pool). When a
+// server ends, all connections break at once, and the next attempt must not
+// get another of them. (A variable for the tests.)
 var repeatPause = 1200 * time.Millisecond
 
 // whole runs fn, which is a write together with what it reads before, and

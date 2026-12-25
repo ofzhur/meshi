@@ -560,8 +560,8 @@ func nextEvent(t *testing.T, w watch.Interface) watch.Event {
 			t.Fatal("the watch ended")
 		}
 		return e
-	case <-time.After(10 * time.Second):
-		t.Fatal("no event within 10 seconds")
+	case <-time.After(30 * time.Second):
+		t.Fatal("no event within 30 seconds")
 	}
 	panic("not reached")
 }

@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
@@ -32,7 +33,8 @@ type dialect interface {
 	// have that order.
 	update(ctx context.Context) error
 	// background does what is to be done while the database is open, until
-	// ctx ends.
+	// ctx ends. Where other processes write too, it wakes the watches of this
+	// one for what they have written.
 	background(ctx context.Context)
 	// close waits for the transactions that are still being rolled back, and
 	// gives up everything that open has taken, also when that has failed.
@@ -43,6 +45,8 @@ type dialect interface {
 	// sizes are the sizes of what the database consists of, in bytes, by the
 	// names that the metrics have for its parts.
 	sizes() map[string]int64
+	// metrics are those that only this kind of database has.
+	metrics() []prometheus.Collector
 	// limit is how long a request may take, or 0 for as long as its client
 	// waits.
 	limit(a access) time.Duration
@@ -57,6 +61,8 @@ type dialect interface {
 	// leave there for now, background takes out later. The writes are stored
 	// also when it fails.
 	clean(ctx context.Context) error
+	// untilCompaction is how long to wait before the next Store.compact.
+	untilCompaction() time.Duration
 
 	// keyID is the SQL for the id of the key in the column sealed, as text.
 	keyID() string
@@ -67,6 +73,9 @@ type dialect interface {
 	// mayRepeat says of a write that failed with err that nothing of it is
 	// stored, and that it may well succeed when it begins again.
 	mayRepeat(err error) bool
+	// resumes says of a watch whose read failed with err that it keeps its
+	// place and reads again, for the reason passes. Otherwise the watch ends.
+	resumes(err error) bool
 	// advise adds to err, for which the database did not open, what the
 	// person who started meshi can do about it, unless it says that already.
 	advise(err error) error

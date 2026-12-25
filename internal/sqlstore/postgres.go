@@ -7,6 +7,7 @@ package sqlstore
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"net"
@@ -34,6 +35,10 @@ type Postgres struct {
 	Database string
 }
 
+// applicationName is the first word of the name that the server shows for
+// meshi's sessions.
+const applicationName = "meshi"
+
 // String names the database, without the password, for errors and logs.
 func (p Postgres) String() string {
 	u := url.URL{Scheme: "postgres", User: url.User(p.User), Host: net.JoinHostPort(p.Host, strconv.Itoa(int(p.Port))), Path: "/" + p.Database}
@@ -50,9 +55,8 @@ const (
 	postgresReaders = 4
 	// connectTimeout is for each address of the server.
 	connectTimeout = 5 * time.Second
-	// Connections end after a while, so that a new password is followed.
-	connectionIdle     = 5 * time.Minute
-	connectionLifetime = 30 * time.Minute
+	// connectionIdle is how long a connection of the pools stays unused.
+	connectionIdle = 5 * time.Minute
 	// idleTimeout ends a transaction whose meshi says nothing any more: it
 	// is frozen, or cut off.
 	idleTimeout = 10 * time.Second
@@ -60,6 +64,9 @@ const (
 
 // How long things may take (variables for the tests).
 var (
+	// connectionLifetime is how old a connection becomes. Then another one
+	// follows it, so that a new password is followed too.
+	connectionLifetime = 30 * time.Minute
 	// readLimit and writeLimit are for a whole request.
 	readLimit  = 30 * time.Second
 	writeLimit = 20 * time.Second
@@ -77,8 +84,9 @@ var (
 	updateLimit = time.Minute
 )
 
-// keepAlive finds out within 11 s that the other end is gone. The server
-// does the same for a transaction (abandonedSettings).
+// keepAlive finds out within 11 s that the other end is gone, while nothing is
+// on its way there. The server does the same for a transaction
+// (abandonedSettings).
 var keepAlive = net.KeepAliveConfig{Enable: true, Idle: 5 * time.Second, Interval: 2 * time.Second, Count: 3}
 
 // neutral has every setting that the driver would otherwise take from a PG*
@@ -115,7 +123,7 @@ func (p Postgres) config() (*pgx.ConnConfig, error) {
 	c.Host, c.Port, c.User, c.Password, c.Database = p.Host, p.Port, p.User, p.Password, p.Database
 	c.TLSConfig, c.Fallbacks = nil, nil
 	c.ConnectTimeout = connectTimeout
-	c.RuntimeParams = map[string]string{"application_name": "meshi", "client_encoding": "UTF8"}
+	c.RuntimeParams = map[string]string{"application_name": applicationName, "client_encoding": "UTF8"}
 	c.OnPgError = func(_ *pgconn.PgConn, err *pgconn.PgError) bool { return !fatal(err) }
 	return c, nil
 }
@@ -178,13 +186,34 @@ func withDialer(c *pgx.ConnConfig) {
 }
 
 // pool are at most size connections, each of which begins when it is
-// needed. The driver asks a connection that was idle for longer than a
-// second whether it still works, before it is used again.
+// needed. One that was idle for longer than a second is asked whether it still
+// works, before it is used again, and replaced when it does not say so.
+//
+// The driver would do that itself, and wait for as long as the request may
+// take. When a firewall between has forgotten the connections, they never say
+// anything, and the kernel does not end them either: it asks nothing
+// (keepAlive) while it still tries to hand over the question.
 func (d *postgresDialect) pool(size int) *sql.DB {
-	db := sql.OpenDB(stdlib.GetConnector(*d.config, stdlib.OptionBeforeConnect(func(_ context.Context, c *pgx.ConnConfig) error {
-		withDialer(c)
-		return nil
-	})))
+	db := sql.OpenDB(stdlib.GetConnector(*d.config,
+		stdlib.OptionBeforeConnect(func(_ context.Context, c *pgx.ConnConfig) error {
+			withDialer(c)
+			return nil
+		}),
+		stdlib.OptionShouldPing(func(ctx context.Context, p stdlib.ShouldPingParams) bool {
+			if p.IdleDuration > time.Second {
+				ctx, cancel := context.WithTimeout(ctx, pingTimeout)
+				defer cancel()
+				_ = p.Conn.PgConn().Ping(ctx) // without an answer, that closes it
+			}
+			return false
+		}),
+		stdlib.OptionResetSession(func(_ context.Context, conn *pgx.Conn) error {
+			if conn.IsClosed() {
+				return driver.ErrBadConn
+			}
+			return nil
+		}),
+	))
 	db.SetMaxOpenConns(size)
 	db.SetMaxIdleConns(size)
 	db.SetConnMaxIdleTime(connectionIdle)
