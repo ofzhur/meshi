@@ -22,16 +22,17 @@ import (
 // them so, whatever its database has.
 type dialect interface {
 	// open opens the database, and refuses one that is not meshi's. What it
-	// returns is for single statements: readers runs them beside the writes,
-	// and writer on their connection, after the write that this process is
-	// running. Another process may be writing meanwhile: what has to come after
-	// its writes too is read in a write transaction.
-	open(ctx context.Context) (writer, readers querier, err error)
+	// returns runs single statements, beside the writes. What has to come after
+	// all of them is read in a write transaction.
+	open(ctx context.Context) (readers querier, err error)
 	// update makes the tables of a new database, and brings one that an older
 	// meshi has written up to date. It refuses one of a newer meshi. In the
 	// tables, kinds, namespaces and names sort by their bytes: the lists
 	// have that order.
 	update(ctx context.Context) error
+	// openKeys reads the key file, and refuses one that lacks a key which the
+	// database needs. It makes the file only when the database needs none yet.
+	openKeys(ctx context.Context, file string) (Keys, error)
 	// background does what is to be done while the database is open, until
 	// ctx ends. Where other processes write too, it wakes the watches of this
 	// one for what they have written.
@@ -60,6 +61,8 @@ type dialect interface {
 	// beginWrite begins a write transaction, once the one before it has
 	// ended.
 	beginWrite(ctx context.Context) (transaction, error)
+	// absences is Store.Absences.
+	absences() [][2]time.Time
 	// clean takes what writes have replaced or deleted, Secrets among it, out
 	// of the places where the database keeps it for a while. What it has to
 	// leave there for now, background takes out later. The writes are stored
@@ -109,6 +112,8 @@ type moment struct {
 	began int64
 	// lostAt is Store.LostAt.
 	lostAt time.Time
+	// seals is transaction.sealsWith.
+	seals string
 }
 
 // transaction is a write transaction. They run one after the other over the
@@ -125,6 +130,9 @@ type transaction interface {
 	next(ctx context.Context) (int64, error)
 	// clock is the time that the rows get which are written now.
 	clock() time.Time
+	// sealsWith is the id of the key that seals what is written now, or "" for
+	// the first one in the key file.
+	sealsWith() string
 	// compact deletes what the database keeps for itself about the writes
 	// before a time.
 	compact(ctx context.Context, before time.Time) error

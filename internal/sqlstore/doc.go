@@ -57,8 +57,8 @@
 // a second one out. A write is on the disk before its caller hears of it.
 //
 // The data of Secrets is encrypted with AES-256-GCM, bound to its object,
-// with a key from a file of its own (Keys). Store.RotateKey puts a new one
-// in the place of the old one. What is deleted is
+// with a key from a file of its own (Keys). The first key in it seals.
+// Store.RotateKey puts a new one in the place of the old one. What is deleted is
 // overwritten in the database, and the write-ahead log is emptied after
 // it, so a deleted credential is nowhere in the database's files any more.
 // While a long read is running, by another program for example, the log
@@ -152,9 +152,42 @@
 //   - An older meshi that runs meanwhile finds other versions in the row of
 //     meta, with its next write, list or look, so after 5 s at most. From then
 //     on it answers every request with 503, and has to end (Store.Over). Until
-//     then a GET of one object, which reads nothing else, may answer with what
-//     the newer one has stored. Two releases with the same versions work side
-//     by side.
+//     then a GET of an object that is there reads nothing else, and may answer
+//     with what the newer one has stored. Two releases with the same versions
+//     work side by side.
+//
+// # The key of several processes
+//
+// Each process has a key file of its own, with a copy of the same keys, and all
+// of them have to seal with one key: what is sealed with another, the others
+// cannot open. So the row of meta names the key that seals (seal_key), whatever
+// comes first in a file, and each write reads it with the lock of the writes.
+//
+//   - The first start stores that name in the transaction that makes the
+//     tables. It takes the first key of the file, or makes the file. Nobody else
+//     ever makes one: whoever finds tables needs their key, and Open says which
+//     one that is when the file lacks it.
+//   - A process reads its file again when it has changed (at each look, so
+//     within 5 s), and when a Secret needs a key that it does not know. Until
+//     that is there, requests for the Secret get 503, watches wait, and the log
+//     has one line. While it lacks the key that seals, the process is not ready
+//     either (Store.Ping). A key that was read once stays in memory (keyring).
+//   - A new key takes two steps, with people who copy the file between them.
+//     Store.AddKey adds it to the file here, and meta names it as the next one.
+//     Nothing uses it. Store.SwitchKey refuses to go on while a process lacks
+//     it. Then all processes seal with it from one moment on, and every Secret is
+//     sealed again, 100 in a transaction. The transaction that finds no more ends
+//     the change. Until then meta names the key as the next one, too: so AddKey
+//     refuses another one, and a run that is cut off is finished by the next one,
+//     on any machine. The old keys stay in the files, so everybody can open every
+//     Secret all the time.
+//   - Who has which key, the names of the sessions say (sessionName), which
+//     pg_stat_activity shows. A process that is not connected at that moment is
+//     not seen. So SwitchKey also refuses to go on in the first 30 s of a
+//     history (returnTime): after a restart of the server, or when another one
+//     has taken over, the processes come back one after the other. One that comes
+//     back later without the key is as with any key that a file lacks: 503 for
+//     the Secrets, and it can store none.
 //
 // # Servers and histories
 //
@@ -182,8 +215,9 @@
 //   - pg_restore stores one table after the other, unless it is told to do all
 //     at once, and makes their primary keys at the end. Until every table has
 //     its key, no list, watch or write goes on, and no history begins: nobody
-//     would hear of the rows that are yet to come. A GET of one object answers
-//     with what is there.
+//     would hear of the rows that are yet to come. A GET answers with an object
+//     that is there. When it finds none, it asks for the keys of the tables too:
+//     the object may be yet to come.
 //   - All connections of a process are to one server. The newest one says which,
 //     and those to another are refused at their next use (servers). The process
 //     is not ready while the connection that writes, or the one that listens,
@@ -237,7 +271,8 @@
 // there (Store.follow). After more than an hour it gets 410. So does one that
 // needs a deletion that is forgotten (compactions), whichever process forgot
 // it: every process forgets them, one after the other. The time for that goes
-// by the clock of the server.
+// by the clock of the server. Each process keeps when its looks had no answer
+// (Store.Absences), for those who count time by what is stored.
 //
 // The announcements go to every user of the database. They have the revision
 // and the kinds, and no names. The server ends the transactions that announce
@@ -246,7 +281,5 @@
 // after 15 s.
 //
 // What is still missing for several processes: nothing uses LostAt yet, and
-// nothing keeps two processes from running the controllers at once; and
-// RotateKey changes the key file of this machine, while the first key in it
-// seals (writeTx.sealKey), also before the others have that key.
+// nothing keeps two processes from running the controllers at once.
 package sqlstore

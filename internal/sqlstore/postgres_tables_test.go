@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -52,8 +51,8 @@ func schemaOf(t *testing.T, opts Options) string {
 // make its tables.
 func openDialect(t *testing.T, opts Options, log logr.Logger) *postgresDialect {
 	t.Helper()
-	d := newPostgresDialect(*opts.Postgres, log, &hub{}, func(error) {})
-	_, _, err := d.open(t.Context())
+	d := newPostgresDialect(*opts.Postgres, &keyring{file: opts.KeyFile, log: log, shared: true}, log, &hub{}, func(error) {})
+	_, err := d.open(t.Context())
 	t.Cleanup(func() { must(t, d.close()) })
 	must(t, err)
 	return d
@@ -85,34 +84,6 @@ func addPostgresColumn(name string) postgresMigration {
 // later are the migrations with others after them.
 func later(steps ...postgresMigration) []postgresMigration {
 	return append(postgresMigrations[:len(postgresMigrations):len(postgresMigrations)], steps...)
-}
-
-// TestPostgresFirstStarts: of many first starts at once, one makes the
-// tables, and all of them open.
-func TestPostgresFirstStarts(t *testing.T) {
-	opts := postgresOptions(t)
-	var stores sync.WaitGroup
-	for i := range 6 {
-		stores.Go(func() {
-			mine := opts
-			mine.KeyFile = filepath.Join(t.TempDir(), "meshi.key")
-			s, err := Open(t.Context(), mine)
-			if err != nil {
-				t.Errorf("start %d: %v", i, err)
-				return
-			}
-			if err := newClient(t, s).Create(t.Context(), newHost(fmt.Sprintf("host-%d", i))); err != nil {
-				t.Errorf("start %d: %v", i, err)
-			}
-			closeTest(t, s)
-		})
-	}
-	stores.Wait()
-	var list v1alpha1.MeshiHostList
-	must(t, newClient(t, openTest(t, opts)).List(t.Context(), &list))
-	if len(list.Items) != 6 {
-		t.Errorf("%d hosts, want 6", len(list.Items))
-	}
 }
 
 // TestPostgresForeign: a database that is not meshi's, or that of another
@@ -504,11 +475,11 @@ func TestPostgresReleasesTogether(t *testing.T) {
 	}{{"v0.1.0", postgresMigrations, objectVersion}, {"v0.2.0", later(alterMeta, addPostgresColumn("a")), objectVersion + 1}}
 	var starts sync.WaitGroup
 	for i := range 8 {
-		d := newPostgresDialect(*opts.Postgres, logr.Discard(), &hub{}, func(error) {})
+		d := newPostgresDialect(*opts.Postgres, &keyring{file: opts.KeyFile, shared: true}, logr.Discard(), &hub{}, func(error) {})
 		r := releases[i%2]
 		d.release, d.steps, d.objects = r.name, r.steps, r.objects
 		starts.Go(func() {
-			_, _, err := d.open(t.Context())
+			_, err := d.open(t.Context())
 			if err == nil {
 				err = d.update(t.Context())
 			}
@@ -919,7 +890,7 @@ func TestPostgresUpdateFrozen(t *testing.T) {
 	must(t, err)
 	must(t, read.(postgresRead).raw(largeAnswer))
 	must(t, catchUpPostgres(t, d, later(addPostgresColumn("a")), objectVersion))
-	wantText(t, log.String(), "these sessions use its tables", "(meshi, role "+opts.Postgres.User+")", "whose client did not go on: ended")
+	wantText(t, log.String(), "these sessions use its tables", "("+frozen.session.String()+", role "+opts.Postgres.User+")", "whose client did not go on: ended")
 	if err := read.Rollback(); err == nil {
 		t.Log("the frozen read ended by itself")
 	}

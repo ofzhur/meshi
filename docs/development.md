@@ -509,6 +509,8 @@ other. `TestPostgresCutOff` puts its process into a network namespace on the
 bridge of the server's container. So it needs Linux, a server in a container
 on the same machine, and `sudo` without a password. Without them it is
 skipped, but not where `CI` is set: there it fails.
+`TestKeyFileOfAnotherUser`, which gives a file to another user, needs such a
+`sudo` too, and does the same without it.
 
 Other tests of the store let a server stop, start again, or lose its place to a
 standby. They start servers of their own (`testpostgres.StartOwn`), with the

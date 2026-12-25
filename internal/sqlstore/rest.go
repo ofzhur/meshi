@@ -83,7 +83,7 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 // serve answers r, or returns an error before it has written anything.
 func (e *endpoint) serve(w http.ResponseWriter, r *http.Request) error {
 	// Not every request would find out by itself that the database is another
-	// meshi's now: a GET of one object reads nothing else.
+	// meshi's now: a GET of an object that is there reads nothing else.
 	if e.store.over.Err() != nil {
 		return context.Cause(e.store.over)
 	}
@@ -174,6 +174,14 @@ func writeObject(w http.ResponseWriter, code int, r *record) error {
 
 func (e *endpoint) get(w http.ResponseWriter, req *request) error {
 	r, err := e.store.get(req.Context(), e.store.readers, req.kind, req.namespace, req.name)
+	if apierrors.IsNotFound(err) {
+		// While a backup is put back into a database on a server, its tables are
+		// there before their rows. A transaction asks for that as it begins.
+		err = e.store.read(req.Context(), func(tx snapshot) (err error) {
+			r, err = e.store.get(req.Context(), tx, req.kind, req.namespace, req.name)
+			return err
+		})
+	}
 	if err != nil {
 		return err
 	}

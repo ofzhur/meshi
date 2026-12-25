@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -33,8 +34,9 @@ import (
 //
 // A look also does what nothing else would do in a process that writes nothing:
 // it finds that the database needs a new history (postgresMeta.turned), that a
-// newer meshi has taken it over, and that the connections of the process lead
-// to different servers.
+// newer meshi has taken it over, that the connections of the process lead to
+// different servers, that the key file has changed (followKeys), and that the
+// database is away (absences).
 
 // channel is where the writes announce themselves.
 const channel = "meshi"
@@ -283,7 +285,8 @@ func (l *lookout) wake(text string) {
 
 // look reads the row of meta on conn, and wakes all watches when the database
 // is not where the last look has found it.
-func (l *lookout) look(ctx context.Context, conn *pgconn.PgConn) error {
+func (l *lookout) look(ctx context.Context, conn *pgconn.PgConn) (err error) {
+	defer func() { l.looked(ctx, err) }()
 	if err := l.d.servers.check(conn); err != nil {
 		return err
 	}
@@ -297,6 +300,10 @@ func (l *lookout) look(ctx context.Context, conn *pgconn.PgConn) error {
 	}
 	m, err := l.d.meets(before, results, ask)
 	if err != nil {
+		return err
+	}
+	l.d.followKeys(m)
+	if err := l.d.introduce(limited, conn); err != nil {
 		return err
 	}
 	if m.rev != l.last.rev || m.history != l.last.history {
@@ -314,11 +321,57 @@ func (l *lookout) lookAside(ctx context.Context) {
 	defer cancel()
 	conn, err := l.d.readers.Conn(limited)
 	if err != nil {
+		l.looked(ctx, err)
 		return
 	}
 	defer func() { _ = conn.Close() }()
 	_ = conn.Raw(func(c any) error { return l.look(ctx, c.(*stdlib.Conn).Conn().PgConn()) })
 }
+
+// looked notes how a look has ended.
+func (l *lookout) looked(ctx context.Context, err error) {
+	if ctx.Err() == nil { // else this process ends
+		l.d.gone.looked(err == nil, time.Now())
+	}
+}
+
+// absences are the times in which no look had an answer (Store.Absences).
+type absences struct {
+	mu sync.Mutex
+	// answered is when the last look had one, and away says that there was one
+	// since that had none.
+	answered time.Time
+	away     bool
+	// ended are those that are over. What is in it does not change any more.
+	ended [][2]time.Time
+}
+
+// keptAbsences is how many of them are kept, which is more than an hour of a
+// database that comes and goes with every look.
+const keptAbsences = 1000
+
+func (a *absences) looked(ok bool, now time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if ok && a.away {
+		a.ended = append(a.ended[max(0, len(a.ended)+1-keptAbsences):], [2]time.Time{a.answered, now})
+	}
+	if a.away = !ok; ok {
+		a.answered = now
+	}
+}
+
+func (a *absences) all(now time.Time) [][2]time.Time {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	ended := slices.Clip(a.ended)
+	if a.away {
+		return append(ended, [2]time.Time{a.answered, now})
+	}
+	return ended
+}
+
+func (d *postgresDialect) absences() [][2]time.Time { return d.gone.all(time.Now()) }
 
 // settle has a new history stored, if one is due: a write does that before
 // anything else, so it takes one that has nothing else. Otherwise it only

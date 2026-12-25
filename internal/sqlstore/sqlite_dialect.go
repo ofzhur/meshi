@@ -38,34 +38,42 @@ type sqliteDialect struct {
 
 var _ dialect = (*sqliteDialect)(nil)
 
-func (d *sqliteDialect) open(ctx context.Context) (writer, readers querier, err error) {
+func (d *sqliteDialect) open(ctx context.Context) (readers querier, err error) {
 	file, err := databaseFile(d.file)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	d.file = file
 	if d.lock == nil {
 		if d.lock, err = lockDatabase(file); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 	if err := checkRights(file); err != nil {
-		return nil, nil, fmt.Errorf("opening the database %s: %w", file, err)
+		return nil, fmt.Errorf("opening the database %s: %w", file, err)
 	}
 	if err := checkForeign(ctx, file); err != nil {
-		return nil, nil, fmt.Errorf("opening the database %s: %w", file, err)
+		return nil, fmt.Errorf("opening the database %s: %w", file, err)
 	}
 	if err := makePrivate(file, d.log); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if d.writer, d.readers, err = connect(file); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return d.writer, d.readers, nil
+	return d.readers, nil
 }
 
 func (d *sqliteDialect) update(ctx context.Context) error {
 	return d.catchUp(ctx, migrations, objectVersion)
+}
+
+func (d *sqliteDialect) openKeys(ctx context.Context, file string) (Keys, error) {
+	used, err := usedKeys(ctx, d.readers, sqliteKeyID)
+	if err != nil {
+		return nil, fmt.Errorf("opening the database %s: %w", d.file, err)
+	}
+	return openKeys(file, used, d.log)
 }
 
 func (d *sqliteDialect) background(ctx context.Context) { d.keepLogClean(ctx, emptyLogInterval) }
@@ -146,6 +154,9 @@ func (tx sqliteRead) at(ctx context.Context) (moment, error) {
 // together is always true: there is one file.
 func (*sqliteDialect) together() error { return nil }
 
+// absences are none: a file is there, or meshi has to end.
+func (*sqliteDialect) absences() [][2]time.Time { return nil }
+
 func (d *sqliteDialect) beginWrite(ctx context.Context) (transaction, error) {
 	tx, err := d.writer.BeginTx(ctx, nil)
 	return sqliteWrite{tx}, err
@@ -174,6 +185,9 @@ func (tx sqliteWrite) execAll(ctx context.Context, all []statement) error {
 }
 
 func (sqliteWrite) clock() time.Time { return time.Now() }
+
+// sealsWith leaves it to the key file, which this process has for itself.
+func (sqliteWrite) sealsWith() string { return "" }
 
 // compact has nothing to delete: the end of a write is always known.
 func (sqliteWrite) compact(context.Context, time.Time) error { return nil }

@@ -401,16 +401,18 @@ func TestFailure(t *testing.T) {
 	}
 }
 
-// TestUnknown: a client knows a write whose end is not known from other
-// failures of the store, and people are told so.
+// TestUnknown: a client knows a write whose end is not known, and an object that
+// cannot be opened, from other failures of the store. People are told of the
+// first.
 func TestUnknown(t *testing.T) {
 	for _, c := range []struct {
-		st      *apierrors.StatusError
-		unknown bool
-		message string
+		st                  *apierrors.StatusError
+		unknown, unreadable bool
+		message             string
 	}{
-		{Unknown("no answer to the COMMIT"), true, UnknownMessage},
-		{Failure(http.StatusServiceUnavailable, "the disk is full"), false, UnavailableMessage},
+		{Unknown("no answer to the COMMIT"), true, false, UnknownMessage},
+		{Failure(http.StatusServiceUnavailable, "the disk is full"), false, false, UnavailableMessage},
+		{Unreadable(http.StatusServiceUnavailable, "its key is missing"), false, true, UnavailableMessage},
 	} {
 		s := NewServer(logr.Discard())
 		err := secretGetter(t, s, func(w http.ResponseWriter, _ *http.Request) {
@@ -420,8 +422,8 @@ func TestUnknown(t *testing.T) {
 		})(t.Context())
 		s.Close()
 		err = fmt.Errorf("writing: %w", err)
-		if !IsFailure(err) || IsUnknown(err) != c.unknown || FailureMessage(err) != c.message || !apierrors.IsServiceUnavailable(err) {
-			t.Errorf("%v: IsFailure %v, IsUnknown %v, message %q", err, IsFailure(err), IsUnknown(err), FailureMessage(err))
+		if !IsFailure(err) || IsUnknown(err) != c.unknown || IsUnreadable(err) != c.unreadable || FailureMessage(err) != c.message || !apierrors.IsServiceUnavailable(err) {
+			t.Errorf("%v: IsFailure %v, IsUnknown %v, IsUnreadable %v, message %q", err, IsFailure(err), IsUnknown(err), IsUnreadable(err), FailureMessage(err))
 		}
 	}
 	if IsUnknown(nil) {

@@ -312,8 +312,14 @@ func TestWrongKeyFile(t *testing.T) {
 	id := (*s.keys.Load())[0].id
 	closeTest(t, s)
 	right := readText(t, opts.KeyFile)
+	lacks := "sealed with the key " + id + ", which is not in the key file"
+	missing := []string{"is missing, and the database holds secrets sealed with the key " + id, "put the key file back from its backup"}
+	if onPostgres() {
+		lacks = "under the key " + id + ", which is not in the key file"
+		missing = []string{"under the key " + id, "does not exist: " + adviceKeyFile}
+	}
 	for content, want := range map[string]string{
-		base64Key(t):            "sealed with the key " + id + ", which is not in the key file",
+		base64Key(t):            lacks,
 		"":                      "holds no key",
 		"# nothing\n\n":         "holds no key",
 		right + "not a key !\n": "line 3: not a key in base64",
@@ -328,7 +334,7 @@ func TestWrongKeyFile(t *testing.T) {
 	}
 
 	must(t, os.Remove(opts.KeyFile))
-	wantText(t, refused(t, opts), "is missing, and the database holds secrets sealed with the key "+id, "put the key file back from its backup")
+	wantText(t, refused(t, opts), missing...)
 	if _, err := os.Stat(opts.KeyFile); err == nil {
 		t.Error("the refused start has made a key file")
 	}
@@ -339,7 +345,7 @@ func TestWrongKeyFile(t *testing.T) {
 // TestReseal replaces a key: a new one in front, everything sealed again,
 // the old one out.
 func TestReseal(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	s := openTest(t, opts)
 	c := newClient(t, s)
 	empty := newSecret("empty", "")
@@ -367,12 +373,10 @@ func TestReseal(t *testing.T) {
 	if n, err := s.Reseal(t.Context()); err != nil || n != 0 {
 		t.Errorf("the second time: %d, %v", n, err)
 	}
-	if opts.File != "" {
-		raw := rawFiles(t, opts.File)
-		for _, sealed := range old {
-			if strings.Contains(raw, sealed) {
-				t.Error("the files still have what the old key sealed")
-			}
+	raw := rawFiles(t, opts.File)
+	for _, sealed := range old {
+		if strings.Contains(raw, sealed) {
+			t.Error("the files still have what the old key sealed")
 		}
 	}
 	closeTest(t, s)

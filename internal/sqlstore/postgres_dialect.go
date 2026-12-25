@@ -33,6 +33,10 @@ import (
 type postgresDialect struct {
 	log logr.Logger
 	at  Postgres
+	// keys are the keys of the process, and session is the name of its sessions,
+	// which says which ones it has.
+	keys    *keyring
+	session sessionName
 	// changes wakes the watches of this process, and end has the process end.
 	changes *hub
 	end     func(why error)
@@ -50,6 +54,7 @@ type postgresDialect struct {
 	writer, readers *sql.DB
 	servers         servers
 	seen            histories
+	gone            absences
 
 	// ends are the ends of the writes that are being found out (postgresEnd).
 	// Their context is ending, until close calls giveUp.
@@ -60,8 +65,8 @@ type postgresDialect struct {
 
 var _ dialect = (*postgresDialect)(nil)
 
-func newPostgresDialect(at Postgres, log logr.Logger, changes *hub, end func(why error)) *postgresDialect {
-	d := &postgresDialect{log: log, at: at, changes: changes, end: end,
+func newPostgresDialect(at Postgres, keys *keyring, log logr.Logger, changes *hub, end func(why error)) *postgresDialect {
+	d := &postgresDialect{log: log, at: at, keys: keys, session: newSessionName(version.Version), changes: changes, end: end,
 		steps: postgresMigrations, objects: objectVersion, release: version.Version,
 		lockWait: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Name:    "meshi_database_lock_wait_seconds",
@@ -81,20 +86,23 @@ func newPostgresDialect(at Postgres, log logr.Logger, changes *hub, end func(why
 	return d
 }
 
-func (d *postgresDialect) open(ctx context.Context) (writer, readers querier, err error) {
+func (d *postgresDialect) open(ctx context.Context) (readers querier, err error) {
 	if d.config, err = d.at.config(); err != nil {
-		return nil, nil, fmt.Errorf("opening the database %s: %w", d.at, err)
+		return nil, fmt.Errorf("opening the database %s: %w", d.at, err)
 	}
 	d.writer, d.readers = d.pool(1, usedToWrite), d.pool(postgresReaders, usedToRead)
 	if err := d.check(ctx); err != nil {
-		return nil, nil, fmt.Errorf("opening the database %s: %w", d.at, err)
+		return nil, fmt.Errorf("opening the database %s: %w", d.at, err)
 	}
-	return postgresPool{d.writer}, postgresPool{d.readers}, nil
+	return postgresPool{d.readers}, nil
 }
 
 // background hears of the writes of other processes. What writes have
 // replaced, the server removes by itself (autovacuum).
-func (d *postgresDialect) background(ctx context.Context) { (&lookout{d: d}).run(ctx) }
+func (d *postgresDialect) background(ctx context.Context) {
+	d.gone.looked(true, time.Now()) // it was just opened
+	(&lookout{d: d}).run(ctx)
+}
 
 // closeWait is how long close waits for the end of a COMMIT.
 const closeWait = 5 * time.Second

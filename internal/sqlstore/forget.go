@@ -480,7 +480,7 @@ func (s *Store) forget(ctx context.Context, ids []string, amendments []Amendment
 		if err != nil {
 			return err
 		}
-		return lacksKey(s.keyFile, *s.keys.Load(), used)
+		return lacksKey(s.keys.file, *s.keys.Load(), used)
 	})
 	return n, err
 }

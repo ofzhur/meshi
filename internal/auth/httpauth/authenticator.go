@@ -20,8 +20,9 @@ import (
 // the order of design section 2.4:
 //
 //  1. An Authorization header, of any scheme, means a bearer token: a
-//     shared token's principal, or a 401 invalid_token (the token
-//     authenticator decides). A cookie on the same request is ignored.
+//     shared token's principal, or a 401 invalid_token, or a 503 while
+//     nobody can tell (the token authenticator decides). A cookie on the
+//     same request is ignored.
 //  2. Otherwise, on the host of publicURL, the session cookie: the
 //     session's principal, or the session check's 401, 429 or 503.
 //  3. Otherwise authz.ErrNoCredentials: a 401 unauthorized.
@@ -46,7 +47,7 @@ func (a *Authenticator) Authenticate(r *http.Request) (*authz.Principal, error) 
 	if token.HasAuthorization(r) {
 		p, err := s.tokens.Authenticate(r)
 		var ae *authz.AuthError
-		if errors.As(err, &ae) && ae.Code != authz.CodeUnauthorized {
+		if errors.As(err, &ae) && ae.Code != authz.CodeUnauthorized && ae.Code != authz.CodeAuthUnavailable {
 			failures.WithLabelValues(string(authz.MethodToken), ae.Code).Inc()
 		}
 		return p, err

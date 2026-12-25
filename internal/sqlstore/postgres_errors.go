@@ -105,7 +105,10 @@ func (*postgresDialect) failure(err error) *apierrors.StatusError {
 	var connecting *pgconn.ConnectError
 	var aborted *abortedError
 	var other *otherVersionError
+	var missing *missingKeyError
 	switch {
+	case errors.As(err, &missing):
+		return inprocess.Unreadable(http.StatusServiceUnavailable, "the key of a secret has not reached this meshi yet")
 	case errors.Is(err, errUnfinished):
 		return soon("a backup of the database is being put back")
 	case errors.As(err, &other):

@@ -253,7 +253,7 @@ func (s *Server) infoAuth(r *http.Request, p *authz.Principal) InfoAuth {
 	if s.opts.AuthMode == AuthModeNone {
 		out.Methods = append(out.Methods, string(authz.MethodNone))
 	} else {
-		if len(s.tokens.Store().Enabled(r.Context())) > 0 {
+		if roles, err := s.tokens.Store().Enabled(r.Context()); len(roles) > 0 || err != nil {
 			out.Methods = append(out.Methods, string(authz.MethodToken))
 		}
 		out.Sessions = site.publicURL != "" && len(s.opts.AuthRoutes) > 0 && onPublicURLHost(r, site.publicURL)

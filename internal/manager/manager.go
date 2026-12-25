@@ -223,7 +223,7 @@ func New(ctx context.Context, cfg *rest.Config, opts Options) (ctrl.Manager, err
 		BindAddress:         opts.APIBindAddress,
 		AuthMode:            opts.AuthMode,
 		TokensDir:           opts.TokensDir,
-		TokenFiles:          opts.tokenSource(),
+		TokenFiles:          opts.tokenSource(mgr.GetAPIReader()),
 		AllowedHosts:        opts.AllowedHosts,
 		TrustedProxies:      opts.TrustedProxies,
 		ProxyUserHeader:     opts.ProxyUserHeader,

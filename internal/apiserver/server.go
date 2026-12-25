@@ -81,7 +81,7 @@ type Options struct {
 	// TokensDir holds the files admin and viewer, when Tokens is nil.
 	TokensDir string
 	// TokenFiles, when set, reads the files of TokensDir in place of
-	// token.Files.
+	// token.Files, or tokens that are elsewhere, when there is no TokensDir.
 	TokenFiles token.Source
 	// Tokens authenticates the shared bearer tokens. Nil: New makes one
 	// on TokensDir (no shared tokens when TokensDir is empty), with
@@ -364,7 +364,7 @@ func New(opts Options) (*Server, error) {
 	}
 	switch opts.AuthMode {
 	case AuthModeToken:
-		if opts.TokensDir == "" && opts.Tokens == nil && opts.Authenticator == nil {
+		if opts.TokensDir == "" && opts.TokenFiles == nil && opts.Tokens == nil && opts.Authenticator == nil {
 			return nil, errors.New("api server: auth mode token needs Options.TokensDir, Tokens or Authenticator")
 		}
 		if opts.ProxyUserHeader != "" {
@@ -480,8 +480,11 @@ func New(opts Options) (*Server, error) {
 		if opts.ProxyUserHeader != "" {
 			opts.Log.Info("the person's name is taken from the proxy user header on requests from a trusted proxy", "header", opts.ProxyUserHeader)
 		}
-	case opts.Authenticator == nil && len(s.tokens.Store().Enabled(context.Background())) == 0:
-		opts.Log.Info("no API token is set; every API request is refused until one is", "tokensDir", opts.TokensDir)
+	case opts.Authenticator == nil:
+		// While nobody can tell, the store has a line of its own.
+		if roles, err := s.tokens.Store().Enabled(context.Background()); len(roles) == 0 && err == nil {
+			opts.Log.Info("no API token is set; every API request is refused until one is", "tokensDir", opts.TokensDir)
+		}
 	}
 	return s, nil
 }

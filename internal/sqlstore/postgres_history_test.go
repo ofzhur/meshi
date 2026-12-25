@@ -768,6 +768,8 @@ func TestPostgresRestoreInParts(t *testing.T) {
 	})
 	checkFailure(t, f.c.List(t.Context(), &v1alpha1.MeshiHostList{}), opts, log, http.StatusServiceUnavailable, says, "a backup is being put back")
 	checkFailure(t, f.c.Create(t.Context(), newHost("early")), opts, log, http.StatusServiceUnavailable, says, "a backup is being put back")
+	// Its row is yet to come. "Not found" would be believed.
+	checkFailure(t, f.c.Get(t.Context(), client.ObjectKeyFromObject(newHost("host-0")), newHost("host-0")), opts, log, http.StatusServiceUnavailable, says, "a backup is being put back")
 	if now := readHistory(t, opts); now != between {
 		t.Errorf("before the backup was there as a whole, %+v became %+v", between, now)
 	}

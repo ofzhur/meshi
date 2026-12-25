@@ -219,7 +219,11 @@ func TestDamagedRow(t *testing.T) {
 	checkFailure(t, c.Get(t.Context(), client.ObjectKeyFromObject(bad), bad), opts, log, http.StatusInternalServerError, want, "unexpected end of JSON input")
 	checkFailure(t, c.List(t.Context(), &v1alpha1.MeshiHostList{}), opts, log, http.StatusInternalServerError, want, "meshihosts")
 	secret := newSecret("bad", "")
-	checkFailure(t, c.Get(t.Context(), client.ObjectKeyFromObject(secret), secret), opts, log, http.StatusInternalServerError, want, "message authentication failed")
+	err := c.Get(t.Context(), client.ObjectKeyFromObject(secret), secret)
+	checkFailure(t, err, opts, log, http.StatusInternalServerError, want, "message authentication failed")
+	if !inprocess.IsUnreadable(err) {
+		t.Errorf("a client takes %v for a database that is away", err)
+	}
 	must(t, c.Get(t.Context(), client.ObjectKeyFromObject(newHost("good")), newHost("")))
 	must(t, c.Get(t.Context(), client.ObjectKeyFromObject(newSecret("good", "")), newSecret("", "")))
 	checkNotPlanted(t, "the log", log.String())
@@ -233,7 +237,11 @@ func TestMissingTable(t *testing.T) {
 	opts.Log = log.logger()
 	s := openTest(t, opts)
 	changeDatabase(t, s, `DROP TABLE owners`)
-	checkFailure(t, newClient(t, s).Create(t.Context(), newHost("robot-main-1")), opts, log, http.StatusInternalServerError, "the database failed", noTable("owners"))
+	err := newClient(t, s).Create(t.Context(), newHost("robot-main-1"))
+	checkFailure(t, err, opts, log, http.StatusInternalServerError, "the database failed", noTable("owners"))
+	if inprocess.IsUnreadable(err) {
+		t.Errorf("a client takes %v for an object that cannot be read", err)
+	}
 }
 
 // panicking are rules with a bug.

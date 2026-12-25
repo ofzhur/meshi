@@ -107,10 +107,14 @@ func (tx *writeTx) setOwners(ctx context.Context, r *record, refs []metav1.Owner
 type cascade struct {
 	// owned are the dependents of an owner, by its uid.
 	owned map[string][]*dependent
-	// waiting are statements that have not run yet, and size is about how many
-	// bytes they carry.
+	portion
+}
+
+// portion are the statements that have not run yet and will run together.
+type portion struct {
 	waiting []statement
-	size    int
+	// size is about how many bytes they carry.
+	size int
 }
 
 // dependent is an object below the owner that is gone. One that has several
@@ -123,36 +127,36 @@ type dependent struct {
 	gone bool
 }
 
-// A portion of a cascade's statements ends with the first of these.
+// A portion ends with the first of these.
 const (
 	portionLength = 1000
 	portionSize   = 1 << 20
 )
 
 // add runs st after those that wait, together with them.
-func (c *cascade) add(ctx context.Context, tx *writeTx, st statement) error {
-	c.waiting = append(c.waiting, st)
+func (p *portion) add(ctx context.Context, tx *writeTx, st statement) error {
+	p.waiting = append(p.waiting, st)
 	for _, arg := range st.args {
 		switch v := arg.(type) {
 		case string:
-			c.size += len(v)
+			p.size += len(v)
 		case []byte:
-			c.size += len(v)
+			p.size += len(v)
 		}
 	}
-	if len(c.waiting) < portionLength && c.size < portionSize {
+	if len(p.waiting) < portionLength && p.size < portionSize {
 		return nil
 	}
-	return c.flush(ctx, tx)
+	return p.flush(ctx, tx)
 }
 
 // flush runs the statements that wait.
-func (c *cascade) flush(ctx context.Context, tx *writeTx) error {
-	if len(c.waiting) == 0 {
+func (p *portion) flush(ctx context.Context, tx *writeTx) error {
+	if len(p.waiting) == 0 {
 		return nil
 	}
-	err := tx.execAll(ctx, c.waiting)
-	c.waiting, c.size = nil, 0
+	err := tx.execAll(ctx, p.waiting)
+	p.waiting, p.size = nil, 0
 	return err
 }
 

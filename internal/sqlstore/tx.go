@@ -156,9 +156,14 @@ func (s *Store) write(ctx context.Context, dryRun bool, fn func(tx *writeTx) err
 	return nil
 }
 
-// sealKey is the key that seals what tx writes: the first one in the key
-// file.
-func (tx *writeTx) sealKey() Key { return (*tx.store.keys.Load())[0] }
+// sealKey is the key that seals what tx writes. Where the database names it,
+// this process may not have it yet (missingKeyError).
+func (tx *writeTx) sealKey() (Key, error) {
+	if id := tx.sealsWith(); id != "" {
+		return tx.store.keys.find(id)
+	}
+	return (*tx.store.keys.Load())[0], nil
+}
 
 // exec runs a statement and returns how many rows it changed.
 func (tx *writeTx) exec(ctx context.Context, query string, args ...any) (int64, error) {

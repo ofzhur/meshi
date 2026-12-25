@@ -23,6 +23,9 @@ const causeStoreFailed metav1.CauseType = "StoreFailed"
 // causeEndUnknown marks the answers of Unknown, beside causeStoreFailed.
 const causeEndUnknown metav1.CauseType = "StoreEndUnknown"
 
+// causeUnreadable marks the answers of Unreadable, beside causeStoreFailed.
+const causeUnreadable metav1.CauseType = "StoreObjectUnreadable"
+
 // UnavailableMessage tells people who ask meshi for something that its
 // store failed. The reason is for the log: it may name files.
 const UnavailableMessage = "meshi's database does not answer, or cannot store anything, at the moment; meshi's log says why. Try again later"
@@ -51,6 +54,18 @@ func Unknown(message string) *apierrors.StatusError {
 	err.ErrStatus.Details.Causes = append(err.ErrStatus.Details.Causes, metav1.StatusCause{Type: causeEndUnknown})
 	return err
 }
+
+// Unreadable is the Failure of a store that answers, and has the object, but
+// cannot open it: it is damaged, or its key is missing here.
+func Unreadable(code int32, message string) *apierrors.StatusError {
+	err := Failure(code, message)
+	err.ErrStatus.Details.Causes = append(err.ErrStatus.Details.Causes, metav1.StatusCause{Type: causeUnreadable})
+	return err
+}
+
+// IsUnreadable says whether err, from a client of this package's Config, is an
+// Unreadable. Another Failure may be that of a store that is away for a moment.
+func IsUnreadable(err error) bool { return apierrors.HasStatusCause(err, causeUnreadable) }
 
 // IsUnknown says whether err, from a client of this package's Config, leaves
 // it open whether a change was stored: it is an Unknown, or that of a request
