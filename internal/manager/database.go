@@ -254,12 +254,20 @@ func (d *Database) Config() *rest.Config {
 }
 
 // Run is Run with everything kept in the database. It does not close it.
+// When the database is not for this meshi any more, Run stops as when ctx
+// ends, and says why.
 func (d *Database) Run(ctx context.Context, opts Options) error {
 	if err := checkMetricsAddress(ctx, opts.MetricsBindAddress); err != nil {
 		return err
 	}
 	opts.database = d
-	return Run(ctx, d.Config(), opts)
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	over := d.store.Over()
+	forget := context.AfterFunc(over, stop)
+	defer forget()
+	err := Run(ctx, d.Config(), opts)
+	return errors.Join(context.Cause(over), err)
 }
 
 // checkMetricsAddress fails when meshi cannot listen for the metrics, as

@@ -78,9 +78,12 @@ var (
 	commitLimit = 20 * time.Second
 	askLimit    = 10 * time.Second
 	// updateLock is how long an update of the tables waits for the reads and
-	// writes that are running. Those that come later wait for it, so it gives up
-	// soon, lets them go on, and tries again until updateLimit is over.
-	updateLock  = 5 * time.Second
+	// writes that are running. Those that come later wait for it, in every
+	// process, also the one with which it says whether it is ready (pingTimeout).
+	// So it gives up before that, lets them go on for updatePause, and tries
+	// again until updateLimit is over.
+	updateLock  = 1500 * time.Millisecond
+	updatePause = 3 * time.Second
 	updateLimit = time.Minute
 )
 
@@ -156,6 +159,8 @@ type dialer struct {
 	committing atomic.Bool
 	// warning is what the server has warned of last (sendCommit).
 	warning string
+	// server is the one that the connection is to (servers).
+	server string
 }
 
 var errNoCancel = errors.New("a COMMIT is not cancelled")
@@ -170,18 +175,31 @@ func (d *dialer) dial(ctx context.Context, network, address string) (net.Conn, e
 // dialerKey is where a connection has its dialer (pgconn.PgConn.CustomData).
 const dialerKey = "meshi dialer"
 
-// withDialer gives a connection that is about to be made a dialer.
-func withDialer(c *pgx.ConnConfig) {
-	d := &dialer{Dialer: net.Dialer{Timeout: connectTimeout, KeepAliveConfig: keepAlive}}
-	c.DialFunc = d.dial
+func dialerOf(conn *pgconn.PgConn) *dialer { return conn.CustomData()[dialerKey].(*dialer) }
+
+// prepare gives a connection that is about to be made a dialer. Once it is
+// made, it says to which server.
+func (d *postgresDialect) prepare(c *pgx.ConnConfig, use connectionUse) {
+	number := d.servers.begins()
+	mine := &dialer{Dialer: net.Dialer{Timeout: connectTimeout, KeepAliveConfig: keepAlive}}
+	c.DialFunc = mine.dial
 	c.OnNotice = func(_ *pgconn.PgConn, n *pgconn.Notice) {
 		if n.SeverityUnlocalized == "WARNING" {
-			d.warning = n.Message
+			mine.warning = n.Message
 		}
 	}
-	c.AfterConnect = func(_ context.Context, conn *pgconn.PgConn) error {
-		conn.CustomData()[dialerKey] = d
-		return nil
+	c.AfterConnect = func(ctx context.Context, conn *pgconn.PgConn) error {
+		ctx, cancel := context.WithTimeout(ctx, connectTimeout)
+		defer cancel()
+		results, err := conn.Exec(ctx, `SELECT `+serverStart+` || ' ' || `+serverOrigin).ReadAll()
+		if err != nil {
+			return err
+		}
+		if err := scanRow(results, &mine.server); err != nil {
+			return err
+		}
+		conn.CustomData()[dialerKey] = mine
+		return d.servers.arrived(number, use, mine.server)
 	}
 }
 
@@ -193,10 +211,12 @@ func withDialer(c *pgx.ConnConfig) {
 // take. When a firewall between has forgotten the connections, they never say
 // anything, and the kernel does not end them either: it asks nothing
 // (keepAlive) while it still tries to hand over the question.
-func (d *postgresDialect) pool(size int) *sql.DB {
+//
+// One to a server that another one has replaced is made again too.
+func (d *postgresDialect) pool(size int, use connectionUse) *sql.DB {
 	db := sql.OpenDB(stdlib.GetConnector(*d.config,
 		stdlib.OptionBeforeConnect(func(_ context.Context, c *pgx.ConnConfig) error {
-			withDialer(c)
+			d.prepare(c, use)
 			return nil
 		}),
 		stdlib.OptionShouldPing(func(ctx context.Context, p stdlib.ShouldPingParams) bool {
@@ -211,7 +231,7 @@ func (d *postgresDialect) pool(size int) *sql.DB {
 			if conn.IsClosed() {
 				return driver.ErrBadConn
 			}
-			return nil
+			return d.servers.check(conn.PgConn())
 		}),
 	))
 	db.SetMaxOpenConns(size)
@@ -222,8 +242,8 @@ func (d *postgresDialect) pool(size int) *sql.DB {
 }
 
 // connect is a connection beside the pools.
-func (d *postgresDialect) connect(ctx context.Context) (*pgx.Conn, error) {
+func (d *postgresDialect) connect(ctx context.Context, use connectionUse) (*pgx.Conn, error) {
 	c := d.config.Copy()
-	withDialer(c)
+	d.prepare(c, use)
 	return pgx.ConnectConfig(ctx, c)
 }

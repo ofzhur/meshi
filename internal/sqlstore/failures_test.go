@@ -416,7 +416,7 @@ func TestCancelledTransaction(t *testing.T) {
 			return s.write(ctx, false, func(tx *writeTx) error { return rolledBack(cancel, tx) })
 		},
 		"in a read": func(ctx context.Context, cancel func()) error {
-			return s.read(ctx, func(tx querier) error { return rolledBack(cancel, tx) })
+			return s.read(ctx, func(tx snapshot) error { return rolledBack(cancel, tx) })
 		},
 	} {
 		ctx, cancel := context.WithCancel(t.Context())

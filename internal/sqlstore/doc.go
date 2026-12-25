@@ -144,7 +144,68 @@
 //     few messages (transaction.execAll).
 //   - The tables have versions of their own (postgresMigrations), and no copy
 //     is made before an update: that is up to who runs the server. Several
-//     processes may start at once: one makes or updates the tables.
+//     processes may start at once: one makes or updates the tables, in one
+//     transaction that has all of them locked. It waits a minute for the reads
+//     and writes that run, 1.5 s at a time, and then says which sessions were
+//     in its way. A read of a frozen meshi it ends. All others wait behind it
+//     meanwhile, and are ready all the same.
+//   - An older meshi that runs meanwhile finds other versions in the row of
+//     meta, with its next write, list or look, so after 5 s at most. From then
+//     on it answers every request with 503, and has to end (Store.Over). Until
+//     then a GET of one object, which reads nothing else, may answer with what
+//     the newer one has stored. Two releases with the same versions work side
+//     by side.
+//
+// # Servers and histories
+//
+// A database on a server can go back, or go on elsewhere, while a process has
+// it open. A standby that takes over may lack the last writes, a backup that is
+// put back lacks more, and a copy goes its own way. A revision may stand for
+// another state then than the one that a cache has with it. So the row of meta
+// names a history, and where it was written (postgresMeta):
+//
+//   - When the server, its start, its timeline, the database or the table is
+//     another one, or the database lacks a revision that this process has seen,
+//     the next write begins a new history. It stores only that, and then starts
+//     again. The lookout does the same, so it takes 5 s at most, also where
+//     nobody writes.
+//   - The counter jumps to where no other branch of the database comes. All
+//     that was before counts as compacted, and a watch belongs to the history
+//     that it began with. So every watch gets 410 and every cache reads its
+//     lists again, but none goes on with what is not there.
+//   - meta also keeps when writes may have been lost the last time
+//     (Store.LostAt). A server that was only started again has lost none, but
+//     begins a new history as well: it looks the same when its files were put
+//     back. So meta has the last revision of each history before, and a process
+//     that has seen more, or a history that is not there at all, says that
+//     writes are lost, also when another process has begun the present one.
+//   - pg_restore stores one table after the other, unless it is told to do all
+//     at once, and makes their primary keys at the end. Until every table has
+//     its key, no list, watch or write goes on, and no history begins: nobody
+//     would hear of the rows that are yet to come. A GET of one object answers
+//     with what is there.
+//   - All connections of a process are to one server. The newest one says which,
+//     and those to another are refused at their next use (servers). The process
+//     is not ready while the connection that writes, or the one that listens,
+//     is still to another one.
+//
+// What nobody finds here:
+//
+//   - Two servers that both take writes for good. Whoever lets a standby take
+//     over has to make sure that the old server has ended. While all
+//     connections of a process are to the old one, the process works there, and
+//     what it writes is lost. A new connection ends that, after 30 minutes at
+//     the latest.
+//   - A server that was set back together with its memory, as a snapshot of a
+//     virtual machine can do it, or tables whose rows alone were replaced by
+//     older ones (pg_restore --data-only). Only the counter tells then, and
+//     only a process that runs on and has seen a higher one. A look has to come
+//     before others have written so much that the counter is past that again,
+//     and after the last of the rows: nobody hears of those that come later.
+//   - That writes are lost, when the files of the server were put back, as from
+//     a snapshot of its disk, and no process runs on that has seen more than
+//     they hold. Every watch begins again then, but LostAt stays as it was.
+//     Another server, or tables that were made anew, are always found.
 //
 // # Several processes
 //
@@ -184,8 +245,8 @@
 // somebody else's waits for a standby, meshi's writes wait for that, and fail
 // after 15 s.
 //
-// What is still missing for several processes: a server that another one has
-// replaced, and that lacks the last writes, is not noticed; and RotateKey
-// changes the key file of this machine, while the first key in it seals
-// (writeTx.sealKey), also before the others have that key.
+// What is still missing for several processes: nothing uses LostAt yet, and
+// nothing keeps two processes from running the controllers at once; and
+// RotateKey changes the key file of this machine, while the first key in it
+// seals (writeTx.sealKey), also before the others have that key.
 package sqlstore

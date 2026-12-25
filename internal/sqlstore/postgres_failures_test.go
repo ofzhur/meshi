@@ -59,6 +59,12 @@ func newestRevision(t *testing.T, opts Options) (rev int64) {
 // those of the test. direct leads past the proxy.
 func openSettled(t *testing.T, opts, direct Options) *Store {
 	t.Helper()
+	return settled(t, direct, func() *Store { return openTest(t, opts) })
+}
+
+// settled is openSettled for a store that open opens.
+func settled(t *testing.T, direct Options, open func() *Store) *Store {
+	t.Helper()
 	db := elsewhere(t, direct)
 	const noSuchTable = "42P01" // before the first start
 	rows := func() (n int) {
@@ -68,7 +74,7 @@ func openSettled(t *testing.T, opts, direct Options) *Store {
 		return n
 	}
 	before := rows()
-	s := openTest(t, opts)
+	s := open()
 	eventually(t, "the store has compacted its database", func() bool { return rows() > before })
 	return s
 }
@@ -196,14 +202,15 @@ func TestPostgresSilentCommit(t *testing.T) {
 }
 
 // TestPostgresOverrun: a COMMIT gets no answer, and is not stored. Before
-// meshi can ask about it, another write takes the revision that it had. That
-// says nothing about the first one, which begins again and is not lost.
+// meshi can ask about it, another write is there. That says nothing about the
+// first one, which begins again and is not lost.
 //
 // First, another server is there in place of the one that got the COMMIT, a
 // standby without the last writes, say. Two databases play the two servers.
-// So the transaction was committed (pg_xact_status) and is not there.
+// So the transaction was committed (pg_xact_status) and is not there. The other
+// write has begun a new history.
 func TestPostgresOverrun(t *testing.T) {
-	overrun(t, func(t *testing.T, direct Options, server testpostgres.Database) (commit func()) {
+	overrun(t, true, func(t *testing.T, direct Options, server testpostgres.Database) (commit func()) {
 		name, standby := direct.Postgres.Database, direct.Postgres.Database+"_standby"
 		t.Cleanup(func() { must(t, testpostgres.Run(server, `DROP DATABASE IF EXISTS `+standby+` WITH (FORCE)`)) })
 		endSessions(t, direct)
@@ -223,12 +230,13 @@ const alone = "MESHI_TEST_POSTGRES_ALONE"
 
 // TestPostgresCrash is the same with a server that crashes when it gets the
 // COMMIT, as when the kernel ends one of its processes. It starts again within
-// a second, has forgotten the transaction, and gives its number to the next.
+// a second, has forgotten the transaction, and gives its number and its
+// revision to the next. Nobody has seen what is gone, and the history stays.
 func TestPostgresCrash(t *testing.T) {
 	if os.Getenv(alone) == "" && onPostgres() {
 		t.Skip("this test lets the server crash, and other tests with it: it runs with " + alone + "=true")
 	}
-	overrun(t, func(_ *testing.T, _ Options, server testpostgres.Database) (commit func()) {
+	overrun(t, false, func(_ *testing.T, _ Options, server testpostgres.Database) (commit func()) {
 		return func() {
 			// The shell's parent is the process of this session.
 			err := testpostgres.Run(server, `COPY (SELECT 1) TO PROGRAM 'kill -9 $PPID'`)
@@ -240,8 +248,9 @@ func TestPostgresCrash(t *testing.T) {
 }
 
 // overrun writes while something becomes of the server: prepare returns what
-// is to happen when the COMMIT was sent, after which f happens to it.
-func overrun(t *testing.T, prepare func(t *testing.T, direct Options, server testpostgres.Database) (commit func()), f fault) {
+// is to happen when the COMMIT was sent, after which f happens to it. anew says
+// that a new history begins then.
+func overrun(t *testing.T, anew bool, prepare func(t *testing.T, direct Options, server testpostgres.Database) (commit func()), f fault) {
 	t.Helper()
 	shorter(t, &askLimit, time.Minute)
 	shorter(t, &repeatPause, 10*time.Millisecond)
@@ -249,7 +258,7 @@ func overrun(t *testing.T, prepare func(t *testing.T, direct Options, server tes
 	direct := postgresOptions(t)
 	server, err := testpostgres.Server()
 	must(t, err)
-	closeTest(t, openTest(t, direct)) // it makes the tables
+	closeTest(t, openSettled(t, direct, direct)) // it makes the tables, and writes once
 	commit := prepare(t, direct, server)
 	opts, p := throughProxy(t, direct)
 	opts.Log = log.logger()
@@ -277,8 +286,9 @@ func overrun(t *testing.T, prepare func(t *testing.T, direct Options, server tes
 		return newClient(t, other).Create(t.Context(), newHost("robot-main-2")) == nil
 	})
 	defer closeTest(t, other)
-	if after := newestRevision(t, direct); after != before+1 {
-		t.Fatalf("the revision %d became %d: this test tests nothing", before, after)
+	between := newestRevision(t, direct)
+	if !anew && between != before+1 || anew && between < before+historyStep {
+		t.Fatalf("the revision %d became %d: this test tests nothing", before, between)
 	}
 	p.script(nil)
 	p.closed.Store(false)
@@ -287,8 +297,8 @@ func overrun(t *testing.T, prepare func(t *testing.T, direct Options, server tes
 	for _, name := range []string{"robot-main-1", "robot-main-2"} {
 		must(t, newClient(t, other).Get(t.Context(), client.ObjectKeyFromObject(newHost(name)), newHost("")))
 	}
-	if after := newestRevision(t, direct); after != before+2 {
-		t.Errorf("the revision %d became %d after two writes", before, after)
+	if after := newestRevision(t, direct); after != between+1 {
+		t.Errorf("the revision %d became %d after the second write", between, after)
 	}
 }
 

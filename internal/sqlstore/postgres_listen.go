@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/stdlib"
 )
 
 // Several processes write to one database, and each has watches that are to
@@ -25,8 +27,14 @@ import (
 // tables, each from the revision up to which it has read. So nothing is lost
 // with an announcement, and one can get lost: while there is no connection,
 // or in a pooler between. That is why each process also looks at the counter
-// of the revisions, every few seconds, and wakes all of its watches when it is
-// not that of the look before. It keeps no account of what it has heard.
+// of the revisions and the history it counts in, every few seconds, and wakes
+// all of its watches when they are not those of the look before. It keeps no
+// account of what it has heard.
+//
+// A look also does what nothing else would do in a process that writes nothing:
+// it finds that the database needs a new history (postgresMeta.turned), that a
+// newer meshi has taken it over, and that the connections of the process lead
+// to different servers.
 
 // channel is where the writes announce themselves.
 const channel = "meshi"
@@ -56,6 +64,14 @@ func announce(rev int64, changed map[string]bool) string {
 	return `SELECT pg_notify('` + channel + `', '` + strings.ReplaceAll(text, `'`, `''`) + `'); `
 }
 
+// everyKind stands for all kinds in an announcement.
+const everyKind = "*"
+
+// announceAll is announce for a new history, which begins with rev.
+func announceAll(rev string) string {
+	return `SELECT pg_notify('` + channel + `', '` + rev + ` ` + everyKind + `'); `
+}
+
 // announced reads what announce has sent. ok is false for anything else that
 // somebody sends there.
 func announced(text string) (rev int64, kinds []string, ok bool) {
@@ -71,8 +87,8 @@ func announced(text string) (rev int64, kinds []string, ok bool) {
 // Only its goroutine uses it.
 type lookout struct {
 	d *postgresDialect
-	// last is the revision that the last look found.
-	last int64
+	// last is what the last look found.
+	last moment
 	// heard is the highest revision that was announced, and at least the one
 	// that the first look on this connection found.
 	heard int64
@@ -82,9 +98,9 @@ type lookout struct {
 	// looks that found such writes since the last announcement.
 	open   int64
 	missed int
-	// silent says that the log has it that nothing is announced, and lost that
-	// there is no connection.
-	silent, lost bool
+	// silent says that the log has it that nothing is announced, lost that
+	// there is no connection, and stuck that no new history can be stored.
+	silent, lost, stuck bool
 }
 
 // run listens until ctx ends.
@@ -97,6 +113,7 @@ func (l *lookout) run(ctx context.Context) {
 		began := time.Now()
 		err := l.listen(ctx, conn)
 		l.d.listening.Set(0)
+		l.d.servers.closed(usedToListen)
 		closeSoon(conn)
 		if err == nil || ctx.Err() != nil {
 			continue
@@ -178,11 +195,12 @@ func (l *lookout) connect(ctx context.Context) *pgx.Conn {
 func (d *postgresDialect) connectListening(ctx context.Context) (*pgx.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, connectTimeout+lookTimeout)
 	defer cancel()
-	conn, err := d.connect(ctx)
+	conn, err := d.connect(ctx, usedToListen)
 	if err != nil {
 		return nil, err
 	}
 	if _, err := conn.PgConn().Exec(ctx, `LISTEN `+channel).ReadAll(); err != nil {
+		d.servers.closed(usedToListen)
 		closeSoon(conn)
 		return nil, err
 	}
@@ -195,11 +213,10 @@ func (l *lookout) listen(ctx context.Context, conn *pgx.Conn) error {
 	old := time.Now().Add(connectionLifetime)
 	// What was written since the last look and before conn listened, nobody has
 	// announced to it. This look finds that.
-	rev, err := l.look(ctx, conn)
-	if err != nil {
+	if err := l.look(ctx, conn.PgConn()); err != nil {
 		return err
 	}
-	l.heard, l.open, l.missed = rev, 0, 0
+	l.heard, l.open, l.missed = l.last.rev, 0, 0
 	if l.lost {
 		l.lost = false
 		l.d.log.Info("a connection hears of the writes of other processes again")
@@ -211,11 +228,14 @@ func (l *lookout) listen(ctx context.Context, conn *pgx.Conn) error {
 		if err := l.hear(ctx, conn, time.Now().Add(lookInterval)); err != nil {
 			return err
 		}
-		rev, err := l.look(ctx, conn)
-		if err != nil {
+		history := l.last.history
+		if err := l.look(ctx, conn.PgConn()); err != nil {
 			return err
 		}
-		l.compare(rev)
+		if l.last.history != history {
+			l.heard, l.open = l.last.rev, 0 // the revisions of before say nothing here
+		}
+		l.compare(l.last.rev)
 	}
 	return nil
 }
@@ -247,6 +267,10 @@ func (l *lookout) wake(text string) {
 		return
 	}
 	for _, kind := range kinds {
+		if kind == everyKind {
+			l.d.changes.wakeAll()
+			continue
+		}
 		l.d.changes.wake(kind)
 	}
 	l.heard, l.missed = max(l.heard, rev), 0
@@ -257,37 +281,68 @@ func (l *lookout) wake(text string) {
 	}
 }
 
-// look asks conn for the counter, and wakes all watches when it is not that of
-// the last look.
-func (l *lookout) look(ctx context.Context, conn *pgx.Conn) (rev int64, err error) {
-	ctx, cancel := context.WithTimeout(ctx, lookTimeout)
+// look reads the row of meta on conn, and wakes all watches when the database
+// is not where the last look has found it.
+func (l *lookout) look(ctx context.Context, conn *pgconn.PgConn) error {
+	if err := l.d.servers.check(conn); err != nil {
+		return err
+	}
+	before := l.d.seen.now()
+	limited, cancel := context.WithTimeout(ctx, lookTimeout)
 	defer cancel()
-	results, err := conn.PgConn().Exec(ctx, `SELECT rev FROM meta WHERE id = 1`).ReadAll()
+	ask := func(statement string) ([]*pgconn.Result, error) { return conn.Exec(limited, statement).ReadAll() }
+	results, err := ask(readMeta(before.last))
 	if err != nil {
-		return 0, err
+		return l.d.unread(limited, err)
 	}
-	if err := scanRow(results, &rev); err != nil {
-		return 0, err
+	m, err := l.d.meets(before, results, ask)
+	if err != nil {
+		return err
 	}
-	l.found(rev)
-	return rev, nil
+	if m.rev != l.last.rev || m.history != l.last.history {
+		l.d.changes.wakeAll()
+	}
+	l.last = m.moment
+	l.settle(ctx, m.why != "")
+	return nil
 }
 
 // lookAside looks with one of the readers, while there is no other connection.
 // Whether that succeeds, the watches see for themselves.
 func (l *lookout) lookAside(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, lookTimeout)
+	limited, cancel := context.WithTimeout(ctx, lookTimeout)
 	defer cancel()
-	if rev, err := revision(ctx, postgresPool{l.d.readers}); err == nil {
-		l.found(rev)
+	conn, err := l.d.readers.Conn(limited)
+	if err != nil {
+		return
 	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.Raw(func(c any) error { return l.look(ctx, c.(*stdlib.Conn).Conn().PgConn()) })
 }
 
-func (l *lookout) found(rev int64) {
-	if rev != l.last {
-		l.d.changes.wakeAll()
+// settle has a new history stored, if one is due: a write does that before
+// anything else, so it takes one that has nothing else. Otherwise it only
+// replaces a connection of the writer that leads to another server than the
+// others do, and that nobody has used since.
+func (l *lookout) settle(ctx context.Context, due bool) {
+	limited, cancel := context.WithTimeout(ctx, lookTimeout)
+	defer cancel()
+	if !due {
+		if l.d.servers.left(usedToWrite) {
+			_ = l.d.writer.PingContext(limited)
+		}
+		return
 	}
-	l.last = rev
+	tx, err := l.d.beginWrite(limited)
+	if err == nil {
+		l.stuck = false
+		_ = tx.Rollback()
+		return
+	}
+	if !l.stuck && ctx.Err() == nil {
+		l.stuck = true
+		l.d.log.Error(err, "the database needs a new history, which cannot be stored; trying again with each look and each write")
+	}
 }
 
 // compare finds out whether the writes up to rev, which a look has found, are

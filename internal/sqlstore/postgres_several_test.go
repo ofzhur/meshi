@@ -239,14 +239,12 @@ func TestPostgresLookFails(t *testing.T) {
 	var tries atomic.Int32
 	begin := time.Now()
 	p.script(func(message string) fault {
-		switch message {
-		case listens:
+		if message == listens {
 			tries.Add(1)
-		case looks:
-			return cut
 		}
 		return deliver
 	})
+	p.listenerScript(func(string) fault { return cut })
 	eventually(t, "it has tried several times", func() bool { return tries.Load() >= 5 })
 	n := tries.Load()
 	if took := time.Since(begin); took < time.Duration(n-1)*lookAlone {
@@ -258,6 +256,7 @@ func TestPostgresLookFails(t *testing.T) {
 		t.Errorf("the log says %d times that there is no connection:\n%s", n, log)
 	}
 	p.script(nil)
+	p.listenerScript(nil)
 	eventually(t, "it listens again", func() bool { return gathered(t, other)["meshi_database_listening"] == 1 })
 }
 
@@ -331,25 +330,17 @@ func TestPostgresBeforeListen(t *testing.T) {
 	defer release()
 	asked := make(chan struct{})
 	var once sync.Once
-	var mu sync.Mutex
-	reads := false // the read of a watch asks the same as the look of a reader, in a transaction
 	p.script(func(message string) fault {
-		mu.Lock()
-		defer mu.Unlock()
 		switch {
 		case message == listens:
 			once.Do(func() { close(asked) })
 			return hold
-		case beginsRead(message):
-			reads = true
-		case message[0] == 'P' && strings.Contains(message, "SELECT rev FROM meta WHERE id = 1"):
-			if !reads {
-				return cut
-			}
-			reads = false
+		case looks(message):
+			return cut // that of a reader
 		}
 		return deliver
 	})
+	p.listenerScript(func(string) fault { return deliver })
 	p.cutAll()
 	<-asked
 	must(t, newClient(t, one).Create(t.Context(), newHost("robot-main-1")))
@@ -727,7 +718,7 @@ func TestPostgresIdle(t *testing.T) {
 	p.script(func(message string) fault {
 		mu.Lock()
 		defer mu.Unlock()
-		if quiet++; message != looks {
+		if quiet++; !looks(message) {
 			quiet, last = 0, message
 		}
 		return deliver
@@ -748,7 +739,7 @@ func TestPostgresIdle(t *testing.T) {
 	// A compaction that finds nothing. "Q" and "E" have the server do something.
 	n := 0
 	p.script(func(message string) fault {
-		if message != looks && (message[0] == 'Q' || message[0] == 'E') {
+		if !looks(message) && (message[0] == 'Q' || message[0] == 'E') {
 			n++
 		}
 		return deliver
