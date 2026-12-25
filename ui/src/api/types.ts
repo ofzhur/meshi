@@ -234,11 +234,14 @@ export interface HostArchive {
 }
 
 /**
- * Whether a server that was left in the ISP's rescue system waits there: Ready,
- * NoAnswer (it was there, and nothing answers now), NotThere (it left it). Only
- * the first two wait; a later meshi may write another word.
+ * Where a server is, seen from the ISP's rescue system: Ready (it waits there,
+ * and let meshi in when it was last asked), Moving (a move that leaves it there
+ * runs, or waits for its turn), NoAnswer (it was there, and nothing answers
+ * now), NotThere (anything else). They are the filter rescue, the counts and
+ * the reasons of the condition InRescue too. Only Ready and NoAnswer wait there;
+ * a later meshi may write another word.
  */
-export const RESCUE_STATES = ['Ready', 'NoAnswer', 'NotThere'] as const;
+export const RESCUE_STATES = ['Ready', 'Moving', 'NoAnswer', 'NotThere'] as const;
 export type RescueState = (typeof RESCUE_STATES)[number];
 
 /**
@@ -251,13 +254,18 @@ export type RescueState = (typeof RESCUE_STATES)[number];
  */
 export type RescueRuns = 'Rescue' | 'Unknown' | 'Leaving' | '';
 
-/** A host whose server was left in the rescue system; the host keys of that and of its own system are in no answer. */
+/**
+ * Where a host's server is, seen from the ISP's rescue system: of a host that
+ * somebody moved there once, or asked to move, and of every host of an account
+ * that requires it. The host keys of the rescue system and of the server's own
+ * system are in no answer.
+ */
 export interface HostRescue {
   state: RescueState | (string & {});
   /** What holds, in words: "ready in the rescue system", "it restarted: its own system runs again". */
   message: string;
   runs: RescueRuns | (string & {});
-  /** Since when the state holds. */
+  /** Since when the state holds; of Moving since when the move runs, or was asked for. */
   since: string | null;
   /** When the rescue system last let meshi in, to about half an hour; null for one that nobody made ready. */
   readyAt: string | null;
@@ -268,6 +276,11 @@ export interface HostRescue {
    * shut down; false: it was reset, or its power cut, while it ran; null: nobody knows, or that system may have run since.
    */
   clean: boolean | null;
+  /**
+   * How many moves of the account that wait start before this host's; null while
+   * none of this host waits for its turn, absent in an older meshi's answer.
+   */
+  before?: number | null;
 }
 
 /** One event in a host's life; later releases add types. */
@@ -959,12 +972,35 @@ export interface KeyAtISP {
   registeredAt: string | null;
 }
 
+/**
+ * What the ISP's rescue system is to an account's hosts: the setting
+ * spec.acquisition.rescue, and where the servers are.
+ */
+export interface AccountRescue {
+  /** A host is Available only while its server waits in the rescue system; null while nobody answered that, which is as false. */
+  required: boolean | null;
+  answered: boolean;
+  /** Trust the first host key of a rescue system that meshi started; inspection.passwordToNewHostKey allows the same without it. */
+  trustFirstHostKey: boolean;
+  /** What keeps the account's servers from waiting there, whether that is required or not; "" for nothing known. */
+  problem: string;
+  /** Hosts neither archived nor Missing by where their servers are: every one where it is required, else those somebody moved or asked to move. */
+  counts: Record<RescueState, number>;
+  /** The names of the hosts, archived ones too, whose servers may still let another key in than the account has now. */
+  openToOldKey: string[];
+  /** How many moves of the account start in an hour at most, 0 where the syncs leave too little for one, and how many requests they take in that time; null without a limit (Hetzner Cloud). */
+  movesAnHour: number | null;
+  syncRequestsAnHour: number | null;
+}
+
 export interface AccountAcquisition {
   enabled: boolean;
   /** When a sync first found it on and went through; null before that, and while it is off. */
   enabledSince: string | null;
   /** The account's hosts, neither archived nor Missing, that their acquisition keeps from being Available. */
   notAcquired: number;
+  /** Absent in an older meshi's answer (rescueOf in lib/rescueSetting.ts). */
+  rescue?: AccountRescue;
 }
 
 export interface Account {
@@ -1229,6 +1265,10 @@ export interface Summary {
     byAcquisition: Record<NotAcquired, number>;
     /** Hosts neither archived nor Missing that wait for a decision about their disks (the filter disks=decide). */
     waitDecision: number;
+    /** Hosts neither archived nor Missing by where their servers are, seen from the ISP's rescue system (the filter rescue); absent in an older meshi's answer. */
+    byRescue?: Record<RescueState, number>;
+    /** Available hosts whose servers wait in the rescue system, ready for an install; absent in an older meshi's answer. */
+    availableReady?: number;
   };
   capacity: { cores: number; threads: number; memoryBytes: number; diskBytes: number };
   monthlyCost: { currency: string; amount: number }[];
@@ -1361,6 +1401,15 @@ export interface InspectionInput {
 /** The acquisition setting of a request. */
 export interface AcquisitionInput {
   enabled: boolean;
+  /** Left out, it stays; null takes both settings away. */
+  rescue?: RescueInput | null;
+}
+
+/** spec.acquisition.rescue of a request; what is left out stays. */
+export interface RescueInput {
+  /** null takes the answer back. */
+  required?: boolean | null;
+  trustFirstHostKey?: boolean;
 }
 
 export interface AccountCreate {
@@ -1391,6 +1440,8 @@ export interface AccountPatch {
   inspection?: InspectionInput | null;
   /** null removes the setting (off). */
   acquisition?: AcquisitionInput | null;
+  /** Change the account's key although servers wait in the rescue system, which go on letting the old one in. */
+  force?: boolean;
 }
 
 /** A price set by hand: all three fields; the amount at most 6 decimals. */
@@ -1532,6 +1583,7 @@ export interface HostFilters {
   power?: string[];
   acquisition?: string[];
   disks?: string[];
+  rescue?: string[];
   q?: string;
   selector?: string;
 }

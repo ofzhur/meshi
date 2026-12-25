@@ -175,6 +175,10 @@ describe('while it is under way', () => {
     expect(shutdownCancelSentence(running, host('on', { state: 'NoAnswer' }))).toMatch(/if it goes off, it stays off\.$/);
     expect(shutdownCancelSentence(running, host('on', { state: 'NotThere', runs: 'Unknown' }))).toMatch(/if it goes off, it stays off\.$/);
     expect(shutdownCancelSentence(running, host('on', { state: 'NotThere', runs: 'Leaving' }))).toMatch(/starts it from its disks if it goes off\.$/);
+    // In an account that requires the rescue system its state is Moving by then, and runs is what held before.
+    expect(shutdownCancelSentence(running, host('on', { state: 'Moving', runs: 'Rescue' }))).toMatch(/if it goes off, it stays off\.$/);
+    expect(shutdownCancelSentence(running, host('on', { state: 'Moving', runs: 'Unknown' }))).toMatch(/if it goes off, it stays off\.$/);
+    expect(shutdownCancelSentence(running, host('on', { state: 'Moving', runs: '' }))).toMatch(/starts it from its disks if it goes off\.$/);
     expect(shutdownCancelSentence({ ...running, step: 'arm-rescue' }, host('on'))).toBe('');
     expect(shutdownCancelSentence({ ...running, cleanup: true }, host('on'))).toBe('');
     expect(shutdownCancelSentence({ ...running, action: 'install' }, host('on'))).toBe('');

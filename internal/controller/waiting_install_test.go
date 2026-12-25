@@ -10,9 +10,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	umpdisks "github.com/ofzhur/ump/pkg/disks"
 	"github.com/ofzhur/ump/pkg/install/installtest"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
@@ -54,6 +56,123 @@ func (s *testSuite) waitingInstallSetup(t *testing.T, setup rescueSetup, wish um
 		d.keepSurvey()
 	}
 	return d, d.decideInstall(wish)
+}
+
+// waitsLong has the server have waited for so long that only this keeps the
+// decision about its disks: the decision's own 30 days were over 5 days ago.
+func (d *rescueHost) waitsLong() *v1alpha1.DiskDecision {
+	d.t.Helper()
+	const day = 24 * time.Hour
+	at := func(ago time.Duration) *metav1.Time { return &metav1.Time{Time: d.clock.Now().Add(-ago)} }
+	d.setStatus(func(h *v1alpha1.MeshiHost) { h.Status.Waiting.ReadyFrom = at(40 * day) })
+	var decision *v1alpha1.DiskDecision
+	d.changeDisks(func(k *v1alpha1.MeshiHostDisks) {
+		k.Spec.Decision.At, k.Spec.Decision.Expires = *at(35 * day), at(5*day)
+		decision = k.Spec.Decision
+	})
+	return decision
+}
+
+// TestInstallOnWaitingRequired: an install on a server that waits, in an account
+// that requires its servers to. The host is Held from its start on, says Ready
+// until the jump and NotThere from then on, and is no move for the queue. It is
+// Available again only where the server waits on, and not where the disks
+// differ: the decision does not hold any more. After an install that went through
+// it stays Held, and once somebody released it it is Pending until the server
+// waits there again and its disks are free: the release frees them only where
+// somebody says so. The decision's own 30 days are over before: it holds as long
+// as the server waits, through the install, and for another one after the
+// installer failed. It has run out where the install ended before that and left
+// the server in ump's rescue system, which nobody made ready.
+func TestInstallOnWaitingRequired(t *testing.T) {
+	s := needSuite(t)
+	for _, tc := range []struct {
+		name string
+		// fail has the install fail once it is at the step at.
+		at   string
+		fail func(*rescueHost)
+		// shows are the phase and the state that the host has one after the
+		// other, and free is what its disks are in the end.
+		shows []string
+		free  string
+		// release is what somebody releases it with, and again what it is once
+		// the server waits there again.
+		release map[string]string
+		again   string
+	}{
+		{"it goes through", "", nil, []string{"Held Ready", "Held NotThere"}, v1alpha1.DisksFreeUndecided,
+			map[string]string{v1alpha1.ParamDisks: v1alpha1.ReleaseFree}, "Available Ready"},
+		{"it goes through, and nobody frees its disks", "", nil, []string{"Held Ready", "Held NotThere"}, v1alpha1.DisksFreeUndecided,
+			nil, "Pending Ready"},
+		{"the disks differ", v1alpha1.StepCheck, (*rescueHost).otherDisk, []string{"Held Ready", "Pending Ready"}, v1alpha1.DisksFreeChanged, nil, ""},
+		{"cancelled before the jump", v1alpha1.StepLoadImage, (*rescueHost).removeRequestOf, []string{"Held Ready", "Available Ready"}, v1alpha1.DisksFreeDecided, nil, ""},
+		{"cancelled in ump's rescue system", v1alpha1.StepCheckDisks, (*rescueHost).removeRequestOf, []string{"Held Ready", "Held NotThere", "Pending NotThere"}, v1alpha1.DisksFreeRunOut, nil, ""},
+		{"the installer fails", v1alpha1.StepRunInstaller, installerEnds(installtest.Fail), []string{"Held Ready", "Held NotThere"}, v1alpha1.DisksFreeDecided, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d, _ := s.waitingInstallHost(t, robotType, eraseWish, nil)
+			shows := func(h *v1alpha1.MeshiHost) string {
+				state, _ := v1alpha1.CountedRescueState(h)
+				if c := v1alpha1.InRescueCondition(h); c == nil || c.Reason != state {
+					t.Errorf("the condition is %+v, and the host counts as %s", c, state)
+				}
+				return string(h.Status.Phase) + " " + state
+			}
+			decision := d.waitsLong()
+			s.changeAccount(t, d.key.Namespace, "rescue", func(a *v1alpha1.MeshiAccount) { a.Spec.Acquisition = requires(true) })
+			d.once()
+			if got := shows(d.host()); got != "Available Ready" {
+				t.Fatalf("before the install: %s; %+v", got, d.host().Status.Conditions)
+			}
+			d.install(decision)
+			var got []string
+			h := d.until("", func(h *v1alpha1.MeshiHost) bool {
+				if now := shows(h); len(got) == 0 || got[len(got)-1] != now {
+					got = append(got, now)
+				}
+				if v1alpha1.Moving(h) || v1alpha1.MoveAsked(h) != nil {
+					t.Error("the install is a move of the account")
+				}
+				if fail := tc.fail; fail != nil && h.Status.LastOperation.Step == tc.at {
+					tc.fail = nil
+					fail(d)
+				}
+				return false
+			})
+			if end := shows(h); len(got) == 0 || got[len(got)-1] != end {
+				got = append(got, end)
+			}
+			if !slices.Equal(got, tc.shows) {
+				t.Errorf("the host was %q, want %q", got, tc.shows)
+			}
+			d.once()
+			if c := v1alpha1.DisksFreeCondition(d.host()); c == nil || c.Reason != tc.free {
+				t.Errorf("its disks are %+v, want %s", c, tc.free)
+			}
+			d.expectTruth(h)
+			if op := h.Status.LastOperation; tc.at != "" {
+				return
+			} else if op.State != v1alpha1.OperationSucceeded {
+				t.Fatalf("ended %s: %s", op.State, op.Message)
+			}
+			d.ask(v1alpha1.ActionRelease, tc.release)
+			h = d.run("")
+			if got := shows(h); got != "Pending NotThere" || !strings.HasSuffix(h.Status.LastOperation.Message, "is Pending") {
+				t.Errorf("released: %s: %s", got, h.Status.LastOperation.Message)
+			}
+			if tc.release != nil {
+				expectFree(t, h, metav1.ConditionTrue, v1alpha1.DisksFreeFreed, "admin said on", v1alpha1.DecisionFree)
+			} else {
+				expectFree(t, h, metav1.ConditionFalse, v1alpha1.DisksFreeUndecided, "there is something on its disks", v1alpha1.DecisionNone)
+			}
+			d.clock.Add(time.Minute)
+			d.move(v1alpha1.ThenWait)
+			if h = d.run(""); shows(h) != tc.again {
+				t.Errorf("moved there again: %s, want %s: %s; %+v", shows(h), tc.again, h.Status.LastOperation.Message, h.Status.Conditions)
+			}
+		})
+	}
 }
 
 var eraseWish = umpdisks.Wish{Way: umpdisks.WayErase}
@@ -161,11 +280,7 @@ func TestInstallOnWaiting(t *testing.T) {
 func TestInstallOnWaitingDisksChanged(t *testing.T) {
 	s := needSuite(t)
 	d, decision := s.waitingInstallHost(t, robotType, eraseWish, nil)
-	survey := d.srv.Disks()
-	survey.Disks[1].IDs = []umpdisks.Identity{{Kind: umpdisks.IDNAA, Value: "5000c500a1b2c3ff"}, {Kind: umpdisks.IDSerialVPD, Value: "zc1zyxwv"}}
-	if err := d.srv.SetDisks(survey); err != nil {
-		t.Fatal(err)
-	}
+	d.otherDisk()
 	was, effects := d.host().Status.Waiting, d.srv.Effects()
 	d.install(decision)
 	h := d.run("")
@@ -218,6 +333,16 @@ func TestInstallKeepOnWaiting(t *testing.T) {
 				t.Error("the install is refused still")
 			}
 		})
+	}
+}
+
+// otherDisk has one of the disks be another one than the one decided about.
+func (d *rescueHost) otherDisk() {
+	d.t.Helper()
+	survey := d.srv.Disks()
+	survey.Disks[1].IDs = []umpdisks.Identity{{Kind: umpdisks.IDNAA, Value: "5000c500a1b2c3ff"}, {Kind: umpdisks.IDSerialVPD, Value: "zc1zyxwv"}}
+	if err := d.srv.SetDisks(survey); err != nil {
+		d.t.Fatal(err)
 	}
 }
 

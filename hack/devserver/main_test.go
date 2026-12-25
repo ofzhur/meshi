@@ -424,6 +424,7 @@ func TestPrintBanner(t *testing.T) {
 		"shop-web-01   has the account's key: Inspect gets in\n",
 		"The server rack-spare-01 of rescue-demo restarts when meshi tells its ISP to",
 		"The server rack-spare-02 of rescue-demo does the same, but does not shut down",
+		"The UI asks what Available is to mean in rescue-demo",
 		"shop-db-01    refuses the account's key; root, port 22, password Cobalt-orchard-2026\n                host key " + sshd.at["192.0.2.52:22"].HostKeyFingerprint() + "\n",
 	} {
 		if !strings.Contains(b.String(), want) {
@@ -514,6 +515,21 @@ func TestSeed(t *testing.T) {
 	}
 	if in := spare.Spec.Inspection; in == nil || !in.RegisterKey || in.Auto || v1alpha1.AcquisitionEnabled(&spare) {
 		t.Errorf("rescue-demo: acquisition %+v, inspection %+v", spare.Spec.Acquisition, in)
+	}
+	// Whoever tries its moves is not held up by the queue of its Robot soon.
+	spare.Status.Hosts = 2
+	if moves, _ := v1alpha1.MovesAnHour(&spare, spare.Spec.SyncInterval.Duration); moves < 7 {
+		t.Errorf("rescue-demo: %d moves an hour", moves)
+	}
+	// It is the one account that the UI asks about.
+	var all v1alpha1.MeshiAccountList
+	if err := c.List(ctx, &all); err != nil || len(all.Items) != 4 {
+		t.Fatalf("%d accounts, %v", len(all.Items), err)
+	}
+	for _, a := range all.Items {
+		if open := a.Spec.Acquisition == nil || a.Spec.Acquisition.Rescue == nil; open != (a.Name == rescueAccount) || v1alpha1.RescueRequired(&a) {
+			t.Errorf("%s: acquisition %+v", a.Name, a.Spec.Acquisition)
+		}
 	}
 	signer, info, err := sshkey.Load(ctx, c, &spare)
 	if err != nil || !info.Generated {

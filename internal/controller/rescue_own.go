@@ -192,22 +192,23 @@ func (t *rescueTrip) recordOwn(ctx context.Context, err error) error {
 // whether it is on, and says that a person has to look. One that went off so late
 // after meshi asked its system to (lateDown) is started again.
 func (t *rescueTrip) leaveOwn(ctx context.Context, p *rescueProvider, seen rescueSystem) stepOutcome {
-	off, back := t.rec.Power == v1alpha1.PowerOff, t.rec.Back
+	off, back, now := t.rec.Power == v1alpha1.PowerOff, t.rec.Back, t.s.r.now()
+	back.Unsure = back.Unsure.next(seen != systemDisks, now)
+	waits := seen != systemDisks && !back.Unsure.lasted(backLimit)
 	var state provider.PowerState
-	if off {
+	if off && (!waits || t.offDue(now)) {
 		var err error
-		if state, err = t.power(ctx, p); err != nil {
+		if state, err = t.askPower(ctx, p); err != nil {
 			return stepFailed(err)
 		}
 		if state == provider.PowerOff {
 			return t.leaves("", state)
 		}
 	}
-	back.Unsure = back.Unsure.next(seen != systemDisks, t.s.r.now())
 	switch {
 	case seen == systemDisks:
 		return t.foundOwn(state)
-	case !back.Unsure.lasted(backLimit):
+	case waits:
 		return t.lookAgain("waiting for the server to show which system it runs")
 	case off:
 		return t.leaves(leftOnUnseen, state)

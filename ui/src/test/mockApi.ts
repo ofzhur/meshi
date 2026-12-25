@@ -35,6 +35,16 @@ import { checkPTRName } from '../lib/rdns';
 import { ACTION_PERMISSION, isOperationActive, stepsActive } from '../lib/status';
 import { accounts, acquisitionRecord, FAKE_KEYS, fakeSSH, hosts, info, ONE_STEP, providerTypes } from './fixtures';
 import {
+  nextAcquisition,
+  oldKeyRefusal,
+  requiredRefusal,
+  rescueCounts,
+  rescueNow,
+  shownRescue,
+  syncInRescue,
+  trustsFirst,
+} from './mockAccountRescue';
+import {
   apiError,
   authenticate,
   authHandlers,
@@ -187,7 +197,10 @@ export function takeUpOperation(
   }
   noteRescue(h, req, op, now, installParams.get(req)?.profile ?? '');
   h.lastOperation = op;
+  const then = rescueThen.get(req);
+  if (then) rescueThen.set(op, then);
   if (opState === 'Succeeded' || opState === 'Failed') delete state.operationRequests[key];
+  if (syncInRescue(state, h)) h.phase = phaseOf(h);
   return op;
 }
 
@@ -262,6 +275,10 @@ function ownsAddress(h: HostDetail, ip: string): boolean {
  * under way (the request waits for it).
  */
 function shown(state: MockState, h: HostDetail): HostDetail {
+  return { ...shownOperation(state, h), rescue: rescueNow(state, h) };
+}
+
+function shownOperation(state: MockState, h: HostDetail): HostDetail {
   const req = state.operationRequests[`${h.namespace}/${h.name}`];
   if (!req || h.lastOperation?.id === req.id || stepsActive(h.lastOperation)) return h;
   return { ...h, lastOperation: req };
@@ -320,18 +337,16 @@ function rescueRefusal(h: HostDetail, a: Account | undefined): string {
   if (!a?.inspection?.sshKeySecret) {
     return "acquire-rescue needs the account's SSH key: meshi arms the rescue system with it; a password does not open one";
   }
-  if (a.type === 'hetzner-cloud' && !a.inspection.passwordToNewHostKey) {
-    return newHostKeyRefusal(a.inspection.passwordSet);
-  }
+  if (a.type === 'hetzner-cloud' && !trustsFirst(a)) return newHostKeyRefusal();
   return h.ipv4 ? '' : 'acquire-rescue needs an IPv4 address to reach the rescue system at, and the server has none';
 }
 
-/** As the API: the account's key does not change while a host is in a rescue system armed with it, or on its way there. */
+/** As the API: the account's key does not change while a host is in a rescue system armed with it, or on its way there; a move that waits for its turn does not count. */
 function keyInUse(state: MockState, a: Account): Response | null {
   const busy = state.hosts.find((h) => {
     if (h.namespace !== a.namespace || h.account !== a.name) return false;
     const op = h.lastOperation;
-    return state.operationRequests[`${h.namespace}/${h.name}`]?.action === 'acquire-rescue' || (op?.action === 'acquire-rescue' && stepsActive(op));
+    return op?.action === 'acquire-rescue' && stepsActive(op);
   });
   if (!busy) return null;
   return apiError(409, 'conflict', `meshiaccount ${a.namespace}/${a.name} has acquire-rescue under way on ${busy.name}; wait for it or cancel it`);
@@ -391,6 +406,8 @@ function phaseOf(h: HostDetail): HostDetail['phase'] {
   if (h.hold) return 'Held';
   if (h.maintenance) return 'Maintenance';
   if (!h.detailsUpdated || isNotAcquired(h.acquisition.state)) return 'Pending';
+  const inRescue = h.conditions.find((c) => c.type === 'InRescue');
+  if (inRescue) return inRescue.status === 'True' && ['Blank', 'Freed', 'Decided'].includes(h.disks?.free?.reason ?? '') ? 'Available' : 'Pending';
   // As the gate: an acquisition set it, and the disks are not free. A
   // server whose data is to be kept is for nobody else, gate or not.
   if ((h.disks?.gate || h.disks?.way === 'keep') && h.disks.free?.status !== 'True') return 'Pending';
@@ -401,7 +418,8 @@ function phaseOf(h: HostDetail): HostDetail['phase'] {
 function shownAccount(state: MockState, a: Account): Account {
   if (!a.acquisition) return structuredClone(a);
   const own = state.hosts.filter((h) => h.namespace === a.namespace && h.account === a.name);
-  return structuredClone({ ...a, acquisition: { ...a.acquisition, notAcquired: own.filter(countsNotAcquired).length } });
+  const rescue = a.acquisition.rescue && { rescue: shownRescue(state, a) };
+  return structuredClone({ ...a, acquisition: { ...a.acquisition, notAcquired: own.filter(countsNotAcquired).length, ...rescue } });
 }
 
 const NO_SETTINGS = "the account has no SSH settings: give it a key or a password, enter this server's own login, or accept the host";
@@ -420,7 +438,9 @@ function beforeWaits(h: HostDetail): string {
  * Does what the account controller's sync does with the hosts of an
  * account whose acquisition was turned on or off: those Available stay
  * so, the others wait; off, no host waits for one, and the records stay.
- * The servers that are there as it is turned on are marked for good.
+ * The servers that are there as it is turned on are marked for good. Where the
+ * account requires the rescue system, no host is Available but the ones whose
+ * servers wait there.
  */
 export function syncAcquisition(state: MockState, namespace: string, name: string): void {
   const a = state.accounts.find((x) => x.namespace === namespace && x.name === name);
@@ -437,6 +457,7 @@ export function syncAcquisition(state: MockState, namespace: string, name: strin
           ? { state: 'grandfathered', message: "the host was Available when the account's acquisition was turned on", arrival }
           : { state: 'waiting', message: arrival ? beforeWaits(h) : NO_SETTINGS, arrival };
     } else h.acquisition = { ...h.acquisition, arrival };
+    syncInRescue(state, h);
     h.phase = phaseOf(h);
   }
   if (a.acquisition) a.acquisition.enabledSince = on ? (a.acquisition.enabledSince ?? new Date().toISOString()) : null;
@@ -500,6 +521,8 @@ function summary(state: MockState, ns: string | null, readable: (ns: string) => 
       archivedListed: 0,
       byAcquisition: { waiting: 0, inProgress: 0, failed: 0, ruledOut: 0 },
       waitDecision: 0,
+      byRescue: rescueCounts(state, hs),
+      availableReady: 0,
     },
     capacity: { cores: 0, threads: 0, memoryBytes: 0, diskBytes: 0 },
     monthlyCost: [],
@@ -522,6 +545,7 @@ function summary(state: MockState, ns: string | null, readable: (ns: string) => 
     if (h.phase === 'Missing') continue;
     for (const st of NOT_ACQUIRED) if (h.acquisition.state === st) s.hosts.byAcquisition[st]++;
     if (h.disks?.waits) s.hosts.waitDecision++;
+    if (h.phase === 'Available' && h.rescue?.state === 'Ready') s.hosts.availableReady = (s.hosts.availableReady ?? 0) + 1;
     if (h.hardware) {
       s.capacity.cores += h.hardware.cpu.cores;
       s.capacity.threads += h.hardware.cpu.threads || h.hardware.cpu.cores;
@@ -748,6 +772,7 @@ export function handlers(state: MockState) {
       const power = list('power');
       const acquisition = list('acquisition');
       const disks = list('disks');
+      const rescue = list('rescue');
       const q = (p.get('q') ?? '').toLowerCase();
       const selector = p.get('selector') ?? '';
       const items = [];
@@ -762,6 +787,7 @@ export function handlers(state: MockState) {
         if (power && !power.includes(h.power)) continue;
         if (acquisition && !acquisition.includes(h.acquisition.state)) continue;
         if (disks && !disks.includes(h.disks?.word ?? 'not-looked') && !(disks.includes('decide') && h.disks?.waits)) continue;
+        if (rescue && !rescue.includes(rescueNow(state, h)?.state ?? '')) continue;
         if (q) {
           const hay = [h.name, h.serverName, h.serverID, h.ipv4, h.ipv6, h.product, h.location, h.hardware?.cpu.model ?? '', h.description]
             .join('\n')
@@ -1027,10 +1053,13 @@ export function handlers(state: MockState) {
       const refused = hostOnly ? holdRefusal(h, body.action, waiting) : null;
       if (refused) return refused;
       if (waiting) {
+        const what = `${/^[aeiou]/.test(waiting.action) ? 'an' : 'a'} ${waiting.action} request (id ${waiting.id})`;
         return apiError(
           409,
           'conflict',
-          `meshihost ${key} has a ${waiting.action} request (id ${waiting.id}) that is not done yet; wait for it`,
+          waiting.action === 'acquire-rescue' && h.lastOperation?.id !== waiting.id
+            ? `meshihost ${key} has ${what} that waits for its turn and has not started: withdraw it, then ask again`
+            : `meshihost ${key} has ${what} that is not done yet; wait for it`,
         );
       }
       const busy = cleaningUp(h);
@@ -1139,6 +1168,14 @@ export function handlers(state: MockState) {
       return HttpResponse.json({ items });
     }),
 
+    http.get(`${API}/accounts/:ns/:name`, async ({ request, params }) => {
+      const { denied, caller } = await accept(request);
+      if (denied) return denied;
+      const a = findAccount(String(params.ns), String(params.name));
+      if (!a || !reads(caller)(a.namespace)) return apiError(404, 'not_found', 'not found');
+      return HttpResponse.json(shownAccount(state, a));
+    }),
+
     http.post(`${API}/accounts`, async ({ request }) => {
       const { denied, body: raw, caller } = await accept(request);
       if (denied) return denied;
@@ -1178,10 +1215,7 @@ export function handlers(state: MockState) {
         hostLabels: body.hostLabels ?? {},
         inspection: inspection && typeof inspection !== 'string' ? inspection.inspection : null,
         // As the API: left out, the server's default; null writes no setting.
-        acquisition:
-          body.acquisition === null
-            ? null
-            : { enabled: body.acquisition?.enabled ?? info().acquisitionDefault, enabledSince: null, notAcquired: 0 },
+        acquisition: nextAcquisition(null, body.acquisition === undefined ? { enabled: info().acquisitionDefault } : body.acquisition),
         ssh: inspection && typeof inspection !== 'string' ? inspection.ssh : null,
         keysAtISP: [],
         ready: false,
@@ -1195,6 +1229,8 @@ export function handlers(state: MockState) {
         conditions: [],
         createdAt: new Date().toISOString(),
       };
+      const refused = requiredRefusal(null, acct, true);
+      if (refused) return refused;
       state.accounts.push(acct);
       state.accounts.sort((a, b) => (a.namespace + '/' + a.name).localeCompare(b.namespace + '/' + b.name));
       return HttpResponse.json(acct, { status: 201 });
@@ -1211,11 +1247,16 @@ export function handlers(state: MockState) {
       if (body.syncInterval === '10s') return apiError(422, 'invalid', 'syncInterval: must be at least 1m0s, not 10s');
       const inspection = body.inspection ? nextInspection(a, body.inspection) : null;
       if (typeof inspection === 'string') return apiError(422, 'invalid', inspection);
-      if (body.inspection !== undefined) {
-        const newKey = Boolean(body.inspection?.sshPrivateKey) || (inspection?.inspection.sshKeySecret ?? '') !== (a.inspection?.sshKeySecret ?? '');
-        const busy = newKey ? keyInUse(state, a) : null;
-        if (busy) return busy;
-      }
+      const newKey =
+        body.inspection !== undefined &&
+        (Boolean(body.inspection?.sshPrivateKey) || (inspection?.inspection.sshKeySecret ?? '') !== (a.inspection?.sshKeySecret ?? ''));
+      const acquisition = nextAcquisition(a.acquisition, body.acquisition);
+      const after = { ...a, acquisition, inspection: body.inspection === undefined ? a.inspection : (inspection?.inspection ?? null) };
+      const refused =
+        (newKey ? keyInUse(state, a) : null) ??
+        requiredRefusal(a, after, body.acquisition?.rescue?.required === true) ??
+        (newKey ? oldKeyRefusal(state, a, body.force === true) : null);
+      if (refused) return refused;
       if (body.description !== undefined) a.description = body.description;
       if (body.paused !== undefined) a.paused = body.paused;
       if (body.syncInterval !== undefined) a.syncInterval = body.syncInterval || '15m0s';
@@ -1224,12 +1265,7 @@ export function handlers(state: MockState) {
         a.inspection = inspection?.inspection ?? null;
         a.ssh = inspection?.ssh ?? null;
       }
-      if (body.acquisition !== undefined) {
-        const since = a.acquisition?.enabled ? a.acquisition.enabledSince : null;
-        a.acquisition = body.acquisition
-          ? { enabled: body.acquisition.enabled, enabledSince: body.acquisition.enabled ? since : null, notAcquired: 0 }
-          : null;
-      }
+      a.acquisition = acquisition;
       return HttpResponse.json(shownAccount(state, a));
     }),
 
@@ -1262,7 +1298,7 @@ export function handlers(state: MockState) {
 
     // A new key: FAKE_KEYS.second, or .first when the account has that.
     http.post(`${API}/accounts/:ns/:name/ssh-key`, async ({ request, params }) => {
-      const { denied, caller } = await accept(request);
+      const { denied, body, caller } = await accept(request);
       if (denied) return denied;
       const a = findAccount(String(params.ns), String(params.name));
       if (!a || !reads(caller)(a.namespace)) return apiError(404, 'not_found', 'not found');
@@ -1275,7 +1311,7 @@ export function handlers(state: MockState) {
           `inspection: meshiaccount ${a.namespace}/${a.name} has no SSH settings (spec.inspection); turn SSH on first`,
         );
       }
-      const busy = keyInUse(state, a);
+      const busy = keyInUse(state, a) ?? oldKeyRefusal(state, a, (body as { force?: boolean } | undefined)?.force === true);
       if (busy) return busy;
       const second = a.ssh?.publicKey.startsWith(FAKE_KEYS.second.key) ?? false;
       a.inspection = { ...a.inspection, sshKeySecret: `${a.name}-ssh` };

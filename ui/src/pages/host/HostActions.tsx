@@ -18,11 +18,11 @@ import { disksVersion } from '../../lib/disks';
 import { heldText } from '../../lib/hold';
 import { hostTitle, showsObjectName } from '../../lib/host';
 import { installProblem } from '../../lib/install';
-import { BUSY, claimedBy, POWER, powerProblem } from '../../lib/power';
+import { busyProblem, claimedBy, POWER, powerProblem } from '../../lib/power';
 import { newHostKeyPath, newHostKeyProblem, rescueProblem } from '../../lib/rescue';
 import { RESET_HELP, RESET_LABEL, resetAsk, shutdownSteps, type ResetAsk } from '../../lib/shutdown';
-import { ACTION_HELP, ACTION_LABEL, isOperationActive } from '../../lib/status';
-import { leavesRescue, mayBeInRescue, rescueUnknown, type RescueThen } from '../../lib/waiting';
+import { ACTION_HELP, ACTION_LABEL } from '../../lib/status';
+import { decidesThen, keepsDataText, leavesRescue, mayBeInRescue, rescueRequired, rescueUnknown, type RescueThen } from '../../lib/waiting';
 import { HoldDialog } from './HoldPanels';
 import { InstallDialog } from './InstallDialog';
 
@@ -55,7 +55,7 @@ const CONFIRM: Record<HostAction, 'none' | 'dialog' | 'type'> = {
  * system need, and canForce hosts.force: power actions on a claimed host
  * need it. canInstall says whether they hold hosts.install: installing an
  * operating system needs it. canWriteAccount says whether they hold
- * accounts.write: where the account's SSH settings keep the rescue system
+ * accounts.write: where a setting of the account keeps the rescue system
  * shut, the menu leads there.
  */
 export function HostActions({
@@ -80,10 +80,9 @@ export function HostActions({
   const [installing, setInstalling] = useState(false);
 
   const caps = host.accountCapabilities;
-  const active = isOperationActive(host.lastOperation?.state);
   const canDescribe = caps.length === 0 || caps.includes('describe');
   const claimed = host.phase === 'Claimed';
-  const busyReason = active ? BUSY : undefined;
+  const busyReason = busyProblem(host);
   const powerReason = powerProblem(host, canForce);
   const accounts = useAccounts(host.namespace);
   const account = accounts.data?.items.find((a) => a.namespace === host.namespace && a.name === host.account);
@@ -141,7 +140,7 @@ export function HostActions({
           size="sm"
           icon={<RefreshCw className="size-3.5" />}
           onClick={() => request('refresh')}
-          disabled={active || mutation.isPending}
+          disabled={busyReason !== undefined || mutation.isPending}
           loading={pending === 'refresh'}
           title={busyReason ?? ACTION_HELP.refresh}
         >
@@ -153,7 +152,7 @@ export function HostActions({
           size="sm"
           icon={<ScanSearch className="size-3.5" />}
           onClick={() => request('inspect')}
-          disabled={active || mutation.isPending}
+          disabled={busyReason !== undefined || mutation.isPending}
           loading={pending === 'inspect'}
           title={busyReason ?? ACTION_HELP.inspect}
         >
@@ -251,7 +250,7 @@ export function HostActions({
         )}
         {leadsToSetting && (
           <MenuItem icon={<KeyRound className="size-3.5" />} onSelect={() => void navigate(newHostKeyPath(host))}>
-            Open the account&apos;s SSH settings…
+            Open the account&apos;s settings…
           </MenuItem>
         )}
       </Menu>
@@ -278,12 +277,14 @@ export function HostActions({
  * Asks before an action: what it does to the server, and for the hardest ones
  * the host's object name. An acquisition through the rescue system also asks
  * what becomes of the server then, and whether one that does not shut down may
- * be reset: its parameters go to onConfirm. fromDisks is a reset of a server
- * that is in the rescue system, or may be, asked for by what it does there.
+ * be reset: its parameters go to onConfirm. makeReady starts at the answer that
+ * it stays there. fromDisks is a reset of a server that is in the rescue system,
+ * or may be, asked for by what it does there.
  */
 export function ActionConfirm({
   action,
   fromDisks = false,
+  makeReady = false,
   host,
   busy,
   error,
@@ -293,6 +294,7 @@ export function ActionConfirm({
 }: {
   action: HostAction;
   fromDisks?: boolean;
+  makeReady?: boolean;
   host: HostDetail;
   busy: boolean;
   error: string | null;
@@ -303,7 +305,7 @@ export function ActionConfirm({
   const id = useId();
   const throughRescue = action === 'acquire-rescue';
   const [force, setForce] = useState(false);
-  const [then, setThen] = useState<RescueThen>('back');
+  const [then, setThen] = useState<RescueThen>(makeReady ? 'wait' : 'back');
   // What the person allowed: where the host changes meanwhile, and another
   // box stands there, that one is not ticked.
   const [allowed, setAllowed] = useState<ResetAsk>('none');
@@ -324,13 +326,15 @@ export function ActionConfirm({
       error={error}
       danger={action !== 'power-on'}
       title={
-        throughRescue
-          ? `Acquire ${hostTitle(host)} through the rescue system?`
-          : fromDisks
-            ? `Start ${hostTitle(host)} from its disks?`
-            : `${ACTION_LABEL[action]} ${hostTitle(host)}?`
+        makeReady
+          ? `Make ${hostTitle(host)} ready for an install?`
+          : throughRescue
+            ? `Acquire ${hostTitle(host)} through the rescue system?`
+            : fromDisks
+              ? `Start ${hostTitle(host)} from its disks?`
+              : `${ACTION_LABEL[action]} ${hostTitle(host)}?`
       }
-      confirmLabel={fromDisks ? 'Start from its disks' : ACTION_LABEL[action]}
+      confirmLabel={fromDisks ? 'Start from its disks' : makeReady && then === 'wait' ? 'Make ready' : ACTION_LABEL[action]}
       typeToConfirm={hard ? host.name : undefined}
       typeToConfirmWhat="the host's object name"
     >
@@ -360,6 +364,7 @@ export function ActionConfirm({
       {throughRescue && (
         <>
           <Afterwards host={host} then={then} onThen={setThen} />
+          {then === 'wait' && <DecidesThen host={host} />}
           <RescueSteps host={host} then={then} nothingToLose={nothingToLose} />
           {reset !== 'none' && <ResetBox ask={reset} checked={mayReset} onChange={(on) => setAllowed(on ? reset : 'none')} />}
         </>
@@ -424,6 +429,31 @@ function Afterwards({ host, then, onThen }: { host: HostDetail; then: RescueThen
         }`,
       )}
     </fieldset>
+  );
+}
+
+/**
+ * That a server which waits is not all that its account asks for: somebody
+ * decides about its disks as well. In every account, that the move is no way to
+ * an install that keeps the data.
+ */
+function DecidesThen({ host }: { host: HostDetail }) {
+  const keeps = keepsDataText(host);
+  if (keeps) {
+    return (
+      <p className="font-medium" data-testid="then-decide">
+        {keeps}
+      </p>
+    );
+  }
+  const decides = rescueRequired(host) ? decidesThen(host) : 'no';
+  if (decides === 'no' || decides === 'again') return null;
+  return (
+    <p data-testid="then-decide">
+      {decides === 'yes'
+        ? 'Then somebody decides about its disks: until that the host stays Pending.'
+        : 'meshi looks at its disks there. If they are not empty, somebody decides about them then: until that the host stays Pending.'}
+    </p>
   );
 }
 

@@ -6,6 +6,8 @@
 
 import type {
   Account,
+  AccountAcquisition,
+  AccountRescue,
   AccountSSH,
   AcquisitionRecord,
   DisksFree,
@@ -531,6 +533,26 @@ export function fakeKeyAtISP(
   return { fingerprintMD5: k.md5, fingerprintSHA256: k.sha256, name: keyName, registeredAt: '2026-12-01T09:00:05Z' };
 }
 
+/** The setting of an account that says nothing of it, and nothing of its hosts. */
+export function accountRescue(r: Partial<AccountRescue> = {}): AccountRescue {
+  return {
+    required: null,
+    answered: typeof r.required === 'boolean',
+    trustFirstHostKey: false,
+    problem: '',
+    counts: { Ready: 0, Moving: 0, NoAnswer: 0, NotThere: 0 },
+    openToOldKey: [],
+    movesAnHour: null,
+    syncRequestsAnHour: null,
+    ...r,
+  };
+}
+
+/** An account's acquisition as the API answers it: never null, also where the account says nothing of it. */
+export function acquisitionSetting(a: Partial<Omit<AccountAcquisition, 'rescue'>> = {}, rescue: Partial<AccountRescue> = {}): AccountAcquisition {
+  return { enabled: false, enabledSince: null, notAcquired: 0, ...a, rescue: accountRescue(rescue) };
+}
+
 export function accounts(): Account[] {
   const acct = (a: Partial<Account> & Pick<Account, 'namespace' | 'name' | 'type'>): Account => ({
     description: '',
@@ -539,7 +561,8 @@ export function accounts(): Account[] {
     credentialsSecret: `${a.name}-credentials`,
     hostLabels: {},
     inspection: null,
-    acquisition: null,
+    // Somebody answered what Available is to mean: as it is. The tests of that question take the answer away.
+    acquisition: acquisitionSetting({}, { required: false }),
     ssh: null,
     keysAtISP: [],
     ready: true,

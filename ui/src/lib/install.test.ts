@@ -418,8 +418,8 @@ describe('why a host takes no install', () => {
     { name: 'no rescue system', host: { accountCapabilities: ['inventory', 'power'] }, account: robot, want: /no rescue system meshi can start/ },
     { name: 'a paused account', account: { ...robot, paused: true }, want: /paused/ },
     { name: 'no SSH key', account: { ...robot, inspection: null }, want: /no SSH key/ },
-    { name: 'Hetzner Cloud', account: cloud, want: /: turn on "Trust a rescue system's first host key" in the account's SSH settings$/ },
-    { name: 'Hetzner Cloud, for an operator', account: cloud, canWriteAccount: false, want: /: an admin can turn on "Trust a rescue system's first host key" in the account's SSH settings$/ },
+    { name: 'Hetzner Cloud', account: cloud, want: /: turn on "Trust a rescue system's first host key" in the account's settings$/ },
+    { name: 'Hetzner Cloud, for an operator', account: cloud, canWriteAccount: false, want: /: an admin can turn on "Trust a rescue system's first host key" in the account's settings$/ },
     { name: 'Hetzner Cloud, allowed', account: { ...cloud, inspection: { ...cloud.inspection!, passwordToNewHostKey: true } }, want: null },
     { name: 'no IPv4 address', host: { ipv4: '' }, account: robot, want: /no IPv4 address/ },
   ];

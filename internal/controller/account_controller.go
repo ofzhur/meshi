@@ -599,7 +599,8 @@ func (r *AccountReconciler) updateHost(ctx context.Context, acct *v1alpha1.Meshi
 		}
 	}
 	var change phaseChange
-	err = patchStatus(ctx, arrivalPatcher(r.patcher(), acct), h, func(h *v1alpha1.MeshiHost) {
+	phases := phasesOf(r.Client, h)
+	err = patchStatus(ctx, phases.with(arrivalPatcher(r.patcher(), acct)), h, func(h *v1alpha1.MeshiHost) {
 		st := &h.Status
 		if st.FirstSeen == nil {
 			st.FirstSeen = ptrTime(now)
@@ -622,10 +623,12 @@ func (r *AccountReconciler) updateHost(ctx context.Context, acct *v1alpha1.Meshi
 		setCondition(&st.Conditions, v1alpha1.ConditionListed, metav1.ConditionTrue, ReasonListed,
 			fmt.Sprintf("account %s lists server %s", acct.Name, m.ID), h.Generation, now)
 		syncAcquired(h, acct, r.Options, now)
+		notLookedAt(h, now)
+		syncInRescue(h, phases.account, now) // the phase of the entry
 		if relisted {
 			v1alpha1.AppendHistory(h, v1alpha1.HistoryEntry{Time: metav1.NewTime(now), Type: v1alpha1.HistoryListed, Phase: v1alpha1.ComputePhase(h)})
 		}
-		change = setPhase(h, now)
+		change = phases.setPhase(h, now)
 	})
 	if err != nil {
 		return arrivalError(err)
@@ -650,7 +653,8 @@ func (r *AccountReconciler) markMissing(ctx context.Context, acct *v1alpha1.Mesh
 	now := r.now()
 	was := false
 	var change phaseChange
-	err := patchStatus(ctx, arrivalPatcher(r.patcher(), acct), h, func(h *v1alpha1.MeshiHost) {
+	phases := phasesOf(r.Client, h)
+	err := patchStatus(ctx, phases.with(arrivalPatcher(r.patcher(), acct)), h, func(h *v1alpha1.MeshiHost) {
 		seedHistory(h)
 		noteArrival(h, acct)
 		was = !meta.IsStatusConditionFalse(h.Status.Conditions, v1alpha1.ConditionListed)
@@ -666,7 +670,7 @@ func (r *AccountReconciler) markMissing(ctx context.Context, acct *v1alpha1.Mesh
 		if was {
 			v1alpha1.AppendHistory(h, v1alpha1.HistoryEntry{Time: metav1.NewTime(now), Type: v1alpha1.HistoryMissing})
 		}
-		change = setPhase(h, now)
+		change = phases.setPhase(h, now)
 	})
 	if err != nil {
 		return false, arrivalError(err)

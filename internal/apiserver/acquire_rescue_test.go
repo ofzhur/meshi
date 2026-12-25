@@ -78,7 +78,7 @@ func waitsInRescue(state v1alpha1.WaitingState, message, by string) func(*v1alph
 	return func(h *v1alpha1.MeshiHost) {
 		h.Status.Waiting = &v1alpha1.HostWaiting{
 			State: state, Since: metav1.NewTime(t0), Message: message, By: by, OperationID: "0123456789abcdef", Address: "192.0.2.17",
-			HostKey: "ssh-ed25519 AAAAhostkeyoftherescuesystem", Key: "SHA256:keyoftheaccount", ReadyAt: mtime(t0.Add(time.Hour)),
+			HostKey: "ssh-ed25519 AAAAhostkeyoftherescuesystem", Key: "SHA256:keyoftheaccount", ReadyAt: mtime(t0.Add(time.Hour)), ReadyFrom: mtime(t0.Add(time.Hour)),
 			OwnKeys: []string{"SHA256:hostkeyofitsownsystem"},
 		}
 	}
@@ -305,7 +305,7 @@ func TestAcquireRescueRefused(t *testing.T) {
 		},
 		{
 			"Hetzner Cloud", robotAccount(rescueKey, func(a *v1alpha1.MeshiAccount) { a.Spec.Type = v1alpha1.ProviderHetznerCloud }), nil,
-			rescueBody("robot-main-1"), http.StatusUnprocessableEntity, `Hetzner Cloud reports no host key for its rescue system: turn on "Trust a rescue system's first host key" in the account's SSH settings (spec.inspection.passwordToNewHostKey)`,
+			rescueBody("robot-main-1"), http.StatusUnprocessableEntity, `Hetzner Cloud reports no host key for its rescue system: turn on "Trust a rescue system's first host key" in the account's settings (spec.acquisition.rescue.trustFirstHostKey)`,
 		},
 		{
 			"Hetzner Cloud that trusts the first key", robotAccount(rescueKey, func(a *v1alpha1.MeshiAccount) {
@@ -353,8 +353,9 @@ func TestConfirmIgnored(t *testing.T) {
 }
 
 // TestKeyChangeDuringAcquireRescue: the account's key stays while an
-// acquire-rescue of one of its hosts is requested, under way or cleaning
-// up; everything else of the account changes.
+// acquire-rescue of one of its hosts is under way or cleaning up; everything else
+// of the account changes. Moves that wait for their turns keep nothing: they take
+// the key that the account has when they start.
 func TestKeyChangeDuringAcquireRescue(t *testing.T) {
 	const path = "/api/v1/accounts/default/robot-main"
 	underWay := running(v1alpha1.ActionAcquireRescue, v1alpha1.StepCollect)
@@ -384,7 +385,14 @@ func TestKeyChangeDuringAcquireRescue(t *testing.T) {
 		host    *v1alpha1.MeshiHost
 		refused bool
 	}{
-		{"requested", robotHost("1", request(v1alpha1.ActionAcquireRescue)), true},
+		{"requested", robotHost("1", request(v1alpha1.ActionAcquireRescue)), false},
+		{"waiting for its turn", robotHost("1", func(h *v1alpha1.MeshiHost) {
+			asksToWait(v1alpha1.ThenWait, t0)(h)
+			h.Status.LastOperation = &v1alpha1.OperationStatus{ID: stepsID, Action: v1alpha1.ActionAcquireRescue, State: v1alpha1.OperationPending}
+		}), false},
+		{"requested while another one runs", robotHost("1", running(v1alpha1.ActionAcquireRescue, v1alpha1.StepCollect), func(h *v1alpha1.MeshiHost) {
+			h.Status.LastOperation.ID = "another"
+		}, asksToWait(v1alpha1.ThenWait, t0)), true},
 		{"under way", robotHost("1", underWay), true},
 		{"cleaning up", robotHost("1", cleaning), true},
 		{"ended", robotHost("1", ended), false},

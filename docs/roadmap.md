@@ -27,7 +27,7 @@ wait for them:
 |---|---|---|
 | [Step 1](#step-1-the-inventory-this-version) | the inventory of Hetzner Robot and Cloud servers: operations, API, UI, sign-in and roles | done |
 | [Inventory fixes](#first-inventory-fixes) | the server's name shown first; the ISP in the provider column; your price and your date; archived servers; a link to the project; one namespace unless you want more | done (the install record moved to [OS installs](#os-installs-without-a-cluster)) |
-| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password, also one that is a single server's; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 18 of 22 [parts](#the-parts-in-order) done, the latest of them the clean shutdown of a server before it starts into the rescue system, a server that waits there for its install, an install that starts from there, a person looking first at the servers that were there before, a login of a server's own, replacing a server's system while its data stays, OS installs on servers outside any cluster, from the UI and the API, and a person deciding what happens to a server's disks |
+| [Acquisition and OS installs](#next-host-acquisition-and-os-installs) | a host is `Available` only after meshi has examined it; SSH with a password, also one that is a single server's; OS profiles, and OS installs on hosts outside any cluster, with a key meshi generates where you give none; reverse DNS | in progress: 19 of 23 [parts](#the-parts-in-order) done, the latest of them accounts whose hosts are `Available` only while their servers wait in the rescue system, the clean shutdown of a server before it starts there, a server that waits there for its install, an install that starts from there, a person looking first at the servers that were there before, a login of a server's own, replacing a server's system while its data stays, OS installs on servers outside any cluster, from the UI and the API, and a person deciding what happens to a server's disks |
 | [A database instead of Kubernetes](#soon-a-database-instead-of-kubernetes) | meshi on SQLite or PostgreSQL: standalone on a machine without Kubernetes, or in a cluster whose API it may not use | in progress: meshi runs on SQLite on one machine, as a package with a service, with Docker Compose or as one binary, with commands for what needs `kubectl` elsewhere; in releases from v0.1.0-rc.2 on. PostgreSQL comes next |
 | [Secrets in Vault](#then-secrets-in-vault) | every secret meshi keeps in Vault where Vault is set up: ISP credentials, SSH keys (yours and generated) and passwords, sign-in secrets; a walkthrough from an empty cluster to meshi with Vault | planned |
 | [Step 2](#step-2-provisioning) | Cluster API machines from the inventory, Kamaji with Talos workers first | planned |
@@ -319,6 +319,7 @@ for a rescue system and an install a person asks for, they are.
 | Acquisition through the rescue system, when a person asks for it | done |
 | A server that waits in the rescue system, when a person moves it there | done |
 | The old system shuts down before a server starts into the rescue system | done |
+| `Available` only while the server waits there, where the account says so | done |
 | What is on the disks, seen at acquisition | done |
 | Rescue boots by meshi itself for hosts that are off, where the account allows it | planned |
 | OS profiles: ump's published ones and your own | done |
@@ -408,11 +409,8 @@ What changes:
   at it every ten minutes, and says on the host when it left. An install
   that erases [starts from
   there](hosts.md#an-install-on-a-server-that-waits), without a restart
-  before ump's rescue system runs. The phase
-  does not depend on it, and meshi moves no server there by itself and
-  brings none back after a restart. Planned: an
-  account whose servers have to wait there before they are `Available`;
-  and a server that a restart took out goes back.
+  before ump's rescue system runs. meshi moves no server there by itself
+  and brings none back after a restart.
 - **The old system shuts down first.** Done, for every `acquire-rescue`:
   meshi presses the ISP's power button for the server, waits until the ISP
   says that it is off, and starts it into the rescue system. One that does not
@@ -422,6 +420,18 @@ What changes:
   the images of eight systems. On a Robot server it is still to be tried: the
   press on real hardware, a power that Robot does not tell, and the order in
   which the firmware boots.
+- **`Available` means: ready for an install.** Done, where the account says
+  so (`acquisition.rescue.required`): its hosts are `Available` only while
+  their servers wait in the rescue system ([servers that wait
+  there](accounts.md#servers-that-wait-in-the-rescue-system)). It is off
+  until somebody turns it on, and turning it on or off restarts nothing.
+  The UI asks once for each account that has not answered, and shows of
+  every `Available` host whether it is ready or runs its own system. The
+  moves of an account start one after another, so that they fit into the
+  ISP's limit ([hosts](hosts.md#one-move-after-another)). Planned: a server
+  that a restart took out goes back by itself, and the setting is on for
+  new accounts from then on; until then a person moves the server again.
+  Also planned: one dialog that moves many servers at once.
 - **What is on the disks.** Done. An acquisition, either way, and an
   inspection also look at the partitions, volumes and file systems, with
   ump's `pkg/disks`, and the host says whether there is data, an old
@@ -484,12 +494,14 @@ Design points and risks:
   acquisition through the running system costs none, or one for the
   product catalog. One through the rescue system costs about 16 (keys, arming,
   the shutdown, the start, the reset back, power reads), so a large account
-  acquired that way takes hours.
+  acquired that way takes hours. Done too: such moves start one after another, as
+  many in an hour as the limit leaves room for ([one move after
+  another](hosts.md#one-move-after-another)).
 - **Host keys.** Done. A rescue system has a new host key at every boot.
   Robot reports its fingerprints when it arms one, and meshi checks
   them; Hetzner Cloud reports none, so that login trusts whatever key
   answers first, and only where the account says so
-  (`passwordToNewHostKey`). At both, the system that answers says what
+  (`acquisition.rescue.trustFirstHostKey`). At both, the system that answers says what
   it runs from first: one on a disk is not the rescue system. The key
   recorded for the installed system stays apart.
 - **Servers handed over in the rescue system.** Done. An ISP hands over a

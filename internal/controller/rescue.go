@@ -375,15 +375,14 @@ func (t *rescueTrip) entry(ctx context.Context, p *rescueProvider) *install.Resc
 
 // entryWith is the entry with the account's key. Where the provider
 // reports no host key of its rescue system (Hetzner Cloud), the first one
-// it shows is trusted if the account says so
-// (spec.inspection.passwordToNewHostKey), unless the server turns out to
-// run the system on its disks (notDisks); without that setting, ump
-// refuses the entry before it arms anything.
+// it shows is trusted if the account says so (TrustsFirstHostKey), unless
+// the server turns out to run the system on its disks (notDisks); without
+// that setting, ump refuses the entry before it arms anything.
 func (t *rescueTrip) entryWith(ctx context.Context, p *rescueProvider, signer ssh.Signer, pub sshkey.Public) *install.RescueEntry {
 	e := t.entry(ctx, p)
 	e.Signers = []ssh.Signer{signer}
 	e.Keys = []provider.PublicKey{{Name: keyName(t.s.account, pub.MD5), Data: pub.Line}}
-	if in := t.s.account.Spec.Inspection; in != nil && in.PasswordToNewHostKey && !p.ReportsRescueHostKeys(e.Machine) {
+	if v1alpha1.TrustsFirstHostKey(t.s.account) && !p.ReportsRescueHostKeys(e.Machine) {
 		e.RescueHostKey = func(_ string, _ net.Addr, key ssh.PublicKey) error { return t.notDisks(ctx, key) }
 	}
 	return e
@@ -645,10 +644,29 @@ func (t *rescueTrip) lookBack(ctx context.Context) (rescueSystem, ssh.PublicKey)
 // data on its disks is to stay, the power is cut in the rescue system only
 // (switchOffKept). The power the provider tells may lag behind the reset that
 // switched the server on, so that off counts at once only for a server that was seen
-// in the rescue system.
+// in the rescue system. A provider that counts the requests is not asked for it on
+// each look (offDue), nor so soon again for a switch-off that it refused, or did not
+// say it took.
 func (t *rescueTrip) switchOff(ctx context.Context, p *rescueProvider) stepOutcome {
-	m := ispclient.Machine(t.s.host)
-	state, err := t.power(ctx, p)
+	m, back, now := ispclient.Machine(t.s.host), t.rec.Back, t.s.r.now()
+	seen, looked, next := systemNone, false, back.next(now, t.s.cleaning)
+	counts := t.rec.Shut != nil && t.counts()
+	if counts && next == sendIt && !passed(back.SentAt, backLimit, now) {
+		next = lookOn // (it did not say that it took that, and is given longer)
+	}
+	if t.keep == nil && !t.offDue(now) {
+		switch next {
+		case lookOn:
+			return t.lookAgain(untilOff)
+		case sendIt:
+			seen, _ = t.lookBack(ctx)
+			looked = true
+			if waits := t.waitsToSwitch(seen); waits != "" {
+				return t.lookAgain(waits)
+			}
+		}
+	}
+	state, err := t.askPower(ctx, p)
 	if err != nil {
 		return stepFailed(err)
 	}
@@ -662,11 +680,15 @@ func (t *rescueTrip) switchOff(ctx context.Context, p *rescueProvider) stepOutco
 	if t.keep != nil {
 		return t.switchOffKept(ctx, p, state)
 	}
-	back := t.rec.Back
-	switch back.next(t.s.r.now(), t.s.cleaning) {
+	switch next {
 	case sendIt:
-		seen, _ := t.lookBack(ctx)
-		asked := back.AskedAt != nil && passed(back.AskedAt, backLimit, t.s.r.now())
+		if !looked {
+			seen, _ = t.lookBack(ctx)
+		}
+		if waits := t.waitsToSwitch(seen); waits != "" {
+			return t.lookAgain(waits)
+		}
+		asked := back.AskedAt != nil && passed(back.AskedAt, backLimit, now)
 		hard := seen == systemInRescue
 		switch {
 		case hard:
@@ -685,21 +707,42 @@ func (t *rescueTrip) switchOff(ctx context.Context, p *rescueProvider) stepOutco
 			if !hard {
 				return t.leaves(leftOnUnseen, state)
 			}
-		case back.AskedAt != nil:
-		case seen == systemNone && !back.Quiet.lasted(backLimit):
-			return t.lookAgain("waiting for the server to answer, to switch it off again")
-		default:
-			back.AskedAt = ptrTime(t.s.r.now())
+		case back.AskedAt == nil:
+			back.AskedAt = ptrTime(now)
+		}
+		if sh := t.rec.Shut; sh != nil && (back.SentAt == nil || back.Soft && hard) {
+			sh.Looks = quickLooks - startLooks // (it goes off soon, if it does)
 		}
 		what := "switching the server off again"
 		if back.Soft = !hard; back.Soft {
 			what = "shutting the server down again"
 		}
-		return t.send(ctx, what, func(ctx context.Context) error { return p.PowerOff(ctx, m, hard) })
+		out := t.send(ctx, what, func(ctx context.Context) error { return p.PowerOff(ctx, m, hard) })
+		if out.err != nil && counts {
+			out.after = slowLook
+		}
+		return out
 	case giveUp:
 		return stepFailed(fmt.Errorf("the provider took the switch-off of server %s, and its power still reads %s after %s", m.ID, state, backLimit))
 	}
-	return t.lookAgain("waiting until the server is off")
+	return t.lookAgain(untilOff)
+}
+
+// untilOff is the progress line of a server that was asked to go off, or was
+// switched off.
+const untilOff = "waiting until the server is off"
+
+// waitsToSwitch says what switchOff waits for before it sends something to a server
+// that shows this system, or leaves it as it is; "" for nothing.
+func (t *rescueTrip) waitsToSwitch(seen rescueSystem) string {
+	back := t.rec.Back
+	switch {
+	case seen == systemUnknown && !t.rec.provedRescue() && back.SentAt == nil && !back.Unsure.lasted(backLimit):
+		return "waiting for the server to show which system it runs"
+	case seen == systemNone && back.AskedAt == nil && !back.Quiet.lasted(backLimit):
+		return "waiting for the server to answer, to switch it off again"
+	}
+	return ""
 }
 
 // switchOffKept is switchOff for a server that is on, where the data on its
@@ -716,7 +759,7 @@ func (t *rescueTrip) switchOff(ctx context.Context, p *rescueProvider) stepOutco
 func (t *rescueTrip) switchOffKept(ctx context.Context, p *rescueProvider, state provider.PowerState) stepOutcome {
 	m, back := ispclient.Machine(t.s.host), t.rec.Back
 	if back.next(t.s.r.now(), t.s.cleaning) == lookOn {
-		return t.lookAgain("waiting until the server is off")
+		return t.lookAgain(untilOff)
 	}
 	quiet, unsure := back.Quiet != nil, back.Unsure != nil
 	seen, _ := t.lookBack(ctx)

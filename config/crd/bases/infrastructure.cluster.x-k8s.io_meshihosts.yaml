@@ -53,6 +53,10 @@ spec:
       name: Type
       priority: 1
       type: string
+    - jsonPath: .status.waiting.state
+      name: Rescue
+      priority: 1
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -1199,6 +1203,13 @@ spec:
                       maxLength: 32
                       pattern: ^[A-Z][A-Za-z]*$
                       type: string
+                    startedAt:
+                      description: |-
+                        StartedAt is when the operation began (Operation entries); absent for
+                        one that never did, as it was withdrawn or refused before, and in the
+                        entries of releases that did not write it.
+                      format: date-time
+                      type: string
                     state:
                       description: |-
                         State is how the operation ended: Succeeded or Failed (Operation
@@ -1679,6 +1690,15 @@ spec:
                       the server was left in without being made ready there has none.
                     format: date-time
                     type: string
+                  readyFrom:
+                    description: |-
+                      ReadyFrom is since when meshi has found it ready there again and again,
+                      never more than 30 days apart: the start of the move, or the look, that
+                      found it so first. A decision about the server's disks that held then
+                      holds until 30 days after readyAt; one that had run out by then does not
+                      come back.
+                    format: date-time
+                    type: string
                   runs:
                     description: |-
                       Runs says of a server that is NotThere whether it may run a rescue system
@@ -1700,8 +1720,9 @@ spec:
                   state:
                     description: |-
                       State is Ready (it waits there and let meshi in when it was last
-                      asked), NoAnswer (it waited there and answers nothing now) or NotThere
-                      (it left it, or is not ready there: message says what is known). The CRD
+                      asked), NoAnswer (it waited there and answers nothing now, or was not
+                      asked since its host was archived or Missing) or NotThere (it left it, or
+                      is not ready there: message says what is known). The CRD
                       checks its form, not a list, so that a later release may add one.
                     maxLength: 32
                     minLength: 1

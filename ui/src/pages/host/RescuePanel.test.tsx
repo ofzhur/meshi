@@ -6,8 +6,8 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HostDetail, HostRescue, Operation, Permission, Session } from '../../api/types';
-import { hold, looked, rescue } from '../../test/fixtures';
-import { createMockState, mutations, takeUpOperation, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
+import { acquisitionSetting, hold, looked, rescue } from '../../test/fixtures';
+import { createMockState, mutations, syncAcquisition, takeUpOperation, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { mockDecision, mockPlan, noteDisks } from '../../test/mockDisks';
 import { renderApp } from '../../test/render';
 
@@ -20,6 +20,7 @@ const UNKNOWN =
   'a restart into the rescue system that anna asked for failed, and nothing answers there: look at it at its provider, and check again';
 const ASKED = 'anna asked to reboot it, and the ISP took that: check again whether it still waits';
 const BUTTONS = ['Install OS…', 'Check again', 'Start from its disks…'];
+const MAKE_READY = 'Make ready for an install…';
 
 const hostOf = (state: MockState): HostDetail => state.hosts.find((h) => h.name === ROBOT) as HostDetail;
 
@@ -74,7 +75,8 @@ describe('the panel Rescue system', () => {
     renderApp({ path: `/hosts/default/${ROBOT}` });
     await screen.findByRole('heading', { level: 1, name: 'worker-07' });
     expect(screen.queryByTestId('rescue-panel')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('phase-words')).not.toBeInTheDocument();
+    // It is Available all the same: nobody is to take it for ready.
+    expect(screen.getByTestId('phase-words')).toHaveTextContent('runs its own system');
   });
 
   it('says of one that is ready since when, who asked, what that means and when meshi got in', async () => {
@@ -103,7 +105,7 @@ describe('the panel Rescue system', () => {
     expect(panel.getByTestId('rescue-state')).toHaveTextContent('does not answer');
     expect(panel.getByTestId('rescue-said')).toHaveTextContent(`${SILENT} (since 12 Dec 09:50)`);
     expect(panel.getByTestId('rescue-checked')).toHaveTextContent('meshi checks every 10 minutes');
-    expect(buttons(panel)).toEqual(BUTTONS);
+    expect(buttons(panel)).toEqual([...BUTTONS, 'Make ready again…']);
     expect(screen.getByTestId('phase-words')).toHaveTextContent('does not answer in the rescue system');
   });
 
@@ -127,51 +129,102 @@ describe('the panel Rescue system', () => {
     expect(panel.queryByTestId('rescue-clean')).not.toBeInTheDocument();
   });
 
-  it('says of one that left it how, and offers a check only', async () => {
+  /** Has the key of the host's account be another one than the one that the rescue system lets in; none for has false. */
+  function otherKey(state: MockState, has = true): MockState {
+    const a = state.accounts.find((x) => x.name === 'robot-main')!;
+    a.acquisition = acquisitionSetting({}, { openToOldKey: [ROBOT] });
+    if (!has) a.inspection = null;
+    return state;
+  }
+
+  it('says of one that is ready for an older key of the account whom it lets in, and offers the ways out of that', async () => {
+    const { user, element, panel } = await open(otherKey(waitingState()));
+    await waitFor(() => expect(panel.getByTestId('rescue-state')).toHaveTextContent('lets the old key in'));
+    expect(panel.getByTestId('rescue-said')).toHaveTextContent('In the rescue system since 12 Dec 09:15, asked for by anna.');
+    expect(element).toHaveTextContent(
+      'The account has another key since. This rescue system lets the old one in as root, and not the new one, until the server restarts.',
+    );
+    expect(element).not.toHaveTextContent("Whoever has the account's key");
+    expect(buttons(panel)).toEqual(['Check again', 'Start from its disks…', 'Make ready again…']);
+    await user.click(panel.getByRole('button', { name: 'Make ready again…' }));
+    expect(screen.getByRole('dialog', { name: 'Make worker-07 ready for an install?' })).toBeInTheDocument();
+  });
+
+  it('names no new key where the account has none', async () => {
+    const { element, panel } = await open(otherKey(waitingState(), false));
+    await waitFor(() => expect(panel.getByTestId('rescue-state')).toHaveTextContent('lets the old key in'));
+    expect(element).toHaveTextContent('The account has no key any more. This rescue system lets the one that it had in as root, until the server restarts.');
+    expect(element).not.toHaveTextContent('new one');
+  });
+
+  it('says of one that left it how, and offers a check and the way back there', async () => {
     const { panel } = await open(waitingState({ state: 'NotThere', message: 'it restarted: its own system runs again', by: '' }));
     expect(panel.getByTestId('rescue-state')).toHaveTextContent('not there');
     expect(panel.getByTestId('rescue-said')).toHaveTextContent('it restarted: its own system runs again (since 12 Dec 09:15)');
     expect(panel.getByTestId('rescue-checked')).toHaveTextContent(
       'meshi does not look by itself any more. Check again looks whether the server is there after all.',
     );
-    expect(buttons(panel)).toEqual(['Check again']);
-    expect(screen.queryByTestId('phase-words')).not.toBeInTheDocument();
+    expect(buttons(panel)).toEqual(['Check again', MAKE_READY]);
+    expect(screen.getByTestId('phase-words')).toHaveTextContent('runs its own system');
   });
 
   it('offers to start one from its disks that a rescue system still runs on, though it is not ready there', async () => {
-    const message = 'the account has another key now: the rescue system there lets the old one in until the server restarts';
+    const message = "it still runs that rescue system, which refuses the account's key now";
     const { panel } = await open(waitingState({ state: 'NotThere', message, runs: 'Rescue', by: '' }));
     expect(panel.getByTestId('rescue-said')).toHaveTextContent(message);
     expect(panel.getByTestId('rescue-checked')).toHaveTextContent('meshi does not look by itself any more. Check again looks there once more.');
-    expect(buttons(panel)).toEqual(['Check again', 'Start from its disks…']);
+    expect(buttons(panel)).toEqual(['Check again', 'Start from its disks…', 'Make ready again…']);
+  });
+
+  it.each([
+    'the account has another key now: the rescue system there lets the old one in until the server restarts',
+    'meshi cannot log in to that rescue system any more: secret robot-main-ssh has no ssh-privatekey',
+  ])("says of one that only the account's key is missing for that meshi goes on looking: %s", async (message) => {
+    // (the account has the key again by now, or nobody knows which one it has)
+    const { panel } = await open(waitingState({ state: 'NotThere', message, runs: 'Rescue', by: '' }));
+    expect(panel.getByTestId('rescue-checked')).toHaveTextContent(
+      /^meshi looks every 10 minutes, and logs in there once the account has the key again that this rescue system lets in\. Check again looks there once more\.$/,
+    );
+    expect(buttons(panel)).toEqual(['Check again', 'Start from its disks…', 'Make ready again…']);
+  });
+
+  it('says of one that is not ready there and may let an older key in that meshi goes on looking', async () => {
+    const { panel } = await open(otherKey(waitingState({ state: 'NotThere', message: 'the account has another key now', runs: 'Rescue', by: '' })));
+    await waitFor(() =>
+      expect(panel.getByTestId('rescue-checked')).toHaveTextContent(
+        "It may still let the account's old key in: meshi looks every 10 minutes whether another system runs, without a login. Check again looks there once more.",
+      ),
+    );
+    expect(panel.getByTestId('rescue-state')).toHaveTextContent('not there');
+    expect(panel.getByTestId('rescue-checked')).not.toHaveTextContent('any more');
   });
 
   it('offers to start one from its disks of which nobody knows which system it runs', async () => {
     const { panel } = await open(waitingState({ state: 'NotThere', message: UNKNOWN, runs: 'Unknown' }));
     expect(panel.getByTestId('rescue-said')).toHaveTextContent(UNKNOWN);
     expect(panel.getByTestId('rescue-checked')).toHaveTextContent('meshi does not look by itself any more. Check again looks there once more.');
-    expect(buttons(panel)).toEqual(['Check again', 'Start from its disks…']);
-    expect(screen.queryByTestId('phase-words')).not.toBeInTheDocument();
+    expect(buttons(panel)).toEqual(['Check again', 'Start from its disks…', MAKE_READY]);
+    expect(screen.getByTestId('phase-words')).toHaveTextContent('may be in the rescue system');
   });
 
   it('offers a check of one that somebody asked to restart', async () => {
     const { panel } = await open(waitingState({ state: 'NotThere', message: ASKED, runs: 'Leaving' }));
     expect(panel.getByTestId('rescue-said')).toHaveTextContent(ASKED);
     expect(panel.getByTestId('rescue-checked')).toHaveTextContent('meshi does not look by itself any more. Check again looks whether it left the rescue system.');
-    expect(buttons(panel)).toEqual(['Check again']);
+    expect(buttons(panel)).toEqual(['Check again', MAKE_READY]);
   });
 
   it.each([LEFT, UNKNOWN, 'an install runs, asked for by anna'])('goes by what the host says, not by its message: %s', async (message) => {
     const { panel } = await open(waitingState({ state: 'NotThere', message }));
-    expect(buttons(panel)).toEqual(['Check again']);
+    expect(buttons(panel)).toEqual(['Check again', MAKE_READY]);
     expect(panel.getByTestId('rescue-checked')).toHaveTextContent('Check again looks whether the server is there after all.');
   });
 
   it("shows a later meshi's state by its word", async () => {
-    const { panel } = await open(waitingState({ state: 'Moving', message: 'it moves there' }));
-    expect(panel.getByTestId('rescue-state')).toHaveTextContent('Moving');
-    expect(panel.getByTestId('rescue-said')).toHaveTextContent('it moves there');
-    expect(buttons(panel)).toEqual(['Check again']);
+    const { panel } = await open(waitingState({ state: 'Parked', message: 'it is parked' }));
+    expect(panel.getByTestId('rescue-state')).toHaveTextContent('Parked');
+    expect(panel.getByTestId('rescue-said')).toHaveTextContent('it is parked');
+    expect(buttons(panel)).toEqual(['Check again', MAKE_READY]);
   });
 
   it.each([
@@ -194,6 +247,45 @@ describe('the panel Rescue system', () => {
     const { panel } = await open(state);
     expect(panel.getByTestId('rescue-checked')).toHaveTextContent('meshi does not look at the server of an archived host.');
     expect(buttons(panel)).toEqual([]);
+  });
+
+  it.each(['Held', 'Claimed'] as const)('does not offer to make a server ready that is somebody\'s: %s', async (phase) => {
+    const state = waitingState({ state: 'NotThere', message: 'it restarted: its own system runs again', by: '' });
+    const consumer = { apiVersion: 'infrastructure.cluster.x-k8s.io/v1beta2', kind: 'MeshiMachine', namespace: 'default', name: 'md-0-abc' };
+    Object.assign(hostOf(state), phase === 'Held' ? { phase, hold: hold() } : { phase, consumer });
+    const { panel } = await open(state);
+    expect(buttons(panel)).toEqual(['Check again']);
+  });
+
+  it('says of one that is ready there that another move waits, and what for', async () => {
+    const state = waitingState({ before: 1 });
+    const why = '1 move an hour, as Robot allows 200 requests an hour and listing 40 servers takes 164 of them; the next starts at 14:05 UTC at the earliest';
+    hostOf(state).lastOperation = operation({
+      action: 'acquire-rescue', state: 'Pending', message: `1 move of the account is before it: ${why}`, startedAt: null, step: '', stepIndex: 0, stepCount: 0,
+    });
+    const { panel } = await open(state);
+    expect(panel.getByTestId('rescue-state')).toHaveTextContent('ready');
+    expect(panel.getByTestId('rescue-in-line')).toHaveTextContent(
+      `Another move is asked for, and waits for its turn. Of the account's moves that wait, 1 move is before it: ${why}. Cancel…`,
+    );
+    // Nothing runs: what is in the way can be withdrawn.
+    for (const b of panel.getAllByRole('button')) {
+      expect(b).toBeDisabled();
+      expect(b).toHaveAttribute('title', 'A move to the rescue system waits for its turn: cancel it first');
+    }
+  });
+
+  it('is not there while a move waits that starts the server from its disks again, and nothing leads to it', async () => {
+    const state = createMockState();
+    const asked = operation({ action: 'acquire-rescue', state: 'Pending', startedAt: null, step: '', stepIndex: 0, stepCount: 0 });
+    state.operationRequests[KEY] = asked;
+    renderApp({ path: `/hosts/default/${ROBOT}`, state });
+    await screen.findByRole('heading', { level: 1, name: 'worker-07' });
+    expect(screen.queryByTestId('rescue-panel')).not.toBeInTheDocument();
+    const words = screen.getByTestId('phase-words');
+    expect(words).toHaveTextContent('runs its own system');
+    expect(words).toHaveAttribute('title', 'nobody moved it to the rescue system yet');
+    expect(words).not.toHaveAttribute('href');
   });
 
   it('says what is in the way of an install', async () => {
@@ -285,8 +377,8 @@ describe('what the panel asks for', () => {
     await carry(state, queryClient);
     await waitFor(() => expect(panel.getByTestId('rescue-state')).toHaveTextContent('not there'));
     expect(panel.getByTestId('rescue-said')).toHaveTextContent('token:admin reset it: it starts from its disks');
-    expect(buttons(panel)).toEqual(['Check again']);
-    expect(screen.queryByTestId('phase-words')).not.toBeInTheDocument();
+    expect(buttons(panel)).toEqual(['Check again', MAKE_READY]);
+    expect(screen.getByTestId('phase-words')).toHaveTextContent('runs its own system');
     expect(screen.getAllByTestId('history-entry')[0]).toHaveTextContent('Left the rescue system');
   });
 
@@ -302,7 +394,7 @@ describe('what the panel asks for', () => {
     await waitFor(() => expect(mutations(state).map((r) => r.body)).toEqual([{ action: 'reset' }]));
     await carry(state, queryClient);
     await waitFor(() => expect(panel.getByTestId('rescue-said')).toHaveTextContent('token:admin reset it: it starts from its disks'));
-    expect(buttons(panel)).toEqual(['Check again']);
+    expect(buttons(panel)).toEqual(['Check again', MAKE_READY]);
     // A check that logs in to its own system ends what was open.
     await user.click(panel.getByRole('button', { name: 'Check again' }));
     await carry(state, queryClient);
@@ -323,7 +415,7 @@ describe('what the panel asks for', () => {
     else await user.click(dialog.getByRole('button', { name: 'Reboot' }));
     await carry(state, queryClient);
     await waitFor(() => expect(panel.getByTestId('rescue-said')).toHaveTextContent(want));
-    expect(buttons(panel)).toEqual(['Check again']);
+    expect(buttons(panel)).toEqual(['Check again', MAKE_READY]);
   });
 
   it('shows a refusal in the dialog', async () => {
@@ -347,26 +439,27 @@ describe('what the panel asks for', () => {
     await user.click(dialog.getByRole('radio', { name: 'Leave it in the rescue system, ready for an install' }));
     await user.type(dialog.getByRole('textbox'), `${ROBOT}{Enter}`);
     await carry(state, queryClient);
-    expect(await screen.findByTestId('rescue-said')).toHaveTextContent('Ready for an install since 12 Dec 10:00, asked for by token:admin.');
+    await waitFor(() =>
+      expect(screen.getByTestId('rescue-said')).toHaveTextContent('Ready for an install since 12 Dec 10:00, asked for by token:admin.'),
+    );
     expect(screen.getByTestId('phase-words')).toHaveTextContent('ready in the rescue system');
   });
 });
 
-describe('an install on a server that waits', () => {
-  /** What meshi saw on the disks, and what anna decided about them. */
-  function decided(way: 'erase' | 'keep'): MockState {
-    const state = waitingState();
-    const h = hostOf(state);
-    const { summary, answer } = looked(way === 'keep' ? 'keep' : 'old-system');
-    h.disks = summary;
-    const kept = { ...answer, host: ROBOT, resourceVersion: '1' };
-    state.disks[KEY] = kept;
-    const wish = way === 'keep' ? { way, keep: { root: '', keepRoot: false, format: [] } } : { way };
-    kept.decision = { ...mockDecision(mockPlan(h, kept, wish), wish, 'user:anna', false, ''), survey: kept.survey?.hash ?? '' };
-    noteDisks(h, kept);
-    return state;
-  }
+/** What meshi saw on the host's disks, and what anna decided about them. */
+function decided(way: 'erase' | 'keep', state = waitingState()): MockState {
+  const h = hostOf(state);
+  const { summary, answer } = looked(way === 'keep' ? 'keep' : 'old-system');
+  h.disks = summary;
+  const kept = { ...answer, host: ROBOT, resourceVersion: '1' };
+  state.disks[KEY] = kept;
+  const wish = way === 'keep' ? { way, keep: { root: '', keepRoot: false, format: [] } } : { way };
+  kept.decision = { ...mockDecision(mockPlan(h, kept, wish), wish, 'user:anna', false, ''), survey: kept.survey?.hash ?? '' };
+  noteDisks(h, kept);
+  return state;
+}
 
+describe('an install on a server that waits', () => {
   /** From the panel's button to the dialog's last page; meanwhile is what happens to the server on the way. */
   async function toConfirm(state: MockState, meanwhile?: () => void) {
     const r = await open(state);
@@ -411,6 +504,17 @@ describe('an install on a server that waits', () => {
     await waitFor(() => expect(panel.getByTestId('rescue-state')).toHaveTextContent('not there'));
     expect(panel.getByTestId('rescue-said')).toHaveTextContent('installed debian-13 on it');
     expect(hostOf(state).history.filter((e) => e.type === 'LeftRescue').map((e) => e.message)).toEqual(['an install runs, asked for by token:admin']);
+  });
+
+  it('restarts a server into a fresh rescue system that waits in one for an older key of its account', async () => {
+    const state = decided('erase');
+    const { dialog } = await toConfirm(state, () => {
+      state.accounts.find((a) => a.name === 'robot-main')!.acquisition = acquisitionSetting({}, { openToOldKey: [ROBOT] });
+    });
+    await waitFor(() => expect(dialog.queryByTestId('install-from-there')).not.toBeInTheDocument());
+    const steps = dialog.getAllByRole('listitem').map((li) => li.textContent);
+    expect(steps.slice(0, 2)).toEqual(['meshi looks at the disks again.', 'The server restarts into a fresh rescue system.']);
+    expect(steps[2]).toContain('nothing is written and the server stays in the rescue system');
   });
 
   it('restarts a server into a fresh rescue system that was left in one, and is not ready there', async () => {
@@ -632,5 +736,154 @@ describe('what else takes a server out of the rescue system, or leaves it there'
     expect(await screen.findByTestId('login-waits')).toHaveTextContent(
       "The server may be in the rescue system: the host key it shows now may be that system's. This login is for its own system. Enter it only if you know that this one runs.",
     );
+  });
+});
+
+describe('a server that its account wants in the rescue system', () => {
+  /** The robot host in an account that requires it: taken, its disks blank, and nobody moved the server. */
+  function requiredState(over: Partial<HostDetail> = {}): MockState {
+    const state = createMockState();
+    state.accounts.find((a) => a.name === 'robot-main')!.acquisition = acquisitionSetting({ enabled: true, enabledSince: '2026-12-10T10:00:00Z' }, { required: true });
+    Object.assign(hostOf(state), { acquisition: { state: 'acquired', message: '', arrival: '' }, disks: looked('empty').summary }, over);
+    syncAcquisition(state, 'default', 'robot-main');
+    return state;
+  }
+
+  /** Asks for the move from the panel. */
+  async function ask(user: Awaited<ReturnType<typeof open>>['user'], panel: Awaited<ReturnType<typeof open>>['panel']) {
+    await waitFor(() => expect(panel.getByRole('button', { name: MAKE_READY })).toBeEnabled());
+    await user.click(panel.getByRole('button', { name: MAKE_READY }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Make worker-07 ready for an install?' }));
+    expect(dialog.getByRole('radio', { name: 'Leave it in the rescue system, ready for an install' })).toBeChecked();
+    await user.type(dialog.getByRole('textbox'), `${ROBOT}{Enter}`);
+  }
+
+  it('is Pending, says that nobody moved it, and is made ready from there', async () => {
+    const state = requiredState();
+    const { user, panel, queryClient } = await open(state);
+    expect(screen.getByTestId('phase-words')).toHaveTextContent('not in the rescue system');
+    expect(panel.getByTestId('rescue-said')).toHaveTextContent(/^nobody moved it to the rescue system yet$/);
+    expect(panel.getByTestId('rescue-required')).toHaveTextContent('Available only while its server waits there');
+    // Nobody was there: there is nothing to check again.
+    expect(panel.queryByTestId('rescue-checked')).not.toBeInTheDocument();
+    expect(buttons(panel)).toEqual([MAKE_READY]);
+
+    await ask(user, panel);
+    await waitFor(() => expect(mutations(state).map((r) => r.body)).toEqual([{ action: 'acquire-rescue', confirm: ROBOT, params: { then: 'wait' } }]));
+    expect(await screen.findByText('Move requested')).toBeInTheDocument();
+    await waitFor(() => expect(panel.getByTestId('rescue-state')).toHaveTextContent('moving'));
+    expect(panel.getByTestId('rescue-in-line')).toHaveTextContent("Of the account's moves that wait, it is next. Cancel…");
+    expect(panel.getByTestId('rescue-in-line')).toHaveTextContent('withdraws the request');
+    // As the queue answers it.
+    const why = 'meshi moves at most 3 servers of an account at a time, now web-01, web-02 and db-01';
+    state.operationRequests[KEY]!.message = `it is the next move of the account: ${why}`;
+    await queryClient.invalidateQueries();
+    await waitFor(() => expect(panel.getByTestId('rescue-in-line')).toHaveTextContent(`Of the account's moves that wait, it is next: ${why}. Cancel…`));
+    expect(screen.getByTestId('phase-words')).toHaveTextContent('waits to move to the rescue system: it is next');
+    expect(buttons(panel)).toEqual([]);
+
+    await carry(state, queryClient);
+    await waitFor(() => expect(panel.getByTestId('rescue-state')).toHaveTextContent('ready'));
+    expect(screen.getByTestId('phase-badge')).toHaveTextContent('Available');
+    expect(screen.getByTestId('phase-words')).toHaveTextContent('ready in the rescue system');
+  });
+
+  it('says in the dialog that somebody decides about the disks then, unless there is nothing to decide', async () => {
+    const said = async (over: Partial<HostDetail>) => {
+      const { user, panel, unmount } = await open(requiredState(over));
+      await waitFor(() => expect(panel.getByRole('button', { name: MAKE_READY })).toBeEnabled());
+      await user.click(panel.getByRole('button', { name: MAKE_READY }));
+      const dialog = within(screen.getByRole('dialog'));
+      const text = dialog.queryByTestId('then-decide')?.textContent ?? '';
+      await user.click(dialog.getByRole('radio', { name: 'Start it from its disks again' }));
+      expect(dialog.queryByTestId('then-decide')).not.toBeInTheDocument();
+      unmount();
+      return text;
+    };
+    expect(await said({})).toBe('');
+    expect(await said({ disks: looked('data').summary })).toBe('Then somebody decides about its disks: until that the host stays Pending.');
+    expect(await said({ disks: null })).toBe(
+      'meshi looks at its disks there. If they are not empty, somebody decides about them then: until that the host stays Pending.',
+    );
+  });
+
+  it('says of one whose data is to be kept that the move is no way to that install, before it and after it', async () => {
+    const why =
+      'Its data is to be kept: the install for that starts from the system on its disks, not from the rescue system, and the host is not Available there.';
+    const state = decided('keep', requiredState());
+    syncAcquisition(state, 'default', 'robot-main');
+    const { user, element, panel, queryClient } = await open(state);
+    expect(screen.getByTestId('phase-badge')).toHaveTextContent('Pending');
+    expect(screen.getByTestId('phase-words')).toHaveTextContent(/^its data is to be kept$/);
+    await user.click(screen.getByTestId('phase-words'));
+    expect(document.getElementById('disks-decision')).toHaveFocus();
+    expect(panel.getByTestId('rescue-required')).toHaveTextContent(`${why} Install without moving it there, or decide something else about its disks.`);
+
+    // Somebody may want it there all the same: the dialog says it as well.
+    await waitFor(() => expect(panel.getByRole('button', { name: MAKE_READY })).toBeEnabled());
+    await user.click(panel.getByRole('button', { name: MAKE_READY }));
+    expect(within(screen.getByRole('dialog')).getByTestId('then-decide')).toHaveTextContent(`${why} Install without moving it there`);
+    await user.type(within(screen.getByRole('dialog')).getByRole('textbox'), `${ROBOT}{Enter}`);
+    await carry(state, queryClient);
+    await waitFor(() => expect(panel.getByTestId('rescue-state')).toHaveTextContent('ready'));
+    expect(screen.getByTestId('phase-badge')).toHaveTextContent('Pending');
+    expect(screen.getByTestId('phase-words')).toHaveTextContent('in the rescue system: its data is to be kept');
+    expect(panel.getByTestId('rescue-said')).toHaveTextContent(/^In the rescue system since /);
+    expect(element).toHaveTextContent(`${why} Start it from its disks and install then, or decide something else about its disks. Whoever has the account's key gets in as root`);
+    expect(element).not.toHaveTextContent('Ready for an install');
+    expect(element).not.toHaveTextContent('An install starts from there');
+  });
+
+  it('starts the server from its disks again where somebody chooses that, and calls it what it is', async () => {
+    const state = requiredState();
+    const { user, panel } = await open(state);
+    await waitFor(() => expect(panel.getByRole('button', { name: MAKE_READY })).toBeEnabled());
+    await user.click(panel.getByRole('button', { name: MAKE_READY }));
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByRole('button', { name: 'Make ready' })).toBeInTheDocument();
+    await user.click(dialog.getByRole('radio', { name: 'Start it from its disks again' }));
+    expect(dialog.queryByRole('button', { name: 'Make ready' })).not.toBeInTheDocument();
+    await user.type(dialog.getByRole('textbox'), ROBOT);
+    await user.click(dialog.getByRole('button', { name: 'Acquire through rescue' }));
+    expect(await screen.findByText('Acquisition requested')).toBeInTheDocument();
+    expect(mutations(state).map((r) => r.body)).toEqual([{ action: 'acquire-rescue', confirm: ROBOT, params: { then: 'back' } }]);
+  });
+
+  it('says how many moves are before it, and to whom it does not say how to withdraw it', async () => {
+    const state = requiredState();
+    hostOf(state).rescue = rescue({ state: 'Moving', message: 'a move to the rescue system is asked for, and waits for its turn', by: 'user:bob', readyAt: null, before: 3 });
+    const { panel } = await open(state, { token: VIEWER_TOKEN });
+    expect(panel.getByTestId('rescue-said')).toHaveTextContent('waits for its turn (since 12 Dec 09:15, asked for by bob)');
+    expect(panel.getByTestId('rescue-in-line')).toHaveTextContent("Of the account's moves that wait, 3 moves are before it.");
+    expect(panel.getByTestId('rescue-in-line')).not.toHaveTextContent('withdraws');
+  });
+
+  it('says of one without an address that it cannot wait there, and offers no move', async () => {
+    const state = requiredState({ ipv4: '' });
+    const { panel } = await open(state);
+    expect(screen.getByTestId('phase-words')).toHaveTextContent('cannot wait in the rescue system');
+    expect(panel.getByTestId('rescue-said')).toHaveTextContent('it has no IPv4 address, so it cannot wait in the rescue system: leave it alone, or do not require');
+    expect(buttons(panel)).toEqual([]);
+  });
+
+  it('says what is in the way, and leads to the setting where that is it', async () => {
+    const state = requiredState();
+    const a = state.accounts.find((x) => x.name === 'robot-main')!;
+    a.inspection = { ...a.inspection!, sshKeySecret: '', passwordSet: true };
+    const { panel } = await open(state);
+    expect(await panel.findByTestId('make-ready-off')).toHaveTextContent('Cannot wait in the rescue system now: The account has no SSH key');
+    expect(panel.getByRole('button', { name: MAKE_READY })).toBeDisabled();
+  });
+
+  it('is offered only to those who may ask for the move', async () => {
+    const { panel } = await open(requiredState(), { overrides: [holding('hosts.operate')] });
+    expect(buttons(panel)).toEqual([]);
+  });
+
+  it('is no matter of a claimed server, which nobody moved', async () => {
+    const consumer = { apiVersion: 'infrastructure.cluster.x-k8s.io/v1beta2', kind: 'MeshiMachine', namespace: 'default', name: 'md-0-abc' };
+    renderApp({ path: `/hosts/default/${ROBOT}`, state: requiredState({ phase: 'Claimed', consumer }) });
+    await screen.findByRole('heading', { level: 1, name: 'worker-07' });
+    expect(screen.queryByTestId('rescue-panel')).not.toBeInTheDocument();
   });
 });

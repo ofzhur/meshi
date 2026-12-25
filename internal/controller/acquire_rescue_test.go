@@ -131,8 +131,9 @@ type rescueHost struct {
 	// beforeWrite is called once, before the next write of the host's
 	// status.
 	beforeWrite func()
-	// between is called before each look of the host controller at the host.
-	between func()
+	// between is called before each look of the host controller at the host, and
+	// looked after each that ended.
+	between, looked func()
 	// checkpoints are the checkpoints written, for the search for secrets.
 	checkpoints []string
 	// cleanupWrite is the number of the write that began the cleanup, and
@@ -150,8 +151,10 @@ type rescueHost struct {
 	writeSteps []string
 	// says are the lines of the operation's progress, as they were written.
 	says []string
-	// again is when the last reconcile asked to run again.
-	again time.Duration
+	// again is when the last reconcile asked to run again, and everyLook says that
+	// until has the clock go on by no more than that.
+	again     time.Duration
+	everyLook bool
 	// log is the host controller's log; the zero value logs nothing.
 	log logr.Logger
 }
@@ -552,7 +555,9 @@ func (d *rescueHost) once() ctrl.Result {
 	if err != nil {
 		d.t.Fatalf("reconcile: %v", err)
 	}
-	d.again = res.RequeueAfter
+	if d.again = res.RequeueAfter; d.looked != nil {
+		d.looked()
+	}
 	return res
 }
 
@@ -586,7 +591,7 @@ func (d *rescueHost) until(what string, there func(*v1alpha1.MeshiHost) bool) *v
 			d.awaitShutdown()
 		}
 		d.clock.Add(res.RequeueAfter)
-		if op := h.Status.LastOperation; i > 400 || i > 10 && op != nil && op.Step == v1alpha1.StepEnterRescue && res.RequeueAfter == rescueLook {
+		if op := h.Status.LastOperation; !d.everyLook && (i > 400 || i > 10 && op != nil && op.Step == v1alpha1.StepEnterRescue && res.RequeueAfter == rescueLook) {
 			d.clock.Add(2 * time.Minute)
 		}
 	}
@@ -1555,7 +1560,7 @@ func TestAcquireRescueRefused(t *testing.T) {
 			setup: rescueSetup{account: func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection.SSHKeyRef.Name = "rescue-ssh-2" }},
 		},
 		{
-			name: "Hetzner Cloud without the leave to trust the first key", typ: cloudType, message: `turn on "Trust a rescue system's first host key" in the account's SSH settings (spec.inspection.passwordToNewHostKey)`,
+			name: "Hetzner Cloud without the leave to trust the first key", typ: cloudType, message: `turn on "Trust a rescue system's first host key" in the account's settings (spec.acquisition.rescue.trustFirstHostKey)`,
 			setup: rescueSetup{account: func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection.PasswordToNewHostKey = false }},
 		},
 		{

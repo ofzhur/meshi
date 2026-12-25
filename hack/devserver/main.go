@@ -91,8 +91,8 @@ const (
 	cloudAccount = "cloud-demo"
 )
 
-// syncInterval is the seeded accounts' sync interval, and the default of
-// new ones: short, for a demo.
+// syncInterval is the sync interval of the seeded accounts but rescueAccount,
+// and the default of new ones: short, for a demo.
 const syncInterval = time.Minute
 
 // modulePath identifies the checkout's go.mod.
@@ -586,6 +586,7 @@ func seed(ctx context.Context, c client.Client, robotURL, cloudURL, existingURL,
 				Type: v1alpha1.ProviderHetznerRobot, SyncInterval: interval,
 				Description: "Dedicated servers of the fake Robot API (dev server)",
 				HostLabels:  map[string]string{"pool": "dedicated"},
+				Acquisition: answered(false),
 			},
 		},
 		{
@@ -595,6 +596,7 @@ func seed(ctx context.Context, c client.Client, robotURL, cloudURL, existingURL,
 				Type: v1alpha1.ProviderHetznerCloud, SyncInterval: interval,
 				Description: "A project of the fake Cloud API, where meshi registers its key (dev server)",
 				HostLabels:  map[string]string{"pool": "cloud"},
+				Acquisition: answered(false),
 			},
 			registersKey: true,
 		},
@@ -605,14 +607,14 @@ func seed(ctx context.Context, c client.Client, robotURL, cloudURL, existingURL,
 				Type: v1alpha1.ProviderHetznerRobot, SyncInterval: interval,
 				Description: "Servers that ran before meshi, each with a login of its own (dev server)",
 				HostLabels:  map[string]string{"pool": "existing"},
-				Acquisition: &v1alpha1.AcquisitionSpec{Enabled: true},
+				Acquisition: answered(true),
 			},
 		},
 		{
 			name:   rescueAccount,
 			secret: map[string]string{"login": RobotLogin, "password": RobotPassword, "url": rescueURL},
 			account: v1alpha1.MeshiAccountSpec{
-				Type: v1alpha1.ProviderHetznerRobot, SyncInterval: interval,
+				Type: v1alpha1.ProviderHetznerRobot, SyncInterval: &metav1.Duration{Duration: rescueSyncInterval},
 				Description: "A spare server that starts a rescue system (dev server)",
 				HostLabels:  map[string]string{"pool": "spare"},
 			},
@@ -774,9 +776,9 @@ meshi (version %s) is running, with %s and fake Hetzner APIs.
   OS profiles   %s  (a small copy of ump's storage)
   audit log     %s
 
-Accounts robot-demo, cloud-demo, existing-demo, takeover-demo and rescue-demo
-sync every %s. The keys of cloud-demo and rescue-demo are registered at their
-fakes. Two hosts of robot-demo are Held: somebody left nbg-backup-01 alone, and
+Accounts robot-demo, cloud-demo, existing-demo and takeover-demo sync every
+%s, rescue-demo every %s. The keys of cloud-demo and rescue-demo are registered
+at their fakes. Two hosts of robot-demo are Held: somebody left nbg-backup-01 alone, and
 meshi installed a system on fsn-arm-01 (recorded: its servers and those of
 cloud-demo answer no SSH). What is on the disks was seen on four hosts:
 fsn-worker-02 has data that only a decision disk by disk keeps, nbg-app-01 data
@@ -786,7 +788,7 @@ Accounts you add talk to the fakes: a Hetzner Cloud account with the token
 above lists the fake project's servers, a Robot account with the login and
 password above the fake dedicated servers. Nothing reaches a real ISP or a
 real server.
-`, robotURL, RobotLogin, RobotPassword, cloudURL, CloudToken, storageURL, auditLog, syncInterval)
+`, robotURL, RobotLogin, RobotPassword, cloudURL, CloudToken, storageURL, auditLog, syncInterval, rescueSyncInterval)
 	logins.printLogins(w)
 	logins.printTakeover(w)
 	printRescue(w)

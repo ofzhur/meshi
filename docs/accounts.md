@@ -84,7 +84,7 @@ What meshi spends:
 | A `set-rdns` | 2 or 3: set or remove the entry (creating one takes a second request), read the account's list again |
 | An inspection | none (SSH to the server) |
 | An acquisition | none (SSH to the server), or 1 for the product catalog when no refresh has read the server's hardware yet |
-| An acquisition through the rescue system | about 16: the account's keys, the rescue system's state, arming and disarming it, the shutdown, the start and the reset back, and the server's power before and after each; 1 more every 30 seconds while the server answers nothing and is not off, and 1 more before the shutdown and before the start where the rescue system was armed more than 5 minutes ago |
+| An acquisition through the rescue system | about 14, or 16 where the server goes back to its disks: the account's keys, the rescue system's state, arming and disarming it, the shutdown, the start and the reset back, and the server's power before and after each. One that is slow to go down takes 1 more each time meshi asks for its power while it answers nothing: 6 times 30 seconds apart, then every 5 minutes. A start that Robot refuses, or does not say it took, takes about 3 each time meshi asks for it again, soon only every 5 or 10 minutes; so does switching a server off again that was off before. And it takes 1 more before the shutdown and before the start where the rescue system was armed more than 5 minutes ago. meshi starts only as many in an hour as [leaves room for the rest](#how-many-moves-an-hour) |
 | An [install](hosts.md#installing-an-operating-system) | about 9 to 13: the account's keys, the server's firewall, the rescue system's state, arming and disarming it, the server's power, the reset into it, and in a cleanup the reset back; the reboot into the new system is the server's own. On a server that [waits in the rescue system](hosts.md#an-install-on-a-server-that-waits) about one, after the installer: whether the rescue system is armed; and in a cleanup where nothing answers the server's power |
 
 A sync every `syncInterval` costs `(ready servers + 1, and 1 more with
@@ -206,7 +206,7 @@ it:
 | One refresh of a host | 3, one of them for the reverse DNS entries |
 | A power operation | a few: the action, then its progress until it is done |
 | A `set-rdns` | 2 (the server, the action), then 1 every 2 seconds until the change shows, for at most 20 seconds |
-| An acquisition through the rescue system | about 13: the project's SSH keys, the rescue system, the shutdown, the start and the reset back, and the progress of each action; 1 more every 30 seconds while the server answers nothing and is not off, and 1 more before the shutdown and before the start where the rescue system was armed more than 5 minutes ago |
+| An acquisition through the rescue system | about 13: the project's SSH keys, the rescue system, the shutdown, the start and the reset back, and the progress of each action; 1 more each time meshi asks for the power of a server that answers nothing and is slow to go off (every 30 seconds), and 1 more before the shutdown and before the start where the rescue system was armed more than 5 minutes ago |
 
 The default `syncInterval` of 15m suits projects of any size. A
 project that hits the limit gets HTTP 429; meshi then waits 5 minutes,
@@ -328,7 +328,9 @@ and automatic inspection off ([SSH inspection](#1-generate-a-key));
 paste a key, name a Secret, choose a password, or turn it off.
 [Acquisition](#acquisition) is on too: the account's hosts stay
 `Pending` until meshi looked at their servers ([from a new account to
-Available hosts](#from-a-new-account-to-available-hosts)). New
+Available hosts](#from-a-new-account-to-available-hosts)). The box
+**Available means: waits in the rescue system, ready for an install** is
+off; what it does is [below](#servers-that-wait-in-the-rescue-system). New
 accounts go into the default namespace (the manager's
 `--default-namespace`, `default` unless you set it). While all accounts, hosts and OS profiles are in that
 one namespace, the dialog asks for none; once you work with several,
@@ -372,7 +374,9 @@ $ rm robot-main.json
 The answer is `201` with the account. The API creates the Secret
 `robot-main-credentials` from `credentials`, then the account. It turns
 the account's [acquisition](#acquisition) on unless the request says
-otherwise (`"acquisition": {"enabled": false}`).
+otherwise (`"acquisition": {"enabled": false}`). It does not require that
+[the servers wait in the rescue
+system](#servers-that-wait-in-the-rescue-system) unless the request does.
 
 To use a Secret you created yourself, send `"existingSecret":
 "robot-main-credentials"` instead of `credentials`. Exactly one of the
@@ -472,7 +476,15 @@ decision that lets others use the server without asking again makes the
 host `Available` ([what happens to a server's
 disks](hosts.md#what-happens-to-a-servers-disks)); a server that is in
 use is left alone instead. Hosts that were `Available` before meshi had
-decisions, or before the account's acquisition was turned on, stay so.
+decisions, or before the account's acquisition was turned on, stay so,
+except where the account is to have its servers wait in the rescue system.
+
+**Where that box is ticked** (**Available means: waits in the rescue
+system, ready for an install**), one step more is needed: somebody moves
+each server there. Then steps 1 and 2 above end with **Make ready for an
+install…** in place of `acquire`: that takes the server as well, and what
+runs on it stops ([servers that wait in the rescue
+system](#servers-that-wait-in-the-rescue-system)).
 
 Accounts you write yourself, with kubectl, in git or in the chart's
 values, have acquisition off until their `spec.acquisition` turns it
@@ -544,7 +556,7 @@ keys](#host-keys)).
 | `description` | | Free text for the operators, up to 1024 characters (characters, not bytes: `é` is one). |
 | `hostLabels` | | Labels put on every host of the account, for selecting hosts; at most 64. Keys under `meshi.zhurko.de` are meshi's own, and Kubernetes refuses them (`keys under meshi.zhurko.de are meshi's own`), as it refuses keys that are no label keys and values longer than 63 characters. A value with characters a label value may not hold (`has space`) passes kubectl, but the API refuses it and the sync worker does not put it on the hosts. The API refuses all of these, more than 64 entries included. |
 | `inspection` | | SSH inspection; see [below](#ssh-inspection). |
-| `acquisition` | off; on for accounts added in the UI or through the API | Whether meshi looks at each server before its host is `Available`; see [below](#acquisition). |
+| `acquisition` | off; on for accounts added in the UI or through the API | Whether meshi looks at each server before its host is `Available`; see [below](#acquisition). `acquisition.rescue` says whether a host is `Available` only while its server [waits in the rescue system](#servers-that-wait-in-the-rescue-system), and is off by default everywhere. |
 
 A change to the spec starts a sync at once. Changes to `hostLabels`
 reach the hosts with that sync: new keys are set, and keys you removed
@@ -1025,17 +1037,18 @@ must have inspection on (`422` otherwise).
   answers `409` (`the SSH key of meshiaccount default/robot-main changed
   meanwhile; ask again`) and changes nothing on the account.
 - While a host of the account is acquired through the rescue system or
-  installed, or is to be, the key stays: a new key, another key or none
-  answers `409` (`meshiaccount default/robot-main has acquire-rescue
+  installed, or is to be installed, the key stays: a new key, another key or
+  none answers `409` (`meshiaccount default/robot-main has acquire-rescue
   under way on robot-main-2345678; wait for it or cancel it`). The rescue
   system is armed with the key, and no other gets in; an install gives
-  the new system's administrator its public half.
-- A server that [waits in the rescue
-  system](hosts.md#a-server-that-waits-in-the-rescue-system) keeps the old
-  key: whoever has that one can log in there as `root` until the server
-  restarts, and meshi cannot. The host says so (`the account has another
-  key now`). Move the server there again, which gives it the new key, or
-  start it from its disks.
+  the new system's administrator its public half. A move that only [waits for
+  its turn](hosts.md#one-move-after-another) keeps no key: it takes the one
+  that the account has when it starts.
+- While a server of the account [waits in the rescue
+  system](hosts.md#a-server-that-waits-in-the-rescue-system), another key
+  or none is refused too (`409`), unless you say that you know what it
+  leaves open: [another key while servers
+  wait](#another-key-while-servers-wait).
 - meshi logs in to a server it installed with the account's key only, as
   the profile's administrator. After a new key, put its public half on
   such servers yourself: meshi does not.
@@ -1184,14 +1197,9 @@ account's, as for the key (`root` and `22` unless you set others).
   off again once their keys are recorded.
 
   On a Hetzner Cloud account it has a second meaning, also without a
-  password: meshi trusts the first host key a rescue system shows when a
-  host is acquired [through
-  it](hosts.md#acquiring-through-the-rescue-system). Hetzner Robot
-  reports the host keys of the rescue system it arms, and meshi lets no
-  other in; Hetzner Cloud reports none. No password goes to a rescue
-  system that meshi starts: it logs in there with the account's key only.
-  Someone between meshi and the server at that moment could answer in its
-  place and make up the hardware meshi records.
+  password: it allows what [the setting of its
+  own](#a-rescue-systems-first-host-key) allows. Do not turn this one on
+  for that: it lets the password go to new host keys as well.
 - **A wrong password** fails the inspection with `the server refused the
   password` (reason `LoginRefused`); the message names the ways meshi
   tried, never the password. The automatic inspection and acquisition
@@ -1527,8 +1535,9 @@ spec:
 `acquisition.enabledForNewAccounts: false`) turns the default for the
 UI and the API off.
 
-**Turning it on.** Hosts that are `Available` at that moment stay so.
-Every other host waits for its acquisition: those that are `Pending`,
+**Turning it on.** Hosts that are `Available` at that moment stay so,
+unless you also have the servers [wait in the rescue
+system](#servers-that-wait-in-the-rescue-system). Every other host waits for its acquisition: those that are `Pending`,
 and those claimed, [held](hosts.md#held-hosts-and-release), in
 maintenance, archived or missing once they are released, out of
 maintenance, restored or listed again. New hosts wait from the start.
@@ -1550,7 +1559,10 @@ $ kubectl -n default patch macct robot-main --type merge -p '{"spec": {"acquisit
 
 With the API, `{"acquisition": {"enabled": true}}` in a `PATCH`, and
 `null` removes the setting; in the UI, it is in the account's edit
-dialog. Both need `accounts.write`.
+dialog. Both need `accounts.write`. An account whose servers are to wait
+in the rescue system needs acquisition: turn both off together
+(`{"acquisition": {"enabled": false, "rescue": {"required": false}}}`), or
+the answer is `422`.
 
 **When meshi acquires by itself.** It asks for an acquisition of each
 host whose server came after acquisition was turned on, that waits and is
@@ -1580,6 +1592,262 @@ them.
 meshi never acquires a host [through the rescue
 system](hosts.md#acquiring-through-the-rescue-system) by itself: that
 restarts the server, and somebody has to ask for it.
+
+### Servers that wait in the rescue system
+
+`Available` says that nothing is in the way of an install. It says nothing
+of what the server runs: its old system may be up, or it may be off. An
+account can have it mean more: **the server waits in the ISP's rescue
+system, and an install can start right there.**
+
+```yaml
+spec:
+  inspection:
+    sshKeyRef:
+      name: robot-main-ssh
+  acquisition:
+    enabled: true
+    rescue:
+      required: true
+```
+
+| `required` | A host of the account is `Available` |
+|---|---|
+| `true` | only while its server [waits in the rescue system](hosts.md#a-server-that-waits-in-the-rescue-system) and answers there. Its disks look empty, or somebody decided about them, and not to [keep the data](hosts.md#keeping-the-data) |
+| `false` | as it always was: what its server runs does not matter |
+| absent | as with `false`; nobody has answered yet, and the UI asks |
+
+It is off for every account until somebody turns it on, also for new ones
+from the UI, the API and the chart. meshi never sets it by itself.
+
+**What it needs.** Acquisition; the account's SSH key, as the rescue
+system lets nobody in without one; an ISP that has a rescue system and
+power control, as both of Hetzner's have; and on Hetzner Cloud that the
+account [trusts a rescue system's first host
+key](#a-rescue-systems-first-host-key). The API refuses it otherwise
+(`422`), and the UI shows the box in grey with what is missing. The API
+does not take away what a `true` needs either. Kubernetes refuses it
+without `enabled: true` only. An account written with kubectl that lacks
+the rest has no host that becomes `Available`, and the account's card says
+why.
+
+**Turning it on restarts nothing.** The hosts that are `Available` while
+their servers do not wait there become `Pending`, at once, and each says so
+(`nobody moved it to the rescue system yet`). Hosts that are claimed, held
+or in maintenance keep their phase; once released, or out of maintenance,
+the same holds for them. meshi logs in to no server because of it.
+
+**Making servers ready** is a person's work, one server after the other:
+
+1. **Look** at one that was there before, as in [every
+   account](#from-a-new-account-to-available-hosts).
+2. **Move it** with **Make ready for an install…** on the host's page
+   (`acquire-rescue` with `then=wait`). It has the server's old system
+   [shut down](hosts.md#the-old-system-shuts-down-first), and starts the
+   server into the rescue system. Whatever runs on it stops, and stays
+   stopped. The move acquires the server as well, or meshi has done that
+   before.
+3. **[Decide about its
+   disks](hosts.md#what-happens-to-a-servers-disks)**, before the move or
+   while it waits. While meshi sees the server ready there, a decision
+   does not run out.
+
+**Do not move a server whose data is to be kept.** An install that [keeps the
+data](hosts.md#keeping-the-data) starts from the system on the disks, and is
+refused while the server waits in the rescue system. The host is `Pending`
+with that decision, there too. Install on it without the move.
+
+A server that comes later is examined by meshi itself, in the system that
+it runs. After that it is `Pending`, `not in the rescue system`, until
+somebody makes it ready too.
+
+**What happens afterwards:**
+
+| What happens | What follows |
+|---|---|
+| somebody installs on the server | it leaves the rescue system with the install, and its host is held for it. Once somebody [releases](hosts.md#releasing-a-host) the host, it is `Pending`, `anna installed debian-13 on it`: the server runs its new system. It is `Available` again when somebody has made it ready again and its disks are free or decided about: the release [frees them](hosts.md#releasing-and-the-disks) only if it says so |
+| an install ends before the server leaves the rescue system: somebody cancels it, or ump's rescue system cannot be loaded | nothing: the server waits on, and its host is as it was |
+| an install ends there as the disks are not those that somebody decided about | the server waits on. Its host is `Pending`, `the disks changed since anna decided: ...`, until somebody decides again |
+| the server restarts: a power cut, a reset at the ISP | **it starts its old system.** meshi sees that within about 10 minutes; until then the host is still `Available`. Then it is `Pending`, `it restarted: its own system runs again`, until somebody moves the server again. meshi does not bring it back |
+| somebody reboots it or switches it off with meshi | its host is `Pending` at once |
+| nothing answers there any more | within 5 minutes of the look that found it so the host is `Pending`, `does not answer`; `Available` again once the server answers |
+| its host is archived and restored, or `Missing` and listed again | it is `Pending` until meshi has looked at the server again, a minute or two later |
+| meshi cannot reach any server, or the account is paused | nothing: meshi does not hold its own trouble against a server |
+
+A server without an IPv4 address cannot wait there. Its host stays
+`Pending` and says so: [leave it alone](hosts.md#held-hosts-and-release).
+
+**Turning it off restarts nothing either.** The hosts are `Available` or
+`Pending` by the rules of the other accounts. There a decision about the
+disks for an install of your own is not enough: such a host can become
+`Pending` ([`DisksFree`](hosts.md#the-condition-disksfree)), and you can
+install on it all the same. Servers that wait go on waiting, and meshi
+goes on looking at them there; start them from their disks when you want
+their systems back.
+
+**The ways to set it.** All need `accounts.write`, or the right to write
+the object:
+
+- in the UI, the box **Available means: waits in the rescue system, ready
+  for an install** in the account's dialogs. It turns acquisition on with
+  it, and on Hetzner Cloud the trust in the first host key;
+- with the API, `PATCH` with `{"acquisition": {"enabled": true, "rescue":
+  {"required": true}}}`. What the request leaves out of `rescue` stays, and
+  so does all of it when `rescue` is left out;
+- with kubectl:
+
+```console
+$ kubectl -n default patch macct robot-main --type merge \
+    -p '{"spec": {"acquisition": {"enabled": true, "rescue": {"required": true}}}}'
+```
+
+- in the chart's values, `acquisition.rescue.required` of the account
+  ([Helm](helm.md#accounts-from-values)).
+
+meshi's [audit log](security.md#the-audit-log) has who changed it in the UI
+or with the API, from what and to what. A change with kubectl, the chart or
+git is not in it: see the audit log of Kubernetes, or git.
+
+**The question.** An account that nobody has answered for (`required` is
+absent) and that has hosts is asked about once: on the hosts page and on
+its card, `In this account Available does not mean that a server is ready
+for an install: it may run its own system, or be off.` There are two
+answers. **Have them wait in the rescue system…** opens the account's
+dialog at the box, where nothing changes before you save. **Leave it as it
+is** writes `required: false`, which changes no host, and nobody is asked
+again. Only people who may change the account see it. `"rescue": null` in
+a `PATCH` takes the answer back.
+
+**An account in git, or in the chart's values**, is not changed by meshi.
+Put `rescue: {required: false}` or `true` there: an answer that somebody
+gives in the UI is undone by a GitOps tool that has the whole
+`acquisition`, or stays beside it, as your tool does with fields that git
+does not have.
+
+#### Where the servers are
+
+The account's card counts its servers: `9 ready`, `1 moving`, `1 does not
+answer`, `2 not there`, and each number leads to those hosts. The API has
+the same in `acquisition.rescue.counts` of the account, beside `problem`,
+which says what keeps the account's servers from waiting there. With
+kubectl:
+
+```console
+$ kubectl get mhost -l meshi.zhurko.de/account=robot-main -o json | jq -r '.items[]
+    | .metadata.name as $name | .status.conditions[]?
+    | select(.type == "InRescue" and .status == "False") | "\($name) \(.reason): \(.message)"'
+robot-main-2345680 NotThere: it restarted: its own system runs again
+robot-main-2345681 Moving: a move to the rescue system is asked for, and waits for its turn
+```
+
+#### How many moves an hour
+
+meshi [moves at most three servers of an account at a
+time](hosts.md#one-move-after-another). On Hetzner Robot it also starts
+only as many in an hour as the [200 requests](#rate-limit-and-sync-interval)
+leave room for: 40 stay for refreshes, power actions and what goes wrong,
+the syncs take theirs, and meshi counts 20 for a move. An ordinary one takes
+[14 to 16](#rate-limit-and-sync-interval), and one whose server is slow to shut
+down some more. A move that began earlier and is not at its end counts as well.
+So the `syncInterval` decides how fast many servers are moved:
+
+| Ready servers | `syncInterval` | Requests an hour for syncs | Moves an hour |
+|---|---|---|---|
+| 5 | `15m` | 24 | 6 |
+| 12 | `15m` | 52 | 5 |
+| 40 | `15m` | 164 | 1 |
+| 40 | `30m` | 82 | 3 |
+| 40 | `1h` | 41 | 5 |
+| 48 | `15m` | 196 | 0 |
+| 48 | `30m` | 98 | 3 |
+
+**0 means that no move starts.** meshi has a server shut down first, and Robot
+might refuse its start then, as the syncs use up the limit. So at least 30
+requests an hour have to be left. The moves wait, and say so: `no move starts,
+as Robot allows 200 requests an hour and listing 48 servers takes 196 of them;
+set a longer syncInterval`. They go on by themselves after that. An account with
+more than about 170 servers has no room for a move even at `1h`, and meshi moves
+none of its servers.
+
+The account's card says the number and why, and so do `movesAnHour` and
+`syncRequestsAnHour` in the account's `acquisition.rescue` of the API. Set a
+longer `syncInterval` before you move many. This holds for every
+`acquire-rescue`, whatever the account means by `Available`, and not for Hetzner
+Cloud, whose limit is far away.
+
+#### A rescue system's first host key
+
+Hetzner Robot reports the host keys of the rescue system it arms, and
+meshi lets no other in. Hetzner Cloud reports none. So for a Hetzner Cloud
+account somebody has to say that meshi may trust the first host key that a
+rescue system shows which meshi started:
+
+```yaml
+spec:
+  acquisition:
+    rescue:
+      trustFirstHostKey: true
+```
+
+`acquire-rescue` and `install` need that there, whatever the account means
+by `Available`. No password goes to a rescue system: meshi logs in there
+with the account's key only. The risk is another one: someone between meshi
+and the server at that moment could answer in its place and make up the
+hardware that meshi records ([security](security.md#ssh-inspection)).
+
+In the UI it is the box **Trust a rescue system's first host key**. An
+account with the older
+[`passwordToNewHostKey`](#a-password-instead-of-a-key-or-as-well) has what
+this allows without it. That setting also lets the account's password go to
+new host keys, and this one does not.
+
+#### Another key while servers wait
+
+A rescue system lets in the key that it was started with, and nothing but a
+restart changes that. When the account gets another key, or none, whoever
+has the old one can go on logging in as `root` to each server that waits,
+and meshi cannot. So the API refuses such a change while servers of the
+account are in a rescue system that does not let the new key in (`409`), and
+names them:
+
+```
+2 servers of meshiaccount default/robot-main wait in the rescue system (robot-main-2345678, robot-main-2345679),
+and they go on letting the old key in as root until they restart: send force: true to change the key all the same
+```
+
+The UI names them in the dialog, before you confirm, and sends `force`
+then. Where you give a key of your own, it cannot tell whether that is the
+one that they let in, and says so. It restarts none of them. At meshi's
+next look, within about 10 minutes, the hosts say `the account has another
+key now`, and those of an account that wants them in the rescue system are
+`Pending`. The account's card lists the servers that may still let the old
+key in, archived ones too (`openToOldKey` in the API). Move a server there
+again, which gives it the new key, or start it from its disks. Do so at
+once if you change the key because somebody else may have it.
+
+If the change was a mistake, give the account the old key again. That needs
+no `force`, unless other servers were moved there with the key in between. At
+meshi's next look, within about 10 minutes, the hosts whose servers still wait
+there say `Ready` again. So it is after the key was missing from its Secret
+for a while.
+
+The list has the servers that may run a rescue system with the old key,
+also those that a failed `acquire-rescue`, or an `install` that failed
+before it wrote, left there. A `reset` that the ISP took takes a server from
+it. Any other restart does so once meshi has seen another system there: it
+looks every 10 minutes, and does not log in for it. A server stays on the
+list as long as meshi does not look, on a paused account or while its host is
+archived or `Missing`. It stays as well where meshi cannot tell: it shows no
+host key, or an operation failed and an unknown system answers. `inspect`,
+`reset` or move such a server.
+
+The list does not have a server whose install failed [once it may have
+written](hosts.md#when-it-fails-while-writing). Its host is held and says
+that the server stays in the rescue system. That one has the old key, too.
+
+meshi can only name the servers that it knows to be there. A key that
+somebody changes in a Secret with kubectl, or in a secret manager, is not
+refused: the hosts say so after the next look.
 
 ### What an acquisition runs
 
@@ -1682,14 +1950,18 @@ yours in `status.ssh`.
 [Acquisition](#acquisition) is opt-in there: the default for new
 accounts is for those added in the UI or through the API only. Without
 `spec.acquisition` the hosts are `Available` once their details were
-read.
+read. The UI asks once whether the account's servers are to [wait in the
+rescue system](#servers-that-wait-in-the-rescue-system); write
+`acquisition: {rescue: {required: false}}` into the account, or `true` with
+`enabled: true`, and nobody is asked.
 
 - Rotation is a change in the secret manager. The operator updates the
   Secret, and meshi uses it from the next sync on.
 - An account that git manages is changed in git. Changes made in the UI
   or the API (pause, description, sync interval, host labels) to fields
   that git sets are undone by your GitOps tool when it next applies the
-  account, and so is turning acquisition on or off there. Sync now only
+  account, and so is turning acquisition on or off there, or having the
+  servers wait in the rescue system. Sync now only
   sets an annotation that git does not hold. **New key…** answers `409`
   for a key Secret of your own named `<name>-ssh` (as `robot-main-ssh`
   above); for any other name it points `sshKeyRef` at `<name>-ssh`, and

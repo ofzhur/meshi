@@ -17,12 +17,15 @@ const (
 	// WaitingReady: the rescue system that the server was left in let meshi
 	// in when it was last asked.
 	WaitingReady WaitingState = "Ready"
-	// WaitingNoAnswer: the server waited there, and answers nothing now. It
-	// may be switched off, or out of meshi's reach; meshi asks on.
+	// WaitingNoAnswer: the server waited there, and answers nothing now, or
+	// meshi has not asked it since its host was archived or Missing. It may be
+	// switched off, or out of meshi's reach; meshi asks on.
 	WaitingNoAnswer WaitingState = "NoAnswer"
 	// WaitingNotThere: the server left the rescue system, or is not ready
 	// there. Runs says whether a rescue system may run there all the same, and
-	// Message what is known of it. Only a person ends this state.
+	// Message what is known of it. Only a person ends this state, but where
+	// nothing except the account's key is missing: that key ends it once the
+	// account has it again.
 	WaitingNotThere WaitingState = "NotThere"
 )
 
@@ -65,8 +68,9 @@ const MaxOwnKeys = 8
 // how meshi knows that system again.
 type HostWaiting struct {
 	// State is Ready (it waits there and let meshi in when it was last
-	// asked), NoAnswer (it waited there and answers nothing now) or NotThere
-	// (it left it, or is not ready there: message says what is known). The CRD
+	// asked), NoAnswer (it waited there and answers nothing now, or was not
+	// asked since its host was archived or Missing) or NotThere (it left it, or
+	// is not ready there: message says what is known). The CRD
 	// checks its form, not a list, so that a later release may add one.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=32
@@ -128,7 +132,13 @@ type HostWaiting struct {
 	// the server was left in without being made ready there has none.
 	// +optional
 	ReadyAt *metav1.Time `json:"readyAt,omitempty"`
-
+	// ReadyFrom is since when meshi has found it ready there again and again,
+	// never more than 30 days apart: the start of the move, or the look, that
+	// found it so first. A decision about the server's disks that held then
+	// holds until 30 days after readyAt; one that had run out by then does not
+	// come back.
+	// +optional
+	ReadyFrom *metav1.Time `json:"readyFrom,omitempty"`
 	// OwnKeys are the SHA256 fingerprints of the host keys of the system on
 	// the server's disks, read without a login right before that was shut down
 	// for the move. A server that shows one of them again runs that system. A
@@ -154,6 +164,17 @@ type HostWaiting struct {
 	// still speak of the system on its disks.
 	// +optional
 	WentOff bool `json:"wentOff,omitempty"`
+}
+
+// SeenReady writes that the server was found ready in the rescue system at at,
+// and that nothing says of its own system that it ran since from: the start of
+// the move that brought it there, or at for a look. before is what was said of
+// the server until then, nil for nothing.
+func (w *HostWaiting) SeenReady(before *HostWaiting, from, at metav1.Time) {
+	w.ReadyAt, w.ReadyFrom = at.DeepCopy(), from.DeepCopy()
+	if before != nil && before.ReadyAt != nil && before.ReadyFrom != nil && from.Sub(before.ReadyAt.Time) < DecisionLife {
+		w.ReadyFrom = before.ReadyFrom.DeepCopy()
+	}
 }
 
 // WaitsInRescue says whether a server waits in the ISP's rescue system as

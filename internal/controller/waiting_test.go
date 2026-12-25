@@ -308,15 +308,16 @@ func TestWaitingLoopFinds(t *testing.T) {
 				t.Errorf("events %q, want %q", said, want)
 			}
 			if tc.state == v1alpha1.WaitingNotThere {
-				// that is final: a person has it looked at again, or nobody
+				// that is final: a person has it looked at again, or nobody, unless
+				// nothing but the account's key is missing (TestKeyComesBack)
 				dials := d.counted(nil)
 				l = d.loop()
 				for range 30 {
 					l.due(t)
 					d.clock.Add(waitingAgain)
 				}
-				if dials.Load() != 0 {
-					t.Errorf("%d connections to a server that waits no more", dials.Load())
+				if (dials.Load() != 0) != lacksKey(w) {
+					t.Errorf("%d connections to a server that is not ready any more", dials.Load())
 				}
 			}
 			if events := d.audit.Events(); len(events) != 0 {
@@ -840,14 +841,16 @@ func TestWaitingLoopOfMany(t *testing.T) {
 	}
 }
 
-// listOfHosts answers a list of the hosts.
+// listOfHosts answers a list of the hosts, and that there are no accounts.
 type listOfHosts struct {
 	client.Client
 	items *[]v1alpha1.MeshiHost
 }
 
 func (l listOfHosts) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
-	list.(*v1alpha1.MeshiHostList).Items = slices.Clone(*l.items)
+	if hosts, ok := list.(*v1alpha1.MeshiHostList); ok {
+		hosts.Items = slices.Clone(*l.items)
+	}
 	return nil
 }
 

@@ -74,7 +74,8 @@ func (r *HostReconciler) startSteps(ctx context.Context, h *v1alpha1.MeshiHost, 
 	var change phaseChange
 	began := false
 	var refused error
-	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+	phases := phasesOf(r.Client, h)
+	err := patchStatus(ctx, phases.with(r.patcher()), h, func(h *v1alpha1.MeshiHost) {
 		began, refused = false, nil
 		if h.Annotations[v1alpha1.AnnotationOperation] != value || isArchived(h) || v1alpha1.StepsActive(h) {
 			return
@@ -88,7 +89,7 @@ func (r *HostReconciler) startSteps(ctx context.Context, h *v1alpha1.MeshiHost, 
 		op := operationStatus(opReq, v1alpha1.OperationRunning, "", &started, nil)
 		op.Step = info.Steps[0].Name
 		h.Status.LastOperation = op
-		change = setPhase(h, started.Time)
+		change = phases.setPhase(h, started.Time)
 		h.Status.ObservedGeneration = h.Generation
 		began = true
 	})
@@ -163,12 +164,16 @@ func (r *HostReconciler) keepPhase(ctx context.Context, h *v1alpha1.MeshiHost) e
 			return err
 		}
 	}
-	if v1alpha1.ComputePhase(h) == h.Status.Phase && h.Status.ObservedGeneration == h.Generation {
+	phases := phasesOf(r.Client, h)
+	if err := phases.read(ctx); err != nil {
+		return err
+	}
+	if v1alpha1.ComputePhase(h) == h.Status.Phase && h.Status.ObservedGeneration == h.Generation && phases.inLine(h) {
 		return nil
 	}
 	var change phaseChange
-	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
-		change = setPhase(h, r.now())
+	err := patchStatus(ctx, phases.with(r.patcher()), h, func(h *v1alpha1.MeshiHost) {
+		change = phases.setPhase(h, r.now())
 		h.Status.ObservedGeneration = h.Generation
 	})
 	if err != nil {
@@ -220,7 +225,11 @@ func (r *HostReconciler) runForwardStep(ctx context.Context, h *v1alpha1.MeshiHo
 		return end(v1alpha1.CleanupInterrupted, "interrupted: meshi stopped during %s of %s, after it may have reached the ISP", step, action)
 	}
 	if op.StartedAt != nil && !r.now().Before(op.StartedAt.Add(info.Deadline)) {
-		return end(v1alpha1.CleanupTimedOut, "%s did not finish within %s", action, info.Deadline)
+		text := fmt.Sprintf("%s did not finish within %s", action, info.Deadline)
+		if op.StepStartedAt == nil && op.Progress == rateLimitText(op) {
+			text += ": the ISP takes no more requests for now, for its rate limit"
+		}
+		return end(v1alpha1.CleanupTimedOut, "%s", text)
 	}
 
 	s := &stepRun{r: r, host: h, account: acct, id: op.ID, action: action, step: step, resumed: resumed}
@@ -334,14 +343,18 @@ func (r *HostReconciler) endForward(ctx context.Context, h *v1alpha1.MeshiHost, 
 		}}, "done")
 	}
 	begun := false
-	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+	var change phaseChange
+	phases := phasesOf(r.Client, h)
+	err := patchStatus(ctx, phases.with(r.patcher()), h, func(h *v1alpha1.MeshiHost) {
 		begun = false
 		op := h.Status.LastOperation
+		change = phaseChange{}
 		if !sameStep(op, id, step, false) {
 			return
 		}
 		op.Cleanup = &v1alpha1.OperationCleanup{Reason: reason, Message: msg, Steps: slices.Clone(steps), StartedAt: now.DeepCopy()}
 		op.Step, op.StepStartedAt, op.Progress = steps[0], nil, ""
+		change = phases.setPhase(h, now.Time)
 		begun = true
 	})
 	if err != nil {
@@ -350,6 +363,7 @@ func (r *HostReconciler) endForward(ctx context.Context, h *v1alpha1.MeshiHost, 
 		}
 		return ctrl.Result{}, err
 	}
+	recordPhaseEvent(r.Recorder, h, change)
 	if begun {
 		logf.FromContext(ctx).Info("the operation's forward steps ended; it cleans up", "reason", reason, "message", msg, "cleanup", steps)
 	}
@@ -462,7 +476,7 @@ func (r *HostReconciler) runCleanupStep(ctx context.Context, h *v1alpha1.MeshiHo
 		return r.stepRateLimited(ctx, s)
 	case out.err != nil:
 		// tried again after a while, until CleanupTimeout or StartTimeout
-		retry := CleanupRetry
+		retry := max(CleanupRetry, out.after)
 		if cl.StartedAt != nil && !r.now().Before(cl.StartedAt.Add(CleanupTimeout)) {
 			retry = RateLimitDelay // for hours, perhaps: the account has other servers to ask for
 		}
@@ -518,9 +532,11 @@ func (r *HostReconciler) stepEnd(ctx context.Context, s *stepRun, out stepOutcom
 		return false, &checkpointError{step: s.step}
 	}
 	wrote := false
+	var change phaseChange
 	var waited *v1alpha1.HostWaiting
-	err := patchStatus(ctx, r.patcher(), s.host, func(h *v1alpha1.MeshiHost) {
-		wrote, waited = false, h.Status.Waiting.DeepCopy()
+	phases := phasesOf(r.Client, s.host)
+	err := patchStatus(ctx, phases.with(r.patcher()), s.host, func(h *v1alpha1.MeshiHost) {
+		wrote, change, waited = false, phaseChange{}, h.Status.Waiting.DeepCopy()
 		op := h.Status.LastOperation
 		if !sameStep(op, s.id, s.step, s.cleaning) {
 			return
@@ -537,12 +553,14 @@ func (r *HostReconciler) stepEnd(ctx context.Context, s *stepRun, out stepOutcom
 		if mutate != nil {
 			mutate(h, op)
 		}
+		change = phases.setPhase(h, r.now())
 		wrote = true
 	})
 	if apierrors.IsNotFound(err) {
 		return false, nil
 	}
 	if err == nil {
+		recordPhaseEvent(r.Recorder, s.host, change)
 		r.tellWaiting(s.host, waited)
 	}
 	return wrote, err
@@ -582,14 +600,9 @@ func (r *HostReconciler) stepAgain(ctx context.Context, s *stepRun, out stepOutc
 // stepRateLimited records a step the provider refused for its rate
 // limit: nothing happened, so stepStartedAt goes and the step runs again
 // after RateLimitDelay. The operation stays Running, its startedAt and
-// deadline as they were. A person who sees a server that is off reads why.
+// deadline as they were.
 func (r *HostReconciler) stepRateLimited(ctx context.Context, s *stepRun) (ctrl.Result, error) {
-	msg := fmt.Sprintf("%s hit the provider's rate limit; it runs again in %s", s.step, RateLimitDelay)
-	if owes := stepsTable[s.action].owes; owes != nil {
-		if _, off := owes(s.op()); off {
-			msg = "it is off: the ISP takes no requests now; meshi starts it as soon as it does"
-		}
-	}
+	msg := rateLimitText(s.op())
 	wrote, err := r.stepEnd(ctx, s, stepOutcome{progress: msg}, func(_ *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus) {
 		op.StepStartedAt = nil
 	})
@@ -600,6 +613,17 @@ func (r *HostReconciler) stepRateLimited(ctx context.Context, s *stepRun) (ctrl.
 		r.event(s.host, nil, corev1.EventTypeNormal, EventOperationWaiting, s.action, "%s waits: %s", s.action, msg)
 	}
 	return ctrl.Result{RequeueAfter: RateLimitDelay}, nil
+}
+
+// rateLimitText is the progress of an operation whose step the provider refused
+// for its rate limit. A person who sees a server that is off reads why.
+func rateLimitText(op *v1alpha1.OperationStatus) string {
+	if owes := stepsTable[op.Action].owes; owes != nil {
+		if _, off := owes(op); off {
+			return "it is off: the ISP takes no requests now; meshi starts it as soon as it does"
+		}
+	}
+	return fmt.Sprintf("%s hit the provider's rate limit; it runs again in %s", op.Step, RateLimitDelay)
 }
 
 // stepEndFailed handles a step's end that could not be written: a
@@ -703,7 +727,8 @@ func (r *HostReconciler) finishSteps(ctx context.Context, h *v1alpha1.MeshiHost,
 		// the write changes h also where the API server refuses it
 		p, before = strictly(p), h.DeepCopy()
 	}
-	err := patchStatus(ctx, p, h, func(h *v1alpha1.MeshiHost) {
+	phases := phasesOf(r.Client, h)
+	err := patchStatus(ctx, phases.with(p), h, func(h *v1alpha1.MeshiHost) {
 		ended, recorded, waited = nil, false, h.Status.Waiting.DeepCopy()
 		if !sameStep(h.Status.LastOperation, id, step, cleaning) {
 			return
@@ -731,7 +756,7 @@ func (r *HostReconciler) finishSteps(ctx context.Context, h *v1alpha1.MeshiHost,
 		}
 		seedHistory(h)
 		recorded = recordOperation(h, requestOf(op), state, msg, now.Time)
-		change = setPhase(h, now.Time)
+		change = phases.setPhase(h, now.Time)
 		h.Status.ObservedGeneration = h.Generation
 		ended = op.DeepCopy()
 	})
@@ -768,18 +793,15 @@ func (r *HostReconciler) finishSteps(ctx context.Context, h *v1alpha1.MeshiHost,
 			return ctrl.Result{}, err
 		}
 	}
-	switch rid := requestID(value); {
-	case rid == id:
+	if requestID(value) == id {
 		return ctrl.Result{}, removeOperation(ctx, r.Client, h, value)
-	case rid != "":
-		// the request that waited for this operation runs now
-		return ctrl.Result{RequeueAfter: stepRequeue}, nil
-	case isArchived(h):
-		// a cancelled operation has no request whose removal would start
-		// the look that takes the host's login and its account's ownership
-		return ctrl.Result{RequeueAfter: stepRequeue}, nil
 	}
-	return ctrl.Result{}, nil
+	// Another request that waited for this operation runs now. A cancelled
+	// operation has none any more whose removal would start the next look: that
+	// judges what was decided about the disks, which may have run out or changed
+	// meanwhile, and says when to look again, and it takes the login and the
+	// account's ownership of a host that was archived.
+	return ctrl.Result{RequeueAfter: stepRequeue}, nil
 }
 
 // requestOf is the request an operation's record keeps.

@@ -330,9 +330,11 @@ func (s *stepRun) recordWith(ctx context.Context, checkpoint, progress string, a
 	// what the cleanup undoes is read from the record the API server has.
 	written := fresh.DeepCopy()
 	var waited *v1alpha1.HostWaiting
-	err = patchStatus(ctx, r.patcher(), written, func(h *v1alpha1.MeshiHost) {
+	var change phaseChange
+	phases := phasesOf(r.Client, written)
+	err = patchStatus(ctx, phases.with(r.patcher()), written, func(h *v1alpha1.MeshiHost) {
 		op := h.Status.LastOperation
-		waited = h.Status.Waiting.DeepCopy()
+		waited, change = h.Status.Waiting.DeepCopy(), phaseChange{}
 		gaveUp, refused = !s.same(h), nil
 		if gaveUp {
 			return
@@ -355,6 +357,7 @@ func (s *stepRun) recordWith(ctx context.Context, checkpoint, progress string, a
 		if also != nil {
 			also(h)
 		}
+		change = phases.setPhase(h, now.Time)
 	})
 	switch {
 	case apierrors.IsNotFound(err):
@@ -363,6 +366,7 @@ func (s *stepRun) recordWith(ctx context.Context, checkpoint, progress string, a
 		return fmt.Errorf("recording the start of %s: %w", s.step, err)
 	}
 	s.host = written
+	recordPhaseEvent(r.Recorder, written, change)
 	r.tellWaiting(written, waited)
 	if gaveUp {
 		return errGaveUp
@@ -428,7 +432,9 @@ type stepOutcome struct {
 	// change (outcome.mutate); for a cleanup step, the step is done.
 	done *outcome
 	// after looks again after this long: the step waits for something
-	// outside meshi and runs again then (resumed).
+	// outside meshi and runs again then (resumed). Beside err, it is how long
+	// after it failed a cleanup step runs again, where that is longer than
+	// CleanupRetry.
 	after time.Duration
 	// err is why the step failed.
 	err error

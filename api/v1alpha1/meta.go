@@ -255,12 +255,26 @@ func sanitize(s string) string {
 // says), Missing when the last listing did not have it, then Claimed,
 // Held (spec.hold), Maintenance, Pending until its details were read
 // once, Pending while acquisition keeps it (its Acquired condition is
-// there and False), Pending while it waits for a decision about its disks
-// (status.disks.gate is set and its DisksFree condition is not True), else
-// Available. A host without the Acquired condition is one no sync has seen
-// since meshi has acquisitions: it keeps the phase it had. A host without
-// the gate keeps its phase whatever is on its disks.
+// there and False), Pending while something else keeps it, else Available.
+// A host without the Acquired condition is one no sync has seen since meshi
+// has acquisitions: it keeps the phase it had.
+//
+// What else keeps it depends on its InRescue condition, which the hosts have
+// whose account wants them to wait in the ISP's rescue system. Without it, a
+// host is Pending while it waits for a decision about its disks
+// (status.disks.gate is set and its DisksFree condition is not True); without
+// the gate it keeps its phase whatever is on its disks. With it, a host is
+// Pending while the condition is not True, and while nobody decided about
+// disks that are not blank (installableFrom).
 func ComputePhase(h *MeshiHost) HostPhase {
+	return phaseWith(h, InRescueCondition(h))
+}
+
+// PhaseWithoutRescue is the phase that a host would have if its account did
+// not ask that its server waits in the rescue system.
+func PhaseWithoutRescue(h *MeshiHost) HostPhase { return phaseWith(h, nil) }
+
+func phaseWith(h *MeshiHost, inRescue *metav1.Condition) HostPhase {
 	if h.Spec.Archive != nil {
 		return HostArchived
 	}
@@ -274,7 +288,9 @@ func ComputePhase(h *MeshiHost) HostPhase {
 		return HostHeld
 	case h.Spec.Maintenance:
 		return HostMaintenance
-	case h.Status.DetailsUpdated == nil, AwaitsAcquisition(h), DisksGated(h):
+	case h.Status.DetailsUpdated == nil, AwaitsAcquisition(h):
+		return HostPending
+	case inRescue != nil && !installableFrom(h, inRescue), inRescue == nil && DisksGated(h):
 		return HostPending
 	}
 	return HostAvailable

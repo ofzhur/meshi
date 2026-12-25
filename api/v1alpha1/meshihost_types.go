@@ -19,11 +19,14 @@ import (
 type HostPhase string
 
 const (
-	// HostPending: listed by its account, its details not read yet, or
-	// waiting for its acquisition (the Acquired condition is False).
+	// HostPending: listed by its account, its details not read yet,
+	// waiting for its acquisition (the Acquired condition is False) or for
+	// a decision about its disks, or not in the ISP's rescue system where
+	// its account requires that (the InRescue condition is not True).
 	HostPending HostPhase = "Pending"
 	// HostAvailable: listed, described, acquired where its account asks
-	// for it, free to be provisioned.
+	// for it, free to be provisioned; where its account requires the rescue
+	// system, its server waits there.
 	HostAvailable HostPhase = "Available"
 	// HostMaintenance: taken out of provisioning by an operator.
 	HostMaintenance HostPhase = "Maintenance"
@@ -721,6 +724,11 @@ type HistoryEntry struct {
 	// +kubebuilder:validation:MaxLength=1024
 	// +optional
 	Message string `json:"message,omitempty"`
+	// StartedAt is when the operation began (Operation entries); absent for
+	// one that never did, as it was withdrawn or refused before, and in the
+	// entries of releases that did not write it.
+	// +optional
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
 }
 
 // InspectionStatus is the state of the SSH inspection of a host.
@@ -885,6 +893,7 @@ type MeshiHostStatus struct {
 // +kubebuilder:printcolumn:name="Power",type=string,JSONPath=`.status.power`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Type",type=string,JSONPath=`.status.provider.type`,priority=1
+// +kubebuilder:printcolumn:name="Rescue",type=string,JSONPath=`.status.waiting.state`,priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 type MeshiHost struct {
 	metav1.TypeMeta   `json:",inline"`

@@ -7,7 +7,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -38,14 +37,7 @@ import (
 func (d *rescueHost) firewalled() *atomic.Bool {
 	d.t.Helper()
 	var open atomic.Bool
-	d.through(func(way dialer) dialer {
-		return func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if !open.Load() && d.srv.System() == installtest.SystemRunning {
-				return nil, dialError(network, syscall.EHOSTUNREACH)
-			}
-			return way(ctx, network, addr)
-		}
-	})
+	d.hides(func() bool { return !open.Load() && d.srv.System() == installtest.SystemRunning }, syscall.EHOSTUNREACH)
 	return &open
 }
 
@@ -977,14 +969,7 @@ func TestShutDownInstalledUnseen(t *testing.T) {
 			d.setStatus(blank)
 			var hidden atomic.Bool
 			hidden.Store(fails)
-			d.through(func(way dialer) dialer {
-				return func(ctx context.Context, network, addr string) (net.Conn, error) {
-					if hidden.Load() && d.srv.System() == installtest.SystemInstalled {
-						return nil, dialError(network, syscall.EHOSTUNREACH)
-					}
-					return way(ctx, network, addr)
-				}
-			})
+			d.hides(func() bool { return hidden.Load() && d.srv.System() == installtest.SystemInstalled }, syscall.EHOSTUNREACH)
 			d.install(nil)
 			if !fails {
 				d.run(v1alpha1.StepLookAfter)

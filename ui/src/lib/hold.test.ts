@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest';
-import { hold, hosts, rescue } from '../test/fixtures';
+import { hold, hosts, looked, rescue } from '../test/fixtures';
 import { afterRelease, checkHoldNote, heldRefusal, heldText, holdDay, holderText, holdLine, releasedHold } from './hold';
 
 const NOW = Date.parse('2026-12-20T09:00:00Z');
@@ -82,6 +82,25 @@ describe('the phase after a release', () => {
     }
     expect(afterRelease({ ...host, phase: 'Missing', maintenance: true }).phase).toBe('Missing');
     expect(afterRelease({ ...host, removedAt: '2026-12-18T09:00:00Z' }).phase).toBe('Missing');
+  });
+
+  it('is Available in an account that requires the rescue system only where the server waits there, its disks free', () => {
+    const wants = { conditions: [{ type: 'InRescue', status: 'False' as const, reason: 'NotThere', message: '', lastTransitionTime: null }] };
+    const empty = { ...host, ...wants, disks: looked('empty').summary };
+    expect(afterRelease({ ...empty, rescue: rescue() })).toEqual({ phase: 'Available', why: '' });
+    expect(afterRelease({ ...empty, rescue: rescue({ state: 'NotThere' }) })).toEqual({ phase: 'Pending', why: 'its server does not wait in the rescue system' });
+    expect(afterRelease(empty).why).toBe('its server does not wait in the rescue system');
+    expect(afterRelease({ ...empty, rescue: rescue({ state: 'Moving' }) }).why).toBe('its server is on its way to the rescue system');
+    expect(afterRelease({ ...empty, rescue: rescue({ state: 'NoAnswer' }) }).why).toBe('its server does not answer in the rescue system');
+    // The release takes a decision back, unless it frees the disks.
+    const data = { ...empty, disks: looked('data').summary, rescue: rescue() };
+    expect(afterRelease(data)).toEqual({ phase: 'Pending', why: 'somebody is to decide what happens to its disks' });
+    expect(afterRelease(data, true)).toEqual({ phase: 'Available', why: '' });
+    // Nobody looked at them, and freeing says nothing of where the server is.
+    expect(afterRelease({ ...empty, disks: null, rescue: rescue() }).phase).toBe('Pending');
+    expect(afterRelease({ ...data, rescue: rescue({ state: 'NotThere' }) }, true).phase).toBe('Pending');
+    // The rule of the other accounts asks for none of that.
+    expect(afterRelease({ ...data, conditions: [], rescue: null })).toEqual({ phase: 'Available', why: '' });
   });
 });
 

@@ -122,7 +122,7 @@ of their own](#servers-with-a-login-of-their-own)), `takeover-demo`
 (whose servers [were there before](#servers-that-were-there-before)) and
 `rescue-demo` (whose servers [start a rescue
 system](#servers-that-start-a-rescue-system)),
-syncing every minute, gives `cloud-demo` and `rescue-demo` a key that
+syncing every minute (`rescue-demo` every hour), gives `cloud-demo` and `rescue-demo` a key that
 their first sync
 [registers at their fakes](accounts.md#the-key-at-the-isp), leaves
 one server of `robot-demo` alone once it is listed (`nbg-backup-01`, so
@@ -263,6 +263,16 @@ and on, and which starts the rescue system where that is armed:
   there](hosts.md#an-install-on-a-server-that-waits). The machine answers as
   ump's installer does, and has the new system on its disks afterwards. The
   host is held then, as after every install.
+- **What `Available` is to mean** is open for this account alone, so the UI
+  asks: on the hosts page and on the account's card. **Have them wait in the
+  rescue system…** leads to the box; saved, the host is `Pending` until you
+  choose **Make ready for an install…** and decide about its disks ([servers
+  that wait in the rescue
+  system](accounts.md#servers-that-wait-in-the-rescue-system)). Turn the box
+  off, or start the dev server again, to begin anew.
+- **The account syncs every hour**, the others every minute: meshi counts
+  the syncs as requests to Robot, and a minute would leave [one move an
+  hour](accounts.md#how-many-moves-an-hour). **Sync now** does not wait.
 
 The account's key is new in each run, and the servers are as before when you
 start the dev server again.
@@ -412,12 +422,12 @@ $ cd ui && npm run dev
   in `ui/test-results/servers/`. [UI development](../ui/README.md#end-to-end-tests)
   has the details.
 - **Helm** (`make chart-check`): `helm lint`, `helm template` with each
-  value set in `charts/meshi/ci/` piped to kubeconform (`-strict`,
-  Kubernetes' schemas, and `MeshiAccount` against its CRD's schema made
-  by `hack/crdschema`), what each set must render, values the chart
-  must refuse, and the chart's CRDs equal to `config/crd/bases`. A new
-  value gets a line in a `ci/` set and, with `make chart-docs`, a row in
-  the chart's README.
+  value set in `charts/meshi/ci/` given to kubeconform
+  (`hack/kubeconform.sh`: `-strict`, Kubernetes' schemas, and
+  `MeshiAccount` against its CRD's schema made by `hack/crdschema`), what
+  each set must render, values the chart must refuse, and the chart's CRDs
+  equal to `config/crd/bases`. A new value gets a line in a `ci/` set and,
+  with `make chart-docs`, a row in the chart's README.
 - **kind** (`make kind-test`, `hack/kind-test.sh`): the image installed
   with the chart into a kind cluster (Kubernetes 1.34 by default,
   `KIND_NODE_IMAGE`), `helm test`, the API with and without the admin
@@ -510,15 +520,17 @@ causes, which the answers to requests leave out.
 
 `TestWaitingWalks` (`internal/controller`) takes servers that [waited in the
 rescue system](hosts.md#a-server-that-waits-in-the-rescue-system) through
-random events, and compares after each what the server runs, and how its own
-system ended, with what the host and the operation's message say. Among them
-are systems that ignore the request to shut down, or are slow to: none may be
-cut off unless a person allowed that, or its disks were empty. In half of the
-walks somebody also resets the server, cuts its power or starts it at the
-provider while an operation runs. Each walk is made from a seed. A usual run
-takes a few fixed ones; `MESHI_TEST_WALKS=300` takes the seeds 1 to 300, some
-20 minutes with the race detector. A failure lists the events, and the command
-that walks them again.
+random events, with an install at the end, and compares after each what the
+server runs, and how its own system ended, with what the host and the
+operation's message say. Among them are systems that ignore the request to shut
+down, or are slow to: none may be cut off unless a person allowed that, or its
+disks were empty. Meanwhile somebody turns the account's setting on and off that
+its servers wait there, and the host's phase and its condition `InRescue` have to
+follow. In half of the walks somebody also resets the server, cuts its power or
+starts it at the provider while an operation runs. Each walk is made from a seed.
+A usual run takes a few fixed ones; `MESHI_TEST_WALKS=300` takes the seeds 1 to
+300, some 20 minutes with the race detector. A failure lists the events, and the
+command that walks them again.
 
 A test that needs a store starts a `testenv.Environment`
 (`internal/testenv`), not envtest itself. What differs between the
@@ -613,14 +625,14 @@ by side:
 | Job | What |
 |---|---|
 | Check | gofmt, `go vet`, the generated files (`make generate` must change nothing: run it after you change the types or their markers, and commit what it writes), `TestChartValueSets`, which needs helm, the UI (`npm ci`, lint, type-check, tests, build), `make build`, and the chart with Helm 4 (`make chart-check`, the chart's README up to date, `make release-manifests` validated with kubeconform) |
-| Go tests (envtest) | `make test-envtest`: all Go tests, with Helm 4 for `TestChartValueSets`; in five parts, "Go test part 1 of 5 (envtest)" and so on |
-| Go tests (sqlite) | `make test-sqlite`: those that need a store, on SQLite; in five parts as well |
-| Go tests (postgres) | `make test-postgres`: the same on PostgreSQL 19, the newest version that the store is for; in seven parts |
+| Go tests (envtest) | `make test-envtest`: all Go tests, with Helm 4 for `TestChartValueSets`; in eight parts, "Go test part 1 of 8 (envtest)" and so on |
+| Go tests (sqlite) | `make test-sqlite`: those that need a store, on SQLite; in eight parts as well |
+| Go tests (postgres) | `make test-postgres`: the same on PostgreSQL 19, the newest version that the store is for; in eight parts as well |
 | Go tests of the store (PostgreSQL 15) | `make test-postgres-store` on the oldest version |
 | Packages | the deb and rpm packages, built, and tested on Debian 13 with the service |
 
 In Check each group of checks runs even when an earlier one failed, so
-one run reports every failure. The Go tests take longest, up to nine
+one run reports every failure. The Go tests take longest, some ten
 minutes for a part. The workflow does not run:
 
 - for a draft pull request; it runs once the draft is marked ready, so

@@ -50,7 +50,11 @@ var takesNoSSH = map[string]func(*rescueHost){
 		d.through(func(way dialer) dialer {
 			return func(ctx context.Context, network, addr string) (net.Conn, error) {
 				if srv.System() != installtest.SystemRunning {
-					return way(ctx, network, addr)
+					conn, err := way(ctx, network, addr)
+					if err != nil || srv.System() != installtest.SystemRunning {
+						return conn, err
+					}
+					_ = conn.Close() // it started since the question
 				}
 				here, there := net.Pipe()
 				go func() {

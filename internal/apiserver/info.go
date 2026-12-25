@@ -361,6 +361,16 @@ type HostCounts struct {
 	// WaitDecision counts the hosts that wait for a decision about their
 	// disks (the filter disks=decide), neither archived nor Missing.
 	WaitDecision int `json:"waitDecision"`
+	// ByRescue counts the hosts by where their servers are, seen from the
+	// provider's rescue system (the filter rescue), neither archived nor
+	// Missing: Ready, Moving, NoAnswer and NotThere. A host whose server
+	// nobody moved there, or asked to move, counts only where its account
+	// requires that.
+	ByRescue map[string]int `json:"byRescue"`
+	// AvailableReady counts the Available hosts whose servers wait in the
+	// provider's rescue system, ready for an install; the other Available ones
+	// run their own systems, or are off.
+	AvailableReady int `json:"availableReady"`
 	// Unpriced counts the hosts that count in the monthly cost (those
 	// that are neither archived nor Missing) but have no price: neither
 	// one set by hand nor the provider's. Robot states none.
@@ -431,7 +441,7 @@ func summarize(hosts []v1alpha1.MeshiHost, accounts []v1alpha1.MeshiAccount) Sum
 	sum := Summary{
 		Hosts: HostCounts{
 			ByPhase: map[string]int{}, ByProvider: map[string]int{}, ByLocation: map[string]int{}, ByPower: map[string]int{},
-			ByAcquisition: map[string]int{},
+			ByAcquisition: map[string]int{}, ByRescue: rescueCounts(),
 		},
 		MonthlyCost: []Cost{},
 	}
@@ -480,6 +490,12 @@ func summarize(hosts []v1alpha1.MeshiHost, accounts []v1alpha1.MeshiAccount) Sum
 		}
 		if v1alpha1.WaitsForDecision(h) {
 			sum.Hosts.WaitDecision++
+		}
+		if state, ok := v1alpha1.CountedRescueState(h); ok {
+			sum.Hosts.ByRescue[state]++
+			if state == v1alpha1.InRescueReady && dto.Phase == string(v1alpha1.HostAvailable) {
+				sum.Hosts.AvailableReady++
+			}
 		}
 		if hw := dto.Hardware; hw != nil {
 			sum.Capacity.Cores += int64(hw.CPU.Cores)

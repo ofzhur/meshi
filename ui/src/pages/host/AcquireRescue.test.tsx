@@ -6,8 +6,8 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import type { Account, HostDetail, Permission, Session } from '../../api/types';
-import { newHostKeyLabel, newHostKeyPath, rescueProblem } from '../../lib/rescue';
-import { acquisitionRecord, fakeSSH, rescue } from '../../test/fixtures';
+import { FIRST_HOST_KEY_LABEL, newHostKeyPath, rescueProblem } from '../../lib/rescue';
+import { acquisitionRecord, acquisitionSetting, fakeSSH, rescue } from '../../test/fixtures';
 import { createMockState, mutations, takeUpOperation, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { renderApp } from '../../test/render';
 
@@ -76,19 +76,20 @@ describe('why a host cannot be acquired through the rescue system', () => {
     { name: 'no power', host: { accountCapabilities: ['inventory', 'rescue'] }, account: robot, want: /no rescue system meshi can start/ },
     { name: 'no SSH settings', account: { ...robot, inspection: null }, want: /no SSH key/ },
     { name: 'a password only', account: noKey, want: /no SSH key/ },
-    { name: 'Hetzner Cloud', account: cloud, want: /: turn on "Trust a rescue system's first host key" in the account's SSH settings$/ },
+    { name: 'Hetzner Cloud', account: cloud, want: /: turn on "Trust a rescue system's first host key" in the account's settings$/ },
     {
       name: 'Hetzner Cloud, for an operator',
       account: cloud,
       canWriteAccount: false,
-      want: /: an admin can turn on "Trust a rescue system's first host key" in the account's SSH settings$/,
+      want: /: an admin can turn on "Trust a rescue system's first host key" in the account's settings$/,
     },
     {
-      name: 'Hetzner Cloud with a password as well: the checkbox has another name',
+      name: 'Hetzner Cloud with a password as well: the setting that lets that go nowhere',
       account: { ...cloud, inspection: { ...cloud.inspection!, passwordSet: true } },
-      want: /: turn on "Send the password to a new host key" in the account's SSH settings$/,
+      want: /: turn on "Trust a rescue system's first host key" in the account's settings$/,
     },
-    { name: 'Hetzner Cloud, allowed', account: { ...cloud, inspection: { ...cloud.inspection!, passwordToNewHostKey: true } }, want: null },
+    { name: 'Hetzner Cloud, allowed', account: { ...cloud, acquisition: acquisitionSetting({}, { trustFirstHostKey: true }) }, want: null },
+    { name: 'Hetzner Cloud, allowed by the older setting', account: { ...cloud, inspection: { ...cloud.inspection!, passwordToNewHostKey: true } }, want: null },
     { name: 'no IPv4 address', host: { ipv4: '' }, account: robot, want: /no IPv4 address/ },
   ];
   for (const c of cases) {
@@ -251,7 +252,7 @@ describe('acquire through rescue', () => {
     const item = screen.getByRole('menuitem', { name: ITEM });
     await waitFor(() => expect(item).toBeDisabled());
     expect(item).toHaveTextContent(
-      `Hetzner Cloud reports no host key for its rescue system: turn on "${newHostKeyLabel(false)}" in the account's SSH settings`,
+      `Hetzner Cloud reports no host key for its rescue system: turn on "${FIRST_HOST_KEY_LABEL}" in the account's settings`,
     );
   });
 
@@ -267,7 +268,7 @@ describe('acquire through rescue', () => {
       'Reset…',
       expect.stringMatching(/^Acquire through rescue….*turn on/),
       expect.stringMatching(/^Install OS….*turn on/),
-      "Open the account's SSH settings…",
+      "Open the account's settings…",
     ]);
     // The arrow keys go past the items that are off.
     await user.keyboard('{End}');
@@ -277,7 +278,7 @@ describe('acquire through rescue', () => {
     await user.keyboard('{ArrowDown}{Enter}');
     const dialog = await screen.findByRole('dialog', { name: 'Edit cloud-main' });
     expect(router.state.location.pathname + router.state.location.search).toBe(newHostKeyPath({ namespace: 'default', account: 'cloud-main' }));
-    expect(within(dialog).getByRole('checkbox', { name: newHostKeyLabel(false) })).toHaveFocus();
+    expect(within(dialog).getByRole('checkbox', { name: FIRST_HOST_KEY_LABEL })).toHaveFocus();
     expect(mutations(state)).toEqual([]);
   });
 
@@ -290,7 +291,7 @@ describe('acquire through rescue', () => {
     await openMenu(state, CLOUD, { overrides: [holding('hosts.operate', permission, 'accounts.write')] });
     await waitFor(() => expect(screen.getByRole('menuitem', { name: off })).toBeDisabled());
     expect(screen.getAllByRole('menuitem').filter((i) => /rescue…|Install OS…/.test(i.textContent ?? ''))).toHaveLength(1);
-    expect(screen.getByRole('menuitem', { name: /SSH settings…$/ })).toBeEnabled();
+    expect(screen.getByRole('menuitem', { name: /the account's settings…$/ })).toBeEnabled();
   });
 
   it('says who can turn it on, without a way there, to those who may not write the account', async () => {
@@ -299,8 +300,8 @@ describe('acquire through rescue', () => {
     await openMenu(state, CLOUD, { overrides: [holding('hosts.operate', 'hosts.update')] });
     const item = screen.getByRole('menuitem', { name: ITEM });
     await waitFor(() => expect(item).toBeDisabled());
-    expect(item).toHaveTextContent(`: an admin can turn on "${newHostKeyLabel(false)}" in the account's SSH settings`);
-    expect(screen.queryByRole('menuitem', { name: /SSH settings…$/ })).not.toBeInTheDocument();
+    expect(item).toHaveTextContent(`: an admin can turn on "${FIRST_HOST_KEY_LABEL}" in the account's settings`);
+    expect(screen.queryByRole('menuitem', { name: /the account's settings…$/ })).not.toBeInTheDocument();
   });
 
   it('does not lead to the account where something else is in the way first, or nothing is', async () => {
@@ -309,14 +310,14 @@ describe('acquire through rescue', () => {
     claim(hostOf(claimed, CLOUD));
     const first = await openMenu(claimed, CLOUD);
     expect(screen.getByRole('menuitem', { name: ITEM })).toHaveTextContent('Never on a claimed host');
-    expect(screen.queryByRole('menuitem', { name: /SSH settings…$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: /the account's settings…$/ })).not.toBeInTheDocument();
     first.unmount();
 
     const trusts = createMockState();
     cloudWithKey(trusts).inspection!.passwordToNewHostKey = true;
     await openMenu(trusts, CLOUD);
     expect(screen.getByRole('menuitem', { name: ITEM })).toBeEnabled();
-    expect(screen.queryByRole('menuitem', { name: /SSH settings…$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: /the account's settings…$/ })).not.toBeInTheDocument();
   });
 
   it('is not there without hosts.update, nor for a viewer', async () => {
@@ -330,13 +331,16 @@ describe('acquire through rescue', () => {
     expect(screen.queryByRole('button', { name: 'More actions' })).not.toBeInTheDocument();
   });
 
-  it('says why the menu is off while an operation runs', async () => {
+  it('says why the menu is off while the move waits, and while it runs', async () => {
     const state = createMockState();
-    const { user } = await openMenu(state);
+    const { user, queryClient } = await openMenu(state);
     await user.click(screen.getByRole('menuitem', { name: ITEM }));
     await user.type(within(screen.getByRole('dialog')).getByRole('textbox', { name: /to confirm/ }), `${ROBOT}{Enter}`);
     await waitFor(() => expect(screen.getByRole('button', { name: 'More actions' })).toBeDisabled());
-    expect(screen.getByRole('button', { name: 'More actions' })).toHaveAttribute('title', 'An operation is running on this host');
+    expect(screen.getByRole('button', { name: 'More actions' })).toHaveAttribute('title', 'A move to the rescue system waits for its turn: cancel it first');
+    takeUpOperation(state, 'default', ROBOT);
+    await queryClient.invalidateQueries();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'More actions' })).toHaveAttribute('title', 'An operation is running on this host'));
   });
 
   it('shows its step, and that the acquisition goes through the rescue system', async () => {

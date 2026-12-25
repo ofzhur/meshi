@@ -9,9 +9,10 @@ Its hosts are acquired only when it says so (acquisition), and its key is
 registered at the ISP only then (inspection.registerKey): the defaults for
 new accounts are the API's. passwordToNewHostKey and registerKey are written
 as the values have them, false too: helm changes no field that the chart
-leaves out, and the UI may have turned it on. paused is written only when it
-is true: an upgrade must not resume an account that somebody paused in the
-UI, as the operations that wait for that would start.
+leaves out, and the UI may have turned it on. acquisition.rescue is written
+the same way. paused is written only when it is true: an upgrade must not
+resume an account that somebody paused in the UI, as the operations that
+wait for that would start.
 Rendered only when the cluster serves the MeshiAccount API: Helm cannot
 create objects of a CRD it installs in the same release, so on a first
 install that brings the CRDs the accounts come with the next upgrade
@@ -74,6 +75,15 @@ spec:
   {{- with .acquisition }}
   acquisition:
     enabled: {{ .enabled }}
+    {{- with .rescue }}
+    rescue:
+      {{- if hasKey . "required" }}
+      required: {{ .required }}
+      {{- end }}
+      {{- if hasKey . "trustFirstHostKey" }}
+      trustFirstHostKey: {{ .trustFirstHostKey }}
+      {{- end }}
+    {{- end }}
   {{- end }}
 {{- end }}
 {{- end }}

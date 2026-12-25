@@ -27,12 +27,14 @@ import {
   labelsFromRows,
   MAX_ACCOUNT_NAME,
   newAddForm,
+  passwordGoesOut,
   startNamespace,
+  withKey,
   writableNamespaces,
   type AddForm,
 } from './accountForm';
-import { AcquisitionField } from './AcquisitionField';
 import { CredentialFields, InspectionFields, RadioRow } from './fields';
+import { RescueFields } from './RescueFields';
 
 /** The API's field names this form shows errors on. */
 const FORM_FIELDS = /^(name|namespace|description|credentials(\..+)?|existingSecret|syncInterval|hostLabels|inspection(\..+)?|acquisition(\..+)?)$/;
@@ -286,11 +288,14 @@ function AddAccountWizard({ onClose, namespace }: { onClose: () => void; namespa
           </section>
 
           <section aria-label="Acquisition" className="rounded-lg border border-border p-3">
-            <AcquisitionField
-              checked={form.acquisition}
+            <RescueFields
+              provider={form.type}
+              value={form.acquisition}
               onChange={(acquisition) => set({ acquisition })}
+              withKey={withKey(form.inspection)}
               hasSSH={form.inspection.enabled}
-              error={errors['acquisition.enabled'] ?? errors.acquisition}
+              passwordGoesOut={form.inspection.enabled && passwordGoesOut(form.inspection)}
+              errors={errors}
             />
           </section>
         </div>

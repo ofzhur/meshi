@@ -35,8 +35,15 @@ import (
 
 const (
 	// powerLook is how often, at most, a step that waits for a server to go
-	// down asks the provider for its power.
-	powerLook = 30 * time.Second
+	// down asks the provider for its power. Robot counts the requests
+	// (v1alpha1.MovesAnHour), and most servers are off soon: it is asked quickLooks
+	// times so after the request to shut down, and every slowLook since the request
+	// from then on (seldom). The limits below are multiples of slowLook, so that
+	// each has a look of its own.
+	powerLook  = 30 * time.Second
+	quickLooks = 6
+	startLooks = 3
+	slowLook   = 5 * time.Minute
 	// hardAfter is how long a system that may be cut off has to shut down, and
 	// shutLimit how long any other has before the operation ends.
 	hardAfter = 5 * time.Minute
@@ -112,8 +119,14 @@ type shutRecord struct {
 	Accepted  bool         `json:"accepted,omitempty"`
 	Answer    string       `json:"answer,omitempty"`
 	Again     bool         `json:"again,omitempty"`
-	// PowerAt is when the provider was last asked for the power.
+	// PowerAt is when the provider was last asked for the power, and Looks how often
+	// since PressedAt; a start that meshi asked for counts as startLooks of them, and
+	// that many are left once a server that was off is switched off again.
 	PowerAt *metav1.Time `json:"powerAt,omitempty"`
+	Looks   int          `json:"looks,omitempty"`
+	// Starts is how often the start into the rescue system was asked for again that
+	// the provider did not say it took, and that did not happen (toRescue).
+	Starts int `json:"starts,omitempty"`
 	// Down says that the provider said that the server is off, since the rescue
 	// system was armed. Restarted says that the server started then or before,
 	// and not by meshi: that start used the armed rescue system up.
@@ -687,7 +700,7 @@ func (t *rescueTrip) askDown(ctx context.Context, p *rescueProvider) stepOutcome
 	sh := t.rec.Shut
 	before := sh.PressedAt
 	sh.Again = before != nil
-	sh.PressedAt, sh.Accepted, sh.PowerAt = ptrTime(t.s.r.now()), false, nil
+	sh.PressedAt, sh.Accepted, sh.PowerAt, sh.Looks = ptrTime(t.s.r.now()), false, nil, 0
 	if err := t.save(ctx, "asking the server's system to shut down"); err != nil {
 		return stepFailed(err)
 	}
@@ -707,9 +720,49 @@ func (t *rescueTrip) askDown(ctx context.Context, p *rescueProvider) stepOutcome
 	return stepFailed(errors.Join(t.failed(fmt.Errorf("asking the server to shut down failed: %w", err)), t.save(ctx, "")))
 }
 
+// lookDue says whether the provider is to be asked again whether a server that
+// was asked to shut down is off (powerLook).
+func (t *rescueTrip) lookDue(now time.Time) bool {
+	sh := t.rec.Shut
+	switch {
+	case sh.PowerAt == nil || !t.seldom():
+		return passed(sh.PowerAt, powerLook, now)
+	case sh.PressedAt == nil:
+		return passed(sh.PowerAt, slowLook, now)
+	}
+	return now.Sub(sh.PressedAt.Time)/slowLook > sh.PowerAt.Sub(sh.PressedAt.Time)/slowLook
+}
+
+// seldom says whether the provider is asked for the server's power, or for its
+// start, less often from now on: it was asked a few times, and it is Robot
+// (counts).
+func (t *rescueTrip) seldom() bool { return t.rec.Shut.Looks >= quickLooks && t.counts() }
+
+// counts says whether the provider is one that shuts all of an account's requests
+// out for a while when it had too many of them in an hour: Robot.
+func (t *rescueTrip) counts() bool { return t.s.account.Spec.Type == v1alpha1.ProviderHetznerRobot }
+
+// offDue says whether the way back of a server that was off before asks for its
+// power although it waits, for the server to show what it runs or to go off. Where
+// the provider counts the requests (counts), it asks every slowLook until it sent
+// something, and as a shutdown does after that. What it sends goes by a power that
+// was asked for right before, also where none was due.
+func (t *rescueTrip) offDue(now time.Time) bool {
+	switch {
+	case t.rec.Shut == nil || !t.counts():
+		return true
+	case t.rec.Back.SentAt == nil:
+		return passed(t.rec.Shut.PowerAt, slowLook, now)
+	}
+	return t.lookDue(now)
+}
+
 // askPower is power, and records when the provider was asked.
 func (t *rescueTrip) askPower(ctx context.Context, p *rescueProvider) (provider.PowerState, error) {
-	t.rec.Shut.PowerAt = ptrTime(t.s.r.now())
+	if sh := t.rec.Shut; sh != nil {
+		sh.PowerAt = ptrTime(t.s.r.now())
+		sh.Looks++
+	}
 	return t.power(ctx, p)
 }
 
@@ -728,7 +781,7 @@ func (t *rescueTrip) goesDown(ctx context.Context, p *rescueProvider, key accoun
 	}
 	var why error
 	if !answers {
-		if !passed(sh.PowerAt, powerLook, now) {
+		if !t.lookDue(now) {
 			return t.lookAgain("")
 		}
 		state, why = t.askPower(ctx, p)
@@ -866,6 +919,10 @@ func (t *rescueTrip) toRescue(ctx context.Context, signer ssh.Signer, pub sshkey
 		return stepFailed(err), false
 	}
 	if !sh.Restarted {
+		const waits = "waiting for the provider to say whether the server started"
+		if !t.startDue(t.s.r.now()) {
+			return t.lookAgain(waits), false
+		}
 		state, err := t.askPower(ctx, p)
 		switch {
 		case err != nil:
@@ -873,10 +930,11 @@ func (t *rescueTrip) toRescue(ctx context.Context, signer ssh.Signer, pub sshkey
 		case state == provider.PowerOff && rec.ResetAt != nil:
 			// meshi stopped as it started the server, or got no answer: the
 			// server shows whether that went out (unanswered says why so late)
-			if !passed(rec.ResetAt, backLimit, t.s.r.now()) {
-				return t.lookAgain("waiting for the provider to say whether the server started"), false
+			if !passed(rec.ResetAt, t.startWait(), t.s.r.now()) {
+				return t.lookAgain(waits), false
 			}
 			rec.ResetAt, cp.Started = nil, false
+			sh.Starts++
 		case rec.ResetAt != nil:
 			sh.Taken = sh.Taken || state == provider.PowerOn
 			return stepOutcome{}, true
@@ -924,6 +982,28 @@ func (t *rescueTrip) toRescue(ctx context.Context, signer ssh.Signer, pub sshkey
 		cp.Rescue.WasUp = false // there is no system left that has to go down first
 	}
 	return t.armedStill(ctx, p, func(context.Context) (ssh.Signer, sshkey.Public, error) { return signer, pub, nil })
+}
+
+// startWait is how long after a start that the provider did not say it took the
+// next one goes out, where it still calls the server off. Each takes a few requests,
+// so that one which counts them (counts) is given twice the time from the second
+// on.
+func (t *rescueTrip) startWait() time.Duration {
+	if t.rec.Shut.Starts > 0 && t.counts() {
+		return 2 * backLimit
+	}
+	return backLimit
+}
+
+// startDue says whether the provider is asked now whether such a server is on. One
+// that counts the requests is asked a few times after the first start, every
+// powerLook, and else only where the next start is due.
+func (t *rescueTrip) startDue(now time.Time) bool {
+	sh, sent := t.rec.Shut, t.rec.ResetAt
+	if sent == nil || !t.counts() || passed(sent, t.startWait(), now) {
+		return true
+	}
+	return sh.Starts == 0 && !passed(sent, resetTakes+powerLook, now) && passed(sh.PowerAt, powerLook, now)
 }
 
 // stillMay is why, which allowed the reset of the server, as long as it holds.
@@ -989,7 +1069,7 @@ func (t *rescueTrip) watch(ctx context.Context, p *rescueProvider) stepOutcome {
 		return t.lookAgain("waiting for the server to start from its disks")
 	case back.SentAt != nil:
 		return t.unanswered(ctx, p)
-	case !passed(sh.PowerAt, powerLook, now):
+	case !t.lookDue(now):
 		return t.lookAgain(rec.watching())
 	}
 	state, err := t.askPower(ctx, p)
@@ -1019,11 +1099,18 @@ func (rec *rescueRecord) watching() string {
 	return "the server was asked to shut down: meshi watches it until " + rec.watchedUntil() + ", and starts it again if it goes off"
 }
 
-// powerOn switches a server on, which starts it from its disks.
+// powerOn switches a server on, which starts it from its disks. Robot is asked
+// less often after two tries for a start that it goes on refusing (seldom), as each
+// takes startLooks requests.
 func (t *rescueTrip) powerOn(ctx context.Context, p *rescueProvider) stepOutcome {
-	return t.send(ctx, "starting the server from its disks", func(ctx context.Context) error {
+	t.rec.Shut.Looks += startLooks
+	out := t.send(ctx, "starting the server from its disks", func(ctx context.Context) error {
 		return p.PowerOn(ctx, ispclient.Machine(t.s.host))
 	})
+	if out.err != nil && t.seldom() {
+		out.after = slowLook
+	}
+	return out
 }
 
 // wake brings a server back to its disks that answered nothing for backLimit.
@@ -1128,6 +1215,18 @@ func startOwed(op *v1alpha1.OperationStatus) (owed, off bool) {
 	}
 	owed = cp.owes()
 	return owed, cp.isOff() && (owed || op.Cleanup == nil)
+}
+
+// onlyWatched says of an acquire-rescue whether its cleanup only watches a server
+// that runs on: its system was asked to shut down and did not, and it was not
+// started since (watch). That takes up to a quarter of an hour, and hardly a request
+// at the provider.
+func onlyWatched(op *v1alpha1.OperationStatus) bool {
+	if op.Cleanup == nil {
+		return false
+	}
+	cp, err := readRescueAcquisition(op.Checkpoint)
+	return err == nil && cp.pressed() && cp.ResetAt == nil && !cp.isOff() && (cp.Back == nil || cp.Back.SentAt == nil)
 }
 
 // disarmed ends leave-rescue where the provider does not take the disarming and

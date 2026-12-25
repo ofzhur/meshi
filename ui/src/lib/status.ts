@@ -17,7 +17,7 @@ export const PHASE_TONE: Record<HostPhase, Tone> = {
 
 export const PHASE_HELP: Record<HostPhase, string> = {
   Pending: 'Not ready yet: the words beside it say why',
-  Available: 'Ready to be claimed by a cluster',
+  Available: 'Free for an install or a cluster; the words beside it say whether its server waits in the rescue system, ready for that',
   Maintenance: 'Held back by an operator',
   Held: 'Left alone, so that nothing is installed on it, or kept after an install; no cluster claims it until someone releases it',
   Claimed: 'In use by a Cluster API machine',

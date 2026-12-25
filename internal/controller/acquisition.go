@@ -91,7 +91,9 @@ func acquisitionRecord(h *v1alpha1.MeshiHost) *v1alpha1.HostAcquisition {
 //   - On for the first time (no sync has finished with it on yet,
 //     status.acquisition.enabledSince of the account): the server was there
 //     before (noteArrival). A host without an acquisition that is Available
-//     stays so (Grandfathered); any other waits for one.
+//     stays so (Grandfathered); any other waits for one. Whether its server
+//     waits in the rescue system is another question (syncInRescue): it
+//     needs no acquisition then either.
 //   - On since: a host without an acquisition waits for one.
 //
 // A host that waits gets the message that says what for; every other
@@ -108,7 +110,7 @@ func syncAcquired(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, opts Optio
 		return
 	}
 	switch {
-	case unacquired(h) && !switchedOn(acct) && v1alpha1.ComputePhase(h) == v1alpha1.HostAvailable:
+	case unacquired(h) && !switchedOn(acct) && v1alpha1.PhaseWithoutRescue(h) == v1alpha1.HostAvailable:
 		msg := "the host was Available when the account's acquisition was turned on"
 		rec := acquisitionRecord(h)
 		if rec.Result == v1alpha1.AcquisitionRuledOut {

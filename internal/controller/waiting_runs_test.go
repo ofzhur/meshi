@@ -36,6 +36,13 @@ import (
 // ownKeyUnknown is a host whose own system meshi never logged in to.
 func ownKeyUnknown(h *v1alpha1.MeshiHost) { h.Status.Inspection.HostKey = "" }
 
+// forgetsOwn is that of a host whose server was moved as well: its own system
+// showed no host key either before it was shut down for that.
+func forgetsOwn(h *v1alpha1.MeshiHost) {
+	ownKeyUnknown(h)
+	h.Status.Waiting.OwnKeys = nil
+}
+
 // check has the server looked at again, and returns the host then.
 func (d *rescueHost) check(action string) *v1alpha1.MeshiHost {
 	d.t.Helper()
@@ -48,14 +55,7 @@ func (d *rescueHost) check(action string) *v1alpha1.MeshiHost {
 // behindFirewall has the server's own system answer nothing.
 func (d *rescueHost) behindFirewall() {
 	d.t.Helper()
-	d.through(func(way dialer) dialer {
-		return func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if d.srv.System() == installtest.SystemRunning {
-				return nil, dialError(network, syscall.ETIMEDOUT)
-			}
-			return way(ctx, network, addr)
-		}
-	})
+	d.hides(func() bool { return d.srv.System() == installtest.SystemRunning }, syscall.ETIMEDOUT)
 }
 
 // firstDialFails has the next connection to the server time out, and counts all.

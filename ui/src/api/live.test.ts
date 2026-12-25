@@ -5,10 +5,10 @@
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { accounts, hosts, ONE_STEP } from '../test/fixtures';
+import { accounts, hosts, ONE_STEP, rescue } from '../test/fixtures';
 import { ApiClient } from './client';
 import { qk } from './keys';
-import { applyAccountEvent, applyHostEvent, backoffMs, changesNotAcquired, LiveConnection } from './live';
+import { applyAccountEvent, applyHostEvent, backoffMs, changesAccountCounts, LiveConnection } from './live';
 import type { LiveMode } from './live-context';
 import { recordOperation, toHost } from './queries';
 import type { AccountList, Host, HostDetail, HostList, Operation } from './types';
@@ -165,26 +165,37 @@ describe('applyHostEvent', () => {
   });
 });
 
-describe('changesNotAcquired', () => {
+describe('changesAccountCounts', () => {
   const waiting = { state: 'waiting', message: 'the server is off', arrival: '' } as const;
 
   it('says when an event changes whether its account counts the host', () => {
     const { qc, detail } = setup();
     const host = toHost(detail);
-    expect(changesNotAcquired(qc, { type: 'MODIFIED', object: { ...host, power: 'off' } })).toBe(false);
+    expect(changesAccountCounts(qc, { type: 'MODIFIED', object: { ...host, power: 'off' } })).toBe(false);
     const pending: Host = { ...host, phase: 'Pending', acquisition: waiting };
-    expect(changesNotAcquired(qc, { type: 'MODIFIED', object: pending })).toBe(true);
+    expect(changesAccountCounts(qc, { type: 'MODIFIED', object: pending })).toBe(true);
 
     applyHostEvent(qc, { type: 'MODIFIED', object: pending });
-    expect(changesNotAcquired(qc, { type: 'MODIFIED', object: { ...pending, acquisition: { state: 'inProgress', message: '', arrival: '' } } })).toBe(false);
+    expect(changesAccountCounts(qc, { type: 'MODIFIED', object: { ...pending, acquisition: { state: 'inProgress', message: '', arrival: '' } } })).toBe(false);
     // The listing no longer has it: kept by that, not by its acquisition.
-    expect(changesNotAcquired(qc, { type: 'MODIFIED', object: { ...pending, phase: 'Missing' } })).toBe(true);
-    expect(changesNotAcquired(qc, { type: 'DELETED', object: pending })).toBe(true);
+    expect(changesAccountCounts(qc, { type: 'MODIFIED', object: { ...pending, phase: 'Missing' } })).toBe(true);
+    expect(changesAccountCounts(qc, { type: 'DELETED', object: pending })).toBe(true);
+  });
+
+  it('says when an event changes where its server is, seen from the rescue system', () => {
+    const { qc, detail } = setup();
+    const waits: Host = { ...toHost(detail), rescue: rescue() };
+    expect(changesAccountCounts(qc, { type: 'MODIFIED', object: waits })).toBe(true);
+    applyHostEvent(qc, { type: 'MODIFIED', object: waits });
+    // The rescue system let meshi in once more: that is no news for the account.
+    expect(changesAccountCounts(qc, { type: 'MODIFIED', object: { ...waits, rescue: rescue({ readyAt: '2026-12-12T10:20:00Z' }) } })).toBe(false);
+    expect(changesAccountCounts(qc, { type: 'MODIFIED', object: { ...waits, rescue: rescue({ state: 'NoAnswer' }) } })).toBe(true);
+    expect(changesAccountCounts(qc, { type: 'DELETED', object: waits })).toBe(true);
   });
 
   it('cannot say of a host no list has: it may', () => {
     const { qc, detail } = setup();
-    expect(changesNotAcquired(qc, { type: 'MODIFIED', object: { ...toHost(detail), name: 'robot-main-9' } })).toBe(true);
+    expect(changesAccountCounts(qc, { type: 'MODIFIED', object: { ...toHost(detail), name: 'robot-main-9' } })).toBe(true);
   });
 });
 

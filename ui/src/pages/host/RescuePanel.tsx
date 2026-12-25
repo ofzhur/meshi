@@ -17,27 +17,44 @@ import { formatDateTime } from '../../lib/format';
 import { holderText } from '../../lib/hold';
 import { hostTitle } from '../../lib/host';
 import { installProblem } from '../../lib/install';
-import { BUSY, powerProblem } from '../../lib/power';
-import { isOperationActive, stepsActive } from '../../lib/status';
-import { mayBeInRescue, RESCUE_LABEL, RESCUE_TONE, waitsInRescue } from '../../lib/waiting';
+import { busyProblem, powerProblem } from '../../lib/power';
+import { mayLetOldKeyIn, readyForOldKey } from '../../lib/rescueSetting';
+import { stepsActive } from '../../lib/status';
+import {
+  keepsDataText,
+  lacksKey,
+  mayBeInRescue,
+  moveWaitsFor,
+  movesToRescue,
+  neverThere,
+  placeInLine,
+  RESCUE_LABEL,
+  RESCUE_TONE,
+  rescueRequired,
+  waitsInRescue,
+} from '../../lib/waiting';
 import { ActionConfirm } from './HostActions';
 import { InstallDialog } from './InstallDialog';
+import { MakeReady } from './MakeReady';
 
 /**
- * A server that somebody left in the ISP's rescue system: whether it still
- * waits there, since when, and what can be done with it. Install OS… takes
- * canInstall, Start from its disks… the rights of a reset (canForce on a
- * claimed host), and both canOperate, as Check again does.
+ * A server that somebody left in the ISP's rescue system, or that its account
+ * wants there: whether it waits there, or moves there, since when, and what can
+ * be done with it. Install OS… takes canInstall, Start from its disks… the
+ * rights of a reset (canForce on a claimed host), Make ready for an install…
+ * canUpdate, and each of them canOperate, as Check again does.
  */
 export function RescuePanel({
   host,
   canOperate,
+  canUpdate,
   canForce,
   canInstall,
   canWriteAccount,
 }: {
   host: HostDetail;
   canOperate: boolean;
+  canUpdate: boolean;
   canForce: boolean;
   canInstall: boolean;
   canWriteAccount: boolean;
@@ -48,29 +65,46 @@ export function RescuePanel({
   if (!rescue) return null;
   const state = rescue.state as RescueState;
   const mayOperate = canOperate && host.phase !== 'Archived';
+  const oldKey = readyForOldKey(host, account);
   return (
     <Panel
       title="Rescue system"
       data-testid="rescue-panel"
       actions={
-        <Badge tone={RESCUE_TONE[state] ?? 'neutral'} dot data-testid="rescue-state" data-state={state}>
-          {RESCUE_LABEL[state] ?? state}
+        <Badge tone={oldKey ? 'warning' : (RESCUE_TONE[state] ?? 'neutral')} dot data-testid="rescue-state" data-state={state}>
+          {oldKey ? 'lets the old key in' : (RESCUE_LABEL[state] ?? state)}
         </Badge>
       }
     >
       <div className="space-y-3 text-sm">
-        <Said host={host} rescue={rescue} unwatched={unwatched(host, account)} canCheck={mayOperate && host.inspectionConfigured} />
+        <Said
+          host={host}
+          rescue={rescue}
+          unwatched={unwatched(host, account)}
+          oldKey={oldKey ? keySince(account) : ''}
+          mayLetOldKeyIn={mayLetOldKeyIn(host, account)}
+          canCheck={mayOperate && host.inspectionConfigured}
+          canCancel={mayOperate && canUpdate}
+        />
         {mayOperate && (
-          <Buttons host={host} account={account} canForce={canForce} canInstall={canInstall} canWriteAccount={canWriteAccount} />
+          <Buttons
+            host={host}
+            account={account}
+            oldKey={oldKey}
+            canUpdate={canUpdate}
+            canForce={canForce}
+            canInstall={canInstall}
+            canWriteAccount={canWriteAccount}
+          />
         )}
       </div>
     </Panel>
   );
 }
 
-/** Whether an operation of several steps restarts the server: what holds then, that says as it ends. */
+/** Whether an operation of several steps restarts the server, or one that moves it waits: what holds then, that says as it ends. */
 function moves(host: HostDetail): boolean {
-  return !waitsInRescue(host) && stepsActive(host.lastOperation);
+  return movesToRescue(host) || (!waitsInRescue(host) && stepsActive(host.lastOperation));
 }
 
 /** What Check again looks for on a server that does not wait. */
@@ -86,37 +120,76 @@ function unwatched(host: HostDetail, account: Account | undefined): string {
   return account?.paused ? 'meshi does not look at it while its account is paused' : '';
 }
 
+const NOT_LEFT_YET = "It may still let the account's old key in: meshi looks every 10 minutes whether another system runs, without a login.";
+
+const KEY_AGAIN = 'meshi looks every 10 minutes, and logs in there once the account has the key again that this rescue system lets in.';
+
+/** Whether meshi goes on looking at a server that is not ready there, and for what. */
+function looksOn(host: HostDetail, mayLetOldKeyIn: boolean): string {
+  if (mayLetOldKeyIn) return NOT_LEFT_YET;
+  return lacksKey(host) ? KEY_AGAIN : 'meshi does not look by itself any more.';
+}
+
+/** Whom a rescue system lets in that a server was moved to before its account's key changed. */
+function keySince(account: Account | undefined): string {
+  return account?.inspection?.sshKeySecret
+    ? 'The account has another key since. This rescue system lets the old one in as root, and not the new one, until the server restarts.'
+    : 'The account has no key any more. This rescue system lets the one that it had in as root, until the server restarts.';
+}
+
 /** What meshi knows of the server there, in a few sentences. */
 function Said({
   host,
   rescue,
   unwatched,
+  oldKey,
+  mayLetOldKeyIn,
   canCheck,
+  canCancel,
 }: {
   host: HostDetail;
   rescue: HostRescue;
   unwatched: string;
+  /** What to say of one that is ready and lets only an older key in; "" for every other. */
+  oldKey: string;
+  /** It may let an older key in, ready or not: meshi looks at it until it has seen another system there. */
+  mayLetOldKeyIn: boolean;
   canCheck: boolean;
+  /** It may withdraw a move that waits. */
+  canCancel: boolean;
 }) {
   const { state, message, since, readyAt, by } = rescue;
   const waits = waitsInRescue(host);
+  const inLine = placeInLine(host);
+  const waitsFor = moveWaitsFor(host);
+  const keeps = keepsDataText(host);
   return (
     <>
       {state === 'Ready' ? (
         <>
           <p data-testid="rescue-said">
-            Ready for an install since <Since time={since} />
+            {oldKey || keeps ? 'In the rescue system' : 'Ready for an install'} since <Since time={since} />
             {by && `, asked for by ${holderText(by)}`}.
           </p>
           <p className="text-muted">
-            The server runs the ISP&apos;s rescue system, from memory, and not its own system. An install starts from there, without a
-            restart before it. Whoever has the account&apos;s key gets in as root; password logins are off. After a restart it starts
-            from its disks.
+            The server runs the ISP&apos;s rescue system, from memory, and not its own system.{' '}
+            {oldKey ||
+              `${keeps || 'An install starts from there, without a restart before it.'} Whoever has the account's key gets in as root; password logins are off.`}{' '}
+            After a restart it starts from its disks.
           </p>
         </>
       ) : (
         <p data-testid="rescue-said">
-          <span className="break-words">{message || state}</span> <span className="text-muted">(since <Since time={since} />)</span>
+          <span className="break-words">{message || state}</span>
+          {since && (
+            <>
+              {' '}
+              <span className="text-muted">
+                (since <Since time={since} />
+                {state === 'Moving' && by && `, asked for by ${holderText(by)}`})
+              </span>
+            </>
+          )}
         </p>
       )}
       {waits && host.disks?.word !== 'blank' && (
@@ -128,13 +201,26 @@ function Said({
               : 'Its old system was cut off while it ran. What it had not written yet is lost.'}
         </p>
       )}
-      {!moves(host) && (
+      {inLine && (
+        <p data-testid="rescue-in-line">
+          {state === 'Ready' && 'Another move is asked for, and waits for its turn. '}
+          Of the account&apos;s moves that wait, {inLine}
+          {waitsFor && `: ${waitsFor}`}.{' '}
+          {canCancel && 'Cancel… in the line of the last operation withdraws the request.'}
+        </p>
+      )}
+      {!waits && !movesToRescue(host) && host.phase === 'Pending' && rescueRequired(host) && (
+        <p className="text-muted" data-testid="rescue-required">
+          {keeps || 'The host is Available only while its server waits there: its account says so.'}
+        </p>
+      )}
+      {!moves(host) && !neverThere(host) && (
         <p className="text-muted" data-testid="rescue-checked">
           {unwatched
             ? `${unwatched}.`
             : waits
               ? 'meshi checks every 10 minutes.'
-              : `meshi does not look by itself any more.${canCheck ? whatCheckLooksFor(host) : ''}`}
+              : `${looksOn(host, mayLetOldKeyIn)}${canCheck ? whatCheckLooksFor(host) : ''}`}
           {waits && readyAt && (
             <>
               {' '}
@@ -161,12 +247,17 @@ function Since({ time }: { time: string | null }) {
 function Buttons({
   host,
   account,
+  oldKey,
+  canUpdate,
   canForce,
   canInstall,
   canWriteAccount,
 }: {
   host: HostDetail;
   account: Account | undefined;
+  /** It is ready, and lets only an older key in: to be made ready again. */
+  oldKey: boolean;
+  canUpdate: boolean;
   canForce: boolean;
   canInstall: boolean;
   canWriteAccount: boolean;
@@ -176,16 +267,24 @@ function Buttons({
   const [dialog, setDialog] = useState<'install' | 'disks' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const waits = waitsInRescue(host);
+  // Not where another way is the only one: without an address, or for a server that is somebody's.
+  const canMakeReady =
+    canUpdate &&
+    (oldKey || host.rescue?.state !== 'Ready') &&
+    !moves(host) &&
+    host.ipv4 !== '' &&
+    ['Pending', 'Available', 'Maintenance'].includes(host.phase);
+  const offersInstall = canInstall && waits && !oldKey;
   const installReason = installProblem(host, account, canWriteAccount);
   const powerReason = powerProblem(host, canForce);
-  const busy = isOperationActive(host.lastOperation?.state);
+  const busy = busyProblem(host);
   const pending = mutation.isPending ? mutation.variables.action : undefined;
   const requested = (what: string) => toast.success(`${what} requested`, `${hostTitle(host)}: the operation runs in the background.`);
   const close = () => setDialog(null);
   return (
     <div>
       <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Rescue system actions">
-        {canInstall && waits && (
+        {offersInstall && (
           <Button
             size="sm"
             icon={<HardDriveDownload className="size-3.5" />}
@@ -196,13 +295,13 @@ function Buttons({
             Install OS…
           </Button>
         )}
-        {host.inspectionConfigured && (
+        {host.inspectionConfigured && !neverThere(host) && !movesToRescue(host) && (
           <Button
             size="sm"
             icon={<ScanSearch className="size-3.5" />}
-            disabled={busy || mutation.isPending}
+            disabled={busy !== undefined || mutation.isPending}
             loading={pending === 'inspect'}
-            title={busy ? BUSY : waits ? CHECK_HELP.waits : CHECK_HELP.left}
+            title={busy ?? (waits ? CHECK_HELP.waits : CHECK_HELP.left)}
             onClick={() =>
               mutation.mutate(
                 { host, action: 'inspect' },
@@ -230,8 +329,9 @@ function Buttons({
             Start from its disks…
           </Button>
         )}
+        {canMakeReady && <MakeReady host={host} canWriteAccount={canWriteAccount} />}
       </div>
-      {canInstall && waits && installReason && !busy && (
+      {offersInstall && installReason && !busy && (
         <p className="mt-2 text-xs break-words text-muted" data-testid="rescue-install-off">
           No install now: {installReason}.
         </p>

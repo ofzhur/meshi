@@ -4,7 +4,7 @@
 
 import type { OnChangeFn, RowSelectionState, SortingState, VisibilityState } from '@tanstack/react-table';
 import { CircleAlert } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router';
 import { ApiError, errorMessage } from '../../api/client';
 import { useHosts, useSummary } from '../../api/queries';
@@ -31,6 +31,7 @@ import { HostsTable } from './HostsTable';
 import { HostsToolbar } from './HostsToolbar';
 import { BULK_PERMISSIONS, canInList, HOST_WRITE_PERMISSIONS, readOnlyHere } from './permissions';
 import { ReadOnlyBadge } from './ReadOnlyBadge';
+import { RescueQuestions } from './RescueQuestions';
 import { SummaryCards } from './SummaryCards';
 
 const COLUMNS_KEY = 'meshi.hosts.columns';
@@ -43,6 +44,7 @@ function pageFromParam(v: string | null): number {
 
 export function HostsPage() {
   const auth = useAuth();
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const [ns] = useNamespace();
   const multi = useMultiNamespace();
   // The selection is for the bulk actions: a host has a checkbox where
@@ -137,7 +139,9 @@ export function HostsPage() {
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-lg font-semibold tracking-tight">Hosts</h1>
+            <h1 ref={headingRef} tabIndex={-1} className="text-lg font-semibold tracking-tight focus:outline-none">
+              Hosts
+            </h1>
             {readOnlyHere(auth, HOST_WRITE_PERMISSIONS, ns) && <ReadOnlyBadge what="hosts" namespace={ns} />}
           </div>
           <p className="text-xs text-muted">
@@ -166,6 +170,8 @@ export function HostsPage() {
         phases={filters.phase ?? []}
         onTogglePhase={(p: HostPhase) => setFilters({ ...filters, phase: toggleValue(filters.phase, p) })}
       />
+
+      <RescueQuestions namespace={ns} onAnswered={() => headingRef.current?.focus()} />
 
       <Card className="overflow-hidden">
         <HostsToolbar

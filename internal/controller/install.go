@@ -683,7 +683,7 @@ func (run *installRun) installation(ctx context.Context, p *rescueProvider) *ins
 			in.RunningUser, in.RunningPort = rec.Prev.Admin, 22
 		}
 	}
-	if acct := s.account; acct.Spec.Inspection != nil && acct.Spec.Inspection.PasswordToNewHostKey && !p.ReportsRescueHostKeys(in.Machine) {
+	if v1alpha1.TrustsFirstHostKey(s.account) && !p.ReportsRescueHostKeys(in.Machine) {
 		in.RescueHostKey = func(_ string, _ net.Addr, key ssh.PublicKey) error { return run.trip.notDisks(ctx, key) }
 	}
 	return in

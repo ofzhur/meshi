@@ -325,6 +325,9 @@ accounts:
       registerKey: true         # keep the public key at the ISP; default: false
     acquisition:                # optional: look at each server before its host is Available
       enabled: true
+      rescue:                   # optional
+        required: false         # true: Available only while the server waits in the rescue system
+        trustFirstHostKey: false   # hetzner-cloud: true lets meshi use its rescue system
     keep: false
 ```
 
@@ -337,11 +340,7 @@ Things to know:
   recorded, unless `passwordToNewHostKey: true`, which hands it to
   whoever answers first; a key recorded by a first login with the key is
   only as good as that login ([SSH
-  inspection](accounts.md#a-password-instead-of-a-key-or-as-well)). On
-  an account of type `hetzner-cloud` the same setting trusts the first
-  host key a rescue system shows: [acquiring a host through the rescue
-  system](hosts.md#acquiring-through-the-rescue-system) needs it, also
-  without a password.
+  inspection](accounts.md#a-password-instead-of-a-key-or-as-well)).
   meshi refuses a password Secret that an account names as its
   credentials.
 - **The key is a Secret of your own.** meshi makes no key for an
@@ -360,6 +359,20 @@ Things to know:
   only with its own `acquisition: {enabled: true}`
   ([acquisition](accounts.md#acquisition)). To the servers the account
   has then, meshi logs in only when somebody asks for it.
+- **`acquisition.rescue.required: true`** has the account's hosts be
+  `Available` only while their servers [wait in the rescue
+  system](accounts.md#servers-that-wait-in-the-rescue-system). It needs
+  `acquisition.enabled: true`, without which Kubernetes refuses the
+  account, and a key Secret. The upgrade that sets it restarts no server:
+  the hosts whose servers do not wait there become `Pending` until somebody
+  moves them. Without the value the UI asks once what the account is to do;
+  write `false` to answer it. The chart writes a `false` like a `true`, as
+  for `registerKey` below.
+- **`acquisition.rescue.trustFirstHostKey: true`** is what an account of
+  type `hetzner-cloud` needs to use the rescue system: for [acquiring a host
+  through it](hosts.md#acquiring-through-the-rescue-system), leaving one
+  there and installing. No password goes anywhere because of it.
+  `inspection.passwordToNewHostKey: true` allows the same, and more.
 - **The key is registered at the ISP only when an account says so.** With
   `inspection.registerKey: true`, each sync registers the public half of
   the key when it is not there, so that you can choose it when you order

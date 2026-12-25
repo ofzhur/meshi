@@ -33,7 +33,8 @@ import (
 // This file holds what meshi knows of a server that waits in the ISP's
 // rescue system (status.waiting, docs/hosts.md): one look that says whether
 // it is still there, the writes of what a look or an operation says of it,
-// and the loop that looks at every such server from time to time. The loop
+// and the loop that looks at every such server from time to time, and at those
+// that left it and may still let an older key of the account in. The loop
 // has workers of its own, sends nothing to the ISP and changes nothing on a
 // server. How a server comes to wait there is stay.go's.
 
@@ -72,14 +73,17 @@ const (
 
 // What status.waiting says of a server.
 const (
-	readyText       = "ready in the rescue system"
-	readyAgainText  = "it answers again: ready in the rescue system"
-	readyFoundText  = "a check found it ready in the rescue system"
-	silentText      = "nothing answers there: it may be off, or out of meshi's reach"
-	ownRunsText     = "it restarted: its own system runs again"
-	strangerText    = "it runs a system that meshi did not see before"
-	refusedText     = "it still runs that rescue system, which refuses the account's key now"
-	otherKeyText    = "the account has another key now: the rescue system there lets the old one in until the server restarts"
+	readyText      = "ready in the rescue system"
+	readyAgainText = "it answers again: ready in the rescue system"
+	readyFoundText = "a check found it ready in the rescue system"
+	silentText     = "nothing answers there: it may be off, or out of meshi's reach"
+	ownRunsText    = "it restarted: its own system runs again"
+	strangerText   = "it runs a system that meshi did not see before"
+	refusedText    = "it still runs that rescue system, which refuses the account's key now"
+	otherKeyText   = "the account has another key now: the rescue system there lets the old one in until the server restarts"
+	// noKeyText begins what is said where the account has no key that meshi
+	// could log in with.
+	noKeyText       = "meshi cannot log in to that rescue system any more: "
 	noPinnedKeyText = "meshi has no record of the rescue system that it was left in"
 	wasOffText      = "it was off: the rescue system went with its power"
 	leftThereText   = "it is in the rescue system that an operation left it in: " + notReadyThere
@@ -173,12 +177,27 @@ func (l *waitingLook) stillThere() bool {
 // anywhere. A server that shows another key is asked for one of each type,
 // without a login, to tell its own system from an unknown one. An unknown one
 // is asked what it runs from where the server may run a rescue system that no
-// operation saw (askUnseen). The host must have a status.waiting.
+// operation saw (askUnseen). So is any that is not the server's own where the
+// host key of that rescue system is not known. The host must have a
+// status.waiting.
 func (r *HostReconciler) lookWaiting(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) *waitingLook {
+	return r.lookAt(ctx, h, acct, false)
+}
+
+// lookAt is lookWaiting; with unasked, the loop's. Nobody asked for that one, so
+// that of a server that is not ready in the rescue system it reads host keys
+// only, and logs in nowhere: what runs there may be the server's own system.
+// Where the host keys do not tell, it says nothing (foundNothing). A server that
+// only the account's key is missing for (lacksKey) gets a login once the account
+// has that key again, as one that waits does: at the host key of that rescue
+// system, and at no other.
+func (r *HostReconciler) lookAt(ctx context.Context, h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount, unasked bool) *waitingLook {
 	w := h.Status.Waiting
 	look := &waitingLook{at: w.DeepCopy()}
+	left := unasked && w.State == v1alpha1.WaitingNotThere
+	keyOnly := left && !lacksKey(w)
 	pinned := parseHostKey(w.HostKey)
-	if pinned == nil || w.Address == "" {
+	if w.Address == "" || pinned == nil && !mayRunThere(w) {
 		look.found, look.why = foundOther, noPinnedKeyText
 		return look
 	}
@@ -199,14 +218,18 @@ func (r *HostReconciler) lookWaiting(ctx context.Context, h *v1alpha1.MeshiHost,
 			log.Info("no look at the server in the rescue system", "why", look.why)
 			return look
 		}
-		signer, locked, lockedWhy = nil, foundKeyless, "meshi cannot log in to that rescue system any more: "+noKey
+		signer, locked, lockedWhy = nil, foundKeyless, noKeyText+noKey
 	}
+	is := func(key ssh.PublicKey) bool { return pinned != nil && sameKey(pinned, key) }
 
 	t := &rescueTrip{s: &stepRun{r: r, host: h, account: acct}, rec: &rescueRecord{Rescue: &install.Checkpoint{Address: w.Address}}}
 	var shown ssh.PublicKey
-	if signer == nil {
+	switch {
+	case pinned == nil:
+		shown = t.hostKeyAt(ctx, rescuePort)
+	case signer == nil || keyOnly:
 		shown = t.hostKeyAt(ctx, rescuePort, pinned.Type())
-	} else {
+	default:
 		look.conn, err = install.Dial(ctx, install.Target{
 			Address: net.JoinHostPort(w.Address, strconv.Itoa(rescuePort)), User: "root", Signers: []ssh.Signer{signer},
 			HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
@@ -227,13 +250,20 @@ func (r *HostReconciler) lookWaiting(ctx context.Context, h *v1alpha1.MeshiHost,
 	case look.conn != nil:
 		look.found = foundThere
 		return look
-	case shown != nil && !sameKey(pinned, shown):
+	case shown != nil && !is(shown):
 		look.found, look.why = foundOther, strangerText
 		switch {
 		case t.isOwn(ctx, rescuePort, shown):
 			look.why = ownRunsText
 		case t.otherPortAnswers(ctx, look):
 			// (its own system may have another service at the rescue systems' port)
+		case left:
+			// The host key of the rescue system that it ran went with a restart; and
+			// a restart that somebody asked for is over after a while.
+			power, _ := askedFor(h, w)
+			if w.Runs != v1alpha1.WaitingRunsRescue && (power == "" || !passed(&w.Since, backLimit, r.now())) {
+				look.found, look.why = foundNothing, "it shows a host key that says nothing"
+			}
 		case w.State == v1alpha1.WaitingNotThere && mayRunThere(w):
 			look.found, look.why = foundUnasked, "it runs a system that meshi does not know, and meshi cannot log in there: "+noKey+lookAtIt
 			if mine != nil {
@@ -250,7 +280,7 @@ func (r *HostReconciler) lookWaiting(ctx context.Context, h *v1alpha1.MeshiHost,
 				look.why = earlyText
 			}
 		}
-	case shown != nil && (signer == nil || errors.Is(err, install.ErrAuth)):
+	case shown != nil && (signer == nil || keyOnly || errors.Is(err, install.ErrAuth)):
 		look.found, look.why = locked, lockedWhy
 	default:
 		if shown == nil && t.otherPortAnswers(ctx, look) {
@@ -377,6 +407,16 @@ func mayRunThere(w *v1alpha1.HostWaiting) bool {
 		w.State == v1alpha1.WaitingNotThere && w.Runs != "")
 }
 
+// lacksKey says whether a server is not ready in the rescue system for the
+// account's key alone: a look found it there as the account had another key, or
+// none that meshi could log in with. Once the account has the key again that this
+// rescue system lets in, nothing is missing. It goes by what the look said: what
+// an operation says of the server is another thing, also where that left it there.
+func lacksKey(w *v1alpha1.HostWaiting) bool {
+	return w != nil && w.State == v1alpha1.WaitingNotThere && w.Runs == v1alpha1.WaitingRunsRescue &&
+		(w.Message == otherKeyText || strings.HasPrefix(w.Message, noKeyText))
+}
+
 // ownRuns ends what is open of a server that may still run a rescue system: a
 // login to it saw that its own system runs.
 func ownRuns(h *v1alpha1.MeshiHost, now time.Time) {
@@ -462,17 +502,20 @@ func (l *waitingLook) apply(h *v1alpha1.MeshiHost, now time.Time) {
 		next.Message = asked + ", and the rescue system still answers there: check again in 5 minutes"
 	case l.found == foundThere && (l.fresh != "" || w.ReadyAt == nil):
 		if l.fresh != "" {
-			next.HostKey, next.Key, next.ReadyAt = l.fresh, l.freshKey, nil
+			next.HostKey, next.Key, next.ReadyAt, next.ReadyFrom = l.fresh, l.freshKey, nil, nil
 		} else if w.Runs == v1alpha1.WaitingRunsRescue && w.By != "" {
 			return // the operation that left it there said so
 		}
 		found(v1alpha1.WaitingNotThere, leftThereText, v1alpha1.WaitingRunsRescue)
 	case l.found == foundThere:
-		next.ReadyAt = ptrTime(now)
+		next.SeenReady(w, metav1.NewTime(now), metav1.NewTime(now))
 		switch w.State {
 		case v1alpha1.WaitingReady:
 		case v1alpha1.WaitingNoAnswer:
 			next.State, next.Message = v1alpha1.WaitingReady, readyAgainText
+			if w.Message != silentText {
+				next.Message = readyFoundText // nobody had asked it
+			}
 		default:
 			found(v1alpha1.WaitingReady, readyFoundText, "")
 		}
@@ -576,19 +619,34 @@ func changeWaiting(h *v1alpha1.MeshiHost, next *v1alpha1.HostWaiting, op *v1alph
 		e.OperationID, e.By = truncate(op.ID, maxHistoryOperation), truncate(op.RequestedBy, maxHistoryBy)
 	}
 	seedHistory(h)
-	if !repeatsWaiting(h.Status.History, e) {
+	if !repeatsWaiting(h, e) {
 		v1alpha1.AppendHistory(h, e)
 	}
 }
 
-// repeatsWaiting says whether the history ends with entries about the waiting
-// only, among which one of the last day says what e does.
-func repeatsWaiting(hist []v1alpha1.HistoryEntry, e v1alpha1.HistoryEntry) bool {
-	for _, was := range slices.Backward(hist) {
-		if was.Type != v1alpha1.HistoryInRescue && was.Type != v1alpha1.HistoryLeftRescue || e.Time.Sub(was.Time.Time) >= waitingRepeat {
+// repeatsWaiting says whether the host's history ends with entries about the
+// waiting only, among which one of the last day says what e does. Those that
+// say that the host is Available or Pending are about the waiting too, where
+// the phase follows it (ConditionInRescue).
+func repeatsWaiting(h *v1alpha1.MeshiHost, e v1alpha1.HistoryEntry) bool {
+	follows := v1alpha1.InRescueCondition(h) != nil
+	aboutIt := func(e v1alpha1.HistoryEntry) bool {
+		switch e.Type {
+		case v1alpha1.HistoryInRescue, v1alpha1.HistoryLeftRescue:
+			return true
+		case v1alpha1.HistoryPhase:
+			return follows && (e.Phase == v1alpha1.HostAvailable || e.Phase == v1alpha1.HostPending)
+		}
+		return false
+	}
+	if !aboutIt(e) {
+		return false
+	}
+	for _, was := range slices.Backward(h.Status.History) {
+		if !aboutIt(was) || e.Time.Sub(was.Time.Time) >= waitingRepeat {
 			return false
 		}
-		if was.Type == e.Type && was.Message == e.Message && was.OperationID == e.OperationID {
+		if was.Type == e.Type && was.Message == e.Message && was.OperationID == e.OperationID && was.Phase == e.Phase {
 			return true
 		}
 	}
@@ -599,10 +657,10 @@ func repeatsWaiting(hist []v1alpha1.HistoryEntry, e v1alpha1.HistoryEntry) bool 
 // server waits in the rescue system, or that takes one out which may have been
 // there still; was is what status.waiting said before. One operation takes a
 // server out once, however often it writes, and one that failed and left it in a
-// system that nobody knows does not.
+// system that nobody knows does not; nor does a server leave that never waited.
 func (r *HostReconciler) tellWaiting(h *v1alpha1.MeshiHost, was *v1alpha1.HostWaiting) {
 	w, op := h.Status.Waiting, h.Status.LastOperation
-	if w == nil || was != nil && was.State == w.State &&
+	if w == nil || was == nil && w.State == v1alpha1.WaitingNotThere || was != nil && was.State == w.State &&
 		(!mayRunThere(was) || was.Since.Equal(&w.Since) || w.OperationID != "" && w.OperationID == was.OperationID ||
 			w.Runs != "" && op != nil && op.State == v1alpha1.OperationFailed) {
 		return
@@ -746,7 +804,11 @@ func powerTookOut(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus) {
 
 // waitingLoop looks at the servers that wait in the rescue system, each one
 // every waitingEvery, at times spread by their names, and at all of them as it
-// starts. It holds what it needs for that in memory only.
+// starts. So it does at those that are not ready there and may still let an older
+// key of the account in as root: a restart ends that, and nobody tells meshi of
+// one. And so it does at those that are not ready for the account's key alone
+// (lacksKey): nobody tells meshi either that the account has that key again. It
+// holds what it needs for that in memory only.
 type waitingLoop struct {
 	r *HostReconciler
 
@@ -825,16 +887,25 @@ func (l *waitingLoop) take(ctx context.Context) (types.NamespacedName, bool) {
 	return next, true
 }
 
-// list reads which hosts wait. Those of the first list are due at once: nobody
-// looked at them while meshi was away. One that began to wait since has just
-// let meshi in.
+// list reads which hosts the loop looks at. Those of the first list are due at
+// once: nobody looked at them while meshi was away. One that began to wait since
+// has just let meshi in.
 func (l *waitingLoop) list(ctx context.Context, now time.Time) {
 	var hosts v1alpha1.MeshiHostList
-	if err := l.r.List(ctx, &hosts, client.UnsafeDisableDeepCopy); err != nil {
+	var list v1alpha1.MeshiAccountList
+	err := l.r.List(ctx, &hosts, client.UnsafeDisableDeepCopy)
+	if err == nil {
+		err = l.r.List(ctx, &list, client.UnsafeDisableDeepCopy)
+	}
+	if err != nil {
 		if ctx.Err() == nil {
 			logf.FromContext(ctx).Error(err, "listing the hosts that wait in the rescue system failed")
 		}
 		return
+	}
+	accounts := map[types.NamespacedName]*v1alpha1.MeshiAccount{}
+	for i := range list.Items {
+		accounts[client.ObjectKeyFromObject(&list.Items[i])] = &list.Items[i]
 	}
 	first := l.turns == nil
 	if first {
@@ -844,7 +915,7 @@ func (l *waitingLoop) list(ctx context.Context, now time.Time) {
 	wait := map[types.NamespacedName]bool{}
 	for i := range hosts.Items {
 		h := &hosts.Items[i]
-		if !v1alpha1.WaitsInRescue(h) {
+		if !worthALook(h, accounts[accountOf(h)]) {
 			continue
 		}
 		key := client.ObjectKeyFromObject(h)
@@ -887,11 +958,11 @@ func (l *waitingLoop) check(ctx context.Context, key types.NamespacedName) {
 	}
 	var acct v1alpha1.MeshiAccount
 	err := r.Get(ctx, types.NamespacedName{Namespace: h.Namespace, Name: h.Spec.AccountRef.Name}, &acct)
-	if err != nil || acct.Spec.Paused || !loopLooks(&h) {
+	if err != nil || acct.Spec.Paused || !loopLooks(&h, &acct) {
 		l.later(key, waitingAgain)
 		return
 	}
-	look := r.lookWaiting(ctx, &h, &acct)
+	look := r.lookAt(ctx, &h, &acct, true)
 	look.close()
 	if ctx.Err() != nil {
 		l.later(key, waitingAgain)
@@ -906,9 +977,38 @@ func (l *waitingLoop) check(ctx context.Context, key types.NamespacedName) {
 }
 
 // loopLooks says whether the loop looks at a host's server, but for its
-// account.
-func loopLooks(h *v1alpha1.MeshiHost) bool {
-	return v1alpha1.WaitsInRescue(h) && !v1alpha1.OperationActive(h) && !isArchived(h) && h.Status.Phase != v1alpha1.HostMissing
+// account. A move that waits for its turn, maybe for hours, does nothing to
+// the server yet. A host that is not archived or Missing any more, and still says
+// that it is, waits for the write of its phase: that one says that nobody looked
+// at its server meanwhile (notLookedAt).
+func loopLooks(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) bool {
+	return worthALook(h, acct) && (!v1alpha1.OperationActive(h) || v1alpha1.WaitsForMove(h)) &&
+		!isArchived(h) && h.Status.Phase != v1alpha1.HostArchived && h.Status.Phase != v1alpha1.HostMissing
+}
+
+// worthALook says whether a look of the loop can tell anything new of a host's
+// server: it waits in the rescue system, may still let an older key in there, or
+// is ready again once the account has its key back.
+func worthALook(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) bool {
+	return v1alpha1.WaitsInRescue(h) || letsOldKeyIn(h, acct) || lacksKey(h.Status.Waiting)
+}
+
+// letsOldKeyIn says whether a server that is not ready in the rescue system may
+// still run one that lets another key in than the account's, or any where the
+// account has none (v1alpha1.OpenToOldKey). The account's key is what its last sync
+// read; while that is nothing, nobody knows, and it says no.
+func letsOldKeyIn(h *v1alpha1.MeshiHost, acct *v1alpha1.MeshiAccount) bool {
+	if w := h.Status.Waiting; w == nil || w.State != v1alpha1.WaitingNotThere || acct == nil {
+		return false
+	}
+	key := ""
+	if in := acct.Spec.Inspection; in != nil && in.SSHKeyRef != nil {
+		if acct.Status.SSH == nil || acct.Status.SSH.FingerprintSHA256 == "" {
+			return false
+		}
+		key = acct.Status.SSH.FingerprintSHA256
+	}
+	return v1alpha1.OpenToOldKey(h, key)
 }
 
 // later puts a host's turn off, without a look at its server.
@@ -938,7 +1038,9 @@ func (l *waitingLoop) end(key types.NamespacedName, look *waitingLook, now time.
 	case look.found != foundSilent && look.found != foundKeyless:
 		turn.tries = nil
 		return false
-	case look.found == foundSilent && look.at.State == v1alpha1.WaitingNoAnswer:
+	case look.found == foundSilent && look.at.State == v1alpha1.WaitingNoAnswer,
+		look.found == foundKeyless && look.at.State == v1alpha1.WaitingNotThere && look.at.Message == look.why:
+		// (the host says so already)
 		turn.tries = nil
 		return false
 	}
@@ -954,13 +1056,23 @@ func (l *waitingLoop) end(key types.NamespacedName, look *waitingLook, now time.
 // writeWaiting writes what a look of the loop found, where the host is still
 // as the loop looks at one: an operation that began meanwhile says itself what
 // becomes of the server. last says that it is the last of the tries that a
-// look without an answer, or without a key, needs.
+// look without an answer, or without a key, needs. Of a server that is not ready
+// in the rescue system it writes only that it left that: whoever asked for a
+// restart, or whose operation left it there, said so. Where the loop said it, for
+// the account's key (lacksKey), it also writes what holds of that by now: the
+// server is ready again, or something else keeps meshi out.
 func (r *HostReconciler) writeWaiting(ctx context.Context, h *v1alpha1.MeshiHost, look *waitingLook, last bool, now time.Time) error {
 	var was *v1alpha1.HostWaiting
-	err := patchStatus(ctx, r.patcher(), h, func(h *v1alpha1.MeshiHost) {
+	var change phaseChange
+	phases := phasesOf(r.Client, h)
+	err := patchStatus(ctx, phases.with(r.patcher()), h, func(h *v1alpha1.MeshiHost) {
 		w := h.Status.Waiting
-		was = w.DeepCopy()
-		if !loopLooks(h) || !look.of(w) {
+		was, change = w.DeepCopy(), phaseChange{}
+		if !loopLooks(h, phases.account) || !look.of(w) {
+			return
+		}
+		if w.State == v1alpha1.WaitingNotThere && look.found != foundOther && (look.found != foundSilent || !last) &&
+			(!look.stillThere() || !lacksKey(w)) {
 			return
 		}
 		switch look.found {
@@ -969,11 +1081,20 @@ func (r *HostReconciler) writeWaiting(ctx context.Context, h *v1alpha1.MeshiHost
 				return
 			}
 		case foundSilent:
-			if last && w.State == v1alpha1.WaitingReady {
+			switch {
+			case w.State == v1alpha1.WaitingNotThere:
+				look.apply(h, now)
+			case last && w.State == v1alpha1.WaitingReady:
 				next := w.DeepCopy()
 				next.State, next.Message = v1alpha1.WaitingNoAnswer, silentText
 				changeWaiting(h, next, nil, now)
+			case w.State == v1alpha1.WaitingNoAnswer && w.Message != silentText:
+				// it was not looked at while its host was archived, or Missing
+				w.Message = silentText
+			default:
+				return
 			}
+			change = phases.setPhase(h, now)
 			return
 		case foundKeyless:
 			if !last {
@@ -981,10 +1102,12 @@ func (r *HostReconciler) writeWaiting(ctx context.Context, h *v1alpha1.MeshiHost
 			}
 		}
 		look.apply(h, now)
+		change = phases.setPhase(h, now)
 	})
 	if err != nil {
 		return err
 	}
+	recordPhaseEvent(r.Recorder, h, change)
 	if w := h.Status.Waiting; w != nil && was != nil && was.State != w.State {
 		logf.FromContext(ctx).Info("whether the server waits in the rescue system changed", "from", was.State, "to", w.State, "message", w.Message)
 	}

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	umpdisks "github.com/ofzhur/ump/pkg/disks"
 	"github.com/ofzhur/ump/pkg/install/installtest"
@@ -349,6 +350,10 @@ type loginsAfter struct {
 	mu      sync.Mutex
 	targets []inspect.Target
 	users   []string
+	// in are the host keys of the rescue systems that the server ran as each of
+	// the logins began, "" for another system, and at is when.
+	in []string
+	at []time.Time
 }
 
 // watchLogins has d's server answer the logins of an inspection and an
@@ -379,8 +384,9 @@ func (d *rescueHost) watchLogins() *loginsAfter {
 			options(o)
 		}
 		o.Inspect = func(ctx context.Context, t inspect.Target) (*inspect.Result, error) {
+			in, at := d.runningIn(), d.clock.Now()
 			l.mu.Lock()
-			l.targets = append(l.targets, t)
+			l.targets, l.in, l.at = append(l.targets, t), append(l.in, in), append(l.at, at)
 			l.mu.Unlock()
 			return inspect.Run(ctx, t)
 		}
@@ -393,6 +399,13 @@ func (l *loginsAfter) seen() ([]inspect.Target, []string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.targets), slices.Clone(l.users)
+}
+
+// where is what the server ran as each of the logins began, and when that was.
+func (l *loginsAfter) where() ([]string, []time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.in), slices.Clone(l.at)
 }
 
 // installedLogin is a host whose install went through: the system it ran

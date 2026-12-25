@@ -48,6 +48,7 @@ The fields that answer most questions:
 | MeshiHost | `status.conditions` `Acquired` and `status.acquisition` | why the host is or is not `Available` on an account with acquisition on, and what its last acquisition checked |
 | MeshiHost | `status.disks` | what is on the server's disks, in a sentence, when meshi looked, and why the last look failed (`reason`) |
 | MeshiHost | `status.waiting` | whether the server [waits in the ISP's rescue system](hosts.md#a-server-that-waits-in-the-rescue-system), or how it left that |
+| MeshiHost | `status.conditions` `InRescue` | the same on an account that [wants its servers there](accounts.md#servers-that-wait-in-the-rescue-system), where a host is not `Available` without it |
 | MeshiOSProfile | `status.conditions` `Valid` | whether ump takes the profile, and why not |
 
 ```console
@@ -332,11 +333,13 @@ $ kubectl -n default get macct cloud-main -o jsonpath='{.status.ssh.atISP}{"\n"}
 
 ### Hosts stay Pending
 
-`Pending` means one of three things: the host was listed but its
+`Pending` means one of four things: the host was listed but its
 details were never read; its account's
 [acquisition](accounts.md#acquisition) is on and the host is not
-acquired; or it was acquired, and there is something on its disks that
-nobody decided about ([below](#a-host-stays-pending-there-is-something-on-its-disks)).
+acquired; it was acquired, and there is something on its disks that
+nobody decided about ([below](#a-host-stays-pending-there-is-something-on-its-disks));
+or its account wants its servers in the rescue system, and this one does
+not wait there ([below](#a-host-stays-pending-not-in-the-rescue-system)).
 Its conditions say which:
 
 ```console
@@ -409,13 +412,13 @@ true Undecided: there is something on its disks: decide what happens to it
 
 | `DisksFree` says | Cause | Fix |
 |---|---|---|
-| `Undecided`, `there is something on its disks: decide what happens to it` | Nobody decided. | Decide on the host's page, or with the API. A decision for an installation of your own keeps the host `Pending`; *Others may use this server without asking again* makes it `Available`. |
+| `Undecided`, `there is something on its disks: decide what happens to it` | Nobody decided. | Decide on the host's page, or with the API. A decision for an installation of your own keeps the host `Pending`, unless its server waits in the rescue system of an [account that wants that](accounts.md#servers-that-wait-in-the-rescue-system); *Others may use this server without asking again* makes it `Available`. |
 | `Undecided`, with a reason the decision cannot be read | A decision written with kubectl, or by a later meshi, that this one cannot read. | Decide again; *Take back* removes it. |
 | `Decided`, `decided by anna: ready to install` | A person decided for their own installation, not for others. | Nothing, if that is what they meant. Otherwise decide again with *Others may use this server without asking again*. |
 | `KeepsData`, `its data is to be kept: it can be installed, not claimed` | A person decided that the server's data stays, and only its system is replaced. | Nothing, if that is what they meant: install it. No cluster claims it until the decision is taken back (**Take back**); after an install, until its disks are freed. |
 | `Changed`, `the disks changed since anna decided: ...` | A look since the decision found something it does not cover. Someone or something wrote to the server. | Look at what changed, then decide again (**Look at it and decide again**). When a later look shows no difference, the decision holds again by itself. |
 | `Changed`, `ax41-05 was installed with this decision already: look at it and decide again` | The decision to keep the data did its install, and nobody could look at the disks afterwards. | Look at the server, then decide again (**Look at it and decide again**). |
-| `RunOut`, `the decision is older than 30 days` | A decision that loses something known holds 30 days. | Look at the server again (**Look again**), then save the decision again. |
+| `RunOut`, `the decision is older than 30 days` | A decision that loses something known holds 30 days, longer only where meshi saw the server [ready in the rescue system](hosts.md#when-a-decision-holds) since. | Look at the server again (**Look again**), then save the decision again. |
 | `NotLooked`, `meshi has not read its disks` | The look of the acquisition did not go through, or the `MeshiHostDisks` was deleted or restored without its status. | Ask for `inspect`, or [look through the rescue system](hosts.md#looking-again-and-through-the-rescue-system). |
 | `409` when saving: `... decided about ... Look at it again`, or `... was looked at again since you opened this` | Somebody decided or looked meanwhile. | Read what holds now, then decide again. |
 | `409` when saving: `an install wrote to the disks of ... after this look: look at the server first` | The look is older than the last install. A decision to keep the data would be about a system that is gone. | Look at the server, then decide. Where that install failed while it wrote, the message offers to `install again as it was decided then`, which is the better way ([when it fails while writing](hosts.md#when-it-fails-while-writing)). |
@@ -425,7 +428,57 @@ Hosts that were acquired before meshi had decisions, hosts of accounts
 without acquisition, hosts that were only inspected and hosts acquired
 again after they were acquired or accepted have no gate:
 they keep their phase, and the UI says `decide about its disks` beside it
-when nobody decided.
+when nobody decided. In an account that wants its servers in the rescue
+system every host needs a decision, unless its disks look empty.
+
+### A host stays Pending: not in the rescue system
+
+The account says that a host is `Available` only while its server [waits in
+the ISP's rescue system](accounts.md#servers-that-wait-in-the-rescue-system)
+(`acquisition.rescue.required`), and condition `InRescue` is not `True`:
+
+```console
+$ kubectl -n default get mhost robot-main-2345678 \
+    -o jsonpath='{range .status.conditions[?(@.type=="InRescue")]}{.status} {.reason}: {.message}{end}{"\n"}'
+False NotThere: it restarted: its own system runs again
+```
+
+| `InRescue` says | Cause | Fix |
+|---|---|---|
+| `NotThere`, `the last move to the rescue system did not go through: the host's history says why` | The last `acquire-rescue` failed, or somebody cancelled it: the server's old system did not shut down, for one. meshi did not leave the server in the rescue system. | Read the operation's message in `status.history`, or under **History** on the host's page. Put it right, as with a server that [does not shut down](hosts.md#when-the-server-does-not-shut-down), and make it ready again. |
+| `NotThere`, `nobody moved it to the rescue system yet` | The account got the setting after the host, or the server is new. meshi moves no server by itself. | **Make ready for an install…** on the host's page, which restarts the server: what runs on it stops ([making servers ready](accounts.md#servers-that-wait-in-the-rescue-system)). |
+| `NotThere`, `it restarted: its own system runs again` | A power cut, a reset at the ISP, or somebody restarted it. The rescue system is gone with that, and meshi does not bring it back. | The same, once you know that its old system is not wanted. |
+| `NotThere`, `it has no IPv4 address, so it cannot wait in the rescue system: ...` | meshi reaches the rescue system at the IPv4 address only. | [Leave the server alone](hosts.md#held-hosts-and-release), or give it an IPv4 address, or turn the setting off for the account. |
+| `NotThere`, another message | How the server left the rescue system, or why nobody can tell. | [Its table](#a-host-left-in-the-rescue-system). |
+| `Moving`, `it is on its way to the rescue system` | A move runs. | Wait: some minutes. |
+| `Moving`, `a move to the rescue system is asked for, and waits for its turn` | At most three servers of an account are moved at a time, and on Hetzner Robot only [some an hour](accounts.md#how-many-moves-an-hour). | Wait, or see [an operation stays Pending](#an-operation-stays-pending). |
+| `NoAnswer`, `nothing answers there: ...` | The server is off, or something is between it and meshi. | See at the ISP whether it is on. The host is `Available` again within 10 minutes once the rescue system answers; `inspect` looks at once. |
+| `NoAnswer`, `meshi has not looked at it since ...` | The host was archived, or `Missing`, and meshi did not look at its server meanwhile. | Nothing: meshi looks within a minute or two. `inspect` looks at once. |
+
+To install on a server you need not wait for this: `install` works on a host
+that is `Pending` for this reason alone. Where the server's [data is to be
+kept](hosts.md#keeping-the-data), do not move it: that install starts from the
+system on the disks, and the host stays `Pending` in the rescue system too.
+Turned off for the account, the setting keeps no host `Pending` for this
+reason, and restarts no server.
+
+**All hosts of the account are `Pending`, and none can be moved.** The
+account's card says what is missing (`acquisition.rescue.problem` in the
+API): the SSH key, or on Hetzner Cloud the [trust in the first host
+key](accounts.md#a-rescue-systems-first-host-key). That happens to an account
+that was written with kubectl, a chart or a GitOps tool; the UI and the API
+refuse it.
+
+**A host is `Available`, and its server is not ready for an install.** Its
+account does not want its servers in the rescue system: `Available` says
+nothing there of what runs. Where it does, meshi looks about every 10
+minutes: a server that restarted since the last look is still `Available`
+until the next. An install finds that out, and restarts the server into a
+fresh rescue system first. Where it finds a system that meshi does not know,
+it ends, writes nothing, restarts nothing and says so: that may be the
+server's own old system, if meshi never logged in to it there. Look at it, then
+install again ([what an install finds
+there](hosts.md#an-install-on-a-server-that-waits)).
 
 ### A host left in the rescue system
 
@@ -445,11 +498,13 @@ Nothing is wrong then. To start it from its disks, ask for an
 | `status.waiting` says | Cause | Fix |
 |---|---|---|
 | `NoAnswer`, `nothing answers there: it may be off, or out of meshi's reach` | Three looks within 5 minutes found nothing: the server is off, or something is between it and meshi. | See at the ISP whether it is on. The host says `Ready` again within 10 minutes once the rescue system answers; `inspect` looks at once. |
-| `NotThere`, `it restarted: its own system runs again` | Somebody or something restarted the server; the rescue system is gone with that. meshi knows the system by its host key, which it read before it shut that system down, or at a login. It does not bring the server back. | Ask for the `acquire-rescue` with `then=wait` again, if it is to wait there. |
+| `NoAnswer`, `meshi has not looked at it since its host was archived`, or `since the ISP's account did not list it` | The host was `Ready`, and meshi does not look at the server of an archived or `Missing` host: its own system may run by now. | Nothing: once the host is restored, or listed again, meshi looks within a minute or two. `inspect` looks at once. |
+| `NotThere`, `it restarted: its own system runs again` | Somebody or something restarted the server; the rescue system is gone with that. meshi knows the system by its host key, which it read before it shut that system down, or at a login. It does not bring the server back, whatever the account means by `Available`. | Ask for the `acquire-rescue` with `then=wait` again, if it is to wait there. |
+| `NotThere`, `anna installed debian-13 on it` | An install went through, and the server runs its new system. | Nothing. Where its account wants it in the rescue system, its host is `Pending` once it is released: ask for the `acquire-rescue` with `then=wait` when the server is free for another install. |
 | `NotThere`, `it runs a system that meshi did not see before` | Another host key answers: a rescue system that somebody else started, or a system of the server's own that meshi never logged in to. | Look at its console at the ISP. |
-| `NotThere`, `the account has another key now: ...` | The account's key changed, and the rescue system knows the old one. | The old key still opens it. Move the server there again, or start it from its disks with a `reset`. |
-| `NotThere`, `it still runs that rescue system, which refuses the account's key now` | Somebody changed the keys in the rescue system. | The same. |
-| `NotThere`, `meshi cannot log in to that rescue system any more: ...` | The account's key Secret is gone, or holds no key. | Put the Secret right, then `inspect`: the host says `Ready` again. |
+| `NotThere`, `the account has another key now: ...` | The account's key changed, and the rescue system knows the old one. | The old key still opens it ([another key while servers wait](accounts.md#another-key-while-servers-wait)). Move the server there again, or start it from its disks with a `reset`. If the account was to keep its old key, give it that one again: the host says `Ready` again within 10 minutes; `inspect` looks at once. |
+| `NotThere`, `it still runs that rescue system, which refuses the account's key now` | Somebody changed the keys in the rescue system. | Move the server there again, or start it from its disks with a `reset`. |
+| `NotThere`, `meshi cannot log in to that rescue system any more: ...` | The account's key Secret is gone, or holds no key. | Put the Secret right: the host says `Ready` again within 10 minutes; `inspect` looks at once. |
 | `NotThere`, `... asked to reset it, and nothing says that this went through: check again whether it still waits` | The ISP refused a power action, or its answer was lost. | `inspect`: it reads the server where it is, and says so. |
 | `NotThere`, `... asked to reset it, and the rescue system still answers there: check again in 5 minutes` | A check came less than 5 minutes after somebody asked for a restart, and the rescue system had not gone down yet. | `inspect` again 5 minutes after the request: the host says `Ready` when the server is still there. |
 | `NotThere`, `... asked to reset it, and a system that meshi does not know answers there: check again in 5 minutes` | The same, where the system that answers refuses the account's key: it may be the rescue system, or the server's own. | The same. After the 5 minutes it counts as the server's own. |
@@ -698,6 +753,7 @@ are on.
 
 | Answer | Cause | Fix |
 |---|---|---|
+| `409` `conflict`, `has an acquire-rescue request (...) that waits for its turn and has not started: withdraw it, then ask again` | A [move waits for its turn](hosts.md#one-move-after-another), and the host takes no other request meanwhile. | [Withdraw it](hosts.md#cancelling-an-operation), which leaves the server as it is, and ask again. |
 | `409` `conflict`, an operation is not done yet | The host has an operation request that is not done (its `meshi.zhurko.de/operation` annotation is there), running or waiting. | Wait until the annotation is gone; `status.lastOperation` then shows the outcome. |
 | `409` `conflict`, the host is claimed | A power operation on a host a cluster machine holds. | Make sure you mean it, then send `"force": true`. |
 | `409` `conflict` for `hold` or `release`, `an operation is under way on ...: cancel it or wait for it` | Another operation of the host is asked for, waits or runs; the message names it and who asked for it. | Wait for it, or cancel it. |
@@ -706,7 +762,10 @@ are on.
 | `409` `conflict` for `release`, `is not held` | Nobody holds the host, or somebody released it a moment before; the message says who and when. | Nothing. |
 | `409` `conflict`, `acquire-rescue never runs on a claimed host` | An `acquire-rescue` on a host a cluster machine holds: it would stop the machine. `force` does not change that. | None while the host is claimed. |
 | `409` `conflict` for `acquire-rescue` or `install`, `... left ... alone on ...: it is in use. Release it first` | Somebody left the server alone, and an `acquire-rescue` restarts it, an `install` writes to its disks. `force` does not change that. | Ask whoever the message names. [Release the host](hosts.md#releasing-a-host) if the server may be restarted or installed. |
-| `409` `conflict` on a change of an account's SSH key, `has acquire-rescue under way on <host>; wait for it or cancel it`, or `has install under way` | The rescue system of that host is armed, or is to be, with the key; an install also gives its public half to the new system. | Wait for the operation, or cancel it and wait for its cleanup; then change the key. |
+| `409` `conflict` on a change of an account's SSH key, `has acquire-rescue under way on <host>; wait for it or cancel it`, or `has install under way` | The rescue system of that host is armed with the key, or an install is to do that; an install also gives its public half to the new system. A move that waits for its turn does not cause this. | Wait for the operation, or cancel it and wait for its cleanup; then change the key. |
+| `409` `conflict` on a change of an account's SSH key, `... wait in the rescue system (...), and they go on letting the old key in as root until they restart: send force: true to change the key all the same` | Servers of the account are in a rescue system that was started with the key that is to go. | Change it all the same (the UI sends `force` when you confirm), then restart or move the servers that the account's card names: only that ends the old key's way in ([another key while servers wait](accounts.md#another-key-while-servers-wait)). |
+| `422` `invalid`, `acquisition.rescue.required: ...` | An account is to want its servers in the rescue system, or does, and lacks what that needs, or would after the change: acquisition, the SSH key, on Hetzner Cloud the trust in the first host key. The message says what. | Send what is missing in the same request, or turn the setting off first ([what it needs](accounts.md#servers-that-wait-in-the-rescue-system)). |
+| `500` `internal`, `the MeshiAccount CRD in the cluster (...) is older than meshi and does not know spec.acquisition.rescue; ...` | Helm does not upgrade CRDs. The cluster would drop the setting without a word, so meshi refuses it. | [Upgrade meshi's CRDs](install.md#crds-and-new-fields), then try again; or leave `acquisition.rescue` out. |
 | `409` `conflict`, the account is paused | Paused accounts start no operations but `hold` and `release`. | Resume the account. |
 | `409` `conflict`, the host is archived | Archived hosts start no operations. | Restore the host first. |
 | `409` `conflict`, `is cleaning up after <action>; wait for it` | The host runs the cleanup of an operation of several steps that was cancelled (its request is gone). It takes no other request, and is not archived, until the cleanup ended. While one that failed or ran out of time cleans up, its request is still there, and the refusal is the one for a request that is not done yet. | Wait; `lastOperation` shows the cleanup's step and progress. |
@@ -718,7 +777,7 @@ are on.
 | `422` `invalid` for `inspect` or `acquire`, `... needs something to log in with: ...` | The account has no inspection settings, and the host has no login of its own; or the host's login uses the account's key, and the account has none. | [Set up SSH inspection](accounts.md#ssh-inspection), or give the server [a login of its own](hosts.md#a-server-with-a-login-of-its-own). |
 | `422` `invalid`, `confirm: type the host's name to confirm (...)` | An `acquire-rescue` or an `install` without the host's name, or with another one. | Send the host's object name as `confirm` ([acquiring through the rescue system](hosts.md#acquiring-through-the-rescue-system)). |
 | `422` `invalid`, `acquire-rescue needs the account's SSH key: ...`, or `install needs the account's SSH key: ...` | The account has no SSH key, or a password only. The rescue system is armed with a key. | Give the account a key; meshi can [make one](accounts.md#1-generate-a-key). It need not be on the server. |
-| `422` `invalid`, `Hetzner Cloud reports no host key for its rescue system: turn on "Trust a rescue system's first host key" in the account's SSH settings (...)`; for an account with a password, `turn on "Send the password to a new host key"` | meshi cannot check that it talks to the rescue system of that server, and the account does not say that the first key counts. | Turn the checkbox on, knowing the risk ([security](security.md#ssh-inspection)): the host's **⋮** menu leads to it, for those who may write the account ([the UI](ui.md#editing-an-account)). Without the UI, set `inspection.passwordToNewHostKey: true`. No password goes to the rescue system; an account that has one then also sends it to a new server's first host key. |
+| `422` `invalid`, `Hetzner Cloud reports no host key for its rescue system: turn on "Trust a rescue system's first host key" in the account's settings (spec.acquisition.rescue.trustFirstHostKey)` | meshi cannot check that it talks to the rescue system of that server, and the account does not say that the first key counts. | Turn the box on, knowing the risk ([a rescue system's first host key](accounts.md#a-rescue-systems-first-host-key)): the host's **⋮** menu leads to it, for those who may write the account ([the UI](ui.md#editing-an-account)). Without the UI, set `acquisition.rescue.trustFirstHostKey: true`. It sends no password anywhere. |
 | `422` `invalid`, `acquire-rescue needs an IPv4 address ...` | meshi reaches the rescue system at the IPv4 address only. | [Accept the host](hosts.md#accepting-a-host). |
 | `409` `conflict` for `acquire-rescue` or `install`, `does not list the server of ...` | The host is `Missing`. | [Hosts are Missing](#hosts-are-missing). |
 | `409` `conflict` for `acquire-rescue`, `the disks of ... may be half-written by an install, and acquire-rescue would start the server from them: install again, or release it first` | The host is held for an install that failed once its installer may have written. `acquire-rescue` ends by starting the server from its disks. `force` does not change that. | [Install again](hosts.md#installing-again), or [release the host](hosts.md#releasing-a-host) once the server may start from what is on its disks. |
@@ -758,6 +817,18 @@ $ kubectl -n default get mhost robot-main-2345678 \
   (4) operation steps run at once, and at most two ISP calls per
   account. A bulk action on many hosts takes its time. An operation of
   several steps holds a worker only while one of its steps runs.
+- **It is a move that waits for its turn:** `lastOperation` is an
+  `acquire-rescue` with a message such as `2 moves of the account are
+  before it: meshi moves at most 3 servers of an account at a time, now
+  ax41-01, ax41-02 and ax41-07`, or `it is the next move of the account: 1
+  move an hour, as Robot allows 200 requests an hour and listing 40 servers
+  takes 164 of them; the next starts at 14:05 UTC at the earliest`. Moves start
+  one after another ([hosts](hosts.md#one-move-after-another)). When the
+  account's syncs leave room for few moves, set a longer `syncInterval`
+  ([how many](accounts.md#how-many-moves-an-hour)): the moves that wait
+  go by it within a minute. Where they leave room for none, no move starts
+  before that: `no move starts, as Robot allows 200 requests an hour and
+  listing 48 servers takes 196 of them; set a longer syncInterval`.
 - **A cleanup runs:** after an operation of several steps that was
   cancelled or failed, a request written with kubectl waits in the
   annotation until the cleanup ended; `lastOperation` shows the cleanup
@@ -784,7 +855,7 @@ To withdraw a request that has not run yet, see
 | `cancelled: the request was removed while <action> ran`, `cancelled: the request was replaced by request <id> while <action> ran` | An operation of several steps was cancelled, or another request was written over it. It stopped after its step and cleaned up. | Ask again if it is still needed; a request written over it runs after the cleanup. |
 | `archived: the host was archived while <action> ran` | The host was archived with kubectl while an operation of several steps ran; it only cleaned up. | Restore the host and ask again if it is still needed. |
 | `interrupted: meshi stopped during <step> of <action>, after it may have reached the ISP` | meshi stopped during a step of an operation of several steps that is neither safe to repeat nor can check whether it went through, or whose check could not tell (`..., and its check cannot tell whether it went through`). It cleaned up. | Look at the server; ask again if needed. |
-| `<step> of <action> did not finish within <limit>`, `<action> did not finish within <deadline>` | A step of an operation of several steps, or the whole operation, ran over its limit. It cleaned up. | Check the server at the ISP, then retry. |
+| `<step> of <action> did not finish within <limit>`, `<action> did not finish within <deadline>` | A step of an operation of several steps, or the whole operation, ran over its limit. It cleaned up. `...: the ISP takes no more requests for now, for its rate limit` stands behind it where the operation waited for that in the end. | Check the server at the ISP, then retry. After the rate limit, look at [what uses it up](#rate-limits) first. |
 | `<step> of <action> failed: ...` | A step of an operation of several steps failed; the rest of the message is the error. It cleaned up. | Fix the cause, then retry. |
 | ends in `; cleanup: done` | An operation of several steps ended without success, and its cleanup undid what its steps had started. | Act on the first part of the message. |
 | ends in `; cleanup did not finish at <step> (<why>): <what it leaves>; see troubleshooting` | The cleanup could not finish: a step failed until the cleanup's 30 minutes ran out, the account was deleted (`meshiaccount ... does not exist`), or its check could not tell. The message says what it leaves behind on the server or at the ISP. | Undo what it names by hand, at the ISP or on the server, then ask again if needed. For an `acquire-rescue`: [a host left in the rescue system](#a-host-left-in-the-rescue-system). |

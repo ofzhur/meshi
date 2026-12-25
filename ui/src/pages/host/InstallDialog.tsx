@@ -7,7 +7,7 @@ import { CircleAlert, TriangleAlert } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ApiError, errorMessage } from '../../api/client';
 import { useProfile } from '../../api/profiles';
-import { useHostAction, useHostDisks } from '../../api/queries';
+import { useAccounts, useHostAction, useHostDisks } from '../../api/queries';
 import type { DecisionAllow, DiskDecision, DiskSurvey, HostDetail, HostDisks, HostInstall, InstallParams, ProfileRef } from '../../api/types';
 import { ProfilePicker } from '../../components/ProfilePicker';
 import { Button } from '../../components/ui/Button';
@@ -22,6 +22,7 @@ import { holderText } from '../../lib/hold';
 import { hostTitle } from '../../lib/host';
 import { changedMeanwhile, checkHostname, defaultHostname, goneSummary, installLabel, staysNames, systemTitle, writtenBefore } from '../../lib/install';
 import { showsStaying } from '../../lib/keep';
+import { mayLetOldKeyIn } from '../../lib/rescueSetting';
 import { rescueUnknown, stillInRescue, waitsInRescue } from '../../lib/waiting';
 import { DecideForInstall, DecisionColumns, type InstallStep } from './DisksDecision';
 
@@ -469,11 +470,14 @@ function ConfirmPage({
   onInstall: () => void;
 }) {
   const id = useId();
+  const accounts = useAccounts(host.namespace);
+  const account = accounts.data?.items.find((a) => a.namespace === host.namespace && a.name === host.account);
   const changed = changedMeanwhile(answer, chosen);
   const keeps = chosen?.way === 'keep';
   const inRescue = stillInRescue(host);
-  // an install that erases goes on in the rescue system where the server waits
-  const fromThere = waitsInRescue(host) && !keeps;
+  // an install that erases goes on in the rescue system where the server waits,
+  // unless that lets only an older key of the account in
+  const fromThere = waitsInRescue(host) && !keeps && !mayLetOldKeyIn(host, account);
   // it reads the old system while that runs, and shuts it down
   const runsNothing = keeps && inRescue;
   // nobody knows whether it is in the rescue system: an install that keeps the

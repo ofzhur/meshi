@@ -177,6 +177,7 @@ type hostFilter struct {
 	powers    []string
 	acquired  []string
 	disks     []string
+	rescue    []string
 	q         string
 }
 
@@ -217,6 +218,9 @@ func (f *hostFilter) match(h *Host) bool {
 		return false
 	}
 	if len(f.disks) > 0 && !slices.ContainsFunc(disksWords(h), func(w string) bool { return slices.Contains(f.disks, w) }) {
+		return false
+	}
+	if len(f.rescue) > 0 && (h.Rescue == nil || !slices.Contains(f.rescue, h.Rescue.State)) {
 		return false
 	}
 	if f.q != "" {
@@ -274,6 +278,7 @@ func (s *Server) handleListHosts(w http.ResponseWriter, r *http.Request) error {
 		powers:    commaList(q.Get("power")),
 		acquired:  commaList(q.Get("acquisition")),
 		disks:     commaList(q.Get("disks")),
+		rescue:    commaList(q.Get("rescue")),
 		q:         strings.ToLower(strings.TrimSpace(q.Get("q"))),
 	}
 	var list v1alpha1.MeshiHostList
@@ -289,6 +294,13 @@ func (s *Server) handleListHosts(w http.ResponseWriter, r *http.Request) error {
 	}
 	sort.Slice(out.Items, func(i, j int) bool { return compareHosts(&out.Items[i], &out.Items[j]) < 0 })
 	out.Total = len(out.Items)
+	answers := make([]*Host, 0, len(out.Items))
+	for i := range out.Items {
+		answers = append(answers, &out.Items[i])
+	}
+	if err := s.places(r.Context(), answers...); err != nil {
+		return err
+	}
 	writeJSON(w, http.StatusOK, out)
 	return nil
 }
@@ -304,7 +316,11 @@ func (s *Server) hostDetail(ctx context.Context, h *v1alpha1.MeshiHost) (HostDet
 	case err != nil:
 		return HostDetail{}, fmt.Errorf("reading %s of %s: %w", accountRef(h.Namespace, h.Spec.AccountRef.Name), hostRef(h.Namespace, h.Name), err)
 	}
-	return NewHostDetail(h, &acct), nil
+	out := NewHostDetail(h, &acct)
+	if err := s.places(ctx, &out.Host); err != nil {
+		return HostDetail{}, err
+	}
+	return out, nil
 }
 
 func (s *Server) handleGetHost(w http.ResponseWriter, r *http.Request) error {
@@ -653,6 +669,9 @@ func (s *Server) checkAction(ctx context.Context, h *v1alpha1.MeshiHost, in *act
 		return s.checkHostOnlyAction(h, in.Action)
 	}
 	if v, ok := openRequest(h); ok {
+		if v1alpha1.WaitsForMove(h) {
+			return errConflict("%s has %s that waits for its turn and has not started: withdraw it, then ask again", hostRef(h.Namespace, h.Name), requestName(v))
+		}
 		return errConflict("%s has %s that is not done yet; wait for it", hostRef(h.Namespace, h.Name), requestName(v))
 	}
 	if v1alpha1.StepsActive(h) {

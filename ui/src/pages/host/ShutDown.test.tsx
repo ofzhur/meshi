@@ -7,8 +7,8 @@ import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import type { DiskPlanRequest, DisksSummary, HostDetail, HostDisks, Operation, Permission, Session } from '../../api/types';
 import { SHUTDOWN_HELP } from '../../lib/shutdown';
-import { installEntry, ONE_STEP, rescue } from '../../test/fixtures';
-import { createMockState, mutations, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
+import { acquisitionSetting, installEntry, ONE_STEP, rescue } from '../../test/fixtures';
+import { createMockState, mutations, syncAcquisition, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { mockDecision, mockPlan, noteDisks } from '../../test/mockDisks';
 import { renderApp } from '../../test/render';
 
@@ -254,6 +254,21 @@ describe('the end of a server that did not go off', () => {
     await user.type(dialog.getByRole('textbox'), `${ROBOT}{Enter}`);
     await screen.findByText('Acquire through rescue requested');
     expect(bodies(state)).toEqual([{ action: 'acquire-rescue', confirm: ROBOT, params: { then: 'back', hard: 'true' } }]);
+  });
+
+  it('has the server stay in the rescue system where its account wants it there', async () => {
+    const state = stateWith({ lastOperation: failed(RUNS_ON), acquisition: { state: 'acquired', message: '', arrival: '' } });
+    state.accounts.find((a) => a.name === 'robot-main')!.acquisition = acquisitionSetting({ enabled: true }, { required: true });
+    syncAcquisition(state, 'default', 'robot-main');
+    const { user } = renderApp({ path: `/hosts/default/${ROBOT}`, state });
+    await user.click(await screen.findByRole('button', { name: 'Try again…' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Make worker-07 ready for an install?' }));
+    // One box, about the reset: what the account's setting says beside it asks for nothing.
+    expect(dialog.getAllByRole('checkbox')).toEqual([dialog.getByRole('checkbox', { name: MAY })]);
+    await user.click(dialog.getByRole('checkbox', { name: MAY }));
+    await user.type(dialog.getByRole('textbox'), `${ROBOT}{Enter}`);
+    await screen.findByText('Acquire through rescue requested');
+    expect(bodies(state)).toEqual([{ action: 'acquire-rescue', confirm: ROBOT, params: { then: 'wait', hard: 'true' } }]);
   });
 
   it.each([

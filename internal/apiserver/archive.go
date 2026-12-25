@@ -237,7 +237,11 @@ func clip(s string, n int) string {
 // request (id 0123456789abcdef)".
 func requestName(value string) string {
 	if req, err := v1alpha1.ParseOperationRequest(value); err == nil {
-		return fmt.Sprintf("a %s request (id %s)", req.Action, req.ID)
+		article := "a"
+		if strings.ContainsRune("aeiou", rune(req.Action[0])) {
+			article = "an"
+		}
+		return fmt.Sprintf("%s %s request (id %s)", article, req.Action, req.ID)
 	}
 	return "an operation request"
 }

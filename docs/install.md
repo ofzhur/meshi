@@ -534,6 +534,48 @@ button on the account's card. An account added in the UI or through the
 API after the upgrade has its key registered at the ISP; scripts that do
 not want that send `"registerKey": false` in `inspection`.
 
+Upgrading from v0.1.0-rc.4 or older to the release where an account can
+have its servers [wait in the rescue
+system](accounts.md#servers-that-wait-in-the-rescue-system):
+
+- **Nothing restarts, and no host changes its phase.** No account has the
+  setting after the upgrade, and meshi sets it by itself for none. It logs
+  in to no server that it left alone before, and asks the ISP nothing more.
+- **The UI shows `Available` in two forms**: green for a server that is
+  ready in the rescue system, grey for any other, with `runs its own
+  system` or `is off` beside it. These are the same hosts as before the
+  upgrade.
+- **The UI asks once for each account that has hosts** what `Available` is
+  to mean there. **Leave it as it is** ends the question and changes
+  nothing. Only people who may change the account are asked.
+- **Scripts that add accounts** go on as they are: a new account does not
+  have the setting unless the request says so. With `"rescue": {"required":
+  false}` in `acquisition`, or `true`, the UI does not ask about it. A
+  request that sends `"acquisition": {"enabled": ...}` alone does not touch
+  the setting. The account in the API's answers always has `acquisition`
+  now, also where it was `null`.
+- **An `acquire-rescue` may wait for its turn** now, in every account: at
+  most three servers of one are moved at a time, on Hetzner Robot only so
+  many in an hour ([one move after
+  another](hosts.md#one-move-after-another)). A script that asks for many
+  has them done one after the other. Where an account's syncs use up Robot's
+  limit, [none starts](accounts.md#how-many-moves-an-hour) until its
+  `syncInterval` is longer.
+- **An `acquire-rescue` has the server's old system shut down first** now, in
+  every account. v0.1.0-rc.4 reset the server at once. An operation that went
+  through before may fail for that: a system that does not shut down within 15
+  minutes runs on, and is not reset. A script that wants the reset all the same
+  sends `"hard": "true"` in `params`. A server of which Robot does not say whether
+  it is on is refused at once without that. Nobody has to ask for the reset where
+  the disks may be erased, or nothing is there to shut down ([when the server does
+  not shut down](hosts.md#when-the-server-does-not-shut-down)).
+- **Hetzner Cloud accounts** with `passwordToNewHostKey` go on as they are.
+  New ones that only need the rescue system use
+  [`trustFirstHostKey`](accounts.md#a-rescue-systems-first-host-key),
+  which sends no password anywhere.
+- While the upgrade runs, the older meshi may still answer a request. It
+  refuses the setting (`400`), and nothing is changed: send it again.
+
 Read the release notes for changes to values. `helm rollback` returns to
 an earlier release, CRDs included; meshi's objects stay, except fields
 the older CRDs lack, which go at a host's next write ([CRDs and new
@@ -570,7 +612,12 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
   account that is added with acquisition, or whose acquisition is turned
   on, does not finish its sync: its condition `Synced` is `False` with
   such a message about `status.acquisition.arrival`, and meshi logs in to
-  none of its servers by itself. A
+  none of its servers by itself. Setting
+  [`acquisition.rescue`](accounts.md#servers-that-wait-in-the-rescue-system)
+  through the API or the UI answers `500` with a message that names the CRD,
+  and so does adding an account with a key in the UI, which sends the
+  setting. From the chart's values or with kubectl, Kubernetes drops it, and
+  the account is as one without it. A
   whole CRD that is missing is different: the release with [OS
   profiles](profiles.md) added the kind `MeshiOSProfile`, and without
   its CRD meshi stops two minutes after each start, with `failed to wait
@@ -736,6 +783,37 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
   then, and nobody starts it. So let such operations end first (above).
   With CRDs older than meshi a `then=wait` fails at its last step, as
   above, and the server goes back to its disks.
+- **Accounts that require the rescue system, and `helm rollback`**: the
+  release with [that setting](accounts.md#servers-that-wait-in-the-rescue-system)
+  added `spec.acquisition.rescue` to MeshiAccount and the condition
+  `InRescue` to MeshiHost. A release before it knows neither. **Hosts that
+  are `Pending` only because their servers do not wait there become
+  `Available`** as soon as it writes them, with whatever runs on their
+  servers. Put those that nobody may use in maintenance, or leave them
+  alone (`hold`), before you roll back. This lists them:
+
+  ```console
+  $ kubectl get mhost -A -o json | jq -r '.items[] | select(.status.phase == "Pending")
+      | select(any(.status.conditions[]?; .type == "InRescue" and .status == "False"))
+      | "\(.metadata.namespace)/\(.metadata.name)"'
+  ```
+
+  The older CRDs drop the setting at the next write of the account, and the
+  next upgrade does not bring it back: set it again then. This lists the
+  accounts that have it:
+
+  ```console
+  $ kubectl get macct -A -o json | jq -r '.items[] | select(.spec.acquisition.rescue)
+      | "\(.metadata.namespace)/\(.metadata.name) \(.spec.acquisition.rescue | tojson)"'
+  ```
+
+  With `trustFirstHostKey` goes what lets meshi use Hetzner Cloud's rescue
+  system: the older release refuses `acquire-rescue` and `install` for such
+  an account until it has `passwordToNewHostKey`, which also lets its
+  password go to new host keys. The older release has no [queue of the
+  moves](hosts.md#one-move-after-another): every `acquire-rescue` that waits
+  for its turn starts at once, or, with `then`, ends `Failed` where the
+  release does not know that. Withdraw them, or let them end.
 - **The key at the ISP and `helm rollback`**: the release with
   [`registerKey`](accounts.md#the-key-at-the-isp) added
   `spec.inspection.registerKey` and `status.ssh.atISP` to MeshiAccount.
@@ -1677,6 +1755,12 @@ What you have then is the state from right before the update:
   history, decisions about disks, logins of servers. `database restore`
   keeps the database until now as `meshi.db.before-<time>`. When you update
   again, the newer version can restore that one.
+- **What the older version does not know is gone**, also what an account
+  says with it. Where it does not know that an account [wants its servers in
+  the rescue system](accounts.md#servers-that-wait-in-the-rescue-system), the
+  hosts that were `Pending` for that alone are `Available` again as soon as it
+  starts, whatever their servers run. Leave those alone after it that nobody
+  is to use.
 - **The servers are as they are**, and meshi finds them again. It does not
   know what the newer version has done with them. So let installs end, or
   cancel them and wait for their cleanup, before you go back, and [start

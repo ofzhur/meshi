@@ -20,6 +20,7 @@ import { ispKeyName } from '../../lib/ispKey';
 import { useMultiNamespace, useNamespace } from '../../lib/namespace';
 import { providerLabel } from '../../lib/providers';
 import { NEW_HOST_KEY_SETTING } from '../../lib/rescue';
+import { RESCUE_SETTING } from '../../lib/rescueSetting';
 import { keysThatLetIn, rescueUnknown, stillInRescue } from '../../lib/waiting';
 import { ACCOUNT_WRITE_PERMISSIONS, canInList, readOnlyHere } from '../hosts/permissions';
 import { ReadOnlyBadge } from '../hosts/ReadOnlyBadge';
@@ -29,9 +30,11 @@ import { EditAccountDialog } from './EditAccountDialog';
 
 /**
  * The accounts, a card each. ?edit=<namespace>/<name> opens the edit dialog
- * of an account for those who may write it, and &setting=new-host-key opens
- * it at that checkbox: a host's menu leads there (newHostKeyPath). Both stay
- * in the address while the dialog is open.
+ * of an account for those who may write it, and &setting= opens it at a
+ * checkbox: rescue at the one that has servers wait in the rescue system
+ * (rescueSettingPath), new-host-key at the one that trusts a rescue system's
+ * first host key (newHostKeyPath). Both stay in the address while the dialog
+ * is open.
  */
 export function AccountsPage() {
   const auth = useAuth();
@@ -157,7 +160,7 @@ export function AccountsPage() {
         account={
           editing ? (items.find((a) => a.namespace === editing.namespace && a.name === editing.name) ?? editing) : (linked ?? null)
         }
-        atNewHostKey={!editing && params.get('setting') === NEW_HOST_KEY_SETTING}
+        at={editing ? undefined : openAt(params.get('setting'))}
         onClose={closeEdit}
       />
       {deleting && (
@@ -186,6 +189,12 @@ export function AccountsPage() {
       )}
     </div>
   );
+}
+
+/** The checkbox that ?setting= names. */
+function openAt(setting: string | null): 'rescue' | 'trust' | undefined {
+  if (setting === RESCUE_SETTING) return 'rescue';
+  return setting === NEW_HOST_KEY_SETTING ? 'trust' : undefined;
 }
 
 /**

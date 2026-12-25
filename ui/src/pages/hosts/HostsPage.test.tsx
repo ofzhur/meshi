@@ -411,7 +411,7 @@ describe('hosts page', () => {
     const words = (name: string) => within(screen.getAllByTestId('host-row').find((r) => hostLink(r)?.dataset.hostName === name)!).queryByTestId('phase-words');
     expect(words('robot-main-2345678')).toHaveTextContent('ready in the rescue system');
     expect(words('robot-main-2345679')).toHaveTextContent('does not answer in the rescue system');
-    expect(words('cloud-main-41000001')).not.toBeInTheDocument();
+    expect(words('cloud-main-41000001')).toHaveTextContent('runs its own system');
     await user.click(screen.getByRole('checkbox', { name: 'Select all hosts on this page' }));
     const says = async (item: string, dialog: RegExp) => {
       await user.click(within(screen.getByRole('toolbar', { name: 'Bulk actions' })).getByRole('button', { name: 'Power' }));

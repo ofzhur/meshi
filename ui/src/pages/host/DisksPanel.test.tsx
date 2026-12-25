@@ -6,7 +6,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import type { DisksSummary, HostDetail, Permission, Session } from '../../api/types';
-import { newHostKeyLabel } from '../../lib/rescue';
+import { FIRST_HOST_KEY_LABEL } from '../../lib/rescue';
 import { looked, NO_DECISION, ONE_STEP } from '../../test/fixtures';
 import { createMockState, mutations, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
 import { renderApp } from '../../test/render';
@@ -322,7 +322,7 @@ describe('looking at the disks', () => {
     const { panel } = await openPanel(state, { overrides: [holding('hosts.operate', 'hosts.update', permission)] });
     await waitFor(() => expect(panel.getByRole('button', { name: RESCUE })).toBeDisabled());
     expect(
-      panel.getByText(`Hetzner Cloud reports no host key for its rescue system: ${words} "${newHostKeyLabel(false)}" in the account's SSH settings`, { exact: false }),
+      panel.getByText(`Hetzner Cloud reports no host key for its rescue system: ${words} "${FIRST_HOST_KEY_LABEL}" in the account's settings`, { exact: false }),
     ).toBeInTheDocument();
   });
 
