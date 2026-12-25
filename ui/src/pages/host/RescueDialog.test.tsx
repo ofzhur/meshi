@@ -6,9 +6,9 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import type { HostDetail, HostDisks, Permission, Session } from '../../api/types';
-import { acquisitionSetting, looked } from '../../test/fixtures';
+import { acquisitionSetting, looked, rescue } from '../../test/fixtures';
 import { createMockState, mutations, syncAcquisition, type MockState } from '../../test/mockApi';
-import { mockDecision, mockPlan, noteDisks } from '../../test/mockDisks';
+import { decideToKeep, mockDecision, mockPlan, noteDisks } from '../../test/mockDisks';
 import { renderApp } from '../../test/render';
 
 const ROBOT = 'robot-main-2345678';
@@ -58,7 +58,7 @@ const holding = (...permissions: Permission[]) =>
 async function open(state: MockState, opts: Parameters<typeof renderApp>[0] = {}) {
   const r = renderApp({ path: `/hosts/default/${ROBOT}`, state, ...opts });
   const panel = await screen.findByTestId('rescue-panel');
-  await r.user.click(await within(panel).findByRole('button', { name: 'Make ready for an install…' }));
+  await r.user.click(await within(panel).findByRole('button', { name: /^Make ready (for an install|again)…$/ }));
   const dialog = within(await screen.findByRole('dialog', { name: 'Make worker-07 ready for an install?' }));
   // What is known of the disks is there.
   if (hostOf(state).disks) await waitFor(() => expect(state.requests.some((q) => q.path === `/api/v1/hosts/${KEY}/disks`)).toBe(true));
@@ -333,6 +333,32 @@ describe('when something is refused', () => {
     hostOf(state).power = 'unknown';
     await queryClient.invalidateQueries();
     await waitFor(() => expect(dialog.getByTestId('rescue-steps')).toHaveTextContent(/resets it into the rescue system without a shutdown/));
+    expect(name).toHaveValue('');
+    expect(confirm).toBeDisabled();
+  });
+
+  it('asks for the name again where an install that keeps the data cannot start there any more', async () => {
+    const state = pending('keep');
+    const h = hostOf(state);
+    const silent = (clean: boolean | null) => {
+      h.rescue = rescue({ state: 'NoAnswer', message: "nothing answers there: it may be off, or out of meshi's reach", clean });
+      decideToKeep(state, h);
+    };
+    silent(true);
+    const { user, dialog, name, confirm, queryClient } = await open(state);
+    // Nobody sees what runs there: that it shuts down for the move is not enough.
+    expect(await dialog.findByTestId('then-decide')).toHaveTextContent(
+      'After a move one can start there if that system is found again, or if meshi finds its old system by the host key, and that shuts down for it.',
+    );
+    expect(dialog.getByTestId('then-decide')).not.toHaveTextContent('the server shuts down for it');
+    // A reset can be allowed here, and what that means for the data stands above it.
+    expect(dialog.getByTestId('then-decide')).toHaveTextContent('Otherwise, or where the old system is reset, it has to start from its disks once more before the install.');
+    expect(dialog.getByRole('checkbox', { name: /^Reset it if it does not shut down/ })).not.toBeChecked();
+    await user.type(name, ROBOT);
+    expect(confirm).toBeEnabled();
+    silent(null);
+    await queryClient.invalidateQueries();
+    await waitFor(() => expect(dialog.getByTestId('then-decide')).toHaveTextContent('an install cannot start in the rescue system: nobody knows whether its old system was shut down cleanly'));
     expect(name).toHaveValue('');
     expect(confirm).toBeDisabled();
   });

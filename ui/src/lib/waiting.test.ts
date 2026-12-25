@@ -3,14 +3,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest';
-import type { Host, HostAction, HostRescue, Operation, PowerState } from '../api/types';
+import { NOT_ACQUIRED, type Host, type HostAcquisition, type HostAction, type HostRescue, type Operation, type PowerState } from '../api/types';
 import { hold, looked, rescue } from '../test/fixtures';
 import { ACTION_LABEL } from './status';
 import {
   keysThatLetIn,
   leavesRescue,
+  cannotKeepThere,
   decidesThen,
   keepsDataText,
+  keepsFromDisksText,
+  keepsThere,
   mayBeInRescue,
   mayNotHaveLeft,
   moveWaitsFor,
@@ -23,6 +26,8 @@ import {
   showsRescuePanel,
   stillInRescue,
   waitsInRescue,
+  whyNotKept,
+  whyNotThere,
 } from './waiting';
 
 const host = (r: Partial<HostRescue> | null, power: PowerState = 'on') => ({ rescue: r && rescue(r), power });
@@ -244,8 +249,8 @@ describe('who decides about the disks of a server that waits', () => {
     ['Blank', 'no'],
     ['Freed', 'no'],
     ['Decided', 'no'],
-    // Decided, and no host is Available with that decision.
-    ['KeepsData', 'again'],
+    // Disk by disk, and something stays on them.
+    ['KeepsData', 'no'],
     ['Undecided', 'yes'],
     ['Changed', 'yes'],
     ['RunOut', 'yes'],
@@ -256,26 +261,118 @@ describe('who decides about the disks of a server that waits', () => {
   });
 
   it('perhaps, where nobody has looked at them', () => expect(decidesThen({ disks: null })).toBe('perhaps'));
+
+  it('nobody where the data is to be kept and the system replaced, once that can start there', () => {
+    const disks = { ...looked('keep').summary, way: 'keep', free: { status: 'False', reason: 'KeepsData', message: '' } } as const;
+    expect(decidesThen({ disks })).toBe('again');
+    const at = (r: Partial<HostRescue>) => readyToInstall({ ...host({ ...ready.rescue!, ...r }), disks });
+    expect(at({ clean: true })).toBe(true);
+    for (const clean of [false, null]) expect(at({ clean })).toBe(false);
+    expect(at({ clean: true, state: 'NoAnswer' })).toBe(false);
+  });
 });
 
 describe('a server whose data is to be kept', () => {
-  const kept = (h: Pick<Host, 'rescue'>, over: Partial<Host> = {}) =>
-    keepsDataText({ hold: null, disks: { ...looked('data').summary, free: { status: 'False', reason: 'KeepsData', message: '' } }, ...h, ...over });
-  const why =
-    'Its data is to be kept: the install for that starts from the system on its disks, not from the rescue system, and the host is not Available there.';
+  const summary = { ...looked('keep').summary, way: 'keep' };
+  const says = (message: string) => ({ ...summary, free: { status: 'False', reason: 'KeepsData', message } }) as const;
+  const acquisition = (state: HostAcquisition['state']): HostAcquisition => ({ state, message: '', arrival: '' });
+  const kept = (h: Pick<Host, 'rescue'>, over: Partial<Pick<Host, 'acquisition' | 'hold' | 'disks' | 'power'>> = {}) => ({
+    acquisition: acquisition('acquired'), hold: null, disks: says(''), power: 'on' as const, ...h, ...over,
+  });
+  const shut = (clean: boolean | null, h: Pick<Host, 'rescue'> = ready) => host({ ...h.rescue!, clean });
+  const THEN =
+    "start it from its disks, and install once its system runs: the install shuts it down cleanly itself. Where the account's key does not get in there, have it wait in the rescue system again first, without a reset";
+  const WHY = `nobody knows whether its old system was shut down cleanly: ${THEN}`;
 
-  it('is told to be installed on without the move, or from its disks first where it is there', () => {
-    for (const h of [host(null), unknown, leavingIt]) {
-      expect(kept(h)).toBe(`${why} Install without moving it there, or decide something else about its disks.`);
-    }
-    for (const h of [ready, silent, notReady]) {
-      expect(kept(h)).toBe(`${why} Start it from its disks and install then, or decide something else about its disks.`);
+  it('is told that it needs no move, and that an install can start from there where the move shuts it down', () => {
+    const move =
+      ' After the move an install can start from the rescue system, if the server shuts down for it. Where it is reset instead, it has to start from its disks once more before the install.';
+    const nobodyMovedIt = host({ state: 'NotThere', message: 'nobody moved it to the rescue system yet', since: null, readyAt: null, by: '' });
+    for (const h of [host(null), nobodyMovedIt]) {
+      expect(keepsDataText(kept(h))).toBe(`Its data is to be kept. It can be installed as it is, without a move to the rescue system.${move}`);
     }
   });
 
+  it('is told that meshi has to know the system that shuts down, where the server was in the rescue system before', () => {
+    const known = 'if meshi finds its old system by the host key, and that shuts down for it.';
+    const last = 'it has to start from its disks once more before the install.';
+    const move = ` After the move an install can start from the rescue system, ${known} Otherwise, or where it is reset, ${last}`;
+    for (const h of [left('it restarted: its own system runs again'), leavingIt]) {
+      expect(keepsDataText(kept(h))).toBe(`Its data is to be kept. It can be installed as it is, without a move to the rescue system.${move}`);
+    }
+    // where it may be there, the install asks first
+    expect(keepsDataText(kept(unknown))).toBe(`Its data is to be kept.${move}`);
+    expect(keepsDataText(kept(shut(true, silent)))).toBe(
+      `Its data is to be kept. Nothing answers in the rescue system now: once that answers again, an install can start there without a move. After a move one can start there if that system is found again, or ${known} Otherwise, or where the old system is reset, ${last}`,
+    );
+    for (const h of [shut(true, silent), unknown]) expect(keepsDataText(kept(h, { power: 'off' }))).toMatch(/^Its data is to be kept\. The server is off, /);
+  });
+
+  it('is told that it is acquired first, where the API refuses an install until then', () => {
+    for (const state of NOT_ACQUIRED) {
+      expect(keepsDataText(kept(host(null), { acquisition: acquisition(state) }))).toMatch(
+        /^Its data is to be kept\. Once it is acquired or accepted, it can be installed as it is, without a move to the rescue system\. After the move /,
+      );
+    }
+    for (const state of ['', 'overridden', 'notRequired'] as const) expect(keepsDataText(kept(host(null), { acquisition: acquisition(state) }))).toContain(' It can be installed as it is, ');
+  });
+
+  it('is told that an install can start once its old system runs, where it leaves the rescue system', () => {
+    const can = "An install that keeps its data can start once the old system runs and lets the account's key in";
+    for (const clean of [true, false, null]) {
+      const h = kept(shut(clean), { disks: says(`its data is to be kept, and an install cannot start in the rescue system: ${WHY}`) });
+      expect(keepsFromDisksText(h)).toBe(can);
+      for (const action of ['reboot', 'reset'] as const) {
+        expect(leavesRescue(h, action, keepsFromDisksText(h))).toBe(`The server waits in the rescue system, and leaves it: it starts from its disks. ${can}.`);
+      }
+    }
+    // every other is not ready for an install then
+    const half = 'its data is to be kept, and an install cannot start in the rescue system: an earlier install may have left its disks half-written, and what the installer saved is gone: switch it off, then install again';
+    for (const over of [{ disks: says(half) }, { hold: hold({ reason: 'Install' as const }) }, { acquisition: acquisition('ruledOut') }, { disks: looked('data').summary }, { disks: null }]) {
+      expect(keepsFromDisksText(kept(ready, over))).toBe('');
+    }
+  });
+
+  it('is told that no install can start there where the server is off before the move', () => {
+    expect(keepsDataText(kept(host(null), { power: 'off' }))).toBe(
+      'Its data is to be kept. It can be installed as it is, without a move to the rescue system. The server is off, so that nobody would know there how its old system ended: after the move no install that keeps the data can start, until the server has run from its disks once more.',
+    );
+  });
+
+  it('is told why, also before anybody decided about its disks', () => {
+    expect(whyNotThere(shut(false))).toBe(`its old system was not shut down cleanly, as it was reset, or its power cut, while it ran: ${THEN}`);
+    expect(whyNotThere(shut(null))).toBe(WHY);
+    expect(whyNotThere(shut(null, silent))).toBe(WHY);
+    expect(whyNotThere(shut(true, notReady))).toBe(`the rescue system that it is in is not ready for an install: have it wait there again, then install; or ${THEN}`);
+    for (const h of [shut(true), shut(true, silent), host(null), unknown, leavingIt]) expect(whyNotThere(h)).toBe('');
+  });
+
+  it('is told nothing more where it waits there and its old system shut down before', () => {
+    for (const h of [shut(true), shut(true, silent)]) {
+      expect(keepsThere(h)).toBe(true);
+      expect(cannotKeepThere(kept(h))).toBe(false);
+    }
+    expect(keepsDataText(kept(shut(true)))).toBe('');
+  });
+
+  it('is told why an install cannot start there, and what to do', () => {
+    const disks = says(`its data is to be kept, and an install cannot start in the rescue system: ${WHY}`);
+    for (const h of [shut(false), shut(null), shut(null, silent), shut(true, notReady)]) {
+      expect(keepsThere(h)).toBe(false);
+      expect(cannotKeepThere(kept(h, { disks }))).toBe(true);
+      expect(keepsDataText(kept(h, { disks }))).toBe(`Its data is to be kept, and an install cannot start in the rescue system: ${WHY}.`);
+    }
+    // the disks may be half-written, which the server's place does not tell
+    expect(cannotKeepThere(kept(shut(true), { disks }))).toBe(true);
+    expect(whyNotKept(disks.free.message)).toBe(WHY);
+    expect(whyNotKept('its data is to be kept: it can be installed, not claimed')).toBe('');
+    expect(whyNotKept(undefined)).toBe('');
+  });
+
   it('is told nothing while its host is held for an install: one that failed while it wrote goes on in the rescue system', () => {
-    expect(kept(notReady, { hold: hold({ reason: 'Install' }) })).toBe('');
-    expect(kept(host(null), { disks: looked('data').summary })).toBe('');
-    expect(kept(host(null), { disks: null })).toBe('');
+    expect(keepsDataText(kept(notReady, { hold: hold({ reason: 'Install' }) }))).toBe('');
+    expect(cannotKeepThere(kept(notReady, { hold: hold({ reason: 'Install' }) }))).toBe(false);
+    expect(keepsDataText(kept(host(null), { disks: looked('data').summary }))).toBe('');
+    expect(keepsDataText(kept(host(null), { disks: null }))).toBe('');
   });
 });

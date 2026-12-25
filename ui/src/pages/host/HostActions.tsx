@@ -20,7 +20,7 @@ import { busyProblem, claimedBy, POWER, powerProblem } from '../../lib/power';
 import { newHostKeyPath, newHostKeyProblem, rescueProblem } from '../../lib/rescue';
 import { endsReturn } from '../../lib/returns';
 import { ACTION_HELP, ACTION_LABEL } from '../../lib/status';
-import { leavesRescue, rescueUnknown } from '../../lib/waiting';
+import { keepsFromDisksText, leavesRescue, rescueUnknown } from '../../lib/waiting';
 import { HoldDialog } from './HoldPanels';
 import { InstallDialog } from './InstallDialog';
 import { RescueDialog } from './RescueDialog';
@@ -308,7 +308,7 @@ export function ActionConfirm({
   const [force, setForce] = useState(false);
   const claimed = canForce && host.phase === 'Claimed' && POWER.includes(action);
   const hard = CONFIRM[action] === 'type';
-  const leaves = [fromDisks ? '' : leavesRescue(host, action), endsReturn(host, action)].filter(Boolean).join(' ');
+  const leaves = [fromDisks ? '' : leavesRescue(host, action, keepsFromDisksText(host)), endsReturn(host, action)].filter(Boolean).join(' ');
   return (
     <ConfirmDialog
       open
@@ -334,8 +334,8 @@ export function ActionConfirm({
         </p>
       ) : fromDisks ? (
         <p>
-          The old system starts again. The server is not ready for an install then. meshi resets it at once, and whatever runs in the
-          rescue system stops.
+          The old system starts again. {keepsFromDisksText(host) || 'The server is not ready for an install then'}. meshi resets it at
+          once, and whatever runs in the rescue system stops.
         </p>
       ) : (
         <p>{ACTION_HELP[action]}</p>

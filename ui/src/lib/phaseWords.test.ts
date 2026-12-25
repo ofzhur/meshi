@@ -225,27 +225,45 @@ describe('the words beside the phase in an account that requires the rescue syst
     expect(words({ moveFailed: '' })).toMatchObject({ text: 'not in the rescue system', tone: 'info' });
     // An older meshi's word is missing.
     expect(words({ moveFailed: undefined })).toMatchObject({ text: 'not in the rescue system', tone: 'info' });
-    // What a person decided about its disks, or that it is there, is still what counts.
-    expect(words({ disks: disks('KeepsData', { way: 'keep' }) })?.text).toBe('its data is to be kept');
+    // Also where its data is to be kept: an install for that starts from there as well.
+    expect(words({ disks: disks('KeepsData', { way: 'keep' }) })?.text).toBe('the move to the rescue system failed');
+    // That it is there is still what counts.
     expect(words({ rescue: rescue() })?.text).toBe('ready in the rescue system');
   });
 
-  it('do not lead to the move there where its data is to be kept: that helps nothing', () => {
+  it('lead to the move there also where its data is to be kept, and out of there where no install keeps it', () => {
     const keeps = { disks: disks('KeepsData', { way: 'keep' }) };
-    expect(phaseWords(required(keeps))).toEqual({
-      text: 'its data is to be kept',
-      tone: 'neutral',
-      why: 'why it is KeepsData',
-      place: 'disks-decision',
-    });
+    expect(phaseWords(required(keeps))).toMatchObject({ text: 'not in the rescue system', place: 'rescue-system' });
     expect(phaseWords(required({ ...keeps, acquisition: acquisition('waiting', 'Before'), hardware: looked }))).toMatchObject({
-      text: 'looked at: take it or leave it alone',
+      text: 'looked at: make it ready or leave it alone',
       place: 'next-step',
     });
     // Where the server is stays the first thing to know of these.
     expect(text({ ...keeps, conditions, rescue: rescue({ state: 'NoAnswer' }) })).toBe('does not answer in the rescue system');
-    expect(text({ ...keeps, conditions, rescue: rescue() })).toBe('in the rescue system: its data is to be kept');
     expect(phaseWords(required({ ...keeps, ipv4: '' }))?.text).toBe('cannot wait in the rescue system');
+    // Its old system shut down before: ready, and for nobody else.
+    expect(phaseWords(host({ ...keeps, phase: 'Available', conditions, rescue: rescue() }))).toMatchObject({
+      text: 'ready in the rescue system, not free for others',
+      why: 'why it is KeepsData',
+      place: 'rescue-system',
+    });
+    expect(text({ ...keeps, rescue: rescue() })).toBe('in the rescue system: its data is to be kept');
+    for (const clean of [false, null]) {
+      expect(phaseWords(required({ ...keeps, rescue: rescue({ clean }) }))).toEqual({
+        text: 'in the rescue system: no install there keeps its data',
+        tone: 'warning',
+        why: 'why it is KeepsData',
+        place: 'rescue-system',
+      });
+    }
+    // Where nothing before it says where the server is, it does.
+    const left = rescue({ state: 'NotThere', runs: 'Rescue', message: 'a move failed, and left it in the rescue system', readyAt: null });
+    expect(phaseWords(host({ ...keeps, phase: 'Pending', rescue: left }))).toEqual({
+      text: 'no install in the rescue system keeps its data',
+      tone: 'warning',
+      why: 'why it is KeepsData',
+      place: 'rescue-system',
+    });
   });
 
   it('ask for a look first, and then to make it ready: being taken is not enough', () => {

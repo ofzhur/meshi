@@ -188,6 +188,12 @@ func Free(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks, now time.Time) Verd
 	}
 	v := judge(looked, word, kept, check, now)
 	v.Again = next
+	if v.Reason == v1alpha1.DisksFreeKeepsData && v.Way == disks.WayKeep && v1alpha1.StillInRescue(h) {
+		v.Message = "its data is to be kept: it can be installed from the rescue system that it waits in, not claimed"
+		if why := v1alpha1.WaitingKeepWhy(h, HalfWritten(h, d)); why != "" {
+			v.Message = "its data is to be kept, and an install cannot start in the rescue system: " + why
+		}
+	}
 	if v.Way == disks.WayKeep && installedWith(h, kept) {
 		v.State, v.Status, v.Reason = v1alpha1.DecisionChanged, metav1.ConditionFalse, v1alpha1.DisksFreeChanged
 		v.Message = v1alpha1.Title(h) + " was installed with this decision already: look at it and decide again"

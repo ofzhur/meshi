@@ -6,6 +6,7 @@ package hostdisks
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -63,6 +64,18 @@ func Unfinished(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks) *v1alpha1.Dis
 		return nil
 	}
 	return w
+}
+
+// HalfWritten says whether an earlier install may have left the host's disks
+// half-written: status.written names one that did not go through, whatever
+// decision it wrote by. What an install that did go through wrote is the system
+// that runs.
+func HalfWritten(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks) bool {
+	if d == nil || d.Status.Written == nil || d.Status.Written.OperationID == "" {
+		return false
+	}
+	in := v1alpha1.InstallOf(h, d.Status.Written.OperationID)
+	return in == nil || in.State != v1alpha1.InstallSucceeded
 }
 
 // installedWith says whether an install with the host's decision, the way
@@ -188,6 +201,39 @@ func MountsOf(d *disks.Decision, it disks.Item) []disks.Mount {
 		}
 	}
 	return out
+}
+
+// NotUnmounted names the file systems, of those with these UUIDs, that the old
+// system of a decision of the way keep had mounted (mounted: its root, and what
+// the new system mounts again), and those that it had not (others). Each has its
+// name and place in the decision, or else what the map says of it.
+func NotUnmounted(d *disks.Decision, uuids map[string]string) (mounted, others []string) {
+	if d == nil || d.Keep == nil {
+		return nil, slices.Sorted(maps.Values(uuids))
+	}
+	left := maps.Clone(uuids)
+	note := func(it disks.Item, at string) {
+		for _, id := range it.Contents {
+			uuid := strings.ToLower(id.Value)
+			if _, ok := left[uuid]; ok && id.Kind == disks.IDFS {
+				mounted = append(mounted, fmt.Sprintf("%s (%s)", it.Name, at))
+				delete(left, uuid)
+			}
+		}
+	}
+	note(d.Keep.Root, "/")
+	for _, m := range d.Keep.Mounts {
+		for _, it := range d.Stays {
+			if knownBy(it, m.ID) {
+				at := m.Was
+				if at == "" {
+					at = m.At
+				}
+				note(it, at)
+			}
+		}
+	}
+	return mounted, slices.Sorted(maps.Values(left))
 }
 
 // knownBy says whether an item has an identity.

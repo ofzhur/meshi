@@ -104,14 +104,12 @@ describe('the dialog for a selection', () => {
   });
 
   it('lists the hosts that it does not apply to, each with the reason, and does not count them', async () => {
-    const keeps = { ...looked('data').summary, free: { status: 'False' as const, reason: 'KeepsData', message: 'its data is to be kept' } };
     const no: Partial<HostDetail>[] = [
       {},
       { ipv4: '' },
       { hold: hold(), phase: 'Held' },
       { consumer: { apiVersion: 'infrastructure.cluster.x-k8s.io/v1beta2', kind: 'MeshiMachine', namespace: 'default', name: 'md-0-abc' }, phase: 'Claimed' },
       { rescue: rescue() },
-      { disks: keeps },
     ];
     await open(fleet(no.map(() => null), (_, i) => no[i] ?? {}));
     expect(screen.getByRole('dialog', { name: 'Make 1 server ready for an install?' })).toBeInTheDocument();
@@ -122,22 +120,21 @@ describe('the dialog for a selection', () => {
       expect.stringMatching(/^web-03 .+: bob left web-03 alone on 17 Dec.*: it is in use\. Release it first\.$/),
       expect.stringMatching(/^web-04 .+: Never on a claimed host/),
       expect.stringMatching(/^web-05 .+: It waits there already\.$/),
-      expect.stringMatching(/^web-06 .+: Its data is to be kept: /),
     ]);
   });
 
-  it('leaves out a server whose data was to be kept, also where that decision does not hold any more', async () => {
+  it('leaves out a server whose data was to be kept until that decision did not hold any more', async () => {
     const state = fleet(['data', 'data', 'data', 'data']);
     decide(state, id(2), 'keep', { changed: true });
-    decide(state, id(3), 'keep', { noted: false });
+    // The list does not have these decisions yet.
+    decide(state, id(3), 'keep', { changed: true, noted: false });
     decide(state, id(4), 'erase', { noted: false, problem: 'it is of a later meshi' });
     const { user, dialog, confirm } = await open(state);
     expect(screen.getByRole('dialog', { name: 'Make 1 server ready for an install?' })).toBeInTheDocument();
     const others = within(screen.getByTestId('make-ready-others')).getAllByRole('listitem').map((li) => li.textContent);
     expect(others).toEqual([
       expect.stringMatching(/^web-02 .+: anna decided on .+: keep the data, replace the system\. That does not hold any more \(.+data\/mail \(40 GB\) is new\): decide about its disks on its own page\.$/),
-      // The list does not have these decisions yet.
-      expect.stringMatching(/^web-03 .+: Its data is to be kept: /),
+      expect.stringMatching(/^web-03 .+: anna decided on .+: keep the data, replace the system\. That does not hold any more /),
       expect.stringMatching(/^web-04 .+: There is a decision about its disks that cannot be read \(it is of a later meshi\): decide about them on its own page\.$/),
     ]);
     await user.click(dialog.getByRole('radio', { name: SEEN }));
@@ -146,6 +143,37 @@ describe('the dialog for a selection', () => {
     await user.click(confirm());
     await screen.findByText('1 of 1 server asked for.');
     expect(asked(state).map((r) => r[1])).toEqual([`${id(1)}/disks/decision`, `${id(1)}/actions`]);
+  });
+
+  it('moves a server whose data is to be kept: it decides nothing about that one, and never allows its reset', async () => {
+    const state = fleet(['data', 'data', 'data', null], (_, i) => (i === 2 ? { power: 'off' } : {}));
+    decide(state, id(2), 'keep');
+    // The list does not have this decision yet.
+    decide(state, id(3), 'keep', { noted: false });
+    const { user, dialog, confirm } = await open(state);
+    expect(screen.getByRole('dialog', { name: 'Make 4 servers ready for an install?' })).toBeInTheDocument();
+    // The box for a reset is about the two others alone, and so is the question about the disks.
+    expect(dialog.getByRole('checkbox', { name: /^Reset those of 2 that do not shut down within 5 minutes\./ })).toBeInTheDocument();
+    await user.click(dialog.getByRole('radio', { name: SEEN }));
+    await waitFor(() => expect(server('web-01')).toMatch(/May be erased: /));
+    expect(dialog.getByRole('radio', { name: SEEN })).toHaveAccessibleDescription(/Nobody has looked at 1 of the 2: these are asked about after the look\.$/);
+    const kept = /Its data is to be kept: an install can start there after the move, if the server shuts down for it\.It is not reset, whatever is allowed for the others: after a reset no install that keeps its data could start there\.anna decided about its disks on .+, and that holds\. It is shut down, and runs on if it does not go off\.$/;
+    expect(server('web-02')).toMatch(kept);
+    await user.click(dialog.getByRole('checkbox', { name: /^Reset the one that does not shut down/ }));
+    expect(server('web-04')).toContain('It is reset if it does not shut down within 5 minutes.');
+    expect(server('web-02')).toMatch(kept);
+    expect(server('web-03')).toMatch(/after the move no install that keeps the data can start, until the server has run from its disks once more\.Its host stays Pending until then\.anna decided about its disks/);
+    await user.type(number(4), '4');
+    await user.click(confirm());
+    await screen.findByText('4 of 4 servers asked for.');
+    expect(asked(state).filter((r) => r[0] === 'PUT').map((r) => r[1])).toEqual([`${id(1)}/disks/decision`]);
+    expect(asked(state).filter((r) => r[0] === 'POST').map((r) => [r[1], (r[2] as { params: unknown }).params]).sort()).toEqual([
+      [`${id(1)}/actions`, { then: 'wait' }],
+      [`${id(2)}/actions`, { then: 'wait' }],
+      [`${id(3)}/actions`, { then: 'wait' }],
+      [`${id(4)}/actions`, { then: 'wait', hard: 'true' }],
+    ]);
+    expect(state.disks[`default/${id(2)}`]?.decision?.way).toBe('keep');
   });
 
   it('says of a decision that does not hold any more what it was, and that this one replaces it', async () => {

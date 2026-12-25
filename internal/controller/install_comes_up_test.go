@@ -418,8 +418,8 @@ func TestInstallAnswersBeforeTheRestart(t *testing.T) {
 }
 
 // TestInstallLateJump: the jump took although ump's checkpoint had gone back to
-// load-image. An install that somebody cancels then says that ump's rescue system
-// runs, and not the server's own.
+// load-image. An install that somebody cancels then says that a rescue system runs,
+// and not the server's own. Whether that is ump's, nothing in the record says.
 func TestInstallLateJump(t *testing.T) {
 	s := needSuite(t)
 	d, decision := s.waitingInstallHost(t, robotType, eraseWish, nil)
@@ -435,7 +435,7 @@ func TestInstallLateJump(t *testing.T) {
 	})
 	d.removeRequest()
 	h := d.run("")
-	if w := h.Status.Waiting; w.Message != "an install that admin asked for was cancelled, and "+leftInImage || w.Runs != v1alpha1.WaitingRunsRescue {
+	if w := h.Status.Waiting; w.Message != "an install that admin asked for was cancelled, and "+leftInSome || w.Runs != v1alpha1.WaitingRunsRescue {
 		t.Errorf("the host says %+v", w)
 	}
 	d.expectServer(installtest.SystemImage)
@@ -466,7 +466,7 @@ func TestInstallCancelledWhileItBoots(t *testing.T) {
 			silent.Store(false)
 		}
 	})
-	if w := h.Status.Waiting; w.Message != "an install that admin asked for was cancelled, and "+leftInImage || w.Runs != v1alpha1.WaitingRunsRescue {
+	if w := h.Status.Waiting; w.Message != "an install that admin asked for was cancelled, and "+leftInSome || w.Runs != v1alpha1.WaitingRunsRescue {
 		t.Errorf("the host says %+v", w)
 	}
 	d.expectTruth(h)

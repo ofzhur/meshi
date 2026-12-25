@@ -36,7 +36,7 @@ import {
   totalDiskBytes,
 } from '../../lib/format';
 import { disksVersion } from '../../lib/disks';
-import { installCancelLabel, installCancelSentence, installKeeps, writtenBefore } from '../../lib/install';
+import { installCancelLabel, installCancelSentence, installKeeps, installStaysThere, writtenBefore } from '../../lib/install';
 import { LOGIN_HELP, LOGIN_MISSING, loginProblem, loginText, noLoginText, removeLoginProblem } from '../../lib/login';
 import { useMultiNamespace } from '../../lib/namespace';
 import { ispPriceText } from '../../lib/price';
@@ -46,7 +46,6 @@ import { CANCELLED_RETURN, isReturn } from '../../lib/returns';
 import { shutdownCancelSentence } from '../../lib/shutdown';
 import { ACTION_LABEL, isCancellable, isOperationActive, stepLabel, stepsActive, stepText } from '../../lib/status';
 import { cn } from '../../lib/util';
-import { mayBeInRescue } from '../../lib/waiting';
 import { InstallEnd, InstallProgress } from './InstallProgress';
 import { LoginDialog } from './LoginDialog';
 import { PriceDialog } from './PriceDialog';
@@ -765,8 +764,7 @@ export function OperationStrip({
   const disks = useHostDisks(host.namespace, host.name, install ? disksVersion(install) : null);
   const before = install ? writtenBefore(install, op.id, disks.data?.written) : false;
   const keeps = install ? installKeeps(install, op, disks.data?.decision) : false;
-  // (one that keeps the data goes on only with the system on the disks)
-  const waited = install && !keeps ? mayBeInRescue(install) : false;
+  const waited = install ? installStaysThere(install, op, keeps) : false;
   const took = formatDuration(op.startedAt, op.finishedAt);
   const step = stepText(op);
   const announced = `Last operation ${ACTION_LABEL[op.action] ?? op.action}: ${op.state}${step ? `, ${step}` : ''}${op.message ? `. ${op.message}` : ''}`;

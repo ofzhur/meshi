@@ -216,7 +216,8 @@ func hostArch(h *v1alpha1.MeshiHost) string {
 // checkInstallDisks refuses an install whose decision about the disks is
 // not the one the person saw (params.decision): taken back, another one,
 // run out, changed since, or used by an operation that runs; and one that
-// keeps the data while the server waits in the rescue system. Without the
+// keeps the data on a server that waits in the rescue system, where nothing says
+// that its old system shut down before (v1alpha1.WaitingKeepWhy). Without the
 // param only a server whose disks look empty, and that nobody decided
 // about, is installed on: the install makes the decision itself.
 func (s *Server) checkInstallDisks(ctx context.Context, h *v1alpha1.MeshiHost, params map[string]string) error {
@@ -249,7 +250,7 @@ func (s *Server) checkInstallDisks(ctx context.Context, h *v1alpha1.MeshiHost, p
 		return errConflict("an installation is under way on %s: cancel it first", title)
 	}
 	if v.Way == disks.WayKeep {
-		if problem := v1alpha1.WaitingKeepProblem(h); problem != "" {
+		if problem := v1alpha1.WaitingKeepProblem(h, hostdisks.HalfWritten(h, kept)); problem != "" {
 			return errConflict("%s", problem)
 		}
 		return s.checkKeepProfile(ctx, h, params)

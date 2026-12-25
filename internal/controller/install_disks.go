@@ -304,7 +304,10 @@ func lookBefore(ctx context.Context, s *stepRun) stepOutcome {
 	if err != nil {
 		return stepFailed(err)
 	}
-	if rec.keeps() {
+	switch {
+	case rec.keeps() && rec.startsThere():
+		return run.lookToKeepThere(ctx, use)
+	case rec.keeps():
 		return run.lookToKeep(ctx, use)
 	}
 	next := func(progress string) stepOutcome {
@@ -415,7 +418,11 @@ func checkDisks(ctx context.Context, s *stepRun) stepOutcome {
 		return stepFailed(&endMessage{err: err, text: fmt.Sprintf("Nothing was written. %s. Since %s decided: %s",
 			unwrittenEnd(s.host, rec), v1alpha1.PersonText(use.kept.By), changedText(hostdisks.Differences(changed.Differences)))})
 	}
-	return run.withNews(ctx, run.after(ctx, v1alpha1.StepCheckDisks, before, err), keeper.news)
+	out = run.after(ctx, v1alpha1.StepCheckDisks, before, err)
+	if out.next == v1alpha1.StepTakeDecision && rec.Warned != "" {
+		out.progress = rec.warning()
+	}
+	return run.withNews(ctx, out, keeper.news)
 }
 
 // unwrittenEnd says where the cleanup of an install that wrote nothing
@@ -483,6 +490,9 @@ func takeDecision(ctx context.Context, s *stepRun) stepOutcome {
 		return out
 	}
 	r, rec := s.r, run.rec
+	if err := run.uncleanInPlan(ctx); err != nil {
+		return stepFailed(err)
+	}
 	if _, err := r.installDecision(ctx, s, rec); err != nil {
 		return stepFailed(err)
 	}
@@ -956,6 +966,9 @@ func (run *installRun) installed(after *v1alpha1.DisksAfterwards, why string, ne
 		msg = notAsBefore(after.Missing)
 	case v1alpha1.AfterwardsNotLooked:
 		msg = fmt.Sprintf("%s is installed as %s, but nobody could look at its disks afterwards (%s). %s", sys.name, hostname, nonEmpty(why, "the look failed"), held)
+	}
+	if run.rec.Warned != "" {
+		msg += ". Warning: " + run.rec.Warned
 	}
 	by := s.op().RequestedBy
 	return outcome{message: msg, mutate: func(h *v1alpha1.MeshiHost) {

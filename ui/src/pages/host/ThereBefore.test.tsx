@@ -5,8 +5,9 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import type { AccountInspection, HostDetail } from '../../api/types';
-import { acquisitionSetting, FAKE_KEYS, looked, ONE_STEP } from '../../test/fixtures';
+import { acquisitionSetting, FAKE_KEYS, ONE_STEP } from '../../test/fixtures';
 import { createMockState, mutations, syncAcquisition, takeUpOperation, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
+import { decideToKeep } from '../../test/mockDisks';
 import { renderApp } from '../../test/render';
 
 // worker-07: Robot, its account has an SSH key.
@@ -246,15 +247,20 @@ describe('a server that was there before, in an account that requires the rescue
     await waitFor(() => expect(mutations(state)[0]?.body).toEqual({ action: 'acquire-rescue', confirm: ROBOT, params: { then: 'wait' } }));
   });
 
-  it('is taken as in every account where its data is to be kept: the install for that starts from the system it runs', async () => {
+  it('is made ready also where its data is to be kept: the dialog says when an install can start there', async () => {
     const state = wanted(ROBOT);
     const h = hostIn(state, ROBOT);
-    const disks = { ...looked('keep').summary, free: { status: 'False' as const, reason: 'KeepsData', message: '' } };
-    Object.assign(h, lookedAt(h), { disks });
-    await openHost(ROBOT, { state });
-    expect(screen.getByTestId('phase-words')).toHaveTextContent(/^looked at: take it or leave it alone$/);
-    expect(screen.getByTestId('next-step')).not.toHaveTextContent('meshi has it shut down');
-    expect(step().getAllByRole('button').map((b) => b.textContent)).toEqual(['Acquire', 'Leave alone…']);
+    decideToKeep(state, h);
+    Object.assign(h, lookedAt(h));
+    const { user } = await openHost(ROBOT, { state });
+    expect(screen.getByTestId('phase-words')).toHaveTextContent(/^looked at: make it ready or leave it alone$/);
+    expect(screen.getByTestId('next-step')).toHaveTextContent('meshi has it shut down');
+    expect(step().getAllByRole('button').map((b) => b.textContent)).toEqual(['Make ready for an install…', 'Leave alone…']);
+    await waitFor(() => expect(step().getByRole('button', { name: 'Make ready for an install…' })).toBeEnabled());
+    await user.click(step().getByRole('button', { name: 'Make ready for an install…' }));
+    expect(within(screen.getByRole('dialog', { name: 'Make worker-07 ready for an install?' })).getByTestId('then-decide')).toHaveTextContent(
+      'Its data is to be kept. Once it is acquired or accepted, it can be installed as it is, without a move to the rescue system. After the move an install can start from the rescue system, if the server shuts down for it.',
+    );
   });
 
   it('can only be left alone without an IPv4 address: accepting it leads nowhere', async () => {

@@ -1022,8 +1022,9 @@ func (t *rescueTrip) look(ctx context.Context) (rescueSystem, ssh.PublicKey) {
 	case t.keep != nil && (!back.Accepted || t.rec.Power == v1alpha1.PowerOff):
 		// (a server that was off is switched off: that starts no system; and
 		// no look before the install says that its system still has the
-		// recorded key)
-		notOld := all && (running != nil || seenOwnKey(t.s.host) && t.rec.Power != v1alpha1.PowerOff)
+		// recorded key; the host keys that it showed before it was shut down for
+		// the move are its own)
+		notOld := all && (running != nil || seenOwnKey(t.s.host) && t.rec.Power != v1alpha1.PowerOff || t.rec.Waited != nil && len(t.rec.Waited.OwnKeys) > 0)
 		return t.strangerKept(ctx, shown, notOld, rescue == nil, loaded), shown
 	case back.Accepted, rescue != nil && !loaded:
 		return systemDisks, shown

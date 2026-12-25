@@ -1243,10 +1243,11 @@ paths:
         out (the message of the condition `DisksFree`), when it is another
         than `decision` ('anna decided something else about ax41-05 2
         minutes ago'), when an installation that runs took it, and, where the
-        decision keeps the data, while the server is in the rescue system
-        ('ax41-05 waits in the rescue system, and an install that keeps the
-        data starts from the system on its disks: start it from its disks
-        first'); with 422
+        decision keeps the data, while the server is in the rescue system,
+        unless it waits there and its old system shut down before
+        (`rescue.clean` is true): 'ax41-05 waits in the rescue system, and an
+        install that keeps its data cannot start there: nobody knows whether
+        its old system was shut down cleanly: ...', and what to do; with 422
         when the account has no SSH key, when it is of Hetzner Cloud and
         neither `acquisition.rescue.trustFirstHostKey` nor
         `inspection.passwordToNewHostKey` is on, when the host has no
@@ -4641,7 +4642,9 @@ components:
             ends well, and an install that keeps the data once it may have
             written; nothing unsets it. A host whose data somebody decided
             to keep (`way` `keep`) is `Pending` without it as well, until
-            that decision is taken back.
+            that decision is taken back, unless its account has its
+            servers wait in the rescue system and the install can start
+            there.
         free:
           description: The host's condition `DisksFree`; null where none was written yet.
           oneOf:
@@ -5570,7 +5573,8 @@ components:
           description: |
             `Ready`: the server waits in the rescue system, and let meshi in
             there when it was last asked; meshi asks every ten minutes. An
-            `install` that erases starts from there.
+            `install` starts from there, one that keeps the data only where
+            `clean` is true.
             `Moving`: an `acquire-rescue` with `then` `wait` is under way, or
             waits for its turn; a server that waits there already stays `Ready`
             until its move starts.
@@ -5664,7 +5668,8 @@ components:
             reset, or its power cut, while it ran. null: nobody knows, as of a
             server that was off before, or the server left that rescue system
             or was off since. A move from there into a fresh one leaves it as
-            it is.
+            it is. An install that keeps the data starts in the rescue system
+            only where it is true.
           example: true
         before:
           description: |

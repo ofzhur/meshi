@@ -1694,8 +1694,9 @@ meshi's safety rails:
   they are, below a list of them with what is on their disks; when that list
   changes, you type it again. Each request has its own host's name then, and a
   decision about the disks is saved for the look that the list shows, or
-  refused. A server whose data somebody wanted to keep is left out, also where
-  that decision does not hold any more.
+  refused. Nothing there replaces a decision to keep the data, or allows the reset
+  of such a server; one of which that decision does not hold any more is left
+  out.
   It asks before every bulk power action, and before it sends `force`
   for a claimed host. The dialogs that switch off or reboot open with
   the focus on **Cancel**, so a stray Enter closes them instead of
@@ -1759,7 +1760,11 @@ meshi's safety rails:
   port 22 whose host key it does not know: a rescue system was given that
   key and lets it in. It only asks there what the system runs from, which
   changes nothing. A system that does not let it in, or that runs from a
-  disk, is not reset. A server that was off before the install has its
+  disk, is not reset. On a server that waits in the rescue system such an install
+  starts only where its old system shut down before it was moved there, and where
+  nothing uses the disks for writing as the server leaves that system: a volume
+  that somebody mounted there, a rebuild or a repair ends the install before
+  anything happens. A server that was off before the install has its
   power cut only while it shows that it is in the rescue system; else it
   is asked to shut down, but not where its own system started in place of
   the rescue system: that one stays on.
@@ -1856,7 +1861,9 @@ server's public address, all the time:
   An install that [starts
   there](hosts.md#an-install-on-a-server-that-waits) goes on in that system
   and turns nothing on again. It does not start in one that nobody closed:
-  it restarts the server into a fresh one, as on any other server.
+  it restarts the server into a fresh one, as on any other server. One that
+  [keeps the data](hosts.md#keep-on-waiting) ends there instead, and restarts
+  nothing.
   meshi tries no password there, its own nor the ISP's. Until this step,
   and in a rescue system that a failed operation left the server in,
   the ISP's password works.
@@ -1919,7 +1926,8 @@ asked for that restart, so meshi says no wherever something is open:
   again right before it asks for the shutdown, and before a reset. A new system that
   somebody installed has other keys, unless they were copied.
 - **Not after somebody took the server.** It is no candidate while its host is held,
-  claimed, archived, `Missing` or in maintenance, its data is to be kept, or its account
+  claimed, archived, `Missing` or in maintenance, its data is to be kept (somebody may be
+  at work on it, and an install that keeps it needs no move), or its account
   is paused. Nor is it after that, or after anybody asked for a power action, a move or
   an install, or after meshi found another system on it, until meshi sees it wait again.
 - **Only what this meshi saw itself.** It keeps in its memory when it last found each

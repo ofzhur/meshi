@@ -507,10 +507,10 @@ func TestReturnTakenAway(t *testing.T) {
 }
 
 // TestReturnKeepsData: a person decides that the server's data is to be kept, at each
-// moment until it starts into the rescue system. The install that keeps the data
-// starts from the system on the disks, so that meshi leaves that running, or starts it
-// again. What the host says of its disks is not enough for that: it does not follow
-// the decision while a move waits, or is under way.
+// moment until it starts into the rescue system. Its own system runs with data that
+// somebody wants: meshi leaves that running, or starts it again, and the install that
+// keeps the data can start from it as it is. What the host says of its disks is not
+// enough for that: it does not follow the decision while a move waits, or is under way.
 func TestReturnKeepsData(t *testing.T) {
 	s := needSuite(t)
 	const kept = "its data was to be kept"
@@ -588,10 +588,110 @@ func TestReturnKeepsData(t *testing.T) {
 			if w := h.Status.Waiting; w.State != v1alpha1.WaitingNotThere || w.Message != ownRunsText+tc.says {
 				t.Errorf("the host says %s, %q, want %q", w.State, w.Message, ownRunsText+tc.says)
 			}
-			if why := v1alpha1.WaitingKeepProblem(h); why != "" {
+			if why := v1alpha1.WaitingKeepProblem(h, false); why != "" {
 				t.Errorf("no install that keeps the data can start: %s", why)
 			}
 		})
+	}
+}
+
+// TestReturnThenKeep: a server restarts while it waits, and an install keeps its data
+// afterwards. Whether that starts in the rescue system goes by how the old system ended
+// before the server came back there, whoever moved it: a move of meshi's own counts
+// like any other. One that meshi leaves running, as its data is to be kept, is moved by
+// a person, or installed as it is.
+func TestReturnThenKeep(t *testing.T) {
+	s := needSuite(t)
+	const kept = notBackText + "its data was to be kept"
+	keep := umpdisks.Wish{Way: umpdisks.WayKeep}
+	movedBack := func(d *rescueHost, l *waitingLoop) {
+		d.t.Helper()
+		h, req := d.findsRestart(l)
+		d.expectReturn(h, req)
+		if h = d.run(""); !v1alpha1.WaitsInRescue(h) {
+			d.t.Fatalf("%s; the host says %+v", h.Status.LastOperation.Message, h.Status.Waiting)
+		}
+	}
+	leftAlone := func(d *rescueHost, l *waitingLoop) {
+		d.t.Helper()
+		h, req := d.findsRestart(l)
+		d.once()
+		if h = d.host(); req != nil || h.Status.Waiting.Message != ownRunsText+kept || h.Status.Phase != v1alpha1.HostPending {
+			d.t.Fatalf("%s, asked for %+v, and the host says %+v", h.Status.Phase, req, h.Status.Waiting)
+		}
+		if c := v1alpha1.DisksFreeCondition(h); c == nil || c.Message != "its data is to be kept: it can be installed, not claimed" {
+			d.t.Errorf("the host says of its disks %+v", c)
+		}
+		d.expectSwitched()
+	}
+	for _, tc := range []struct {
+		name string
+		// before is what is decided as the server waits; nil for nothing.
+		before *umpdisks.Wish
+		do     func(d *rescueHost, l *waitingLoop)
+		clean  string
+		phase  v1alpha1.HostPhase
+		// saw is what the server sees of the install, says why it does not start.
+		saw  []string
+		says string
+	}{
+		{name: "meshi moved it back, and somebody decides then", do: movedBack, clean: "true", phase: v1alpha1.HostAvailable, saw: fromThere},
+		{name: "meshi reset it on its way back, as everything might go", before: &eraseWish, do: func(d *rescueHost, l *waitingLoop) {
+			d.ignoreButton(true)
+			movedBack(d, l)
+			d.ignoreButton(false)
+		}, clean: "false", phase: v1alpha1.HostPending, says: "its old system was not shut down cleanly, as it was reset, or its power cut, while it ran: " + v1alpha1.ThenInstall},
+		{name: "meshi leaves it, and a person moves it", before: &keep, do: func(d *rescueHost, l *waitingLoop) {
+			leftAlone(d, l)
+			d.move(v1alpha1.ThenWait)
+			if h := d.run(""); !v1alpha1.WaitsInRescue(h) {
+				d.t.Fatalf("%s; the host says %+v", h.Status.LastOperation.Message, h.Status.Waiting)
+			}
+			d.expectSpared()
+		}, clean: "true", phase: v1alpha1.HostAvailable, saw: fromThere},
+		{name: "meshi leaves it, and it is installed as it is", before: &keep, do: leftAlone, clean: "unknown", phase: v1alpha1.HostPending, saw: append([]string{"arm", "shutdown", "reset"}, fromThere...)},
+	} {
+		for _, typ := range bothTypes {
+			t.Run(string(typ)+", "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				d, decision := s.waitingInstallSetup(t, rescueSetup{typ: typ, account: waitThere}, keep, installtest.LVMSurvey())
+				d.changeDisks(func(k *v1alpha1.MeshiHostDisks) { k.Spec.Decision = nil })
+				if tc.before != nil {
+					decision = d.decideInstall(*tc.before)
+				}
+				d.once()
+				before := d.srv.Disks()
+				tc.do(d, d.sees())
+				if tc.before != &keep {
+					d.keepSurvey()
+					decision = d.decideInstall(keep)
+					d.once()
+				}
+				h := d.host()
+				if got := cleanWord(h.Status.Waiting.Clean); got != tc.clean || h.Status.Phase != tc.phase {
+					t.Errorf("%s, shut down cleanly: %s, want %s, %s", h.Status.Phase, got, tc.phase, tc.clean)
+				}
+				if problem := v1alpha1.WaitingKeepProblem(h, false); (problem == "") != (tc.says == "") || !strings.HasSuffix(problem, tc.says) {
+					t.Errorf("the host refuses it: %q, want %q", problem, tc.says)
+				}
+				d.clock.Add(time.Minute)
+				effects := d.srv.Effects()
+				d.mu.Lock()
+				d.restarted = nil // (the ISP's button is no shutdown of an install's: expectNoneCut)
+				d.mu.Unlock()
+				req := d.keepAgain(decision)
+				h = d.run("")
+				if tc.says != "" {
+					if op := h.Status.LastOperation; !endedInCheck(op) || !strings.Contains(op.Message, tc.says) || !slices.Equal(d.srv.Effects(), effects) {
+						t.Errorf("ended %s, and the server saw %q: %s", op.State, d.srv.Effects()[len(effects):], op.Message)
+					}
+					d.expectNotHeld(h)
+					return
+				}
+				d.expectKeptData(h, req, before)
+				d.expectNewSystem(h, effects, tc.saw...)
+			})
+		}
 	}
 }
 

@@ -240,8 +240,8 @@ describe('a host whose account has its servers wait in the rescue system', () =>
   it.each([
     ['', {}, 'only while its server waits in the rescue system. Make it ready for an install then. Who accepted it'],
     [' that waits there', { rescue: rescue() }, 'only while its server waits in the rescue system, with nothing to decide about its disks. Who accepted it'],
-    // Neither the acceptance nor the move there helps: the decision does not.
-    [' whose data is to be kept', { disks: { ...looked('keep').summary, free: { status: 'False', reason: 'KeepsData', message: '' } } }, 'only while its server waits in the rescue system, and not while its data is to be kept. Who accepted it'],
+    // An install that keeps the data starts from there as well.
+    [' whose data is to be kept', { disks: { ...looked('keep').summary, way: 'keep', free: { status: 'False', reason: 'KeepsData', message: '' } } }, 'only while its server waits in the rescue system. Make it ready for an install then. Who accepted it'],
     [' without an address', { ipv4: '' }, 'only while its server waits in the rescue system, and without an IPv4 address it cannot. Who accepted it'],
   ])('is not promised to be Available once it is accepted: one%s', async (_, over, want) => {
     const state = ruledOut();

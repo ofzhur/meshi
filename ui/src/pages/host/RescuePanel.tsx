@@ -22,6 +22,7 @@ import { mayLetOldKeyIn, readyForOldKey } from '../../lib/rescueSetting';
 import { afterRestart, movesBack, returnDecided, returnUndecided, returnWaits } from '../../lib/returns';
 import { stepsActive } from '../../lib/status';
 import {
+  cannotKeepThere,
   keepsDataText,
   lacksKey,
   mayBeInRescue,
@@ -174,6 +175,7 @@ function Said({
   const inLine = placeInLine(host);
   const waitsFor = moveWaitsFor(host);
   const keeps = keepsDataText(host);
+  const cannotKeep = cannotKeepThere(host);
   return (
     <>
       {state === 'Ready' ? (
@@ -220,9 +222,10 @@ function Said({
           {canCancel && 'Cancel… in the line of the last operation withdraws the request.'}
         </p>
       )}
+      {cannotKeep && state !== 'Ready' && !movesToRescue(host) && <p data-testid="rescue-keeps">{keeps}</p>}
       {!waits && !movesToRescue(host) && host.phase === 'Pending' && rescueRequired(host) && (
         <p className="text-muted" data-testid="rescue-required">
-          {keeps || 'The host is Available only while its server waits there: its account says so.'}
+          The host is Available only while its server waits there: its account says so.{keeps && !cannotKeep && ` ${keeps}`}
         </p>
       )}
       {!moves(host) && !neverThere(host) && (

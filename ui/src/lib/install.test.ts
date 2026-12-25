@@ -23,6 +23,7 @@ import {
   installKeeps,
   installLabel,
   installProblem,
+  installStaysThere,
   mayHaveWritten,
   mustDecideAgain,
   staysNames,
@@ -129,6 +130,19 @@ describe('the steps of an install', () => {
       'An earlier install wrote to the disks: the server stays in the rescue system until you install again or release it.',
     );
     expect(installCancelSentence(op({ step: 'run-installer' }), true)).toMatch(/^The disks are half-written/);
+  });
+
+  it('knows whether the server stays in a rescue system: after the look also of one that keeps the data and went into it from there', () => {
+    const at = (runs: string) => ({ rescue: { state: 'NotThere', runs } }) as Pick<HostDetail, 'rescue'>;
+    const steps = ['', 'hold', 'check', 'look', 'load-image', 'wait-image', 'check-disks', 'take-decision'];
+    const stays = (runs: string, keeps: boolean) => steps.filter((step) => installStaysThere(at(runs), op({ step }), keeps));
+    expect(stays('Unknown', true)).toEqual(['load-image', 'wait-image', 'check-disks', 'take-decision']);
+    expect(stays('Unknown', false)).toEqual(steps);
+    for (const keeps of [true, false]) {
+      expect(stays('Rescue', keeps)).toEqual(steps);
+      expect(stays('Leaving', keeps)).toEqual([]);
+      expect(installStaysThere({ rescue: null }, op({ step: 'wait-image' }), keeps)).toBe(false);
+    }
   });
 
   it('promises no old system where the server was in the rescue system before, or may have been', () => {

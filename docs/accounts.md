@@ -1627,7 +1627,7 @@ spec:
 
 | `required` | A host of the account is `Available` |
 |---|---|
-| `true` | only while its server [waits in the rescue system](hosts.md#a-server-that-waits-in-the-rescue-system) and answers there. Its disks look empty, or somebody decided about them, and not to [keep the data](hosts.md#keeping-the-data). A server that restarts there [is moved back](#moved-back-after-a-restart) |
+| `true` | only while its server [waits in the rescue system](hosts.md#a-server-that-waits-in-the-rescue-system) and answers there. Its disks look empty, or somebody decided about them. Where that decision [keeps the data](hosts.md#keeping-the-data), the old system has to have [shut down before the move](hosts.md#keep-on-waiting). A server that restarts there [is moved back](#moved-back-after-a-restart), unless its data is to be kept |
 | `false` | as it always was: what its server runs does not matter |
 | absent | as with `false`; nobody has answered yet, and the UI asks |
 
@@ -1682,10 +1682,17 @@ them](hosts.md#many-servers-at-once). For each server:
    same dialog](hosts.md#saying-it-before-the-move), or while it waits. While meshi sees the server ready there, a decision
    does not run out.
 
-**Do not move a server whose data is to be kept.** An install that [keeps the
-data](hosts.md#keeping-the-data) starts from the system on the disks, and is
-refused while the server waits in the rescue system. The host is `Pending`
-with that decision, there too. Install on it without the move.
+**A server whose data is to be kept** can wait there as well. An install that
+[keeps the data](hosts.md#keep-on-waiting) starts there where the old system shut
+down before the move, and the host is `Available` with that decision then, for that
+install and for nobody else. Where the server was reset for the move, or was off
+before it, meshi does not know that the data was written out. The host is `Pending`
+then and says so: `its data is to be kept, and an install cannot start in the rescue
+system: ...`. Start the server from its disks once more, and install then, without
+moving it again: the install shuts the system down itself. Only where the account's
+key does not get in to that system, move the server again, without the reset. So do
+not allow the reset in the move of such a server. [The dialog for many
+servers](hosts.md#many-servers-at-once) never does.
 
 A server that comes later is examined by meshi itself, in the system that
 it runs. After that it is `Pending`, `not in the rescue system`, until
@@ -1698,7 +1705,7 @@ somebody makes it ready too.
 | somebody installs on the server | it leaves the rescue system with the install, and its host is held for it. Once somebody [releases](hosts.md#releasing-a-host) the host, it is `Pending`, `anna installed debian-13 on it`: the server runs its new system. It is `Available` again when somebody has made it ready again and its disks are free or decided about: the release [frees them](hosts.md#releasing-and-the-disks) only if it says so |
 | an install ends before the server leaves the rescue system: somebody cancels it, or ump's rescue system cannot be loaded | nothing: the server waits on, and its host is as it was |
 | an install ends there as the disks are not those that somebody decided about | the server waits on. Its host is `Pending`, `the disks changed since anna decided: ...`, until somebody decides again |
-| the server restarts: a power cut, a reset at the ISP | **it starts its old system, and [meshi moves it back](#moved-back-after-a-restart).** meshi sees the restart within about 10 minutes; until then the host is still `Available`. Then it is `Pending`, for some minutes where nothing is in the way |
+| the server restarts: a power cut, a reset at the ISP | **it starts its old system, and [meshi moves it back](#moved-back-after-a-restart).** meshi sees the restart within about 10 minutes; until then the host is still `Available`. Then it is `Pending`, for some minutes where nothing is in the way. One whose data is to be kept stays `Pending`: a person installs on it as it is, or moves it |
 | somebody reboots it or switches it off with meshi | its host is `Pending` at once |
 | nothing answers there any more | within 5 minutes of the look that found it so the host is `Pending`, `does not answer`; `Available` again once the server answers |
 | its host is archived and restored, or `Missing` and listed again | it is `Pending` until meshi has looked at the server again, a minute or two later |
@@ -1714,6 +1721,9 @@ true`, the system that runs is the one that was shut down for the rescue system,
 nobody has used the server since: it is not held, claimed, archived or in
 maintenance, meshi found no other system on it, and nobody asked for anything on it. It
 asks that system to shut down.
+A server whose data is to be kept it leaves as it is: the system that somebody wants
+that data from runs again, and somebody may be at work there. An install that keeps the
+data starts from that system without a move.
 One that does not runs on, and its host is `Pending` until a person decides. These
 moves come after all that people ask for, and one server of the account is moved so at
 a time. After the third within 24 hours meshi leaves the server alone: it goes on

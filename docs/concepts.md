@@ -287,11 +287,12 @@ is something on its disks and nobody decided that it may be erased. Any
 host whose data a person decided to keep is `Pending` too, and so is one
 whose data an install kept, until somebody frees its disks. "Left the
 rescue system" is for accounts that have their hosts [`Available` only in
-the rescue system](#available-only-in-the-rescue-system).
+the rescue system](#available-only-in-the-rescue-system); there a host whose data
+is to be kept is `Available` too, while its install can start there.
 
 | Phase | Means | Entered when | Left when |
 |---|---|---|---|
-| `Pending` | listed, details not read yet; or not acquired yet, on an account whose acquisition is on; or acquired since meshi has decisions, or installed with its data kept, and nobody decided yet what may happen to what is on its disks; or a person decided to keep its data; or the account has its servers wait in the rescue system, and this one does not | the sync worker creates the host; an acquisition a person asked for rules an `Available` host out; an acquisition ends well on a server with something on its disks; a decision is taken back, changes or runs out, or a look finds something on disks that looked empty; a person decides to keep the server's data; a host that is not acquired, or that waits for a decision, comes out of maintenance, is released, listed again or restored; the server left the rescue system that its account wants it in, or the account starts to want that | the first `refresh` succeeded (`status.detailsUpdated` is set) and, with the account's acquisition on, the host is acquired or accepted, or acquisition is turned off, and its disks are free (condition `DisksFree` is `True`) where it waits for that, or the decision to keep its data is taken back; where the account wants the server in the rescue system, it waits there as well; maintenance is turned on, a person leaves the server alone or archives the host, or a listing lacks it |
+| `Pending` | listed, details not read yet; or not acquired yet, on an account whose acquisition is on; or acquired since meshi has decisions, or installed with its data kept, and nobody decided yet what may happen to what is on its disks; or a person decided to keep its data; or the account has its servers wait in the rescue system, and this one does not, or [no install that keeps its data](hosts.md#keep-on-waiting) can start there | the sync worker creates the host; an acquisition a person asked for rules an `Available` host out; an acquisition ends well on a server with something on its disks; a decision is taken back, changes or runs out, or a look finds something on disks that looked empty; a person decides to keep the server's data; a host that is not acquired, or that waits for a decision, comes out of maintenance, is released, listed again or restored; the server left the rescue system that its account wants it in, or the account starts to want that | the first `refresh` succeeded (`status.detailsUpdated` is set) and, with the account's acquisition on, the host is acquired or accepted, or acquisition is turned off, and its disks are free (condition `DisksFree` is `True`) where it waits for that, or the decision to keep its data is taken back; where the account wants the server in the rescue system, it waits there as well; maintenance is turned on, a person leaves the server alone or archives the host, or a listing lacks it |
 | `Available` | listed and described, and acquired where the account asks for it; free to be provisioned; where the account asks for it, the server waits in the rescue system, ready for an install | the first refresh succeeded, with acquisition on the host is also acquired or accepted; maintenance is turned off; a person or a consumer releases the host; a missing host is listed again; the host is restored | maintenance is turned on, a person leaves the server alone or archives the host, the host is claimed, an acquisition rules it out, or a listing lacks it; a person decides to keep the server's data; for a host with the gate also: its decision is taken back, changes or runs out, or a look finds something on disks that looked empty |
 | `Maintenance` | taken out of provisioning by an operator | you set `spec.maintenance: true`; the host is restored or released | you set it to `false`, a person leaves the server alone or archives the host, or a listing lacks it |
 | `Held` | a person left the server alone, and nothing is installed on it; or meshi installs or installed a system on it. No cluster claims it | somebody asks for `hold` or `install` (`spec.hold` is set); a held host is listed again | somebody releases it (`spec.hold` is removed), or a listing lacks it |
@@ -414,8 +415,10 @@ ready for an install. Every host of such an account has the condition
 With `False` the host is `Pending`, unless it is archived, missing,
 claimed, held or in maintenance. With `True` it is `Available` once its
 disks look empty or somebody decided about them, for others or for an
-install of their own. A decision that keeps data does not do: the install
-that uses it starts from the system on the disks.
+install of their own. A decision that keeps data does only where the old system
+shut down before the move, so that the install [can start
+there](hosts.md#keep-on-waiting). Else the host stays `Pending`, and the condition
+`DisksFree` says what to do.
 
 - **A person moves a server there the first time**, with `acquire-rescue`
   and `then=wait`, which restarts it ([a server that
@@ -805,7 +808,10 @@ the UI says `decide about its disks` beside it when nobody decided.
 
 A server whose data is kept is never for a cluster, which would erase
 it, nor for anybody else: such a decision frees nobody, and the host is
-`Pending` until it is taken back, with the gate or without it. The new
+`Pending` until it is taken back, with the gate or without it. Only where the
+account has its servers wait in the rescue system it is `Available`, for the
+install that somebody decided on, while [that can start
+there](hosts.md#keep-on-waiting). The new
 system takes the old one's place, and the volumes stay
 ([keeping the data](hosts.md#keeping-the-data)). The install uses the
 decision up and leaves the gate, so the host stays `Pending` after its
@@ -971,7 +977,9 @@ both: at every sync the account's value replaces the host's.
   that an earlier one left the server in because somebody asked for that.
   In such a system, before the server stays there, meshi turns password
   logins off. That changes the rescue system in the server's memory, and
-  no disk; meshi asks it first what it runs from.
+  no disk; meshi asks it first what it runs from. An `install` that keeps the
+  data has such a system refuse whatever would write to the server's disks,
+  right before it leaves it: a setting in its memory too.
   An `install` writes a new system to a server only on a person's
   request, and on that request only to the disks that a decision names.
   A server with anything on its disks is refused without one. Right
@@ -1143,8 +1151,9 @@ both: at every sync the account's value replaces the host's.
   decision does not cover, or something on disks that looked empty, and
   when its decision runs out; a freed host is then no longer free
   ([what happens to the disks](#what-happens-to-the-disks)). A host
-  whose data a person decided to keep stays `Pending` through that. Nothing on
-  the server changes. After an install that went through, meshi takes
+  whose data a person decided to keep stays `Pending` through that, unless its
+  account has it wait in the rescue system and the install can start there. Nothing
+  on the server changes. After an install that went through, meshi takes
   away the decision it used.
 - **Remove a server's own login that is of no use any more.** After an
   install that took the server's old system away, and when somebody

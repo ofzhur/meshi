@@ -295,47 +295,6 @@ func TestInstallOnWaitingDisksChanged(t *testing.T) {
 	d.expectNotHeld(h)
 }
 
-// TestInstallKeepOnWaiting: an install that is to keep the data needs the old
-// system shut down in an orderly way, and it does not run any more: the
-// controller refuses it before anything happens to the server, also on one that
-// an operation left in a rescue system that is not ready.
-func TestInstallKeepOnWaiting(t *testing.T) {
-	s := needSuite(t)
-	for name, left := range map[string]bool{"ready": false, "not ready": true} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			d, decision := s.waitingInstallHost(t, robotType, umpdisks.Wish{Way: umpdisks.WayKeep}, installtest.LVMSurvey())
-			if left {
-				d.failsToMove(v1alpha1.ThenWait)
-				d.action = v1alpha1.ActionInstall
-			}
-			before, was := d.srv.Disks(), d.host().Status.Waiting
-			effects := d.srv.Effects()
-			d.install(decision)
-			h := d.run("")
-			op, w := h.Status.LastOperation, h.Status.Waiting
-			if op.State != v1alpha1.OperationFailed || !strings.Contains(op.Message, "start it from its disks first") || !failedInCheck(op) {
-				t.Errorf("ended %s, cleanup %+v: %s", op.State, op.Cleanup, op.Message)
-			}
-			if got := d.srv.Effects(); !slices.Equal(got, effects) || w.State != was.State || w.Runs != was.Runs || left != (w.Runs == v1alpha1.WaitingRunsRescue) || w.Message != was.Message {
-				t.Errorf("the server saw %q; the host says %+v", got, w)
-			}
-			d.expectDataKept(before)
-			d.expectNotHeld(h)
-
-			// started from its disks, it is as any other
-			d.move(v1alpha1.ThenBack)
-			if op := d.run("").Status.LastOperation; op.State != v1alpha1.OperationSucceeded {
-				t.Fatalf("starting it from its disks ended %s: %s", op.State, op.Message)
-			}
-			d.expectServer(installtest.SystemRunning)
-			if v1alpha1.WaitingKeepProblem(d.host()) != "" {
-				t.Error("the install is refused still")
-			}
-		})
-	}
-}
-
 // otherDisk has one of the disks be another one than the one decided about.
 func (d *rescueHost) otherDisk() {
 	d.t.Helper()
@@ -403,7 +362,7 @@ var installFails = []struct {
 				}
 			}
 		})
-	}, "was cancelled, and " + leftInImage, installtest.SystemImage, inImageNote},
+	}, "was cancelled, and " + leftInSome, installtest.SystemImage, inSomeNote},
 	{"cancelled in ump's rescue system", v1alpha1.StepCheckDisks, (*rescueHost).removeRequestOf, "was cancelled, and " + leftInImage, installtest.SystemImage, inImageNote},
 	{"another machine", v1alpha1.StepCheckDisks, (*rescueHost).otherServer, "failed, and " + leftInImage, installtest.SystemImage, inImageNote},
 	{"the installer refuses", v1alpha1.StepRunInstaller, installerEnds(installtest.Refuse), "failed, and " + leftInImage, installtest.SystemImage, inImageNote},
@@ -414,6 +373,10 @@ const (
 	leftInImage    = "left it in ump's rescue system: make it ready again, or start it from its disks"
 	staysThereNote = "; the server was not restarted, and stays in the rescue system"
 	inImageNote    = "; the server was left in ump's rescue system, and not started from its disks"
+
+	// what is said of one that nobody saw the word of (rescueRecord.leftInOwn)
+	leftInSome = "left it in a rescue system: make it ready again, or start it from its disks"
+	inSomeNote = "; the server was left in a rescue system, and not started from its disks"
 )
 
 // TestInstallOnWaitingFails: an install that fails, or that somebody cancels, on
@@ -470,8 +433,8 @@ func TestInstallOnWaitingFails(t *testing.T) {
 					t.Errorf("the host says %+v, want %q", w, tc.left)
 				}
 				wrote, clean := strings.Contains(tc.left, "half-written"), "true"
-				if wrote {
-					clean = "unknown" // (the old system may be gone)
+				if wrote || strings.HasSuffix(tc.left, leftInSome) {
+					clean = "unknown" // (the old system may be gone, or may have run)
 				}
 				if (w.Runs == v1alpha1.WaitingRunsRescue) == wrote || w.ReadyAt != nil && !wrote || cleanWord(w.Clean) != clean {
 					t.Errorf("the host says %+v, clean: %s", w, cleanWord(w.Clean))

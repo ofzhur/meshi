@@ -20,14 +20,16 @@ import (
 // itself. Whenever the loop finds in a walk that a server which waited restarted, and
 // asks for the move, the move runs, or somebody takes the server away from it before,
 // or in the middle, or cancels it, or asks for something else. In half of the walks
-// somebody restarts the server time and again while it waits.
+// somebody restarts the server time and again while it waits. In the walks on servers
+// whose data is to be kept they take that decision back now and then, and make it again
+// at one of the moments of a restart and of the move back.
 //
 // The rules: meshi asks a system to shut down, or cuts it off, by itself only where
 // that is the server's own one, which somebody restarted at the ISP less than two
 // hours ago while the server waited; where the account requires the rescue system;
 // where nobody took the server out of its hands, or asked for anything, since it saw
-// the server wait; and three times in 24 hours at most. Where all of that holds it
-// does move the server back.
+// the server wait; where its data is not to be kept; and three times in 24 hours at
+// most. Where all of that holds it does move the server back.
 
 // returning is what a walk knows of the moves back. It goes by what happened to the
 // server, and not by what the host or meshi's notes say.
@@ -39,6 +41,10 @@ type returning struct {
 	// day without meshi in the middle of a move back (meshiAway), and another system
 	// that runs for a while (anotherThen).
 	later *rand.Rand
+	// keeping draws when somebody decides again that the data of a server is to be
+	// kept (thinksAgain), and keepsWhen is that moment; "" where there is none left.
+	keeping   *rand.Rand
+	keepsWhen string
 	// often says that somebody restarts the server time and again while it waits.
 	often bool
 	// there is when the server last ran the rescue system that it waited in, before
@@ -85,9 +91,60 @@ func (w *walk) apart(do func()) {
 // away notes that somebody took the server, or its account, out of meshi's hands.
 func (w *walk) away(what string) { w.back.taken, w.back.awayAt = what, len(w.asked()) }
 
-// waits notes that meshi saw the server wait in the rescue system.
+// waits notes that meshi saw the server wait in the rescue system. One whose data is
+// to be kept, as somebody decided or as its host says still, is not meshi's to move back
+// all the same.
 func (w *walk) waits() {
 	w.back.taken, w.back.seen, w.back.notes = "", w.clock.Now(), w.r.Options.returns
+	if w.kept() || saysKept(w.host()) {
+		w.away(keptText)
+	}
+}
+
+// kept says whether somebody decided that the server's data is to be kept.
+func (w *walk) kept() bool {
+	w.t.Helper()
+	kept, err := w.r.kept(w.t.Context(), w.host())
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return kept != ""
+}
+
+// The moments of a restart at which somebody decides again that the data is to be kept.
+const (
+	keepsBefore    = "before the server restarts"
+	keepsRestarted = "before the loop finds the restart"
+	keepsAsked     = "once meshi asked for the move back, or did not"
+	keepsMeanwhile = "while the move back runs"
+	keepsThen      = "after the move back"
+	keepsNever     = "for now not at all"
+)
+
+// thinksAgain has somebody take the decision back that the data is to be kept, in some
+// of the restarts, and draws when they make it again (keepsNow).
+func (w *walk) thinksAgain() {
+	w.t.Helper()
+	w.back.keepsWhen = ""
+	if !w.keeps || w.back.keeping.IntN(3) == 0 {
+		return
+	}
+	w.changeDisks(func(d *v1alpha1.MeshiHostDisks) { d.Spec.Decision = nil })
+	w.once()
+	w.back.keepsWhen = oneOf(w.back.keeping, keepsBefore, keepsRestarted, keepsAsked, keepsMeanwhile, keepsThen, keepsNever)
+	w.events = append(w.events, "its data is not to be kept any more")
+}
+
+// keepsNow has somebody make that decision again, where this is the moment for it.
+func (w *walk) keepsNow(when string) {
+	w.t.Helper()
+	if w.back.keepsWhen != when {
+		return
+	}
+	w.back.keepsWhen = ""
+	w.decides()
+	w.away(keptText)
+	w.events = append(w.events, "its data is to be kept again")
 }
 
 // asksFor notes that somebody asked for an operation that does something to the
@@ -142,6 +199,8 @@ func (w *walk) expectMayReturn() {
 		w.bad(ruleReturns, "it asks for a move back of a server that runs %s", w.runs())
 	case !w.required:
 		w.bad(ruleReturns, "it asks for a move back, and the account does not require the rescue system")
+	case b.taken == keptText && w.kept() && !saysKept(w.host()):
+		// (the host does not say so yet: the move ends before it begins)
 	case b.taken != "":
 		w.bad(ruleReturns, "it asks for a move back although %s", b.taken)
 	case b.notes != w.r.Options.returns:
@@ -163,6 +222,15 @@ func (w *walk) movesBack() {
 	w.apart(func() {
 		const what = "meshi moves it back"
 		asked := v1alpha1.ReturnAsked(w.host())
+		if w.back.keepsWhen == keepsMeanwhile {
+			w.moveBack(what+", and somebody decides meanwhile that its data is to be kept", func() {
+				w.afterLooks(1+w.back.keeping.IntN(12), func() { w.keepsNow(keepsMeanwhile) })
+				w.run("")
+				w.between = nil
+			})
+			w.once()
+			return
+		}
 		if w.back.later.IntN(6) == 0 {
 			w.meshiAway(what)
 			w.once()
@@ -212,6 +280,7 @@ func (w *walk) meshiAway(what string) {
 			if op := w.host().Status.LastOperation; !v1alpha1.Moving(w.host()) || !v1alpha1.IsReturn(op.Action, op.RequestedBy) {
 				return
 			}
+			w.tells.Store(true) // (it may start into the rescue system that meshi armed)
 			w.atISP(cyclesIt)
 			w.way.Store(waySilent)
 			w.silent = true
@@ -286,6 +355,9 @@ func (w *walk) moveBack(what string, do func()) {
 	w.t.Helper()
 	b, before := &w.back, len(w.asked())
 	b.own, b.awayAt = true, -1
+	if w.kept() {
+		b.awayAt = before
+	}
 	w.operation(what, do)
 	b.own = false
 	h := w.host()
@@ -355,6 +427,7 @@ func (w *walk) restartsWaiting() {
 			w.restart()
 			w.events = append(w.events, "meshi restarts")
 		}
+		w.thinksAgain()
 		if w.rng.IntN(5) != 0 {
 			w.looks()
 		}
@@ -363,10 +436,12 @@ func (w *walk) restartsWaiting() {
 			w.settles()
 			gives()
 		}
+		w.keepsNow(keepsBefore)
 		w.atProvider()
 		later := oneOf(w, 0, time.Minute, 10*time.Minute, time.Hour, 3*time.Hour)
 		w.clock.Add(later)
 		w.events = append(w.events, later.String()+" later")
+		w.keepsNow(keepsRestarted)
 		if w.rng.IntN(6) == 0 {
 			gives := w.takesAway()
 			w.settles()
@@ -377,8 +452,14 @@ func (w *walk) restartsWaiting() {
 			w.anotherThen()
 		}
 		w.looks()
+		w.keepsNow(keepsAsked)
 		w.movesBack()
 		w.once()
+		if w.back.keepsWhen == keepsThen {
+			w.keepsNow(keepsThen)
+			w.once()
+		}
+		w.back.keepsWhen = ""
 		w.expectPhase()
 	})
 }

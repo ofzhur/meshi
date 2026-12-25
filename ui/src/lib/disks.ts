@@ -71,13 +71,14 @@ export function disksWordHelp(word: string): string {
 
 /**
  * What changes when another look or another decision is known of a
- * host's disks: the key of what GET …/disks answered. null for a host of
- * which nothing is known, which asks nothing.
+ * host's disks, or another thing is said of an install with it: the key of what
+ * GET …/disks answered. null for a host of which nothing is known, which asks
+ * nothing.
  */
 export function disksVersion(host: Pick<Host, 'disks'>): string | null {
   const d = host.disks;
   if (!d) return null;
-  return [d.at ?? '', d.reason, d.decision, d.decidedAt ?? '', d.free?.reason ?? ''].join('|');
+  return [d.at ?? '', d.reason, d.decision, d.decidedAt ?? '', d.free?.reason ?? '', d.free?.message ?? ''].join('|');
 }
 
 /** Where a look was made from: "while running". */

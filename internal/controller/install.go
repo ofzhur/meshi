@@ -55,7 +55,7 @@ var installCode = actionCode{
 	steps: map[string]stepCode{
 		v1alpha1.StepHold:                {resume: resumeCheck, run: takeHold, check: holdTaken},
 		v1alpha1.StepCheck:               {resume: resumeRepeat, run: checkInstall},
-		v1alpha1.StepLook:                {resume: resumeRepeat, run: lookBefore},
+		v1alpha1.StepLook:                {resume: resumeRepeat, limit: keepLookLimit, run: lookBefore},
 		v1alpha1.StepEnterProviderRescue: {resume: resumeOwn, limit: keepLimit(keepEnterLimit), run: umpStep(v1alpha1.StepEnterProviderRescue, install.EnterProviderRescue)},
 		v1alpha1.StepLoadImage:           {resume: resumeOwn, run: loadImage},
 		v1alpha1.StepWaitImage:           {resume: resumeOwn, run: umpStep(v1alpha1.StepWaitImage, install.WaitImage)},
@@ -206,6 +206,17 @@ type installRecord struct {
 	Stranger string   `json:"stranger,omitempty"`
 
 	// The rest is of an install that keeps the data (install_keep.go).
+
+	// Ended, Held, Warned and Unclean are of install_keep_waiting.go. Ended is
+	// why check ended the install on a server that was left in the rescue system.
+	// Held says that the disks may be read-only in the rescue system that the
+	// server waits in (holdDisks). Warned are the warnings for the message of the
+	// install's end, and Unclean says that the installer's plan has one: the old
+	// root was not unmounted cleanly.
+	Ended   string `json:"ended,omitempty"`
+	Held    bool   `json:"held,omitempty"`
+	Warned  string `json:"warned,omitempty"`
+	Unclean bool   `json:"unclean,omitempty"`
 
 	// Kept is how many volumes and partitions with data the decision leaves
 	// as they are, and Admin the administrator of the new system.
@@ -759,9 +770,15 @@ func checkInstall(ctx context.Context, s *stepRun) stepOutcome {
 	}
 	progress := "the server waits in the rescue system: looking at its disks there next"
 	var there *waitingLook
-	if h.Status.Waiting != nil && !rec.keeps() {
-		out, ok := stepOutcome{}, false
-		if there, out, ok = run.lookThere(ctx, cp); !ok {
+	if h.Status.Waiting != nil {
+		out, ok := stepOutcome{}, true
+		switch {
+		case !rec.keeps():
+			there, out, ok = run.lookThere(ctx, cp)
+		case v1alpha1.StillInRescue(h) || rec.Stranger != "" || rec.Ended != "":
+			there, out, ok = run.lookThereToKeep(ctx, p, cp)
+		}
+		if !ok {
 			return out
 		}
 	}
@@ -813,11 +830,19 @@ func (run *installRun) askProvider(ctx context.Context, p *rescueProvider, in *i
 			return "", stepFailed(err), false
 		}
 		if rec.keeps() {
-			if problem := v1alpha1.WaitingKeepProblem(s.host); problem != "" {
+			if problem := v1alpha1.WaitingKeepProblem(s.host, rec.Earlier); problem != "" {
 				return "", stepFailed(errors.New(problem)), false
 			}
 			// it goes on with the system on the disks only, once that let it in
 			rec.Waited = nil
+			switch {
+			case !there.stillThere():
+			case !rec.Earlier && startsNow(s.host, s.r.now()):
+				return "", stepAgain(installLook).with(rec.String(), stillStarts(s.host, "the rescue system still answers there")), false
+			default:
+				// (somebody asked for a restart, and nobody saw one)
+				return "", stepFailed(rec.unknownThere(s.host)), false
+			}
 		}
 	}
 	progress = fmt.Sprintf("the power is %s; looking at the disks before the restart next", state)
@@ -921,8 +946,15 @@ func (run *installRun) call(ctx context.Context, step string, call func(context.
 	if step == v1alpha1.StepLoadImage {
 		in.Dial = run.trip.dial
 	}
+	var guard *diskGuard
+	if step == v1alpha1.StepLoadImage && run.rec.keeps() && run.rec.startsThere() {
+		guard = run.holdDisks(in)
+	}
 	cp := *run.rec.Rescue
 	err = call(ctx, in, &cp)
+	if guard != nil && guard.ended != nil {
+		cp = *run.rec.Rescue // (nothing went out)
+	}
 	run.rec.keep(cp, run.s.r.now())
 	run.rec.noteReset(run.s.r.now())
 	run.rec.noteShutdown(run.s.r.now())
@@ -942,6 +974,9 @@ func (run *installRun) call(ctx context.Context, step string, call func(context.
 		}
 	}
 	out := run.after(ctx, step, before, err)
+	if guard != nil && errors.As(guard.ended, new(*endMessage)) {
+		out = stepFailed(guard.ended)
+	}
 	if keeper != nil {
 		out = run.withNews(ctx, out, keeper.news)
 	}
@@ -1179,6 +1214,11 @@ func loadImage(ctx context.Context, s *stepRun) stepOutcome {
 		return stepAgain(installLook).with(run.rec.String(), "another install loads ump's rescue image now; this one waits")
 	}
 	defer slot.give(s.id)
+	if run.rec.keeps() && run.rec.startsThere() {
+		if err := run.noteHold(ctx); err != nil {
+			return stepFailed(err)
+		}
+	}
 	if run.rec.startsThere() && !run.rec.jumped() {
 		return run.loadThere(ctx)
 	}
@@ -1310,7 +1350,11 @@ func leaveInstall(ctx context.Context, s *stepRun) stepOutcome {
 	if err := t.leave(ctx); err != nil {
 		return stepFailed(err)
 	}
-	if rec.keeps() && !slices.Contains(rec.cleanup(true), v1alpha1.StepBootBack) {
+	switch waits := rec.Waited != nil && !rec.mayHaveWritten(); {
+	case rec.Held && waits && (rec.Left == leftWaits || !rec.touched()):
+		s.r.releaseDisks(ctx, s.host, s.account)
+	case waits:
+	case rec.keeps() && !slices.Contains(rec.cleanup(true), v1alpha1.StepBootBack):
 		// nothing looks at the server after this step
 		rec.Left = rec.leftAs(ctx, t)
 	}
@@ -1394,9 +1438,20 @@ func holdRestored(ctx context.Context, s *stepRun) (stepOutcome, checkVerdict) {
 // that one ends before it writes, the server stays in the rescue system it
 // was reset into. Either is said only while the server is there (inRescue):
 // somebody may have started it from its disks. A server whose system was told
-// to shut down may not run as before (keepNote, downNote).
+// to shut down may not run as before (keepNote, downNote). A warning about the
+// old system comes with it once something may have been written.
 func installNote(op *v1alpha1.OperationStatus) string {
 	rec, err := readInstallRecord(op.Checkpoint)
+	note := rec.endNote(err)
+	if err == nil && (rec.verified() || rec.mayHaveWritten()) {
+		return joinNotes(note, rec.warning())
+	}
+	return note
+}
+
+// endNote is installNote without the warning; err says that the record could not
+// be read.
+func (rec *installRecord) endNote(err error) string {
 	// an earlier install wrote its system completely, and this one nothing
 	written := err == nil && rec.Prev != nil && !rec.mayHaveWritten()
 	switch {
@@ -1429,6 +1484,8 @@ func installNote(op *v1alpha1.OperationStatus) string {
 	case rec.Stranger != "":
 		// the message says it
 		return ""
+	case rec.Waited != nil && rec.keeps() && rec.Left == leftRescue:
+		return joinNotes(rec.waitedNote(), rec.asItWasNote())
 	case rec.Waited != nil:
 		return rec.waitedNote()
 	}

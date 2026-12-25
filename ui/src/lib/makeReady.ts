@@ -10,7 +10,7 @@
 import type { ApiClient } from '../api/client';
 import { ApiError, errorMessage } from '../api/client';
 import type { Account, AcquireRescueParams, DiskDecisionRequest, Host, Operation } from '../api/types';
-import { pastKeep } from './diskAnswers';
+import { knownDisks, pastKeep } from './diskAnswers';
 import { plural } from './format';
 import { heldText } from './hold';
 import { beforeStep } from './phaseWords';
@@ -18,9 +18,10 @@ import { busyProblem } from './power';
 import { rescueProblem } from './rescue';
 import { movesText, movesWithOneSync, neverMoves, noMovesText, readyForOldKey, rescueOf } from './rescueSetting';
 import { returnWaits } from './returns';
+import { resetAsk } from './shutdown';
 import { isOperationActive } from './status';
 import { settleAll } from './util';
-import { decidesThen, keepsData, movesToRescue, placeInLine, rescueRequired } from './waiting';
+import { cannotKeepThere, decidesThen, keepsDataText, movesToRescue, placeInLine, rescueRequired, shutsDownFor, stillInRescue, whyNotKept, whyNotThere } from './waiting';
 
 /** What the person may do in a host's namespace. */
 export interface MayMove {
@@ -28,6 +29,14 @@ export interface MayMove {
   update: boolean;
   /** accounts.write: a setting of the account may be in the way. */
   writeAccount: boolean;
+}
+
+/**
+ * Whether somebody decided that data on the host's disks is to be kept. No request
+ * for many servers allows the hard reset of such a one, nor changes that decision.
+ */
+export function keptHere({ disks }: Pick<Host, 'disks'>): boolean {
+  return knownDisks(disks) === 'keeps';
 }
 
 /** Why a host of a selection is not moved to the rescue system, in a sentence without its full stop; '' for one that can be. */
@@ -43,15 +52,23 @@ export function notMoved(host: Host, account: Account | undefined, may: MayMove,
     const place = placeInLine(host);
     return place ? `It waits for its turn to move there already: ${place}` : 'It is on its way there already';
   }
-  if (keepsData(host)) return 'Its data is to be kept: the install for that starts from the system on its disks, not from the rescue system';
   // Somebody wanted its data: no answer for many servers replaces that.
   const kept = pastKeep(host.disks);
   if (kept) return `${kept}: decide about its disks on its own page`;
+  if (keptHere(host) && resetAsk(host, false) === 'must') {
+    return 'Its data is to be kept, and the ISP does not say whether it is on: only a reset would move it, and none is allowed for it here. Make it ready on its own page';
+  }
   const busy = busyProblem(host, true);
   if (busy) return busy;
   if (account?.paused) return 'Its account is paused: no move starts there';
   if (host.rescue?.state === 'Ready' && !readyForOldKey(host, account)) {
-    return `It waits there already${rescueRequired(host) && decidesThen(host) === 'yes' ? '. Somebody is to decide about its disks, on its own page' : ''}`;
+    const then =
+      rescueRequired(host) && decidesThen(host) === 'yes'
+        ? '. Somebody is to decide about its disks, on its own page'
+        : cannotKeepThere(host)
+          ? '. No install there keeps its data: its own page says what to do'
+          : '';
+    return `It waits there already${then}`;
   }
   return account && neverMoves(account) ? noMovesText(account) : '';
 }
@@ -63,7 +80,39 @@ export function hostNotes(host: Host): string[] {
     beforeStep(host) === 'look' ? 'It was there before meshi, and nobody has looked at it' : '',
     host.moveFailed ? `Its last move there failed: ${host.moveFailed.replace(/\.$/, '')}` : '',
     host.maintenance ? 'It is in maintenance' : '',
+    ...keepsNotes(host),
   ].filter(Boolean);
+}
+
+/**
+ * Whether a server whose data is to be kept has to run from its disks once more
+ * before an install that keeps it, also after a move there: it is off, or in a
+ * rescue system already, and its old system is not known to have shut down before.
+ */
+function runsFirst(host: Host): boolean {
+  if (host.power === 'off') return true;
+  // (after an install that failed while it wrote the condition says something else)
+  return stillInRescue(host) && (host.rescue?.clean !== true || whyNotKept(host.disks?.free?.message) !== whyNotThere(host));
+}
+
+/**
+ * Of a server whose data is to be kept: whether an install that keeps it can start
+ * there after the move, and that this one is never reset for it.
+ */
+function keepsNotes(host: Host): string[] {
+  if (!keptHere(host)) return [];
+  const mayRun = resetAsk(host, false) !== 'none';
+  if (host.disks?.way !== 'keep') {
+    return ['Some of its data is to be kept', mayRun ? 'It is not reset, whatever is allowed for the others: what it has not written yet would be lost' : ''];
+  }
+  const cannot = runsFirst(host);
+  return [
+    cannot || host.rescue?.state === 'NoAnswer'
+      ? keepsDataText(host).replace(/\.$/, '')
+      : `Its data is to be kept: an install can start there after the move${mayRun ? `, if ${shutsDownFor(host)}` : ''}`,
+    cannot && rescueRequired(host) ? 'Its host stays Pending until then' : '',
+    mayRun ? 'It is not reset, whatever is allowed for the others: after a reset no install that keeps its data could start there' : '',
+  ];
 }
 
 /**

@@ -392,7 +392,8 @@ session routes); unknown JSON fields are `400`.
   (`None`, `Decided`, `Free`, `Changed` or `RunOut`), `way`, `by` and
   `decidedAt` are the decision's, `gate` says that the host is `Pending`
   until its disks are free (an acquisition set it, or an install that
-  kept the data; with the `way` `keep` it is `Pending` without it too),
+  kept the data; with the `way` `keep` it is `Pending` without it too, unless
+  its account has it wait in the rescue system and the install can start there),
   `free` is the host's condition `DisksFree` (`null` before meshi wrote
   one), and `waits` says that somebody is to decide: the condition says
   `Undecided`, `Changed` or `RunOut`, the host is neither claimed nor
@@ -1760,10 +1761,12 @@ read: that event has only the method, path and status. It answers:
   holds (the message of `Changed` or `RunOut`), and one another install
   has taken (`an installation is under way on worker-07: cancel it
   first`),
-- `409` for `install` with a decision of the way `keep` while the server
-  waits in the rescue system (`worker-07 waits in the rescue system, and an
-  install that keeps the data starts from the system on its disks: start it
-  from its disks first`),
+- `409` for `install` with a decision of the way `keep` while the server is
+  in the rescue system, unless it waits there and its old system [shut down
+  before](hosts.md#keep-on-waiting) (`rescue.clean` is `true`): `worker-07
+  waits in the rescue system, and an install that keeps its data cannot start
+  there: nobody knows whether its old system was shut down cleanly: ...`, and
+  what to do,
 - `409` for `accept` unless the host's acquisition is `waiting`,
   `failed` or `ruledOut` (`... needs no accept: it is acquired`),
 - `409` for `hold` on a claimed host (`worker-07 is claimed by

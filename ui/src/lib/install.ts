@@ -17,6 +17,7 @@ import { PROJECT_URL } from './project';
 import { newHostKeyProblem } from './rescue';
 import { busyProblem } from './power';
 import { isOperationActive } from './status';
+import { mayBeInRescue, stillInRescue } from './waiting';
 
 /** The steps of install, as the host controller names them. */
 export const INSTALL_STEPS = [
@@ -180,6 +181,18 @@ export function writtenBefore(host: Pick<HostDetail, 'installs'>, opID: string, 
  */
 export function installCancelLabel(op: Operation, before: boolean, waited = false): string {
   return mayHaveWritten(op) || before || waited ? 'Cancel…' : 'Cancel: the old system starts again…';
+}
+
+/**
+ * Whether an install leaves its server in a rescue system where it ends or is
+ * cancelled before it writes: the server was there before, or may have been. One
+ * that keeps the data and does not know which system runs asks the server first: it
+ * shuts down the system on the disks, and starts that again. After the look nobody
+ * can know that only where the install went into ump's rescue system from there.
+ */
+export function installStaysThere(host: Pick<HostDetail, 'rescue'>, op: Operation, keeps: boolean): boolean {
+  if (stillInRescue(host)) return true;
+  return mayBeInRescue(host) && (!keeps || INSTALL_STEPS.findIndex((s) => s === op.step) > INSTALL_STEPS.indexOf('look'));
 }
 
 /**

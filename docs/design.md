@@ -1652,13 +1652,16 @@ which lets the account's key in. So it is for a server that never waited
 starts it, and `Leaving` for one that was in use, which the next one brings
 back.
 
-An `install` that erases [goes on
-there](#installs-on-a-server-that-waits). One that keeps the data is refused
-by the API and again in `check` (`WaitingKeepProblem`), as it needs the old
-system running. On a server that is `Unknown` it is not refused by guess: it logs
-in to the system that runs before anything restarts (`lookToKeep`), and ends
-there where that runs from memory. Once that login saw the system on the
-disks, the server is one like any other, and a cleanup starts that again.
+An `install` [goes on there](#installs-on-a-server-that-waits), one that keeps
+the data [only where the old system shut down
+before](#keeping-the-data-from-there): else the API refuses it, and `check` again
+(`WaitingKeepProblem`). On a server that is `Unknown` or `Leaving` it is not
+refused by guess: `check` ends it where the rescue system still shows its host key,
+and else it logs in to the system that runs before anything restarts
+(`lookToKeep`), and ends there where that shows that key after all, or runs from
+memory. The latter holds on every server, as somebody may have started a rescue
+system at the ISP, unless an earlier install left the disks half-written. Once that login saw the system on the disks, the server is one like any
+other, and a cleanup starts that again.
 
 ### Available means: waits in the rescue system
 
@@ -1681,8 +1684,8 @@ as `Acquired` has it for the acquisition. The code is in
   a host is `Available` while it is True and somebody decided about its
   disks, or they look empty (`installableFrom`). A decision for an
   installation of one's own is enough there, as it says what an install
-  does. One that keeps the data is not: such an install starts from the
-  system on the disks.
+  does. One that keeps the data is enough where that install can start there
+  (`KeepsThere`): with `clean` true.
 - **Who writes it.** Every write that says what a host's phase is, in one
   patch with it (`phaseWriter`): it reads the account from the cache
   before each try, so a write that lost against another goes by the setting
@@ -1785,11 +1788,16 @@ count in `api/v1alpha1/returns.go`.
   somebody who takes the server stops it, until it starts into the rescue system. Each
   is a write that is locked to the version it read: who was first wins, and meshi reads
   again.
-- **The data is to be kept.** An install that keeps it starts from the system on the
-  disks (`WaitingKeepProblem`), so that a move back would only be in its way. What the
+- **The data is to be kept.** The system runs again whose data somebody wants. An
+  install that keeps it starts from there as it is, and shuts it down itself, so
+  nothing is won by a move, and somebody may be at work there. What the
   host says of its disks does not follow the decision while a move waits or runs
   (`noteDisks`). So `kept` reads the decision itself, before the move's turn and with
-  every record until the server starts into the rescue system.
+  every record until the server starts into the rescue system. A person may move it.
+- **`clean` is written as by any other move.** Somebody may decide to keep the data
+  of a server that meshi moved back, and `clean` says then whether an install can
+  [start there](#keeping-the-data-from-there): the system that ran since the restart
+  was shut down, or a decision to erase let meshi reset it.
 - **Right before the shutdown, and before a reset**, the server has to show one of the
   old keys (`returnsTo`, `mayCutOld`). One that answers nothing, or anything else, is
   neither pressed nor reset, and one that is off is not started: somebody may have
@@ -2062,6 +2070,73 @@ does not know what ran before that, as it shuts nothing down; it leaves `clean`
 only where ump read the pinned host key right before the arm (`ranThere`). Once
 the installer may have written, `clean` goes, and after an install that went
 through `ownKeys` go too.
+
+#### Keeping the data from there
+
+An install that keeps the data starts there too
+([hosts](hosts.md#keep-on-waiting)), with the same checkpoint and the same jump.
+`internal/controller/install_keep_waiting.go` has what is otherwise.
+
+**The condition is `clean`.** `status.waiting.clean` is the only thing that says
+that the old system wrote its data out. So every write of it is a promise: `stay`
+writes `true` only where the ISP said that the server was off after the press, and
+where nothing said that this was another system than the one on the disks
+(`Unplaced`, `Other`), a
+move of a server that waits keeps it only where the server still shows the pinned
+host key, whose private half is in the memory of that one rescue system, and
+whatever may start another system takes it away. A look that finds a rescue system
+which no operation saw takes it away too, and so does an operation that ends in one
+that it is not known to have started (`leftInOwn`): ump's library kept no host key of
+it, and the ISP reported another one, or none. The old system may have run in between. `WaitingKeepWhy` is the one place
+that turns it into words, for the API, `check`, the condition `DisksFree` and so the
+UI. The loop and the listing write what they found without the decision, so a write
+that changes these words brings a reconcile of the host (`keepsElsewhere`).
+
+**No way out restarts the server.** An install that erases resets a server that
+does not answer there, as its decision covers whatever runs. Here the data may be
+mounted by then. So `check` (`lookThereToKeep`) ends instead, and `Ended` in the
+record keeps why, so that a step which runs again ends too. The one exception is
+the server's own system, known by `ownKeys` or by a login's host key: then the
+install is one on a server that runs, which logs in, looks and shuts it down
+(`Anew`, up to the reset in the progress). For a server that answers nothing the
+ISP is asked once whether it is on, to say what a person does next.
+
+**Nobody else may write as the server jumps.** The kexec ends the rescue system
+without a shutdown, and somebody may have logged in there. `inspect.LookAtDiskUse`
+runs a script there that reads `/proc` and `/sys`: mounts of every process's
+namespace that are for writing, file systems that are in use and mounted nowhere,
+swap, arrays and volumes that are worked on, and block devices that a process has
+open for writing. ump's survey does not say these. `look` asks once, before it
+starts arrays itself. The second time is in ump's record right before its entry
+script goes out (`holdDisks`): that script downloads ump's rescue system for a
+minute or more before it jumps, and somebody may mount a volume meanwhile. So the
+same script has the kernel refuse writes from then on (`blockdev --setro` for each
+disk, partition, array, volume and loop device over one that was writable), looks
+again, and takes that back where something was faster. What somebody activates later
+is a device of its own that this does not cover: the script finds devices by their
+numbers, under any name and in any `chroot`, but only those there are. A kernel ends with the kexec, and the flag with
+it. Where nothing jumped, `leave-rescue`, or the step itself before it looks again,
+takes it back (`releaseDisks`): `Held` is in the record before the first script
+goes out.
+
+**What the disks say of `clean`.** The script also reads the first bytes of the
+file systems that are not mounted: whether the journal of ext4, the log of xfs or
+the log tree of btrfs holds something. Where that is one that the old system
+mounted (`hostdisks.NotUnmounted`), the install ends and writes `clean: false`: the
+ISP's word was wrong. ump's installer says the same of the old root in its plan's
+warnings, which its library lets pass. `notePlan` keeps such a warning in the
+record; an install that started there ends on it before the decision is taken
+(`uncleanInPlan`). Any other has shut the old system down itself or found the
+server off, so that starting it once more changes nothing: it goes on, and the
+warning is in the progress and in the message at the end (`Warned`).
+
+**After the jump** all is as for any install that keeps the data, but for the
+cleanup: `keepCleanup` has no `boot-back` where the server waited. An install that
+wrote leaves the server in ump's rescue system, and the next one goes on there
+(`resumed`). If the server is in the ISP's rescue system by then, `check` refuses:
+neither starting it from its disks nor installing from there is right, as what the
+installer saved is gone. The way on is a server that is switched off
+(`hostdisks.HalfWritten`).
 
 ### Installs that keep the data
 

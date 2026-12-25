@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HostDetail, HostRescue } from '../../api/types';
 import { acquisitionSetting, looked, rescue } from '../../test/fixtures';
 import { createMockState, mutations, syncAcquisition, takeUpOperation, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
+import { decideToKeep } from '../../test/mockDisks';
 import { restartedAt } from '../../test/mockReturns';
 import { renderApp } from '../../test/render';
 
@@ -226,5 +227,27 @@ describe('a server that restarted while it waited in the rescue system', () => {
     expect(panel.getByTestId('rescue-checked')).toHaveTextContent('meshi does not look at it again by itself, and does not move it back later either: you decide.');
     expect(buttons(panel)).toContain('Make ready for an install…');
     expect(buttons(panel)).not.toContain('Move it now');
+  });
+
+  it('is not moved back where its data is to be kept: the panel says that it can be installed as it is, and what a move does', async () => {
+    const state = restarted();
+    delete state.operationRequests[`default/${ROBOT}`];
+    const h = hostOf(state);
+    const why = 'it restarted: its own system runs again; meshi does not move it back: its data was to be kept';
+    h.rescue = { ...h.rescue!, message: why };
+    decideToKeep(state, h);
+    syncAcquisition(state, 'default', 'robot-main');
+    const { user, panel } = await open(state);
+    expect(screen.getByTestId('phase-badge')).toHaveTextContent('Pending');
+    expect(screen.getByTestId('phase-words')).toHaveTextContent('not in the rescue system');
+    expect(panel.getByTestId('rescue-said')).toHaveTextContent(why);
+    expect(panel.getByTestId('rescue-required')).toHaveTextContent('It can be installed as it is, without a move to the rescue system. After the move an install can start from the rescue system, if meshi finds its old system by the host key, and that shuts down for it.');
+    // A person may move it all the same, and the box for the reset is not ticked.
+    await user.click(panel.getByRole('button', { name: 'Make ready for an install…' }));
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByTestId('then-decide')).toHaveTextContent('Otherwise, or where it is reset, it has to start from its disks once more before the install.');
+    expect(dialog.getByRole('checkbox', { name: /^Reset it if it does not shut down/ })).not.toBeChecked();
+    await user.type(dialog.getByRole('textbox'), `${ROBOT}{Enter}`);
+    await waitFor(() => expect(mutations(state).map((m) => m.body)).toEqual([{ action: 'acquire-rescue', confirm: ROBOT, params: { then: 'wait' } }]));
   });
 });

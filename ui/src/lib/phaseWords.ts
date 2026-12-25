@@ -10,7 +10,7 @@ import type { Tone } from '../components/ui/tones';
 import { ACQUISITION_LABEL, ACQUISITION_TONE, isNotAcquired } from './acquisition';
 import { movesBack, returnUndecided } from './returns';
 import { stepsActive } from './status';
-import { keepsData, movesToRescue, placeInLine, rescueRequired, rescueUnknown, showsRescuePanel, stillInRescue } from './waiting';
+import { cannotKeepThere, movesToRescue, placeInLine, rescueRequired, rescueUnknown, showsRescuePanel, stillInRescue } from './waiting';
 
 /** The parts of a host's page that a next step leads to: the ids of their elements. */
 export const ACQUISITION_PLACE = 'acquisition';
@@ -58,8 +58,7 @@ const BEFORE_TEXT = {
  * are not read, that its server moves to the rescue system or waits for its
  * turn, what else keeps it Pending, that nothing answers in the rescue system
  * where its server waits, or that its account wants the server there and it is
- * not, or the move there failed (unless its data is to be kept, which no move
- * there helps), that somebody
+ * not, or the move there failed, that somebody
  * is to decide about its disks, or that the server is ready there; of an
  * Available host whose server does not wait there, what it runs.
  * What the disks of a server that is ready there wait for says both. null for a
@@ -79,7 +78,7 @@ export function phaseWords(host: Waiting): PhaseWords | null {
     // Without an address meshi neither looks at it nor moves it: that comes first.
     const stuck = required && !host.ipv4 && rescue;
     if (step && stuck) return { ...stuck, place: NEXT_STEP_PLACE };
-    const toBeReady = required && step === 'decide' && !keepsData(host);
+    const toBeReady = required && step === 'decide';
     if (step) return { text: BEFORE_TEXT[toBeReady ? 'decideRequired' : step], tone: 'info', why: message, place: NEXT_STEP_PLACE };
     if (isNotAcquired(state)) return { text: ACQUISITION_LABEL[state], tone: ACQUISITION_TONE[state], why: message, place: ACQUISITION_PLACE };
   }
@@ -107,15 +106,14 @@ function rescueWords(host: Waiting): PhaseWords | null {
       return words('does not answer in the rescue system', 'warning');
     case 'Ready':
       // What one person decided for an install of their own frees it for nobody else.
-      return phase === 'Available' && disks?.free?.reason === 'Decided'
-        ? words('ready in the rescue system, not free for others', 'info', disks.free.message)
+      return phase === 'Available' && ['Decided', 'KeepsData'].includes(disks?.free?.reason ?? '')
+        ? words('ready in the rescue system, not free for others', 'info', disks?.free?.message)
         : words('ready in the rescue system', 'info');
   }
   if (phase !== 'Pending' || !rescueRequired(host)) return null;
   // The move needs an address: nothing that a person does there helps.
   if (!host.ipv4) return words('cannot wait in the rescue system', 'warning');
   if (returnUndecided(host)) return words('restarted, not moved back yet', 'info');
-  if (keepsData(host)) return null;
   const failed = host.moveFailed ?? '';
   return failed ? words('the move to the rescue system failed', 'warning', failed) : words('not in the rescue system', 'info');
 }
@@ -161,13 +159,20 @@ export function availableTone({ phase, rescue }: Pick<Host, 'phase' | 'rescue'>)
 }
 
 /** What a host's disks have it wait for. */
-function diskWords({ phase, disks }: Waiting): PhaseWords | null {
+function diskWords(host: Waiting): PhaseWords | null {
+  const { phase, disks } = host;
   if (!disks) return null;
   const words = (text: string, tone: Tone): PhaseWords => ({ text, tone, why: disks.free?.message ?? '', place: DECISION_PLACE });
   if (disks.waits) return words('decide about its disks', 'warning');
   if (phase !== 'Pending' || disks.free?.status === 'True') return null;
   // Decided, and still for nobody else.
-  if (disks.free?.reason === 'KeepsData') return words('its data is to be kept', 'neutral');
+  if (disks.free?.reason === 'KeepsData') {
+    if (!cannotKeepThere(host)) return words('its data is to be kept', 'neutral');
+    // What a person does then is on the server's way out of there. Of one that is
+    // ready there the words before these say where it is.
+    const there = host.rescue?.state === 'Ready' ? 'there' : 'in the rescue system';
+    return { ...words(`no install ${there} keeps its data`, 'warning'), place: RESCUE_PLACE };
+  }
   if (disks.free?.reason === 'Decided') return words('decided, not free for others', 'neutral');
   return disks.gate || disks.way === 'keep' ? words('decide about its disks', 'warning') : null;
 }
