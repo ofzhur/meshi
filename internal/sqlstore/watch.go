@@ -134,6 +134,14 @@ func newFeed(s *Store, k *kind, namespace string, sel *selection, since int64) *
 // next reads the events since the last call, in the order of their
 // revisions.
 func (f *feed) next(ctx context.Context) ([]event, error) {
+	if limit := f.store.db.limit(accessRead); limit > 0 {
+		// Not Store.limited, which ends a little before ctx to leave time for
+		// an answer. When the time of a watch is over nobody waits for one, and
+		// a read that ends before that is a failure of the database.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, limit)
+		defer cancel()
+	}
 	var out []event
 	err := f.store.read(ctx, func(tx querier) error {
 		rev, err := revision(ctx, tx)

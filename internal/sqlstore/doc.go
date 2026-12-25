@@ -2,8 +2,8 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-// Package sqlstore keeps meshi's objects in an SQLite database instead of
-// in Kubernetes.
+// Package sqlstore keeps meshi's objects in an SQL database instead of in
+// Kubernetes: in SQLite, and one day in PostgreSQL ("Two databases" below).
 //
 // meshi's code uses the Kubernetes client (controller-runtime) for
 // everything it keeps, and goes on doing so: Store.RESTConfig is a client
@@ -21,10 +21,10 @@
 // validation, selectors, JSON and merge patches, and lists and watches
 // that fit together, with 410 Expired when a watch begins too early.
 //
-// The package contract tests these on both stores. Some need a changed CRD
-// or a database that has forgotten something, and are tested here, on
-// SQLite only: pruning and defaults when reading, ratcheting, and 410
-// Expired. So is the end of old Events.
+// The package contract tests these on a real API server and on the
+// databases. Some need a changed CRD or a database that has forgotten
+// something, and are tested here, on the databases only: pruning and defaults
+// when reading, ratcheting, and 410 Expired. So is the end of old Events.
 //
 // A new kind needs its CRD file and a new version of the objects (below),
 // and no other code here. Secrets, Events and Leases have no CRD; their
@@ -97,37 +97,52 @@
 // released already says formats in version.go, whose first line then has
 // the release's name.
 //
-// # What is SQLite's
+// # Two databases
 //
 // The rules of the API are the same whatever keeps the objects, and so are
 // nearly all statements. The rest is behind the interface dialect: opening
 // and closing, how transactions begin, count and end, the tables and their
 // updates, the id of the key in what is sealed, what an error means, and what
-// a deletion leaves behind. sqliteDialect has it, in sqlite.go, the files
-// sqlite_*.go, wal.go and update.go. Only sqlite.go and sqlite_*.go import
-// the driver, and TestDriver checks that.
+// a deletion leaves behind. sqliteDialect has it for SQLite, in sqlite.go, the
+// files sqlite_*.go, wal.go and update.go, and postgresDialect for PostgreSQL,
+// in postgres.go and postgres_*.go. Only sqlite*.go and postgres*.go import
+// the drivers, and TestDriver checks that.
 //
-// File is about a file altogether, and not behind the interface: file.go and
-// check.go have backups, restores and checks (VACUUM INTO, integrity_check,
-// and the names beside the database).
+// The sections above are about SQLite where they speak of files. File is
+// about one altogether, and not behind the interface: file.go and check.go
+// have backups, restores and checks (VACUUM INTO, integrity_check, and the
+// names beside the database).
 //
-// # PostgreSQL later
+// # PostgreSQL
 //
-// It needs a dialect of its own; the interface says what the Store counts on.
-// Beside that, some places still take it for granted that one process has the
-// database, in a file on its own machine:
+// Nothing outside the tests selects it yet (Options.Postgres). It is for one
+// process so far.
 //
-//   - hub wakes the watches of this process only. Several need something
-//     like NOTIFY, and a dialect cannot call the Store.
-//   - A read that fails ends its watch, and a write that fails is not tried
-//     again. Over a network a connection breaks now and then, and after a
-//     commit it may be unknown whether it was stored. Neither can just run a
-//     second time. writeTx.delete has marked its object by then, and would
-//     store nothing. A feed whose first read fails takes the next one for a
-//     later one, and would leave out a DELETED.
-//   - compactRegularly goes by the clock of this process, and the rows have
-//     the time of transaction.clock.
-//   - RotateKey changes the key file of this machine, and nobody else has
-//     one. The first key in it seals (writeTx.sealKey), also before the others
-//     have that key.
+//   - Every write begins with a lock on the row of meta, which has the
+//     counter. So writes run one after the other, whoever makes them, and
+//     their revisions are in the order of their commits. Nothing may wait for
+//     anything else while it has that lock.
+//   - A read has the state of one moment (REPEATABLE READ), a write the newest
+//     one (READ COMMITTED: it may have waited for the lock).
+//   - The rows have their time from the server, and compact goes by it.
+//   - A connection breaks now and then. A write whose connection breaks before
+//     its COMMIT begins again as a whole, with what it had read (Store.whole).
+//     After the COMMIT was sent, the server is asked whether it is stored
+//     (postgresEnd): each write leaves a row in the table commits, which is
+//     there or not. If the server waits for a standby, its answer does too.
+//     While the server does not say, nobody knows whether the write is stored,
+//     and the client gets inprocess.Unknown. A read is not repeated, and a
+//     watch whose read fails ends: the clients begin both again.
+//   - The server is not in this process, and each statement takes the time of
+//     the way there and back. So what a write does to many objects goes in
+//     few messages (transaction.execAll).
+//   - The tables have versions of their own (postgresMigrations), and no copy
+//     is made before an update: that is up to who runs the server. Several
+//     processes may start at once: one makes or updates the tables.
+//
+// What is still missing for several processes: hub wakes the watches of this
+// process only; a server that another one has replaced, and that lacks the
+// last writes, is not noticed; and RotateKey changes the key file of this
+// machine, while the first key in it seals (writeTx.sealKey), also before the
+// others have that key.
 package sqlstore

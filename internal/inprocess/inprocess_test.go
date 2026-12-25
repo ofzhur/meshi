@@ -400,3 +400,68 @@ func TestFailure(t *testing.T) {
 		t.Error("an error of no request counts as a failure of the store")
 	}
 }
+
+// TestUnknown: a client knows a write whose end is not known from other
+// failures of the store, and people are told so.
+func TestUnknown(t *testing.T) {
+	for _, c := range []struct {
+		st      *apierrors.StatusError
+		unknown bool
+		message string
+	}{
+		{Unknown("no answer to the COMMIT"), true, UnknownMessage},
+		{Failure(http.StatusServiceUnavailable, "the disk is full"), false, UnavailableMessage},
+	} {
+		s := NewServer(logr.Discard())
+		err := secretGetter(t, s, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(int(c.st.ErrStatus.Code))
+			_ = json.NewEncoder(w).Encode(c.st.ErrStatus)
+		})(t.Context())
+		s.Close()
+		err = fmt.Errorf("writing: %w", err)
+		if !IsFailure(err) || IsUnknown(err) != c.unknown || FailureMessage(err) != c.message || !apierrors.IsServiceUnavailable(err) {
+			t.Errorf("%v: IsFailure %v, IsUnknown %v, message %q", err, IsFailure(err), IsUnknown(err), FailureMessage(err))
+		}
+	}
+	if IsUnknown(nil) {
+		t.Error("the end of no request is unknown")
+	}
+
+	// A request that ends before there is an answer: that comes after the last
+	// of them.
+	s := NewServer(logr.Discard())
+	defer s.Close()
+	answer := make(chan struct{})
+	defer close(answer)
+	c, err := rest.HTTPClientFor(s.Config(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-answer })))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for method, unknown := range map[string]bool{http.MethodGet: false, http.MethodPost: true, http.MethodPut: true, http.MethodPatch: true, http.MethodDelete: true} {
+		for why, end := range map[string]func(ctx context.Context) (context.Context, context.CancelFunc){
+			"its time": func(ctx context.Context) (context.Context, context.CancelFunc) {
+				return context.WithTimeout(ctx, time.Millisecond)
+			},
+			"its caller": func(ctx context.Context) (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(ctx)
+				time.AfterFunc(time.Millisecond, cancel)
+				return ctx, cancel
+			},
+		} {
+			ctx, cancel := end(t.Context())
+			req, err := http.NewRequestWithContext(ctx, method, host+"/api/v1/x", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.Do(req)
+			cancel()
+			if err == nil || IsUnknown(fmt.Errorf("writing: %w", err)) != unknown {
+				t.Errorf("a %s that %s ended: IsUnknown(%v) is not %v", method, why, err, unknown)
+			}
+		}
+	}
+	if err := (&url.Error{Op: "Post", URL: "https://192.0.2.1:6443/api", Err: context.DeadlineExceeded}); IsUnknown(err) {
+		t.Errorf("a cluster that is late: %v is an Unknown", err)
+	}
+}

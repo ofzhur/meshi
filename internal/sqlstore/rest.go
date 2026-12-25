@@ -58,6 +58,9 @@ func (e *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if !isWatch(r) { // which lasts as long as its client likes
 		defer e.store.metrics.observe(a, time.Now())
+		ctx, cancel := e.store.limited(r.Context(), a)
+		defer cancel()
+		r = r.WithContext(ctx)
 	}
 	if err := e.serve(w, r); err != nil {
 		st := e.store.status(a, err)

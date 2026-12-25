@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package testenv gives a test suite the API that meshi keeps its objects
-// in, on either of the two stores: a real kube-apiserver with etcd
-// (envtest), or the SQLite database of internal/sqlstore.
+// in, on either of its stores: a real kube-apiserver with etcd (envtest), or
+// a database of internal/sqlstore, on SQLite or PostgreSQL.
 //
 // MESHI_TEST_STORE selects the store, for a whole run of go test:
 //
@@ -12,6 +12,8 @@
 //     KUBEBUILDER_ASSETS (make envtest), else the suites skip when nothing
 //     selects a store, and fail when envtest is selected.
 //   - sqlite: a database in a temporary directory. It needs nothing.
+//   - postgres: a database of its own on the server that MESHI_TEST_POSTGRES
+//     names (internal/testpostgres). Without a server the suites fail.
 //
 // Only tests read that variable and import this package.
 package testenv
@@ -41,15 +43,17 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	"github.com/ofzhur/meshi/internal/sqlstore"
+	"github.com/ofzhur/meshi/internal/testpostgres"
 )
 
-// Store is one of the two stores.
+// Store is one of the stores.
 type Store string
 
 // The stores, as MESHI_TEST_STORE names them.
 const (
 	Kubernetes Store = "envtest"
 	SQLite     Store = "sqlite"
+	Postgres   Store = "postgres"
 )
 
 // storeVariable is the environment variable that selects the store.
@@ -68,17 +72,28 @@ func Selected() (Store, error) {
 	switch s := Store(os.Getenv(storeVariable)); s {
 	case "", Kubernetes:
 		return Kubernetes, nil
-	case SQLite:
-		return SQLite, nil
+	case SQLite, Postgres:
+		return s, nil
 	default:
-		return "", fmt.Errorf("%s=%s: there are %s and %s", storeVariable, s, Kubernetes, SQLite)
+		return "", fmt.Errorf("%s=%s: there are %s, %s and %s", storeVariable, s, Kubernetes, SQLite, Postgres)
 	}
 }
 
-// OnSQLite says whether MESHI_TEST_STORE selects SQLite.
-func OnSQLite() bool {
+// OnDatabase says whether MESHI_TEST_STORE selects a database, and not
+// Kubernetes.
+func OnDatabase() bool {
 	s, err := Selected()
-	return err == nil && s == SQLite
+	return err == nil && s != Kubernetes
+}
+
+// Database is the store for a test that needs a database whatever the run is
+// for: the one that MESHI_TEST_STORE selects, and SQLite in a run with
+// Kubernetes.
+func Database() Store {
+	if s, err := Selected(); err == nil && s != Kubernetes {
+		return s
+	}
+	return SQLite
 }
 
 // SkipReason says why this run has no Environment, and is empty when it
@@ -105,11 +120,11 @@ func Need(t testing.TB) {
 	}
 }
 
-// KubernetesOnly skips a test on SQLite that is about Kubernetes itself;
+// KubernetesOnly skips a test on a database that is about Kubernetes itself;
 // reason says what of it the database does not have.
 func KubernetesOnly(t testing.TB, reason string) {
 	t.Helper()
-	if OnSQLite() {
+	if OnDatabase() {
 		t.Skip("only with Kubernetes: " + reason)
 	}
 }
@@ -119,8 +134,8 @@ func KubernetesOnly(t testing.TB, reason string) {
 type Environment struct {
 	// CRDDirectoryPaths are the directories and files of the CRDs.
 	CRDDirectoryPaths []string
-	// ErrorIfCRDPathMissing is envtest's option; on SQLite a missing path
-	// is always an error.
+	// ErrorIfCRDPathMissing is envtest's option; with a database a missing
+	// path is always an error.
 	ErrorIfCRDPathMissing bool
 	// Scheme is the scheme that envtest installs the CRDs with.
 	Scheme *runtime.Scheme
@@ -137,6 +152,9 @@ type Environment struct {
 	api *envtest.Environment
 	db  *sqlstore.Store
 	dir string
+	// postgres is the database on a server, which drop removes.
+	postgres testpostgres.Database
+	drop     func() error
 }
 
 // Start starts the store and returns a client configuration with every
@@ -147,10 +165,10 @@ func (e *Environment) Start() (*rest.Config, error) {
 		return nil, err
 	}
 	e.Store = cmp.Or(e.Store, selected)
-	if e.Store == SQLite {
-		err = e.startDatabase()
-	} else {
+	if e.Store == Kubernetes {
 		err = e.startAPIServer()
+	} else {
+		err = e.startDatabase()
 	}
 	if err != nil {
 		return nil, errors.Join(err, e.Stop())
@@ -182,10 +200,16 @@ func (e *Environment) startDatabase() error {
 	if e.dir, err = os.MkdirTemp("", "meshi-testenv-"); err != nil {
 		return err
 	}
-	e.db, err = sqlstore.Open(context.Background(), sqlstore.Options{
-		File: filepath.Join(e.dir, "meshi.db"), KeyFile: filepath.Join(e.dir, "meshi.key"), CRDs: crds, Log: databaseLog(os.Stderr),
-	})
-	if err != nil {
+	opts := sqlstore.Options{KeyFile: filepath.Join(e.dir, "meshi.key"), CRDs: crds, Log: databaseLog(os.Stderr)}
+	if e.Store == Postgres {
+		if e.postgres, e.drop, err = testpostgres.Create(); err != nil {
+			return err
+		}
+		opts.Postgres = (*sqlstore.Postgres)(&e.postgres)
+	} else {
+		opts.File = filepath.Join(e.dir, "meshi.db")
+	}
+	if e.db, err = sqlstore.Open(context.Background(), opts); err != nil {
 		return err
 	}
 	// As an API server names a client without a field manager: after its
@@ -212,6 +236,9 @@ func (e *Environment) Stop() error {
 	if e.db != nil {
 		errs = append(errs, e.db.Close())
 	}
+	if e.drop != nil {
+		errs = append(errs, e.drop())
+	}
 	if e.dir != "" {
 		errs = append(errs, os.RemoveAll(e.dir))
 	}
@@ -219,10 +246,20 @@ func (e *Environment) Stop() error {
 }
 
 // DatabaseFiles are the files the database is in, for a test that searches
-// them for what must not be there; none with an API server.
+// them for what must not be there; none with an API server. Those of
+// PostgreSQL are on its server: with it, it is one file, which has everything
+// that is in the tables now.
 func (e *Environment) DatabaseFiles() ([]string, error) {
 	if e.db == nil {
 		return nil, nil
+	}
+	if e.Store == Postgres {
+		text, err := testpostgres.Dump(e.postgres)
+		if err != nil {
+			return nil, err
+		}
+		file := filepath.Join(e.dir, "meshi.tables")
+		return []string{file}, os.WriteFile(file, []byte(text), 0o600)
 	}
 	return filepath.Glob(filepath.Join(e.dir, "meshi.db*"))
 }

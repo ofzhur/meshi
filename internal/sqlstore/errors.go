@@ -26,11 +26,20 @@ import (
 // its request.
 func (s *Store) status(a access, err error) metav1.Status {
 	var known apierrors.APIStatus
+	var unknown *unknownEndError
 	var damaged *damagedError
 	var out apierrors.APIStatus
 	switch {
 	case errors.As(err, &known):
 		out = known
+	case errors.As(err, &unknown):
+		// Before the two below: what is said there of a request that ended is
+		// not true for a write that may be stored.
+		if !errors.Is(err, context.Canceled) {
+			s.metrics.failed(a)
+			s.log.Error(err, "the database did not say whether a write was stored")
+		}
+		out = inprocess.Unknown("the database did not say whether the change was stored: look before you make it again")
 	case errors.Is(err, context.Canceled):
 		// The client is gone, or the store closes.
 		out = inprocess.Failure(http.StatusServiceUnavailable, "the request ended before the database answered")

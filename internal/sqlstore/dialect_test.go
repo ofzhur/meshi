@@ -17,7 +17,8 @@ import (
 // drivers are the modules of the drivers, and how the names of the files
 // begin that may import them: those of the driver's dialect.
 var drivers = map[string]string{
-	"modernc.org/sqlite": "internal/sqlstore/sqlite",
+	"modernc.org/sqlite":      "internal/sqlstore/sqlite",
+	"github.com/jackc/pgx/v5": "internal/sqlstore/postgres",
 }
 
 // TestDriver: nothing in meshi but its dialect knows a database's driver. So

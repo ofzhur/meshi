@@ -120,6 +120,10 @@ func (d *sqliteDialect) sizes() map[string]int64 {
 	return out
 }
 
+// limit is none: the file is on this machine, and what waits for it ends with
+// its client.
+func (*sqliteDialect) limit(access) time.Duration { return 0 }
+
 // beginRead needs no word about the state it sees: SQLite has no other than
 // that of one moment.
 func (d *sqliteDialect) beginRead(ctx context.Context) (snapshot, error) {
@@ -139,7 +143,24 @@ func (tx sqliteWrite) next(ctx context.Context) (rev int64, err error) {
 	return rev, err
 }
 
+func (tx sqliteWrite) execAll(ctx context.Context, all []statement) error {
+	for _, st := range all {
+		res, err := tx.ExecContext(ctx, st.query, st.args...)
+		var rows int64
+		if err == nil {
+			rows, err = res.RowsAffected()
+		}
+		if err := st.ran(rows, err); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (sqliteWrite) clock() time.Time { return time.Now() }
+
+// compact has nothing to delete: the end of a write is always known.
+func (sqliteWrite) compact(context.Context, time.Time) error { return nil }
 
 func (tx sqliteWrite) commit(context.Context, map[string]bool) error { return tx.Commit() }
 

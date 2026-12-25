@@ -10,8 +10,9 @@
 #     clusterctl's components). Every group of checks runs even when an
 #     earlier one failed, so one run reports every failure.
 #   - Go tests, once for each store: all of them with envtest, and those
-#     that need a store again with SQLite. Each store's run in five parts,
-#     and "Go tests (<store>)" is green when all five are.
+#     that need a store again with SQLite and with PostgreSQL. Each store's
+#     run in parts, and "Go tests (<store>)" is green when all of them are.
+#     The store's own tests run on the oldest PostgreSQL too.
 #   - Packages: the deb and rpm packages, built and tested on Debian.
 #
 # Kept small, because each run costs minutes: it skips draft pull
@@ -132,12 +133,12 @@ jobs:
             echo "::error::TestChartValueSets did not run"
             exit 1
           fi
-      # Go tests, below, run them on both stores: none may skip on one.
-      - name: The sign-in tests are for both stores
+      # Go tests, below, run them on each store: none may skip on one.
+      - name: The sign-in tests are for all stores
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
           if grep -n 'KubernetesOnly' internal/authtest/*.go; then
-            echo "::error::these tests of internal/authtest skip on SQLite: every sign-in test runs on both stores"
+            echo "::error::these tests of internal/authtest skip on a database: every sign-in test runs on all stores"
             exit 1
           fi
 
@@ -261,19 +262,103 @@ jobs:
       - name: Go tests
         run: make test-sqlite PART=$((${{ strategy.job-index }} + 1))/${{ strategy.job-total }}
 
+  # The same on PostgreSQL, the newest version that meshi supports. It takes
+  # as long as SQLite. In five parts the longest would be over the time that
+  # is said above.
+  go-tests-postgres:
+    name: Go test part ${{ matrix.part }} of ${{ strategy.job-total }} (postgres)
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7]
+    services:
+      postgres:
+        # Pinned by digest. A new version changes newestPostgres in
+        # internal/sqlstore too.
+        image: postgres:19@sha256:a3b48114862b375a73475637947e96ac529f8833eb805f85e9b3c7257e5f03e8
+        env:
+          POSTGRES_PASSWORD: meshi-test
+        ports:
+          - 5432:5432
+        # -h: while the image prepares the database, only its socket answers.
+        options: --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      MESHI_TEST_POSTGRES: postgres://postgres:meshi-test@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No job pushes: keep the token out of .git/config (and out of
+          # build contexts and caches).
+          persist-credentials: false
+          path: meshi
+      - uses: ./meshi/.github/actions/checkout-ump
+        with:
+          ref: ${{ vars.UMP_REF || 'main' }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: meshi/go.mod
+          # As for envtest: they share a cache.
+          cache-dependency-path: |
+            meshi/go.sum
+            meshi/go.mod
+      - name: Go tests
+        run: make test-postgres PART=$((${{ strategy.job-index }} + 1))/${{ strategy.job-total }}
+
+  # The store's own tests on the oldest version. One of them lets the server
+  # crash, which starts again by itself in its container.
+  go-tests-postgres-oldest:
+    name: Go tests of the store (PostgreSQL 15)
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      postgres:
+        # As above, for oldestPostgres.
+        image: postgres:15@sha256:dc4093953f104054d485ef4829eb20b7e72d7aec8851de75408333d4002f9dcd
+        env:
+          POSTGRES_PASSWORD: meshi-test
+        ports:
+          - 5432:5432
+        # -h: while the image prepares the database, only its socket answers.
+        options: --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      MESHI_TEST_POSTGRES: postgres://postgres:meshi-test@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No job pushes: keep the token out of .git/config (and out of
+          # build contexts and caches).
+          persist-credentials: false
+          path: meshi
+      - uses: ./meshi/.github/actions/checkout-ump
+        with:
+          ref: ${{ vars.UMP_REF || 'main' }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: meshi/go.mod
+          # As for envtest: they share a cache.
+          cache-dependency-path: |
+            meshi/go.sum
+            meshi/go.mod
+      - name: Go tests
+        run: make test-postgres-store
+
   # One check for each store, green only when all its parts are. always():
   # without it GitHub skips the job after a part that failed, and a skipped
   # check counts as a passed one.
   go-tests:
     name: Go tests (${{ matrix.store }})
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
-    needs: [go-tests-envtest, go-tests-sqlite]
+    needs: [go-tests-envtest, go-tests-sqlite, go-tests-postgres]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
-        store: [envtest, sqlite]
+        store: [envtest, sqlite, postgres]
     steps:
       - name: All parts passed
         working-directory: . # meshi/ is not checked out

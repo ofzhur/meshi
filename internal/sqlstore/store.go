@@ -21,11 +21,16 @@ import (
 	"github.com/ofzhur/meshi/internal/inprocess"
 )
 
-// Options configure a Store. File, KeyFile and CRDs are required.
+// Options configure a Store. File or Postgres, KeyFile and CRDs are
+// required.
 type Options struct {
 	// File is the database's file. Open makes it when it is missing, but
 	// not its directory.
 	File string
+	// Postgres is the database when it is not a file. It must be there, and
+	// Open makes the tables in it when it is empty. One process at a time may
+	// have it open; nothing refuses a second one.
+	Postgres *Postgres
 	// KeyFile holds the keys of the Secrets (Keys). Open makes it, with
 	// one new key, when it is missing and the database holds no Secret.
 	KeyFile string
@@ -45,8 +50,7 @@ type Options struct {
 	lost []string
 }
 
-// Store keeps Kubernetes objects in an SQLite file. See the package's
-// comment.
+// Store keeps Kubernetes objects in a database. See the package's comment.
 type Store struct {
 	log   logr.Logger
 	kinds kinds
@@ -71,8 +75,9 @@ type Store struct {
 }
 
 // Open opens the database, makes it when it is missing, and brings an
-// older one up to date, with a copy beside it of how it was. One process at
-// a time can have a file open: the error for a second one is an ErrInUse.
+// older one up to date, a file with a copy beside it of how it was. One
+// process at a time can have a file open: the error for a second one is an
+// ErrInUse.
 func Open(ctx context.Context, opts Options) (*Store, error) { return openWith(ctx, opts, nil) }
 
 // openWith is Open for a caller that may have the database's lock already.
@@ -81,8 +86,12 @@ func openWith(ctx context.Context, opts Options, lock *fileLock) (*Store, error)
 	if opts.Log.GetSink() == nil {
 		opts.Log = logr.Discard()
 	}
-	db := &sqliteDialect{log: opts.Log, file: opts.File, lock: lock}
-	s := &Store{log: opts.Log, db: db, server: inprocess.NewServer(opts.Log), metrics: newStoreMetrics(), stop: func() {}}
+	s := &Store{log: opts.Log, server: inprocess.NewServer(opts.Log), metrics: newStoreMetrics(), stop: func() {}}
+	if opts.Postgres != nil {
+		s.db = newPostgresDialect(*opts.Postgres, opts.Log, s.changes.wake)
+	} else {
+		s.db = &sqliteDialect{log: opts.Log, file: opts.File, lock: lock}
+	}
 	if err := s.open(ctx, opts); err != nil {
 		return nil, errors.Join(s.db.advise(err), s.Close())
 	}
@@ -198,8 +207,7 @@ func (s *Store) compactRegularly(ctx context.Context) {
 	tick := time.NewTicker(compactInterval)
 	defer tick.Stop()
 	for {
-		now := time.Now()
-		if err := s.compact(ctx, now.Add(-tombstoneTTL), now.Add(-eventTTL)); err != nil && ctx.Err() == nil {
+		if err := s.compact(ctx, tombstoneTTL, eventTTL); err != nil && ctx.Err() == nil {
 			s.metrics.failed(accessWrite)
 			s.log.Error(err, "removing old deletions and events from the database; trying again later")
 		}

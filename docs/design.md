@@ -250,11 +250,12 @@ internal/fakehetzner/   fake Hetzner Robot and Cloud APIs (tests, dev server)
 internal/apiserver/     REST API (docs/api.md), the request pipeline, permissions, live events, the UI's files
 internal/auth/          sign-in: principals and permissions, tokens, sessions, providers, local users, audit
 internal/secrets/       the secret store seam: references, Store, the kubernetes and memory backends
-internal/authtest/      end-to-end tests of sign-in: the real manager on envtest or SQLite, several replicas
+internal/authtest/      end-to-end tests of sign-in: the real manager on each store, several replicas
 internal/sqlstore/      meshi's objects in SQLite, behind the Kubernetes client (--database)
 internal/inprocess/     a Kubernetes client configuration whose requests a handler in this process answers
 internal/sdnotify/      tells systemd that meshi is ready, or stops
-internal/testenv/       the store of the tests: envtest or SQLite
+internal/testenv/       the store of the tests: envtest, SQLite or PostgreSQL
+internal/testpostgres/  databases for the tests on a PostgreSQL server
 internal/testport/      ports for the programs that tests start
 ui/                     web UI (Vite, React, TypeScript), embedded with go:embed (ui/embed.go)
 hack/devserver/         local stack: a database or an envtest API server + fakes + meshi, for `make dev` and e2e
@@ -2123,7 +2124,7 @@ may not do, and the API refuses it anyway.
 `internal/sqlstore` keeps meshi's objects in an SQLite file instead of
 in Kubernetes. `--database sqlite:<file>` runs meshi on it ([what that
 changes](#meshi-on-the-store)); [installation](install.md#without-kubernetes)
-is the guide for people. The tests run on both stores
+is the guide for people. The tests run on each store
 ([testing](#testing)). What comes next is in the
 [roadmap](roadmap.md#soon-a-database-instead-of-kubernetes).
 
@@ -2198,11 +2199,11 @@ space again.
   statement and no key; the cause is in the log.
 
 A contract test (`internal/sqlstore/contract`) runs on a real API server
-and on SQLite, and compares what can be tested on both. Tested on SQLite
-only, because they need a changed CRD or a database that has forgotten
-something: defaults for what an older version wrote, changes of an object
-that a stricter CRD would refuse as a whole, `410 Expired`, and the end
-of old Events.
+and on the database, and compares what can be tested on both. Tested on the
+database only, because they need a changed CRD or a database that has
+forgotten something: defaults for what an older version wrote, changes of an
+object that a stricter CRD would refuse as a whole, `410 Expired`, and the
+end of old Events.
 
 **A new kind needs its CRD file and a new [version of the
 objects](#versions), and no other code in the store.** The store reads
@@ -2244,10 +2245,14 @@ object's key and revision; what is in it is the business of the CRDs.
 | `compactions` | per kind, up to which revision the deletions are forgotten: a watch from before gets `410` |
 
 The statements on them are plain SQL, and the rules of the API above them
-know nothing of the database. What only SQLite has is behind one interface,
-`dialect` in `internal/sqlstore`: opening the file, transactions and their
-revisions, the tables and their updates, the write-ahead log, and what an
-error means. A test keeps SQLite's driver to the files of that side.
+know nothing of the database. What only one database has is behind one
+interface, `dialect` in `internal/sqlstore`: opening it, transactions and
+their revisions, the tables and their updates, the write-ahead log, and what
+an error means. A test keeps each database's driver to the files of its side.
+There is a side for PostgreSQL too, on which the tests run; nothing selects
+it yet, and `--database` takes only SQLite. It has one more table, `commits`,
+with a row for each write of the last hour: when a connection breaks while a
+write ends, that row says whether it is stored.
 
 ### The files
 
@@ -2730,17 +2735,20 @@ with `-ldflags -X`.
 
 - Unit tests next to the code: conversions, names, phase, parsers,
   handlers (controller-runtime's fake client), auth.
-- The tests that need a store run on both: envtest (a real
+- The tests that need a store run on each: envtest (a real
   kube-apiserver and etcd; `make envtest` downloads them with
-  setup-envtest) and [SQLite](#the-store-in-sqlite).
+  setup-envtest), [SQLite](#the-store-in-sqlite), and PostgreSQL, for which
+  `MESHI_TEST_POSTGRES` names a server.
   `internal/testenv` starts the one that `MESHI_TEST_STORE` selects, and
-  `make test` runs them on both. A test about Kubernetes itself skips on
-  SQLite and says why.
-- The store (`internal/sqlstore`): the contract on both stores, and on
-  SQLite alone what only a database has: versions, keys, the lock, a
-  process killed in the middle of its writes or of an update, a database
-  of v0.1.0-rc.4, a full disk, a damaged row, slow and late watches, a
-  backup while others write.
+  `make test` runs them on all that are there. A test about Kubernetes
+  itself skips on a database and says why.
+- The store (`internal/sqlstore`): the contract on each store, and on the
+  databases alone what only they have: versions, keys, a full disk, a
+  damaged row, slow and late watches; on SQLite also the lock, a process
+  killed in the middle of its writes or of an update, a database of
+  v0.1.0-rc.4, a backup while others write; on PostgreSQL also broken
+  connections, a COMMIT without an answer, a crash of the server, and several
+  first starts at once.
 - The commands: each one on a stopped meshi and through the socket of a
   running one, in `internal/command`, and again with the real binary in
   `cmd/meshi`, where `database rotate-key` and `database restore` are

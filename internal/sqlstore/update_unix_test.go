@@ -20,7 +20,7 @@ import (
 // says what to do. A limit on the size of files takes the place of the full
 // disk: SQLite sees a write that fails in the middle of the copy.
 func TestUpdateWithoutRoom(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	log := &logLines{}
 	opts.Log = log.logger()
 	fill(t, opts, "robot-main-1")

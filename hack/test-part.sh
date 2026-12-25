@@ -3,9 +3,9 @@
 # Author: Oleg Zhurko <oleg@zhurko.de>
 # SPDX-License-Identifier: Apache-2.0
 
-# Runs one part of a package's tests: make test-envtest and make test-sqlite
-# with PART have go test call it (-exec) with each package's test program and
-# the program's flags.
+# Runs one part of a package's tests: make test-envtest, make test-sqlite
+# and make test-postgres with PART have go test call it (-exec) with each
+# package's test program and the program's flags.
 #
 #   make test-sqlite PART=2/5      # the second of five parts
 #

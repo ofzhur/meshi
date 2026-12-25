@@ -93,7 +93,7 @@ func copiesOf(t *testing.T, file string) []string {
 // beside the one that it updates, says so once, and the copy can be put
 // back as any backup.
 func TestUpdate(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	fill(t, opts, "robot-main-1")
 	if got := copiesOf(t, opts.File); len(got) != 0 {
 		t.Errorf("a new database has the copies %q", got)
@@ -158,7 +158,7 @@ func versionsAt(t *testing.T, file string) versions {
 // TestUpdateKeepsCopies: a copy never takes the place of a file, also not
 // of one from the same second.
 func TestUpdateKeepsCopies(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	fill(t, opts, "robot-main-1")
 	f := openFile(t, opts.File)
 	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
@@ -186,7 +186,7 @@ func TestUpdateKeepsCopies(t *testing.T) {
 // TestUpdateClearsUp: an update removes the copy that a killed one has not
 // finished, and nothing that somebody else has put beside the database.
 func TestUpdateClearsUp(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	fill(t, opts, "robot-main-1")
 	makeOlder(t, opts.File)
 	ours := []string{".updating.1234567890", ".updating.1234567890-journal", ".updating.17"}
@@ -230,7 +230,7 @@ func catchUpTo(t *testing.T, opts Options, steps []migration) error {
 // TestUpdateFails: an update that fails after the copy leaves the database
 // as it was, and no copy: the next start tries again and makes another one.
 func TestUpdateFails(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	log := &logLines{}
 	opts.Log = log.logger()
 	fill(t, opts, "robot-main-1")
@@ -277,7 +277,7 @@ func copiesBeside(t *testing.T, file string) []string {
 // somebody stops the service, leaves the database as it was and nothing of
 // the copy.
 func TestUpdateInterrupted(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	s := openTest(t, opts)
 	large(t, s, 32)
 	must(t, newClient(t, s).Create(t.Context(), newHost("robot-main-1")))
@@ -397,7 +397,7 @@ func TestUpdateKilled(t *testing.T) {
 // open the copy.
 func TestUpdateRelease(t *testing.T) {
 	const release = "v0.1.0-rc.4"
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	statements, err := os.ReadFile(filepath.Join("testdata", release+".sql"))
 	must(t, err)
 	db, err := sql.Open("sqlite", dataSource(opts.File, nil))
