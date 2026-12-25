@@ -204,7 +204,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -241,7 +241,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -263,8 +263,7 @@ jobs:
         run: make test-sqlite PART=$((${{ strategy.job-index }} + 1))/${{ strategy.job-total }}
 
   # The same on PostgreSQL, the newest version that meshi supports. It takes
-  # as long as SQLite. In five parts the longest would be over the time that
-  # is said above.
+  # as long as SQLite.
   go-tests-postgres:
     name: Go test part ${{ matrix.part }} of ${{ strategy.job-total }} (postgres)
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -273,7 +272,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     services:
       postgres:
         # Pinned by digest. A new version changes newestPostgres in
