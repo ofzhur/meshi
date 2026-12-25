@@ -10,6 +10,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -36,7 +37,7 @@ type Postgres struct {
 }
 
 // applicationName is the first word of the name that the server shows for
-// meshi's sessions.
+// meshi's sessions (sessionName).
 const applicationName = "meshi"
 
 // String names the database, without the password, for errors and logs.
@@ -126,7 +127,7 @@ func (p Postgres) config() (*pgx.ConnConfig, error) {
 	c.Host, c.Port, c.User, c.Password, c.Database = p.Host, p.Port, p.User, p.Password, p.Database
 	c.TLSConfig, c.Fallbacks = nil, nil
 	c.ConnectTimeout = connectTimeout
-	c.RuntimeParams = map[string]string{"application_name": applicationName, "client_encoding": "UTF8"}
+	c.RuntimeParams = map[string]string{"client_encoding": "UTF8"} // and the name, see prepare
 	c.OnPgError = func(_ *pgconn.PgConn, err *pgconn.PgError) bool { return !fatal(err) }
 	return c, nil
 }
@@ -159,8 +160,9 @@ type dialer struct {
 	committing atomic.Bool
 	// warning is what the server has warned of last (sendCommit).
 	warning string
-	// server is the one that the connection is to (servers).
-	server string
+	// server is the one that the connection is to (servers), and name the one
+	// that the server has for its session (postgresDialect.introduce).
+	server, name string
 }
 
 var errNoCancel = errors.New("a COMMIT is not cancelled")
@@ -181,7 +183,9 @@ func dialerOf(conn *pgconn.PgConn) *dialer { return conn.CustomData()[dialerKey]
 // made, it says to which server.
 func (d *postgresDialect) prepare(c *pgx.ConnConfig, use connectionUse) {
 	number := d.servers.begins()
-	mine := &dialer{Dialer: net.Dialer{Timeout: connectTimeout, KeepAliveConfig: keepAlive}}
+	mine := &dialer{Dialer: net.Dialer{Timeout: connectTimeout, KeepAliveConfig: keepAlive}, name: d.session.String()}
+	c.RuntimeParams = maps.Clone(c.RuntimeParams) // the map is that of all connections
+	c.RuntimeParams["application_name"] = mine.name
 	c.DialFunc = mine.dial
 	c.OnNotice = func(_ *pgconn.PgConn, n *pgconn.Notice) {
 		if n.SeverityUnlocalized == "WARNING" {
@@ -227,11 +231,17 @@ func (d *postgresDialect) pool(size int, use connectionUse) *sql.DB {
 			}
 			return false
 		}),
-		stdlib.OptionResetSession(func(_ context.Context, conn *pgx.Conn) error {
+		stdlib.OptionResetSession(func(ctx context.Context, conn *pgx.Conn) error {
 			if conn.IsClosed() {
 				return driver.ErrBadConn
 			}
-			return d.servers.check(conn.PgConn())
+			if err := d.servers.check(conn.PgConn()); err != nil {
+				return err
+			}
+			if d.introduce(ctx, conn.PgConn()) != nil {
+				return driver.ErrBadConn
+			}
+			return nil
 		}),
 	))
 	db.SetMaxOpenConns(size)

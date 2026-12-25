@@ -2393,7 +2393,8 @@ handler over it.
   `--database` (and `$MESHI_DATABASE`) it changes nothing.
 - `OpenDatabase` opens the store, registers its metrics
   (`meshi_database_*`) and makes what is missing: the database, its key
-  file, and the token files. `cmd/meshi` prints its errors as one line.
+  file, and the [shared tokens](#the-shared-tokens). `cmd/meshi` prints its
+  errors as one line.
   It never asks for a cluster's configuration then: only a start without
   a database does.
 - `Database.Run` is the same `Run` as on Kubernetes, on the store's
@@ -2419,6 +2420,56 @@ sign-in then answer `503 unavailable` with a fixed text, and the cause
 is in the log only.
 With a full disk reads go on and writes fail that way until there is
 space again.
+
+### The shared tokens
+
+With SQLite the first start makes the token files `admin` and `viewer` beside
+the database. Several meshis on one database on PostgreSQL need the same tokens.
+So the first start is to make them in the database there: as the Secret
+`meshi-api-tokens` in meshi's own namespace, with the name and the keys that the
+chart gives it in a cluster. Of two first starts at once, one makes it. Nothing
+turns that on yet, as with the rest of PostgreSQL.
+
+Each meshi reads the Secret (`token.Secret`) every 5 seconds, whether somebody
+asks or not. (Files are read when a request needs them.) So a token that is
+changed or taken away ends within 5 seconds on all of them. A new one works
+within a second: before a meshi says that a token is wrong, it reads the Secret
+again, unless it has done so in the last second. A database can be away for a
+while, and that says nothing about the tokens:
+
+- The tokens that were read last stay valid, and so do the sessions that were
+  made with them.
+- A token that is not among them may be a new one. Nobody can tell, so the answer
+  is `503 auth_unavailable` and not `401`: no failure is recorded or counted
+  against the address.
+- A meshi that does not know the tokens answers every token so. That is one that
+  has never read them, or one that stood still for 15 seconds or more, as on a
+  machine that slept, and then finds the database away: a token may have been
+  taken away meanwhile.
+- So it is, too, when the database answers, but the Secret cannot be opened: its
+  key has not reached the key file here yet, or it is damaged. That can last until
+  a person does something. A damaged one keeps no meshi from starting; the log
+  says what is wrong.
+- Once the Secret can be read again, what it says counts, also that a role has no
+  token.
+
+A request waits for the database for 3 seconds at most, and only one at a time
+does. When nobody has read them for 10 seconds, all of them wait for the first:
+the tokens of then may be out of date.
+
+A database that goes back to an older state brings back the tokens of then. A
+token that was replaced or taken away after a backup works again once that backup
+is put back, and also when a standby takes over that lacks the last writes. So
+somebody has to replace the shared tokens after that. The same goes for passwords
+that were changed since then, and sessions that were ended.
+
+A person's activity is stored in the session's record, and a session ends 15
+minutes after the last activity. While the database is away nobody can store
+any. So on PostgreSQL the time without it (`Store.Absences`) counts as activity,
+for every session that had not ended when it began. After less than a minute
+without it, a session only goes on for one more minute at least. Otherwise a
+network that fails for a moment again and again would keep sessions that nobody
+uses. The absolute limit holds all the time.
 
 ### What it copies from the API server
 
@@ -2505,9 +2556,26 @@ order, and announces itself to the watches of the other processes. The row of
 revisions were counted. When that changes, because a standby has taken over, a
 backup was put back or the server was started again, the revisions jump, and
 every watch gets `410` and reads its list again. And a meshi that finds that a
-newer one has updated the tables stores nothing more, and ends. The comment of
-the package (`doc.go`) says what a second process sees, and when, and what
-nobody notices.
+newer one has updated the tables stores nothing more, and ends.
+
+Each process there has a copy of [the key file](#the-files). The row of `meta`
+names the key that seals, so that all of them seal with the same one, whatever
+comes first in the files. A new key comes in two steps. `Store.AddKey` adds it to
+the file here, and a person copies the file to the other machines. A meshi that
+runs reads the file again by itself. `Store.SwitchKey` then has the new key seal,
+and seals every Secret again. It refuses to while a meshi is connected that does
+not have the key: each shows the ids of its keys in the name of its sessions. Old
+keys stay in the files, so every meshi can read every Secret at any moment.
+
+A second step that is cut off is finished by the next one, on any machine, and no
+other key can be added before that. In the first 30 seconds after a restart of the
+server, or after another one has taken over, `SwitchKey` refuses: not every meshi
+may be connected again. A meshi that lacks a key answers `503` for the Secrets
+under it until its file has the key, and it is not ready while that is the key
+that seals. No command calls the two steps yet.
+
+The comment of the package (`doc.go`) says what a second process sees, and when,
+and what nobody notices.
 
 ### The files
 
@@ -2803,7 +2871,7 @@ below runs: no cookie, no informer of the auth kinds, no object.
 | Package | Holds |
 |---|---|
 | `internal/auth/authz` | the principal (`user:<name>`, `token:<role>`, `proxy:<name>`, `anonymous`), the permissions and the four roles, grants per namespace, the rules for changing access, the `BindingAuthorizer` |
-| `internal/auth/token` | the shared tokens from their files (SHA-256 only, at least 32 characters, or a `sha256:` verifier), bearer token checks, the throttle per client address |
+| `internal/auth/token` | the shared tokens from their files or from [the database](#the-shared-tokens) (SHA-256 only, at least 32 characters, or a `sha256:` verifier), bearer token checks, the throttle per client address |
 | `internal/auth/config` | `auth.yaml` (kind `AuthConfig`): loading, validation, provider presets, the floors of the password policy; reread every 10 seconds |
 | `internal/auth/keyring` | the keyring of at most three keys, HKDF subkeys per purpose, the rotation |
 | `internal/auth/session` | `MeshiSession` records, the session cookie, the checks on every request, activity, the sealed login and step cookies, the clean-up |
@@ -3006,7 +3074,12 @@ with `-ldflags -X`.
   first starts at once, several processes that write and watch while one
   of them is killed, stopped or cut off from the network in the middle of a
   write, standbys that take over without the last writes, a backup that is put
-  back beneath a running meshi, and an older and a newer meshi together.
+  back beneath a running meshi, an older and a newer meshi together, and a new
+  key that comes to several processes while they write. In `internal/manager`,
+  two meshis share the tokens on it while one of them is without the database
+  for a minute, which is longer than its sessions may be idle. Another one starts
+  with tokens that it cannot open. And a leak test looks for passwords, keys and
+  tokens in all that meshi says when everything fails.
 - The commands: each one on a stopped meshi and through the socket of a
   running one, in `internal/command`, and again with the real binary in
   `cmd/meshi`, where `database rotate-key` and `database restore` are

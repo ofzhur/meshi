@@ -1349,6 +1349,57 @@ func TestStoreFailures(t *testing.T) {
 	}
 }
 
+// TestTokensUnavailable: while the shared tokens have never been read, nobody
+// signs in with one, and nobody is refused for a wrong one: nothing is
+// recorded, and nothing counts against the address.
+func TestTokensUnavailable(t *testing.T) {
+	h := newHarness(t, options{publicURL: publicHTTPS, noTokens: true})
+	failures := func(reason string) float64 {
+		return counter(t, "meshi_auth_failures_total", map[string]string{"method": "token", "reason": reason})
+	}
+	wrong, unavailable := failures(authz.CodeInvalidToken), failures(authz.CodeAuthUnavailable)
+	bearer := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+adminToken) }
+	for range 40 { // more than the throttle lets through
+		h.clock.Add(time.Second)
+		rr := h.browser().post("/api/v1/auth/login/token", map[string]string{"token": adminToken})
+		expectError(t, rr, http.StatusServiceUnavailable, authz.CodeAuthUnavailable)
+		if rr.Header().Get("Retry-After") != "5" || rr.Header().Get("Set-Cookie") != "" {
+			t.Fatalf("Retry-After %q, Set-Cookie %q", rr.Header().Get("Retry-After"), rr.Header().Get("Set-Cookie"))
+		}
+		expectError(t, h.browser().get("/api/v1/session", bearer), http.StatusServiceUnavailable, authz.CodeAuthUnavailable)
+	}
+	if ev := h.rec.Events(); len(ev) != 0 {
+		t.Errorf("the audit log has %+v", ev)
+	}
+	if n := failures(authz.CodeInvalidToken) - wrong; n != 0 {
+		t.Errorf("%v tokens were counted as wrong", n)
+	}
+	// As without a keyring: the sign-ins, and not each request.
+	if n := failures(authz.CodeAuthUnavailable) - unavailable; n != 40 {
+		t.Errorf("%v sign-ins were counted as not possible, want 40", n)
+	}
+	if n := len(h.sessionRecords()); n != 0 {
+		t.Errorf("%d sessions were made", n)
+	}
+
+	h.source.away.Store(false)
+	h.clock.Add(token.DefaultCheckInterval)
+	b := h.browser()
+	if s := signedInWithToken(t, b, adminToken); s.Principal.Name != "token:admin" {
+		t.Errorf("signed in as %+v", s.Principal)
+	}
+	// Once they were read, the session and the tokens hold without them.
+	h.source.away.Store(true)
+	for range 40 {
+		h.clock.Add(token.DefaultCheckInterval)
+		for _, got := range []Session{decode[Session](t, b.get("/api/v1/session")), decode[Session](t, h.browser().get("/api/v1/session", bearer))} {
+			if got.Principal.Name != "token:admin" {
+				t.Errorf("principal %+v", got.Principal)
+			}
+		}
+	}
+}
+
 func TestKeyringUnavailable(t *testing.T) {
 	h := newHarness(t, options{publicURL: publicHTTPS, noRing: true})
 	rr := h.browser().post("/api/v1/auth/login/token", map[string]string{"token": adminToken})

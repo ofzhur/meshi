@@ -109,7 +109,7 @@ func TestPostgresEnvironment(t *testing.T) {
 	}
 	for field, value := range map[string]string{
 		"Host": "db.example.com", "Port": "5433", "User": "meshi", "Password": "", "Database": "fleet", "TLSConfig": "<nil>", "Fallbacks": "[]",
-		"RuntimeParams": "map[application_name:meshi client_encoding:UTF8]", "ConnectTimeout": connectTimeout.String(),
+		"RuntimeParams": "map[client_encoding:UTF8]", "ConnectTimeout": connectTimeout.String(),
 		"RequireAuth": "scram-sha-256,none",
 	} {
 		if got, ok := want[field]; !ok || got != value {
@@ -248,12 +248,12 @@ func TestPostgresNoSecret(t *testing.T) {
 	}
 	secret := newSecret("robot-main-credentials", planted)
 	must(t, c.Create(t.Context(), secret))
-	id := sealedData(t, s)[0][:keyIDSize]
-	if text := tables(); !strings.Contains(text, id) || !strings.Contains(text, secret.Name) {
+	id := sealedData(t, s)[0][:keyIDSize] // which is in meta too
+	if text := tables(); strings.Count(text, id) != 2 || !strings.Contains(text, secret.Name) {
 		t.Fatal("this test does not find the sealed data that is there")
 	}
 	must(t, c.Delete(t.Context(), secret))
-	if text := tables(); strings.Contains(text, id) || !strings.Contains(text, secret.Name) {
+	if text := tables(); strings.Count(text, id) != 1 || !strings.Contains(text, secret.Name) {
 		t.Errorf("after the delete the tables have\n%s", text)
 	}
 }

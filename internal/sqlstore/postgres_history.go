@@ -80,7 +80,7 @@ func lockMeta(last string) string {
 // origin, for it is another one after a dump was put back into the same
 // database.
 func metaOf(row, last string) string {
-	return `SELECT rev, history, history_began, coalesce(lost_at, 0), schema_version, object_version, written_by, server_start, origin, ` +
+	return `SELECT rev, history, history_began, history_at, coalesce(lost_at, 0), schema_version, object_version, written_by, seal_key, next_key, server_start, origin, ` +
 		serverStart + `, ` + serverOrigin + ` || ' ' || the_table, (extract(epoch FROM clock_timestamp()) * 1000000)::bigint, ` +
 		`CASE WHEN history::text = '` + last + `' THEN rev ELSE coalesce((ended ->> '` + last + `')::bigint, 0) END FROM (` + row + `) m`
 }
@@ -89,8 +89,15 @@ func metaOf(row, last string) string {
 type postgresMeta struct {
 	moment
 	versions
+	// begunAt is when the history began, by the clock of the server then. The
+	// first one, which came with the tables, has none.
+	begunAt time.Time
 	// writtenBy is the meshi that the versions are of.
 	writtenBy string
+	// sealKey is the id of the key that seals, and nextKey that of the one which
+	// is to follow it, or "". They are the same while the Secrets are sealed with
+	// it again (SwitchKey).
+	sealKey, nextKey string
 	// start and origin are those of the server that the history began on, and
 	// isStart and isOrigin what they are now.
 	start, origin, isStart, isOrigin string
@@ -107,8 +114,9 @@ type postgresMeta struct {
 
 // scanMeta reads the answer to readMeta or lockMeta.
 func scanMeta(results []*pgconn.Result) (m postgresMeta, err error) {
-	var lost, clock int64
-	err = scanRow(results, &m.rev, &m.history, &m.began, &lost, &m.tables, &m.objects, &m.writtenBy, &m.start, &m.origin, &m.isStart, &m.isOrigin, &clock, &m.holds)
+	var begun, lost, clock int64
+	err = scanRow(results, &m.rev, &m.history, &m.began, &begun, &lost, &m.tables, &m.objects, &m.writtenBy, &m.sealKey, &m.nextKey, &m.start, &m.origin, &m.isStart, &m.isOrigin, &clock, &m.holds)
+	m.seals, m.begunAt = m.sealKey, time.UnixMicro(begun)
 	if lost != 0 {
 		m.lostAt = time.UnixMicro(lost)
 	}
@@ -221,7 +229,7 @@ func (tx *postgresWrite) beginHistory(ctx context.Context, before sight) error {
 		lostAt = `, lost_at = greatest(` + strconv.FormatInt(least, 10) + `, lost_at + 1, (SELECT max(written) + 1 FROM commits) * 1000000)`
 	}
 	tx.over = true
-	if err := tx.finish(ctx, `UPDATE meta SET history = gen_random_uuid(), history_began = `+rev+`, rev = `+rev+
+	if err := tx.finish(ctx, `UPDATE meta SET history = gen_random_uuid(), history_began = `+rev+`, rev = `+rev+`, history_at = `+strconv.FormatInt(m.clock.UnixMicro(), 10)+
 		`, ended = ended || jsonb_build_object(history::text, rev), server_start = `+m.isStart+`, origin = '`+m.isOrigin+`'`+lostAt+
 		` WHERE id = 1; `+announceAll(rev)+`COMMIT`); err != nil {
 		return fmt.Errorf("beginning a new history of the database: %w", err)

@@ -63,9 +63,9 @@ var errUnfinished = errors.New("the tables of the database have no keys yet: a b
 // they are for. Only PostgreSQL has commits: a row for each write of the last
 // time, by which the write finds out whether it is stored when nothing has
 // answered its COMMIT (postgresEnd). And its meta says which history the counter
-// counts in, where that began, which ones have ended before it, with the last
-// revision of each, when writes may have been lost the last time (postgresMeta),
-// and which meshi the versions are of.
+// counts in, where and when that began, which ones have ended before it, with the
+// last revision of each, when writes may have been lost the last time
+// (postgresMeta), which meshi the versions are of, and which key seals.
 //
 // Kinds, namespaces and names sort by their bytes, as in SQLite and in etcd,
 // whatever the order of the database is. The other keys do too: another
@@ -74,8 +74,9 @@ func createPostgresTables(ctx context.Context, tx *postgresTx) error {
 	_, err := tx.send(ctx, `
 		CREATE TABLE meta (
 			id INTEGER PRIMARY KEY, schema_version INTEGER NOT NULL, object_version INTEGER NOT NULL, written_by TEXT NOT NULL,
-			rev BIGINT NOT NULL, history UUID NOT NULL, history_began BIGINT NOT NULL, ended JSONB NOT NULL DEFAULT '{}',
-			server_start BIGINT NOT NULL, origin TEXT NOT NULL, lost_at BIGINT);
+			rev BIGINT NOT NULL, history UUID NOT NULL, history_began BIGINT NOT NULL, history_at BIGINT NOT NULL DEFAULT 0, ended JSONB NOT NULL DEFAULT '{}',
+			server_start BIGINT NOT NULL, origin TEXT NOT NULL, lost_at BIGINT,
+			seal_key TEXT NOT NULL DEFAULT '', next_key TEXT NOT NULL DEFAULT '');
 		INSERT INTO meta (id, schema_version, object_version, written_by, rev, history, history_began, server_start, origin)
 			SELECT 1, 0, 0, '', 1, gen_random_uuid(), 0, `+serverStart+`, `+serverOrigin+` || ' ' || 'meta'::regclass::oid;
 
@@ -314,6 +315,17 @@ func (d *postgresDialect) migrate(ctx context.Context, have versions) error {
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE meta SET schema_version = ?, object_version = ?, written_by = ? WHERE id = 1`, len(d.steps), d.objects, d.release); err != nil {
 		return err
+	}
+	if have.tables == 0 {
+		// Last, so that no key file is made for tables that cannot be. It is on
+		// the disk before the database names its key.
+		key, err := d.firstKey()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE meta SET seal_key = ? WHERE id = 1`, key); err != nil {
+			return err
+		}
 	}
 	tx.over = true
 	return tx.finish(ctx, `COMMIT`)

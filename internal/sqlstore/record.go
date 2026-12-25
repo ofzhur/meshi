@@ -78,7 +78,11 @@ func (tx *writeTx) encode(r *record) (data string, sealed []byte, err error) {
 			if err != nil {
 				return "", nil, err
 			}
-			if sealed, err = tx.sealKey().seal(plain, r.bound()); err != nil {
+			key, err := tx.sealKey()
+			if err != nil {
+				return "", nil, err
+			}
+			if sealed, err = key.seal(plain, r.bound()); err != nil {
 				return "", nil, err
 			}
 		}
@@ -96,7 +100,10 @@ func (s *Store) decode(r *record, data, sealed []byte) error {
 		return &damagedError{object: r.String(), cause: err}
 	}
 	if sealed != nil {
-		plain, err := s.keys.Load().open(sealed, r.bound())
+		plain, err := s.keys.open(sealed, r.bound())
+		if missing := (*missingKeyError)(nil); errors.As(err, &missing) {
+			return err
+		}
 		if err != nil {
 			return &damagedError{object: r.String(), cause: err}
 		}

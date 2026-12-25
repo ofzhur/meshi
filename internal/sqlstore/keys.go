@@ -26,12 +26,32 @@ import (
 // Keys are the keys of the Secrets in the database, as in the key file.
 // The first one seals; all of them open. So a key is replaced by putting a
 // new one in front, sealing everything again, and then taking the old one
-// out (Store.RotateKey).
+// out (Store.RotateKey). On PostgreSQL the database names the key that seals
+// (transaction.sealsWith), as each process has a copy of the file.
 type Keys []Key
 
 // has says whether the key with that id is among ks.
 func (ks Keys) has(id string) bool {
-	return slices.ContainsFunc(ks, func(k Key) bool { return k.id == id })
+	_, ok := ks.find(id)
+	return ok
+}
+
+// find is the key with that id.
+func (ks Keys) find(id string) (Key, bool) {
+	i := slices.IndexFunc(ks, func(k Key) bool { return k.id == id })
+	if i < 0 {
+		return Key{}, false
+	}
+	return ks[i], true
+}
+
+// ids are the ids of ks.
+func (ks Keys) ids() []string {
+	out := make([]string, 0, len(ks))
+	for _, k := range ks {
+		out = append(out, k.id)
+	}
+	return out
 }
 
 // Key is one AES-256 key.
@@ -81,15 +101,15 @@ func (ks Keys) open(sealed, bound []byte) ([]byte, error) {
 		return nil, errors.New("the sealed data is too short")
 	}
 	id, rest := string(sealed[:keyIDSize]), sealed[keyIDSize:]
-	i := slices.IndexFunc(ks, func(k Key) bool { return k.id == id })
-	if i < 0 {
+	k, ok := ks.find(id)
+	if !ok {
 		return nil, fmt.Errorf("it is sealed with the key %q, which is not in the key file", id)
 	}
-	n := ks[i].aead.NonceSize()
+	n := k.aead.NonceSize()
 	if len(rest) < n {
 		return nil, errors.New("the sealed data is too short")
 	}
-	return ks[i].aead.Open(nil, rest[:n], rest[n:], bound)
+	return k.aead.Open(nil, rest[:n], rest[n:], bound)
 }
 
 // sealedWith is the id of the key that sealed has been made with.

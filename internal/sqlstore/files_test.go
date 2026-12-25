@@ -283,7 +283,7 @@ func TestDurability(t *testing.T) {
 	s := openTest(t, fileOptions(t))
 	for pragma, want := range map[string]string{"journal_mode": "wal", "synchronous": "2", "fullfsync": "1", "secure_delete": "1", "temp_store": "2"} {
 		var got string
-		must(t, s.writer.QueryRowContext(t.Context(), "PRAGMA "+pragma).Scan(&got))
+		must(t, writerOf(s).QueryRowContext(t.Context(), "PRAGMA "+pragma).Scan(&got))
 		if got != want {
 			t.Errorf("%s is %s, want %s", pragma, got, want)
 		}

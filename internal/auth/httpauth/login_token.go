@@ -45,7 +45,11 @@ func (s *Service) handleTokenLogin(w http.ResponseWriter, r *http.Request) error
 			return err
 		}
 	}
-	role, ok := s.tokens.Store().Authenticate(ctx, in.Token)
+	role, ok, err := s.tokens.Store().Authenticate(ctx, in.Token)
+	if err != nil {
+		countSignIn(authz.MethodToken, "", errorCode(err))
+		return err
+	}
 	if !ok {
 		countSignIn(authz.MethodToken, "", authz.CodeInvalidToken)
 		s.recordLogin(r, audit.Actor{}, authz.MethodToken, "", authz.CodeInvalidToken, nil)

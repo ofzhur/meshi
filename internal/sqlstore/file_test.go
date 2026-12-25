@@ -792,7 +792,7 @@ func TestRestoreKilled(t *testing.T) {
 // TestRotateKey: everything is sealed with a new key, the old one is gone
 // from the file, and the running store goes on with its reads and writes.
 func TestRotateKey(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	s := openTest(t, opts)
 	c := newClient(t, s)
 	for n := range 20 {
@@ -851,12 +851,10 @@ func TestRotateKey(t *testing.T) {
 			t.Errorf("a secret is still sealed with %s", key)
 		}
 	}
-	if !onPostgres() {
-		raw := rawFiles(t, opts.File)
-		for _, b := range sealed {
-			if strings.Contains(raw, b[keyIDSize:]) {
-				t.Fatal("the files still have what the old key sealed")
-			}
+	raw := rawFiles(t, opts.File)
+	for _, b := range sealed {
+		if strings.Contains(raw, b[keyIDSize:]) {
+			t.Fatal("the files still have what the old key sealed")
 		}
 	}
 	closeTest(t, s)
@@ -875,7 +873,7 @@ func TestRotateKey(t *testing.T) {
 func TestRotateKeyKilled(t *testing.T) {
 	for step, name := range []string{"after the new key", "after the sealing"} {
 		t.Run(name, func(t *testing.T) {
-			opts := testOptions(t)
+			opts := fileOptions(t)
 			fill(t, opts, "robot-main-1")
 			s := openTest(t, opts)
 			_, err := s.addKey(t.Context())
@@ -912,7 +910,7 @@ func TestRotateKeyKilled(t *testing.T) {
 // TestRotateKeyFails: without its key file the store changes nothing, and
 // a Secret that cannot be sealed again costs no key.
 func TestRotateKeyFails(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	s := openTest(t, opts)
 	c := newClient(t, s)
 	must(t, c.Create(t.Context(), newSecret("a", planted)))

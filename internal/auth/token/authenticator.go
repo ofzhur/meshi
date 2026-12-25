@@ -8,6 +8,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -113,13 +114,18 @@ func NewAuthenticator(opts AuthenticatorOptions) *Authenticator {
 // auth.token.failure, the first 10 per source address and minute one by
 // one, then one line and one event with the count, and counted for the
 // address's throttle. Past the throttle's limit, the answer is a 429
-// too_many_failures instead.
+// too_many_failures instead. A token that may be a good one, as the tokens
+// cannot be read now, is no failure: ErrUnavailable.
 func (a *Authenticator) Authenticate(r *http.Request) (*authz.Principal, error) {
 	if !HasAuthorization(r) {
 		return nil, authz.ErrNoCredentials
 	}
-	if role, ok := a.store.Authenticate(r.Context(), BearerToken(r)); ok {
+	role, ok, err := a.store.Authenticate(r.Context(), BearerToken(r))
+	switch {
+	case ok:
 		return authz.NewTokenPrincipal(role), nil
+	case err != nil:
+		return nil, err
 	}
 	o := a.origin(r)
 	a.failures.Record(r.Context(), o.Address, audit.Event{
@@ -150,7 +156,10 @@ func (a *Authenticator) Recheck(r *http.Request, p *authz.Principal) error {
 	if p == nil || p.Kind != authz.KindToken || p.SessionID != "" {
 		return nil
 	}
-	role, ok := a.store.Lookup(r.Context(), BearerToken(r))
+	role, ok, err := a.store.Lookup(r.Context(), BearerToken(r))
+	if err != nil {
+		return err
+	}
 	if !ok || role != p.TokenRole {
 		return &authz.AuthError{
 			Status:  http.StatusUnauthorized,
@@ -165,9 +174,15 @@ func (a *Authenticator) Recheck(r *http.Request, p *authz.Principal) error {
 func (a *Authenticator) Store() *Store { return a.store }
 
 // Start records the counts of failed tokens past the first 10 of each
-// address and minute, every minute until ctx ends. It is a manager
-// runnable on every replica.
-func (a *Authenticator) Start(ctx context.Context) error { return a.failures.Start(ctx) }
+// address and minute, every minute until ctx ends, and runs the store. It is a
+// manager runnable on every replica.
+func (a *Authenticator) Start(ctx context.Context) error {
+	var store sync.WaitGroup
+	defer store.Wait()
+	store.Go(func() { _ = a.store.Start(ctx) }) // it returns no error
+	return a.failures.Start(ctx)
+}
 
-// NeedLeaderElection is false: every replica logs its own requests.
+// NeedLeaderElection is false: every replica logs its own requests, and reads
+// the tokens for itself.
 func (a *Authenticator) NeedLeaderElection() bool { return false }

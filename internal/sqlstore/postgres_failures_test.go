@@ -450,6 +450,44 @@ func TestPostgresUnknownEnd(t *testing.T) {
 	}
 }
 
+// TestPostgresAbsences: a process knows when it could not reach the database,
+// and nothing was away for the one that could.
+func TestPostgresAbsences(t *testing.T) {
+	shorter(t, &lookInterval, 50*time.Millisecond)
+	shorter(t, &lookAlone, 20*time.Millisecond)
+	direct := postgresOptions(t)
+	opts, p := throughProxy(t, direct)
+	s, other := openTest(t, opts), openTest(t, direct)
+	if got := s.Absences(); len(got) != 0 {
+		t.Fatalf("at first it was away %v", got)
+	}
+	for n := range 2 {
+		cut := time.Now()
+		p.away(true)
+		eventually(t, "it is away", func() bool { return len(s.Absences()) == n+1 })
+		for range 2 {
+			now := time.Now()
+			if a := s.Absences(); len(a) != n+1 || a[n][0].After(now) || a[n][0].Before(cut.Add(-time.Minute)) || a[n][1].Before(now) {
+				t.Errorf("cut at %s, at %s it has been away %v", cut, now, a)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		back := time.Now()
+		p.away(false)
+		eventually(t, "it is back", func() bool { a := s.Absences(); return a[n] == s.Absences()[n] })
+		if a := s.Absences(); a[n][0].After(cut.Add(time.Minute)) || a[n][1].Before(back) {
+			t.Errorf("cut at %s, back at %s, and it was away %v", cut, back, a)
+		}
+		must(t, newClient(t, s).Create(t.Context(), newHost(fmt.Sprintf("host-%d", n))))
+	}
+	if a := s.Absences(); len(a) != 2 || a[1][0].Before(a[0][1]) {
+		t.Errorf("in the end it was away %v", a)
+	}
+	if got := other.Absences(); len(got) != 0 {
+		t.Errorf("another process that was not cut off: %v", got)
+	}
+}
+
 // TestPostgresImpatientClient: a client that leaves during the COMMIT does
 // not end it, and what it has written reaches the watches.
 func TestPostgresImpatientClient(t *testing.T) {

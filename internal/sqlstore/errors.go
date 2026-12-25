@@ -28,6 +28,7 @@ func (s *Store) status(a access, err error) metav1.Status {
 	var known apierrors.APIStatus
 	var unknown *unknownEndError
 	var damaged *damagedError
+	var missing *missingKeyError
 	var out apierrors.APIStatus
 	switch {
 	case errors.As(err, &known):
@@ -52,7 +53,11 @@ func (s *Store) status(a access, err error) metav1.Status {
 	case errors.As(err, &damaged):
 		s.metrics.failed(a)
 		s.log.Error(damaged.cause, "an object in the database cannot be read", "object", damaged.object)
-		out = inprocess.Failure(http.StatusInternalServerError, damaged.object+" in the database cannot be read")
+		out = inprocess.Unreadable(http.StatusInternalServerError, damaged.object+" in the database cannot be read")
+	case errors.As(err, &missing):
+		// The log has it already, once for all requests (keyring.miss).
+		s.metrics.failed(a)
+		out = s.db.failure(err)
 	default:
 		s.metrics.failed(a)
 		s.log.Error(err, "the database failed")

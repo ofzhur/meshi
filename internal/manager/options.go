@@ -153,7 +153,12 @@ type Options struct {
 	// databaseFrom is what named Database, for the messages; empty: the
 	// flag --database.
 	databaseFrom string
-	// makeTokens has OpenDatabase make the token files in TokensDir.
+	// tokenSecret says that the shared tokens are not in files but in the
+	// store itself (token.Secret), and TokensDir is empty: on a database that
+	// several meshis have open, all of them need the same ones.
+	tokenSecret bool
+	// makeTokens has the first start make the shared tokens
+	// (Database.makeTokens).
 	makeTokens bool
 	// defaultTokens says that TokensDir is the default of a database, as no
 	// flag names it.
@@ -310,6 +315,9 @@ func (o Options) signInPossible() bool {
 	return o.AuthMode == apiserver.AuthModeToken && o.AuthConfig != ""
 }
 
+// noTokens says whether these options leave the roles without shared tokens.
+func (o Options) noTokens() bool { return o.TokensDir == "" && !o.tokenSecret }
+
 func (o Options) validate() error {
 	var errs []error
 	if o.APIBindAddress == "" || o.APIBindAddress == "0" {
@@ -351,7 +359,7 @@ func (o Options) validate() error {
 	}
 	switch o.AuthMode {
 	case apiserver.AuthModeToken:
-		if o.TokensDir == "" && o.AuthConfig == "" {
+		if o.noTokens() && o.AuthConfig == "" {
 			errs = append(errs, errors.New("--tokens-dir is empty: auth mode token reads the tokens from there; it may be empty only with --auth-config, which turns the shared tokens off"))
 		}
 	case apiserver.AuthModeNone:

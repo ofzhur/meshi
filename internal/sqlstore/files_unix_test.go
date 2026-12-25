@@ -8,8 +8,10 @@ package sqlstore
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -90,6 +92,50 @@ func TestReadOnlyFiles(t *testing.T) {
 		must(t, os.Chmod(name, 0o600))
 	}
 	must(t, newClient(t, openTest(t, opts)).Create(t.Context(), newSecret("y", planted)))
+}
+
+// TestKeyFileOfAnotherUser: the log says once that a key file belongs to another
+// user, however often it is read again, and also while it cannot be used. When
+// somebody has changed the file, it says that again.
+func TestKeyFileOfAnotherUser(t *testing.T) {
+	log := &logLines{}
+	r := &keyring{file: filepath.Join(t.TempDir(), "meshi.key"), shared: true, log: log.logger()}
+	key := base64Key(t)
+	must(t, os.WriteFile(r.file, []byte(key+"\n"), 0o600))
+	keys, err := readKeys(r.file, r.log)
+	must(t, err)
+	r.hold(keys)
+	// Its rights stay as they are then: only its owner can change them. So each
+	// look begins again.
+	must(t, os.Chmod(r.file, 0o644))
+	const nobody = "65534"
+	if out, err := exec.Command("sudo", "-n", "chown", nobody, r.file).CombinedOutput(); err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("%v: %s", err, out)
+		}
+		t.Skip("this test needs sudo without a password")
+	}
+	const owner = "this file belongs to another user"
+	says := func(what string, want int) {
+		t.Helper()
+		for range 5 {
+			r.refresh(false)
+			_, err := r.find("aaaaaaaa")
+			wantText(t, fmt.Sprint(err), "the key aaaaaaaa is not in the key file")
+		}
+		text := log.String()
+		if n := strings.Count(text, owner); n != want {
+			t.Errorf("%s: the log says it %d times, want %d:\n%s", what, n, want, text)
+		}
+		if strings.Count(text, "the key file of the database cannot be used") != 1 {
+			t.Errorf("%s: the log does not say once that the file cannot be used:\n%s", what, text)
+		}
+	}
+	says("the same file", 1)
+	if out, err := exec.Command("sudo", "-n", "sh", "-c", "echo '"+base64Key(t)+"' >> '"+r.file+"'").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	says("a file that has changed", 2)
 }
 
 // ownedFile is a file of the user uid.

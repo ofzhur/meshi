@@ -34,6 +34,9 @@ func (tx *postgresWrite) next(context.Context) (int64, error) {
 // them share.
 func (tx *postgresWrite) clock() time.Time { return tx.meta.clock }
 
+// sealsWith is what the lock has found, so it holds until the transaction ends.
+func (tx *postgresWrite) sealsWith() string { return tx.meta.sealKey }
+
 // compact deletes old rows of commits, and leaves the newest of the old ones:
 // so each row that is gone has a lower revision than all that are there, and
 // postgresEnd.ask can tell one that is gone from one that never was. The clock

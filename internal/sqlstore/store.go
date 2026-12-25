@@ -32,7 +32,9 @@ type Options struct {
 	// it open, with the same keys in their KeyFile.
 	Postgres *Postgres
 	// KeyFile holds the keys of the Secrets (Keys). Open makes it, with
-	// one new key, when it is missing and the database holds no Secret.
+	// one new key, when it is missing and the database holds no Secret. For a
+	// database on PostgreSQL it does so only together with the tables, and
+	// every other process needs a copy of the file.
 	KeyFile string
 	// KeyFileMustExist has Open refuse a KeyFile that is missing, whatever
 	// the database holds. It is for a caller who may have got the wrong
@@ -54,17 +56,17 @@ type Options struct {
 type Store struct {
 	log   logr.Logger
 	kinds kinds
-	// keys are those of keyFile. RotateKey, one at a time, changes both.
-	keys     atomic.Pointer[Keys]
-	keyFile  string
+	// keys are the keys of the Secrets. What changes them, or their file, does
+	// it one at a time.
+	keys     keyring
 	rotating sync.Mutex
-	// db is the database. writer and readers run single statements on it
+	// db is the database, and readers runs single statements on it
 	// (dialect.open).
-	db              dialect
-	writer, readers querier
-	server          *inprocess.Server
-	changes         hub
-	metrics         *storeMetrics
+	db      dialect
+	readers querier
+	server  *inprocess.Server
+	changes hub
+	metrics *storeMetrics
 	// over is Over, and end ends it.
 	over context.Context
 	end  context.CancelCauseFunc
@@ -94,8 +96,10 @@ func openWith(ctx context.Context, opts Options, lock *fileLock) (*Store, error)
 	}
 	s := &Store{log: opts.Log, server: inprocess.NewServer(opts.Log), metrics: newStoreMetrics(), stop: func() {}}
 	s.over, s.end = context.WithCancelCause(context.Background())
+	s.keys.log = opts.Log
 	if opts.Postgres != nil {
-		s.db = newPostgresDialect(*opts.Postgres, opts.Log, &s.changes, s.end)
+		s.keys.shared = true
+		s.db = newPostgresDialect(*opts.Postgres, &s.keys, opts.Log, &s.changes, s.end)
 	} else {
 		s.db = &sqliteDialect{log: opts.Log, file: opts.File, lock: lock}
 	}
@@ -114,7 +118,12 @@ func (s *Store) open(ctx context.Context, opts Options) (err error) {
 	if s.kinds, err = loadKinds(opts.CRDs); err != nil {
 		return fmt.Errorf("the kinds of the database: %w", err)
 	}
-	if s.writer, s.readers, err = s.db.open(ctx); err != nil {
+	if opts.KeyFile != "" {
+		if s.keys.file, err = filepath.Abs(opts.KeyFile); err != nil {
+			return err
+		}
+	}
+	if s.readers, err = s.db.open(ctx); err != nil {
 		return err
 	}
 	s.metrics.sizes, s.metrics.own = s.db.sizes, s.db.metrics()
@@ -125,20 +134,13 @@ func (s *Store) open(ctx context.Context, opts Options) (err error) {
 	if err := s.db.update(ctx); err != nil {
 		return fmt.Errorf("opening the database %s: %w", s.db.name(), err)
 	}
-	used, err := usedKeys(ctx, s.writer, s.db.keyID())
-	if err != nil {
-		return fmt.Errorf("opening the database %s: %w", s.db.name(), err)
-	}
 	var keys Keys
 	if len(opts.lost) > 0 {
 		keys = readKeyRing(opts.KeyFile).keys // none where there is no such file
-	} else if keys, err = openKeys(opts.KeyFile, used, s.log); err != nil {
+	} else if keys, err = s.db.openKeys(ctx, opts.KeyFile); err != nil {
 		return err
 	}
-	s.keys.Store(&keys)
-	if s.keyFile, err = filepath.Abs(opts.KeyFile); err != nil {
-		return err
-	}
+	s.keys.hold(keys)
 	// A crash may have come between a write and what cleans up after it.
 	if err := s.db.clean(ctx); err != nil {
 		return fmt.Errorf("opening the database %s: %w", s.db.name(), err)
@@ -158,7 +160,9 @@ func (s *Store) RESTConfig(fieldManager string) *rest.Config {
 const pingTimeout = 2 * time.Second
 
 // Ping reads a little from the database, and fails when that is not
-// possible. It says nothing about writes: with a full disk, reads go on.
+// possible. It says nothing about writes: with a full disk, reads go on. But it
+// fails, too, while this process lacks the key that seals: other processes store
+// Secrets then that it cannot read, and it can store none.
 //
 // A failure counts in the metrics like that of any read, and its cause
 // goes to the log here: the readiness check that asks shows it to nobody.
@@ -168,7 +172,10 @@ func (s *Store) Ping(ctx context.Context) error {
 	limited, cancel := context.WithTimeout(ctx, pingTimeout)
 	defer cancel()
 	err := s.read(limited, func(tx snapshot) error {
-		_, err := tx.at(limited)
+		at, err := tx.at(limited)
+		if err == nil && at.seals != "" {
+			_, err = s.keys.find(at.seals)
+		}
 		return err
 	})
 	if err == nil {
@@ -211,6 +218,13 @@ func (s *Store) LostAt(ctx context.Context) (lostAt time.Time, err error) {
 	})
 	return lostAt, err
 }
+
+// Absences are the times in which the database did not answer this process, the
+// oldest first: each from the last moment at which it did, to when it did again,
+// or to now while it is away. There are none for a file, and none from before
+// this process. They are for whoever counts time by what is stored, as nobody
+// could store anything then.
+func (s *Store) Absences() [][2]time.Time { return s.db.absences() }
 
 // Close ends the running requests, the watches among them, and closes the
 // database. Requests that come later are refused.
