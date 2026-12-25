@@ -6,12 +6,15 @@ package controller
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ofzhur/ump/pkg/install"
 	"github.com/ofzhur/ump/pkg/install/installtest"
+	"github.com/ofzhur/ump/pkg/provider"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
@@ -194,9 +197,13 @@ func TestWaitingLeftThereTwice(t *testing.T) {
 					t.Parallel()
 					d, _ := s.waitingInstallHost(t, typ, eraseWish, nil)
 					w := d.host().Status.Waiting
-					resets, want := d.srv.Count("reset"), 2
+					resets, wantResets, presses := d.srv.Count("reset"), 2, 1
 					if strings.HasPrefix(first, "an install") && first != inTheFresh {
-						want = 1 // (it starts in the rescue system that the server waits in)
+						wantResets = 1 // (it starts in the rescue system that the server waits in)
+					}
+					if first == refusedLogin && typ == cloudType && !strings.HasPrefix(second, "an install") {
+						// nobody knows which system runs, so that it is shut down first
+						wantResets, presses = 1, 2
 					}
 					expect := func(h *v1alpha1.MeshiHost, way, runs string) {
 						t.Helper()
@@ -214,7 +221,7 @@ func TestWaitingLeftThereTwice(t *testing.T) {
 					}
 					expect(a.leave(d), first, a.runs)
 					expect(b.leave(d), second, b.runs)
-					if n := d.srv.Count("reset") - resets; n != want || slices.Contains(d.srv.Effects(), "power-off") {
+					if n := d.srv.Count("reset") - resets; n != wantResets || d.srv.Count("power-off") != presses {
 						t.Errorf("the server saw %q", d.srv.Effects())
 					}
 					req := d.move(v1alpha1.ThenWait)
@@ -271,14 +278,12 @@ func (d *rescueHost) leaveUnseen() {
 	d.clock.Add(time.Minute)
 }
 
-// goesSilent has nothing answer from the next start of the server on.
+// goesSilent has nothing answer from the next start of the server on: a reset, or
+// the start of one that is off, or whose system was shut down for it.
 func (d *rescueHost) goesSilent() {
 	d.t.Helper()
-	start := "reset"
-	if d.typ == robotType && d.srv.System() == installtest.SystemOff {
-		start = "power-on" // (a reset does nothing to one that is off)
-	}
-	d.stopped, d.stopEffect, d.atEffect = false, fmt.Sprintf("%s %d", start, d.srv.Count(start)+1), func() { d.srv.Cut(24 * time.Hour) }
+	d.stopped, d.stopEffect = false, fmt.Sprintf("reset %d or power-on %d", d.srv.Count("reset")+1, d.srv.Count("power-on")+1)
+	d.atEffect = func() { d.srv.Cut(24 * time.Hour) }
 }
 
 // TestWaitingLeftTakenOut: a server runs a rescue system that meshi does not get
@@ -380,6 +385,39 @@ func TestInstallOnWaitingAfterHalfWritten(t *testing.T) {
 	d.expectTruth(h)
 }
 
+// TestInstallOnWaitingHalfWrittenBefore: an install that jumped into ump's rescue
+// system ends there before it writes, and an earlier one had left the disks
+// half-written. The host says that, and not that a rescue system runs there: it does
+// not go on saying either how the server's own system shut down. Without the earlier
+// one it says both.
+func TestInstallOnWaitingHalfWrittenBefore(t *testing.T) {
+	now, clean := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC), true
+	at := metav1.NewTime(now.Add(-time.Minute))
+	for _, tc := range []struct {
+		earlier     bool
+		says, clean string
+		runs        v1alpha1.WaitingRuns
+	}{
+		{true, "its disks may be half-written", "unknown", ""},
+		{false, leftInImage, "true", v1alpha1.WaitingRunsRescue},
+	} {
+		waited := v1alpha1.HostWaiting{State: v1alpha1.WaitingReady, HostKey: "ssh-ed25519 AAAA", OwnKeys: []string{"SHA256:own"}, Clean: &clean}
+		rec := &installRecord{
+			Earlier: tc.earlier, Unwritten: true, LeftFrom: install.StepCheckDisks,
+			rescueRecord: rescueRecord{Waited: &waited, ResetAt: &at, Left: leftRescue,
+				Rescue: &install.Checkpoint{Step: install.StepDone, HostKeys: install.HostKeys{Rescue: waited.HostKey}, Rescue: &install.Rescue{}}},
+		}
+		op := &v1alpha1.OperationStatus{ID: "op-1", Action: v1alpha1.ActionInstall, RequestedBy: "anna", State: v1alpha1.OperationFailed, Checkpoint: rec.String()}
+		h := &v1alpha1.MeshiHost{Status: v1alpha1.MeshiHostStatus{LastOperation: op, Waiting: &v1alpha1.HostWaiting{
+			State: v1alpha1.WaitingNotThere, Runs: v1alpha1.WaitingRunsUnknown, By: "anna", OperationID: op.ID, Since: at, OwnKeys: waited.OwnKeys,
+		}}}
+		endInstall(h, op, now)
+		if w := h.Status.Waiting; w.State != v1alpha1.WaitingNotThere || w.Runs != tc.runs || w.Message != "an install that anna asked for failed, and "+tc.says || cleanWord(w.Clean) != tc.clean {
+			t.Errorf("after an install that wrote: %t: the host says %+v, clean: %s", tc.earlier, w, cleanWord(w.Clean))
+		}
+	}
+}
+
 // TestWaitingLeftInspected: an inspection of a server that an operation left in
 // a fresh rescue system reads it there, and does not take that for the server's
 // own system: the host key that is recorded of this one stays, and none is
@@ -455,6 +493,7 @@ func TestWaitingUnseenRestarted(t *testing.T) {
 	d.letIn()
 	d.readable()
 	d.waiting()
+	d.forgetOwnKeys()
 	d.leaveUnseen()
 	d.srv.Cut(0)
 	d.restarts()
@@ -510,6 +549,57 @@ func TestWaitingRebootIgnored(t *testing.T) {
 	}
 }
 
+// TestPowerSays: the provider's listing, or an operation that asks it, says whether
+// a server that was left in the rescue system is on. How the system on its disks
+// ended before the move is only said while nothing says that the server was off
+// since; and that it is off, only while the provider does not say that it is on.
+func TestPowerSays(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		power v1alpha1.PowerState
+		// off says that the server had gone off there, and clean what the host said.
+		off, wentOff bool
+		clean        *bool
+		want         string
+		// told is what the host said, and says what it says then, "" for the same.
+		told, says string
+	}{
+		{name: "it is on", power: v1alpha1.PowerOn, clean: new(true), want: "true"},
+		{name: "it is on, and its system was cut off", power: v1alpha1.PowerOn, clean: new(false), want: "false"},
+		{name: "its power is not told", power: v1alpha1.PowerUnknown, clean: new(true), want: "true"},
+		{name: "it is off", power: v1alpha1.PowerOff, clean: new(true), want: "unknown"},
+		{name: "it is off, and its system was cut off", power: v1alpha1.PowerOff, clean: new(false), want: "unknown"},
+		{name: "it went off there", power: v1alpha1.PowerOff, off: true, wentOff: true, want: "unknown"},
+		{name: "it went off there, and somebody started it", power: v1alpha1.PowerOn, off: true, want: "unknown", told: "bob switched it off"},
+		{name: "it was left off there, and somebody started it", power: v1alpha1.PowerOn, off: true, want: "unknown", told: "a move failed, and " + leftOffThere, says: startedText},
+		{name: "it was left off, and somebody started it", power: v1alpha1.PowerOn, want: "unknown", told: "bob asked to start it from its disks, and it is off: switch it on", says: startedText},
+		{name: "it was left off, and is off still", power: v1alpha1.PowerOff, want: "unknown", told: "a move failed, and it is off again"},
+		{name: "it was left off, and its power is not told", power: v1alpha1.PowerUnknown, want: "unknown", told: "a move failed, and it is off again"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for who, says := range map[string]func(h *v1alpha1.MeshiHost){
+				"the listing":  func(h *v1alpha1.MeshiHost) { powerSays(h, tc.power) },
+				"an operation": func(h *v1alpha1.MeshiHost) { notePower(h, provider.PowerState(tc.power)) },
+			} {
+				h := &v1alpha1.MeshiHost{}
+				says(h)
+				if h.Status.Waiting != nil {
+					t.Fatal("a server that never waited is said to")
+				}
+				h.Status.Waiting = &v1alpha1.HostWaiting{State: v1alpha1.WaitingNotThere, Message: tc.told, Clean: tc.clean, WentOff: tc.off}
+				says(h)
+				w := h.Status.Waiting
+				if w.Message != nonEmpty(tc.says, tc.told) {
+					t.Errorf("%s: the host says %q", who, w.Message)
+				}
+				if cleanWord(w.Clean) != tc.want || w.WentOff != tc.wentOff {
+					t.Errorf("%s: clean: %s, went off: %t; want %s, %t", who, cleanWord(w.Clean), w.WentOff, tc.want, tc.wentOff)
+				}
+			}
+		})
+	}
+}
+
 // TestPowerWords: what the host says as somebody asks for a power action, and
 // once it ended, whatever was said of the server before.
 func TestPowerWords(t *testing.T) {
@@ -522,6 +612,8 @@ func TestPowerWords(t *testing.T) {
 	there, gone := was(v1alpha1.WaitingNotThere, left, leftThereText), was(v1alpha1.WaitingNotThere, "", ownRunsText)
 	// (the message says nothing of what is open)
 	unseen, asked := was(v1alpha1.WaitingNotThere, open, "somebody moved it"), was(v1alpha1.WaitingNotThere, leaving, "somebody restarted it")
+	off0 := was(v1alpha1.WaitingNotThere, "", wasOffText)
+	off0.WentOff = true
 	// by gives what the history says of who left it so
 	by := func(w v1alpha1.HostWaiting, action string) v1alpha1.HostWaiting {
 		w.OperationID = action
@@ -574,11 +666,20 @@ func TestPowerWords(t *testing.T) {
 		{"its power was to be cut, and it is still on", v1alpha1.ActionPowerOn, by(unseen, v1alpha1.ActionPowerOffHard), on, on, switchedOn, leaving, leaving},
 		{"it was in use, a move failed, and it is on", v1alpha1.ActionPowerOn, by(asked, v1alpha1.ActionAcquireRescue), on, on, "", leaving, leaving},
 		{"somebody restarted it, and it is on", v1alpha1.ActionPowerOn, by(asked, v1alpha1.ActionReboot), on, on, switchedOn, leaving, leaving},
+		{"it went off there, and is switched on", v1alpha1.ActionPowerOn, off0, off, on, "bob switched it on: it starts from its disks", "", ""},
+		{"it went off there, and is switched on in vain", v1alpha1.ActionPowerOn, off0, off, "", wasOff, "", ""},
+		{"it went off there, and is reset", v1alpha1.ActionReset, off0, off, on, "bob reset it: it starts from its disks", "", ""},
+		{"it went off there, and is restarted", v1alpha1.ActionReboot, off0, off, on, "bob asked to reboot it, and the ISP took that; it was off, and the rescue system went with its power", "", ""},
+		{"it went off there, and is switched off", v1alpha1.ActionPowerOffHard, off0, off, off, "", "", ""},
 		{"it left before", v1alpha1.ActionReset, gone, on, on, "", "", ""},
 		{"no power action", v1alpha1.ActionRefresh, ready, on, on, "", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := &v1alpha1.MeshiHost{}
+			tc.was.Clean = nil
+			if v1alpha1.StillInRescue(&v1alpha1.MeshiHost{Status: v1alpha1.MeshiHostStatus{Waiting: &tc.was}}) {
+				tc.was.Clean = new(true)
+			}
 			h.Status.Waiting, h.Status.Power = tc.was.DeepCopy(), tc.power
 			h.Status.History = []v1alpha1.HistoryEntry{{Type: v1alpha1.HistoryOperation, Action: tc.was.OperationID, OperationID: tc.was.OperationID}}
 			op := &v1alpha1.OperationStatus{ID: "op-1", Action: tc.action, State: v1alpha1.OperationRunning, RequestedBy: "user:bob"}
@@ -586,7 +687,7 @@ func TestPowerWords(t *testing.T) {
 			first := *h.Status.Waiting
 			if tc.said == "" {
 				powerTookOut(h, op)
-				if w := *h.Status.Waiting; w != tc.was || h.Status.Acquisition != nil {
+				if w := *h.Status.Waiting; !reflect.DeepEqual(w, tc.was) || h.Status.Acquisition != nil {
 					t.Errorf("the host says %+v", w)
 				}
 				return
@@ -610,6 +711,11 @@ func TestPowerWords(t *testing.T) {
 			w := *h.Status.Waiting
 			if w.Message != tc.said || w.State != v1alpha1.WaitingNotThere || w.Runs != tc.then || !w.Since.Time.Equal(time.Unix(2000, 0)) || h.Status.Acquisition.Arrival != v1alpha1.ArrivalBefore {
 				t.Errorf("the host says %+v", w)
+			}
+			// nobody looked right before whether the system on its disks ran again
+			goes := tc.action == v1alpha1.ActionPowerOff || tc.action == v1alpha1.ActionPowerOffHard
+			if w.Clean != nil || w.WentOff != (w.Runs == "" && (goes || tc.after == "")) {
+				t.Errorf("the host says %+v, clean: %s", w, cleanWord(w.Clean))
 			}
 		})
 	}

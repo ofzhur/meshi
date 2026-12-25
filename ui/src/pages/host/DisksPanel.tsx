@@ -167,10 +167,12 @@ function LookButton({ host, again }: { host: HostDetail; again: boolean }) {
  */
 export function RescueLook({
   host,
+  label = 'Look through the rescue system…',
   help = 'It restarts the server, and looks at every disk as root.',
   inline = false,
 }: {
   host: HostDetail;
+  label?: string;
   help?: string;
   inline?: boolean;
 }) {
@@ -195,10 +197,10 @@ export function RescueLook({
           setAsking(true);
         }}
       >
-        Look through the rescue system…
+        {label}
       </Button>
       {/* The banner above says already who left a held host alone. */}
-      {!(problem && host.hold) && (
+      {!(problem && host.hold) && (problem || help) && (
         <p className={cn('text-xs text-muted', !inline && 'mt-2')}>{problem ? `${problem}.` : help}</p>
       )}
       {asking && (
@@ -209,10 +211,10 @@ export function RescueLook({
           error={error}
           canForce={false}
           onClose={() => setAsking(false)}
-          onConfirm={(_, then) => {
+          onConfirm={(_, params) => {
             setError(null);
             mutation.mutate(
-              { host, action, confirm: host.name, params: { then } },
+              { host, action, confirm: host.name, params: { ...params } },
               {
                 onSuccess: () => {
                   toast.success(`${ACTION_LABEL[action]} requested`, `${hostTitle(host)}: the operation runs in the background.`);

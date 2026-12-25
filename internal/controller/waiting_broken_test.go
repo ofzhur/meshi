@@ -157,7 +157,7 @@ func TestWaitingBackOff(t *testing.T) {
 			h := d.run("")
 			d.expectServer(installtest.SystemOff)
 			op, w := h.Status.LastOperation, h.Status.Waiting
-			if op.State != v1alpha1.OperationSucceeded || w.State != v1alpha1.WaitingNotThere || w.Runs != "" || w.Message != wasOffText || w.By != "" {
+			if op.State != v1alpha1.OperationSucceeded || w.State != v1alpha1.WaitingNotThere || w.Runs != "" || w.Message != wasOffText || w.By != "" || !w.WentOff {
 				t.Errorf("ended %s: %s; the host says %+v", op.State, op.Message, w)
 			}
 		})

@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -77,9 +78,16 @@ const (
 	OperationTimeout = 10 * time.Minute
 	// CleanupTimeout is how long the cleanup of an operation of several
 	// steps may take, from its start: a cleanup step that fails runs
-	// again after CleanupRetry until then.
+	// again after CleanupRetry until then. StartTimeout is longer.
 	CleanupTimeout = 30 * time.Minute
-	// CleanupRetry is how long after a cleanup step failed it runs again.
+	// StartTimeout is how long it may take where the operation switched the
+	// server off and has not started it again: the provider may refuse requests
+	// for its rate limit for hours, and nobody else knows that the server is to
+	// run. Such a cleanup has CleanupTimeout at least from when meshi goes on
+	// with it after it was stopped.
+	StartTimeout = 6 * time.Hour
+	// CleanupRetry is how long after a cleanup step failed it runs again; after
+	// CleanupTimeout, RateLimitDelay is.
 	CleanupRetry = time.Minute
 	// MaxHardware is the most, in bytes of JSON, of what a login says of a
 	// server's hardware that a host keeps: the server writes it, and one
@@ -196,6 +204,9 @@ type Options struct {
 	// loads lets one install at a time load ump's rescue image; nil: a new
 	// one.
 	loads *loadSlot
+	// cleanups says since when this meshi runs a host's cleanup; nil: a new
+	// one.
+	cleanups *cleanupRuns
 	// queue admits the acquisitions meshi asks for by itself; nil: a new
 	// one. The account's and the host's reconciler must share it (Setup
 	// has them do so).
@@ -233,6 +244,9 @@ func (o Options) withDefaults(mgr ctrl.Manager) Options {
 	}
 	if o.loads == nil {
 		o.loads = &loadSlot{}
+	}
+	if o.cleanups == nil {
+		o.cleanups = &cleanupRuns{of: map[types.NamespacedName]cleanupRun{}}
 	}
 	if o.Profiles == nil {
 		o.Profiles = osprofile.New(osprofile.Options{})

@@ -511,7 +511,7 @@ func TestInstallAcquireRescueInstalled(t *testing.T) {
 			if op := h.Status.LastOperation; op.ID != req.ID || op.State != v1alpha1.OperationSucceeded || !strings.Contains(op.Message, "the server starts from its disks") {
 				t.Errorf("ended %s: %s", op.State, op.Message)
 			}
-			if got := d.srv.Effects()[effects:]; !slices.Equal(got, []string{"arm", "reset", "reset"}) {
+			if got := d.srv.Effects()[effects:]; !slices.Equal(got, []string{"arm", "power-off", "power-on", "reset"}) {
 				t.Errorf("the server saw %q", got)
 			}
 			d.expectServer(installtest.SystemInstalled)

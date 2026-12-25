@@ -132,6 +132,21 @@ type actionCode struct {
 	// ends, when set, is what the action adds to the end of its
 	// operations.
 	ends *actionEnds
+	// owes, when set, says of an operation's record whether it switched the
+	// server off, or may have, and still owes it a start: its cleanup may take
+	// StartTimeout then. off says that nothing but the provider's word is
+	// missing to start a server that is off.
+	owes func(op *v1alpha1.OperationStatus) (owed, off bool)
+}
+
+// cleanupTimeout is how long the cleanup of an operation may take.
+func (code actionCode) cleanupTimeout(op *v1alpha1.OperationStatus) time.Duration {
+	if code.owes != nil {
+		if owed, _ := code.owes(op); owed {
+			return StartTimeout
+		}
+	}
+	return CleanupTimeout
 }
 
 // actionEnds is what an action adds to the end of its operations, each
@@ -141,6 +156,9 @@ type actionEnds struct {
 	// note says what the end leaves that a person must know; "" for
 	// nothing. A failed operation's message ends with it.
 	note func(op *v1alpha1.OperationStatus) string
+	// over is what the message of an operation whose cleanup ended has of why
+	// its forward steps did, where that speaks of the cleanup.
+	over func(why string) string
 	// record writes the action's own record of the end, in the write of
 	// the end, with op's state and message set.
 	record func(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus, now time.Time)

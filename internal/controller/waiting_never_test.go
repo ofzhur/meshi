@@ -48,7 +48,8 @@ func (d *rescueHost) readable() {
 
 // TestNeverWaiting: a server that nobody left in the rescue system costs no
 // request to the ISP, no connection and no write of its status more than it did
-// before a server could wait there. The numbers are those of that meshi.
+// before a server could wait there. The numbers are those of that meshi, but for
+// an acquire-rescue, which has the server shut down first since: they are its own.
 func TestNeverWaiting(t *testing.T) {
 	s := needSuite(t)
 	type cost struct{ requests, connections, writes int32 }
@@ -57,8 +58,8 @@ func TestNeverWaiting(t *testing.T) {
 		typ    v1alpha1.ProviderType
 		want   cost
 	}{
-		{v1alpha1.ActionAcquireRescue, robotType, cost{11, 13, 23}},
-		{v1alpha1.ActionAcquireRescue, cloudType, cost{9, 13, 23}},
+		{v1alpha1.ActionAcquireRescue, robotType, cost{16, 17, 26}},
+		{v1alpha1.ActionAcquireRescue, cloudType, cost{13, 17, 26}},
 		{v1alpha1.ActionInspect, robotType, cost{0, 1, 2}},
 		{v1alpha1.ActionAcquire, robotType, cost{1, 1, 2}},
 		{v1alpha1.ActionReset, robotType, cost{3, 0, 2}},

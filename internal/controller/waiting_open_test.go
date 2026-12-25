@@ -105,6 +105,7 @@ func TestWaitingLeftOpen(t *testing.T) {
 					d := s.rescueHost(t, rescueSetup{typ: typ, host: ownKeyUnknown})
 					d.readable()
 					d.waiting()
+					d.forgetOwnKeys()
 					before.take(d)
 					d.clock.Add(time.Minute)
 					was := d.host().Status.Waiting
@@ -114,23 +115,24 @@ func TestWaitingLeftOpen(t *testing.T) {
 					drain(d.events)
 					fail(d)
 					home := map[bool]string{true: installtest.SystemOff, false: installtest.SystemRunning}[before.off]
-					isHome := func(h *v1alpha1.MeshiHost) {
+					isHome := func(h *v1alpha1.MeshiHost, says string) {
 						t.Helper()
 						d.expectServer(home)
 						d.expectTruth(h)
 						if w := h.Status.Waiting; w.Runs != "" || w.OperationID != h.Status.LastOperation.ID ||
-							w.Message != "a restart into the rescue system that admin asked for failed, and it was started from its disks again" {
+							w.Message != "a restart into the rescue system that admin asked for failed, and it was started from its disks"+says {
 							t.Errorf("the host says %+v", w)
 						}
 					}
 					h := d.host()
 					op, w := h.Status.LastOperation, h.Status.Waiting
 					if typ != cloudType || how != "refuses the login" {
-						if before.runs == "" && !reflect.DeepEqual(w, was) {
+						// (its own system may have run where the rescue system let nobody in)
+						if ranSince(was); before.runs == "" && !reflect.DeepEqual(w, was) {
 							t.Errorf("ended %s: %s; the host says %+v, before %+v", op.State, op.Message, w, was)
 						}
 						if d.expectServer(home); before.runs != "" {
-							isHome(h)
+							isHome(h, map[bool]string{true: ", and does not answer yet", false: " again"}[how == "answers nothing"])
 						}
 						return
 					}
@@ -170,7 +172,7 @@ func TestWaitingLeftOpen(t *testing.T) {
 						d.expectLeft(h, installtest.SystemRescue, w)
 						return
 					}
-					isHome(h)
+					isHome(h, " again")
 					d.check(v1alpha1.ActionInspect)
 					if targets, _ := logins.seen(); len(targets) != 1 || targets[0].PasswordHeld != "" {
 						t.Errorf("%d logins to its own system: %+v", len(targets), targets)
@@ -182,13 +184,14 @@ func TestWaitingLeftOpen(t *testing.T) {
 }
 
 // TestWaitingResetLostInUse: the rescue system refused the account's key on a
-// server that was in use, and the reset of the next operation does nothing. What
-// answers is no proof that the server's own system runs, and nothing says so. One
-// more operation that fails starts it from its disks.
+// server that was in use. It ignores the request to shut down, and the reset of the
+// next operation, which a person allowed, does nothing. What answers is no proof
+// that the server's own system runs, and nothing says so. One more operation that
+// fails starts it from its disks.
 func TestWaitingResetLostInUse(t *testing.T) {
 	s := needSuite(t)
 	for what, again := range map[string]func(*rescueHost){
-		"a move":     func(d *rescueHost) { d.move(v1alpha1.ThenBack) },
+		"a move":     func(d *rescueHost) { d.ignoreButton(true); d.moveHard(v1alpha1.ThenBack, true) },
 		"an install": func(d *rescueHost) { d.installAgain() },
 	} {
 		for _, known := range []bool{true, false} {
@@ -206,6 +209,7 @@ func TestWaitingResetLostInUse(t *testing.T) {
 				again(d)
 				h := d.run("")
 				d.srv.Configure(func(o *installtest.Options) { o.ResetDoesNotTake = false })
+				d.ignoreButton(false)
 				op, w := h.Status.LastOperation, h.Status.Waiting
 				if op.State != v1alpha1.OperationFailed || strings.Contains(op.Message, startedOwn) || strings.Contains(op.Message, "own system") {
 					t.Errorf("ended %s: %s", op.State, op.Message)
@@ -251,6 +255,7 @@ func TestWaitingLeftOpenUnfinished(t *testing.T) {
 			t.Parallel()
 			d := s.rescueHost(t, rescueSetup{typ: cloudType, host: ownKeyUnknown})
 			d.waiting()
+			d.forgetOwnKeys()
 			d.ask(v1alpha1.ActionReboot, nil)
 			d.run("")
 			d.clock.Add(time.Minute)

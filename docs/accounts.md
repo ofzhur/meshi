@@ -84,8 +84,8 @@ What meshi spends:
 | A `set-rdns` | 2 or 3: set or remove the entry (creating one takes a second request), read the account's list again |
 | An inspection | none (SSH to the server) |
 | An acquisition | none (SSH to the server), or 1 for the product catalog when no refresh has read the server's hardware yet |
-| An acquisition through the rescue system | about 10 to 14: the account's keys, the rescue system's state, arming and disarming it, the server's power, two resets |
-| An [install](hosts.md#installing-an-operating-system) | about 9 to 13: the account's keys, the server's firewall, the rescue system's state, arming and disarming it, the server's power, the reset into it, and in a cleanup the reset back; the reboot into the new system is the server's own. On a server that [waits in the rescue system](hosts.md#an-install-on-a-server-that-waits) about one, after the installer: whether the rescue system is armed |
+| An acquisition through the rescue system | about 16: the account's keys, the rescue system's state, arming and disarming it, the shutdown, the start and the reset back, and the server's power before and after each; 1 more every 30 seconds while the server answers nothing and is not off, and 1 more before the shutdown and before the start where the rescue system was armed more than 5 minutes ago |
+| An [install](hosts.md#installing-an-operating-system) | about 9 to 13: the account's keys, the server's firewall, the rescue system's state, arming and disarming it, the server's power, the reset into it, and in a cleanup the reset back; the reboot into the new system is the server's own. On a server that [waits in the rescue system](hosts.md#an-install-on-a-server-that-waits) about one, after the installer: whether the rescue system is armed; and in a cleanup where nothing answers the server's power |
 
 A sync every `syncInterval` costs `(ready servers + 1, and 1 more with
 registerKey) × 60 / interval in minutes` requests an hour. Keep syncs to
@@ -206,7 +206,7 @@ it:
 | One refresh of a host | 3, one of them for the reverse DNS entries |
 | A power operation | a few: the action, then its progress until it is done |
 | A `set-rdns` | 2 (the server, the action), then 1 every 2 seconds until the change shows, for at most 20 seconds |
-| An acquisition through the rescue system | about 10: the project's SSH keys, the rescue system and the resets, and the progress of each action |
+| An acquisition through the rescue system | about 13: the project's SSH keys, the rescue system, the shutdown, the start and the reset back, and the progress of each action; 1 more every 30 seconds while the server answers nothing and is not off, and 1 more before the shutdown and before the start where the rescue system was armed more than 5 minutes ago |
 
 The default `syncInterval` of 15m suits projects of any size. A
 project that hits the limit gets HTTP 429; meshi then waits 5 minutes,

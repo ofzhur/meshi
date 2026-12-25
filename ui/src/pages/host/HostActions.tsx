@@ -6,21 +6,23 @@ import { EllipsisVertical, Hand, HardDriveDownload, KeyRound, LifeBuoy, Power, P
 import { useId, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { errorMessage } from '../../api/client';
-import { useAccounts, useHostAction } from '../../api/queries';
-import type { HostAction, HostDetail } from '../../api/types';
+import { useAccounts, useHostAction, useHostDisks } from '../../api/queries';
+import type { AcquireRescueParams, HostAction, HostDetail } from '../../api/types';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { Button } from '../../components/ui/Button';
 import { Checkbox } from '../../components/ui/form';
 import { Menu, MenuItem, MenuSeparator } from '../../components/ui/Menu';
 import { useToast } from '../../components/ui/toast-context';
 import { mayBeRuledOut } from '../../lib/acquisition';
+import { disksVersion } from '../../lib/disks';
 import { heldText } from '../../lib/hold';
 import { hostTitle, showsObjectName } from '../../lib/host';
 import { installProblem } from '../../lib/install';
 import { BUSY, claimedBy, POWER, powerProblem } from '../../lib/power';
 import { newHostKeyPath, newHostKeyProblem, rescueProblem } from '../../lib/rescue';
+import { RESET_HELP, RESET_LABEL, resetAsk, shutdownSteps, type ResetAsk } from '../../lib/shutdown';
 import { ACTION_HELP, ACTION_LABEL, isOperationActive } from '../../lib/status';
-import { leavesRescue, rescueUnknown, stillInRescue, type RescueThen } from '../../lib/waiting';
+import { leavesRescue, mayBeInRescue, rescueUnknown, type RescueThen } from '../../lib/waiting';
 import { HoldDialog } from './HoldPanels';
 import { InstallDialog } from './InstallDialog';
 
@@ -99,11 +101,11 @@ export function HostActions({
   const leadsToSetting = canWriteAccount && newHostKey !== null && [rescueReason, installReason].includes(newHostKey);
 
   /** Runs an action; one confirmed in a dialog reports a refusal there. */
-  const run = (action: HostAction, force = false, inDialog = false, then: RescueThen = 'back') => {
+  const run = (action: HostAction, force = false, inDialog = false, params: AcquireRescueParams = {}) => {
     setConfirmError(null);
     mutation.mutate(
       // The API checks the name that was typed for this one too.
-      { host, action, force, ...(action === 'acquire-rescue' ? { confirm: host.name, params: { then } } : {}) },
+      { host, action, force, ...(action === 'acquire-rescue' ? { confirm: host.name, params: { ...params } } : {}) },
       {
         onSuccess: () => {
           toast.success(`${ACTION_LABEL[action]} requested`, `${hostTitle(host)}: the operation runs in the background.`);
@@ -265,7 +267,7 @@ export function HostActions({
           error={confirmError}
           onClose={() => setConfirm(null)}
           canForce={canForce}
-          onConfirm={(force, then) => run(confirm, force, true, then)}
+          onConfirm={(force, params) => run(confirm, force, true, params)}
         />
       )}
     </div>
@@ -275,8 +277,9 @@ export function HostActions({
 /**
  * Asks before an action: what it does to the server, and for the hardest ones
  * the host's object name. An acquisition through the rescue system also asks
- * what becomes of the server then. fromDisks is a reset of a server that is in
- * the rescue system, or may be, asked for by what it does there.
+ * what becomes of the server then, and whether one that does not shut down may
+ * be reset: its parameters go to onConfirm. fromDisks is a reset of a server
+ * that is in the rescue system, or may be, asked for by what it does there.
  */
 export function ActionConfirm({
   action,
@@ -295,11 +298,19 @@ export function ActionConfirm({
   error: string | null;
   canForce: boolean;
   onClose: () => void;
-  onConfirm: (force: boolean, then: RescueThen) => void;
+  onConfirm: (force: boolean, params: AcquireRescueParams) => void;
 }) {
   const id = useId();
+  const throughRescue = action === 'acquire-rescue';
   const [force, setForce] = useState(false);
   const [then, setThen] = useState<RescueThen>('back');
+  // What the person allowed: where the host changes meanwhile, and another
+  // box stands there, that one is not ticked.
+  const [allowed, setAllowed] = useState<ResetAsk>('none');
+  const disks = useHostDisks(host.namespace, host.name, throughRescue ? disksVersion(host) : null);
+  const nothingToLose = disks.data?.nothingToLose ?? false;
+  const reset = throughRescue ? resetAsk(host, nothingToLose) : 'none';
+  const mayReset = reset !== 'none' && allowed === reset;
   const claimed = canForce && host.phase === 'Claimed' && POWER.includes(action);
   const hard = CONFIRM[action] === 'type';
   const leaves = fromDisks ? '' : leavesRescue(host, action);
@@ -307,12 +318,13 @@ export function ActionConfirm({
     <ConfirmDialog
       open
       onClose={onClose}
-      onConfirm={() => onConfirm(force, then)}
+      onConfirm={() => onConfirm(force, { then, ...(mayReset ? { hard: 'true' } : {}) })}
+      ready={reset !== 'must' || mayReset}
       busy={busy}
       error={error}
       danger={action !== 'power-on'}
       title={
-        action === 'acquire-rescue'
+        throughRescue
           ? `Acquire ${hostTitle(host)} through the rescue system?`
           : fromDisks
             ? `Start ${hostTitle(host)} from its disks?`
@@ -345,10 +357,11 @@ export function ActionConfirm({
           {leaves}
         </p>
       )}
-      {action === 'acquire-rescue' && (
+      {throughRescue && (
         <>
           <Afterwards host={host} then={then} onThen={setThen} />
-          <RescueSteps host={host} then={then} />
+          <RescueSteps host={host} then={then} nothingToLose={nothingToLose} />
+          {reset !== 'none' && <ResetBox ask={reset} checked={mayReset} onChange={(on) => setAllowed(on ? reset : 'none')} />}
         </>
       )}
       <p className="text-xs text-muted">
@@ -398,7 +411,11 @@ function Afterwards({ host, then, onThen }: { host: HostDetail; then: RescueThen
   return (
     <fieldset className="space-y-1.5" data-testid="rescue-then">
       <legend className="mb-1 font-medium">Afterwards</legend>
-      {choice('back', 'Start it from its disks again', 'A second reset, and its own system runs again.')}
+      {choice(
+        'back',
+        'Start it from its disks again',
+        host.power === 'off' ? 'It is off now, and is switched off again at the end.' : 'Its own system runs again.',
+      )}
       {choice(
         'wait',
         'Leave it in the rescue system, ready for an install',
@@ -411,30 +428,45 @@ function Afterwards({ host, then, onThen }: { host: HostDetail; then: RescueThen
 }
 
 /** What an acquisition through the rescue system does to the server and at the ISP. */
-function RescueSteps({ host, then }: { host: HostDetail; then: RescueThen }) {
-  const inRescue = stillInRescue(host);
-  const back = then === 'back';
+function RescueSteps({ host, then, nothingToLose }: { host: HostDetail; then: RescueThen; nothingToLose: boolean }) {
   return (
     <ul className="list-disc space-y-1.5 pl-4 text-xs text-muted" data-testid="rescue-steps">
-      <li>
-        Whatever runs on the server stops: meshi resets it into {inRescue ? 'a fresh' : 'the'} rescue system, a hard reset, and{' '}
-        {back ? 'resets it back to its disks' : 'leaves it there'}.
-      </li>
-      {/* A rescue system has nothing to shut down. */}
-      {!inRescue && <li>Its system is not asked to shut down: stop your databases first.</li>}
-      <li>A server that is off is switched on for it, and {back ? 'off again at the end' : 'stays on'}.</li>
-      {inRescue && <li>If it fails, or somebody cancels it, meshi does not start the server from its disks.</li>}
-      {rescueUnknown(host) && (
-        <li>
-          The server may be in the rescue system already. If this fails, or somebody cancels it, meshi does not start the server from its
-          disks.
-        </li>
-      )}
+      {shutdownSteps(host, nothingToLose, then === 'back').map((step) => (
+        <li key={step}>{step}</li>
+      ))}
+      {mayBeInRescue(host) && <li>If it fails, or somebody cancels it, meshi does not start the server from its disks.</li>}
       <li>meshi registers the account&apos;s SSH key at the ISP if it is not there. The key stays there.</li>
       <li>A rescue system someone else armed is left alone: the operation fails.</li>
       {mayBeRuledOut(host.acquisition.state) && (
         <li>If it finds something wrong, the host is ruled out until an acquisition finds it in order or someone accepts it.</li>
       )}
     </ul>
+  );
+}
+
+/** The permission to reset a server that does not shut down, or whose shutdown nobody could follow. */
+function ResetBox({ ask, checked, onChange }: { ask: Exclude<ResetAsk, 'none'>; checked: boolean; onChange: (checked: boolean) => void }) {
+  const id = useId();
+  return (
+    <div
+      className="flex items-start gap-2 rounded-md bg-amber-50 p-2 text-xs text-amber-900 dark:bg-amber-500/10 dark:text-amber-200"
+      data-testid="rescue-hard"
+      data-ask={ask}
+    >
+      <Checkbox
+        id={id}
+        checked={checked}
+        required={ask === 'must'}
+        onChange={(e) => onChange(e.target.checked)}
+        aria-describedby={`${id}-help`}
+        className="mt-0.5"
+      />
+      <div className="space-y-1">
+        <label htmlFor={id} className="block font-medium">
+          {RESET_LABEL[ask]}
+        </label>
+        <p id={`${id}-help`}>{RESET_HELP[ask]}</p>
+      </div>
+    </div>
   );
 }

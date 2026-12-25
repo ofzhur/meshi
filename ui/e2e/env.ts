@@ -47,9 +47,11 @@ export const SHOP_DB = {
   password: 'Cobalt-orchard-2026',
 };
 
-// The server of the account rescue-demo (hack/devserver/rescue.go), which
-// restarts, and starts the ISP's rescue system.
+// The servers of the account rescue-demo (hack/devserver/rescue.go), which
+// restart, and start the ISP's rescue system. STUBBORN does not shut down when
+// it is asked to.
 export const SPARE = { namespace: 'default', name: 'rescue-demo-2345721', title: 'rack-spare-01' };
+export const STUBBORN = { namespace: 'default', name: 'rescue-demo-2345722', title: 'rack-spare-02' };
 
 // The sign-in suites (E2E_SUITE=auth, the auth-*.spec.ts files) run
 // against dev servers of their own:

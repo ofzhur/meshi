@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -128,7 +129,7 @@ func waited(err error) bool {
 // step waits as long as it does for a silent server.
 func (t *rescueTrip) ownRuns(ctx context.Context, err error) (out stepOutcome, own bool) {
 	now := t.s.r.now()
-	if !waited(err) || t.rec.Power != v1alpha1.PowerOff && !passed(t.rec.ResetAt, resetTakes, now) {
+	if !waited(err) || !t.rec.wasOff() && !passed(t.rec.ResetAt, resetTakes, now) {
 		return stepOutcome{}, false
 	}
 	seen, _ := t.look(ctx)
@@ -161,7 +162,7 @@ func (t *rescueTrip) ownError(err error) error {
 	}
 	var b strings.Builder
 	b.WriteString(v1alpha1.Title(t.s.host) + " " + startedOwn + " again, not into the rescue system")
-	if t.rec.Power != v1alpha1.PowerOff {
+	if !t.rec.wasOff() {
 		b.WriteString(", or the reset did not restart it")
 	}
 	b.WriteString(": " + nonEmpty(t.rec.Own.Says, "its own system answers there"))
@@ -187,8 +188,9 @@ func (t *rescueTrip) recordOwn(ctx context.Context, err error) error {
 // the reset into the rescue system, seen is what a look finds now: nothing is
 // sent to it. A server that was off is on now, which the operation says. Where
 // the look does not find that system, somebody may restart the server, into the
-// armed rescue system too: meshi looks for backLimit, and says then that a
-// person has to.
+// armed rescue system too: meshi looks for backLimit, asks the provider then
+// whether it is on, and says that a person has to look. One that went off so late
+// after meshi asked its system to (lateDown) is started again.
 func (t *rescueTrip) leaveOwn(ctx context.Context, p *rescueProvider, seen rescueSystem) stepOutcome {
 	off, back := t.rec.Power == v1alpha1.PowerOff, t.rec.Back
 	var state provider.PowerState
@@ -212,7 +214,44 @@ func (t *rescueTrip) leaveOwn(ctx context.Context, p *rescueProvider, seen rescu
 	case seen == systemUnknown:
 		return t.leaves(leftOther, state)
 	}
-	return t.leaves(leftUnknown, state)
+	how, state, err := t.dark(ctx, p)
+	switch {
+	case err != nil:
+		return stepFailed(err)
+	case how == leftOff && t.rec.lateDown():
+		t.rec.Shut.OffAgain = true
+		return t.powerOn(ctx, p)
+	}
+	return t.leaves(how, state)
+}
+
+// lateDown says of a server that is off, and that was reset into the rescue system
+// as its system had not shut down, whether it may have gone off as meshi had asked
+// it to: the reset did not restart it then.
+func (rec *rescueRecord) lateDown() bool {
+	return rec.Waited == nil && rec.pressed() && !rec.Shut.Down && !rec.Shut.Restarted
+}
+
+// dark asks the provider for the power of a server that answers nothing and is
+// left as it is, and says how that is: on, off, or nobody knows. An error is the
+// provider's rate limit, which passes.
+func (t *rescueTrip) dark(ctx context.Context, p *rescueProvider) (how string, state provider.PowerState, err error) {
+	state, err = t.power(ctx, p)
+	switch {
+	case refusedForRateLimit(err):
+		return "", state, err
+	case err != nil:
+		logf.FromContext(ctx).Info("the provider did not say whether the server is on", "error", oneLine(err.Error()))
+		state = "" // (it told none)
+	case state == provider.PowerOn:
+		return leftSilent, state, nil
+	case state == provider.PowerOff:
+		return leftOff, state, nil
+	}
+	if t.rec.Shut != nil {
+		return leftMaybeOff, state, nil
+	}
+	return leftUnknown, state, nil
 }
 
 // leaveUnsure is what the way back does with a server that was off and shows a
@@ -241,10 +280,20 @@ func (t *rescueTrip) foundOwn(state provider.PowerState) stepOutcome {
 func (t *rescueTrip) leaves(how string, state provider.PowerState) stepOutcome {
 	t.rec.Left = how
 	done := outcome{message: nonEmpty(leftText(how), "the server was left as it is")}
+	if sh := t.rec.Shut; sh != nil && sh.Silent {
+		done.message = joinNotes(done.message, sh.notTaken())
+	}
 	if state != "" {
 		done.mutate = func(h *v1alpha1.MeshiHost) { notePower(h, state) }
 	}
 	return stepDone(done).with(t.checkpoint(), "")
+}
+
+// noteTold writes the power that the provider told settled to the host's status.
+func (t *rescueTrip) noteTold(h *v1alpha1.MeshiHost) {
+	if t.told != "" {
+		notePower(h, t.told)
+	}
 }
 
 // leftText is what a message says of a server that boot-back left in another
@@ -259,8 +308,20 @@ func leftText(how string) string {
 		return "the server was off before, and is still on: its system may run, so meshi does not cut its power; look at it, and switch it off at its provider unless its system runs"
 	case leftUnknown:
 		return "the server may be shut down: look at it at its provider, and reset it there if nothing runs"
+	case leftMaybeOff:
+		return "the server may be off: look at it at its provider, and switch it on there if it is"
+	case leftSilent:
+		return "the server is on and answers nothing, and its own system may run there, so meshi does not reset it: look at it at its provider, and reset it there if nothing runs"
 	case leftWaits:
 		return "the server still waits in the rescue system"
+	case leftStays:
+		return "the server did not go off, and runs on: meshi does not watch it any more, so whoever shuts it down now starts it as well, or tries again"
+	case leftUp:
+		return "the server went off, and its own system runs again"
+	case leftQuiet:
+		return "the server was started from its disks, and does not answer yet"
+	case leftOff:
+		return "the server is off: switch it on, or try again"
 	}
 	return ""
 }
@@ -276,9 +337,11 @@ func rescueNote(note func(*v1alpha1.OperationStatus) string) func(*v1alpha1.Oper
 			(op.Cleanup == nil || !strings.Contains(op.Cleanup.Message, startedOwn)) {
 			says = append(says, "the server "+startedOwn+" again, not into the rescue system, and nothing was changed there")
 		}
-		if n := note(op); n != "" {
-			says = append(says, n)
-		}
-		return strings.Join(says, "; ")
+		return joinNotes(append(says, note(op))...)
 	}
+}
+
+// joinNotes is what a message adds of these: those that say something.
+func joinNotes(notes ...string) string {
+	return strings.Join(slices.DeleteFunc(notes, func(n string) bool { return n == "" }), "; ")
 }

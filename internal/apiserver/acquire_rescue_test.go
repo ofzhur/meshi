@@ -7,6 +7,7 @@ package apiserver
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -35,29 +36,37 @@ func rescueBody(confirm string) map[string]any {
 // rescueThen asks for an acquire-rescue that says what becomes of the server
 // then.
 func rescueThen(then string) map[string]any {
+	return rescueParams(map[string]string{"then": then})
+}
+
+// rescueParams asks for an acquire-rescue with these parameters.
+func rescueParams(params map[string]string) map[string]any {
 	body := rescueBody("robot-main-1")
-	body["params"] = map[string]string{"then": then}
+	body["params"] = params
 	return body
 }
 
 // TestAcquireRescueThen: the request says whether the server is to stay in the
-// rescue system, as it was asked for; one that does not say it brings it back.
-// It needs the permission of any other acquire-rescue.
+// rescue system, and whether it may be reset, as it was asked for; one that does
+// not say it brings it back, and does not allow the reset. It needs the
+// permission of any other acquire-rescue.
 func TestAcquireRescueThen(t *testing.T) {
 	for _, tt := range []struct {
 		body map[string]any
-		then string
+		want map[string]string
 	}{
-		{rescueBody("robot-main-1"), ""},
-		{rescueThen(v1alpha1.ThenBack), v1alpha1.ThenBack},
-		{rescueThen(v1alpha1.ThenWait), v1alpha1.ThenWait},
+		{rescueBody("robot-main-1"), nil},
+		{rescueThen(v1alpha1.ThenBack), map[string]string{"then": "back"}},
+		{rescueThen(v1alpha1.ThenWait), map[string]string{"then": "wait"}},
+		{rescueParams(map[string]string{"hard": "true"}), map[string]string{"hard": "true"}},
+		{rescueParams(map[string]string{"hard": "true", "then": "wait"}), map[string]string{"hard": "true", "then": "wait"}},
 	} {
 		e := newEnv(t, robotAccount(rescueKey), robotHost("1"))
 		const path = "/api/v1/hosts/default/robot-main-1/actions"
 		expectError(t, e.do(http.MethodPost, path, viewerToken, tt.body), http.StatusForbidden, CodeForbidden)
 		expectStatus(t, e.admin(http.MethodPost, path, tt.body), http.StatusAccepted)
 		req, err := v1alpha1.ParseOperationRequest(e.getHost(ns, "robot-main-1").Annotations[v1alpha1.AnnotationOperation])
-		if err != nil || req.Action != v1alpha1.ActionAcquireRescue || req.Params[v1alpha1.ParamThen] != tt.then {
+		if err != nil || req.Action != v1alpha1.ActionAcquireRescue || !maps.Equal(req.Params, tt.want) {
 			t.Errorf("%v made the request %+v (%v)", tt.body, req, err)
 		}
 	}
@@ -70,6 +79,7 @@ func waitsInRescue(state v1alpha1.WaitingState, message, by string) func(*v1alph
 		h.Status.Waiting = &v1alpha1.HostWaiting{
 			State: state, Since: metav1.NewTime(t0), Message: message, By: by, OperationID: "0123456789abcdef", Address: "192.0.2.17",
 			HostKey: "ssh-ed25519 AAAAhostkeyoftherescuesystem", Key: "SHA256:keyoftheaccount", ReadyAt: mtime(t0.Add(time.Hour)),
+			OwnKeys: []string{"SHA256:hostkeyofitsownsystem"},
 		}
 	}
 }
@@ -78,11 +88,14 @@ func waitsInRescue(state v1alpha1.WaitingState, message, by string) func(*v1alph
 // rescue system, and how it left that; null for one that was never left there.
 // The keys that meshi keeps for it are in none of them.
 func TestHostRescue(t *testing.T) {
-	e := newEnv(t, robotAccount(rescueKey), robotHost("1", waitsInRescue(v1alpha1.WaitingReady, "ready in the rescue system", "user:anna")),
+	e := newEnv(t, robotAccount(rescueKey), robotHost("1", func(h *v1alpha1.MeshiHost) {
+		waitsInRescue(v1alpha1.WaitingReady, "ready in the rescue system", "user:anna")(h)
+		h.Status.Waiting.Clean = new(true)
+	}),
 		robotHost("2", waitsInRescue(v1alpha1.WaitingNotThere, "it restarted: its own system runs again", "")), robotHost("3"),
 		robotHost("4", func(h *v1alpha1.MeshiHost) {
 			waitsInRescue(v1alpha1.WaitingNotThere, "it is in the rescue system that an operation left it in", "")(h)
-			h.Status.Waiting.Runs, h.Status.Waiting.ReadyAt = v1alpha1.WaitingRunsRescue, nil
+			h.Status.Waiting.Runs, h.Status.Waiting.ReadyAt, h.Status.Waiting.Clean = v1alpha1.WaitingRunsRescue, nil, new(false)
 		}),
 		robotHost("5", func(h *v1alpha1.MeshiHost) {
 			waitsInRescue(v1alpha1.WaitingNotThere, "somebody moved it", "")(h)
@@ -94,10 +107,10 @@ func TestHostRescue(t *testing.T) {
 		}))
 	readyAt := t0.Add(time.Hour)
 	want := map[string]*HostRescue{
-		"robot-main-1": {State: "Ready", Message: "ready in the rescue system", Since: &t0, ReadyAt: &readyAt, By: "user:anna"},
+		"robot-main-1": {State: "Ready", Message: "ready in the rescue system", Since: &t0, ReadyAt: &readyAt, By: "user:anna", Clean: new(true)},
 		"robot-main-2": {State: "NotThere", Message: "it restarted: its own system runs again", Since: &t0, ReadyAt: &readyAt},
 		"robot-main-3": nil,
-		"robot-main-4": {State: "NotThere", Message: "it is in the rescue system that an operation left it in", Runs: "Rescue", Since: &t0},
+		"robot-main-4": {State: "NotThere", Message: "it is in the rescue system that an operation left it in", Runs: "Rescue", Since: &t0, Clean: new(false)},
 		"robot-main-5": {State: "NotThere", Message: "somebody moved it", Runs: "Unknown", Since: &t0, ReadyAt: &readyAt},
 		"robot-main-6": {State: "NotThere", Message: "anna asked to reboot it", Runs: "Leaving", Since: &t0, ReadyAt: &readyAt, By: "user:anna"},
 	}
@@ -124,8 +137,10 @@ func TestHostRescue(t *testing.T) {
 		bodies = append(bodies, rec.Body.String())
 	}
 	for _, body := range bodies {
-		if strings.Contains(body, "AAAAhostkeyoftherescuesystem") || strings.Contains(body, "SHA256:keyoftheaccount") {
-			t.Errorf("an answer holds a key of the rescue system: %s", body)
+		for _, key := range []string{"AAAAhostkeyoftherescuesystem", "SHA256:keyoftheaccount", "SHA256:hostkeyofitsownsystem"} {
+			if strings.Contains(body, key) {
+				t.Errorf("an answer holds the key %s: %s", key, body)
+			}
 		}
 	}
 }
@@ -137,11 +152,13 @@ func TestAcquireRescueSteps(t *testing.T) {
 		then, step   string
 		index, count int
 	}{
-		{"", v1alpha1.StepCheck, 1, 5},
-		{"", v1alpha1.StepBootBack, 5, 5},
-		{v1alpha1.ThenBack, v1alpha1.StepBootBack, 5, 5},
-		{v1alpha1.ThenWait, v1alpha1.StepLeaveRescue, 4, 5},
-		{v1alpha1.ThenWait, v1alpha1.StepStay, 5, 5},
+		{"", v1alpha1.StepCheck, 1, 7},
+		{"", v1alpha1.StepShutDown, 3, 7},
+		{"", v1alpha1.StepBootBack, 7, 7},
+		{v1alpha1.ThenBack, v1alpha1.StepBootBack, 7, 7},
+		{v1alpha1.ThenWait, v1alpha1.StepArmRescue, 2, 7},
+		{v1alpha1.ThenWait, v1alpha1.StepLeaveRescue, 6, 7},
+		{v1alpha1.ThenWait, v1alpha1.StepStay, 7, 7},
 	} {
 		op := &v1alpha1.OperationStatus{Action: v1alpha1.ActionAcquireRescue, State: v1alpha1.OperationRunning, Step: tt.step}
 		if tt.then != "" {
@@ -258,10 +275,13 @@ func TestAcquireRescueRefused(t *testing.T) {
 		{"no confirm", robotAccount(rescueKey), nil, map[string]any{"action": "acquire-rescue"}, http.StatusUnprocessableEntity, "confirm: type the host's name to confirm (robot-main-1)"},
 		{"the server's name", robotAccount(rescueKey), nil, rescueBody("worker-1"), http.StatusUnprocessableEntity, "confirm: type the host's name to confirm (robot-main-1)"},
 		{"spaces", robotAccount(rescueKey), nil, rescueBody(" robot-main-1 "), http.StatusUnprocessableEntity, "confirm: "},
-		{"parameters", robotAccount(rescueKey), nil, withParams, http.StatusUnprocessableEntity, "params.note: acquire-rescue takes no parameter note (it takes then)"},
+		{"parameters", robotAccount(rescueKey), nil, withParams, http.StatusUnprocessableEntity, "params.note: acquire-rescue takes no parameter note (it takes then and hard)"},
 		{"then of no kind", robotAccount(rescueKey), nil, rescueThen("stay"), http.StatusUnprocessableEntity, `params.then: "stay" is neither wait nor back`},
 		{"then without a word", robotAccount(rescueKey), nil, rescueThen(""), http.StatusUnprocessableEntity, `params.then: "" is neither wait nor back`},
 		{"then in capitals", robotAccount(rescueKey), nil, rescueThen("Wait"), http.StatusUnprocessableEntity, `params.then: "Wait" is neither wait nor back`},
+		{"hard is false", robotAccount(rescueKey), nil, rescueParams(map[string]string{"hard": "false"}), http.StatusUnprocessableEntity, `params.hard: "false" is not true: leave it out not to allow the reset`},
+		{"hard without a word", robotAccount(rescueKey), nil, rescueParams(map[string]string{"hard": ""}), http.StatusUnprocessableEntity, `params.hard: "" is not true`},
+		{"hard in capitals", robotAccount(rescueKey), nil, rescueParams(map[string]string{"then": "wait", "hard": "True"}), http.StatusUnprocessableEntity, `params.hard: "True" is not true`},
 		{"claimed", robotAccount(rescueKey), []func(*v1alpha1.MeshiHost){claimed}, rescueBody("robot-main-1"), http.StatusConflict, "is claimed by meshimachine clusters/md-0-abc; acquire-rescue never runs on a claimed host"},
 		{"claimed, with force", robotAccount(rescueKey), []func(*v1alpha1.MeshiHost){claimed}, forced, http.StatusConflict, "acquire-rescue never runs on a claimed host"},
 		{"left alone", robotAccount(rescueKey), []func(*v1alpha1.MeshiHost){held(v1alpha1.HoldInUse)}, rescueBody("robot-main-1"), http.StatusConflict, "bob left worker-1 alone: it is in use. Release it first"},

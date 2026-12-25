@@ -26,6 +26,8 @@ export interface ConfirmDialogProps {
    * ("the host's object name"): the label then says which name to type.
    */
   typeToConfirmWhat?: string;
+  /** Whether everything that has to be chosen is; the children say what is not. */
+  ready?: boolean;
   busy?: boolean;
   /**
    * Why the action failed, shown in the dialog: a modal dialog makes the
@@ -50,6 +52,7 @@ export function ConfirmDialog({
   danger = false,
   typeToConfirm,
   typeToConfirmWhat,
+  ready = true,
   busy = false,
   error,
 }: ConfirmDialogProps) {
@@ -70,6 +73,7 @@ export function ConfirmDialog({
         danger={danger}
         typeToConfirm={typeToConfirm}
         typeToConfirmWhat={typeToConfirmWhat}
+        ready={ready}
         busy={busy}
         error={error}
       >
@@ -87,13 +91,14 @@ function ConfirmBody({
   danger,
   typeToConfirm,
   typeToConfirmWhat,
+  ready,
   busy,
   error,
   children,
 }: Omit<ConfirmDialogProps, 'open' | 'title'>) {
   const id = useId();
   const [typed, setTyped] = useState('');
-  const ok = !typeToConfirm || typed === typeToConfirm;
+  const ok = ready && (!typeToConfirm || typed === typeToConfirm);
   return (
     <form
       noValidate

@@ -616,6 +616,7 @@ func (r *AccountReconciler) updateHost(ctx context.Context, acct *v1alpha1.Meshi
 		}
 		st.Addresses = v1alpha1.HostAddresses{IPv4: m.IPv4, IPv6: m.IPv6}
 		st.Power = power
+		powerSays(h, power)
 		st.Price = priceFrom(m.Price)
 		st.LastSeen = ptrTime(now)
 		setCondition(&st.Conditions, v1alpha1.ConditionListed, metav1.ConditionTrue, ReasonListed,

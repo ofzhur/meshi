@@ -11,6 +11,7 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -96,6 +97,12 @@ const (
 	closedText = "a system runs there that takes no SSH connection, and nobody knows which" + lookAtIt
 	// earlyText is said of one that answers while a restart may be under way.
 	earlyText = "a system that meshi does not know answers there: check again in 5 minutes"
+	// offNow is in each message that holds only as long as the server is off
+	// (saysOff), and startedText follows it.
+	offNow      = "it is off"
+	startedText = "it was switched on since: it starts from its disks"
+	// leftOffThere ends what is said where an operation left the server off.
+	leftOffThere = offNow + ": switch it on, or have it wait there again"
 )
 
 // waitingFound is what a look at a server that was left in the rescue system
@@ -140,8 +147,9 @@ type waitingLook struct {
 	// status.waiting is about.
 	fresh, freshKey string
 	// power is what the provider said of the server's power, where it was asked
-	// (readServer); "" else.
+	// (readServer); "" else. off says that it was off (isOff).
 	power provider.PowerState
+	off   bool
 	// conn is the login of foundThere; close ends it.
 	conn *install.Client
 }
@@ -224,12 +232,14 @@ func (r *HostReconciler) lookWaiting(ctx context.Context, h *v1alpha1.MeshiHost,
 		switch {
 		case t.isOwn(ctx, rescuePort, shown):
 			look.why = ownRunsText
+		case t.otherPortAnswers(ctx, look):
+			// (its own system may have another service at the rescue systems' port)
 		case w.State == v1alpha1.WaitingNotThere && mayRunThere(w):
 			look.found, look.why = foundUnasked, "it runs a system that meshi does not know, and meshi cannot log in there: "+noKey+lookAtIt
 			if mine != nil {
 				t.askUnseen(ctx, look, shown, mine, info.Public.SHA256)
 			}
-			if look.found != foundUnasked || t.otherPortAnswers(ctx, look) || w.Runs != v1alpha1.WaitingRunsLeaving {
+			if look.found != foundUnasked || w.Runs != v1alpha1.WaitingRunsLeaving {
 				break
 			}
 			// Somebody asked for the server's own system: it counts as that one once
@@ -327,9 +337,13 @@ func (t *rescueTrip) otherPortAnswers(ctx context.Context, look *waitingLook) bo
 }
 
 // isOwn says whether the system that shows this host key at a port is the
-// server's own: that key, or another one that it shows, is known of that.
+// server's own: that key, or another one that it shows, is known of that, from a
+// login or from before it was shut down for the move (status.waiting.ownKeys).
 func (t *rescueTrip) isOwn(ctx context.Context, port int, shown ssh.PublicKey) bool {
 	known := v1alpha1.HostKeys(t.s.host)
+	if w := t.s.host.Status.Waiting; w != nil {
+		known = append(known, w.OwnKeys...)
+	}
 	isKnown := func(key ssh.PublicKey) bool { return slices.Contains(known, ssh.FingerprintSHA256(key)) }
 	if len(known) == 0 {
 		return false
@@ -353,7 +367,7 @@ func keyProblem(acct *v1alpha1.MeshiAccount, err error) string {
 
 // isOff has a look that nothing answered say that the server was off, which the
 // provider told.
-func (l *waitingLook) isOff() { l.found, l.why = foundOther, wasOffText }
+func (l *waitingLook) isOff() { l.found, l.why, l.off = foundOther, wasOffText, true }
 
 // mayRunThere says whether the server may still run a rescue system, as far as
 // status.waiting says: it waits there, or it is not there and nobody has seen
@@ -366,8 +380,37 @@ func mayRunThere(w *v1alpha1.HostWaiting) bool {
 // ownRuns ends what is open of a server that may still run a rescue system: a
 // login to it saw that its own system runs.
 func ownRuns(h *v1alpha1.MeshiHost, now time.Time) {
-	if w := h.Status.Waiting; mayRunThere(w) {
+	if w := h.Status.Waiting; w != nil {
 		(&waitingLook{at: w, found: foundOther, why: ownRunsText}).apply(h, now)
+	}
+}
+
+// ranSince says that the system on the server's disks may have run since the
+// move into the rescue system: how it shut down for that says nothing of it now.
+func ranSince(w *v1alpha1.HostWaiting) { w.Clean, w.WentOff = nil, false }
+
+// saysOff says whether what the host says holds only as long as its server is off.
+func saysOff(w *v1alpha1.HostWaiting) bool {
+	return w.State == v1alpha1.WaitingNotThere && w.Runs == "" && strings.Contains(w.Message, offNow)
+}
+
+// powerSays is what the provider's word on the power says of the system on the
+// disks of a server that was left in the rescue system. One that is off is not
+// there any more, and nobody knows what ran right before it went off. One that went
+// off there and is on was started by somebody, and not through meshi; and the host
+// does not go on saying that a server is off which is on.
+func powerSays(h *v1alpha1.MeshiHost, power v1alpha1.PowerState) {
+	w := h.Status.Waiting
+	switch {
+	case w == nil:
+		return
+	case power == v1alpha1.PowerOff:
+		w.Clean = nil
+	case power == v1alpha1.PowerOn && w.WentOff:
+		ranSince(w)
+	}
+	if power == v1alpha1.PowerOn && saysOff(w) {
+		w.Message = startedText
 	}
 }
 
@@ -377,7 +420,7 @@ func ownRuns(h *v1alpha1.MeshiHost, now time.Time) {
 func (l *waitingLook) loggedIn(in *login, err error) {
 	switch {
 	case err == nil && in.hostKey != "":
-		l.found, l.why = foundOther, ownRunsText
+		l.found, l.why, l.off = foundOther, ownRunsText, false
 	case err == nil, errors.Is(err, inspect.ErrLoginRefused), errors.Is(err, inspect.ErrHostKeyMismatch):
 		l.found, l.why = foundNothing, "another system answered after the look"
 	}
@@ -387,10 +430,11 @@ func (l *waitingLook) loggedIn(in *login, err error) {
 // speaks of the same rescue system. A look that found it there, or another
 // system, or that meshi does not get in, says so whatever was said before;
 // but where a person took the server out, and nothing left that open, what
-// was said of that stays while another system runs. Where it is open whether
-// the server started from its disks (WaitingRunsLeaving), a look that finds
-// another system ends that, and so does one that finds nothing once a restart
-// that somebody asked for is over: the rescue system would answer. After an
+// was said of that stays while another system runs, unless that is that the
+// server is off (saysOff). Where it is open whether the server started from its
+// disks (WaitingRunsLeaving), a look that finds another system ends that, and so
+// does one that finds nothing once a restart that somebody asked for is over: the
+// rescue system would answer. After an
 // operation that failed nothing ends it, as nobody asked for another system: the
 // way there may be broken for a moment. Before that, one that finds the
 // rescue system after a power action ends nothing: it answers until it goes down;
@@ -398,7 +442,9 @@ func (l *waitingLook) loggedIn(in *login, err error) {
 // One that finds a system which nobody could ask ends nothing either
 // (lookWaiting says when that one counts as another). A rescue system that
 // nobody made ready (without a ReadyAt) is not Ready because it lets meshi in: it
-// may take passwords still. Only stay makes one ready.
+// may take passwords still. Only stay makes one ready. Where another system runs,
+// or may, that may be the one on the disks (ranSince); and of a server that is off,
+// nobody knows what ran before it went off.
 func (l *waitingLook) apply(h *v1alpha1.MeshiHost, now time.Time) {
 	w := h.Status.Waiting
 	if l == nil || !l.of(w) {
@@ -407,7 +453,7 @@ func (l *waitingLook) apply(h *v1alpha1.MeshiHost, now time.Time) {
 	next := w.DeepCopy()
 	found := func(state v1alpha1.WaitingState, message string, runs v1alpha1.WaitingRuns) {
 		// who had moved it there, or took it out, was written over
-		next.State, next.Message, next.Runs, next.By, next.OperationID = state, message, runs, "", ""
+		next.State, next.Message, next.Runs, next.By, next.OperationID, next.WentOff = state, message, runs, "", "", false
 	}
 	leaving, over := w.State == v1alpha1.WaitingNotThere && w.Runs == v1alpha1.WaitingRunsLeaving, passed(&w.Since, backLimit, now)
 	power, asked := askedFor(h, w)
@@ -436,17 +482,23 @@ func (l *waitingLook) apply(h *v1alpha1.MeshiHost, now time.Time) {
 		next.Message = asked + ", and " + l.why
 	case l.found == foundUnasked && w.Runs == v1alpha1.WaitingRunsUnknown:
 		next.Message = l.why
+		ranSince(next)
 	case l.found == foundUnasked:
 		found(v1alpha1.WaitingNotThere, l.why, v1alpha1.WaitingRunsUnknown)
+		ranSince(next)
 	case l.found == foundOther && leaving:
-		next.Message, next.Runs = l.why, ""
+		next.Message, next.Runs, next.WentOff = l.why, "", l.off
 	case l.found == foundSilent && leaving && over && power != "":
 		next.Message, next.Runs = asked+", and nothing answers in the rescue system any more", ""
-	case l.found == foundOther:
-		if w.By != "" && !mayRunThere(w) {
+	case l.found == foundOther && w.By != "" && !mayRunThere(w) && (l.off || !saysOff(w)):
+		if l.off || !w.WentOff {
 			return
 		}
+		ranSince(next)
+	case l.found == foundOther:
 		found(v1alpha1.WaitingNotThere, l.why, "")
+		ranSince(next)
+		next.WentOff = l.off
 	default:
 		return
 	}
@@ -571,11 +623,13 @@ func (r *HostReconciler) tellWaiting(h *v1alpha1.MeshiHost, was *v1alpha1.HostWa
 // takenOut says that somebody's operation takes the server out of the rescue
 // system: what is written before anything goes out, so that an answer that
 // gets lost leaves no server that looks as if it waited there. runs is what is
-// known of the system that it runs until somebody has seen it.
+// known of the system that it runs until somebody has seen it: "" for one that is
+// off. How the system on its disks shut down is not known from then on: nobody
+// looked right before whether the server is in the rescue system still.
 func takenOut(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus, message string, runs v1alpha1.WaitingRuns, now time.Time) {
 	next := h.Status.Waiting.DeepCopy()
-	next.State, next.Message, next.Runs = v1alpha1.WaitingNotThere, message, runs
-	next.By, next.OperationID = op.RequestedBy, op.ID
+	next.State, next.Message, next.Runs, next.WentOff = v1alpha1.WaitingNotThere, message, runs, runs == ""
+	next.By, next.OperationID, next.Clean = op.RequestedBy, op.ID, nil
 	changeWaiting(h, next, op, now)
 }
 
@@ -608,7 +662,7 @@ var powerWords = map[string]struct {
 // use, so that meshi logs in there only when somebody asks for that (arrival).
 // Switching on does nothing to a server that is on (onAlready). One that was off
 // runs no rescue system any more, as that went with its power: switched on, it
-// starts from its disks.
+// starts from its disks. So does one that went off there, and says so (WentOff).
 func powerTakesOut(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus, now time.Time) {
 	words, power := powerWords[op.Action]
 	if !power {
@@ -619,6 +673,11 @@ func powerTakesOut(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus, now time
 	case tookOut(h, op.ID):
 		// it waited for the ISP, and is asked for now
 		w.Message, w.Since = cutBytes(asked, v1alpha1.MaxWaitingMessage), metav1.NewTime(now)
+	case w != nil && w.WentOff && words.runs != v1alpha1.WaitingRunsUnknown:
+		// (it left the rescue system before: no entry of the history says so again)
+		w.Message, w.Since = cutBytes(asked, v1alpha1.MaxWaitingMessage), metav1.NewTime(now)
+		w.By, w.OperationID = cutBytes(op.RequestedBy, v1alpha1.MaxWaitingBy), cutBytes(op.ID, v1alpha1.MaxWaitingOperationID)
+		acquisitionRecord(h).Arrival = v1alpha1.ArrivalBefore
 	case !mayRunThere(w):
 	case op.Action == v1alpha1.ActionPowerOn && onAlready(h):
 	default:
@@ -658,22 +717,29 @@ func powerTookOut(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus) {
 		return
 	}
 	w, who := h.Status.Waiting, v1alpha1.PersonText(op.RequestedBy)
-	// (it runs no rescue system before the action ended only where it was off)
-	wasOff := op.Action == v1alpha1.ActionPowerOn && w.Runs == ""
+	// (a server that is asked to start runs no rescue system before that only where
+	// it was off)
+	wasOff := words.runs != v1alpha1.WaitingRunsUnknown && w.Runs == ""
+	const went = "; it was off, and the rescue system went with its power"
 	said := who + " " + words.done
 	switch {
 	case op.State == v1alpha1.OperationPending:
 		said = who + " asked to " + words.asked + ", and the ISP has not taken that yet"
 	case op.State == v1alpha1.OperationFailed && wasOff:
-		said = who + " asked to " + words.asked + ", and nothing says that this went through; it was off, and the rescue system went with its power"
+		said = who + " asked to " + words.asked + ", and nothing says that this went through" + went
 	case op.State == v1alpha1.OperationFailed:
 		said = who + " asked to " + words.asked + ", and nothing says that this went through: " + checkAgain
-	case wasOff:
-		said = who + " switched it on: it starts from its disks"
 	case words.runs == v1alpha1.WaitingRunsUnknown && h.Status.Power == v1alpha1.PowerOff:
-		said, w.Runs = who+" switched it off", ""
+		said, w.Runs, w.WentOff = who+" switched it off", "", true
+	case wasOff && op.Action == v1alpha1.ActionPowerOn:
+		said = who + " switched it on: it starts from its disks"
+	case wasOff && words.done == "":
+		said = who + " asked to " + words.asked + ", and the ISP took that" + went
 	case words.done == "":
 		said = who + " asked to " + words.asked + ", and the ISP took that: " + checkAgain
+	}
+	if wasOff && op.State == v1alpha1.OperationSucceeded {
+		w.WentOff = false
 	}
 	w.Message = cutBytes(said, v1alpha1.MaxWaitingMessage)
 }

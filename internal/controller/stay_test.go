@@ -40,8 +40,68 @@ import (
 // move asks for an acquire-rescue that leaves the server there, or not.
 func (d *rescueHost) move(then string) v1alpha1.OperationRequest {
 	d.t.Helper()
+	return d.moveHard(then, d.hard)
+}
+
+// moveHard is move, and allows the reset of a server that does not shut down
+// where hard is set.
+func (d *rescueHost) moveHard(then string, hard bool) v1alpha1.OperationRequest {
+	d.t.Helper()
+	params := map[string]string{v1alpha1.ParamThen: then}
+	if hard {
+		params[v1alpha1.ParamHard] = "true"
+	}
 	d.action = v1alpha1.ActionAcquireRescue
-	return d.ask(v1alpha1.ActionAcquireRescue, map[string]string{v1alpha1.ParamThen: then})
+	return d.ask(v1alpha1.ActionAcquireRescue, params)
+}
+
+// powerings is how often the server restarted, started or went off.
+func (d *rescueHost) powerings() int {
+	return d.srv.Count("reset") + d.srv.Count("power-on") + d.srv.Count("power-off")
+}
+
+// goesDownLate has a system that is slow to shut down (slow) be off, once that
+// time passed.
+func (d *rescueHost) goesDownLate() {
+	d.mu.Lock()
+	due, before := !d.downAt.IsZero() && !d.clock.Now().Before(d.downAt), d.powered
+	if due {
+		d.downAt = time.Time{}
+	}
+	d.mu.Unlock()
+	if due && d.powerings() == before {
+		d.srv.PowerOff()
+	}
+}
+
+// ignoreButton has the server's system ignore the provider's request to shut
+// down, or not.
+func (d *rescueHost) ignoreButton(ignores bool) {
+	d.t.Helper()
+	var err error
+	if d.typ == cloudType {
+		err = d.cloud.IgnoreButton(int64(d.server), ignores)
+	} else {
+		err = d.robot.IgnoreButton(d.server, ignores)
+	}
+	if err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+// ownKeys are the fingerprints of the host keys of the system on the server's
+// disks.
+func (d *rescueHost) ownKeys() []string {
+	var out []string
+	for _, k := range d.srv.HostKeys(installtest.SystemRunning) {
+		out = append(out, ssh.FingerprintSHA256(k))
+	}
+	return out
+}
+
+// sameStrings says whether both hold the same, in any order.
+func sameStrings(a, b []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
 }
 
 // waiting has the server wait in the rescue system, and forgets what that took:
@@ -57,7 +117,8 @@ func (d *rescueHost) waiting() *v1alpha1.MeshiHost {
 	d.seen = append(d.seen, drain(d.events)...)
 	d.audit = &audit.MemoryRecorder{}
 	d.mu.Lock()
-	d.writes, d.requests, d.stays, d.cleanupWrite, d.commands, d.writeSteps, d.restarted, d.asks = 0, 0, 0, 0, nil, nil, nil, nil
+	d.writes, d.requests, d.stays, d.cleanupWrite, d.commands, d.writeSteps, d.restarted = 0, 0, 0, 0, nil, nil, nil
+	d.calls, d.switched, d.says = nil, nil, nil
 	d.mu.Unlock()
 	d.restart()
 	d.clock.Add(time.Minute)
@@ -113,6 +174,14 @@ func (d *rescueHost) expectTruth(h *v1alpha1.MeshiHost) {
 	}
 }
 
+// cleanWord is what is said of how a system shut down, in a word.
+func cleanWord(clean *bool) string {
+	if clean == nil {
+		return "unknown"
+	}
+	return strconv.FormatBool(*clean)
+}
+
 // waitingHistory are the entries about the waiting, "type: message".
 func waitingHistory(h *v1alpha1.MeshiHost) []string {
 	var out []string
@@ -140,12 +209,9 @@ func TestAcquireRescueStays(t *testing.T) {
 		}
 		h := d.run("")
 		now := d.clock.Now()
-		effects, message := []string{"arm", "reset"}, "it waits in the rescue system"
+		effects, message := []string{"arm", "power-off", "power-on"}, "it waits in the rescue system"
 		if setup.off {
-			message += ", and stays on, although it was off before"
-			if setup.typ == robotType {
-				effects[1] = "power-on"
-			}
+			effects, message = []string{"arm", "power-on"}, message+", and stays on, although it was off before"
 		}
 		d.expectServer(installtest.SystemRescue)
 		d.expectEffects(effects...)
@@ -154,7 +220,11 @@ func TestAcquireRescueStays(t *testing.T) {
 			t.Errorf("passwords were turned off %d times", d.stays)
 		}
 		d.expectEnd(h, req, v1alpha1.OperationSucceeded, "acquired through the rescue system: "+hardwareSummary(h.Status.Hardware)+"; "+message, audit.OperationSucceeded, "none")
-		if e := d.audit.Events()[0]; e.Details["then"] != v1alpha1.ThenWait || e.Details["params"] != `{"then":"wait"}` {
+		clean, said := "true", "true"
+		if setup.off {
+			clean, said = "unknown", "" // nobody knows how it went off
+		}
+		if e := d.audit.Events()[0]; e.Details["then"] != v1alpha1.ThenWait || e.Details["hard"] != "false" || e.Details["clean"] != said || e.Details["params"] != `{"then":"wait"}` {
 			t.Errorf("audit details %+v", e.Details)
 		}
 		w := h.Status.Waiting
@@ -168,6 +238,9 @@ func TestAcquireRescueStays(t *testing.T) {
 		if got := *w; !got.Since.Equal(&want.Since) || !got.ReadyAt.Equal(want.ReadyAt) || got.State != want.State || got.Message != want.Message || got.By != want.By ||
 			got.OperationID != want.OperationID || got.Address != want.Address || got.Key != want.Key {
 			t.Errorf("status.waiting is %+v, want %+v", got, want)
+		}
+		if own := d.ownKeys(); cleanWord(w.Clean) != clean || setup.off && w.OwnKeys != nil || !setup.off && !sameStrings(w.OwnKeys, own) {
+			t.Errorf("status.waiting says clean: %s, and the host keys %q of the old system, which has %q", cleanWord(w.Clean), w.OwnKeys, own)
 		}
 		if got := waitingHistory(h); !slices.Equal(got, []string{"InRescue: ready in the rescue system"}) {
 			t.Errorf("history %q", got)
@@ -309,7 +382,7 @@ func TestAcquireRescueStayCancelled(t *testing.T) {
 	s := needSuite(t)
 	const newKey = "another key"
 	rescueCases(t, func(t *testing.T, setup rescueSetup) {
-		for _, at := range []string{v1alpha1.StepEnterRescue, v1alpha1.StepCollect, v1alpha1.StepLeaveRescue, v1alpha1.StepStay, newKey} {
+		for _, at := range []string{v1alpha1.StepArmRescue, v1alpha1.StepShutDown, v1alpha1.StepEnterRescue, v1alpha1.StepCollect, v1alpha1.StepLeaveRescue, v1alpha1.StepStay, newKey} {
 			t.Run("at "+at, func(t *testing.T) {
 				d := s.rescueHost(t, setup)
 				req := d.move(v1alpha1.ThenWait)
@@ -324,7 +397,11 @@ func TestAcquireRescueStayCancelled(t *testing.T) {
 				}
 				h := d.run("")
 				d.expectAsBefore(setup.off)
-				d.expectEnd(h, req, v1alpha1.OperationFailed, msg+"; cleanup: done", event, "done")
+				msg += "; cleanup: done"
+				if at == v1alpha1.StepEnterRescue && !setup.off {
+					msg += "; the server went off, and its own system runs again"
+				}
+				d.expectEnd(h, req, v1alpha1.OperationFailed, msg, event, "done")
 				if h.Status.Waiting != nil || d.stays != 0 {
 					t.Errorf("waiting %+v, %d scripts", h.Status.Waiting, d.stays)
 				}
@@ -632,8 +709,8 @@ func TestStayWhileItRestarts(t *testing.T) {
 		t.Errorf("%d scripts, waiting %+v", d.stays, h.Status.Waiting)
 	}
 	d.expectServer(installtest.SystemRunning)
-	if n := d.srv.Count("reset"); n != 2 {
-		t.Errorf("%d resets, one of them somebody else's", n)
+	if n := d.srv.Count("reset"); n != 1 {
+		t.Errorf("%d resets, beside the one that was somebody else's", n-1)
 	}
 }
 
@@ -664,12 +741,13 @@ var moveAgain = []struct {
 	fail    func(*rescueHost)
 	message string
 	left    string
-	// resets are those on the way to and from the rescue system.
+	// resets are those on the way to and from the rescue system. The server has
+	// no system to shut down.
 	resets int
 }{
 	{
-		name: "the ISP refuses the arm", at: v1alpha1.StepEnterRescue,
-		fail: func(d *rescueHost) { d.refuse("/boot/", "/rescue") }, message: "enter-rescue of acquire-rescue failed: ",
+		name: "the ISP refuses the arm", at: v1alpha1.StepArmRescue,
+		fail: func(d *rescueHost) { d.refuse("/boot/", "/rescue") }, message: "arm-rescue of acquire-rescue failed: ",
 	},
 	{
 		name: "the ISP refuses the reset", at: v1alpha1.StepEnterRescue,
@@ -691,7 +769,7 @@ var moveAgain = []struct {
 	},
 	{
 		name:    "nothing answers after the reset",
-		fail:    func(d *rescueHost) { d.stopEffect, d.atEffect = "reset 2", func() { d.srv.Cut(24 * time.Hour) } },
+		fail:    func(d *rescueHost) { d.stopEffect, d.atEffect = "reset 1", func() { d.srv.Cut(24 * time.Hour) } },
 		message: "enter-rescue of acquire-rescue failed: the rescue system did not let meshi in within 15m0s", left: "failed, and nothing answers there: look at it at its provider, and check again", resets: 1,
 	},
 	{
@@ -713,12 +791,14 @@ var moveAgain = []struct {
 		message: "collect of acquire-rescue failed: the account's key changed during the operation",
 		left:    "failed, and left it in the rescue system that it had started: make it ready again, or start it from its disks", resets: 1,
 	},
-	{name: "cancelled before the arm", at: v1alpha1.StepEnterRescue, fail: (*rescueHost).removeRequestOf, message: "cancelled: "},
+	{name: "cancelled before the arm", at: v1alpha1.StepArmRescue, fail: (*rescueHost).removeRequestOf, message: "cancelled: "},
+	{name: "cancelled before the shutdown", at: v1alpha1.StepShutDown, fail: (*rescueHost).removeRequestOf, message: "cancelled: "},
+	{name: "cancelled before the reset", at: v1alpha1.StepEnterRescue, fail: (*rescueHost).removeRequestOf, message: "cancelled: "},
 	{
 		name: "cancelled as it is armed", fail: func(d *rescueHost) { d.stopEffect, d.atEffect = "arm 2", d.withdraw }, message: "cancelled: ",
 	},
 	{
-		name: "cancelled after the reset", fail: func(d *rescueHost) { d.stopEffect, d.atEffect = "reset 2", d.withdraw }, message: "cancelled: ",
+		name: "cancelled after the reset", fail: func(d *rescueHost) { d.stopEffect, d.atEffect = "reset 1", d.withdraw }, message: "cancelled: ",
 		left: "was cancelled, and left it in the rescue system that it had started: make it ready again, or start it from its disks", resets: 1,
 	},
 	{
@@ -771,7 +851,7 @@ func TestWaitingMovedAgainFails(t *testing.T) {
 				if op.State != v1alpha1.OperationFailed || !strings.HasPrefix(op.Message, tc.message) {
 					t.Errorf("ended %s: %s", op.State, op.Message)
 				}
-				if n := d.srv.Count("reset") - 1; n != tc.resets || d.srv.Count("power-off")+d.srv.Count("power-on") != 0 {
+				if d.srv.Count("reset") != tc.resets || d.srv.Count("power-off") != 1 || d.srv.Count("power-on") != 1 {
 					t.Errorf("the server saw %q", d.srv.Effects())
 				}
 				d.expectTruth(h)
@@ -815,7 +895,7 @@ func TestWaitingMovedAgain(t *testing.T) {
 				d := s.rescueHost(t, rescueSetup{typ: typ})
 				was := d.waiting().Status.Waiting
 				req := d.move(then)
-				d.stopEffect, d.atEffect = "reset 2", func() {
+				d.stopEffect, d.atEffect = "reset 1", func() {
 					w := d.host().Status.Waiting
 					if w.State != v1alpha1.WaitingNotThere || w.Message != "it restarts into a fresh rescue system, asked for by admin" || w.Runs != v1alpha1.WaitingRunsUnknown || w.OperationID != req.ID {
 						t.Errorf("at the reset the host says %+v", w)
@@ -835,7 +915,8 @@ func TestWaitingMovedAgain(t *testing.T) {
 					return
 				}
 				d.expectServer(installtest.SystemRescue)
-				if w.State != v1alpha1.WaitingReady || w.HostKey == was.HostKey || w.OperationID != req.ID || !w.Since.After(was.Since.Time) {
+				if w.State != v1alpha1.WaitingReady || w.HostKey == was.HostKey || w.OperationID != req.ID || !w.Since.After(was.Since.Time) ||
+					cleanWord(w.Clean) != "true" || len(w.OwnKeys) == 0 || !slices.Equal(w.OwnKeys, was.OwnKeys) {
 					t.Errorf("the host says %+v, before %+v", w, was)
 				}
 				if want := []string{"InRescue: ready in the rescue system", "LeftRescue: it restarts into a fresh rescue system, asked for by admin", "InRescue: ready in the rescue system"}; !slices.Equal(waitingHistory(h), want) {
@@ -868,7 +949,7 @@ func TestWaitingMovedAgainRestarts(t *testing.T) {
 					h := d.run("")
 					op := h.Status.LastOperation
 					d.expectTruth(h)
-					resets := d.srv.Count("reset") - 1
+					resets := d.srv.Count("reset")
 					switch {
 					case !d.stopped:
 						d.expectStopped()

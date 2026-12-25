@@ -7,12 +7,14 @@ package controller
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -92,6 +94,28 @@ func (d *rescueHost) restarts() {
 	d.expectServer(installtest.SystemRunning)
 }
 
+// forgetOwnKeys has the host not know which host keys its server's own system
+// had, as after a move that shut nothing down.
+func (d *rescueHost) forgetOwnKeys() {
+	d.t.Helper()
+	d.setStatus(func(h *v1alpha1.MeshiHost) { h.Status.Waiting.OwnKeys = nil })
+}
+
+// strangerAt has another SSH server answer at this port of the server, whatever
+// the server runs.
+func (d *rescueHost) strangerAt(port int) {
+	d.t.Helper()
+	_, stranger := serverWithCurve(d.t, elliptic.P256())
+	own := d.dial
+	d.dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if _, p, _ := net.SplitHostPort(addr); p == strconv.Itoa(port) {
+			return stranger(ctx, network, addr)
+		}
+		return own(ctx, network, addr)
+	}
+	d.restart()
+}
+
 // pause pauses the account, or lets it go on.
 func (d *rescueHost) pause(paused bool) {
 	d.t.Helper()
@@ -139,7 +163,32 @@ func TestWaitingLoopFinds(t *testing.T) {
 			state:     v1alpha1.WaitingNotThere, message: "it restarted: its own system runs again", tries: 1,
 		},
 		{
+			name: "its own system runs, which meshi never logged in to", meanwhile: func(d *rescueHost) {
+				d.setStatus(func(h *v1alpha1.MeshiHost) { h.Status.Inspection.HostKey = "" })
+				d.restarts()
+			},
+			state: v1alpha1.WaitingNotThere, message: "it restarted: its own system runs again", tries: 1,
+		},
+		{
+			name: "its own system runs, on another port that meshi never logged in to", setup: rescueSetup{login: true, account: func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection.Port = 2222 }},
+			meanwhile: func(d *rescueHost) {
+				d.setStatus(func(h *v1alpha1.MeshiHost) { h.Status.Inspection.LoginHostKey = "" })
+				d.restarts()
+			},
+			state: v1alpha1.WaitingNotThere, message: "it restarted: its own system runs again", tries: 1,
+		},
+		{
+			name: "its own system runs, beside something else on port 22", setup: rescueSetup{login: true, account: func(a *v1alpha1.MeshiAccount) { a.Spec.Inspection.Port = 2222 }},
+			meanwhile: func(d *rescueHost) {
+				d.setStatus(func(h *v1alpha1.MeshiHost) { h.Status.Inspection.LoginHostKey = "" })
+				d.strangerAt(rescuePort)
+				d.restarts()
+			},
+			state: v1alpha1.WaitingNotThere, message: "it restarted: its own system runs again", tries: 1,
+		},
+		{
 			name: "a system that is not its own", meanwhile: func(d *rescueHost) {
+				d.forgetOwnKeys()
 				d.setStatus(func(h *v1alpha1.MeshiHost) { h.Status.Inspection.HostKey = strangeKeys["an older key"] })
 				d.restarts()
 			},
@@ -147,6 +196,7 @@ func TestWaitingLoopFinds(t *testing.T) {
 		},
 		{
 			name: "a system, and meshi never saw its own", meanwhile: func(d *rescueHost) {
+				d.forgetOwnKeys()
 				d.setStatus(func(h *v1alpha1.MeshiHost) { h.Status.Inspection.HostKey = "" })
 				d.restarts()
 			},
@@ -840,16 +890,16 @@ func TestWaitingPowerActions(t *testing.T) {
 		// carries the action out, and then.
 		runs, then v1alpha1.WaitingRuns
 	}{
-		{robotType, v1alpha1.ActionReset, "reset 2", "admin asked to reset it", "admin reset it: it starts from its disks", installtest.SystemRunning, leaving, leaving},
-		{cloudType, v1alpha1.ActionReset, "reset 2", "admin asked to reset it", "admin reset it: it starts from its disks", installtest.SystemRunning, leaving, leaving},
-		{robotType, v1alpha1.ActionPowerOffHard, "power-off 1", "admin asked to switch it off", "admin switched it off", installtest.SystemOff, unknown, ""},
-		{cloudType, v1alpha1.ActionPowerOffHard, "power-off 1", "admin asked to switch it off", "admin switched it off", installtest.SystemOff, unknown, ""},
+		{robotType, v1alpha1.ActionReset, "reset 1", "admin asked to reset it", "admin reset it: it starts from its disks", installtest.SystemRunning, leaving, leaving},
+		{cloudType, v1alpha1.ActionReset, "reset 1", "admin asked to reset it", "admin reset it: it starts from its disks", installtest.SystemRunning, leaving, leaving},
+		{robotType, v1alpha1.ActionPowerOffHard, "power-off 2", "admin asked to switch it off", "admin switched it off", installtest.SystemOff, unknown, ""},
+		{cloudType, v1alpha1.ActionPowerOffHard, "power-off 2", "admin asked to switch it off", "admin switched it off", installtest.SystemOff, unknown, ""},
 		// its system is asked to: the power says whether it went down, and
 		// nothing says whether it restarted
-		{cloudType, v1alpha1.ActionPowerOff, "power-off 1", "admin asked to switch it off", "admin switched it off", installtest.SystemOff, unknown, ""},
-		{robotType, v1alpha1.ActionPowerOff, "power-off 1", "admin asked to switch it off", "admin switched it off", installtest.SystemOff, unknown, ""},
-		{cloudType, v1alpha1.ActionReboot, "reset 2", "admin asked to reboot it", rebootTaken, installtest.SystemRunning, leaving, leaving},
-		{robotType, v1alpha1.ActionReboot, "reset 2", "admin asked to reboot it", rebootTaken, installtest.SystemRunning, leaving, leaving},
+		{cloudType, v1alpha1.ActionPowerOff, "power-off 2", "admin asked to switch it off", "admin switched it off", installtest.SystemOff, unknown, ""},
+		{robotType, v1alpha1.ActionPowerOff, "power-off 2", "admin asked to switch it off", "admin switched it off", installtest.SystemOff, unknown, ""},
+		{cloudType, v1alpha1.ActionReboot, "reset 1", "admin asked to reboot it", rebootTaken, installtest.SystemRunning, leaving, leaving},
+		{robotType, v1alpha1.ActionReboot, "reset 1", "admin asked to reboot it", rebootTaken, installtest.SystemRunning, leaving, leaving},
 	} {
 		t.Run(string(tc.typ)+", "+tc.action, func(t *testing.T) {
 			t.Parallel()
@@ -953,7 +1003,7 @@ func TestWaitingPowerLost(t *testing.T) {
 		there bool
 	}{
 		{"the answer", func(d *rescueHost) {
-			d.stopEffect, d.atEffect = "reset 2", nil
+			d.stopEffect, d.atEffect = "reset 1", nil
 			d.ask(v1alpha1.ActionReset, nil)
 		}, false},
 		{"refused", func(d *rescueHost) {

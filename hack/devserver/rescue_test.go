@@ -35,6 +35,7 @@ func TestRescueServers(t *testing.T) {
 		if seen[s.number] || seen[s.name] || seen[s.ipv4] || seen[s.ipv6Net] {
 			t.Errorf("%s has something of another server", s.name)
 		}
+		seen[s.number], seen[s.name], seen[s.ipv4], seen[s.ipv6Net] = true, true, true, true
 		if a, err := netip.ParseAddr(s.ipv4); err != nil || !documentation.Contains(a) {
 			t.Errorf("%s: %s is no address of the documentation", s.name, s.ipv4)
 		}
@@ -42,15 +43,17 @@ func TestRescueServers(t *testing.T) {
 }
 
 // TestServeRescue: in the running dev server an acquisition through the rescue
-// system leaves the server of rescue-demo there. An inspection says that it is
-// ready there, and a reset starts it from its disks. An install starts from
-// there, without another restart before the new system.
+// system shuts the first server of rescue-demo down, and leaves it there. An
+// inspection says that it is ready there, and a reset starts it from its disks.
+// An install starts from there, without another restart before the new system.
+// The second one runs on when its button is pressed.
 func TestServeRescue(t *testing.T) {
 	d := startDevserver(t)
 	b := newBrowser(t, d.base)
 	b.token = d.cfg.token
 	type detail struct {
 		hostDetail
+		Power  string                `json:"power"`
 		Rescue *apiserver.HostRescue `json:"rescue"`
 		Disks  *struct {
 			Word string `json:"word"`
@@ -99,10 +102,19 @@ func TestServeRescue(t *testing.T) {
 		if h := is("is Available", func(h detail) bool { return h.Phase == v1alpha1.HostAvailable }); h.Rescue != nil {
 			t.Errorf("%s at first: %+v", srv.name, h.Rescue)
 		}
+		if srv.ignoresButton {
+			do(map[string]any{"action": v1alpha1.ActionPowerOff})
+			if h := do(map[string]any{"action": v1alpha1.ActionRefresh}); h.Power != string(v1alpha1.PowerOn) || machine.System() != installtest.SystemRunning {
+				t.Errorf("%s was asked to shut down: its power is %s, and it runs %s", srv.name, h.Power, machine.System())
+			}
+			continue
+		}
 		name := v1alpha1.HostName(rescueAccount, fmt.Sprint(srv.number))
 		h := do(map[string]any{"action": v1alpha1.ActionAcquireRescue, "confirm": name, "params": map[string]string{"then": "wait"}})
 		if h.Rescue == nil || h.Rescue.State != string(v1alpha1.WaitingReady) || h.Disks == nil || h.Disks.Word != "old-system" || h.Disks.From != "rescue" || machine.System() != installtest.SystemRescue {
 			t.Errorf("%s was left in the rescue system: %+v, its disks %+v, and it runs %s", srv.name, h.Rescue, h.Disks, machine.System())
+		} else if h.Rescue.Clean == nil || !*h.Rescue.Clean {
+			t.Errorf("%s was not shut down before: %+v", srv.name, h.Rescue)
 		}
 		h = do(map[string]any{"action": v1alpha1.ActionInspect})
 		if h.Rescue == nil || h.Rescue.State != string(v1alpha1.WaitingReady) || machine.System() != installtest.SystemRescue {

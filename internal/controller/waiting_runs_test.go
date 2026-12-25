@@ -135,7 +135,8 @@ func TestWaitingLoginRefused(t *testing.T) {
 }
 
 // TestWaitingResetLost: nobody could log in to the rescue system that a move
-// started, and the reset of the next operation does nothing. What answers is the
+// started. It ignores the request to shut down, and the reset of the next
+// operation, which a person allowed, does nothing. What answers is the
 // system from before that reset, and no proof that the server's own one runs: the
 // host does not say so, and one more failure does not start the old system.
 func TestWaitingResetLost(t *testing.T) {
@@ -149,7 +150,7 @@ func TestWaitingResetLost(t *testing.T) {
 		},
 	} {
 		for what, again := range map[string]func(*rescueHost){
-			"a move":     func(d *rescueHost) { d.move(v1alpha1.ThenBack) },
+			"a move":     func(d *rescueHost) { d.ignoreButton(true); d.moveHard(v1alpha1.ThenBack, true) },
 			"an install": func(d *rescueHost) { d.installAgain() },
 		} {
 			for _, typ := range bothTypes {
@@ -167,6 +168,7 @@ func TestWaitingResetLost(t *testing.T) {
 						stopped := d.stopped
 						d.stopRecord = nil
 						d.srv.Configure(func(o *installtest.Options) { o.ResetDoesNotTake = false })
+						d.ignoreButton(false)
 						op, w := h.Status.LastOperation, h.Status.Waiting
 						if stopped != (way != "the ISP does nothing") {
 							t.Errorf("meshi stopped: %t", stopped)
@@ -239,6 +241,7 @@ func TestWaitingAsked(t *testing.T) {
 			d := s.rescueHost(t, tc.setup)
 			d.readable()
 			d.waiting()
+			d.forgetOwnKeys()
 			d.leaveUnseen()
 			d.srv.Cut(0)
 			if tc.meanwhile != nil {
@@ -455,7 +458,7 @@ func TestWaitingBackUnseen(t *testing.T) {
 			d := s.rescueHost(t, rescueSetup{typ: typ})
 			d.waiting()
 			d.move(v1alpha1.ThenBack)
-			d.stopEffect, d.atEffect = "reset 3", func() { d.srv.Cut(24 * time.Hour) }
+			d.stopEffect, d.atEffect = fmt.Sprintf("reset %d", d.srv.Count("reset")+2), func() { d.srv.Cut(24 * time.Hour) }
 			d.run(v1alpha1.StepBootBack)
 			back := d.host()
 			d.until("the reset back", func(*v1alpha1.MeshiHost) bool { return d.stopped })
@@ -679,7 +682,7 @@ func TestInstallKeepUnknown(t *testing.T) {
 func TestWaitingLookWords(t *testing.T) {
 	const rescue, unknown, leaving = v1alpha1.WaitingRunsRescue, v1alpha1.WaitingRunsUnknown, v1alpha1.WaitingRunsLeaving
 	const never = -time.Minute
-	const said = "as it was said before"
+	const said, leftOff = "as it was said before", "a move failed, and " + leftOffThere
 	const stillAnswers = "bob asked to reboot it, and the rescue system still answers there: check again in 5 minutes"
 	const move, install = v1alpha1.ActionAcquireRescue, v1alpha1.ActionInstall
 	for _, tc := range []struct {
@@ -700,6 +703,11 @@ func TestWaitingLookWords(t *testing.T) {
 		by   string
 		// entry says that the look is one for the history.
 		entry bool
+		// wentOff says that the server went off in the rescue system before; clean,
+		// that the host says still how its own system shut down for the move.
+		wentOff, clean bool
+		// off says that the host said that the server is off.
+		off bool
 	}{
 		{name: "a reboot, too early for silence", was: leaving, found: foundSilent, after: backLimit - time.Second, runs: leaving, says: said, by: "user:bob"},
 		{name: "a reboot, and silence", was: leaving, found: foundSilent, after: backLimit, says: "bob asked to reboot it, and nothing answers in the rescue system any more", by: "user:bob"},
@@ -723,9 +731,18 @@ func TestWaitingLookWords(t *testing.T) {
 		{name: "nobody knows, and silence", was: unknown, found: foundSilent, after: 24 * time.Hour, runs: unknown, says: said, by: "user:bob"},
 		{name: "nobody knows, and nobody could ask", was: unknown, found: foundUnasked, why: unaskedText, runs: unknown, says: unaskedText, by: "user:bob"},
 		{name: "nobody knows, and its own system", was: unknown, found: foundOther, why: ownRunsText, says: ownRunsText, entry: true},
-		{name: "in the rescue system, and silence", was: rescue, found: foundSilent, after: 24 * time.Hour, runs: rescue, says: said, by: "user:bob"},
+		{name: "in the rescue system, and silence", was: rescue, found: foundSilent, after: 24 * time.Hour, runs: rescue, says: said, by: "user:bob", clean: true},
 		{name: "in the rescue system, and nobody could ask", was: rescue, found: foundUnasked, why: unaskedText, runs: unknown, says: unaskedText, entry: true},
 		{name: "in the rescue system, and its own system", was: rescue, found: foundOther, why: ownRunsText, says: ownRunsText, entry: true},
+		{name: "in the rescue system, and it is off", was: rescue, found: foundOther, why: wasOffText, says: wasOffText, entry: true},
+		{name: "in the rescue system, and it is there", was: rescue, found: foundThere, runs: rescue, says: said, by: "user:bob", clean: true},
+		{name: "it went off there, and is off still", wentOff: true, found: foundOther, why: wasOffText, after: never, says: said, by: "user:bob"},
+		{name: "it went off there, and its own system runs", wentOff: true, found: foundOther, why: ownRunsText, after: never, says: said, by: "user:bob"},
+		{name: "it was left off there, and its own system runs", wentOff: true, off: true, found: foundOther, why: ownRunsText, after: never, says: ownRunsText},
+		{name: "it was left off, and its own system runs", off: true, found: foundOther, why: ownRunsText, after: never, says: ownRunsText},
+		{name: "it was left off, and another system runs", off: true, found: foundOther, why: strangerText, after: never, says: strangerText},
+		{name: "it was left off, and is off still", wentOff: true, off: true, found: foundOther, why: wasOffText, after: never, says: leftOff, by: "user:bob"},
+		{name: "it was left off, and silence", off: true, found: foundSilent, after: time.Hour, says: leftOff, by: "user:bob"},
 		{name: "another system, and still", found: foundOther, why: strangerText, after: never, says: said, by: "user:bob"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -742,8 +759,18 @@ func TestWaitingLookWords(t *testing.T) {
 				h.Status.History = h.Status.History[:1]
 			}
 			n := len(h.Status.History)
-			(&waitingLook{at: h.Status.Waiting.DeepCopy(), found: tc.found, why: tc.why}).apply(h, now)
+			if tc.was == rescue {
+				h.Status.Waiting.Clean = new(true)
+			}
+			h.Status.Waiting.WentOff = tc.wentOff
+			if tc.off {
+				h.Status.Waiting.Message = leftOff
+			}
+			(&waitingLook{at: h.Status.Waiting.DeepCopy(), found: tc.found, why: tc.why, off: tc.why == wasOffText}).apply(h, now)
 			w := h.Status.Waiting
+			if clean := h.Status.Waiting.Clean != nil; clean != tc.clean || w.WentOff != (tc.why == wasOffText) {
+				t.Errorf("the host says %+v, clean: %s", w, cleanWord(w.Clean))
+			}
 			if w.State != v1alpha1.WaitingNotThere || w.Runs != tc.runs || w.Message != tc.says || w.By != tc.by || (w.OperationID != "") != (tc.by != "") {
 				t.Errorf("the host says %+v", w)
 			}

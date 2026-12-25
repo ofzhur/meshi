@@ -8,7 +8,7 @@ import "strings"
 
 // AcquireCloudRescue (by hand) is AcquireCloudVM as a system that runs from
 // memory answers it: a server that its ISP handed over in the rescue system.
-var AcquireCloudRescue = rootAnswer(AcquireCloudVM, "memory")
+var AcquireCloudRescue = InMemory(AcquireCloudVM)
 
 // AcquireCloudDisk (by hand) is AcquireCloudVM with the answer of a system
 // that runs from its disk.
@@ -18,6 +18,9 @@ var AcquireCloudDisk = rootAnswer(AcquireCloudVM, "disk")
 // that cannot tell what it runs from, as a rescue system where somebody mounted
 // a disk.
 var AcquireCloudUnsure = rootAnswer(AcquireCloudVM, "unsure")
+
+// InMemory is a recording as a system that runs from memory answers it.
+func InMemory(recording string) string { return rootAnswer(recording, "memory") }
 
 // rootAnswer is a recording from before the script's section root, with that
 // section and its answer.

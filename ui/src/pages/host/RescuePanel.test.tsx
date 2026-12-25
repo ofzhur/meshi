@@ -107,6 +107,26 @@ describe('the panel Rescue system', () => {
     expect(screen.getByTestId('phase-words')).toHaveTextContent('does not answer in the rescue system');
   });
 
+  it.each([
+    ['shut down', {}, 'Its old system was shut down cleanly: the server was off before meshi started it there.'],
+    ['shut down, and silent now', { state: 'NoAnswer', message: SILENT }, 'Its old system was shut down cleanly: the server was off before meshi started it there.'],
+    ['cut off', { clean: false }, 'Its old system was cut off while it ran. What it had not written yet is lost.'],
+    ['nobody knows', { clean: null }, 'meshi does not know whether its old system shut down or was cut off.'],
+  ] as const)('says how the old system ended: %s', async (_, r, want) => {
+    const { panel } = await open(waitingState(r));
+    expect(panel.getByTestId('rescue-clean').textContent).toBe(want);
+  });
+
+  it('says nothing of an old system where the disks look empty, or once the server has left', async () => {
+    const state = waitingState();
+    hostOf(state).disks = looked('empty').summary;
+    const first = await open(state);
+    expect(first.panel.queryByTestId('rescue-clean')).not.toBeInTheDocument();
+    first.unmount();
+    const { panel } = await open(waitingState({ state: 'NotThere', message: 'it restarted: its own system runs again', by: '' }));
+    expect(panel.queryByTestId('rescue-clean')).not.toBeInTheDocument();
+  });
+
   it('says of one that left it how, and offers a check only', async () => {
     const { panel } = await open(waitingState({ state: 'NotThere', message: 'it restarted: its own system runs again', by: '' }));
     expect(panel.getByTestId('rescue-state')).toHaveTextContent('not there');

@@ -48,7 +48,7 @@ import {
   type MockAuth,
   type RecordedRequest,
 } from './mockAuth';
-import { mockDecision, mockFree, mockPlan, noteDisks } from './mockDisks';
+import { mockDecision, mockFree, mockNothingToLose, mockPlan, noteDisks } from './mockDisks';
 import { installed, installParamProblems, installParams, installRefusal, newHostKeyRefusal } from './mockInstall';
 import { createMockLogins, dropLogin, knownKey, loginHandlers, noLogin, type MockLogins } from './mockLogin';
 import { createMockProfiles, profileHandlers, type MockProfiles } from './mockProfiles';
@@ -287,7 +287,7 @@ function cleaningUp(h: HostDetail): Response | null {
 
 /** GET …/disks: the survey without the names of folders for those who may not install, the decision, the condition. */
 function disksAnswer(h: HostDetail, kept: HostDisks | undefined, mayInstall: boolean): HostDisks {
-  const out: HostDisks = { host: h.name, resourceVersion: '', survey: null, decision: null, lastCheck: null, written: null, afterwards: null, ...structuredClone(kept), reason: h.disks?.reason || (kept?.reason ?? ''), condition: mockFree(kept, Date.now(), h) };
+  const out: HostDisks = { host: h.name, resourceVersion: '', survey: null, decision: null, lastCheck: null, written: null, afterwards: null, ...structuredClone(kept), reason: h.disks?.reason || (kept?.reason ?? ''), condition: mockFree(kept, Date.now(), h), nothingToLose: mockNothingToLose(kept, Date.now(), h) };
   if (out.survey && !mayInstall) for (const t of out.survey.things) t.folders = t.folders.filter((f) => f.data);
   if (out.lastCheck && !mayInstall) out.lastCheck.plan = '';
   return out;
@@ -828,7 +828,7 @@ export function handlers(state: MockState) {
       if (body.free && plan.kept > 0 && body.way === 'keep') return apiError(422, 'invalid', 'free: a server whose data is kept is not for others');
       const needsName = mockPlan(h, kept, { ...body, free: body.free }).needsName;
       if (needsName && body.confirm !== h.name) return apiError(422, 'invalid', `confirm: type the host's name to confirm (${h.name})`);
-      const next: HostDisks = kept ? structuredClone(kept) : { host: h.name, resourceVersion: '', survey: null, reason: '', decision: null, lastCheck: null, written: null, afterwards: null, condition: null };
+      const next: HostDisks = kept ? structuredClone(kept) : { host: h.name, resourceVersion: '', survey: null, reason: '', decision: null, lastCheck: null, written: null, afterwards: null, condition: null, nothingToLose: false };
       next.decision = mockDecision(plan, body, caller.principal.name, body.free, (body.note ?? '').trim());
       next.decision.survey = next.survey?.hash ?? '';
       next.resourceVersion = String(Number(next.resourceVersion || '0') + 1);

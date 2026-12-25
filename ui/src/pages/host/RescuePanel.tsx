@@ -119,6 +119,15 @@ function Said({
           <span className="break-words">{message || state}</span> <span className="text-muted">(since <Since time={since} />)</span>
         </p>
       )}
+      {waits && host.disks?.word !== 'blank' && (
+        <p data-testid="rescue-clean" data-clean={rescue.clean ?? 'unknown'}>
+          {rescue.clean === null
+            ? 'meshi does not know whether its old system shut down or was cut off.'
+            : rescue.clean
+              ? 'Its old system was shut down cleanly: the server was off before meshi started it there.'
+              : 'Its old system was cut off while it ran. What it had not written yet is lost.'}
+        </p>
+      )}
       {!moves(host) && (
         <p className="text-muted" data-testid="rescue-checked">
           {unwatched

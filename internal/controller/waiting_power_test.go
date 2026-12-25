@@ -133,3 +133,128 @@ func TestWaitingOwnLookAsksNothing(t *testing.T) {
 	}
 	d.quiet(effects)
 }
+
+// goesOff has the server go off each time its own system starts, until the
+// operation ends.
+func (d *rescueHost) goesOff() *v1alpha1.MeshiHost {
+	d.t.Helper()
+	return d.until("", func(*v1alpha1.MeshiHost) bool {
+		d.awaitBoot()
+		if d.srv.System() == installtest.SystemRunning {
+			d.srv.PowerOff()
+		}
+		return false
+	})
+}
+
+// TestWaitingOffNoMore: an operation leaves a server off that was in the rescue
+// system before, and somebody starts it at the ISP. The host does not go on saying
+// that it is off: neither once the ISP says that it is on, nor once a look sees its
+// own system. So it is where somebody has meshi switch it on.
+func TestWaitingOffNoMore(t *testing.T) {
+	s := needSuite(t)
+	for _, tc := range []struct {
+		name  string
+		leave func(*rescueHost) *v1alpha1.MeshiHost
+		// says is what the host says then, and switched, once meshi switched it on.
+		says, switched string
+	}{
+		{"a move that is cancelled", func(d *rescueHost) *v1alpha1.MeshiHost {
+			d.move(v1alpha1.ThenWait)
+			d.until("the reset", func(h *v1alpha1.MeshiHost) bool { return recordOf(h).ResetAt != nil })
+			d.srv.PowerOff()
+			d.removeRequest()
+			return d.run("")
+		}, "a restart into the rescue system that admin asked for was cancelled, and it is off: switch it on, or have it wait there again", "admin switched it on: it starts from its disks"},
+		{"a start from its disks", func(d *rescueHost) *v1alpha1.MeshiHost {
+			d.move(v1alpha1.ThenBack)
+			d.run(v1alpha1.StepBootBack)
+			return d.goesOff()
+		}, "admin asked to start it from its disks, and it is off: switch it on", startedText},
+		{"a move of one that was reset since", func(d *rescueHost) *v1alpha1.MeshiHost {
+			open := d.firewalled()
+			defer open.Store(true)
+			d.check(v1alpha1.ActionReset)
+			d.move(v1alpha1.ThenWait)
+			d.until("the server is off", func(h *v1alpha1.MeshiHost) bool { return recordOf(h).isOff() })
+			d.removeRequest()
+			return d.goesOff()
+		}, "a restart into the rescue system that admin asked for was cancelled, and it is off: switch it on, or try again", startedText},
+	} {
+		for _, typ := range bothTypes {
+			for _, how := range []string{"listed", v1alpha1.ActionInspect, v1alpha1.ActionPowerOn} {
+				t.Run(fmt.Sprintf("%s, %s, %s", tc.name, typ, how), func(t *testing.T) {
+					t.Parallel()
+					d := s.rescueHost(t, rescueSetup{typ: typ})
+					d.withData()
+					d.waiting()
+					left := tc.leave(d).Status.Waiting
+					d.expectServer(installtest.SystemOff)
+					if left.State != v1alpha1.WaitingNotThere || left.Runs != "" || left.Message != tc.says {
+						t.Fatalf("the host says %+v", left)
+					}
+					if w := d.listed().Status.Waiting; w.Message != tc.says {
+						t.Errorf("listed as off, the host says %+v", w)
+					}
+					says, by, on := startedText, "admin", d.listed
+					switch how {
+					case v1alpha1.ActionInspect:
+						says, by, on = ownRunsText, "", func() *v1alpha1.MeshiHost { return d.check(how) }
+					case v1alpha1.ActionPowerOn:
+						says, on = tc.switched, func() *v1alpha1.MeshiHost { return d.check(how) }
+					}
+					if how != v1alpha1.ActionPowerOn {
+						d.srv.PowerOn()
+						d.awaitBoot()
+					}
+					h := on()
+					d.expectServer(installtest.SystemRunning)
+					if w := h.Status.Waiting; w.State != v1alpha1.WaitingNotThere || w.Runs != "" || w.Message != says || w.By != by || w.WentOff || w.Clean != nil {
+						t.Errorf("the host says %+v, clean: %s", w, cleanWord(w.Clean))
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestWaitingOffAgain: a server that is off is looked at in a rescue system, and is
+// off again then. Where it went off in the rescue system before, the host says so
+// still, and that it starts from its disks as somebody switches it on; but not where
+// its own system ran since.
+func TestWaitingOffAgain(t *testing.T) {
+	s := needSuite(t)
+	for _, typ := range bothTypes {
+		for _, ran := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, its own system ran since: %t", typ, ran), func(t *testing.T) {
+				t.Parallel()
+				d := s.rescueHost(t, rescueSetup{typ: typ})
+				d.withData()
+				d.waiting()
+				if ran {
+					d.check(v1alpha1.ActionReset)
+					d.check(v1alpha1.ActionInspect)
+				}
+				d.check(v1alpha1.ActionPowerOffHard)
+				d.expectServer(installtest.SystemOff)
+				before := d.listed().Status.Waiting
+				if before.WentOff == ran {
+					t.Fatalf("the host says %+v", before)
+				}
+				d.move(v1alpha1.ThenBack)
+				h := d.run("")
+				d.expectServer(installtest.SystemOff)
+				if op, w := h.Status.LastOperation, h.Status.Waiting; op.State != v1alpha1.OperationSucceeded || w.WentOff == ran || w.Message != before.Message {
+					t.Errorf("ended %s: %s; the host says %+v", op.State, op.Message, w)
+				}
+				says := "admin switched it on: it starts from its disks"
+				if ran {
+					says = before.Message
+				}
+				if w := d.check(v1alpha1.ActionPowerOn).Status.Waiting; w.Message != says || w.WentOff {
+					t.Errorf("the host says %+v", w)
+				}
+			})
+		}
+	}
+}

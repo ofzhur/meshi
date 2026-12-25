@@ -297,6 +297,13 @@ export function mockFree(kept: HostDisks | undefined, now: number = Date.now(), 
   return { status: 'False', reason: 'Decided', message: `decided by ${who}: ready to install` };
 }
 
+/** Whether a decision lets everything on the disks go (hostdisks.NothingToLose): what the last look found, or whatever is on them. */
+export function mockNothingToLose(kept: HostDisks | undefined, now: number = Date.now(), h?: HostDetail): boolean {
+  const d = kept?.decision;
+  if (!d || d.way !== 'erase' || !['Decided', 'Freed'].includes(mockFree(kept, now, h).reason)) return false;
+  return d.allow === 'anything' || (d.allow === 'listed' && d.gone.length > 0 && !d.stays.some((i) => !['carrier', 'swap', 'empty', 'boot'].includes(i.role)));
+}
+
 const STATE_OF: Record<string, 'None' | 'Decided' | 'Free' | 'Changed' | 'RunOut'> = {
   Changed: 'Changed',
   RunOut: 'RunOut',

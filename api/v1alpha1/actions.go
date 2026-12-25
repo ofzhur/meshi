@@ -44,8 +44,14 @@ const (
 	// StepCheck reads the account's key and the server's power, and
 	// refuses what cannot work before anything is armed.
 	StepCheck = "check"
-	// StepEnterRescue arms the provider's rescue system, resets the
-	// server into it and waits until it lets meshi in.
+	// StepArmRescue arms the provider's rescue system for the server's next
+	// start. The server runs on.
+	StepArmRescue = "arm-rescue"
+	// StepShutDown asks the system that the server runs to shut down, and
+	// waits until the provider says that the server is off.
+	StepShutDown = "shut-down"
+	// StepEnterRescue starts the server into the armed rescue system and
+	// waits until that lets meshi in.
 	StepEnterRescue = "enter-rescue"
 	// StepCollect reads the hardware in the rescue system.
 	StepCollect = "collect"
@@ -106,6 +112,13 @@ const (
 	// (status.waiting).
 	ThenWait = "wait"
 )
+
+// ParamHard is the parameter of acquire-rescue that allows the reset of a
+// server whose system does not shut down, or of which the provider does not
+// say whether it is on ("true"). What that system has not written yet is
+// lost. Without it such a server runs on, and the operation fails, unless
+// somebody decided that everything on its disks may be erased.
+const ParamHard = "hard"
 
 // The limits of an operation request's parameters.
 const (
@@ -233,11 +246,14 @@ type ActionInfo struct {
 // (internal/inspect's Timeout), acquire the 3 minutes of an acquisition
 // and the same 75 seconds (its AcquireTimeout); accept only writes the
 // host's status, hold and release only its spec and status.
-// acquire-rescue has several steps: one run of enter-rescue waits for the
-// server for a part of its limit and looks again later, and collect has an
-// acquisition's 3 minutes, the 3 minutes and 15 seconds of the look in a
-// rescue system (RescueLookTimeout) and the time the connection takes. Its
-// last step is stay or boot-back, as its parameter then says.
+// acquire-rescue has several steps: one run of shut-down asks the provider
+// or looks at the server once and looks again later, for 15 minutes in all;
+// one run of enter-rescue waits for the server for a part of its limit and
+// looks again later too; and collect has an acquisition's 3 minutes, the 3
+// minutes and 15 seconds of the look in a rescue system (RescueLookTimeout)
+// and the time the connection takes. Its last step is stay or boot-back, as
+// its parameter then says. Its deadline leaves room for a system that takes
+// long to shut down and for a wait or two for the provider's rate limit.
 var actionTable = map[string]ActionInfo{
 	ActionRefresh: {Permission: PermissionHostsOperate, Capabilities: []string{CapabilityDescribe}, Steps: oneStep(ActionRefresh, 10*time.Minute)},
 	ActionInspect: {
@@ -262,9 +278,11 @@ var actionTable = map[string]ActionInfo{
 		Confirm:      true,
 		Unclaimed:    true,
 		SparesHeld:   true,
-		Params:       []ActionParam{{Name: ParamThen, Check: CheckThen}},
+		Params:       []ActionParam{{Name: ParamThen, Check: CheckThen}, {Name: ParamHard, Check: CheckHard}},
 		Steps: []ActionStep{
 			{Name: StepCheck, Limit: time.Minute},
+			{Name: StepArmRescue, Limit: 2 * time.Minute},
+			{Name: StepShutDown, Limit: 2 * time.Minute},
 			{Name: StepEnterRescue, Limit: 4 * time.Minute},
 			{Name: StepCollect, Limit: 6*time.Minute + 30*time.Second},
 			{Name: StepLeaveRescue, Limit: time.Minute},
@@ -275,7 +293,7 @@ var actionTable = map[string]ActionInfo{
 			{Name: StepLeaveRescue, Limit: time.Minute},
 			{Name: StepBootBack, Limit: 2 * time.Minute},
 		},
-		Deadline: 30 * time.Minute,
+		Deadline: time.Hour,
 	},
 	ActionSetRDNS: {
 		Permission:   PermissionHostsUpdate,
@@ -601,6 +619,14 @@ func CheckReleaseDisks(v string) (string, error) {
 func CheckThen(v string) (string, error) {
 	if v != ThenWait && v != ThenBack {
 		return "", fmt.Errorf("%q is neither %s nor %s", truncateText(v, 64), ThenWait, ThenBack)
+	}
+	return v, nil
+}
+
+// CheckHard checks acquire-rescue's hard: true, or nothing.
+func CheckHard(v string) (string, error) {
+	if v != "true" {
+		return "", fmt.Errorf("%q is not true: leave it out not to allow the reset", truncateText(v, 64))
 	}
 	return v, nil
 }

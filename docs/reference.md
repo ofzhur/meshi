@@ -803,9 +803,10 @@ A DetailField:
 | `cleanup` | [OperationCleanup](#operationcleanup) | | An operation of several steps only: its cleanup, once its forward steps ended without success. |
 
 `acquire-rescue` and `install` are the actions of several steps.
-`acquire-rescue` has `check`, `enter-rescue`, `collect`, `leave-rescue`
+`acquire-rescue` has `check`, `arm-rescue`, `shut-down`, `enter-rescue`,
+`collect`, `leave-rescue`
 and, as its parameter `then` says, `stay` or `boot-back`, with the
-cleanup steps `leave-rescue` and `boot-back`
+cleanup steps `leave-rescue` and `boot-back`, and a deadline of 60 minutes
 ([hosts](hosts.md#acquiring-through-the-rescue-system)). `install` has
 `hold`, `check`, `look`, `enter-provider-rescue`, `load-image`,
 `wait-image`, `check-disks`, `take-decision`, `run-installer`,
@@ -821,7 +822,7 @@ other action has one step, and no step fields.
 | `reason` | string | required; `Failed`, `TimedOut`, `Cancelled`, `Archived` or `Interrupted` | Why the forward steps ended: a step failed; a step or the operation ran over its limit; the request was removed or replaced by another; the host was archived; meshi stopped during a step that can neither run again nor check whether it went through. |
 | `message` | string | at most 4096 characters | How the forward steps ended. The operation's final message begins with it. |
 | `steps` | list of strings | at most 16 | The cleanup's steps, chosen from the operation's record. |
-| `startedAt` | time | | When the cleanup started. It may take 30 minutes; a step that fails runs again each minute until then. |
+| `startedAt` | time | | When the cleanup started. It may take 30 minutes; a step that fails runs again each minute until then. Where an `acquire-rescue` had the server shut down and the ISP does not take its start, it may take 6 hours, and runs again every 5 minutes after the first 30; a meshi that was stopped meanwhile goes on for 30 minutes at least. |
 
 ### InspectionStatus
 
@@ -888,6 +889,9 @@ the account's key.
 | `hostKey` | string | at most 1024 characters, without control characters | The public SSH host key of that rescue system, as a line of `known_hosts` has it, without the address. A rescue system makes a new one at each start: a server that shows this one was not restarted since. |
 | `key` | string | at most 64 characters | The SHA256 fingerprint of the account's key that it lets in as `root`. |
 | `readyAt` | time | | When it last let meshi in, to about half an hour: meshi asks every 10 minutes and writes it down less often. Absent for a rescue system that nobody made ready. |
+| `ownKeys` | list of strings | at most 8, each at most 64 characters | The SHA256 fingerprints of the host keys of the system on the server's disks, read without a login right before it was asked to shut down. A server that shows one of them again runs that system. Absent where nothing answered then. |
+| `clean` | boolean | | How the system on the server's disks ended before the move into the rescue system. `true`: it shut down, and the ISP said that the server was off. `false`: meshi cut it off while it ran. Absent where nobody knows, as of a server that was off before, and once the server left the rescue system or was off since. The move of a server that waits already, or went off there, leaves `ownKeys` as the first one wrote them, unless its own system ran in between; `clean` stays only where the server still shows `hostKey`. |
+| `wentOff` | boolean | | The server went off in the rescue system, and nobody was seen to start it since. Absent for any other. |
 
 ### MeshiHost conditions
 
@@ -1792,7 +1796,7 @@ request in JSON:
 | `requestedBy` | string | | Who asked. |
 | `requestedAt` | time | RFC 3339 when given | When. |
 | `force` | boolean | | Lets a power action through on a `Claimed` host. |
-| `params` | map of strings | at most 16; names of a lower-case letter, then letters and digits, at most 32 characters; values of at most 256 bytes of text without control characters; only those the action takes | The action's parameters. `set-rdns` takes `ip`, one of the host's public addresses, and `name`, a fully qualified host name (one trailing dot is dropped), or `""` to remove the entry; both are required. `accept` takes `note`, required: why the host is taken as it is, 1 to 256 bytes, spaces around it dropped. `hold` takes the same `note`, why the server is left alone, and it may be left out. `release` takes `disks`, what happens to the decision about the disks: `ask` (the default) takes it back, `free` writes one that frees them for others. `inspect` takes `folders`, `"true"`, which measures the largest folders on each system's root and needs `hosts.install` in the API. `acquire-rescue` takes `then`: `back` (the default) starts the server from its disks at the end, `wait` leaves it in the rescue system. `install` takes `profile`, required, the name of an OS profile (a DNS subdomain name); `profileSource`, `published` (the default) or `own`, a `MeshiOSProfile` in the host's namespace; `hostname`, required, the new system's (lower-case letters, digits and hyphens, labels of at most 63 characters joined by dots, at most 253 in all); and `decision`, the hash of the decision about the disks that the person saw (64 lower-case hexadecimal digits), left out only for a server whose disks look empty and that nobody decided about. No other action takes any. Never a secret: anyone who reads the host reads them, and the API records them in its audit log and log. A meshi older than this field ignores it. |
+| `params` | map of strings | at most 16; names of a lower-case letter, then letters and digits, at most 32 characters; values of at most 256 bytes of text without control characters; only those the action takes | The action's parameters. `set-rdns` takes `ip`, one of the host's public addresses, and `name`, a fully qualified host name (one trailing dot is dropped), or `""` to remove the entry; both are required. `accept` takes `note`, required: why the host is taken as it is, 1 to 256 bytes, spaces around it dropped. `hold` takes the same `note`, why the server is left alone, and it may be left out. `release` takes `disks`, what happens to the decision about the disks: `ask` (the default) takes it back, `free` writes one that frees them for others. `inspect` takes `folders`, `"true"`, which measures the largest folders on each system's root and needs `hosts.install` in the API. `acquire-rescue` takes `then`: `back` (the default) starts the server from its disks at the end, `wait` leaves it in the rescue system; and `hard`: `"true"`, its only value, allows the reset of a server that does not shut down. `install` takes `profile`, required, the name of an OS profile (a DNS subdomain name); `profileSource`, `published` (the default) or `own`, a `MeshiOSProfile` in the host's namespace; `hostname`, required, the new system's (lower-case letters, digits and hyphens, labels of at most 63 characters joined by dots, at most 253 in all); and `decision`, the hash of the decision about the disks that the person saw (64 lower-case hexadecimal digits), left out only for a server whose disks look empty and that nobody decided about. No other action takes any. Never a secret: anyone who reads the host reads them, and the API records them in its audit log and log. A meshi older than this field ignores it. |
 
 The actions, what each needs and whether it runs again after an
 interruption:
@@ -1802,7 +1806,7 @@ interruption:
 | `refresh` | `hosts.operate` | `describe` | | yes |
 | `inspect` | `hosts.operate`; with `folders`, `hosts.install` too | | `folders`, optional | yes |
 | `acquire` | `hosts.operate` | | | yes |
-| `acquire-rescue` | `hosts.operate` and `hosts.update` | `rescue` and `power` | `then`, optional | at the step it was at |
+| `acquire-rescue` | `hosts.operate` and `hosts.update` | `rescue` and `power` | `then`, `hard`, optional | at the step it was at |
 | `accept` | `hosts.operate` and `hosts.update` | | `note` | yes |
 | `power-on`, `power-off`, `power-off-hard` | `hosts.operate` | `power` | | yes |
 | `reboot`, `reset` | `hosts.operate` | `power` | | no |
@@ -2419,7 +2423,7 @@ commands have no address as `source` and no `requestID`.
 | `disks.decided` | a person saved a decision about a server's disks through the API, or a release with `disks=free` wrote one (the actor `meshi:host-controller`, with `operationID` and `requestedBy` in `details`); `details` has `way`, `allow`, `source`, `free`, `hash`, how many things are lost (`lost`), how much they hold (`lostUsed`, bytes) and up to 20 of their names (`lostNames`, then `and 14 more`); never a folder's name, never the note |
 | `disks.decision-removed` | a person took a decision back through the API, or a release with `disks=ask` did (as above); `details` as for `disks.decided`, of the decision taken back |
 | `api.read` | a read, with `audit.reads: true` only |
-| `operation.succeeded` | an operation on a host went through; recorded by the host controller (actor `meshi:host-controller`, kind `System`) when the host's history gets the entry, so not for meshi's own `refresh` and `inspect`, nor for an `acquire` of its own that was no longer due. `details` has for an `acquire-rescue`, whichever way it ended, `then` (`back` or `wait`), also where the request did not name it |
+| `operation.succeeded` | an operation on a host went through; recorded by the host controller (actor `meshi:host-controller`, kind `System`) when the host's history gets the entry, so not for meshi's own `refresh` and `inspect`, nor for an `acquire` of its own that was no longer due. `details` has for an `acquire-rescue`, whichever way it ended, `then` (`back` or `wait`) and `hard` (`true` or `false`), also where the request did not name them, and `clean` where meshi knows how the server's own system ended before the rescue system started: `true` where it shut down, `false` where it was cut off |
 | `operation.failed` | an operation failed, was refused or was interrupted; for meshi's own requests, only the first of failures that repeat |
 | `operation.cancelled` | an operation was cancelled, or a waiting request withdrawn |
 | `secret.set` | `meshi secret set` wrote a value into a Secret; `details` has the `key`, and as `change` what it did, never the value |

@@ -93,6 +93,17 @@ func StaleLook(h *v1alpha1.MeshiHost, d *v1alpha1.MeshiHostDisks) bool {
 	return false
 }
 
+// InstalledSince says whether an installer started on the server after the look
+// that status.disks tells of, however that install ended: what was found there may
+// be gone, and a system may run that no look saw. (StaleLook tells the installs
+// that wrote for sure.)
+func InstalledSince(h *v1alpha1.MeshiHost) bool {
+	d := h.Status.Disks
+	return d != nil && slices.ContainsFunc(h.Status.Installs, func(in v1alpha1.HostInstall) bool {
+		return in.StartedAt != nil && (d.At == nil || !in.StartedAt.Before(d.At))
+	})
+}
+
 // noMounts is why a look cannot be used to keep the data (withoutMounts).
 const noMounts = "this look does not say where the old system mounts its volumes: look at the server again. If the new look does not say it either, the system's /etc/fstab names none: choose disk by disk"
 

@@ -434,6 +434,7 @@ func (s *Server) disksAnswer(r *http.Request, h *v1alpha1.MeshiHost, kept *v1alp
 		out.Afterwards = newDisksAfterwards(kept.Status.Afterwards)
 	}
 	out.Condition = disksFree(h, kept, now)
+	out.NothingToLose = hostdisks.NothingToLose(h, kept, now)
 	return out
 }
 
