@@ -20,7 +20,7 @@ type querier interface {
 
 // read runs fn in a read transaction: everything fn reads is the state of
 // one moment, whatever is written meanwhile.
-func (s *Store) read(ctx context.Context, fn func(tx querier) error) error {
+func (s *Store) read(ctx context.Context, fn func(tx snapshot) error) error {
 	tx, err := s.db.beginRead(ctx)
 	if err != nil {
 		return err
@@ -227,7 +227,7 @@ func (s *Store) compact(ctx context.Context, tombstones, events time.Duration) e
 }
 
 // compacted is the revision up to which the deletions of a kind have been
-// forgotten.
+// forgotten. A new history (moment) forgets those of every kind besides.
 func compacted(ctx context.Context, db querier, k *kind) (rev int64, err error) {
 	err = db.QueryRowContext(ctx, `SELECT rev FROM compactions WHERE kind = ?`, k.id()).Scan(&rev)
 	if errors.Is(err, sql.ErrNoRows) {

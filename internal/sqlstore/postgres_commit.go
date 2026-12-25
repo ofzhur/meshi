@@ -20,9 +20,9 @@ import (
 type postgresWrite struct {
 	*postgresTx
 	d *postgresDialect
-	// began is the revision that the lock found, and rev the newest one.
-	began, rev int64
-	at         time.Time
+	// meta is what the lock found, and rev the newest revision.
+	meta postgresMeta
+	rev  int64
 }
 
 func (tx *postgresWrite) next(context.Context) (int64, error) {
@@ -32,7 +32,7 @@ func (tx *postgresWrite) next(context.Context) (int64, error) {
 
 // clock is the server's: with several machines there is no other that all of
 // them share.
-func (tx *postgresWrite) clock() time.Time { return tx.at }
+func (tx *postgresWrite) clock() time.Time { return tx.meta.clock }
 
 // compact deletes old rows of commits, and leaves the newest of the old ones:
 // so each row that is gone has a lower revision than all that are there, and
@@ -55,6 +55,10 @@ func (tx *postgresWrite) compact(ctx context.Context, before time.Time) error {
 func (tx *postgresWrite) commit(ctx context.Context, changed map[string]bool) error {
 	if err := ctx.Err(); err != nil {
 		return err // and Rollback follows
+	}
+	// What the old server stores now, the new one may never get.
+	if err := tx.raw(tx.d.servers.check); err != nil {
+		return err
 	}
 	tx.over = true // for Rollback: the connection is the end's now
 	end := &postgresEnd{postgresWrite: tx, mark: string(uuid.NewUUID()), changed: changed, asking: make(chan struct{}), done: make(chan error, 1)}
@@ -94,8 +98,8 @@ type postgresEnd struct {
 
 func (e *postgresEnd) run() {
 	rev := strconv.FormatInt(e.rev, 10)
-	statements := `INSERT INTO commits (id, rev, written) VALUES ('` + e.mark + `', ` + rev + `, ` + strconv.FormatInt(e.at.Unix(), 10) + `); COMMIT`
-	if e.rev != e.began {
+	statements := `INSERT INTO commits (id, rev, written) VALUES ('` + e.mark + `', ` + rev + `, ` + strconv.FormatInt(e.clock().Unix(), 10) + `); COMMIT`
+	if e.rev != e.meta.rev {
 		statements = `UPDATE meta SET rev = ` + rev + ` WHERE id = 1; ` + announce(e.rev, e.changed) + statements
 	}
 	err := e.finish(e.d.ending, statements)
@@ -105,6 +109,9 @@ func (e *postgresEnd) run() {
 		close(e.asking)
 		err = e.find()
 		e.d.log.Info("asked the database about the COMMIT without an answer", "stored", err == nil, "error", errorText(err))
+	}
+	if err == nil {
+		e.d.seen.add(e.meta.history, e.rev)
 	}
 	e.done <- err
 	if e.left.Load() {
@@ -137,7 +144,7 @@ var errRolledBack = errors.New("the database rolled the transaction back")
 // errRolledBack, and a refusal of the server that leaves the connection open,
 // say that it is not.
 func sendCommit(ctx context.Context, conn *pgconn.PgConn, statements string) error {
-	d := conn.CustomData()[dialerKey].(*dialer)
+	d := dialerOf(conn)
 	d.warning = ""
 	results, err := conn.Exec(ctx, statements).ReadAll()
 	if err != nil {
@@ -171,7 +178,7 @@ func (tx *postgresTx) finish(ctx context.Context, statements string) error {
 	defer cancel()
 	defer func() { _ = tx.conn.Close() }()
 	err := tx.raw(func(conn *pgconn.PgConn) error {
-		d := conn.CustomData()[dialerKey].(*dialer)
+		d := dialerOf(conn)
 		d.committing.Store(true)
 		err := sendCommit(ctx, conn, `SET LOCAL statement_timeout = 0; `+statements)
 		if !conn.IsClosed() {
@@ -219,9 +226,12 @@ func (e *postgresEnd) find() error {
 // whatever became of the server. Neither the revision says that nor the
 // server's number for the transaction (pg_xact_status): when a server crashes
 // before the COMMIT is on its disk, both go to the next write, and that one
-// may be there first. After a standby took over without the last writes the
-// row is not there either, so this needs no word about the history that meta
-// will name one day.
+// may be there first. After a standby took over without the last writes, or a
+// backup was put back, the row is not there either, also when meta names another
+// history by then. The connection is a new one, and so it is to the server that
+// everything here goes to from now on (servers). Only when that server has never
+// had the history of the write does it say nothing: the address of the database
+// may have gone back to an older server for a moment.
 //
 // That the row is there is not enough. A server that waits for a standby keeps
 // a transaction for itself, and shows it, when the wait is broken off: it
@@ -234,7 +244,7 @@ func (e *postgresEnd) find() error {
 func (e *postgresEnd) ask() error {
 	ctx, cancel := context.WithTimeout(e.d.ending, connectTimeout+lockTimeout)
 	defer cancel()
-	conn, err := e.d.connect(ctx)
+	conn, err := e.d.connect(ctx, usedToAsk)
 	if err != nil {
 		return err
 	}
@@ -242,6 +252,7 @@ func (e *postgresEnd) ask() error {
 	results, err := conn.PgConn().Exec(ctx, `BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE; `+abandonedSettings+
 		`SET LOCAL lock_timeout = `+milliseconds(lockTimeout)+`; SELECT 1 FROM meta WHERE id = 1 FOR UPDATE; `+
 		`SELECT CASE WHEN EXISTS (SELECT 1 FROM commits WHERE id = '`+e.mark+`') THEN 'stored' `+
+		`WHEN history::text <> '`+e.meta.history+`' AND ended ->> '`+e.meta.history+`' IS NULL THEN 'elsewhere' `+
 		`WHEN (SELECT MIN(rev) FROM commits) > `+strconv.FormatInt(e.rev, 10)+` THEN 'forgotten' ELSE 'not stored' END FROM meta WHERE id = 1`).ReadAll()
 	if err != nil {
 		return err
@@ -255,6 +266,8 @@ func (e *postgresEnd) ask() error {
 		return sendCommit(ctx, conn.PgConn(), `COMMIT`)
 	case "not stored":
 		return &abortedError{}
+	case "elsewhere":
+		return &unknownEndError{errors.New("the database that is there now has never had the history that the write was made in")}
 	}
 	return &unknownEndError{errors.New("the database keeps nothing any more about the writes of that time")}
 }

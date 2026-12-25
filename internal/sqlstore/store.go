@@ -65,6 +65,9 @@ type Store struct {
 	server          *inprocess.Server
 	changes         hub
 	metrics         *storeMetrics
+	// over is Over, and end ends it.
+	over context.Context
+	end  context.CancelCauseFunc
 	// unreadable says that the last Ping failed.
 	unreadable atomic.Bool
 	// watchesAway is how many watches cannot read the database at the moment
@@ -90,8 +93,9 @@ func openWith(ctx context.Context, opts Options, lock *fileLock) (*Store, error)
 		opts.Log = logr.Discard()
 	}
 	s := &Store{log: opts.Log, server: inprocess.NewServer(opts.Log), metrics: newStoreMetrics(), stop: func() {}}
+	s.over, s.end = context.WithCancelCause(context.Background())
 	if opts.Postgres != nil {
-		s.db = newPostgresDialect(*opts.Postgres, opts.Log, &s.changes)
+		s.db = newPostgresDialect(*opts.Postgres, opts.Log, &s.changes, s.end)
 	} else {
 		s.db = &sqliteDialect{log: opts.Log, file: opts.File, lock: lock}
 	}
@@ -163,10 +167,13 @@ const pingTimeout = 2 * time.Second
 func (s *Store) Ping(ctx context.Context) error {
 	limited, cancel := context.WithTimeout(ctx, pingTimeout)
 	defer cancel()
-	err := s.read(limited, func(tx querier) error {
-		_, err := revision(limited, tx)
+	err := s.read(limited, func(tx snapshot) error {
+		_, err := tx.at(limited)
 		return err
 	})
+	if err == nil {
+		err = s.db.together()
+	}
 	switch {
 	case err == nil:
 		if s.unreadable.Swap(false) {
@@ -180,6 +187,29 @@ func (s *Store) Ping(ctx context.Context) error {
 		}
 	}
 	return err
+}
+
+// Over is a context that ends when this process must not go on with the
+// database, which refuses it from then on. Its cause says why, for who runs
+// meshi. A newer meshi has taken over a database on PostgreSQL, say. The
+// caller then ends the process, as when somebody stops it.
+func (s *Store) Over() context.Context { return s.over }
+
+// LostAt is when the database may have lost writes the last time that were
+// answered, by its own clock: when a standby has taken over, or a backup was
+// put back. It is the zero time if that has never been noticed, and always for
+// a file. It is later than every write that is still there from before, so it
+// may be ahead of the clock now, if that of an earlier server was. Each new one
+// is later than the last. Compare it with what it was, not with another clock.
+func (s *Store) LostAt(ctx context.Context) (lostAt time.Time, err error) {
+	ctx, cancel := s.limited(ctx, accessRead)
+	defer cancel()
+	err = s.read(ctx, func(tx snapshot) error {
+		at, err := tx.at(ctx)
+		lostAt = at.lostAt
+		return err
+	})
+	return lostAt, err
 }
 
 // Close ends the running requests, the watches among them, and closes the

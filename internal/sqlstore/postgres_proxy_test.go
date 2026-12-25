@@ -40,9 +40,8 @@ const (
 // proxy stands between a store and its server. It reads what the store says,
 // so a test can break the connection at a certain message.
 type proxy struct {
-	server string
-	ln     net.Listener
-	all    sync.WaitGroup
+	ln  net.Listener
+	all sync.WaitGroup
 
 	// closed says that the server cannot be reached.
 	closed atomic.Bool
@@ -59,9 +58,13 @@ type proxy struct {
 	lies []byte
 	held chan struct{}
 
-	mu    sync.Mutex
-	on    func(message string) fault
-	conns map[net.Conn]bool
+	mu sync.Mutex
+	// server is where new connections lead to.
+	server string
+	// on is the script, and onListener the one of the connections that listen,
+	// if they have one of their own.
+	on, onListener func(message string) fault
+	conns          map[net.Conn]bool
 }
 
 // throughProxy lets opts lead through a new proxy.
@@ -70,7 +73,7 @@ func throughProxy(t testing.TB, opts Options) (Options, *proxy) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	must(t, err)
 	at := *opts.Postgres
-	p := &proxy{server: net.JoinHostPort(at.Host, strconv.Itoa(int(at.Port))), ln: ln, conns: map[net.Conn]bool{}}
+	p := &proxy{server: addressOf(at), ln: ln, conns: map[net.Conn]bool{}}
 	p.all.Go(p.accept)
 	t.Cleanup(func() {
 		must(t, ln.Close())
@@ -82,12 +85,36 @@ func throughProxy(t testing.TB, opts Options) (Options, *proxy) {
 	return opts, p
 }
 
+func addressOf(at Postgres) string { return net.JoinHostPort(at.Host, strconv.Itoa(int(at.Port))) }
+
+// lead has the connections that are made from now on lead to another server.
+// Those that are there stay where they are.
+func (p *proxy) lead(to Options) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.server = addressOf(*to.Postgres)
+}
+
+func (p *proxy) leadsTo() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.server
+}
+
 // script is what the proxy does with the messages from now on. A message is
 // its letter in the protocol and what follows it: "QCOMMIT", say.
 func (p *proxy) script(on func(message string) fault) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.on = on
+}
+
+// listenerScript is script for the connections that listen. They have it from
+// the message on that follows their LISTEN.
+func (p *proxy) listenerScript(on func(message string) fault) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.onListener = on
 }
 
 // onCommit does f to every message that ends a write, and hands over the
@@ -128,13 +155,16 @@ func (p *proxy) cutAll() {
 	}
 }
 
-func (p *proxy) fault(message string) fault {
+func (p *proxy) fault(message string, listening bool) fault {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.on == nil {
-		return deliver
+	switch {
+	case listening && p.onListener != nil:
+		return p.onListener(message)
+	case p.on != nil:
+		return p.on(message)
 	}
-	return p.on(message)
+	return deliver
 }
 
 // keep closes conns when the proxy ends, and forget when they are done.
@@ -174,16 +204,16 @@ func (p *proxy) accept() {
 // listens is the message with which a store listens.
 const listens = "QLISTEN " + channel + "\x00"
 
-// looks is the message with which it looks at the counter on the connection
-// that listens.
-const looks = "QSELECT rev FROM meta WHERE id = 1\x00"
+// looks says whether message is a look at the row of meta, on the connection
+// that listens or, without one, on that of a reader.
+func looks(message string) bool { return strings.HasPrefix(message, "QLOCK TABLE meta") }
 
 // cancelRequest is the first number of a connection that is to cancel a
 // statement of another one.
 const cancelRequest = 80877102
 
 func (p *proxy) serve(c net.Conn) {
-	s, err := net.Dial("tcp", p.server)
+	s, err := net.Dial("tcp", p.leadsTo())
 	if err != nil {
 		_ = c.Close()
 		return
@@ -217,7 +247,7 @@ func (p *proxy) serve(c net.Conn) {
 	defer answers.Wait()
 	defer forget()
 
-	first := true
+	first, listening := true, false
 	for {
 		head := make([]byte, 5)
 		if first { // the only message without a letter
@@ -237,7 +267,8 @@ func (p *proxy) serve(c net.Conn) {
 			p.cancels.Add(1)
 		}
 		if !first {
-			switch p.fault(string(head[:1]) + string(body)) {
+			message := string(head[:1]) + string(body)
+			switch p.fault(message, listening) {
 			case cut:
 				return
 			case swallow:
@@ -250,8 +281,11 @@ func (p *proxy) serve(c net.Conn) {
 			case hold:
 				<-p.held
 			}
-			if p.deaf.Load() && string(head[:1])+string(body) == listens {
-				copy(body, `LISTEN other`)
+			if message == listens {
+				listening = true
+				if p.deaf.Load() {
+					copy(body, `LISTEN other`)
+				}
 			}
 		}
 		first = false

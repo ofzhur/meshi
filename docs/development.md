@@ -504,14 +504,20 @@ bridge of the server's container. So it needs Linux, a server in a container
 on the same machine, and `sudo` without a password. Without them it is
 skipped, but not where `CI` is set: there it fails.
 
+Other tests of the store let a server stop, start again, or lose its place to a
+standby. They start servers of their own (`testpostgres.StartOwn`), with the
+programs of the one that `MESHI_TEST_POSTGRES` names. So that one has to run on
+the same machine, or in a container of it on Linux, where they use `docker
+exec`. Otherwise they are skipped too, and fail where `CI` is set.
+
 With none of the variables set the suites that need a store are skipped,
 and with `-short` they are on any store. With `MESHI_TEST_STORE=envtest`,
 as `make test-envtest` sets it, they fail without `KUBEBUILDER_ASSETS`, and
 with `postgres` without `MESHI_TEST_POSTGRES`, so that a run without tests
 does not pass for a good one. The store's own tests (`internal/sqlstore`, and
 its contract on the database) need no envtest and run with `-short` too,
-except what starts a second process: the crash test, a part of the test of
-the lock, and the tests with several processes on PostgreSQL. They are for
+except what starts a second process or a server: the crash test, a part of the
+test of the lock, and those tests on PostgreSQL. They are for
 SQLite unless `MESHI_TEST_STORE` is `postgres`: `fileOptions` skips a test
 about the file then, and `postgresOptions` one about PostgreSQL otherwise. A
 value that names no store fails the suites.

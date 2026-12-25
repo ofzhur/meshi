@@ -86,7 +86,7 @@ func (*postgresDialect) mayRepeat(err error) bool {
 		return false
 	}
 	var aborted *abortedError
-	return errors.As(err, &aborted) || broke(err) || sqlState(err) == deadlockDetected || sqlState(err) == serializationFails
+	return errors.As(err, &aborted) || errors.Is(err, errReplaced) || broke(err) || sqlState(err) == deadlockDetected || sqlState(err) == serializationFails
 }
 
 // resumes is for a watch whose read has failed. It goes on with all that may
@@ -104,7 +104,12 @@ func (*postgresDialect) failure(err error) *apierrors.StatusError {
 	code := sqlState(err)
 	var connecting *pgconn.ConnectError
 	var aborted *abortedError
+	var other *otherVersionError
 	switch {
+	case errors.Is(err, errUnfinished):
+		return soon("a backup of the database is being put back")
+	case errors.As(err, &other):
+		return soon("a meshi of another version has taken over the database, and this one ends")
 	case code == diskFull:
 		return soon("the disk of the database is full")
 	case code == lockNotAvailable:
@@ -135,7 +140,7 @@ func (*postgresDialect) advise(err error) error {
 	return err
 }
 
-const adviceSchema = "the role of meshi needs a database that it owns, or a schema that it may make tables in"
+const adviceSchema = "the role of meshi needs a database that it owns, or a schema that it may make tables in, and meshi's tables there have to be its own"
 
 func postgresAdvice(err error) string {
 	switch code := sqlState(err); {

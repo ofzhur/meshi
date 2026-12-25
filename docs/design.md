@@ -2413,8 +2413,14 @@ it yet, and `--database` takes only SQLite. It has one more table, `commits`,
 with a row for each write of the last hour: when a connection breaks while a
 write ends, that row says whether it is stored. Several processes can work on
 one such database: each write takes a lock first, which gives all of them one
-order, and announces itself to the watches of the other processes. The comment
-of the package (`doc.go`) says what a second process sees, and when.
+order, and announces itself to the watches of the other processes. The row of
+`meta` also says there on which server, and in which copy of the database, the
+revisions were counted. When that changes, because a standby has taken over, a
+backup was put back or the server was started again, the revisions jump, and
+every watch gets `410` and reads its list again. And a meshi that finds that a
+newer one has updated the tables stores nothing more, and ends. The comment of
+the package (`doc.go`) says what a second process sees, and when, and what
+nobody notices.
 
 ### The files
 
@@ -2910,9 +2916,10 @@ with `-ldflags -X`.
   killed in the middle of its writes or of an update, a database of
   v0.1.0-rc.4, a backup while others write; on PostgreSQL also broken
   connections, a COMMIT without an answer, a crash of the server, several
-  first starts at once, and several processes that write and watch while one
+  first starts at once, several processes that write and watch while one
   of them is killed, stopped or cut off from the network in the middle of a
-  write.
+  write, standbys that take over without the last writes, a backup that is put
+  back beneath a running meshi, and an older and a newer meshi together.
 - The commands: each one on a stopped meshi and through the socket of a
   running one, in `internal/command`, and again with the real binary in
   `cmd/meshi`, where `database rotate-key` and `database restore` are

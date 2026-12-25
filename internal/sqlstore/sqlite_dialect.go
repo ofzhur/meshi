@@ -131,8 +131,20 @@ func (*sqliteDialect) limit(access) time.Duration { return 0 }
 // beginRead needs no word about the state it sees: SQLite has no other than
 // that of one moment.
 func (d *sqliteDialect) beginRead(ctx context.Context) (snapshot, error) {
-	return d.readers.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := d.readers.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	return sqliteRead{tx}, err
 }
+
+// sqliteRead is a read transaction.
+type sqliteRead struct{ *sql.Tx }
+
+func (tx sqliteRead) at(ctx context.Context) (moment, error) {
+	rev, err := revision(ctx, tx)
+	return moment{rev: rev}, err
+}
+
+// together is always true: there is one file.
+func (*sqliteDialect) together() error { return nil }
 
 func (d *sqliteDialect) beginWrite(ctx context.Context) (transaction, error) {
 	tx, err := d.writer.BeginTx(ctx, nil)

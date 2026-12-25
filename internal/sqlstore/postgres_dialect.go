@@ -21,6 +21,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/ofzhur/meshi/internal/version"
 )
 
 // postgresDialect is a database on a PostgreSQL server.
@@ -31,14 +33,23 @@ import (
 type postgresDialect struct {
 	log logr.Logger
 	at  Postgres
-	// changes wakes the watches of this process.
+	// changes wakes the watches of this process, and end has the process end.
 	changes *hub
-	// lockWait and listening are the metrics.
-	lockWait  prometheus.Histogram
-	listening prometheus.Gauge
+	end     func(why error)
+	// steps make the tables of this meshi, objects is its version of the
+	// objects, and release its name.
+	steps   []postgresMigration
+	objects int
+	release string
+	// lockWait, listening and historyChanges are the metrics.
+	lockWait       prometheus.Histogram
+	listening      prometheus.Gauge
+	historyChanges prometheus.Counter
 
 	config          *pgx.ConnConfig
 	writer, readers *sql.DB
+	servers         servers
+	seen            histories
 
 	// ends are the ends of the writes that are being found out (postgresEnd).
 	// Their context is ending, until close calls giveUp.
@@ -49,8 +60,9 @@ type postgresDialect struct {
 
 var _ dialect = (*postgresDialect)(nil)
 
-func newPostgresDialect(at Postgres, log logr.Logger, changes *hub) *postgresDialect {
-	d := &postgresDialect{log: log, at: at, changes: changes,
+func newPostgresDialect(at Postgres, log logr.Logger, changes *hub, end func(why error)) *postgresDialect {
+	d := &postgresDialect{log: log, at: at, changes: changes, end: end,
+		steps: postgresMigrations, objects: objectVersion, release: version.Version,
 		lockWait: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Name:    "meshi_database_lock_wait_seconds",
 			Help:    "How long writes waited for those before them, of this and of other processes, before they had the lock of the writes. Those that gave up count too.",
@@ -59,6 +71,10 @@ func newPostgresDialect(at Postgres, log logr.Logger, changes *hub) *postgresDia
 		listening: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "meshi_database_listening",
 			Help: "1 while the database tells this process of the writes of other processes, 0 while the process has to look for them every few seconds.",
+		}),
+		historyChanges: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "meshi_database_history_changes_total",
+			Help: "How often the database went on with a new history since this process started: its server was started again or replaced by another one, or the database was put back from a backup. All lists are read again then.",
 		}),
 	}
 	d.ending, d.giveUp = context.WithCancel(context.Background())
@@ -69,15 +85,11 @@ func (d *postgresDialect) open(ctx context.Context) (writer, readers querier, er
 	if d.config, err = d.at.config(); err != nil {
 		return nil, nil, fmt.Errorf("opening the database %s: %w", d.at, err)
 	}
-	d.writer, d.readers = d.pool(1), d.pool(postgresReaders)
+	d.writer, d.readers = d.pool(1, usedToWrite), d.pool(postgresReaders, usedToRead)
 	if err := d.check(ctx); err != nil {
 		return nil, nil, fmt.Errorf("opening the database %s: %w", d.at, err)
 	}
 	return postgresPool{d.writer}, postgresPool{d.readers}, nil
-}
-
-func (d *postgresDialect) update(ctx context.Context) error {
-	return d.catchUp(ctx, postgresMigrations, objectVersion)
 }
 
 // background hears of the writes of other processes. What writes have
@@ -116,7 +128,7 @@ func (d *postgresDialect) sizes() map[string]int64 {
 }
 
 func (d *postgresDialect) metrics() []prometheus.Collector {
-	return []prometheus.Collector{d.lockWait, d.listening}
+	return []prometheus.Collector{d.lockWait, d.listening, d.historyChanges}
 }
 
 func (*postgresDialect) limit(a access) time.Duration {
@@ -158,21 +170,60 @@ func milliseconds(d time.Duration) string {
 }
 
 // beginRead reads the row of meta first. That makes the moment whose state
-// the transaction sees. And all transactions, migrations too, begin with that
-// table, so none waits for another that waits for it.
+// the transaction sees: the lock before it takes none. And all transactions,
+// migrations too, begin with that table, so none waits for another that waits
+// for it.
 func (d *postgresDialect) beginRead(ctx context.Context) (snapshot, error) {
-	tx, _, err := d.begin(ctx, d.readers, `BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; `+abandonedSettings+
-		`SET LOCAL statement_timeout = `+milliseconds(readLimit)+`; SELECT rev FROM meta WHERE id = 1`)
+	before := d.seen.now()
+	tx, results, err := d.begin(ctx, d.readers, `BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; `+abandonedSettings+
+		`SET LOCAL statement_timeout = `+milliseconds(readLimit)+`; `+readMeta(before.last))
 	if err != nil {
+		return nil, d.unread(ctx, err)
+	}
+	m, err := d.meets(before, results, func(statement string) ([]*pgconn.Result, error) { return tx.send(ctx, statement) })
+	if err != nil {
+		_ = tx.Rollback()
 		return nil, err
 	}
-	return tx, nil
+	return postgresRead{tx, m.moment}, nil
 }
 
-// beginWrite takes the lock. READ COMMITTED lets the write see what the one
-// before it has stored, for which it may have waited; with REPEATABLE READ it
-// would fail.
+// postgresRead is a read transaction.
+type postgresRead struct {
+	*postgresTx
+	moment moment
+}
+
+func (tx postgresRead) at(context.Context) (moment, error) { return tx.moment, nil }
+
+// historyTries is how many new histories one write may begin. It needs one. If
+// it needs more, its connections lead to one server after the other.
+const historyTries = 3
+
+// beginWrite takes the lock. When the database needs a new history, that is
+// stored first, by itself, and then the write begins again.
 func (d *postgresDialect) beginWrite(ctx context.Context) (transaction, error) {
+	for range historyTries {
+		before := d.seen.now()
+		tx, err := d.lock(ctx, before)
+		if err != nil {
+			return nil, err
+		}
+		if tx.meta.why == "" {
+			return tx, nil
+		}
+		if err := tx.beginHistory(ctx, before); err != nil {
+			return nil, err
+		}
+	}
+	return nil, errReplaced
+}
+
+// lock begins a transaction and takes the lock of the writes. READ COMMITTED
+// lets the write see what the one before it has stored, for which it may have
+// waited; with REPEATABLE READ it would fail. before is what this process has
+// seen until now.
+func (d *postgresDialect) lock(ctx context.Context, before sight) (*postgresWrite, error) {
 	// The server ends what this process cannot end any more.
 	statement, whole := "0", "0"
 	if end, ok := ctx.Deadline(); ok {
@@ -186,24 +237,23 @@ func (d *postgresDialect) beginWrite(ctx context.Context) (transaction, error) {
 		// With off, a crash of the server could lose a write that was answered.
 		// Whether a write waits for a standby is up to who runs the server.
 		`SELECT set_config('synchronous_commit', 'local', true) WHERE current_setting('synchronous_commit') = 'off'; `+
-		`SELECT m.rev, (extract(epoch FROM clock_timestamp()) * 1000000)::bigint FROM (SELECT rev FROM meta WHERE id = 1 FOR UPDATE) m`)
+		lockMeta(before.last))
 	if inVain := sqlState(err) == lockNotAvailable; err == nil || inVain || ctx.Err() != nil {
 		d.lockWait.Observe(time.Since(asked).Seconds())
 		if inVain {
-			d.endAbandoned(context.WithoutCancel(ctx))
+			sessions := d.endAbandoned(context.WithoutCancel(ctx), `usename = current_user AND backend_xid IS NOT NULL`)
+			d.log.Info("a write waited in vain for the one before it to end; these sessions are in a write", "waited", lockTimeout.String(), "sessions", sessions)
 		}
 	}
 	if err != nil {
-		return nil, err
+		return nil, d.unread(ctx, err)
 	}
-	out := &postgresWrite{postgresTx: tx, d: d}
-	var micros int64
-	if err := scanRow(results, &out.rev, &micros); err != nil {
+	m, err := d.meets(before, results, func(statement string) ([]*pgconn.Result, error) { return tx.send(ctx, statement) })
+	if err != nil {
 		_ = tx.Rollback()
 		return nil, err
 	}
-	out.began, out.at = out.rev, time.UnixMicro(micros)
-	return out, nil
+	return &postgresWrite{postgresTx: tx, d: d, meta: m, rev: m.rev}, nil
 }
 
 // scanRow reads the one row of the last of results, as text.
@@ -218,6 +268,8 @@ func scanRow(results []*pgconn.Result, into ...any) error {
 			*to = string(v)
 		case *int64:
 			*to, err = strconv.ParseInt(string(v), 10, 64)
+		case *int:
+			*to, err = strconv.Atoi(string(v))
 		}
 		if err != nil {
 			return err
@@ -226,8 +278,8 @@ func scanRow(results []*pgconn.Result, into ...any) error {
 	return nil
 }
 
-// endAbandoned names the transactions that may hold the lock of the writes, in
-// the log, and ends those of meshi that no setting ends (abandonedSettings).
+// endAbandoned names the sessions for which which is true, and ends the
+// transactions of meshi among them that no setting ends (abandonedSettings).
 //
 // That is where the server has waited for its client for a while in the middle
 // of a message: to read the rest of it, or to hand over an answer. The time
@@ -235,34 +287,34 @@ func scanRow(results []*pgconn.Result, into ...any) error {
 // process still answers the keepalives. Nothing of such a transaction is
 // stored, and when its process goes on after all, the write begins again
 // (mayRepeat). A COMMIT that waits for a standby waits for no client.
-func (d *postgresDialect) endAbandoned(ctx context.Context) {
+func (d *postgresDialect) endAbandoned(ctx context.Context, which string) (sessions []string) {
 	ctx, cancel := context.WithTimeout(ctx, pingTimeout)
 	defer cancel()
-	rows, err := d.readers.QueryContext(ctx, `SELECT pid, application_name, state, coalesce(wait_event, ''), xact_start::text,
+	// What a session of another role does, the server does not say.
+	rows, err := d.readers.QueryContext(ctx, `SELECT pid, application_name, usename, coalesce(state, ''), coalesce(wait_event, ''), coalesce(xact_start::text, 'a time that is not shown'),
 			CASE WHEN state = 'active' AND wait_event IN ('ClientRead', 'ClientWrite') AND clock_timestamp() - state_change > `+milliseconds(idleTimeout)+` * interval '1 ms'
-					AND split_part(application_name, ' ', 1) = '`+applicationName+`'
+					AND split_part(application_name, ' ', 1) = '`+applicationName+`' AND usename = current_user
 				THEN pg_terminate_backend(pid) ELSE false END
 		FROM pg_stat_activity
-		WHERE datname = current_database() AND usename = current_user AND backend_xid IS NOT NULL ORDER BY xact_start`)
+		WHERE datname = current_database() AND pid <> pg_backend_pid() AND `+which+` ORDER BY xact_start`)
 	if err != nil {
-		return // the request that waited in vain has its error
+		return nil // who waited in vain has his error
 	}
 	defer func() { _ = rows.Close() }()
-	var sessions []string
 	for rows.Next() {
 		var pid int
-		var program, state, waits, since string
+		var program, role, state, waits, since string
 		var ended bool
-		if err := rows.Scan(&pid, &program, &state, &waits, &since, &ended); err != nil {
-			return
+		if err := rows.Scan(&pid, &program, &role, &state, &waits, &since, &ended); err != nil {
+			return sessions
 		}
-		session := strings.TrimSpace(fmt.Sprintf("%d (%s) since %s: %s %s", pid, program, since, state, waits))
+		session := strings.TrimSpace(strings.TrimRight(fmt.Sprintf("%d (%s, role %s) since %s: %s %s", pid, program, role, since, state, waits), ": "))
 		if ended {
 			session += ", whose client did not go on: ended"
 		}
 		sessions = append(sessions, session)
 	}
-	d.log.Info("a write waited in vain for the one before it to end; these sessions are in a write", "waited", lockTimeout.String(), "sessions", sessions)
+	return sessions
 }
 
 // postgresTx is a transaction. It has its connection for itself, and gives

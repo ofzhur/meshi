@@ -11,6 +11,9 @@
 // internal/sqlstore: two set synchronous_standby_names for a while, and one
 // lets the server crash, if MESHI_TEST_POSTGRES_ALONE allows it.
 //
+// A test that stops a server, or needs a standby that takes over, starts
+// servers of its own (StartOwn).
+//
 // Only tests import this package. It does not import the driver, which only
 // internal/sqlstore does: a test of anything else has no use for it.
 package testpostgres

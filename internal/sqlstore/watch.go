@@ -197,6 +197,8 @@ type feed struct {
 	// since is the revision up to which the watcher has seen everything.
 	// 0 is a watcher that has seen nothing: it gets every object first.
 	since int64
+	// history is the one that since is a revision of, once shown is there.
+	history string
 	// shown are the objects the watcher has, by namespace and name. It is
 	// kept only with a selector, where an object that no longer matches
 	// must be deleted for the watcher; nil until the first read has
@@ -222,20 +224,20 @@ func (f *feed) next(ctx context.Context) ([]event, error) {
 		defer cancel()
 	}
 	var out []event
-	err := f.store.read(ctx, func(tx querier) error {
-		rev, err := revision(ctx, tx)
+	err := f.store.read(ctx, func(tx snapshot) error {
+		at, err := tx.at(ctx)
 		if err != nil {
 			return err
 		}
 		if f.since == 0 {
 			out, err = f.everything(ctx, tx)
 		} else {
-			out, err = f.changes(ctx, tx, rev)
+			out, err = f.changes(ctx, tx, at)
 		}
 		if err != nil {
 			return err
 		}
-		f.since = rev
+		f.since, f.history = at.rev, at.history
 		return nil
 	})
 	return out, err
@@ -256,24 +258,25 @@ func (f *feed) everything(ctx context.Context, tx querier) ([]event, error) {
 	return out, nil
 }
 
-// changes are the events between f.since and rev.
-func (f *feed) changes(ctx context.Context, tx querier, rev int64) ([]event, error) {
+// changes are the events between f.since and at.
+func (f *feed) changes(ctx context.Context, tx querier, at moment) ([]event, error) {
 	forgotten, err := compacted(ctx, tx, f.kind)
 	if err != nil {
 		return nil, err
 	}
+	forgotten = max(forgotten, at.began)
+	first, shown := f.shown == nil, f.shown
 	// A revision that the database has not reached is of another history,
 	// for example from before a backup was put back.
-	if f.since < forgotten || f.since > rev {
-		return nil, apierrors.NewResourceExpired(fmt.Sprintf("too old resource version: %d (%d)", f.since, max(forgotten, rev)))
+	if f.since < forgotten || f.since > at.rev || !first && f.history != at.history {
+		return nil, apierrors.NewResourceExpired(fmt.Sprintf("too old resource version: %d (%d)", f.since, max(forgotten, at.rev)))
 	}
-	first, shown := f.shown == nil, f.shown
 	if first {
 		if shown, err = f.resume(ctx, tx); err != nil {
 			return nil, err
 		}
 	}
-	if f.since == rev {
+	if f.since == at.rev {
 		f.shown = shown
 		return nil, nil
 	}

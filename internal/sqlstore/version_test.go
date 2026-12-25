@@ -397,12 +397,12 @@ func TestOpenNewerDatabase(t *testing.T) {
 	must(t, newClient(t, s).Create(t.Context(), newHost("robot-main-1")))
 	closeTest(t, s)
 	changeUnopened(t, opts, `UPDATE meta SET object_version = object_version + 1`)
-	name, state := "meshi.db", func() string { return rawFiles(t, opts.File) }
+	says, state := []string{"meshi.db", "a newer meshi wrote it", "Start that version or a later one"}, func() string { return rawFiles(t, opts.File) }
 	if onPostgres() {
-		name, state = opts.Postgres.Database, func() string { return schemaOf(t, opts) }
+		says, state = []string{opts.Postgres.Database, "a newer meshi", "has taken it over", "update this one"}, func() string { return schemaOf(t, opts) }
 	}
 	before := state()
-	wantText(t, refused(t, opts), "opening the database ", name, "a newer meshi wrote it", "Start that version or a later one")
+	wantText(t, refused(t, opts), append(says, "opening the database ")...)
 	if state() != before {
 		t.Error("the refused database has changed")
 	}

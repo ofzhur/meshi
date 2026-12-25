@@ -50,6 +50,10 @@ type dialect interface {
 	// limit is how long a request may take, or 0 for as long as its client
 	// waits.
 	limit(a access) time.Duration
+	// together fails while the connections of this process do not lead to one
+	// and the same server. It asks nobody: after a read that has succeeded it
+	// says whether the process is ready.
+	together() error
 
 	// beginRead begins a read transaction.
 	beginRead(ctx context.Context) (snapshot, error)
@@ -86,7 +90,25 @@ type dialect interface {
 // would miss changes without a word.
 type snapshot interface {
 	querier
+	// at is the moment.
+	at(ctx context.Context) (moment, error)
 	Rollback() error
+}
+
+// moment is where a snapshot is in the life of the database. Without a server,
+// a database has one history: whoever puts another file in its place has ended
+// meshi first, and nobody is left who knows the one before.
+type moment struct {
+	// rev is the newest revision.
+	rev int64
+	// history names what the revisions count in. The same revision in another
+	// one says nothing.
+	history string
+	// began is the revision with which the history began. What was before it, no
+	// watch can go on from.
+	began int64
+	// lostAt is Store.LostAt.
+	lostAt time.Time
 }
 
 // transaction is a write transaction. They run one after the other over the
