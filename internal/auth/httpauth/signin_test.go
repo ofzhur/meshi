@@ -33,6 +33,7 @@ import (
 	"github.com/ofzhur/meshi/internal/auth/session"
 	"github.com/ofzhur/meshi/internal/auth/session/ulid"
 	"github.com/ofzhur/meshi/internal/auth/token"
+	"github.com/ofzhur/meshi/internal/inprocess"
 )
 
 func ptr[T any](v T) *T { return &v }
@@ -1329,6 +1330,22 @@ func TestLocalMFA(t *testing.T) {
 	}
 	if got := decode[Session](t, b.get("/api/v1/session")); !got.Principal.MFA {
 		t.Errorf("principal %+v", got.Principal)
+	}
+}
+
+// TestStoreFailures: what the store failed is a 503 with a general text,
+// which says so when a change may be stored all the same.
+func TestStoreFailures(t *testing.T) {
+	h := newHarness(t, options{publicURL: publicHTTPS})
+	for want, err := range map[string]error{
+		inprocess.UnavailableMessage: inprocess.Failure(http.StatusServiceUnavailable, "the disk is full"),
+		inprocess.UnknownMessage:     inprocess.Unknown("no answer to the COMMIT"),
+	} {
+		rr := httptest.NewRecorder()
+		h.svc.writeError(rr, httptest.NewRequest(http.MethodPost, "/api/v1/users", nil), fmt.Errorf("making the user: %w", err))
+		if e := expectError(t, rr, http.StatusServiceUnavailable, codeUnavailable); !strings.HasPrefix(e.Error.Message, want) {
+			t.Errorf("%v: the message is %q", err, e.Error.Message)
+		}
 	}
 }
 

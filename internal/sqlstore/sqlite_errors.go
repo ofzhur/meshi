@@ -80,6 +80,9 @@ func adviceForCode(code int) string {
 	return ""
 }
 
+// mayRepeat is never true: there is no connection that could break.
+func (*sqliteDialect) mayRepeat(error) bool { return false }
+
 // failure knows the result codes of SQLite.
 func (*sqliteDialect) failure(err error) *apierrors.StatusError {
 	var e *sqlite.Error

@@ -147,7 +147,8 @@ func replaceKeyFile(file string, lines keyLines) error {
 // first key, and returns how many there were.
 func (s *Store) Reseal(ctx context.Context) (int, error) {
 	n := 0
-	err := s.write(ctx, false, func(tx *writeTx) error {
+	err := s.writeWhole(ctx, false, func(tx *writeTx) error {
+		n = 0 // also when it begins again
 		for _, k := range s.kinds.sorted() {
 			if !k.sealed {
 				continue

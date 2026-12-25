@@ -62,9 +62,11 @@ A release needs a released ump ([releasing](#releasing)).
 | Target | What it does |
 |---|---|
 | `make build` | `bin/meshi`, with whatever `ui/dist` holds (run `make ui-deps ui-build` first for a binary with the UI) |
-| `make test` | the Go tests with the race detector, those that need a store on both: `make test-envtest`, then `make test-sqlite`; with `PART=2/5` each runs [the second of five parts](#the-parts-of-the-go-tests) |
+| `make test` | the Go tests with the race detector, those that need a store on each: `make test-envtest`, then `make test-sqlite`, and `make test-postgres` if `MESHI_TEST_POSTGRES` is set; with `PART=2/5` each runs [the second of five parts](#the-parts-of-the-go-tests) |
 | `make test-envtest` | all Go tests, with envtest as the store (downloads envtest first) |
 | `make test-sqlite` | the Go tests that need a store, with SQLite as the store; needs no envtest |
+| `make test-postgres` | the same with PostgreSQL as the store, on [the server](#three-stores) that `MESHI_TEST_POSTGRES` names |
+| `make test-postgres-store` | of those only the tests of the store itself, with one more that lets the server crash |
 | `make test-short` | the Go unit tests only |
 | `make envtest` | download `kube-apiserver` and `etcd` for envtest into `bin/k8s/<version>` |
 | `make fmt`, `make vet` | `gofmt -w`, `go vet ./...` |
@@ -362,11 +364,11 @@ $ cd ui && npm run dev
   `oidctest` and `githubtest`, the rules of access).
 - **Integration tests** (`make test`): the controllers, the API, the
   sign-in and the secrets on a real store, with the fake Hetzner APIs.
-  They run on [two stores](#two-stores).
-- **The store** (`internal/sqlstore`): a contract test on both stores
+  They run on [each store](#three-stores).
+- **The store** (`internal/sqlstore`): a contract test on each store
   (`internal/sqlstore/contract`), and beside it what only the database
   has. `go test ./internal/sqlstore -run '^$' -bench .` measures a
-  status patch and a list of 1,000 hosts.
+  status patch and lists of 1,000 and 2,000 hosts.
 - **Sign-in end to end in Go** (`internal/authtest`, part of `make
   test`): meshi's manager as the binary builds it, on one store,
   with several installations side by side and up to three replicas
@@ -445,17 +447,19 @@ $ cd ui && npm run dev
 Both use the commands of [the installation](install.md#without-kubernetes),
 and remove the containers, volumes and images that they make.
 
-### Two stores
+### Three stores
 
 meshi keeps its objects in Kubernetes, or with `--database` in [a store
-in SQLite](design.md#the-store-in-sqlite). The tests that need a store
-run on both. `MESHI_TEST_STORE` selects it; only the tests read that
+in SQLite](design.md#the-store-in-sqlite). That store has a side for
+PostgreSQL too, which only the tests select so far. The tests that need a
+store run on each. `MESHI_TEST_STORE` selects it; only the tests read that
 variable:
 
 | `MESHI_TEST_STORE` | The store | Needs |
 |---|---|---|
 | `envtest`, or not set | a real kube-apiserver and etcd | `KUBEBUILDER_ASSETS`, which the `make` targets set to `bin/k8s/<version>` |
 | `sqlite` | a new database for each environment | nothing |
+| `postgres` | the same on a PostgreSQL server | `MESHI_TEST_POSTGRES`, the URL of the server with a superuser |
 
 To run one test yourself:
 
@@ -465,14 +469,32 @@ $ make envtest
 $ KUBEBUILDER_ASSETS=$PWD/bin/k8s/1.34.1 go test ./internal/controller/ -run TestRobotAccountSync -v
 ```
 
-With neither variable set the suites that need a store are skipped, and
-with `-short` they are on either store. With `MESHI_TEST_STORE=envtest`,
-as `make test-envtest` sets it, they fail without `KUBEBUILDER_ASSETS`,
-so that a run without tests does not pass for a good one. The store's own
-tests (`internal/sqlstore`, and its contract on SQLite) need no envtest
-and run with `-short` too, except what starts a second process: the crash
-test, and a part of the test of the lock. A value that names no store
-fails the suites.
+The server for `postgres` can be any one of version 15 or newer, such as
+
+```console
+$ docker run --rm -d -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=meshi-test postgres:19
+$ export MESHI_TEST_POSTGRES=postgres://postgres:meshi-test@127.0.0.1:5432/postgres
+$ MESHI_TEST_STORE=postgres go test ./internal/sqlstore/...
+```
+
+Each environment makes a database and a role with a random name
+(`meshi_test_...`) and drops them at its end (`internal/testpostgres`). Two
+tests of the store also set `synchronous_standby_names` for some seconds, and
+another one lets the server crash, so do not take a server that others use.
+The crash ends every connection to the server, those of other tests too. So
+that test runs only with `MESHI_TEST_POSTGRES_ALONE=true`, which `make
+test-postgres-store` sets.
+
+With none of the variables set the suites that need a store are skipped,
+and with `-short` they are on any store. With `MESHI_TEST_STORE=envtest`,
+as `make test-envtest` sets it, they fail without `KUBEBUILDER_ASSETS`, and
+with `postgres` without `MESHI_TEST_POSTGRES`, so that a run without tests
+does not pass for a good one. The store's own tests (`internal/sqlstore`, and
+its contract on the database) need no envtest and run with `-short` too,
+except what starts a second process: the crash test, and a part of the test
+of the lock. They are for SQLite unless `MESHI_TEST_STORE` is `postgres`:
+`fileOptions` skips a test about the file then, and `postgresOptions` one
+about PostgreSQL otherwise. A value that names no store fails the suites.
 
 The suites write the database's errors to standard error, with their
 causes, which the answers to requests leave out.
@@ -491,9 +513,9 @@ that walks them again.
 
 A test that needs a store starts a `testenv.Environment`
 (`internal/testenv`), not envtest itself. What differs between the
-stores is there too: `CreateNamespace` (SQLite has none to create),
+stores is there too: `CreateNamespace` (a database has none to create),
 `Unreachable` and `Forbidden` (clients whose requests fail), and
-`KubernetesOnly`, which skips a test about Kubernetes itself on SQLite,
+`KubernetesOnly`, which skips a test about Kubernetes itself on a database,
 with the reason. Use it only where the database has nothing to test:
 installing CRDs while meshi runs is the one case today.
 
@@ -584,6 +606,8 @@ by side:
 | Check | gofmt, `go vet`, the generated files (`make generate` must change nothing: run it after you change the types or their markers, and commit what it writes), `TestChartValueSets`, which needs helm, the UI (`npm ci`, lint, type-check, tests, build), `make build`, and the chart with Helm 4 (`make chart-check`, the chart's README up to date, `make release-manifests` validated with kubeconform) |
 | Go tests (envtest) | `make test-envtest`: all Go tests, with Helm 4 for `TestChartValueSets`; in five parts, "Go test part 1 of 5 (envtest)" and so on |
 | Go tests (sqlite) | `make test-sqlite`: those that need a store, on SQLite; in five parts as well |
+| Go tests (postgres) | `make test-postgres`: the same on PostgreSQL 19, the newest version that the store is for; in seven parts |
+| Go tests of the store (PostgreSQL 15) | `make test-postgres-store` on the oldest version |
 | Packages | the deb and rpm packages, built, and tested on Debian 13 with the service |
 
 In Check each group of checks runs even when an earlier one failed, so
@@ -637,22 +661,24 @@ after a dependency update for example, keeps CI fast.
 
 Every job has a timeout (5 to 45 minutes), so that a job that hangs does
 not run for GitHub's default of six hours. Actions are pinned to commit
-SHAs. The workflows' token may only read the repository (`permissions:
-contents: read`; the release jobs that publish may also write packages
-and releases), and checkouts do not keep it (`persist-credentials:
-false`), so a later step cannot push with it.
+SHAs, and the images of PostgreSQL to digests. Dependabot does not update
+those: take new ones when you change the versions. The workflows' token may
+only read the repository (`permissions: contents: read`; the release jobs
+that publish may also write packages and releases), and checkouts do not
+keep it (`persist-credentials: false`), so a later step cannot push with it.
 
 ### The parts of the Go tests
 
-Each store's tests run in five jobs side by side. "Go tests (envtest)" and
-"Go tests (sqlite)" test nothing themselves: each is green only when all
-five parts of its store are. To run a part that failed on your machine:
+Each store's tests run in jobs side by side, five of them, and seven for
+PostgreSQL. "Go tests (envtest)", "Go tests (sqlite)" and "Go tests
+(postgres)" test nothing themselves: each is green only when all parts of
+its store are. To run a part that failed on your machine:
 
 ```console
 $ make test-sqlite PART=2/5
 ```
 
-One test alone runs as [on any store](#two-stores).
+One test alone runs as [on any store](#three-stores).
 
 No list says which test is in which part. Each part goes through all
 packages and takes their tests by turns, in the order in which `go test
@@ -664,10 +690,10 @@ before it. The script asks each package's test program for its list with
 else than names, or nothing: a `TestMain` prints nothing to the standard
 output and always calls `m.Run`.
 
-When a part takes more than ten minutes, add 5 to both lists `part:` in
-`ci.yml`; how many parts there are follows from the list. `go test` ends a
-package after `TEST_TIMEOUT` (`Makefile`) and says which test hangs, and
-the jobs may take longer than that.
+When a part takes more than ten minutes, add the next number to the list
+`part:` of its store in `ci.yml`; how many parts there are follows from the
+list. `go test` ends a package after `TEST_TIMEOUT` (`Makefile`) and says
+which test hangs, and the jobs may take longer than that.
 
 ## Releasing
 

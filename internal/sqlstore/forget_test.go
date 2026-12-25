@@ -69,7 +69,7 @@ func idOf(t *testing.T, text string) string {
 // the database has a new key. A copy from before is kept, which the key
 // opens when it turns up.
 func TestForgetKey(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	key, id := lostKey(t, opts)
 	wantText(t, refused(t, opts), "is missing", "meshi help database forget-key")
 
@@ -142,7 +142,7 @@ func TestForgetKey(t *testing.T) {
 // TestForgetOneKey: when the file has another key of the database, only
 // what the lost one has sealed goes, and the file stays as it is.
 func TestForgetOneKey(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	fill(t, opts, "robot-main-1")
 	old := idOf(t, readText(t, opts.KeyFile))
 	s := openTest(t, opts)
@@ -257,7 +257,7 @@ func TestForgetKeyRefused(t *testing.T) {
 		}, []string{"a newer meshi wrote it"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			opts := testOptions(t)
+			opts := fileOptions(t)
 			key, id := lostKey(t, opts)
 			c.do(t, &opts, key)
 			before, files := readText(t, opts.File), filesIn(t, opts.File)
@@ -288,7 +288,7 @@ func TestForgetKeyRefused(t *testing.T) {
 // The other one is not lost with it, and once the line does not count any
 // more, only what its key has sealed goes.
 func TestForgetDamagedLine(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	fill(t, opts, "robot-main-1")
 	old := idOf(t, readText(t, opts.KeyFile))
 	s := openTest(t, opts)
@@ -329,7 +329,7 @@ func TestForgetDamagedLine(t *testing.T) {
 // else. What is no file, and what is too large for a key file, is not
 // looked into.
 func TestLostUnread(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	dir := filepath.Dir(opts.File)
 	keys := filepath.Join(dir, "meshi.keys")
 	must(t, os.Mkdir(keys, 0o700))
@@ -379,7 +379,7 @@ func TestLostKeyAdvice(t *testing.T) {
 		}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			opts := testOptions(t)
+			opts := fileOptions(t)
 			lostKey(t, opts)
 			c.do(t, opts)
 			if got := refused(t, opts); strings.HasSuffix(got, "see 'meshi help database forget-key'") != c.want {
@@ -387,7 +387,7 @@ func TestLostKeyAdvice(t *testing.T) {
 			}
 		})
 	}
-	opts := testOptions(t) // which holds no secret
+	opts := fileOptions(t) // which holds no secret
 	must(t, os.WriteFile(opts.KeyFile, []byte("no key"), 0o600))
 	if got := refused(t, opts); strings.Contains(got, "forget-key") || !strings.Contains(got, "not a key in base64") {
 		t.Errorf("without a secret, the start says %s", got)
@@ -396,7 +396,7 @@ func TestLostKeyAdvice(t *testing.T) {
 
 // TestForgetKeyInUse: a database that is open stays as it is.
 func TestForgetKeyInUse(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	fill(t, opts, "robot-main-1")
 	s := openTest(t, opts)
 	must(t, os.Remove(opts.KeyFile))
@@ -414,7 +414,7 @@ func TestForgetKeyInUse(t *testing.T) {
 
 // TestForgetNothing: a database without a Secret has lost none.
 func TestForgetNothing(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	s := openTest(t, opts)
 	must(t, newClient(t, s).Create(t.Context(), newHost("robot-main-1")))
 	closeTest(t, s)
@@ -447,7 +447,7 @@ func TestForgetNothing(t *testing.T) {
 // TestForgetKeyFails: when one of the changes fails, none of them stays,
 // and no copy either. So it is when the database does not open for it.
 func TestForgetKeyFails(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	key, _ := lostKey(t, opts)
 	f := openFile(t, opts.File)
 	_, err := f.ForgetKey(t.Context(), opts, time.Now(), failing()...)
@@ -471,7 +471,7 @@ func failing() []Amendment {
 // first, which stays when the rest fails. So the copy from before stays too,
 // and nobody says that nothing has changed.
 func TestForgetKeyOlder(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	key, _ := lostKey(t, opts)
 	const older = 0
 	changeClosed(t, opts.File, `UPDATE meta SET object_version = ?`, older)
@@ -520,7 +520,7 @@ func TestForgetKeyUnsure(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("this process may read everything")
 	}
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	key, _ := lostKey(t, opts)
 	at := time.Date(2026, 12, 24, 9, 30, 0, 0, time.UTC)
 	_, err := openFile(t, opts.File).ForgetKey(t.Context(), opts, at, Amendment{Kind: kindHosts, Change: func(*unstructured.Unstructured) error {
@@ -537,7 +537,7 @@ func TestForgetKeyUnsure(t *testing.T) {
 // TestForgetKeyInterrupted: once the first change is made, it goes on to the
 // end.
 func TestForgetKeyInterrupted(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	lostKey(t, opts)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -557,7 +557,7 @@ func TestForgetKeyInterrupted(t *testing.T) {
 // TestForgetKeyLeavesOne: the change is refused as a whole when the
 // database needs another lost key after it: it would not open.
 func TestForgetKeyLeavesOne(t *testing.T) {
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	fill(t, opts, "robot-main-1")
 	old := idOf(t, readText(t, opts.KeyFile))
 	s := openTest(t, opts)
@@ -631,7 +631,7 @@ func TestForgetKeyKilled(t *testing.T) {
 	if testing.Short() {
 		t.Skip("starts processes")
 	}
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	key, _ := lostKey(t, opts)
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestForgetChild$", "-test.count=1", "-test.timeout=2m")
 	cmd.Env = append(os.Environ(), killedFile+"="+opts.File)
@@ -679,7 +679,7 @@ func TestForgetKeyNoFile(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root may write everywhere")
 	}
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	dir := filepath.Join(filepath.Dir(opts.File), "keys")
 	must(t, os.Mkdir(dir, 0o700))
 	opts.KeyFile = filepath.Join(dir, "meshi.key")

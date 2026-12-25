@@ -23,7 +23,7 @@ import (
 func TestPrivateFiles(t *testing.T) {
 	old := unix.Umask(0)
 	defer unix.Umask(old)
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	check := func(when string) {
 		t.Helper()
 		files, err := os.ReadDir(filepath.Dir(opts.File))
@@ -68,7 +68,7 @@ func TestReadOnlyFiles(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("this user may write every file")
 	}
-	opts := testOptions(t)
+	opts := fileOptions(t)
 	s := openTest(t, opts)
 	must(t, newClient(t, s).Create(t.Context(), newSecret("x", planted)))
 	closeTest(t, s)

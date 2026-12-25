@@ -78,7 +78,7 @@ func testSecrets(h *harness) {
 	created(h, frozen)
 	frozen.Data["k"] = []byte("w")
 	h.wantFields("a change of an immutable secret", h.c.Update(h.ctx, frozen), "data")
-	if h.sqlite() {
+	if h.database() {
 		// An API server takes it. meshi sends none, and the errors of the
 		// library that applies it quote the secret.
 		err := h.c.Patch(h.ctx, get(h, s), client.RawPatch(types.StrategicMergePatchType, []byte(`{"metadata":{"labels":{"a":"b"}}}`)))
@@ -254,7 +254,7 @@ func testDiscovery(h *harness) {
 func testUnknownKinds(h *harness) {
 	paths := []string{"/apis/none.example.com", "/apis/none.example.com/v1", "/apis/none.example.com/v1/namespaces/x/things", "/api/v1/namespaces/" + h.ns + "/things",
 		"/apis/" + v1alpha1.GroupVersion.Group + "/v9/namespaces/" + h.ns + "/meshihosts"}
-	if h.sqlite() {
+	if h.database() {
 		// Kubernetes has these, the database only what meshi keeps.
 		paths = append(paths, "/api/v1/namespaces/"+h.ns, "/api/v1/namespaces/"+h.ns+"/configmaps/x", "/apis/apps/v1/namespaces/x/deployments", "/version", "/", "/healthz/x")
 	}
@@ -266,7 +266,7 @@ func testUnknownKinds(h *harness) {
 	if r := h.raw(http.MethodDelete, h.hostsPath()+"/robot-main-1/status", "", ""); r.code != http.StatusMethodNotAllowed {
 		h.Errorf("a verb that is not there: %d %s", r.code, r.body)
 	}
-	if h.sqlite() {
+	if h.database() {
 		err := h.c.Create(h.ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: h.ns, Name: "x"}})
 		h.wantError("a ConfigMap", err, meta.IsNoMatchError)
 	}

@@ -930,6 +930,9 @@ func startDevserver(t *testing.T, flags ...string) *devserver {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if selected == testenv.Postgres {
+		t.Skip("the dev server runs on SQLite and on Kubernetes only")
+	}
 	on := storeSQLite
 	if selected == testenv.Kubernetes {
 		on = storeKubernetes

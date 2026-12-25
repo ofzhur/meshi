@@ -13,7 +13,8 @@ import (
 )
 
 // dialect is the database of one Store: what the Store cannot say in
-// statements that every database takes. sqliteDialect is the only one.
+// statements that every database takes. sqliteDialect and postgresDialect
+// are the two.
 //
 // The placeholders in the Store's statements are question marks. What a
 // dialect hands out to run them on (querier, snapshot, transaction) takes
@@ -42,6 +43,9 @@ type dialect interface {
 	// sizes are the sizes of what the database consists of, in bytes, by the
 	// names that the metrics have for its parts.
 	sizes() map[string]int64
+	// limit is how long a request may take, or 0 for as long as its client
+	// waits.
+	limit(a access) time.Duration
 
 	// beginRead begins a read transaction.
 	beginRead(ctx context.Context) (snapshot, error)
@@ -60,6 +64,9 @@ type dialect interface {
 	// failure is the answer to a request that failed with err: 503 for what
 	// may pass, so that clients try again, and 500 for the rest.
 	failure(err error) *apierrors.StatusError
+	// mayRepeat says of a write that failed with err that nothing of it is
+	// stored, and that it may well succeed when it begins again.
+	mayRepeat(err error) bool
 	// advise adds to err, for which the database did not open, what the
 	// person who started meshi can do about it, unless it says that already.
 	advise(err error) error
@@ -80,12 +87,19 @@ type snapshot interface {
 type transaction interface {
 	querier
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	// execAll runs statements one after the other, up to the first that fails,
+	// and returns its error. A database on another machine gets them together.
+	execAll(ctx context.Context, all []statement) error
 	// next is the next revision.
 	next(ctx context.Context) (int64, error)
 	// clock is the time that the rows get which are written now.
 	clock() time.Time
-	// commit stores everything, or nothing when it fails. changed are the
-	// kinds whose watches have something to read then.
+	// compact deletes what the database keeps for itself about the writes
+	// before a time.
+	compact(ctx context.Context, before time.Time) error
+	// commit stores everything, or nothing when it fails, except with an
+	// unknownEndError: then everything may be stored, or be stored later.
+	// changed are the kinds whose watches have something to read then.
 	commit(ctx context.Context, changed map[string]bool) error
 	Rollback() error
 }

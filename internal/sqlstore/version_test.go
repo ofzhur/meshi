@@ -373,7 +373,7 @@ func TestMigrateRefusesNewer(t *testing.T) {
 
 func emptyDatabase(t *testing.T) *sql.DB {
 	t.Helper()
-	writer, readers, err := connect(testOptions(t).File)
+	writer, readers, err := connect(fileOptions(t).File)
 	must(t, err)
 	t.Cleanup(func() { must(t, errors.Join(readers.Close(), writer.Close())) })
 	return writer
@@ -396,21 +396,29 @@ func TestOpenNewerDatabase(t *testing.T) {
 	s := openTest(t, opts)
 	must(t, newClient(t, s).Create(t.Context(), newHost("robot-main-1")))
 	closeTest(t, s)
-	changeClosed(t, opts.File, `UPDATE meta SET object_version = object_version + 1`)
-	before := rawFiles(t, opts.File)
-	wantText(t, refused(t, opts), "opening the database ", "meshi.db", "a newer meshi wrote it", "Start that version or a later one")
-	if rawFiles(t, opts.File) != before {
+	changeUnopened(t, opts, `UPDATE meta SET object_version = object_version + 1`)
+	name, state := "meshi.db", func() string { return rawFiles(t, opts.File) }
+	if onPostgres() {
+		name, state = opts.Postgres.Database, func() string { return schemaOf(t, opts) }
+	}
+	before := state()
+	wantText(t, refused(t, opts), "opening the database ", name, "a newer meshi wrote it", "Start that version or a later one")
+	if state() != before {
 		t.Error("the refused database has changed")
 	}
-	changeClosed(t, opts.File, `UPDATE meta SET object_version = object_version - 1`)
+	changeUnopened(t, opts, `UPDATE meta SET object_version = object_version - 1`)
 	must(t, newClient(t, openTest(t, opts)).Get(t.Context(), client.ObjectKeyFromObject(newHost("robot-main-1")), newHost("")))
 }
 
 func TestOpenForeignDatabase(t *testing.T) {
 	for _, stmt := range []string{`CREATE TABLE songs (id INTEGER)`, `CREATE TABLE meta (id INTEGER)`, `CREATE TABLE meta (id INTEGER, schema_version INTEGER, object_version INTEGER)`} {
 		opts := testOptions(t)
-		changeClosed(t, opts.File, stmt)
-		wantText(t, refused(t, opts), "not one of meshi's")
+		changeUnopened(t, opts, stmt)
+		want := "not one of meshi's"
+		if onPostgres() {
+			want = "it is not a database for this meshi"
+		}
+		wantText(t, refused(t, opts), want)
 	}
 }
 
