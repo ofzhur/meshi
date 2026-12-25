@@ -1453,6 +1453,14 @@ spec:
                       Emptied when the operation ends.
                     maxLength: 1024
                     type: string
+                  reason:
+                    description: |-
+                      Reason is why meshi asked for the operation by itself: restarted (the
+                      server waited in the ISP's rescue system, restarted, and its old system
+                      ran again). Absent for whatever a person asked for, and for the
+                      operations of meshi's own that need no word.
+                    maxLength: 64
+                    type: string
                   requestedAt:
                     format: date-time
                     type: string
@@ -1687,7 +1695,9 @@ spec:
                     description: |-
                       ReadyAt is when it last let meshi in there, to about half an hour:
                       meshi asks more often than it writes that down. A rescue system that
-                      the server was left in without being made ready there has none.
+                      the server was left in without being made ready there has none, and
+                      neither has a host of a database that was put back from a backup, until
+                      meshi has looked at its server.
                     format: date-time
                     type: string
                   readyFrom:
@@ -1699,6 +1709,19 @@ spec:
                       come back.
                     format: date-time
                     type: string
+                  returns:
+                    description: |-
+                      Returns are the times at which meshi began to move the server back by
+                      itself, after it restarted and its old system ran again: the last three,
+                      the oldest first. Less than three within 24 hours, however they ended, are
+                      needed for another. A move that a person asked for, and that brings the
+                      server there, empties them.
+                    items:
+                      format: date-time
+                      type: string
+                    maxItems: 3
+                    type: array
+                    x-kubernetes-list-type: atomic
                   runs:
                     description: |-
                       Runs says of a server that is NotThere whether it may run a rescue system

@@ -243,8 +243,9 @@ func TestRescueSettingOvertaken(t *testing.T) {
 	}
 }
 
-// TestCreateRescueSetting: what a new account says of the rescue system, and
-// that one that says nothing leaves the question open.
+// TestCreateRescueSetting: what a new account says of the rescue system. One that
+// says nothing requires it where its acquisition is on and it has a key, and trusts
+// no first host key by that.
 func TestCreateRescueSetting(t *testing.T) {
 	key := testKey(t, "")
 	for _, tt := range []struct {
@@ -252,7 +253,16 @@ func TestCreateRescueSetting(t *testing.T) {
 		want, why                          string
 		audit                              map[string]string
 	}{
-		{"left out", "hetzner-robot", `{}`, `{"enabled": true}`, `{"enabled":true}`, "", nil},
+		{"left out", "hetzner-robot", `{}`, `{"enabled": true}`, `{"enabled":true,"rescue":{"required":true}}`, "",
+			map[string]string{"rescueRequired": "on", "trustFirstHostKey": "off"}},
+		{"left out on Cloud", "hetzner-cloud", `{}`, `{"enabled": true}`, `{"enabled":true,"rescue":{"required":true}}`, "",
+			map[string]string{"rescueRequired": "on", "trustFirstHostKey": "off"}},
+		{"left out, beside the other one", "hetzner-cloud", `{}`, `{"enabled": true, "rescue": {"trustFirstHostKey": true}}`, `{"enabled":true,"rescue":{"required":true,"trustFirstHostKey":true}}`, "",
+			map[string]string{"rescueRequired": "on", "trustFirstHostKey": "on"}},
+		{"left out, and no key", "hetzner-robot", `null`, `{"enabled": true}`, `{"enabled":true}`, "", nil},
+		{"left out, and a password alone", "hetzner-robot", `{"sshPrivateKey": null, "password": "` + sshPassword1 + `"}`, `{"enabled": true}`, `{"enabled":true}`, "", nil},
+		{"left out, and acquisition off", "hetzner-robot", `{}`, `{"enabled": false}`, `{}`, "", nil},
+		{"required null", "hetzner-robot", `{}`, `{"enabled": true, "rescue": {"required": null}}`, `{"enabled":true}`, "", nil},
 		{"required", "hetzner-robot", `{}`, `{"enabled": true, "rescue": {"required": true}}`, `{"enabled":true,"rescue":{"required":true}}`, "",
 			map[string]string{"rescueRequired": "on", "trustFirstHostKey": "off"}},
 		{"required, a given key", "hetzner-robot", `{"sshPrivateKey": ` + fmt.Sprintf("%q", key) + `}`, `{"enabled": true, "rescue": {"required": true}}`, `{"enabled":true,"rescue":{"required":true}}`, "",
@@ -290,11 +300,7 @@ func TestCreateRescueSetting(t *testing.T) {
 			}
 		})
 	}
-	// the constant that a later change turns on
-	if rescueForNewAccounts {
-		t.Error("a new account requires the rescue system without saying so, and meshi moves no server back by itself")
-	}
-	// and the UI's add dialog starts its box the same way
+	// the UI's add dialog starts its box the same way
 	b, err := os.ReadFile("../../ui/src/lib/rescueSetting.ts")
 	if err != nil {
 		t.Fatal(err)
@@ -476,13 +482,14 @@ func TestWhereServersAre(t *testing.T) {
 
 	minute := t0.Add(time.Minute)
 	first, second := 0, 1
+	none := []time.Time{}
 	want := map[string]HostRescue{
-		"robot-main-3": {State: "Moving", Message: "it is on its way to the rescue system", Since: &t0, By: "user:alice"},
-		"robot-main-4": {State: "NoAnswer", Message: "nothing answers there: it may be off, or out of meshi's reach", Since: &t0, ReadyAt: timePtr(mtime(t0.Add(time.Hour)))},
-		"robot-main-5": {State: "NotThere", Message: "nobody moved it to the rescue system yet"},
-		"robot-main-6": {State: "Moving", Message: "a move to the rescue system is asked for, and waits for its turn", Since: &minute, By: "user:bob", Before: &second},
+		"robot-main-3": {Returns: none, State: "Moving", Message: "it is on its way to the rescue system", Since: &t0, By: "user:alice"},
+		"robot-main-4": {Returns: none, State: "NoAnswer", Message: "nothing answers there: it may be off, or out of meshi's reach", Since: &t0, ReadyAt: timePtr(mtime(t0.Add(time.Hour))), OwnSystemKnown: true},
+		"robot-main-5": {Returns: none, State: "NotThere", Message: "nobody moved it to the rescue system yet"},
+		"robot-main-6": {Returns: none, State: "Moving", Message: "a move to the rescue system is asked for, and waits for its turn", Since: &minute, By: "user:bob", Before: &second},
 		// it waits there until its move starts
-		"robot-main-7": {State: "Ready", Message: "ready in the rescue system", Since: &t0, ReadyAt: timePtr(mtime(t0.Add(time.Hour))), By: "user:anna", Before: &first},
+		"robot-main-7": {Returns: none, State: "Ready", Message: "ready in the rescue system", Since: &t0, ReadyAt: timePtr(mtime(t0.Add(time.Hour))), By: "user:anna", Before: &first, OwnSystemKnown: true},
 	}
 	for _, h := range decode[HostList](t, e.admin(http.MethodGet, "/api/v1/hosts", nil)).Items {
 		w, ok := want[h.Name]
@@ -752,24 +759,27 @@ func TestDecisionWaitsWithTheServer(t *testing.T) {
 
 // TestOlderCRDRefusesRescueSetting: on a cluster whose MeshiAccount CRD does
 // not have the setting, a request that gives it fails by the name of the field
-// and changes nothing, and every other one goes through.
+// and changes nothing, and so does one for a new account that would have it by
+// default. Every other one goes through.
 func TestOlderCRDRefusesRescueSetting(t *testing.T) {
 	c := crdClientWith(t, crdsWithoutRescueSetting(t))
 	namespace := storeNamespace(t, c)
 	e := storeServer(t, c, namespace)
 	const refused = "the MeshiAccount CRD in the cluster (meshiaccounts.infrastructure.cluster.x-k8s.io) is older than meshi and does not know spec.acquisition.rescue; " +
-		"upgrade meshi's CRDs (docs/install.md), then try again, or leave acquisition.rescue out"
+		"upgrade meshi's CRDs (docs/install.md), then try again, or send acquisition.rescue: null"
 	create := func(acquisition string) string {
 		return `{"namespace": "` + namespace + `", "name": "robot-main", "type": "hetzner-robot", "paused": true, "credentials": {"login": "#ws+a", "password": "b"}, ` +
 			`"inspection": {"registerKey": false}, "acquisition": ` + acquisition + `}`
 	}
-	expectError(t, e.admin(http.MethodPost, "/api/v1/accounts", create(`{"enabled": true, "rescue": {"required": true}}`)), http.StatusInternalServerError, CodeInternal, refused)
+	for _, acquisition := range []string{`{"enabled": true, "rescue": {"required": true}}`, `{"enabled": true}`} {
+		expectError(t, e.admin(http.MethodPost, "/api/v1/accounts", create(acquisition)), http.StatusInternalServerError, CodeInternal, refused)
+	}
 	path := "/api/v1/accounts/" + namespace + "/robot-main"
 	expectError(t, e.admin(http.MethodGet, path, nil), http.StatusNotFound, CodeNotFound)
 	if _, ok := e.getSecret(namespace, "robot-main-credentials"); ok {
 		t.Error("a refused create left the credentials")
 	}
-	expectStatus(t, e.admin(http.MethodPost, "/api/v1/accounts", create(`{"enabled": true}`)), http.StatusCreated)
+	expectStatus(t, e.admin(http.MethodPost, "/api/v1/accounts", create(`{"enabled": true, "rescue": null}`)), http.StatusCreated)
 	before := e.getAccount(namespace, "robot-main").ResourceVersion
 	for _, rescue := range []string{`{"required": true}`, `{"required": false}`, `{"trustFirstHostKey": true}`} {
 		expectError(t, e.admin(http.MethodPatch, path, `{"description": "main", "acquisition": {"enabled": true, "rescue": `+rescue+`}}`), http.StatusInternalServerError, CodeInternal, refused)

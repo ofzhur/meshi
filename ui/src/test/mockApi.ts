@@ -32,6 +32,7 @@ import { decisionWay } from '../lib/decision';
 import { checkHoldNote, heldRefusal, heldText, holdDay, holderText } from '../lib/hold';
 import { compareHosts, hostTitle } from '../lib/host';
 import { checkPTRName } from '../lib/rdns';
+import { isReturn } from '../lib/returns';
 import { ACTION_PERMISSION, isOperationActive, stepsActive } from '../lib/status';
 import { accounts, acquisitionRecord, FAKE_KEYS, fakeSSH, hosts, info, ONE_STEP, providerTypes } from './fixtures';
 import {
@@ -64,6 +65,7 @@ import { installed, installParamProblems, installParams, installRefusal, newHost
 import { createMockLogins, dropLogin, knownKey, loginHandlers, noLogin, type MockLogins } from './mockLogin';
 import { createMockProfiles, profileHandlers, type MockProfiles } from './mockProfiles';
 import { noteRescue, rescueParamProblems, rescueThen } from './mockRescue';
+import { standsInTheWay, withDefault } from './mockReturns';
 
 export { ADMIN_TOKEN, VIEWER_TOKEN, type RecordedRequest } from './mockAuth';
 
@@ -317,7 +319,7 @@ function decisionRefusal(h: HostDetail): Response | null {
   if (h.archive) return apiError(409, 'conflict', `${title} is archived: restore it first`);
   if (h.consumer) return apiError(409, 'conflict', `${title} is claimed by ${h.consumer.kind.toLowerCase()} ${h.consumer.namespace}/${h.consumer.name}: what is on it is the cluster's`);
   const op = h.lastOperation;
-  if (op && (op.state === 'Running' || op.state === 'Pending')) return apiError(409, 'conflict', `an operation is under way on ${title}: cancel it first`);
+  if (op && (op.state === 'Running' || (op.state === 'Pending' && !isReturn(op)))) return apiError(409, 'conflict', `an operation is under way on ${title}: cancel it first`);
   return null;
 }
 
@@ -705,7 +707,7 @@ export function handlers(state: MockState) {
     });
   /** The operation that is requested of a host, waits, runs or cleans up. */
   const busyWith = (h: HostDetail): Operation | null =>
-    state.operationRequests[`${h.namespace}/${h.name}`] ?? (isOperationActive(h.lastOperation?.state) ? h.lastOperation : null);
+    [state.operationRequests[`${h.namespace}/${h.name}`], h.lastOperation].find((op) => op && isOperationActive(op.state) && !(isReturn(op) && op.state === 'Pending')) ?? null;
 
   return [
     ...authHandlers(state.auth, recordRequest),
@@ -954,7 +956,7 @@ export function handlers(state: MockState) {
       const held = heldRefusal(h);
       if (held) return apiError(409, 'conflict', held);
       const waiting = state.operationRequests[key];
-      if (waiting) return apiError(409, 'conflict', `meshihost ${key} has a ${waiting.action} request (id ${waiting.id}) that is not done yet; wait for it`);
+      if (waiting && !isReturn(waiting)) return apiError(409, 'conflict', `meshihost ${key} has a ${waiting.action} request (id ${waiting.id}) that is not done yet; wait for it`);
       const busy = cleaningUp(h);
       if (busy) return busy;
       const at = new Date(Math.floor(Date.now() / 1000) * 1000).toISOString().replace('.000Z', 'Z');
@@ -1051,16 +1053,19 @@ export function handlers(state: MockState) {
       if (h.archive) return apiError(409, 'conflict', `meshihost ${key} is archived: meshi runs no operations on archived hosts; restore it first`);
       const waiting = state.operationRequests[key];
       const hostOnly = body.action === 'hold' || body.action === 'release';
-      const refused = hostOnly ? holdRefusal(h, body.action, waiting) : null;
+      const inTheWay = standsInTheWay(waiting, body.action);
+      const refused = hostOnly ? holdRefusal(h, body.action, inTheWay ? waiting : undefined) : null;
       if (refused) return refused;
-      if (waiting) {
+      if (inTheWay) {
         const what = `${/^[aeiou]/.test(waiting.action) ? 'an' : 'a'} ${waiting.action} request (id ${waiting.id})`;
         return apiError(
           409,
           'conflict',
-          waiting.action === 'acquire-rescue' && h.lastOperation?.id !== waiting.id
-            ? `meshihost ${key} has ${what} that waits for its turn and has not started: withdraw it, then ask again`
-            : `meshihost ${key} has ${what} that is not done yet; wait for it`,
+          isReturn(waiting)
+            ? `meshihost ${key} restarted while it waited in the rescue system, and meshi moves it back there: cancel that, or wait for it (${what})`
+            : waiting.action === 'acquire-rescue' && h.lastOperation?.id !== waiting.id
+              ? `meshihost ${key} has ${what} that waits for its turn and has not started: withdraw it, then ask again`
+              : `meshihost ${key} has ${what} that is not done yet; wait for it`,
         );
       }
       const busy = cleaningUp(h);
@@ -1219,7 +1224,11 @@ export function handlers(state: MockState) {
         hostLabels: body.hostLabels ?? {},
         inspection: inspection && typeof inspection !== 'string' ? inspection.inspection : null,
         // As the API: left out, the server's default; null writes no setting.
-        acquisition: nextAcquisition(null, body.acquisition === undefined ? { enabled: info().acquisitionDefault } : body.acquisition),
+        acquisition: withDefault(
+          nextAcquisition(null, body.acquisition === undefined ? { enabled: info().acquisitionDefault } : body.acquisition),
+          body.acquisition,
+          Boolean(inspection && typeof inspection !== 'string' && inspection.inspection?.sshKeySecret),
+        ),
         ssh: inspection && typeof inspection !== 'string' ? inspection.ssh : null,
         keysAtISP: [],
         ready: false,

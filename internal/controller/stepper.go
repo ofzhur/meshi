@@ -68,17 +68,28 @@ func (r *HostReconciler) freshHost(ctx context.Context, key types.NamespacedName
 // its first step and the request's params and force, in one write, unless
 // the request was withdrawn or replaced meanwhile or the host archived;
 // then its first step runs. A host claimed meanwhile is refused as in run,
-// on the copy the write is locked to.
+// on the copy the write is locked to. So is a move back that is not meshi's to
+// make any more (notBack); one that begins counts, however it ends.
 func (r *HostReconciler) startSteps(ctx context.Context, h *v1alpha1.MeshiHost, value string, opReq *v1alpha1.OperationRequest, info v1alpha1.ActionInfo) (ctrl.Result, error) {
 	started := metav1.NewTime(r.now())
 	var change phaseChange
 	began := false
 	var refused error
 	phases := phasesOf(r.Client, h)
+	back, stays := v1alpha1.IsReturn(opReq.Action, opReq.RequestedBy), ""
+	if back {
+		phases = phasesOf(r.APIReader, h) // (the account as it is now)
+	}
 	err := patchStatus(ctx, phases.with(r.patcher()), h, func(h *v1alpha1.MeshiHost) {
-		began, refused = false, nil
+		began, refused, stays = false, nil, ""
 		if h.Annotations[v1alpha1.AnnotationOperation] != value || isArchived(h) || v1alpha1.StepsActive(h) {
 			return
+		}
+		if back {
+			if stays = r.notBack(h, phases.account, opReq.ID, started.Time); stays != "" {
+				return
+			}
+			h.Status.Waiting.BeginReturn(started)
 		}
 		if refused = hostRefuses(h, opReq, info, started.Time); refused != nil {
 			return
@@ -101,6 +112,12 @@ func (r *HostReconciler) startSteps(ctx context.Context, h *v1alpha1.MeshiHost, 
 	}
 	if refused != nil {
 		return r.finish(ctx, h, value, opReq, nil, failed(refused))
+	}
+	if stays != "" {
+		return r.endReturn(ctx, h, value, opReq, failed(errors.New(stays)))
+	}
+	if back && began {
+		r.Options.returns.begins(client.ObjectKeyFromObject(h), started.Time)
 	}
 	if !began {
 		// the change of the annotation or the archive brings its own
@@ -233,6 +250,9 @@ func (r *HostReconciler) runForwardStep(ctx context.Context, h *v1alpha1.MeshiHo
 	}
 
 	s := &stepRun{r: r, host: h, account: acct, id: op.ID, action: action, step: step, resumed: resumed}
+	if v1alpha1.IsReturn(action, op.RequestedBy) {
+		s.guard, s.accounts = r.returnGuard(ctx, op.ID), r.APIReader
+	}
 	limit := sc.limitOf(op, limits.Timeout())
 	stepCtx, cancel := context.WithTimeout(ctx, limit)
 	out, verdict := stepOutcome{}, checkNotDone
@@ -775,6 +795,11 @@ func (r *HostReconciler) finishSteps(ctx context.Context, h *v1alpha1.MeshiHost,
 		return ctrl.Result{RequeueAfter: stepRequeue}, nil
 	}
 	r.Options.cleanups.forget(client.ObjectKeyFromObject(h))
+	if w := h.Status.Waiting; acquiring && w != nil && w.State == v1alpha1.WaitingReady && w.OperationID == id {
+		r.Options.returns.moved(h, now.Time)
+	} else if acquiring {
+		r.Options.returns.forget(client.ObjectKeyFromObject(h), "a move of it ended elsewhere", now.Time)
+	}
 	recordPhaseEvent(r.Recorder, h, change)
 	r.tellWaiting(h, waited)
 	log := logf.FromContext(ctx)
@@ -806,7 +831,7 @@ func (r *HostReconciler) finishSteps(ctx context.Context, h *v1alpha1.MeshiHost,
 
 // requestOf is the request an operation's record keeps.
 func requestOf(op *v1alpha1.OperationStatus) *v1alpha1.OperationRequest {
-	req := &v1alpha1.OperationRequest{ID: op.ID, Action: op.Action, RequestedBy: op.RequestedBy, Force: op.Force, Params: op.Params}
+	req := &v1alpha1.OperationRequest{ID: op.ID, Action: op.Action, RequestedBy: op.RequestedBy, Force: op.Force, Params: op.Params, Reason: op.Reason}
 	if op.RequestedAt != nil {
 		req.RequestedAt = op.RequestedAt.Time
 	}
@@ -836,6 +861,9 @@ func (r *HostReconciler) auditOperation(ctx context.Context, h *v1alpha1.MeshiHo
 	if len(op.Params) > 0 {
 		b, _ := json.Marshal(op.Params)
 		details["params"] = string(b)
+	}
+	if op.Reason != "" {
+		details["reason"] = op.Reason
 	}
 	if op.Step != "" {
 		details["step"] = op.Step

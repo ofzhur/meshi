@@ -106,13 +106,15 @@ func TestHostRescue(t *testing.T) {
 			h.Status.Waiting.Runs = v1alpha1.WaitingRunsLeaving
 		}))
 	readyAt := t0.Add(time.Hour)
+	none := []time.Time{}
+	// (waitsInRescue records a host key of each server's own system)
 	want := map[string]*HostRescue{
-		"robot-main-1": {State: "Ready", Message: "ready in the rescue system", Since: &t0, ReadyAt: &readyAt, By: "user:anna", Clean: new(true)},
-		"robot-main-2": {State: "NotThere", Message: "it restarted: its own system runs again", Since: &t0, ReadyAt: &readyAt},
+		"robot-main-1": {Returns: none, OwnSystemKnown: true, State: "Ready", Message: "ready in the rescue system", Since: &t0, ReadyAt: &readyAt, By: "user:anna", Clean: new(true)},
+		"robot-main-2": {Returns: none, OwnSystemKnown: true, State: "NotThere", Message: "it restarted: its own system runs again", Since: &t0, ReadyAt: &readyAt},
 		"robot-main-3": nil,
-		"robot-main-4": {State: "NotThere", Message: "it is in the rescue system that an operation left it in", Runs: "Rescue", Since: &t0, Clean: new(false)},
-		"robot-main-5": {State: "NotThere", Message: "somebody moved it", Runs: "Unknown", Since: &t0, ReadyAt: &readyAt},
-		"robot-main-6": {State: "NotThere", Message: "anna asked to reboot it", Runs: "Leaving", Since: &t0, ReadyAt: &readyAt, By: "user:anna"},
+		"robot-main-4": {Returns: none, OwnSystemKnown: true, State: "NotThere", Message: "it is in the rescue system that an operation left it in", Runs: "Rescue", Since: &t0, Clean: new(false)},
+		"robot-main-5": {Returns: none, OwnSystemKnown: true, State: "NotThere", Message: "somebody moved it", Runs: "Unknown", Since: &t0, ReadyAt: &readyAt},
+		"robot-main-6": {Returns: none, OwnSystemKnown: true, State: "NotThere", Message: "anna asked to reboot it", Runs: "Leaving", Since: &t0, ReadyAt: &readyAt, By: "user:anna"},
 	}
 	check := func(name string, got *HostRescue) {
 		t.Helper()

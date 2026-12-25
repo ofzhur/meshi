@@ -10,6 +10,8 @@ import {
   acquisitionFormOf,
   acquisitionPatch,
   addFormBody,
+  asPreset,
+  changedPreset,
   checkAddForm,
   checkInspection,
   checkPassword,
@@ -144,12 +146,35 @@ describe('what Available means in a new account', () => {
   const type = (name: string) => providerTypes.find((t) => t.name === name)!;
   const form = (name: string, required: boolean) => {
     const f = newAddForm(type(name), 'default', true);
-    return { ...f, name: 'new', credentials: { ...f.credentials, token: 't' }, acquisition: { ...f.acquisition, required } };
+    return { ...f, name: 'new', credentials: { ...f.credentials, token: 't' }, acquisition: { ...f.acquisition, required, preset: false } };
   };
 
-  it('starts as it does everywhere until meshi moves a server back by itself that restarted', () => {
-    expect(newAddForm(type('hetzner-cloud'), 'default', true).acquisition).toEqual({ required: RESCUE_FOR_NEW_ACCOUNTS, acquire: true, trust: false });
-    expect(RESCUE_FOR_NEW_ACCOUNTS).toBe(false);
+  it('is that its servers wait in the rescue system, unless this meshi does not have hosts examined', () => {
+    expect(RESCUE_FOR_NEW_ACCOUNTS).toBe(true);
+    expect(newAddForm(type('hetzner-cloud'), 'default', true).acquisition).toEqual({ required: true, acquire: true, trust: false, preset: true });
+    expect(newAddForm(type('hetzner-cloud'), 'default', false).acquisition).toEqual({ required: false, acquire: false, trust: false, preset: false });
+  });
+
+  it('follows the key as long as nobody gave another answer', () => {
+    const preset = newAddForm(type('hetzner-robot'), 'default', true).acquisition;
+    expect(asPreset(preset, true).required).toBe(true);
+    const without = asPreset(preset, false);
+    expect(without).toMatchObject({ required: false, acquire: true });
+    // the other box changes nothing of that, and neither does a key that comes later
+    const other = changedPreset(without, { ...without, acquire: false });
+    expect(asPreset(other, true)).toMatchObject({ required: true, acquire: false });
+    // an answer does
+    const no = changedPreset(asPreset(preset, true), { ...preset, required: false });
+    expect(asPreset(no, true).required).toBe(false);
+    const yes = changedPreset(no, { ...no, required: true });
+    expect(asPreset(yes, false).required).toBe(true);
+  });
+
+  it("leaves the question open for an account without a key, and is in nobody's way there", () => {
+    const f = { ...newAddForm(type('hetzner-robot'), 'default', true), name: 'new' };
+    const none = { ...f, credMode: 'existing' as const, existingSecret: 's', inspection: { ...f.inspection, enabled: false } };
+    expect(checkAddForm(none, type('hetzner-robot'))).toEqual({});
+    expect(addFormBody(none, type('hetzner-robot')).acquisition).toEqual({ enabled: true });
   });
 
   it('is sent as the form shows it, with the trust that it takes on Hetzner Cloud', () => {

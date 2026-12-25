@@ -271,6 +271,12 @@ and on, and which starts the rescue system where that is armed:
   that wait in the rescue
   system](accounts.md#servers-that-wait-in-the-rescue-system)). Turn the box
   off, or start the dev server again, to begin anew.
+- **A server that restarts while it waits.** The banner has a `curl` that resets
+  `rack-spare-01` at its fake Robot, as somebody at the ISP would. With the box
+  above ticked and the server waiting in the rescue system, meshi [moves it
+  back](hosts.md#when-a-server-that-waits-restarts) once it sees that: within 10
+  minutes by itself, or a minute or two after a **Check again** that finds its old
+  system.
 - **The account syncs every hour**, the others every minute: meshi counts
   the syncs as requests to Robot, and a minute would leave [one move an
   hour](accounts.md#how-many-moves-an-hour). **Sync now** does not wait.

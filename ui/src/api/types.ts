@@ -185,6 +185,8 @@ export interface Operation {
   state: OperationState;
   message: string;
   requestedBy: string;
+  /** Why meshi asked for it by itself: "restarted"; '' for what somebody asked for, absent in an older meshi's answer. */
+  reason?: string;
   requestedAt: string | null;
   startedAt: string | null;
   finishedAt: string | null;
@@ -281,6 +283,15 @@ export interface HostRescue {
    * none of this host waits for its turn, absent in an older meshi's answer.
    */
   before?: number | null;
+  /**
+   * When meshi began to move the server back by itself after a restart, the
+   * oldest first: the last three. Absent in an older meshi's answer.
+   */
+  returns?: string[];
+  /** Whether it restarted while it waited, and meshi has yet to say if it moves it back. Absent in an older meshi's answer. */
+  undecided?: boolean;
+  /** Whether meshi knows a host key of the server's own system: it moves back no other. Absent in an older meshi's answer. */
+  ownSystemKnown?: boolean;
 }
 
 /** One event in a host's life; later releases add types. */

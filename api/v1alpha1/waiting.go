@@ -129,7 +129,9 @@ type HostWaiting struct {
 	Key string `json:"key,omitempty"`
 	// ReadyAt is when it last let meshi in there, to about half an hour:
 	// meshi asks more often than it writes that down. A rescue system that
-	// the server was left in without being made ready there has none.
+	// the server was left in without being made ready there has none, and
+	// neither has a host of a database that was put back from a backup, until
+	// meshi has looked at its server.
 	// +optional
 	ReadyAt *metav1.Time `json:"readyAt,omitempty"`
 	// ReadyFrom is since when meshi has found it ready there again and again,
@@ -164,7 +166,23 @@ type HostWaiting struct {
 	// still speak of the system on its disks.
 	// +optional
 	WentOff bool `json:"wentOff,omitempty"`
+	// Returns are the times at which meshi began to move the server back by
+	// itself, after it restarted and its old system ran again: the last three,
+	// the oldest first. Less than three within 24 hours, however they ended, are
+	// needed for another. A move that a person asked for, and that brings the
+	// server there, empties them.
+	// +kubebuilder:validation:MaxItems=3
+	// +listType=atomic
+	// +optional
+	Returns []metav1.Time `json:"returns,omitempty"`
 }
+
+// MadeReady says whether the rescue system that HostKey is about was made ready
+// for the server to wait in, and not just left there by an operation that failed.
+// ReadyFrom without a ReadyAt is that of a database that was put back from its
+// backup: it was made ready, and nobody has looked since whether the server is
+// there still.
+func (w *HostWaiting) MadeReady() bool { return w.ReadyAt != nil || w.ReadyFrom != nil }
 
 // SeenReady writes that the server was found ready in the rescue system at at,
 // and that nothing says of its own system that it ran since from: the start of

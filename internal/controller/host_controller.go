@@ -177,11 +177,13 @@ func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	var cached v1alpha1.MeshiHost
 	if err := r.Get(ctx, req.NamespacedName, &cached); err != nil {
 		if apierrors.IsNotFound(err) {
+			r.Options.returns.drop(req.NamespacedName)
 			r.admitLeft(ctx, req.NamespacedName)
 			return ctrl.Result{}, r.forgetDisks(ctx, req.NamespacedName)
 		}
 		return ctrl.Result{}, fmt.Errorf("reading meshihost %s: %w", req.NamespacedName, err)
 	}
+	r.mindReturns(&cached)
 	if !cached.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
 	}
@@ -322,6 +324,8 @@ func (r *HostReconciler) syncPhase(ctx context.Context, h *v1alpha1.MeshiHost) (
 			}
 			op.State, op.Message, op.FinishedAt = v1alpha1.OperationFailed, msg, now.DeepCopy()
 			powerTookOut(h, op)
+			returnEnded(h, op)
+			r.returnTaken(h, phases.account, op, now.Time)
 			closed = op.DeepCopy()
 			if op.Action == v1alpha1.ActionAcquire && (ran || acquiredReason(h) == v1alpha1.AcquiredInProgress) {
 				endAcquisition(h, closed, nil, enabled, now.Time)
@@ -393,9 +397,10 @@ func (r *HostReconciler) reject(ctx context.Context, h *v1alpha1.MeshiHost, valu
 // run runs an operation request: Pending while the account is paused (an
 // acquire meshi asked for itself ends, as it is not due then), else
 // Running, then Succeeded or Failed. An acquire-rescue waits for its turn
-// (moveQueue). An action of one step runs in
-// one go, within its step's limit; one of several steps runs its first
-// step and goes on step by step (startSteps). An acquire meshi asked for
+// (moveQueue); one that meshi asked for itself, for a server that restarted,
+// ends once it is not meshi's to make any more (returns.go). An action of one
+// step runs in one go, within its step's limit; one of several steps runs its
+// first step and goes on step by step (startSteps). An acquire meshi asked for
 // itself runs only while it is still due on the copy its Running is
 // written to, and an inspection it asked for itself only while that copy
 // leaves it one (inspectionWaits). An action that changes only the host
@@ -408,6 +413,10 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 			"the host is archived: meshi runs no operations on archived hosts; restore it first")))
 	}
 	info, _ := lookupAction(opReq.Action)
+	back := v1alpha1.IsReturn(opReq.Action, opReq.RequestedBy)
+	if !back && takesServer(info, opReq.Action) {
+		r.Options.returns.forget(client.ObjectKeyFromObject(h), v1alpha1.PersonText(opReq.RequestedBy)+" asked for "+opReq.Action, r.now())
+	}
 	var acct v1alpha1.MeshiAccount
 	if !info.HostOnly {
 		acctKey := types.NamespacedName{Namespace: h.Namespace, Name: h.Spec.AccountRef.Name}
@@ -416,6 +425,18 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 				return r.finish(ctx, h, value, opReq, nil, failed(fmt.Errorf("meshiaccount %s does not exist", acctKey)))
 			}
 			return ctrl.Result{}, fmt.Errorf("reading meshiaccount %s: %w", acctKey, err)
+		}
+	}
+	if back {
+		why := r.notBack(h, &acct, opReq.ID, r.now())
+		if why == "" {
+			var err error
+			if why, err = r.kept(ctx, h); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+		if why != "" {
+			return r.endReturn(ctx, h, value, opReq, failed(errors.New(why)))
 		}
 	}
 	if acct.Spec.Paused {
@@ -433,6 +454,15 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 		return r.finish(ctx, h, value, opReq, nil, failed(err))
 	}
 	if opReq.Action == v1alpha1.ActionAcquireRescue {
+		// (a move back whose server answered nothing looks at it before it asks for
+		// a turn again, and any other once it has one)
+		looked := back && r.Options.moves.isPutOff(opReq.ID)
+		if looked {
+			if out := r.beginReturn(ctx, h, &acct); out != nil {
+				return r.putsOff(ctx, h, value, opReq, *out)
+			}
+			r.Options.moves.answers(opReq.ID)
+		}
 		waits, err := r.moveWaits(ctx, h, &acct, opReq)
 		switch {
 		case err != nil:
@@ -446,6 +476,11 @@ func (r *HostReconciler) run(ctx context.Context, h *v1alpha1.MeshiHost, value s
 				r.Options.moves.leave(client.ObjectKeyFromObject(&acct), opReq.ID)
 			}
 		}()
+		if back && !looked {
+			if out := r.beginReturn(ctx, h, &acct); out != nil {
+				return r.putsOff(ctx, h, value, opReq, *out)
+			}
+		}
 	}
 	if info.MultiStep() {
 		return r.startSteps(ctx, h, value, opReq, info)
@@ -1162,7 +1197,7 @@ func (r *HostReconciler) finish(ctx context.Context, h *v1alpha1.MeshiHost, valu
 func operationStatus(opReq *v1alpha1.OperationRequest, state v1alpha1.OperationState, msg string, started, finished *metav1.Time) *v1alpha1.OperationStatus {
 	st := &v1alpha1.OperationStatus{
 		ID: opReq.ID, Action: opReq.Action, State: state, Message: msg, RequestedBy: opReq.RequestedBy,
-		StartedAt: started, FinishedAt: finished, Force: opReq.Force, Params: maps.Clone(opReq.Params),
+		StartedAt: started, FinishedAt: finished, Force: opReq.Force, Params: maps.Clone(opReq.Params), Reason: cutBytes(opReq.Reason, maxReason),
 	}
 	if len(st.Params) == 0 {
 		st.Params = nil

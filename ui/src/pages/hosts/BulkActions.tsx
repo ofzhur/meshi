@@ -24,6 +24,7 @@ import { isSystemLabel, validateLabelKey, validateLabelValue } from '../../lib/l
 import { moveWaits } from '../../lib/makeReady';
 import { useMultiNamespace } from '../../lib/namespace';
 import { busyProblem } from '../../lib/power';
+import { selectionEndsReturns } from '../../lib/returns';
 import { ACTION_HELP, ACTION_LABEL } from '../../lib/status';
 import { settleAll } from '../../lib/util';
 import { movesToRescue, neverThere, selectionLeavesRescue } from '../../lib/waiting';
@@ -319,6 +320,7 @@ export function BulkActions({
             void holdAll(note).then((ok) => ok && setPending(null));
           }}
         >
+          <EndsReturns hosts={holdHosts} action="hold" />
           <HostNames hosts={holdHosts} />
           <SkippedNotes notes={holdNotes} />
         </HoldNoteDialog>
@@ -340,6 +342,7 @@ export function BulkActions({
                 {waiting.length === 1 ? 'it is' : 'they are'}. What was decided about the disks stays, too. A move that begins before this
                 reaches it goes on.
               </p>
+              <EndsReturns hosts={waiting} action="withdraw" />
               <HostNames hosts={waiting} />
             </>
           ) : (
@@ -429,6 +432,16 @@ function HeldSentences({ hosts }: { hosts: Host[] }) {
   );
 }
 
+/** That meshi does not move servers of the selection back to the rescue system by itself then. */
+function EndsReturns({ hosts, action }: { hosts: Host[]; action: HostAction | 'withdraw' }) {
+  const text = selectionEndsReturns(hosts, action);
+  return text ? (
+    <p className="font-medium" data-testid="ends-returns">
+      {text}
+    </p>
+  ) : null;
+}
+
 function PowerConfirm({
   action,
   hosts,
@@ -468,6 +481,7 @@ function PowerConfirm({
           {leaves}
         </p>
       )}
+      <EndsReturns hosts={hosts} action={action} />
       <HostNames hosts={hosts} />
       <SkippedNotes notes={notes} />
       {claimed > 0 && (

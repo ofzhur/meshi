@@ -728,8 +728,11 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) err
 			Acquisition:    acquisition,
 		},
 	}
-	if acquisition != nil && !in.Acquisition.Value.Rescue.Set {
-		acquisition.Rescue = requiredByDefault(rescueForNewAccounts, acct)
+	if acquisition != nil && !in.Acquisition.Value.answers() {
+		if asked, trusts := requiredByDefault(rescueForNewAccounts, acct), acquisition.Rescue; asked != nil {
+			asked.TrustFirstHostKey = trusts != nil && trusts.TrustFirstHostKey
+			acquisition.Rescue = asked
+		}
 	}
 	setAuditDetails(w, map[string]string{"acquisition": onOff(acquisition != nil && acquisition.Enabled)})
 	setAuditDetails(w, rescueAudit(nil, acct))

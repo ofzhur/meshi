@@ -518,6 +518,37 @@ func TestSocketLimits(t *testing.T) {
 	}
 }
 
+// TestSocketStopping: a connection that is taken as meshi stops, and says
+// nothing, does not hold up the end either.
+func TestSocketStopping(t *testing.T) {
+	database := filepath.Join(shortDir(t), "meshi.db")
+	l, err := listen(database)
+	if err != nil {
+		t.Skip("there is no socket: ", err)
+	}
+	defer func() { _ = l.Close() }()
+	s := &Server{Log: logr.Discard(), Env: &Env{Database: database}, allowed: []int{os.Geteuid()}}
+	stopped, cancel := context.WithCancel(t.Context())
+	cancel()
+	for i := range 5000 {
+		silent, err := net.Dial("unix", database+socketSuffix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := l.AcceptUnix()
+		if err != nil {
+			t.Fatal(err)
+		}
+		begin := time.Now()
+		s.serve(stopped, c)
+		took := time.Since(begin)
+		_, _ = c.Close(), silent.Close()
+		if took > transferTime/2 {
+			t.Fatalf("connection %d took %v", i, took)
+		}
+	}
+}
+
 // TestSocketInterrupted: a command hears of Ctrl-C on the other side. One
 // that has changed nothing yet ends, and one that has begun finishes, and
 // its answer still arrives. So it does when meshi stops.

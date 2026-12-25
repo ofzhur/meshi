@@ -147,7 +147,7 @@ test('an account answers what Available is to mean: its servers are that only on
     await expect(box).not.toBeChecked();
     await box.check();
     await expect(edit.getByTestId('rescue-turned-on')).toHaveText(
-      'Nothing restarts now. 2 hosts that are Available become Pending until someone makes them ready, and decides about their disks unless they are empty.',
+      'Nothing restarts now. A server that waits there already is moved back from now on when it restarts. 2 hosts that are Available become Pending until someone makes them ready, and decides about their disks unless they are empty.',
     );
     await edit.getByRole('button', { name: 'Save' }).click();
     await expect(edit).toHaveCount(0);
@@ -210,7 +210,7 @@ test('an account answers what Available is to mean: its servers are that only on
     expect(await read(request)).toMatchObject({ phase: 'Available', rescue: { state: 'Ready' }, lastOperation: moved });
     expect(asked).toEqual([{ action: 'acquire-rescue', confirm: SPARE.name, params: { then: 'wait' } }]);
   } finally {
-    await fromItsDisks(request);
+    // (the install below starts from there)
     await nobodyAnswered(request);
   }
 });
@@ -225,7 +225,10 @@ test('an install starts in the rescue system where the server waits', async ({ p
   await ended(request);
   // A try that failed may have installed it, or have left it held.
   if ((await read(request)).phase === 'Held') expect(await act({ action: 'release' })).toBe('release Succeeded');
-  expect(await act({ action: 'acquire-rescue', confirm: SPARE.name, params: { then: 'wait' } })).toBe('acquire-rescue Succeeded');
+  // The test before left it waiting: that saves one of the few moves that Robot allows in an hour.
+  if ((await read(request)).rescue?.state !== 'Ready') {
+    expect(await act({ action: 'acquire-rescue', confirm: SPARE.name, params: { then: 'wait' } })).toBe('acquire-rescue Succeeded');
+  }
   await signIn(page, ADMIN_TOKEN, pageOf(SPARE));
   const panel = page.getByTestId('rescue-panel');
   await expect(panel.getByTestId('rescue-state')).toHaveText('ready');

@@ -321,6 +321,7 @@ for a rescue system and an install a person asks for, they are.
 | The old system shuts down before a server starts into the rescue system | done |
 | `Available` only while the server waits there, where the account says so | done |
 | Making many servers ready at once, and saying before the move what may happen to their disks | done |
+| A server that waited there and restarted goes back by itself, and new accounts have it so | done |
 | What is on the disks, seen at acquisition | done |
 | Rescue boots by meshi itself for hosts that are off, where the account allows it | planned |
 | OS profiles: ump's published ones and your own | done |
@@ -411,7 +412,9 @@ What changes:
   that erases [starts from
   there](hosts.md#an-install-on-a-server-that-waits), without a restart
   before ump's rescue system runs. meshi moves no server there by itself
-  and brings none back after a restart.
+  the first time. One that waited there and restarted it [moves
+  back](hosts.md#when-a-server-that-waits-restarts), where the account wants its
+  servers there.
 - **The old system shuts down first.** Done, for every `acquire-rescue`:
   meshi presses the ISP's power button for the server, waits until the ISP
   says that it is off, and starts it into the rescue system. One that does not
@@ -424,16 +427,18 @@ What changes:
 - **`Available` means: ready for an install.** Done, where the account says
   so (`acquisition.rescue.required`): its hosts are `Available` only while
   their servers wait in the rescue system ([servers that wait
-  there](accounts.md#servers-that-wait-in-the-rescue-system)). It is off
-  until somebody turns it on, and turning it on or off restarts nothing.
+  there](accounts.md#servers-that-wait-in-the-rescue-system)). Accounts added in the
+  UI or through the API start with it; for every other it is off until somebody turns
+  it on. Turning it on or off restarts nothing.
   The UI asks once for each account that has not answered, and shows of
   every `Available` host whether it is ready or runs its own system. The
   moves of an account start one after another, so that they fit into the
   ISP's limit ([hosts](hosts.md#one-move-after-another)). One dialog makes [many
   servers](hosts.md#many-servers-at-once) ready, and asks before the move what
-  may happen to their disks later. Planned: a server
-  that a restart took out goes back by itself, and the setting is on for
-  new accounts from then on; until then a person moves the server again.
+  may happen to their disks later. A server that a restart took out goes back by
+  itself, with a clean shutdown, at most 3 times in 24 hours, and only while nobody
+  has used it since ([hosts](hosts.md#when-a-server-that-waits-restarts)). Planned:
+  a switch of the account's that has meshi move its new servers there by itself.
 - **What is on the disks.** Done. An acquisition, either way, and an
   inspection also look at the partitions, volumes and file systems, with
   ump's `pkg/disks`, and the host says whether there is data, an old
@@ -463,7 +468,8 @@ Design points and risks:
   ([ump](https://github.com/ofzhur/ump/blob/65bcb278285ca53761e03f09fee4363067f61fa7/internal/cli/image.go#L482)):
   an outage of whatever runs on the server, and a new account's servers
   are often in production. Today meshi switches power and boots a rescue
-  system only on someone's request ([what meshi never does by
+  system only on someone's request, or to move a server back that somebody
+  had moved there ([what meshi never does by
   itself](concepts.md#what-meshi-never-does-by-itself), [safety
   rails](security.md#operations-blast-radius-and-safety-rails)). So
   acquisition boots a rescue system only when a person asks for it and

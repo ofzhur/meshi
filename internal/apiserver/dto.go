@@ -129,8 +129,20 @@ type HostRescue struct {
 	Since   *time.Time `json:"since"`
 	ReadyAt *time.Time `json:"readyAt"`
 	// By is who moved the server there, or took it out; "" where nobody asked
-	// for it.
+	// for it, and meshi where it moves the server back by itself.
 	By string `json:"by"`
+	// Returns are the times at which meshi began to move the server back by
+	// itself after it restarted, the oldest first: the last three. It does so at
+	// most three times within 24 hours.
+	Returns []time.Time `json:"returns"`
+	// Undecided says of a server that restarted while it waited, and whose
+	// account has it wait there, that meshi has yet to say whether it moves the
+	// server back.
+	Undecided bool `json:"undecided"`
+	// OwnSystemKnown says whether meshi knows a host key of the server's own
+	// system as it was shut down for the rescue system: meshi moves back no
+	// server that does not show one of those.
+	OwnSystemKnown bool `json:"ownSystemKnown"`
 	// Clean says whether the server's own system shut down before the server was
 	// started into the rescue system; nil where nobody knows, and where that system
 	// may have run since.
@@ -294,11 +306,15 @@ type Consumer struct {
 // Operation is an operation asked of a host. Never its checkpoint, its
 // parameters or the steps that started.
 type Operation struct {
-	ID          string     `json:"id"`
-	Action      string     `json:"action"`
-	State       string     `json:"state"`
-	Message     string     `json:"message"`
-	RequestedBy string     `json:"requestedBy"`
+	ID          string `json:"id"`
+	Action      string `json:"action"`
+	State       string `json:"state"`
+	Message     string `json:"message"`
+	RequestedBy string `json:"requestedBy"`
+	// Reason is why meshi asked for it by itself: restarted (a server that
+	// waited in the rescue system restarted, and meshi moves it back); "" for
+	// what somebody asked for.
+	Reason      string     `json:"reason"`
 	RequestedAt *time.Time `json:"requestedAt"`
 	StartedAt   *time.Time `json:"startedAt"`
 	FinishedAt  *time.Time `json:"finishedAt"`
@@ -797,6 +813,7 @@ func pendingOperation(req *v1alpha1.OperationRequest) *Operation {
 		Action:      req.Action,
 		State:       string(v1alpha1.OperationPending),
 		RequestedBy: req.RequestedBy,
+		Reason:      req.Reason,
 	}
 	if !req.RequestedAt.IsZero() {
 		at := req.RequestedAt.UTC()
@@ -815,6 +832,7 @@ func newOperation(op *v1alpha1.OperationStatus) *Operation {
 		State:       string(op.State),
 		Message:     op.Message,
 		RequestedBy: op.RequestedBy,
+		Reason:      op.Reason,
 		RequestedAt: timePtr(op.RequestedAt),
 		StartedAt:   timePtr(op.StartedAt),
 		FinishedAt:  timePtr(op.FinishedAt),

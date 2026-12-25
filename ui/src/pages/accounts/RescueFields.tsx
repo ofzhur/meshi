@@ -10,6 +10,7 @@ import { Checkbox } from '../../components/ui/form';
 import { plural } from '../../lib/format';
 import { FIRST_HOST_KEY_LABEL, PASSWORD_TO_NEW_HOST_KEY_LABEL, rescueKeyUnreported } from '../../lib/rescue';
 import { requiresRescue } from '../../lib/rescueSetting';
+import { MAX_RETURNS } from '../../lib/returns';
 import { cn } from '../../lib/util';
 import { readyToInstall } from '../../lib/waiting';
 import { REQUIRED_FIELD, rescueLacks, trustsFirst, type AcquisitionForm } from './accountForm';
@@ -139,8 +140,9 @@ function RequiredField({
           )}
           <p>
             A host is Available only while its server waits in the ISP&apos;s rescue system. Its own system does not run then. A server
-            that restarts while it waits starts its old system: once meshi sees that, within about 10 minutes, the host is Pending until
-            someone moves the server again.
+            that restarts while it waits starts its old system. It is moved back after a restart, at most {MAX_RETURNS} times a day: once
+            meshi sees it, within about 10 minutes, it asks that system to shut down. Where meshi does not move it back, the host is
+            Pending until someone does.
           </p>
           {!wasRequired &&
             (acquires ? (
@@ -155,8 +157,8 @@ function RequiredField({
           {account && required && !wasRequired && <BecomePending account={account} />}
           {account && !required && wasRequired && (
             <p className="text-fg" data-testid="rescue-turned-off">
-              Turned off, nothing restarts: servers that wait stay in the rescue system, and hosts can be Available without that. A host
-              whose disks somebody decided about only for an install of their own can become Pending.
+              Turned off, nothing restarts: servers that wait stay in the rescue system, meshi moves none back after a restart, and hosts
+              can be Available without that. A host whose disks somebody decided about only for an install of their own can become Pending.
             </p>
           )}
         </div>
@@ -176,7 +178,7 @@ function BecomePending({ account }: { account: Account }) {
   const n = hosts?.items.filter((h) => !readyToInstall(h)).length ?? 0;
   return (
     <p className="text-fg" data-testid="rescue-turned-on">
-      Nothing restarts now.
+      Nothing restarts now. A server that waits there already is moved back from now on when it restarts.
       {n > 0 && ` ${plural(n, 'host')} that ${n === 1 ? 'is' : 'are'} Available ${n === 1 ? 'becomes' : 'become'} Pending until someone makes ${n === 1 ? 'it' : 'them'} ready, and decides about ${n === 1 ? 'its' : 'their'} disks unless they are empty.`}
     </p>
   );

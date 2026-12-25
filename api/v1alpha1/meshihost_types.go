@@ -551,6 +551,13 @@ type OperationStatus struct {
 	// Force is the request's force, copied when the operation started.
 	// +optional
 	Force bool `json:"force,omitempty"`
+	// Reason is why meshi asked for the operation by itself: restarted (the
+	// server waited in the ISP's rescue system, restarted, and its old system
+	// ran again). Absent for whatever a person asked for, and for the
+	// operations of meshi's own that need no word.
+	// +kubebuilder:validation:MaxLength=64
+	// +optional
+	Reason string `json:"reason,omitempty"`
 
 	// The fields below are written for an operation of several steps
 	// only (an action whose table entry has more than one step); an

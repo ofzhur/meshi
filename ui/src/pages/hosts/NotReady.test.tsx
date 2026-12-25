@@ -9,6 +9,7 @@ import type { HostDetail, Permission, Session } from '../../api/types';
 import { hold, rescue } from '../../test/fixtures';
 import { fleetHost, requiredFleet } from '../../test/fleet';
 import { mutations, oneNamespaceState, takeUpOperation, VIEWER_TOKEN, type MockState } from '../../test/mockApi';
+import { restartedAt } from '../../test/mockReturns';
 import { renderApp } from '../../test/render';
 
 const LINK = 'Make them ready for an install: the hosts of robot-main';
@@ -160,6 +161,64 @@ describe('the moves of a selection that wait for their turn', () => {
     ]);
     expect(hostIn(state, 1).lastOperation?.state).toBe('Running');
     await waitFor(() => expect(bar().queryByRole('button', { name: 'Withdraw moves…' })).not.toBeInTheDocument());
+  });
+});
+
+describe('a server that restarted, and that meshi is to move back by itself', () => {
+  const restarted = () => {
+    const state = requiredFleet([null, null]);
+    restartedAt(state, hostIn(state, 1), '2026-12-12T03:10:00Z');
+    return state;
+  };
+
+  it('is moved with the others: that takes the place of the move that waits', async () => {
+    const state = restarted();
+    const { user } = renderApp({ state });
+    await selectAll(user, 2);
+    await user.click(bar().getByRole('button', { name: 'Make ready for an install…' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Make 2 servers ready for an install?' }));
+    const [first, second] = dialog.getAllByTestId('make-ready-server');
+    expect(first).toHaveTextContent('It restarted while it waited there. This takes the place of the move back that meshi asked for by itself.');
+    expect(second).not.toHaveTextContent('It restarted');
+    expect(dialog.getByTestId('make-ready-queue')).not.toHaveTextContent(/before them/);
+    await user.type(dialog.getByRole('textbox', { name: 'Type the number of servers 2 to confirm' }), '2');
+    await waitFor(() => expect(dialog.getByRole('button', { name: 'Make ready' })).toBeEnabled());
+    await user.click(dialog.getByRole('button', { name: 'Make ready' }));
+    expect(await screen.findByText('2 of 2 servers asked for.')).toBeInTheDocument();
+    await waitFor(() => expect(hostIn(state, 1).lastOperation ?? state.operationRequests[`default/${fleetHost(1)}`]).toMatchObject({ requestedBy: 'token:admin' }));
+  });
+
+  it('is not moved back either once that move is withdrawn, and the list says so', async () => {
+    const state = restarted();
+    const { user } = renderApp({ state });
+    await selectAll(user, 2);
+    await user.click(bar().getByRole('button', { name: 'Make ready for an install…' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Make 2 servers ready for an install?' }));
+    await user.type(dialog.getByRole('textbox', { name: 'Type the number of servers 2 to confirm' }), '2');
+    await waitFor(() => expect(dialog.getByRole('button', { name: 'Make ready' })).toBeEnabled());
+    await user.click(dialog.getByRole('button', { name: 'Make ready' }));
+    await user.click(await screen.findByRole('button', { name: 'Withdraw the 2 that wait' }));
+    expect(await screen.findByText('2 of 2 servers asked for, 2 withdrawn.')).toBeInTheDocument();
+    const [first, second] = screen.getAllByTestId('moves-server');
+    expect(first).toHaveTextContent('Asked for and withdrawn: it stays as it is. meshi does not move it back by itself any more.');
+    expect(second).toHaveTextContent(/Asked for and withdrawn: it stays as it is\.$/);
+  });
+
+  it('is not moved back once somebody withdraws the moves of a selection, or switches its servers: the dialogs say so', async () => {
+    const state = restarted();
+    const { user } = renderApp({ state });
+    await selectAll(user, 2);
+    await user.click(bar().getByRole('button', { name: 'Withdraw moves…' }));
+    const withdraw = within(await screen.findByRole('dialog', { name: 'Withdraw the move to the rescue system?' }));
+    expect(withdraw.getByTestId('ends-returns')).toHaveTextContent('It does not ask again: its old system runs, and you decide.');
+    await user.click(withdraw.getByRole('button', { name: 'Cancel' }));
+    await user.click(bar().getByRole('button', { name: 'Leave alone…' }));
+    expect(within(await screen.findByRole('dialog')).getByTestId('ends-returns')).toHaveTextContent('meshi does not move 1 of them back to the rescue system by itself then.');
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+    await user.click(bar().getByRole('button', { name: 'Power' }));
+    await user.click(await screen.findByRole('menuitem', { name: /Reboot…/ }));
+    expect(within(await screen.findByRole('dialog')).getByTestId('ends-returns')).toHaveTextContent('meshi does not move 1 of them back to the rescue system by itself then.');
+    expect(mutations(state)).toEqual([]);
   });
 });
 

@@ -38,7 +38,8 @@ import (
 // account, a system that ignores the request to shut down or is slow to, a meshi
 // that stops in between, and somebody who restarts the server at the ISP, or
 // switches it off or on there, while an operation runs. Meanwhile somebody turns the
-// account's setting that its servers wait there on and off. After each event it
+// account's setting that its servers wait there on and off, and where it is on, meshi
+// moves a server back that restarted (returns_walks_test.go). After each event it
 // compares what the server runs with what the host says and with what meshi was
 // allowed to do (the rules below). At the end of each walk somebody installs a new
 // system on the server, wherever it is by then. The other tests of a server that
@@ -50,8 +51,10 @@ import (
 // with the seeds 1 to 300, in place of usualWalks.
 
 // usualWalks are the seeds of a usual run: one for each kind of server, and
-// among them some whose walks showed a mistake that was made here once.
-var usualWalks = []uint64{60, 37, 2, 51, 52, 149, 30, 31, 200, 153, 94, 131}
+// among them some whose walks showed a mistake that was made here once. In the last
+// six meshi moves the server back: several times, and in the last two after another
+// system ran there, and with meshi away in the middle of it.
+var usualWalks = []uint64{60, 37, 2, 51, 52, 149, 30, 31, 200, 153, 94, 131, 1432, 1467, 1515, 1548, 3025, 4231}
 
 // walkEvents is how many events a walk has.
 const walkEvents = 9
@@ -123,6 +126,8 @@ type walk struct {
 	// says that it refuses one of the requests or more while the event goes on.
 	began      int
 	turnedDown bool
+	// back is what has to do with the moves back that meshi asks for by itself.
+	back returning
 }
 
 // TestWaitingWalks: whatever happens to a server that waited, in whatever order,
@@ -173,6 +178,9 @@ func (s *testSuite) walk(t *testing.T, seed uint64) *walk {
 		own:   []string{letsIn, refusesKey, noAnswer}[seed/4%3],
 	}
 	w.meddled = w.isp.IntN(2) == 0
+	w.back.rng = rand.New(rand.NewPCG(seed, 4))
+	w.back.often = w.back.rng.IntN(2) == 0
+	w.back.later = rand.New(rand.NewPCG(seed, 5))
 	typ, password := bothTypes[seed%2], oneOf(w, true, false)
 	d := s.installHost(t, rescueSetup{typ: typ, refuses: w.own != letsIn, account: func(a *v1alpha1.MeshiAccount) {
 		if password {
@@ -299,10 +307,7 @@ func (w *walk) step() {
 		w.expectSaid(h)
 		w.expectSeen(h)
 	case 19:
-		n := w.loop().due(w.t)
-		// (one look without an answer says nothing yet)
-		w.unnoticed = w.unnoticed && (n == 0 || w.own == noAnswer)
-		w.expectSaid(w.note(fmt.Sprintf("the loop looks %d times", n)))
+		w.looks()
 	case 20, 21:
 		action := oneOf(w, v1alpha1.ActionInspect, v1alpha1.ActionAcquire)
 		how := w.broken()
@@ -319,6 +324,7 @@ func (w *walk) step() {
 		w.expectSaid(w.note(fmt.Sprintf("the loop looks %d times, and %s", n, how)))
 	}
 	settled()
+	w.movesBack()
 	w.expectPhase()
 	if w.rng.IntN(12) == 0 {
 		w.setKey(w.key.Namespace, false)
@@ -330,6 +336,7 @@ func (w *walk) step() {
 	later := oneOf(w, time.Second, time.Minute, 4*time.Minute, 6*time.Minute, 24*time.Hour)
 	w.clock.Add(later)
 	w.events = append(w.events, later.String()+" later")
+	w.restartsAgain()
 }
 
 // installs has somebody install a new system on the server, which may go through
@@ -373,6 +380,9 @@ func (w *walk) changeSetting() {
 		a.Spec.Acquisition = &v1alpha1.AcquisitionSpec{Enabled: true, Rescue: &v1alpha1.RescueSpec{Required: &required}}
 	})
 	w.events = append(w.events, fmt.Sprintf("the account requires the rescue system: %t", required))
+	if w.accountSeen(); !required {
+		w.away("the setting was off")
+	}
 }
 
 // changesSetting has somebody change the setting in some of the events: before
@@ -493,7 +503,7 @@ func (w *walk) broken() string {
 func (w *walk) runs() string {
 	for start := time.Now(); time.Since(start) < waitTimeout; time.Sleep(5 * time.Millisecond) {
 		s := w.srv.System()
-		if s != installtest.SystemBooting && s != installtest.SystemStopping || s == installtest.SystemBooting && w.halfWritten != "" && time.Since(start) > time.Second {
+		if s != installtest.SystemBooting && s != installtest.SystemStopping || s == installtest.SystemBooting && w.srv.Count("install") > 0 && time.Since(start) > time.Second {
 			return s
 		}
 	}
@@ -652,7 +662,7 @@ func (w *walk) operation(what string, do func()) {
 	w.t.Helper()
 	const rule = "what an operation does that fails"
 	what += w.toShutDown()
-	w.byISP, w.since = "", 0
+	w.byISP, w.since, w.back.meshi = "", 0, w.r
 	if w.meddled && w.isp.IntN(3) == 0 {
 		w.meddle()
 	}
@@ -685,6 +695,7 @@ func (w *walk) operation(what string, do func()) {
 	sees()
 	w.unnoticed = w.unnoticed || unseen
 	h := w.note(what)
+	w.asksFor(h)
 	after, op, said := w.runs(), h.Status.LastOperation, h.Status.Waiting
 	installs := op.Action == v1alpha1.ActionInstall
 	// (an install resets what runs by the decision that it was given; one that went
@@ -748,7 +759,7 @@ func (w *walk) operation(what string, do func()) {
 // than its cleanup does.
 func (w *walk) toShutDown() (what string) {
 	w.t.Helper()
-	if w.hard = w.shut.IntN(4) == 0; w.hard {
+	if w.hard = w.shut.IntN(4) == 0 && !w.back.own; w.hard {
 		what = ", hard"
 	}
 	switch n := w.shut.IntN(8); {
@@ -817,6 +828,9 @@ func (w *walk) meddle() {
 // switch on.
 func (w *walk) atISP(does string) {
 	ran := w.runs()
+	if w.inPinned(w.host().Status.Waiting) {
+		w.back.there = w.clock.Now()
+	}
 	switch how := wasCut; {
 	case ran == installtest.SystemOff:
 		does = "switches the server on"
@@ -878,6 +892,7 @@ func (w *walk) power(action string) {
 	w.asBefore()
 	sees()
 	h, after := w.note(action+", "+how), w.runs()
+	w.asksFor(h)
 	restart := false
 	switch action {
 	case v1alpha1.ActionReboot, v1alpha1.ActionReset:

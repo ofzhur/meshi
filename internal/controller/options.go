@@ -127,7 +127,7 @@ const (
 
 // RequestedBy is who the operations the controllers ask for are
 // requested by.
-const RequestedBy = "meshi"
+const RequestedBy = v1alpha1.RequestedByMeshi
 
 // auditActor is the host controller's name in the audit log
 // (meshi:host-controller).
@@ -214,6 +214,10 @@ type Options struct {
 	// moves has the acquire-rescues of an account start one after the other;
 	// nil: a new one.
 	moves *moveQueue
+	// returns is what this meshi has seen of the servers that it may move back
+	// by itself; nil: a new one. The account's and the host's reconciler must
+	// share it.
+	returns *returnNotes
 }
 
 // withDefaults fills in what is unset; the Cache from mgr when nil.
@@ -244,6 +248,9 @@ func (o Options) withDefaults(mgr ctrl.Manager) Options {
 	}
 	if o.moves == nil {
 		o.moves = &moveQueue{}
+	}
+	if o.returns == nil {
+		o.returns = &returnNotes{}
 	}
 	if o.RescueVersion == "" {
 		o.RescueVersion = DefaultRescueVersion

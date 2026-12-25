@@ -66,6 +66,8 @@ describe('which servers of a selection can be moved to the rescue system', () =>
     ['one that waits there', { rescue: rescue() }, 'It waits there already'],
     ['one that is on its way', { rescue: rescue({ state: 'Moving' }) }, 'It is on its way there already'],
     ['one that waits for its turn', { rescue: rescue({ state: 'Moving', before: 3 }) }, 'It waits for its turn to move there already: 3 moves are before it'],
+    ['one that restarted, and whose move back by meshi waits', { rescue: rescue({ state: 'Moving', before: 3 }), lastOperation: op({ requestedBy: 'meshi' }) }, ''],
+    ['one that meshi moves back now', { rescue: rescue({ state: 'Moving' }), lastOperation: op({ requestedBy: 'meshi', state: 'Running' }) }, 'It is on its way there already'],
     ['one whose data is to be kept', { disks: keeps }, /^Its data is to be kept: the install for that starts from the system on its disks/],
     ['one whose data was to be kept, until its disks changed', { disks: keptOnce('Changed') }, /^anna decided on 17 Dec: keep the data, .+ \(it is so\): decide about its disks on its own page$/],
     ['one whose data was to be kept, for 30 days', { disks: keptOnce('RunOut') }, /^anna decided on 17 Dec: keep the data, /],
@@ -125,6 +127,10 @@ describe('what to know of a host before its server restarts', () => {
       'Its last move there failed: the server did not go off, and runs on',
       'It is in maintenance',
     ]);
+    expect(hostNotes({ ...worker, lastOperation: op({ requestedBy: 'meshi' }) })).toEqual([
+      'It restarted while it waited there. This takes the place of the move back that meshi asked for by itself',
+    ]);
+    expect(hostNotes({ ...worker, lastOperation: op({ requestedBy: 'meshi', state: 'Failed' }) })).toEqual([]);
   });
 
   it('says how many hosts stay Pending until somebody decides about their disks', () => {
@@ -189,7 +195,7 @@ describe('the queue', () => {
     expect(fasterWithOneSync(account({ movesAnHour: null }), 40, 0)).toBe(0);
   });
 
-  it('counts the moves of the account that wait or run', () => {
+  it('counts the moves of the account that come before new ones', () => {
     const all = [
       { ...worker, name: 'a', lastOperation: op() },
       { ...worker, name: 'b', lastOperation: op({ state: 'Running' }) },
@@ -198,9 +204,12 @@ describe('the queue', () => {
       { ...worker, name: 'e', account: 'other', lastOperation: op() },
       { ...worker, name: 'f', namespace: 'lab', lastOperation: op() },
       { ...worker, name: 'g' },
+      // Of those that meshi asked for by itself only the one that runs.
+      { ...worker, name: 'h', lastOperation: op({ requestedBy: 'meshi' }) },
+      { ...worker, name: 'i', lastOperation: op({ requestedBy: 'meshi', state: 'Running' }) },
     ];
-    expect(movesNow(all, robot)).toBe(2);
-    expect(all.filter(moveWaits).map((h) => h.name)).toEqual(['a', 'e', 'f']);
+    expect(movesNow(all, robot)).toBe(3);
+    expect(all.filter(moveWaits).map((h) => h.name)).toEqual(['a', 'e', 'f', 'h']);
   });
 });
 

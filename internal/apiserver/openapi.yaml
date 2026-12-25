@@ -233,11 +233,16 @@ paths:
         with 422 ('acquisition.rescue.required: ...'), with nothing written,
         without `acquisition.enabled`, without an SSH key in `inspection`,
         and for a Hetzner Cloud account that has neither
-        `trustFirstHostKey` nor `inspection.passwordToNewHostKey`. Left out,
-        `required` stays unanswered, and hosts are `Available` as in any
-        other account. The audit event records `rescueRequired` (`on`, `off`
-        or `not answered`) and `trustFirstHostKey` (`on` or `off`) for a
-        request that sets `rescue`. When the MeshiAccount CRD in the cluster
+        `trustFirstHostKey` nor `inspection.passwordToNewHostKey`.
+        `required` left out is true for an account whose acquisition is on and
+        that has an SSH key. `trustFirstHostKey` left out is false all the
+        same: the answer's `acquisition.rescue.problem` says then what a
+        Hetzner Cloud account lacks. With `required` false, and for any other
+        account, hosts are `Available` as soon as nothing is in the way of an
+        install; null leaves the question open, which is as false. The audit
+        event records `rescueRequired` (`on`, `off` or `not answered`) and
+        `trustFirstHostKey` (`on` or `off`) for an account that has one of
+        them. When the MeshiAccount CRD in the cluster
         does not know the field, such a request is 500 and leaves nothing
         behind.
 
@@ -1210,6 +1215,16 @@ paths:
         before it, and it can be cancelled. No other action waits in the
         queue.
 
+        Where the account requires the rescue system
+        (`acquisition.rescue.required`), meshi asks for an `acquire-rescue`
+        with `then` `wait` by itself for a server that waited there, restarted
+        and runs its old system again: `requestedBy` is `meshi`, and `reason`
+        is `restarted`. It goes behind everybody else's in the queue, at most
+        one of the 3 at a time is such a move, and a server is moved back at
+        most 3 times within 24 hours. While it waits for its turn, an
+        `acquire-rescue`, a power action, an `install` and a `hold` take its
+        place.
+
         `install` installs an operating system on the server: it writes
         the disks that the decision about them names (`decision`, its
         hash), or, without one, only a server whose disks look empty. A
@@ -1246,7 +1261,10 @@ paths:
         Refused with 409 when the host has a
         request that is not done yet (of a move that waits for its turn:
         '<host> has an acquire-rescue request (id <id>) that waits for its
-        turn and has not started: withdraw it, then ask again'), while it
+        turn and has not started: withdraw it, then ask again'; of one that
+        meshi asked for by itself: '<host> restarted while it waited in the
+        rescue system, and meshi moves it back there: cancel that, or wait for
+        it'), while it
         cleans up after an operation
         of several steps ('<host> is cleaning up after <action>; wait for
         it'), for a power action on a claimed host without `force`, on an
@@ -1411,7 +1429,8 @@ paths:
         empty whatever the Content-Type says.
 
         Refused with 409 when the host is archived already, is claimed or
-        held, has an operation request that is not done yet, or cleans up after
+        held, has an operation request that is not done yet (but not for a move
+        back that meshi asked for by itself and that waits), or cleans up after
         an operation of several steps; with 422 for a
         reason longer than 1024 characters. Written with field validation
         Strict: a MeshiHost CRD older than meshi is a 500 that names it.
@@ -4096,7 +4115,7 @@ components:
           type: string
     Operation:
       type: object
-      required: [id, action, state, message, requestedBy, requestedAt, startedAt, finishedAt, step, stepIndex, stepCount, progress, cleanup]
+      required: [id, action, state, message, requestedBy, reason, requestedAt, startedAt, finishedAt, step, stepIndex, stepCount, progress, cleanup]
       properties:
         id:
           type: string
@@ -4111,6 +4130,14 @@ components:
           type: string
         requestedBy:
           type: string
+        reason:
+          type: string
+          description: |
+            Why meshi asked for it by itself (`requestedBy` is `meshi` then).
+            `restarted`: the server waited in the rescue system and restarted,
+            and meshi moves it back. "" for what somebody asked for, and for an
+            `acquire`. Later releases may add values.
+          example: ""
         requestedAt:
           $ref: "#/components/schemas/NullableTime"
         startedAt:
@@ -5534,7 +5561,7 @@ components:
           enum: [manual, firstSeen, ""]
     HostRescue:
       type: object
-      required: [state, message, runs, since, readyAt, by, clean, before]
+      required: [state, message, runs, since, readyAt, by, returns, undecided, ownSystemKnown, clean, before]
       properties:
         state:
           type: string
@@ -5598,9 +5625,36 @@ components:
           type: string
           description: |
             Who moved the server there, or took it out, the principal's name
-            (`user:alice`, `token:admin`); "" where nobody asked for it, as
+            (`user:alice`, `token:admin`); `meshi` where meshi moves the server
+            back by itself, after it restarted; "" where nobody asked for it, as
             after a power cut.
           example: user:alice
+        returns:
+          type: array
+          maxItems: 3
+          description: |
+            When meshi began to move the server back by itself, the oldest
+            first: the last three times since somebody moved it there. It
+            does so at most three times within 24 hours, however these ended.
+          items:
+            $ref: "#/components/schemas/Time"
+          example: []
+        undecided:
+          type: boolean
+          description: |
+            Whether meshi has yet to say if it moves the server back: it
+            restarted while it waited, nobody asked for that, and its account
+            has its servers wait there. meshi looks at it within about a
+            minute then, unless the account is paused. After that a move of
+            meshi's own is asked for, or `message` says why there is none.
+          example: false
+        ownSystemKnown:
+          type: boolean
+          description: |
+            Whether meshi knows a host key of the server's own system, from
+            when that was shut down for the rescue system. meshi moves a
+            server back by itself only where it shows one of them.
+          example: true
         clean:
           type: [boolean, "null"]
           description: |
@@ -6235,7 +6289,9 @@ components:
           type: [boolean, "null"]
           description: |
             A host of the account is `Available` only while its server waits in
-            the ISP's rescue system, ready for an install. null while nobody
+            the ISP's rescue system, ready for an install. A server that waited
+            there, restarted and runs its old system again is moved back by
+            meshi itself, at most 3 times within 24 hours. null while nobody
             answered the question, which is as false.
         answered:
           type: boolean
@@ -6305,8 +6361,9 @@ components:
             that come later by meshi itself.
         rescue:
           description: |
-            Left out, it stays as it is (a new account: unanswered); null
-            removes both of its settings.
+            Left out, it stays as it is (a new account: `required` is true where
+            acquisition is on and the account has an SSH key); null removes both
+            of its settings.
           oneOf:
             - $ref: "#/components/schemas/RescueInput"
             - type: "null"
@@ -6319,7 +6376,8 @@ components:
           type: [boolean, "null"]
           description: |
             Have a host be `Available` only while its server waits in the ISP's
-            rescue system. It needs `enabled`, an SSH key of the account and an
+            rescue system, and have meshi move a server back that restarted
+            there. It needs `enabled`, an SSH key of the account and an
             ISP with a rescue system and power control, on Hetzner Cloud also
             the trust in a rescue system's first host key (422 otherwise). null
             takes the answer back.

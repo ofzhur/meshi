@@ -23,6 +23,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
@@ -526,6 +528,68 @@ func TestRestore(t *testing.T) {
 	}
 	if got := contents(t, elsewhere); got != holds("robot-main-1") {
 		t.Errorf("elsewhere the database holds %s", got)
+	}
+}
+
+// TestRestoreForgetsWhoWaited: the hosts of a database that was put back do not say
+// any more when meshi last found their servers in the rescue system: these may be
+// in use since the backup. Everything else about them is as it was, and so are the
+// backup and the other hosts.
+func TestRestoreForgetsWhoWaited(t *testing.T) {
+	opts := fileOptions(t)
+	at := metav1.NewTime(time.Date(2026, 12, 24, 3, 10, 0, 0, time.UTC))
+	waits := &v1alpha1.HostWaiting{
+		State: v1alpha1.WaitingReady, Since: at, Message: "ready in the rescue system \u2013 \"as it says\"", HostKey: "ssh-ed25519 AAAA", ReadyAt: &at, ReadyFrom: &at,
+		OwnKeys: []string{"SHA256:own"}, Returns: []metav1.Time{at},
+	}
+	func() {
+		s := openTest(t, opts)
+		defer closeTest(t, s)
+		c := newClient(t, s)
+		for _, name := range []string{"it-waits", "it-never-did"} {
+			h := newHost(name)
+			must(t, c.Create(t.Context(), h))
+			if h.Status.Phase = v1alpha1.HostAvailable; name == "it-waits" {
+				h.Status.Waiting = waits
+			}
+			must(t, c.Status().Update(t.Context(), h))
+		}
+	}()
+	statuses := func(opts Options) map[string]v1alpha1.MeshiHostStatus {
+		s := openTest(t, opts)
+		defer closeTest(t, s)
+		var hosts v1alpha1.MeshiHostList
+		must(t, newClient(t, s).List(t.Context(), &hosts))
+		out := map[string]v1alpha1.MeshiHostStatus{}
+		for _, h := range hosts.Items {
+			out[h.Name] = h.Status
+		}
+		return out
+	}
+	want := statuses(opts)
+	f := openFile(t, opts.File)
+	backup := filepath.Join(t.TempDir(), "backup.db")
+	_, err := f.Backup(t.Context(), backup, opts.KeyFile)
+	must(t, err)
+	done, err := f.Restore(t.Context(), backup, opts.KeyFile, time.Now())
+	must(t, err)
+	must(t, f.Close())
+	if done.Unseen != 1 {
+		t.Errorf("%d hosts, want 1", done.Unseen)
+	}
+	if got := filesIn(t, opts.File); len(got) != 3 {
+		t.Errorf("beside the database are %q", got)
+	}
+	if got := statuses(Options{File: done.Old, KeyFile: opts.KeyFile, CRDs: opts.CRDs}); !equality.Semantic.DeepEqual(got, want) {
+		t.Errorf("the old database has %+v, want %+v", got, want)
+	}
+	want["it-waits"].Waiting.ReadyAt = nil
+	got := statuses(opts)
+	if !equality.Semantic.DeepEqual(got, want) {
+		t.Errorf("the database has %+v, want %+v", got, want)
+	}
+	if w := got["it-waits"].Waiting; !w.MadeReady() {
+		t.Error("nobody would know that meshi made that rescue system ready")
 	}
 }
 

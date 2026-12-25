@@ -800,7 +800,8 @@ func (t *rescueTrip) switchOffKept(ctx context.Context, p *rescueProvider, state
 // run the rescue system still, and nothing but its own answer tells: a person has
 // to look when none comes. One that shows the same key as before that reset for
 // backLimit is reset again only where that is a rescue system's for sure, and
-// else left alone.
+// else left alone. So is one that runs a rescue system which nobody knows, long
+// after a move back that nobody asked for: somebody else may have started that.
 func (t *rescueTrip) bootDisks(ctx context.Context, p *rescueProvider) stepOutcome {
 	m := ispclient.Machine(t.s.host)
 	back, now := t.rec.Back, t.s.r.now()
@@ -839,6 +840,9 @@ func (t *rescueTrip) bootDisks(ctx context.Context, p *rescueProvider) stepOutco
 		return t.lookAgain("waiting for the server to answer, to reset it back to its disks")
 	}
 	if !t.rec.sawRescue() {
+		if back.SentAt == nil && t.somebodysRescue(key, t.rec.ResetAt) {
+			return t.leaves(leftOther, "")
+		}
 		// Where the provider did not report this host key, a system that runs
 		// from memory or cannot tell what it runs from is all that this is
 		// known to be: a reset the provider took is the only one.

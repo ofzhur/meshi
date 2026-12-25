@@ -63,14 +63,14 @@ describe("what Available means, in the account's dialog", () => {
     const dialog = await edit(user);
     expect(box(dialog)).not.toBeChecked();
     expect(box(dialog)).toHaveAccessibleDescription(/A host is Available only while its server waits in the ISP's rescue system\. Its own system does not run then\./);
-    expect(box(dialog)).toHaveAccessibleDescription(/starts its old system: once meshi sees that, within about 10 minutes, the host is Pending until someone moves the server again/);
+    expect(box(dialog)).toHaveAccessibleDescription(/starts its old system\. It is moved back after a restart, at most 3 times a day: once meshi sees it, within about 10 minutes, it asks that system to shut down\. Where meshi does not move it back, the host is Pending until someone does\./);
     expect(box(dialog)).toHaveAccessibleDescription(/meshi does not log in to them by itself/);
     expect(dialog.queryByTestId('rescue-turned-on')).not.toBeInTheDocument();
 
     await user.click(box(dialog));
     // worker-07 is the one of its hosts that is Available, and it runs its own system.
     await waitFor(() =>
-      expect(dialog.getByTestId('rescue-turned-on')).toHaveTextContent(/^Nothing restarts now\. 1 host that is Available becomes Pending until someone makes it ready, and decides about its disks unless they are empty\.$/),
+      expect(dialog.getByTestId('rescue-turned-on')).toHaveTextContent(/^Nothing restarts now\. A server that waits there already is moved back from now on when it restarts\. 1 host that is Available becomes Pending until someone makes it ready, and decides about its disks unless they are empty\.$/),
     );
     // Acquisition goes with it: there is no box of its own for that any more.
     expect(dialog.queryByRole('checkbox', { name: 'Acquire hosts before they are Available' })).not.toBeInTheDocument();
@@ -89,7 +89,7 @@ describe("what Available means, in the account's dialog", () => {
     expect(box(dialog)).toHaveAccessibleDescription(/meshi goes on examining each new server by itself/);
     await user.click(box(dialog));
     await waitFor(() => expect(state.requests.some((r) => r.path.includes('phase=Available'))).toBe(true));
-    expect(dialog.getByTestId('rescue-turned-on')).toHaveTextContent(/^Nothing restarts now\.$/);
+    expect(dialog.getByTestId('rescue-turned-on')).toHaveTextContent(/^Nothing restarts now\. A server that waits there already is moved back from now on when it restarts\.$/);
   });
 
   it('counts a server whose disks nobody decided about among those that become Pending', async () => {
@@ -107,7 +107,7 @@ describe("what Available means, in the account's dialog", () => {
     const dialog = await edit(user);
     expect(box(dialog)).toBeChecked();
     await user.click(box(dialog));
-    expect(dialog.getByTestId('rescue-turned-off')).toHaveTextContent('Turned off, nothing restarts: servers that wait stay in the rescue system, and hosts can be Available without that. A host whose disks somebody decided about only for an install of their own can become Pending.');
+    expect(dialog.getByTestId('rescue-turned-off')).toHaveTextContent('Turned off, nothing restarts: servers that wait stay in the rescue system, meshi moves none back after a restart, and hosts can be Available without that. A host whose disks somebody decided about only for an install of their own can become Pending.');
     await save(user, dialog);
     await screen.findByText('Account saved');
     expect(sent(state)).toEqual([{ acquisition: { enabled: true, rescue: { required: false } } }]);
@@ -209,32 +209,51 @@ describe('a new account', () => {
   }
   const acquisitionSent = (state: MockState) => (mutations(state)[0]?.body as { acquisition: unknown }).acquisition;
 
-  it('starts with the box off, greyed while it has no key, and is asked nothing later', async () => {
+  it('starts with the box on, greyed and empty while it has no key', async () => {
     const state = createMockState();
     const { user } = await open(state);
     const dialog = await add(user, 'Hetzner Robot');
     const ssh = dialog.getByRole('checkbox', { name: /^Inspect hardware over SSH/ });
-    expect(box(dialog)).not.toBeChecked();
-    expect(box(dialog)).toBeEnabled();
+    expect(box(dialog)).toBeChecked();
+    expect(dialog.getByText(/It is moved back after a restart, at most 3 times a day/)).toBeInTheDocument();
     await user.click(ssh);
     expect(box(dialog)).toBeDisabled();
+    expect(box(dialog)).not.toBeChecked();
     expect(dialog.getByTestId('rescue-required-off')).toHaveTextContent('The account has no SSH key');
     await user.click(ssh);
     expect(box(dialog)).toBeEnabled();
+    expect(box(dialog)).toBeChecked();
     await user.click(dialog.getByRole('button', { name: 'Add account' }));
     await waitFor(() => expect(mutations(state)).toHaveLength(1));
-    // What the box shows is the answer.
-    expect(acquisitionSent(state)).toMatchObject({ rescue: { required: false } });
+    expect(acquisitionSent(state)).toEqual({ enabled: true, rescue: { required: true } });
   });
 
-  it('has its servers wait there where somebody ticks it', async () => {
+  it('has the first host key of the rescue system trusted with it on Hetzner Cloud', async () => {
+    const state = createMockState();
+    const { user } = await open(state);
+    const dialog = await add(user, 'Hetzner Cloud');
+    expect(box(dialog)).toBeChecked();
+    expect(dialog.getByRole('checkbox', { name: FIRST_HOST_KEY_LABEL })).toBeChecked();
+    expect(dialog.getByText(/^It goes with the box above\./)).toBeInTheDocument();
+    await user.click(dialog.getByRole('button', { name: 'Add account' }));
+    await waitFor(() => expect(mutations(state)).toHaveLength(1));
+    expect(acquisitionSent(state)).toEqual({ enabled: true, rescue: { required: true, trustFirstHostKey: true } });
+  });
+
+  it('is asked nothing later where somebody takes the box away', async () => {
     const state = createMockState();
     const { user } = await open(state);
     const dialog = await add(user, 'Hetzner Cloud');
     await user.click(box(dialog));
+    expect(box(dialog)).not.toBeChecked();
+    // (a key that comes and goes does not take the answer back)
+    const ssh = dialog.getByRole('checkbox', { name: /^Inspect hardware over SSH/ });
+    await user.click(ssh);
+    await user.click(ssh);
+    expect(box(dialog)).not.toBeChecked();
     await user.click(dialog.getByRole('button', { name: 'Add account' }));
     await waitFor(() => expect(mutations(state)).toHaveLength(1));
-    expect(acquisitionSent(state)).toEqual({ enabled: true, rescue: { required: true, trustFirstHostKey: true } });
+    expect(acquisitionSent(state)).toMatchObject({ rescue: { required: false } });
   });
 
   it('says nothing of the rescue system where it has no key: the question stays open', async () => {

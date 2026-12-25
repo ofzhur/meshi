@@ -72,7 +72,7 @@ func (s *Server) handleArchiveHost(w http.ResponseWriter, r *http.Request) error
 		case v1alpha1.IsHeld(h):
 			return nil, errConflict("%s", v1alpha1.HeldRefusal(h, s.now()))
 		}
-		if v, ok := h.Annotations[v1alpha1.AnnotationOperation]; ok {
+		if v, ok := h.Annotations[v1alpha1.AnnotationOperation]; ok && !v1alpha1.ReturnAsked(h) {
 			return nil, errConflict("%s has %s that is not done yet; wait for it", hostRef(ns, name), requestName(v))
 		}
 		if v1alpha1.StepsActive(h) {

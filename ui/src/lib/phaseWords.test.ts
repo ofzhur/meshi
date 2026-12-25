@@ -187,6 +187,10 @@ describe('the words beside the phase of a server that waits in the rescue system
     expect(text({ ...was, rescue: moving(1) })).toBe('waits to move to the rescue system: 1 move is before it');
     expect(text({ ...was, phase: 'Available', rescue: moving(4) })).toBe('waits to move to the rescue system: 4 moves are before it');
     expect(text({ ...was, detailsUpdated: null, rescue: moving() })).toBe('reading its details');
+    // and of a move that meshi asked for by itself, that the server restarted
+    const own = (state: Operation['state']) => acquiring({ state, requestedBy: 'meshi', reason: 'restarted' });
+    expect(text({ ...was, rescue: moving(2), lastOperation: own('Pending') })).toBe('restarted, waits to be moved back: 2 moves are before it');
+    expect(text({ ...was, rescue: moving(), lastOperation: own('Running') })).toBe('restarted, moving back to the rescue system');
   });
 });
 

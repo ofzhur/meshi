@@ -6,6 +6,7 @@ package controller
 
 import (
 	"context"
+	"crypto/elliptic"
 	"fmt"
 	"net"
 	"sync/atomic"
@@ -29,6 +30,8 @@ const (
 	waySilent
 	// wayNoKey: something takes it and closes it, before a host key.
 	wayNoKey
+	// wayStranger: another system takes it, with a host key that nobody knows.
+	wayStranger
 )
 
 // ways has the way to the server, as it is, do what the value says with every
@@ -37,6 +40,7 @@ func (d *rescueHost) ways() *atomic.Int32 {
 	d.t.Helper()
 	var how atomic.Int32
 	way := d.dial
+	_, stranger := serverWithCurve(d.t, elliptic.P256())
 	d.dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		switch how.Load() {
 		case waySilent:
@@ -45,6 +49,8 @@ func (d *rescueHost) ways() *atomic.Int32 {
 			here, there := net.Pipe()
 			_ = there.Close()
 			return here, nil
+		case wayStranger:
+			return stranger(ctx, network, addr)
 		}
 		return way(ctx, network, addr)
 	}

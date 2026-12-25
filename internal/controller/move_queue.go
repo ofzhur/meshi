@@ -28,7 +28,9 @@ import (
 // counts for the account, whatever its servers are to do afterwards, so every
 // account has the queue, and a move that goes back to the disks (then=back)
 // is in it too. No other action is: a power action or an inspection starts at
-// once.
+// once. The moves that meshi asked for by itself (returns.go) are in the same
+// queue, behind everybody else's, and at most v1alpha1.MaxReturnsAtOnce of those
+// at a time is one of them.
 //
 // A move that waits is a request that waits (HostReconciler.wait): it holds no
 // worker, and it can be withdrawn. Who is next is worked out from the hosts
@@ -43,6 +45,11 @@ type moveQueue struct {
 	// started are the moves that this process started in the last hour, by
 	// account.
 	started map[types.NamespacedName][]startedMove
+	// silent are the moves of meshi's own that had their turn and did not start, as
+	// the server answered nothing, by their IDs, and when that was. No other move
+	// waits for them: each looks at its server again without a turn, and asks for one
+	// once that answers.
+	silent map[string]time.Time
 }
 
 // startedMove is an acquire-rescue that got its turn.
@@ -52,6 +59,8 @@ type startedMove struct {
 	name string
 	id   string
 	at   time.Time
+	// own says that meshi asked for it by itself.
+	own bool
 }
 
 // Of the moves' queue.
@@ -96,8 +105,9 @@ func (t moveTurn) again() time.Duration {
 }
 
 // turn says whether the acquire-rescue id of a host, which is asked for and
-// has not started, starts now. reader is the cache.
-func (q *moveQueue) turn(ctx context.Context, reader client.Reader, opts Options, acct *v1alpha1.MeshiAccount, h *v1alpha1.MeshiHost, id string, now time.Time) (moveTurn, error) {
+// has not started, starts now. own says that meshi asked for it by itself.
+// reader is the cache.
+func (q *moveQueue) turn(ctx context.Context, reader client.Reader, opts Options, acct *v1alpha1.MeshiAccount, h *v1alpha1.MeshiHost, id string, own bool, now time.Time) (moveTurn, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	key, host := client.ObjectKeyFromObject(acct), client.ObjectKeyFromObject(h)
@@ -114,8 +124,10 @@ func (q *moveQueue) turn(ctx context.Context, reader client.Reader, opts Options
 	// underWay are the hosts whose moves have a place, with what a message calls
 	// them, and recent the moves of the last hour by when they began. older are the
 	// ones that have a place and began before that, by their IDs: one whose start
-	// the provider goes on refusing takes requests in each hour that it lasts
+	// the provider goes on refusing takes requests in each hour that it lasts.
+	// owns are the ones that have a place and that meshi asked for by itself
 	underWay, recent, older := map[types.NamespacedName]string{}, map[string]time.Time{}, map[string]string{}
+	owns := map[types.NamespacedName]string{}
 	// ahead are the moves that started and that the cache still shows waiting
 	ahead := map[string]bool{}
 	for _, m := range started {
@@ -129,6 +141,9 @@ func (q *moveQueue) turn(ctx context.Context, reader client.Reader, opts Options
 		if v1alpha1.Moving(o) && client.ObjectKeyFromObject(o) != host && !onlyWatched(o.Status.LastOperation) {
 			underWay[client.ObjectKeyFromObject(o)] = v1alpha1.Title(o)
 			older[o.Status.LastOperation.ID] = v1alpha1.Title(o)
+			if v1alpha1.IsReturn(o.Status.LastOperation.Action, o.Status.LastOperation.RequestedBy) {
+				owns[client.ObjectKeyFromObject(o)] = v1alpha1.Title(o)
+			}
 		}
 		if op := o.Status.LastOperation; op != nil && op.State != v1alpha1.OperationPending {
 			delete(ahead, op.ID)
@@ -141,13 +156,16 @@ func (q *moveQueue) turn(ctx context.Context, reader client.Reader, opts Options
 	maps.DeleteFunc(older, func(id, _ string) bool { return !recent[id].IsZero() })
 	waits := make([]*v1alpha1.MeshiHost, 0, len(list.Items))
 	for _, o := range v1alpha1.MovesInLine(list.Items, acct.Namespace, acct.Name) {
-		if req := v1alpha1.MoveAsked(o); !ahead[req.ID] {
+		if req := v1alpha1.MoveAsked(o); !ahead[req.ID] && (req.ID == id || q.silent[req.ID].IsZero()) {
 			waits = append(waits, o)
 		}
 	}
 	for _, m := range started {
 		if ahead[m.id] && m.host != host {
 			underWay[m.host] = m.name
+			if m.own {
+				owns[m.host] = m.name
+			}
 		}
 	}
 
@@ -169,9 +187,21 @@ func (q *moveQueue) turn(ctx context.Context, reader client.Reader, opts Options
 			t.why += nextMoveText(limit, slices.Collect(maps.Values(recent)))
 		}
 	}
+	if own && t.before < free {
+		// (those before it in the line have their turn before it, or right after)
+		ownBefore := 0
+		for _, o := range waits[:min(t.before, len(waits))] {
+			if v1alpha1.ReturnAsked(o) {
+				ownBefore++
+			}
+		}
+		if ownBefore+len(owns) >= v1alpha1.MaxReturnsAtOnce {
+			free, t.why = 0, ownAtATimeText(slices.Sorted(maps.Values(owns)))
+		}
+	}
 	if t.before < free {
 		t.now = true
-		started = append(started, startedMove{host: host, name: v1alpha1.Title(h), id: id, at: now})
+		started = append(started, startedMove{host: host, name: v1alpha1.Title(h), id: id, at: now, own: own})
 	}
 	if q.started == nil {
 		q.started = map[types.NamespacedName][]startedMove{}
@@ -189,10 +219,46 @@ func (q *moveQueue) leave(acct types.NamespacedName, id string) {
 	}
 }
 
+// putOff notes that the server of a move of meshi's own answers nothing, and
+// answers that it does. No such move lasts longer than returnWithin.
+func (q *moveQueue) putOff(id string, now time.Time) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.silent == nil {
+		q.silent = map[string]time.Time{}
+	}
+	maps.DeleteFunc(q.silent, func(_ string, at time.Time) bool { return now.Sub(at) > returnWithin })
+	q.silent[id] = now
+}
+
+func (q *moveQueue) answers(id string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	delete(q.silent, id)
+}
+
+// isPutOff says whether the server of such a move answered nothing when it was last
+// looked at.
+func (q *moveQueue) isPutOff(id string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return !q.silent[id].IsZero()
+}
+
 // atATimeText says how many servers of an account are moved at a time, and which
 // are now.
 func atATimeText(now []string) string {
 	text := fmt.Sprintf("meshi moves at most %d servers of an account at a time", v1alpha1.MaxMovesAtOnce)
+	if len(now) == 0 {
+		return text
+	}
+	return text + ", now " + andText(now)
+}
+
+// ownAtATimeText says how many servers of an account meshi moves back by itself at
+// a time, and which one now.
+func ownAtATimeText(now []string) string {
+	text := "meshi moves one server of an account at a time back by itself"
 	if len(now) == 0 {
 		return text
 	}
@@ -287,7 +353,7 @@ func (r *HostReconciler) moveWaits(ctx context.Context, h *v1alpha1.MeshiHost, a
 	if v1alpha1.RescueProblem(h, acct) != "" {
 		return nil, nil
 	}
-	turn, err := r.Options.moves.turn(ctx, r.Client, r.Options, acct, h, opReq.ID, r.now())
+	turn, err := r.Options.moves.turn(ctx, r.Client, r.Options, acct, h, opReq.ID, v1alpha1.IsReturn(opReq.Action, opReq.RequestedBy), r.now())
 	if err != nil || turn.now {
 		return nil, err
 	}

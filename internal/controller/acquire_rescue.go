@@ -88,6 +88,7 @@ var acquireRescueCode = actionCode{
 				}
 				cp.endWaited(h, op, op.State == v1alpha1.OperationSucceeded, "started it from its disks", "", cp.Key, now)
 			}
+			returnEnded(h, op)
 		},
 		audit: func(op *v1alpha1.OperationStatus) map[string]string {
 			details := map[string]string{v1alpha1.ParamThen: thenOf(op), v1alpha1.ParamHard: strconv.FormatBool(hardOf(op))}
@@ -198,12 +199,16 @@ func checkRescue(ctx context.Context, s *stepRun) stepOutcome {
 		return stepFailed(errors.New(problem))
 	}
 	cp := &rescueAcquisition{}
+	trip := cp.trip(s)
+	if trip.returns() && (h.Status.Waiting == nil || len(h.Status.Waiting.Returns) == 0) {
+		// startSteps wrote it, and the CRD dropped it: nobody would count the moves
+		return stepFailed(errors.New(oldCRD("status.waiting.returns")))
+	}
 	signer, info, err := sshkey.Load(ctx, s.r.APIReader, acct)
 	if err != nil {
 		return stepFailed(err)
 	}
 	cp.Key = info.Public.SHA256
-	trip := cp.trip(s)
 	if thenOf(s.op()) == v1alpha1.ThenWait {
 		if err := trip.staysThere(ctx); err != nil {
 			return stepFailed(err)
@@ -211,6 +216,9 @@ func checkRescue(ctx context.Context, s *stepRun) stepOutcome {
 	}
 	if err := trip.begin(ctx, signer, info.Public); err != nil {
 		return stepFailed(err)
+	}
+	if trip.returns() && cp.Power == v1alpha1.PowerOff {
+		return stepFailed(trip.isOffText())
 	}
 	waited, note := s.r.lookWaited(ctx, h, acct, cp.Power)
 	cp.Waited = waited

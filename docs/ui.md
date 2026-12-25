@@ -401,6 +401,8 @@ step.
 | `reading its details` | meshi has not read the server's details at the ISP yet. You do nothing | |
 | `moving to the rescue system` | Somebody asked that its server wait there, and it is on its way | the panel **Rescue system** |
 | `waits to move to the rescue system: it is next`, `...: 2 moves are before it` | The same, and the move waits for [its turn](hosts.md#one-move-after-another) | the panel **Rescue system** |
+| `restarted, not moved back yet` | Its server waited there and restarted, and meshi decides within a minute or two whether it [moves it back](hosts.md#when-a-server-that-waits-restarts) | the panel **Rescue system** |
+| `restarted, moving back to the rescue system`, `restarted, waits to be moved back: it is next`, `...: 2 moves are before it` | Its server waited there and restarted, and [meshi moves it back](hosts.md#when-a-server-that-waits-restarts) by itself | the panel **Rescue system** |
 | `look at it first` | The server [was there before](concepts.md#servers-that-were-there-before) its account's acquisition was turned on, and nobody has looked at it | [the next step](#servers-that-were-there-before) |
 | `looked at: take it or leave it alone`; `looked at: make it ready or leave it alone` where the account wants its servers in the rescue system, unless its data is to be kept | The same, and somebody has looked at it | [the next step](#servers-that-were-there-before) |
 | `waiting for acquisition`, `acquiring`, `acquisition failed`, `ruled out` | Its [acquisition](hosts.md#acquisition) | the panel **Acquisition** |
@@ -529,7 +531,7 @@ The bar runs each action on every selected host:
 | **Refresh** | the `refresh` operation | no |
 | **Acquire** | the `acquire` operation ([acquisition](hosts.md#acquisition)) | no |
 | **Make ready for an install…** | moves the servers [to the rescue system](#making-many-servers-ready), and leaves them there | a dialog with each server and what is on its disks; you type how many they are |
-| **Withdraw moves…** | takes back the moves there that [wait for their turn](hosts.md#one-move-after-another). It is there when one of the hosts has such a move | yes, with the list of hosts |
+| **Withdraw moves…** | takes back the moves there that [wait for their turn](hosts.md#one-move-after-another). It is there when one of the hosts has such a move. meshi does not ask again for one that it [asked for by itself](hosts.md#when-a-server-that-waits-restarts), and the dialog says how many these are | yes, with the list of hosts |
 | **Check again** | the `inspect` operation, on servers that wait in the rescue system or did: whether they are there. It is there when one of the hosts is such a one | no |
 | **Leave alone…** | the `hold` operation: the hosts are [held](hosts.md#held-hosts-and-release) until each is released | a dialog with the list of hosts, and one reason for all if you like |
 | **Labels → Add or set a label…** | sets one label to one value | a dialog with the key and value |
@@ -1016,7 +1018,7 @@ hardware. It says how the server stands:
 
 | Badge | The panel says |
 |---|---|
-| `ready` | since when it is ready for an install, and who asked for it; that an install starts from there, without a restart before it; that whoever has the account's key gets in; and that it starts from its disks after a restart |
+| `ready` | since when it is ready for an install, and who asked for it; that an install starts from there, without a restart before it; that whoever has the account's key gets in; and that it starts from its disks after a restart. Where meshi moves it back then, the panel says so, with how often it did today; also where it does not, as the account is paused, its data is to be kept, it did so 3 times, or it does not know the server's own system |
 | `lets the old key in` | the same server after the account got [another key](accounts.md#another-key-while-servers-wait), until meshi's next look: the old key gets in, and the new one does not. **Make ready again…** stands in the place of **Install OS…** |
 | `does not answer` | what may be the reason, and since when. meshi goes on checking, and says `ready` again once the server answers |
 | `moving` | that it is on its way there, since when and who asked for it; or that the move waits for its turn, how many of the account are before it, and [what for](hosts.md#one-move-after-another): `it is next: 1 move an hour, as Robot allows 200 requests an hour ...; the next starts at 14:05 UTC at the earliest`. **Cancel…** in the line of the last operation withdraws one that waits |
@@ -1025,6 +1027,36 @@ hardware. It says how the server stands:
 Where the account wants its servers there and the host is `Pending` for
 that, the panel says so: `The host is Available only while its server waits
 there: its account says so.`
+
+A server that restarted while it waited there is [moved back by
+meshi](hosts.md#when-a-server-that-waits-restarts). The panel says so, with the time
+at which meshi saw it: `It restarted around 12 Dec 03:10, and its old system runs again.
+meshi moves it back: 2 moves are before it (1 of 3 today).` The words beside the phase
+are `restarted, waits to be moved back: 2 moves are before it`, and in the line of the
+last operation stands `requested by meshi, as the server restarted while it waited`.
+While the move waits for its turn there are two buttons:
+
+- **Move it now** asks for the same move in your name. It goes before those that meshi
+  asked for, and behind those of other people. There is no name to type: the server is
+  about to be moved anyway.
+- **Leave alone…** opens the [dialog for that](#held-hosts): the move is
+  dropped, and the old system runs on.
+
+**Cancel…** in the line of the last operation has the old system run on, too, also once
+the move has begun. For all three you need `hosts.update` beside `hosts.operate`.
+Where meshi does not move a server back, the panel has the reason in place of all this,
+such as `it restarted: its own system runs again; meshi does not move it back: its host
+was in maintenance`, and **Make ready for an install…**. meshi does not try again when
+the reason is over, and the panel says that too.
+
+For a minute or two after an inspection found the restart, meshi has not decided yet. The
+words beside the phase are `restarted, not moved back yet`, the panel says that meshi
+looks at the server, and **Leave alone…** is there already.
+
+The dialogs of **Power on**, **Power off**, **Reboot**, **Reset…**, **Leave alone…**,
+**Acquire through rescue…** and **Install OS…** say it where they end a move back: that
+the action takes the place of the one that waits, that meshi does not move the server
+back then where it has yet to decide, or not after a restart that you ask for.
 
 Where somebody decided to [keep the server's
 data](hosts.md#keeping-the-data), the panel says that the install for that
@@ -1657,16 +1689,19 @@ Then **Next**, and fill in the account:
   the hosts wait until someone accepts them, or enters [a
   login](#a-servers-own-login) for each, and the dialog says so.
 - **Available means: waits in the rescue system, ready for an install**:
-  off. Ticked, each server is `Available` only once somebody moved it to
-  the ISP's rescue system, and while it waits there ([what
-  follows](accounts.md#servers-that-wait-in-the-rescue-system)). It turns
-  acquisition on, so **Acquire hosts before they are Available** is gone
-  then. In grey, with the reason, for an account without a key.
+  on, unless the manager says otherwise (`--acquisition-for-new-accounts`). Each server is `Available` only once
+  somebody moved it to the ISP's rescue system, and while it waits there ([what
+  follows](accounts.md#servers-that-wait-in-the-rescue-system)). `It is moved back
+  after a restart, at most 3 times a day.` Adding the account moves none, and
+  restarts none. It takes acquisition with it, so **Acquire hosts before they are
+  Available** is there only once you untick this one. In grey, off and with the reason,
+  for an account without a key; nobody has answered for such an account, and the UI
+  asks once it has hosts.
 - **Trust a rescue system's first host key**, on a Hetzner Cloud account
-  with a key: off. meshi needs it to use the rescue system there
+  with a key. meshi needs it to use the rescue system there
   ([why](accounts.md#a-rescue-systems-first-host-key)). It is on, and stays
-  so, where the box about `Available` is ticked, or where the password goes
-  to new host keys.
+  so, where the box about `Available` is ticked (`It goes with the box above.`),
+  or where the password goes to new host keys. Else it is off.
 
 **Add account** creates it. The account appears at once; its hosts
 follow with the first sync. A setting the API refuses is marked at its
@@ -1708,9 +1743,10 @@ and host labels (the list replaces the account's labels), and:
   ruled out become `Available` ([acquisition](accounts.md#acquisition)).
 - **Available means: waits in the rescue system, ready for an install**:
   before you save, the dialog says what happens, such as `Nothing restarts
-  now. 3 hosts that are Available become Pending until someone makes them
+  now. A server that waits there already is moved back from now on when it
+  restarts. 3 hosts that are Available become Pending until someone makes them
   ready.` Turned off, nothing restarts either: servers that wait stay in
-  the rescue system. It is in grey where the account cannot do it, with the
+  the rescue system, and meshi moves none back after a restart. It is in grey where the account cannot do it, with the
   reason: no key, or an ISP without a rescue system or power control.
 - **Trust a rescue system's first host key**, on a Hetzner Cloud account
   with a key, as in the add dialog.

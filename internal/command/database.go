@@ -126,6 +126,9 @@ func databaseRestore(ctx context.Context, e *Env, c Call, a *Answer) error {
 	}
 	a.line("Passwords, users and sessions are as they were at the backup too. To end every session: meshi keyring rotate")
 	a.line("Operations that waited or ran at the time of the backup can run again when meshi starts, such as a reboot that went through since.")
+	if done.Unseen > 0 {
+		a.line("Servers that waited in the rescue system at the time of the backup may be in use since: meshi moves none of them back there by itself until it has found it there again.")
+	}
 	return nil
 }
 

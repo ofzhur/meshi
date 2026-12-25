@@ -153,7 +153,7 @@ identity provider or as local users with two-factor authentication, see
 | `watchNamespaces` | all | Namespaces meshi watches for accounts, hosts and OS profiles. With some, meshi's rights become Roles in them ([below](#restricting-meshi-to-namespaces)). |
 | `defaultSyncInterval` | `15m` | The sync interval of accounts that set none. Hetzner Robot allows 200 requests an hour per account; a listing costs one plus one per server. |
 | `maxConcurrentOperations` | `4` | Host operation steps that run at once: an operation of one step (refresh, inspect, acquire, power) is one step. |
-| `acquisition.enabledForNewAccounts` | `true` | Accounts added in the UI or through the API have meshi log in to each server and check it before its host is `Available`, unless they say otherwise ([acquisition](accounts.md#acquisition)). |
+| `acquisition.enabledForNewAccounts` | `true` | Accounts added in the UI or through the API have meshi log in to each server and check it before its host is `Available`, unless they say otherwise ([acquisition](accounts.md#acquisition)). With an SSH key they also have their servers [wait in the rescue system](accounts.md#what-a-new-account-starts-with): a host is `Available` only there, and meshi moves its server back after a restart. `false` turns both off. |
 | `maxAutomaticOperationsPerAccount` | `2` | Hosts of an account meshi acquires by itself at once. |
 | `ump.storage` | ump's own, `https://ump.zhurko.de/dl` | Where meshi reads the published OS profiles: a mirror of ump's storage, for example ([OS profiles](profiles.md#the-storage)). |
 | `ump.rescueVersion` | the version this meshi was built with | The version of ump's rescue image an [install](hosts.md#installing-an-operating-system) loads from that storage; its installer must run detached. |
@@ -538,9 +538,22 @@ Upgrading from v0.1.0-rc.4 or older to the release where an account can
 have its servers [wait in the rescue
 system](accounts.md#servers-that-wait-in-the-rescue-system):
 
-- **Nothing restarts, and no host changes its phase.** No account has the
-  setting after the upgrade, and meshi sets it by itself for none. It logs
-  in to no server that it left alone before, and asks the ISP nothing more.
+- **Nothing restarts, and no host changes its phase.** No account that is
+  there has the setting after the upgrade, and meshi sets it by itself for
+  none. It logs in to no server that it left alone before, and asks the ISP
+  nothing more.
+- **Where a person turns it on, meshi restarts servers by itself from then on**:
+  one that waits in the rescue system, restarts and runs its old system again is
+  shut down and [moved
+  back](hosts.md#when-a-server-that-waits-restarts), at most 3 times in 24 hours. It
+  is so for no other account and for no server that was not moved to the rescue
+  system before. To stop it for one server, leave that alone (`hold`); for an
+  account, turn the setting off or pause the account.
+- **New accounts have it**: one from the UI, unless you untick **Available means:
+  waits in the rescue system, ready for an install**, and one from the API with
+  acquisition and an SSH key, unless the request says otherwise. An account from
+  kubectl, git or the chart's values has it only where you write it ([what a new
+  account starts with](accounts.md#servers-that-wait-in-the-rescue-system)).
 - **The UI shows `Available` in two forms**: green for a server that is
   ready in the rescue system, grey for any other, with `runs its own
   system` or `is off` beside it. These are the same hosts as before the
@@ -548,11 +561,12 @@ system](accounts.md#servers-that-wait-in-the-rescue-system):
 - **The UI asks once for each account that has hosts** what `Available` is
   to mean there. **Leave it as it is** ends the question and changes
   nothing. Only people who may change the account are asked.
-- **Scripts that add accounts** go on as they are: a new account does not
-  have the setting unless the request says so. With `"rescue": {"required":
-  false}` in `acquisition`, or `true`, the UI does not ask about it. A
-  request that sends `"acquisition": {"enabled": ...}` alone does not touch
-  the setting. The account in the API's answers always has `acquisition`
+- **Scripts that add accounts through the API** and want `Available` to mean what
+  it did send `"rescue": {"required": false}` in `acquisition`. Without that the
+  hosts of such an account are `Pending` until somebody makes their servers ready;
+  on Hetzner Cloud also until the account has `trustFirstHostKey`, which the answer
+  says (`acquisition.rescue.problem`). A `PATCH` that sends `"acquisition":
+  {"enabled": ...}` alone does not touch the setting. The account in the API's answers always has `acquisition`
   now, also where it was `null`.
 - **An `acquire-rescue` may wait for its turn** now, in every account: at
   most three servers of one are moved at a time, on Hetzner Robot only so
@@ -615,10 +629,13 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
   none of its servers by itself. Setting
   [`acquisition.rescue`](accounts.md#servers-that-wait-in-the-rescue-system)
   through the API or the UI answers `500` with a message that names the CRD,
-  and so does adding an account with a key in the UI, which sends the
-  setting. From the chart's values or with kubectl, Kubernetes drops it, and
-  the account is as one without it. A
-  whole CRD that is missing is different: the release with [OS
+  and so does adding an account with a key: in the UI, which sends the
+  setting, and through the API, which turns it on by itself unless the request says
+  `"rescue": null` in `acquisition`. From the chart's values or with kubectl,
+  Kubernetes drops it, and the account is as one without it. No server is [moved
+  back](hosts.md#when-a-server-that-waits-restarts) after a restart: the move ends
+  `Failed` with such a message about `status.waiting.returns`, before it touches the
+  server. A whole CRD that is missing is different: the release with [OS
   profiles](profiles.md) added the kind `MeshiOSProfile`, and without
   its CRD meshi stops two minutes after each start, with `failed to wait
   for meshiosprofile caches to sync` in its log. The release that looks at
@@ -789,8 +806,12 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
   `InRescue` to MeshiHost. A release before it knows neither. **Hosts that
   are `Pending` only because their servers do not wait there become
   `Available`** as soon as it writes them, with whatever runs on their
-  servers. Put those that nobody may use in maintenance, or leave them
-  alone (`hold`), before you roll back. This lists them:
+  servers. It [moves no server back](hosts.md#when-a-server-that-waits-restarts)
+  either: one that restarts runs its old system, and its host stays `Available`. But a
+  move back that still waits for its turn is a move like any other to it: withdraw it
+  first (**Cancel…**) where the old system is to run on. Put
+  those that nobody may use in maintenance, or leave them alone (`hold`), before you
+  roll back. This lists them:
 
   ```console
   $ kubectl get mhost -A -o json | jq -r '.items[] | select(.status.phase == "Pending")
@@ -1672,6 +1693,20 @@ Compose](#with-docker-compose) there are the commands for a new volume.
 People's passwords and sessions are as they were at the backup too.
 Operations that waited or ran at the time of the backup can run again when
 meshi starts, such as a reboot that went through since.
+
+<a id="servers-that-waited-at-the-backup"></a>
+**Servers that waited in the rescue system at the time of the backup** may be in use
+since, and the backup does not know that. So the restore takes out of it when meshi
+last found each of them there, and says so. meshi looks at each once
+it starts, and [moves none back](hosts.md#when-a-server-that-waits-restarts) that it
+does not find waiting: such a host is `Pending`, and a person decides. A copy of
+`meshi.db` that you put in place by hand, a machine that is set back to a snapshot
+without its memory, and a restored Kubernetes cluster or PostgreSQL database are as safe
+there: meshi moves back only servers that it has seen wait since it was started. A
+snapshot with the machine's memory holds what meshi had seen as well: pause the accounts
+before you go back to one, or restart meshi right after it. Do not let the
+old meshi and the restored one run at the same time, as [two with one ISP
+account](accounts.md#moved-back-after-a-restart) do not know of each other.
 
 `meshi database check` reads the whole database and says whether it is in
 order, its version, its size, what is in it, and which keys it needs. It

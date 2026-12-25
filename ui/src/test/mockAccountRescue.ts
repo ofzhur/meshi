@@ -25,6 +25,7 @@ import { accountRescue, acquisitionSetting } from './fixtures';
 import { apiError } from './mockAuth';
 import { newHostKeyRefusal } from './mockInstall';
 import { rescueThen, stillInRescue } from './mockRescue';
+import { moveSays } from './mockReturns';
 
 interface Fleet {
   hosts: HostDetail[];
@@ -109,11 +110,11 @@ export function rescueNow(fleet: Fleet, h: HostDetail): HostRescue | null {
   const before = line < 0 ? {} : { before: line };
   const last = h.lastOperation;
   if (last && stepsActive(last) && !last.cleanup && rescueThen.get(last) === 'wait') {
-    return { ...moving(h, 'it is on its way to the rescue system', last.startedAt, last.requestedBy), readyAt: h.rescue?.readyAt ?? null };
+    return { ...moving(h, moveSays(last, 'it is on its way to the rescue system'), last.startedAt, last.requestedBy), readyAt: h.rescue?.readyAt ?? null };
   }
   const asked = line < 0 ? undefined : fleet.operationRequests[key(h)];
   if (h.rescue?.state !== 'Ready' && asked && rescueThen.get(asked) === 'wait') {
-    return { ...moving(h, 'a move to the rescue system is asked for, and waits for its turn', asked.requestedAt, asked.requestedBy), ...before };
+    return { ...moving(h, moveSays(asked, 'a move to the rescue system is asked for, and waits for its turn'), asked.requestedAt, asked.requestedBy), ...before };
   }
   if (h.rescue) return { ...h.rescue, ...before };
   return line < 0 ? null : { ...neverMoved(h), ...before };
@@ -137,7 +138,7 @@ export function moveFailed(fleet: Fleet, h: HostDetail): string {
 
 function moving(h: HostDetail, message: string, since: string | null, by: string): HostRescue {
   const runs = stillInRescue(h) ? 'Rescue' : (h.rescue?.runs ?? '');
-  return { state: 'Moving', message, runs, since, readyAt: null, by, clean: h.rescue?.clean ?? null };
+  return { state: 'Moving', message, runs, since, readyAt: null, by, clean: h.rescue?.clean ?? null, returns: h.rescue?.returns ?? [] };
 }
 
 const NEVER_MOVED = 'nobody moved it to the rescue system yet';

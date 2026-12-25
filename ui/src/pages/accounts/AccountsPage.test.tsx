@@ -110,7 +110,7 @@ describe('accounts page', () => {
           // SSH on, with a key meshi makes and keeps at the ISP: no key in the request.
           inspection: { user: 'root', port: 22, auto: false, registerKey: true },
           // As the form shows it, so that nobody asks later what Available is to mean.
-          acquisition: { enabled: true, rescue: { required: false } },
+          acquisition: { enabled: true, rescue: { required: true, trustFirstHostKey: true } },
         },
       },
     ]);
@@ -203,7 +203,7 @@ describe('accounts page', () => {
       type: 'hetzner-robot',
       existingSecret: 'robot-two-secret',
       inspection: { user: 'root', port: 2222, auto: true, sshPrivateKey: `${EXAMPLE_KEY}\n`, registerKey: true },
-      acquisition: { enabled: true, rescue: { required: false } },
+      acquisition: { enabled: true, rescue: { required: true } },
     });
   });
 

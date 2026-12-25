@@ -42,6 +42,7 @@ import { useMultiNamespace } from '../../lib/namespace';
 import { ispPriceText } from '../../lib/price';
 import { busyProblem } from '../../lib/power';
 import { groupPTRs } from '../../lib/rdns';
+import { CANCELLED_RETURN, isReturn } from '../../lib/returns';
 import { shutdownCancelSentence } from '../../lib/shutdown';
 import { ACTION_LABEL, isCancellable, isOperationActive, stepLabel, stepsActive, stepText } from '../../lib/status';
 import { cn } from '../../lib/util';
@@ -796,7 +797,8 @@ export function OperationStrip({
       <span className="font-medium text-muted">Last operation</span>
       <OperationBadge op={op} />
       <span className="text-muted">
-        requested by {op.requestedBy || 'unknown'} <RelativeTime time={op.requestedAt} />
+        requested by {op.requestedBy || 'unknown'}
+        {op.reason === 'restarted' && ', as the server restarted while it waited,'} <RelativeTime time={op.requestedAt} />
       </span>
       {took && <span className="text-muted">took {took}</span>}
       {step && (
@@ -910,6 +912,7 @@ function CancelOperationDialog({
           )}
         </>
       )}
+      {isReturn(op) && <p data-testid="cancel-return">{CANCELLED_RETURN}</p>}
       {changed && (
         <p data-testid="cancel-changed" className="text-amber-700 dark:text-amber-300">
           {changed}

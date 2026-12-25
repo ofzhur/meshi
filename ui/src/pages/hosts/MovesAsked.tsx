@@ -13,6 +13,7 @@ import { Dialog } from '../../components/ui/Dialog';
 import { plural } from '../../lib/format';
 import { hostTitle, showsObjectName } from '../../lib/host';
 import { askForMoves, moveWaits, outcomeNow, type Move, type MoveOutcome } from '../../lib/makeReady';
+import { returnUndecided, returnWaits } from '../../lib/returns';
 import { stepText } from '../../lib/status';
 import { cn, objectKey, settleAll } from '../../lib/util';
 import { placeInLine } from '../../lib/waiting';
@@ -175,7 +176,7 @@ export function MovesAsked({ moves, now, onClose, onAgain }: { moves: Move[]; no
         >
           {moves.map((m) => {
             const outcome = of(m);
-            const said = whatHappened(outcome, hostNow(m));
+            const said = whatHappened(outcome, hostNow(m), m.host);
             return (
               <li key={objectKey(m.host)} className="px-3 py-2 wrap-anywhere" data-testid="moves-server" data-state={outcome.state}>
                 <span className="font-medium">{hostTitle(m.host)}</span>
@@ -190,8 +191,8 @@ export function MovesAsked({ moves, now, onClose, onAgain }: { moves: Move[]; no
   );
 }
 
-/** What happened to a server's request, and where that is now, as the host says it. */
-function whatHappened(outcome: MoveOutcome, host: Host): { text: string; bad?: boolean } {
+/** What happened to a server's request, and where that is now, as the host says it; before is the host as somebody asked. */
+function whatHappened(outcome: MoveOutcome, host: Host, before: Host): { text: string; bad?: boolean } {
   switch (outcome.state) {
     case 'waits':
       return { text: 'Not asked for yet.' };
@@ -200,7 +201,9 @@ function whatHappened(outcome: MoveOutcome, host: Host): { text: string; bad?: b
     case 'notAsked':
       return { text: 'Not asked for: it stays as it is.' };
     case 'withdrawn':
-      return { text: 'Asked for and withdrawn: it stays as it is.' };
+      return {
+        text: `Asked for and withdrawn: it stays as it is.${returnWaits(before) || returnUndecided(before) ? ' meshi does not move it back by itself any more.' : ''}`,
+      };
     case 'refused':
       return { text: outcome.why, bad: true };
   }

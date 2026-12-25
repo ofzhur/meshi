@@ -23,6 +23,7 @@ import { hostTitle } from '../../lib/host';
 import { changedMeanwhile, checkHostname, defaultHostname, goneSummary, installLabel, staysNames, systemTitle, writtenBefore } from '../../lib/install';
 import { showsStaying } from '../../lib/keep';
 import { mayLetOldKeyIn } from '../../lib/rescueSetting';
+import { takesReturn } from '../../lib/returns';
 import { rescueUnknown, stillInRescue, waitsInRescue } from '../../lib/waiting';
 import { DecideForInstall, DecisionColumns, type InstallStep } from './DisksDecision';
 
@@ -488,6 +489,7 @@ function ConfirmPage({
   // after an install that wrote, a check that stops this one brings no old system back;
   // nor does it on a server that is in the rescue system, or may be
   const before = writtenBefore(host, '', answer?.written);
+  const taken = takesReturn(host, 'install');
   return (
     <form
       noValidate
@@ -542,6 +544,11 @@ function ConfirmPage({
           chosen && !inRescue && <p className="font-medium">Stop your databases first: the restart ends them, ready or not.</p>
         )}
       </div>
+      {taken && (
+        <p className="font-medium" data-testid="takes-return">
+          {taken}
+        </p>
+      )}
       {unknown && (
         <p className="font-medium" data-testid="install-may-wait">
           {keeps
