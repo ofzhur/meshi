@@ -443,7 +443,8 @@ The bar above the table narrows the list. Everything combines.
   and `waits for a decision about its disks`. **Rescue system** goes by
   where the server is: `ready`, `moving`, `does not answer` or `not there,
   though it was or should be`. A server that nobody ever moved there, and
-  whose account does not want it there, has none of them.
+  whose account does not want it there, has none of them. `the move there
+  failed` finds the hosts whose last move did not go through.
   **Provider** offers
   every provider meshi supports and any other its hosts have, by name
   (`Hetzner Cloud`, `Hetzner Robot`); the page's address keeps the
@@ -458,6 +459,18 @@ The bar above the table narrows the list. Everything combines.
 The filters in use show as chips below the bar; the cross on a chip
 removes that filter, **Clear filters** removes them all. A list with
 no matches says so, with **Clear filters**.
+
+### Hosts that are to be made ready
+
+Where an account wants [its servers in the rescue
+system](accounts.md#servers-that-wait-in-the-rescue-system), a box above the
+table says how many of its hosts are `Pending` because their servers do not
+wait there: `12 hosts of robot-main are Pending: their servers do not wait in
+the rescue system.` **Make them ready for an install…** lists these hosts,
+selects them all and opens [the dialog that moves
+them](#making-many-servers-ready). It restarts nothing before you confirm that
+dialog. The box is there for people who may move servers, while one of these
+servers can be moved. The account's card has the same line.
 
 ### The address of a view
 
@@ -476,7 +489,7 @@ address. A link opens the same view, and the browser's Back, or
 | `power` | `power=off` | comma-separated for several |
 | `acquisition` | `acquisition=waiting,ruledOut` | comma-separated for several: `waiting`, `inProgress`, `failed`, `ruledOut`, `acquired`, `overridden`, `grandfathered`, `notRequired` |
 | `disks` | `disks=has-data,cannot-tell` | comma-separated for several: `has-data`, `cannot-tell`, `old-system`, `blank`, `not-looked`, and `decide` for the hosts that wait for a decision about their disks |
-| `rescue` | `rescue=Ready` | comma-separated for several: `Ready`, `Moving`, `NoAnswer`, `NotThere` |
+| `rescue` | `rescue=Ready` | comma-separated for several: `Ready`, `Moving`, `NoAnswer`, `NotThere`, and `MoveFailed` for those whose last move there failed |
 | `selector` | `selector=role%3Dworker` | a label selector, URL-encoded |
 | `sort` | `sort=-memory` | column IDs, `-` for descending, comma-separated: `account,-memory` |
 | `page` | `page=2` | from 1; none for the first page |
@@ -515,6 +528,9 @@ The bar runs each action on every selected host:
 | **Maintenance on**, **Maintenance off** | switches [maintenance](hosts.md#maintenance) | no |
 | **Refresh** | the `refresh` operation | no |
 | **Acquire** | the `acquire` operation ([acquisition](hosts.md#acquisition)) | no |
+| **Make ready for an install…** | moves the servers [to the rescue system](#making-many-servers-ready), and leaves them there | a dialog with each server and what is on its disks; you type how many they are |
+| **Withdraw moves…** | takes back the moves there that [wait for their turn](hosts.md#one-move-after-another). It is there when one of the hosts has such a move | yes, with the list of hosts |
+| **Check again** | the `inspect` operation, on servers that wait in the rescue system or did: whether they are there. It is there when one of the hosts is such a one | no |
 | **Leave alone…** | the `hold` operation: the hosts are [held](hosts.md#held-hosts-and-release) until each is released | a dialog with the list of hosts, and one reason for all if you like |
 | **Labels → Add or set a label…** | sets one label to one value | a dialog with the key and value |
 | **Labels → Remove a label…** | removes one label | a dialog with the key |
@@ -543,18 +559,57 @@ The bar runs each action on every selected host:
   failures and their reasons. The label dialogs and **Leave alone…**
   keep the failures in the dialog instead.
 - An action runs only on the hosts whose namespace allows it: labels and
-  maintenance need `hosts.update`, refresh, acquire and power
-  `hosts.operate`, leaving alone both, and power on a claimed host also
-  `hosts.force`. The others are left out, and the message says so: `2
+  maintenance need `hosts.update`; refresh, acquire, checking again and power
+  `hosts.operate`; leaving alone, making ready and withdrawing a move both;
+  and power on a claimed host also `hosts.force`. The others are left out, and the message says so: `2
   hosts skipped: no permission hosts.update in namespace team-b`.
-- `inspect`, `power-off-hard`, `reset` and `acquire-rescue` are not
-  offered for several hosts at once; run them from a host's page.
+- `power-off-hard`, `reset`, an `inspect` of servers that never were in the
+  rescue system, and an `acquire-rescue` that starts the server from its disks
+  again are not offered for several hosts at once; run them from a host's page.
   Neither is accepting hosts that are not acquired: each needs a reason
   of its own. Nor is
   releasing held hosts: decide that for each server on its page.
 
 [Security](security.md#operations-blast-radius-and-safety-rails) has
 the safety rails around operations.
+
+### Making many servers ready
+
+**Make ready for an install…** opens one dialog for all selected hosts ([what
+it does](hosts.md#many-servers-at-once)). From top to bottom it has:
+
+1. what happens to the servers;
+2. **What may happen to their disks later, at an install**, with [four
+   answers](hosts.md#saying-it-before-the-move), and **Others may use these
+   servers without asking again**. The last three answers need
+   `hosts.install`. Below it stands how many of the hosts stay `Pending` until
+   somebody decides about their disks;
+3. the servers, each with what the last look found and when that was, what the
+   answer comes to for its disks, and how it restarts. What else there is to
+   know of a server stands there in amber: that nobody has looked at it, that
+   its last move failed, or that a decision about its disks does not hold any
+   more. **Show what is on each** opens the lists of partitions and volumes;
+4. the hosts that stay as they are, each with the reason;
+5. the boxes about the [reset](#a-server-that-does-not-shut-down) of servers
+   that do not shut down;
+6. how long it takes: the moves an hour of each account, how many moves are
+   before these, and about when the last one starts. Where a longer sync
+   interval gives more moves, a link leads to the account's settings;
+7. a field for the number of servers, and **Make ready**.
+
+The dialog scrolls as a whole, so the way to the button leads past the list.
+With the keyboard, the arrow keys and Page Down scroll, and Tab goes from one
+question to the next.
+
+After that the dialog says for each server what happened to its request, and
+where it is now, such as `Asked for: it waits for its turn, 2 moves are before
+it.` or `On its way, step 3 of 7: shutting the server down.` **Stop here** ends
+the asking. At the end there are **Withdraw the 9 that wait** and **Ask again
+for the 3 that are left…**, where there are such servers. A request to which no
+answer came is counted apart from those that were refused: look at that host
+before you ask again. You can close it at
+any time then: the hosts page says the same of each host. Filter by **Rescue
+system**: `moving` to find them again.
 
 ## A host's page
 
@@ -948,6 +1003,14 @@ its account wants it there. The dialog says what that means:
 - Whoever has the account's key gets in as root; password logins are off.
 - A server at Hetzner Cloud costs the same as a running one.
 
+It also says what the last look found on the disks, with a list under **What is
+on them**, and asks **What may happen to its disks later, at an install**: [the
+four answers](hosts.md#saying-it-before-the-move). With another one than **Ask
+me after the look in the rescue system** it shows what is gone and what stays,
+saves that decision first, and then asks for the move. You type the host's
+object name once for both. When what it shows changes meanwhile, as somebody
+looked at the disks again, the name has to be typed again.
+
 From then on the host's page has a panel **Rescue system**, below the
 hardware. It says how the server stands:
 
@@ -997,7 +1060,7 @@ The buttons of the panel:
   moves it there; **Make ready again…** where a rescue system may run on it
   that nobody made ready, or that lets only an older key in. The dialog says
   so where somebody is to decide about the server's disks as well before its
-  host is `Available`. It is not there for a claimed or held host. While the
+  host is `Available`, and lets you decide there. It is not there for a claimed or held host. While the
   account cannot do that, the button is off, and the reason stands below
   with the way to the account's settings.
 - **Check again** has meshi log in now, as **Inspect** does. A server that

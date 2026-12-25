@@ -3,10 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { LifeBuoy } from 'lucide-react';
-import { useState } from 'react';
 import { Link } from 'react-router';
-import { errorMessage } from '../../api/client';
-import { useAccounts, useHostAction } from '../../api/queries';
+import { useAccounts } from '../../api/queries';
 import type { HostDetail } from '../../api/types';
 import { Button, type ButtonVariant } from '../../components/ui/Button';
 import { useToast } from '../../components/ui/toast-context';
@@ -14,11 +12,11 @@ import { hostTitle } from '../../lib/host';
 import { busyProblem } from '../../lib/power';
 import { newHostKeyPath, newHostKeyProblem, rescueProblem } from '../../lib/rescue';
 import { stillInRescue } from '../../lib/waiting';
-import { ActionConfirm } from './HostActions';
+import { useRescueAsking } from './rescue-asking';
 
 /**
  * The way from any server to one that waits in the rescue system: the button
- * and its dialog, for a principal with hosts.operate and hosts.update in the
+ * that opens the dialog, for a principal with hosts.operate and hosts.update in the
  * host's namespace. What is in the way stands beside it, and leads to the
  * account's settings where they are what is (canWriteAccount).
  */
@@ -32,9 +30,7 @@ export function MakeReady({
   variant?: ButtonVariant;
 }) {
   const toast = useToast();
-  const mutation = useHostAction();
-  const [asking, setAsking] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const ask = useRescueAsking();
   const accounts = useAccounts(host.namespace);
   const account = accounts.data?.items.find((a) => a.namespace === host.namespace && a.name === host.account);
   const busy = busyProblem(host);
@@ -47,12 +43,14 @@ export function MakeReady({
         size="sm"
         variant={variant}
         icon={<LifeBuoy className="size-3.5" />}
-        disabled={busy !== undefined || problem !== null || mutation.isPending}
+        disabled={busy !== undefined || problem !== null}
         title={busy ?? problem ?? `${again ? 'Starts the server into a fresh rescue system' : 'Has the server shut down, starts it into the rescue system'}, checks its hardware and disks there, and leaves it there.`}
-        onClick={() => {
-          setError(null);
-          setAsking(true);
-        }}
+        onClick={() =>
+          ask({
+            makeReady: true,
+            onRequested: (then) => toast.success(then === 'wait' ? 'Move requested' : 'Acquisition requested', `${hostTitle(host)}: the operation runs in the background.`),
+          })
+        }
       >
         {again ? 'Make ready again…' : 'Make ready for an install…'}
       </Button>
@@ -65,30 +63,6 @@ export function MakeReady({
             </Link>
           )}
         </p>
-      )}
-      {asking && (
-        <ActionConfirm
-          action="acquire-rescue"
-          makeReady
-          host={host}
-          busy={mutation.isPending}
-          error={error}
-          canForce={false}
-          onClose={() => setAsking(false)}
-          onConfirm={(_, params) => {
-            setError(null);
-            mutation.mutate(
-              { host, action: 'acquire-rescue', confirm: host.name, params: { ...params } },
-              {
-                onSuccess: () => {
-                  toast.success(params.then === 'wait' ? 'Move requested' : 'Acquisition requested', `${hostTitle(host)}: the operation runs in the background.`);
-                  setAsking(false);
-                },
-                onError: (err) => setError(`It was refused: ${errorMessage(err)}`),
-              },
-            );
-          }}
-        />
       )}
     </>
   );

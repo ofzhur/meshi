@@ -7,8 +7,8 @@
 // meshi may reset one that runs on, and how an operation ended for which one did
 // not go off.
 
-import type { HostDetail, Operation } from '../api/types';
-import { formatRelative } from './format';
+import type { Host, HostDetail, Operation } from '../api/types';
+import { formatRelative, plural } from './format';
 import { PROJECT_URL } from './project';
 import { mayBeInRescue, rescueUnknown, stillInRescue } from './waiting';
 
@@ -30,7 +30,7 @@ export type ResetAsk = 'none' | 'may' | 'must';
  * system and does not answer there may run its own system by now, and so may one
  * of which nobody knows which system it runs.
  */
-export function resetAsk(host: Pick<HostDetail, 'power' | 'rescue'>, nothingToLose: boolean): ResetAsk {
+export function resetAsk(host: Pick<Host, 'power' | 'rescue'>, nothingToLose: boolean): ResetAsk {
   if (nothingToLose || host.power === 'off') return 'none';
   if (stillInRescue(host) && host.rescue?.state !== 'NoAnswer') return 'none';
   return host.power === 'unknown' ? 'must' : 'may';
@@ -47,6 +47,33 @@ export const RESET_HELP: Record<Exclude<ResetAsk, 'none'>, string> = {
   may: 'Without this, a server that is still on after 15 minutes runs on, and the operation fails.',
   must: 'The ISP does not say whether this server is on, so meshi cannot see whether it shuts down, and does not begin without this. Refresh asks the ISP again.',
 };
+
+/** The same box for a selection: the servers that it is about, of which a dialog names those with must. */
+export function resetForMany(ask: Exclude<ResetAsk, 'none'>, n: number, names = ''): { label: string; help: string } {
+  if (ask === 'may') {
+    return {
+      label: `Reset ${n === 1 ? 'the one that' : `those of ${n} that`} ${n === 1 ? 'does' : 'do'} not shut down within 5 minutes. What ${n === 1 ? 'it has' : 'they have'} not written yet is lost.`,
+      help: RESET_HELP.may,
+    };
+  }
+  return {
+    label: `Reset ${plural(n, 'server')} without a shutdown. What ${n === 1 ? 'it has' : 'they have'} not written yet is lost.`,
+    help: `The ISP does not say whether ${names} ${n === 1 ? 'is' : 'are'} on, so meshi cannot see whether ${n === 1 ? 'it shuts' : 'they shut'} down. Without this, ${n === 1 ? 'it stays as it is, and is' : 'they stay as they are, and are'} not counted.`,
+  };
+}
+
+/**
+ * How one server of a selection comes to its restart, in a few words: what of it
+ * is cut off, if anything is. allowed says that the box for it is ticked.
+ */
+export function restartWords(host: Pick<Host, 'power' | 'rescue' | 'disks'>, nothingToLose: boolean, allowed: boolean): string {
+  if (host.power === 'off') return 'it is off: nothing to shut down';
+  const ask = resetAsk(host, nothingToLose);
+  if (ask === 'none' && !nothingToLose) return 'it runs a rescue system: it is reset into a fresh one';
+  if (host.power === 'unknown') return 'it is reset without a shutdown';
+  if (nothingToLose || allowed) return 'it is reset if it does not shut down within 5 minutes';
+  return host.disks?.word === 'blank' ? 'it is shut down, or reset at once if it answers nothing' : 'it is shut down, and runs on if it does not go off';
+}
 
 /**
  * Whether the disks were empty at the last look, and nothing was installed since

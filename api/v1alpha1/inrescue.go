@@ -148,11 +148,8 @@ func RescueState(h *MeshiHost) (state, why string) {
 // go through, as far back as its history goes. One that was withdrawn while it
 // waited for its turn, or refused, never moved the server.
 func lastMoveFailed(h *MeshiHost) bool {
-	if op := h.Status.LastOperation; op != nil && op.Action == ActionAcquireRescue && op.StartedAt != nil && op.FinishedAt != nil {
-		return op.State == OperationFailed
-	}
-	for _, e := range slices.Backward(h.Status.History) {
-		if e.Type == HistoryOperation && e.Action == ActionAcquireRescue && e.StartedAt != nil {
+	for e := range endedOperations(h) {
+		if e.Action == ActionAcquireRescue && e.StartedAt != nil {
 			return e.State == string(OperationFailed)
 		}
 	}

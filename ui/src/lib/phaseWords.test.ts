@@ -207,27 +207,23 @@ describe('the words beside the phase in an account that requires the rescue syst
     for (const phase of ['Held', 'Claimed', 'Maintenance', 'Missing'] as const) expect(phaseWords(required({ phase }))).toBeNull();
   });
 
-  it('say that the move there failed, and why, and not of one that somebody cancelled', () => {
+  it('say that the move there failed, and why, as the API tells it', () => {
     const message = 'worker-07 was asked to shut down, and still ran 15 minutes later. Shut it down yourself and try again, or allow the reset; cleanup: done';
-    const failed = acquiring({ state: 'Failed', startedAt: '2026-12-12T09:00:00Z', finishedAt: '2026-12-12T09:46:00Z', step: 'boot-back', message });
-    const words = (over: Partial<Operation>, host: Partial<Host> = {}) => phaseWords(required({ lastOperation: { ...failed, ...over }, ...host }));
-    expect(words({}, { disks: disks('Undecided') })).toEqual({
+    const words = (host: Partial<Host> = {}) => phaseWords(required({ moveFailed: message, ...host }));
+    expect(words({ disks: disks('Undecided') })).toEqual({
       text: 'the move to the rescue system failed',
       tone: 'warning',
       why: message,
       place: 'rescue-system',
     });
-    for (const over of [
-      { message: 'cancelled: the request was removed while acquire-rescue ran; cleanup: done' },
-      { startedAt: null, message: 'cancelled: the request was removed before the operation ran' },
-      { action: 'inspect' },
-      { state: 'Succeeded', message: 'done' },
-    ] as const) {
-      expect(words(over)).toMatchObject({ text: 'not in the rescue system', tone: 'info' });
-    }
+    // Also where another operation is the last one by now.
+    expect(words({ lastOperation: acquiring({ action: 'inspect', state: 'Succeeded' }) })?.text).toBe('the move to the rescue system failed');
+    expect(words({ moveFailed: '' })).toMatchObject({ text: 'not in the rescue system', tone: 'info' });
+    // An older meshi's word is missing.
+    expect(words({ moveFailed: undefined })).toMatchObject({ text: 'not in the rescue system', tone: 'info' });
     // What a person decided about its disks, or that it is there, is still what counts.
-    expect(words({}, { disks: disks('KeepsData', { way: 'keep' }) })?.text).toBe('its data is to be kept');
-    expect(words({}, { rescue: rescue() })?.text).toBe('ready in the rescue system');
+    expect(words({ disks: disks('KeepsData', { way: 'keep' }) })?.text).toBe('its data is to be kept');
+    expect(words({ rescue: rescue() })?.text).toBe('ready in the rescue system');
   });
 
   it('do not lead to the move there where its data is to be kept: that helps nothing', () => {

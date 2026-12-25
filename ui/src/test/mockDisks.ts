@@ -122,6 +122,13 @@ const BLIND = ['ifBlank', 'ifOldSystem', 'anything'];
 
 /** What a wish does to the disks of a look (null: nobody looked), as POST …/disks/plan answers it. */
 export function mockPlan(host: HostDetail, kept: HostDisks | undefined, wish: DiskPlanRequest, now: number = Date.now()): DiskPlan {
+  const plan = planOf(host, kept, wish, now);
+  if (!plan.hash) return plan;
+  const decision = mockDecision(plan, wish, '', false, '', 'Person', now);
+  return { ...plan, nothingToLose: mockNothingToLose({ ...(kept ?? ({ survey: null, lastCheck: null } as HostDisks)), decision }, now, host) };
+}
+
+function planOf(host: HostDetail, kept: HostDisks | undefined, wish: DiskPlanRequest, now: number): DiskPlan {
   const survey = kept?.survey ?? null;
   const plan: DiskPlan = {
     resourceVersion: kept?.resourceVersion ?? '',
@@ -136,6 +143,7 @@ export function mockPlan(host: HostDetail, kept: HostDisks | undefined, wish: Di
     kept: 0,
     expires: null,
     needsName: false,
+    nothingToLose: false,
   };
   const problem = (field: string, key: string, text: string) => plan.problems.push({ field, key, text } satisfies PlanProblem);
   const blind = BLIND.includes(wish.allow ?? '');

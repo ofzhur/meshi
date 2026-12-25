@@ -74,6 +74,10 @@ type Host struct {
 	// or why not; null while nobody ever moved it there or asked for that,
 	// where its account does not require it.
 	Rescue *HostRescue `json:"rescue"`
+	// MoveFailed says why the last acquire-rescue of the host did not go
+	// through, while its server waits in no rescue system and nobody asked again;
+	// "" for any other, and where somebody cancelled it.
+	MoveFailed string `json:"moveFailed"`
 	// Archive is the host's archive; null when it is not archived.
 	Archive *HostArchive `json:"archive"`
 	// Hold is who holds the host as it is, and why; null when nobody
@@ -459,6 +463,7 @@ func NewHost(h *v1alpha1.MeshiHost) Host {
 		Disks:          newDisksSummary(h),
 		Rescue:         newRescue(h),
 		waitsForMove:   v1alpha1.WaitsForMove(h),
+		MoveFailed:     v1alpha1.MoveFailed(h),
 		Archive:        newArchive(h),
 		Hold:           newHold(h),
 		Conditions:     newConditions(st.Conditions),

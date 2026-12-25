@@ -45,6 +45,7 @@ import {
   TimesPanel,
 } from './panels';
 import { RescuePanel } from './RescuePanel';
+import { RescueAsking } from './RescueAsking';
 import { ReadOnlyBadge } from '../hosts/ReadOnlyBadge';
 import { SettingsPanel } from './SettingsPanel';
 
@@ -90,7 +91,9 @@ export function HostPage() {
         </div>
       )}
       {/* Of another host everything is new: a dialog left open would go on there with what was typed for this one. */}
-      <HostView key={objectKey(query.data)} host={query.data} />
+      <RescueAsking key={objectKey(query.data)} host={query.data}>
+        <HostView host={query.data} />
+      </RescueAsking>
     </>
   );
 }

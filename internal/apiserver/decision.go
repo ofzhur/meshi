@@ -158,6 +158,9 @@ type DiskPlan struct {
 	Expires *time.Time `json:"expires"`
 	// NeedsName says that saving it needs the host's name typed.
 	NeedsName bool `json:"needsName"`
+	// NothingToLose says that everything on the disks may go once it is saved,
+	// as HostDisks.NothingToLose does of the decision that is kept.
+	NothingToLose bool `json:"nothingToLose"`
 }
 
 // PlanDisk is a disk of the survey and what happens to it.
@@ -479,6 +482,7 @@ func (s *Server) handleDisksPlan(w http.ResponseWriter, r *http.Request) error {
 		if d != nil {
 			// (not while the server waits in the rescue system)
 			answer.Expires = timePtr(hostdisks.Ends(h, &v1alpha1.DiskDecision{Expires: hostdisks.Expires(d, now)}, now))
+			answer.NothingToLose = nothingToLoseWith(h, kept, d, now)
 		}
 	})
 	if err != nil {
@@ -486,6 +490,25 @@ func (s *Server) handleDisksPlan(w http.ResponseWriter, r *http.Request) error {
 	}
 	writeJSON(w, http.StatusOK, answer)
 	return nil
+}
+
+// nothingToLoseWith is hostdisks.NothingToLose as it would be with the
+// decision d about a host's disks, of which kept is what meshi has (nil without
+// anything).
+func nothingToLoseWith(h *v1alpha1.MeshiHost, kept *v1alpha1.MeshiHostDisks, d *disks.Decision, now time.Time) bool {
+	text, err := hostdisks.Text(d)
+	if err != nil {
+		return false // it cannot be saved either
+	}
+	then := &v1alpha1.MeshiHostDisks{}
+	if kept != nil {
+		then = kept.DeepCopy()
+	}
+	then.Spec.Decision = &v1alpha1.DiskDecision{Text: text, Hash: d.Hash(), At: metav1.NewTime(now), Expires: hostdisks.Expires(d, now)}
+	if survey := then.Status.Survey; survey != nil && d.Allow == disks.AllowListed {
+		then.Spec.Decision.Survey = survey.Hash
+	}
+	return hostdisks.NothingToLose(h, then, now)
 }
 
 // makePlan runs run, which makes a decision, in one of the slots, within

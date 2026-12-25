@@ -320,6 +320,7 @@ for a rescue system and an install a person asks for, they are.
 | A server that waits in the rescue system, when a person moves it there | done |
 | The old system shuts down before a server starts into the rescue system | done |
 | `Available` only while the server waits there, where the account says so | done |
+| Making many servers ready at once, and saying before the move what may happen to their disks | done |
 | What is on the disks, seen at acquisition | done |
 | Rescue boots by meshi itself for hosts that are off, where the account allows it | planned |
 | OS profiles: ump's published ones and your own | done |
@@ -428,10 +429,11 @@ What changes:
   The UI asks once for each account that has not answered, and shows of
   every `Available` host whether it is ready or runs its own system. The
   moves of an account start one after another, so that they fit into the
-  ISP's limit ([hosts](hosts.md#one-move-after-another)). Planned: a server
+  ISP's limit ([hosts](hosts.md#one-move-after-another)). One dialog makes [many
+  servers](hosts.md#many-servers-at-once) ready, and asks before the move what
+  may happen to their disks later. Planned: a server
   that a restart took out goes back by itself, and the setting is on for
   new accounts from then on; until then a person moves the server again.
-  Also planned: one dialog that moves many servers at once.
 - **What is on the disks.** Done. An acquisition, either way, and an
   inspection also look at the partitions, volumes and file systems, with
   ump's `pkg/disks`, and the host says whether there is data, an old

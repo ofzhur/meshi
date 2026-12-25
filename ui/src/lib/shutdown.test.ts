@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import type { DisksSummary, HostInstall, HostRescue, Operation, PowerState } from '../api/types';
 import { installEntry, NO_DECISION, ONE_STEP, rescue } from '../test/fixtures';
-import { isWatched, resetAsk, shutdownCancelSentence, shutdownEnd, shutdownSteps } from './shutdown';
+import { isWatched, resetAsk, resetForMany, restartWords, shutdownCancelSentence, shutdownEnd, shutdownSteps } from './shutdown';
 
 const ADVICE = 'Shut it down yourself and try again, or allow the reset';
 const UNWATCHED = ': meshi does not watch it any more, so whoever shuts it down now starts it as well, or tries again';
@@ -13,6 +13,8 @@ const UNWATCHED = ': meshi does not watch it any more, so whoever shuts it down 
 const host = (power: PowerState, r: Partial<HostRescue> | null = null, disks: DisksSummary | null = null, installs: HostInstall[] = []) => ({
   power, rescue: r && rescue(r), disks, installs,
 });
+
+const looked = (word: DisksSummary['word'], at: string): DisksSummary => ({ ...NO_DECISION, word, at, sentence: '', count: 2, size: 0, from: 'rescue', shape: '', reason: '' });
 
 function op(over: Partial<Operation> = {}): Operation {
   return { ...ONE_STEP, id: 'a1', action: 'acquire-rescue', state: 'Failed', message: '', requestedBy: 'user:anna', requestedAt: null, startedAt: null, finishedAt: null, ...over };
@@ -41,7 +43,31 @@ describe('what the dialog asks before a server that runs may be reset', () => {
   });
 });
 
-const looked = (word: DisksSummary['word'], at: string): DisksSummary => ({ ...NO_DECISION, word, at, sentence: '', count: 2, size: 0, from: 'rescue', shape: '', reason: '' });
+describe('what it says of the restart of one server among many', () => {
+  const empty = looked('blank', '2026-12-17T10:00:00Z');
+  it.each([
+    ['one that runs', host('on'), false, false, 'it is shut down, and runs on if it does not go off'],
+    ['the same, with the box ticked', host('on'), false, true, 'it is reset if it does not shut down within 5 minutes'],
+    ['one with nothing to lose', host('on'), true, false, 'it is reset if it does not shut down within 5 minutes'],
+    ['one with empty disks', host('on', null, empty), false, false, 'it is shut down, or reset at once if it answers nothing'],
+    ['one that is off', host('off'), false, false, 'it is off: nothing to shut down'],
+    ['one that waits there', host('on', {}), false, false, 'it runs a rescue system: it is reset into a fresh one'],
+    ['one that does not answer there', host('on', { state: 'NoAnswer' }), false, false, 'it is shut down, and runs on if it does not go off'],
+    ['one of which the ISP does not say whether it is on', host('unknown'), false, true, 'it is reset without a shutdown'],
+    ['the same, with nothing to lose', host('unknown'), true, false, 'it is reset without a shutdown'],
+  ] as const)('%s', (_, h, nothingToLose, allowed, want) => {
+    expect(restartWords(h, nothingToLose, allowed)).toBe(want);
+  });
+
+  it('asks once for all that may be reset, and names those that need it', () => {
+    expect(resetForMany('may', 12).label).toBe('Reset those of 12 that do not shut down within 5 minutes. What they have not written yet is lost.');
+    expect(resetForMany('may', 1).label).toBe('Reset the one that does not shut down within 5 minutes. What it has not written yet is lost.');
+    const must = resetForMany('must', 2, 'web-01 and web-02');
+    expect(must.label).toBe('Reset 2 servers without a shutdown. What they have not written yet is lost.');
+    expect(must.help).toMatch(/^The ISP does not say whether web-01 and web-02 are on, .+ Without this, they stay as they are, and are not counted\.$/);
+    expect(resetForMany('must', 1, 'web-01').help).toMatch(/whether web-01 is on, .+ Without this, it stays as it is, and is not counted\.$/);
+  });
+});
 
 describe('what the dialog says that happens to the server', () => {
   const text = (h: ReturnType<typeof host>, nothingToLose = false, back = false) => shutdownSteps(h, nothingToLose, back).join(' ');

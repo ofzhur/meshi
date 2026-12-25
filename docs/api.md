@@ -236,6 +236,7 @@ session routes); unknown JSON fields are `400`.
             "free": {"status": "False", "reason": "Undecided", "message": "there is something on its disks: decide what happens to it"},
             "waits": true},
   "rescue": null,
+  "moveFailed": "",
   "archive": null,
   "hold": null,
   "historyAt": "2026-12-12T10:01:04Z",
@@ -317,6 +318,10 @@ session routes); unknown JSON fields are `400`.
   system or was off since
   ([hosts](hosts.md#what-the-host-says)). The host keys and the rest of
   [`status.waiting`](reference.md#hostwaiting) are not in the answer.
+- `moveFailed` is why the host's last `acquire-rescue` did not go through,
+  while its server does not wait in the rescue system, nobody asked for another
+  move, and no system was installed on it since. It is `""` for any other host,
+  for one that is archived or `Missing`, and where somebody cancelled the move.
 - `archive` is `null` unless the host is archived (`phase`
   `Archived`):
 
@@ -1152,7 +1157,8 @@ are not acquired), `disks` the words of its `disks.word`
 a host nobody looked at counts as `not-looked`), and `decide` for the
 hosts that wait for a decision about their disks (`disks.waits`), and
 `rescue` the states of its `rescue.state` (`?rescue=Ready` lists the hosts
-whose servers wait in the rescue system). The list leaves archived hosts out unless `phase`
+whose servers wait in the rescue system), and `MoveFailed` for the hosts
+whose last move there did not go through (`moveFailed`). The list leaves archived hosts out unless `phase`
 names `Archived`: `?phase=Archived` lists the archive. `q` matches,
 case-insensitively, a substring of the name, server name, server ID,
 IPv4, IPv6, product, location, CPU model or description. `selector` is a
@@ -1316,7 +1322,7 @@ whether that system can be installed so (DiskPlan):
  "stays": [{"kind": "volume", "role": "data", "name": "data/pg", "...": "..."}],
  "problems": [], "warnings": [],
  "hash": "5a0c…", "loses": true, "lost": {"count": 3, "used": 13000000000},
- "kept": 5, "expires": "2027-01-19T10:00:00Z", "needsName": false}
+ "kept": 5, "expires": "2027-01-19T10:00:00Z", "needsName": false, "nothingToLose": false}
 ```
 
 - `problems` say why the wish cannot be fulfilled, each with the `field`
@@ -1344,7 +1350,9 @@ whether that system can be installed so (DiskPlan):
   known is lost, else `null`. It is `null` as well while meshi sees the
   server ready in the rescue system, or a move there is under way: [no
   decision runs out then](hosts.md#when-a-decision-holds). `needsName` says
-  that saving it needs the host's object name in `confirm`.
+  that saving it needs the host's object name in `confirm`. `nothingToLose`
+  says that everything on the disks may go once it is saved, as the same field
+  of `GET .../disks` says it of the decision that is kept.
 - A plan takes at most 5 seconds, and a replica makes at most 4 at a
   time; others wait for their turn within that time, else `503`.
 
@@ -1813,7 +1821,10 @@ says what it waits for ([one move after
 another](hosts.md#one-move-after-another)). An operation of several steps stays
 `Running` from its first step to its end, through its cleanup.
 
-`DELETE .../actions/{id}` cancels the operation of that ID: it removes
+`DELETE .../actions/{id}` cancels the operation of that ID. With
+`?waiting=true` it withdraws a request that waits, and nothing else: an
+operation that has begun meanwhile goes on (`409`, `acquire-rescue has begun,
+and goes on`). It removes
 the request from the annotation, with a patch locked to the host it
 read, after the action's own permission checks: `hosts.operate`, and
 `hosts.update` too for `set-rdns`, `accept`, `acquire-rescue` and

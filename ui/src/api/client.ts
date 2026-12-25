@@ -410,6 +410,10 @@ export class ApiClient {
   cancelOperation(namespace: string, name: string, id: string) {
     return this.request<OperationAnswer>('DELETE', `/hosts/${seg(namespace)}/${seg(name)}/actions/${seg(id)}`);
   }
+  /** Withdraws a request that waits; an operation that has begun meanwhile goes on, and this is refused (409). */
+  withdrawOperation(namespace: string, name: string, id: string) {
+    return this.request<OperationAnswer>('DELETE', `/hosts/${seg(namespace)}/${seg(name)}/actions/${seg(id)}?waiting=true`);
+  }
   /** Archives a host, with an optional reason. */
   archiveHost(namespace: string, name: string, reason: string) {
     return this.request<HostDetail>('POST', `/hosts/${seg(namespace)}/${seg(name)}/archive`, { reason });

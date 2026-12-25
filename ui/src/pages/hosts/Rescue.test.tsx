@@ -148,6 +148,7 @@ describe('where the servers are, seen from the rescue system', () => {
       'moving',
       'does not answer',
       'not there, though it was or should be',
+      'the move there failed',
     ]);
     await user.selectOptions(select, 'ready');
     await waitFor(() => expect(rows()).toEqual([WORKER]));

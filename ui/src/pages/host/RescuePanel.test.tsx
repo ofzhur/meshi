@@ -789,20 +789,23 @@ describe('a server that its account wants in the rescue system', () => {
   });
 
   it('says in the dialog that somebody decides about the disks then, unless there is nothing to decide', async () => {
-    const said = async (over: Partial<HostDetail>) => {
-      const { user, panel, unmount } = await open(requiredState(over));
+    const said = async (found: 'empty' | 'data' | null) => {
+      const state = requiredState({ disks: found && looked(found).summary });
+      if (found) state.disks[KEY] = looked(found).answer;
+      const { user, panel, unmount } = await open(state);
       await waitFor(() => expect(panel.getByRole('button', { name: MAKE_READY })).toBeEnabled());
       await user.click(panel.getByRole('button', { name: MAKE_READY }));
       const dialog = within(screen.getByRole('dialog'));
+      await dialog.findByTestId('disks-found');
       const text = dialog.queryByTestId('then-decide')?.textContent ?? '';
       await user.click(dialog.getByRole('radio', { name: 'Start it from its disks again' }));
       expect(dialog.queryByTestId('then-decide')).not.toBeInTheDocument();
       unmount();
       return text;
     };
-    expect(await said({})).toBe('');
-    expect(await said({ disks: looked('data').summary })).toBe('Then somebody decides about its disks: until that the host stays Pending.');
-    expect(await said({ disks: null })).toBe(
+    expect(await said('empty')).toBe('');
+    expect(await said('data')).toBe('Then somebody decides about its disks: until that the host stays Pending.');
+    expect(await said(null)).toBe(
       'meshi looks at its disks there. If they are not empty, somebody decides about them then: until that the host stays Pending.',
     );
   });

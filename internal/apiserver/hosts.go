@@ -192,6 +192,23 @@ func commaList(v string) []string {
 	return out
 }
 
+// rescueMoveFailed is the filter rescue of the hosts whose last move to the
+// rescue system did not go through (Host.MoveFailed), beside the states of
+// v1alpha1.InRescueStates.
+const rescueMoveFailed = "MoveFailed"
+
+// rescueWords are the values of the filter rescue that a host has.
+func rescueWords(h *Host) []string {
+	var out []string
+	if h.Rescue != nil {
+		out = append(out, h.Rescue.State)
+	}
+	if h.MoveFailed != "" {
+		out = append(out, rescueMoveFailed)
+	}
+	return out
+}
+
 // match says whether a host matches the filter. Archived hosts match
 // only a phase filter that names Archived: the hosts list is of the
 // inventory that counts, and the archive asks for them.
@@ -220,7 +237,7 @@ func (f *hostFilter) match(h *Host) bool {
 	if len(f.disks) > 0 && !slices.ContainsFunc(disksWords(h), func(w string) bool { return slices.Contains(f.disks, w) }) {
 		return false
 	}
-	if len(f.rescue) > 0 && (h.Rescue == nil || !slices.Contains(f.rescue, h.Rescue.State)) {
+	if len(f.rescue) > 0 && !slices.ContainsFunc(rescueWords(h), func(w string) bool { return slices.Contains(f.rescue, w) }) {
 		return false
 	}
 	if f.q != "" {
@@ -855,10 +872,15 @@ func cleaningUp(h *v1alpha1.MeshiHost) error {
 // several steps stops after the step under way and runs its cleanup. It
 // needs the action's own permission, as asking for it did. An operation
 // of one step that runs runs to its end, and a cleanup cannot be
-// cancelled.
+// cancelled. With the query waiting=true only a request that waits goes: whoever
+// withdraws many of them stops none that began meanwhile.
 func (s *Server) handleCancelOperation(w http.ResponseWriter, r *http.Request) error {
 	ns, name, id := r.PathValue("namespace"), r.PathValue("name"), r.PathValue("id")
 	setAuditDetails(w, map[string]string{"id": id})
+	waiting := r.URL.Query().Get("waiting")
+	if waiting != "" && waiting != "true" {
+		return errInvalid("waiting: %q is not true: leave it out to cancel an operation that runs as well", waiting)
+	}
 	h, err := s.getHost(r.Context(), ns, name)
 	if err != nil {
 		return err
@@ -870,6 +892,9 @@ func (s *Server) handleCancelOperation(w http.ResponseWriter, r *http.Request) e
 		op, err := s.cancellable(r, w, h, id)
 		if err != nil {
 			return nil, err
+		}
+		if waiting != "" && op.State != string(v1alpha1.OperationPending) {
+			return nil, errConflict("%s: %s has begun, and goes on", hostRef(h.Namespace, h.Name), op.Action)
 		}
 		answer = op
 		// The value is tested too, as the host controller's removal

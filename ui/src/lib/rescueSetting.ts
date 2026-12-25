@@ -79,7 +79,12 @@ export const RESCUE_SETTING = 'rescue';
 
 /** The accounts page with the edit dialog of an account open, at that box. */
 export function rescueSettingPath(account: Pick<Account, 'namespace' | 'name'>): string {
-  return `/accounts?edit=${encodeURIComponent(account.namespace)}/${encodeURIComponent(account.name)}&setting=${RESCUE_SETTING}`;
+  return `${accountSettingsPath(account)}&setting=${RESCUE_SETTING}`;
+}
+
+/** The accounts page with the edit dialog of an account open. */
+export function accountSettingsPath(account: Pick<Account, 'namespace' | 'name'>): string {
+  return `/accounts?edit=${encodeURIComponent(account.namespace)}/${encodeURIComponent(account.name)}`;
 }
 
 /** The query that lists hosts by where their servers are, seen from the rescue system: of one account, or all. */
@@ -113,6 +118,31 @@ export function countText(state: RescueState, n: number): string {
  */
 const ONE_SYNC = 170;
 
+/** The requests that one sync of an account takes. */
+function oneSync(account: Account): number {
+  return account.hosts + 1 + (account.inspection?.registerKey ? 1 : 0);
+}
+
+/**
+ * How many moves an hour an account of Hetzner Robot has room for that syncs once
+ * an hour, as MovesAnHour in api/v1alpha1/moves.go: 160 requests are for the
+ * syncs and the moves, and a move is taken to need 20.
+ */
+export function movesWithOneSync(account: Account): number {
+  const each = oneSync(account);
+  return each > ONE_SYNC ? 0 : Math.max(1, Math.floor((160 - each) / 20));
+}
+
+/** Whether no move of the account ever starts, however seldom it syncs: it has too many servers for Robot's limit. */
+export function neverMoves(account: Account): boolean {
+  return rescueOf(account).movesAnHour === 0 && oneSync(account) > ONE_SYNC;
+}
+
+/** Why none does, in a sentence without its full stop. */
+export function noMovesText(account: Account): string {
+  return `meshi cannot move servers of its account: Robot allows 200 requests an hour, and each time that meshi lists its ${plural(account.hosts, 'server')} takes ${oneSync(account)} of them`;
+}
+
 /**
  * How many moves of the account start in an hour at most, and why; that none does,
  * and what helps; '' where its ISP sets no limit that matters.
@@ -122,6 +152,5 @@ export function movesText(account: Account): string {
   if (movesAnHour === null || syncRequestsAnHour === null) return '';
   const why = `Robot allows 200 requests an hour, and listing ${plural(account.hosts, 'server')} takes ${syncRequestsAnHour} of them.`;
   if (movesAnHour > 0) return `At most ${plural(movesAnHour, 'move')} an hour: ${why}`;
-  const each = account.hosts + 1 + (account.inspection?.registerKey ? 1 : 0);
-  return `No move starts: ${why} ${each > ONE_SYNC ? 'No sync interval leaves room for one.' : 'Set a longer sync interval.'}`;
+  return `No move starts: ${why} ${neverMoves(account) ? 'No sync interval leaves room for one.' : 'Set a longer sync interval.'}`;
 }

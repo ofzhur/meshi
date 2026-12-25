@@ -211,6 +211,7 @@ export function useDiskDecision() {
     },
     onSettled: (_answer, _err, { host }) => {
       void qc.invalidateQueries({ queryKey: ['host-disks', host.namespace, host.name] });
+      void qc.invalidateQueries({ queryKey: qk.diskPlansOf(host.namespace, host.name) });
       void qc.invalidateQueries({ queryKey: qk.host(host.namespace, host.name) });
       void qc.invalidateQueries({ queryKey: qk.hostsAll });
       void qc.invalidateQueries({ queryKey: qk.summaryAll });

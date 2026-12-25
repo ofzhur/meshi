@@ -2,60 +2,13 @@
 // Author: Oleg Zhurko <oleg@zhurko.de>
 // SPDX-License-Identifier: Apache-2.0
 
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { ADMIN_TOKEN, RESCUE_ACCOUNT, SPARE, STUBBORN, VIEWER_TOKEN } from './env';
 import { filterHosts, signIn } from './helpers';
+import { apiOf, ended, fromItsDisks, headers, nobodyAnswered, pageOf, read, RESCUE_TIMEOUT } from './rescue';
 
-// The server restarts twice, and meshi looks for it every few seconds.
-const RESCUE_TIMEOUT = 150_000;
 // How long meshi waits for a server that may be reset to shut down.
 const SHUTDOWN_TIMEOUT = 5 * 60_000;
-
-const headers = { Authorization: `Bearer ${ADMIN_TOKEN}` };
-const apiOf = (host: typeof SPARE) => `/api/v1/hosts/${host.namespace}/${host.name}`;
-const pageOf = (host: typeof SPARE) => `/hosts/${host.namespace}/${host.name}`;
-const ACCOUNT_API = `/api/v1/accounts/${SPARE.namespace}/${RESCUE_ACCOUNT}`;
-
-/** What this test reads of the host in the API. */
-interface HostAnswer {
-  phase: string;
-  rescue: { state: string; message: string; by: string; clean: boolean | null } | null;
-  disks: { word: string; from: string } | null;
-  lastOperation: { id: string; action: string; state: string; requestedBy: string } | null;
-}
-
-async function read(request: APIRequestContext, host = SPARE): Promise<HostAnswer> {
-  const r = await request.get(apiOf(host), { headers });
-  expect(r.ok()).toBe(true);
-  return (await r.json()) as HostAnswer;
-}
-
-/**
- * Waits until no operation of the host runs, and says how the last one went. With an id it
- * waits for that one: right after the request the API may still show the one before.
- */
-async function ended(request: APIRequestContext, host = SPARE, id?: string) {
-  let { lastOperation } = await read(request, host);
-  await expect
-    .poll(
-      async () => {
-        ({ lastOperation } = await read(request, host));
-        return id === undefined || lastOperation?.id === id ? (lastOperation?.state ?? 'none') : 'not there yet';
-      },
-      { timeout: RESCUE_TIMEOUT },
-    )
-    .toMatch(/^(none|Succeeded|Failed|Cancelled)$/);
-  return lastOperation && `${lastOperation.action} ${lastOperation.state}`;
-}
-
-/** Starts a server from its disks that a try before may have left in the rescue system. */
-async function fromItsDisks(request: APIRequestContext, host = SPARE) {
-  await ended(request, host);
-  if (!['Ready', 'NoAnswer'].includes((await read(request, host)).rescue?.state ?? '')) return;
-  expect((await request.post(`${apiOf(host)}/actions`, { headers, data: { action: 'reset' } })).status()).toBe(202);
-  await expect.poll(async () => (await read(request, host)).rescue?.state, { timeout: RESCUE_TIMEOUT }).toBe('NotThere');
-  await ended(request, host);
-}
 
 /** Has the hosts page list the two servers of the account, and returns the row of the first. */
 async function rowOfSpare(page: Page) {
@@ -166,19 +119,6 @@ test('a server is shut down and left in the rescue system, is looked at there, a
     { action: 'reset' },
   ]);
 });
-
-/** As nobody ever answered for the account, and nobody decided about the disks of its first server. */
-async function nobodyAnswered(request: APIRequestContext) {
-  expect((await request.patch(ACCOUNT_API, { headers, data: { acquisition: { enabled: false, rescue: null } } })).ok()).toBe(true);
-  const { decision, resourceVersion } = (await (await request.get(`${apiOf(SPARE)}/disks`, { headers })).json()) as { decision: object | null; resourceVersion: string };
-  if (decision) {
-    const taken = await request.delete(`${apiOf(SPARE)}/disks/decision?resourceVersion=${encodeURIComponent(resourceVersion)}`, { headers });
-    expect(taken.ok()).toBe(true);
-  }
-  for (const host of [SPARE, STUBBORN]) {
-    await expect.poll(async () => (await read(request, host)).phase, { timeout: RESCUE_TIMEOUT }).toBe('Available');
-  }
-}
 
 test('an account answers what Available is to mean: its servers are that only once somebody made them ready', async ({ page, request }) => {
   test.setTimeout(8 * 60_000);

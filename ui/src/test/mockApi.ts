@@ -35,6 +35,7 @@ import { checkPTRName } from '../lib/rdns';
 import { ACTION_PERMISSION, isOperationActive, stepsActive } from '../lib/status';
 import { accounts, acquisitionRecord, FAKE_KEYS, fakeSSH, hosts, info, ONE_STEP, providerTypes } from './fixtures';
 import {
+  moveFailed,
   nextAcquisition,
   oldKeyRefusal,
   requiredRefusal,
@@ -275,7 +276,7 @@ function ownsAddress(h: HostDetail, ip: string): boolean {
  * under way (the request waits for it).
  */
 function shown(state: MockState, h: HostDetail): HostDetail {
-  return { ...shownOperation(state, h), rescue: rescueNow(state, h) };
+  return { ...shownOperation(state, h), rescue: rescueNow(state, h), moveFailed: moveFailed(state, h) };
 }
 
 function shownOperation(state: MockState, h: HostDetail): HostDetail {
@@ -787,7 +788,7 @@ export function handlers(state: MockState) {
         if (power && !power.includes(h.power)) continue;
         if (acquisition && !acquisition.includes(h.acquisition.state)) continue;
         if (disks && !disks.includes(h.disks?.word ?? 'not-looked') && !(disks.includes('decide') && h.disks?.waits)) continue;
-        if (rescue && !rescue.includes(rescueNow(state, h)?.state ?? '')) continue;
+        if (rescue && !rescue.includes(rescueNow(state, h)?.state ?? '') && !(rescue.includes('MoveFailed') && moveFailed(state, h))) continue;
         if (q) {
           const hay = [h.name, h.serverName, h.serverID, h.ipv4, h.ipv6, h.product, h.location, h.hardware?.cpu.model ?? '', h.description]
             .join('\n')
@@ -1146,6 +1147,9 @@ export function handlers(state: MockState) {
         return apiError(409, 'conflict', `meshihost ${key}: ${last.action} (id ${id}) is cleaning up; its cleanup cannot be cancelled`);
       }
       if (!req) return apiError(404, 'not_found', `meshihost ${key} has no operation request ${id}`);
+      if (new URL(request.url).searchParams.has('waiting') && last) {
+        return apiError(409, 'conflict', `meshihost ${key}: ${req.action} has begun, and goes on`);
+      }
       if (last && last.state === 'Running' && !last.step) {
         return apiError(409, 'conflict', `meshihost ${key}: ${req.action} is running and runs to its end`);
       }

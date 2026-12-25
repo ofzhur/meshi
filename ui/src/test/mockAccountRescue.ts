@@ -119,6 +119,22 @@ export function rescueNow(fleet: Fleet, h: HostDetail): HostRescue | null {
   return line < 0 ? null : { ...neverMoved(h), ...before };
 }
 
+/**
+ * As v1alpha1.MoveFailed: why the last acquire-rescue of a host did not go
+ * through, while its server waits in no rescue system and nobody asked again.
+ */
+export function moveFailed(fleet: Fleet, h: HostDetail): string {
+  if (h.phase === 'Archived' || h.phase === 'Missing' || (rescueNow(fleet, h)?.state ?? 'NotThere') !== 'NotThere') return '';
+  if (fleet.operationRequests[key(h)]?.action === 'acquire-rescue') return '';
+  const { lastOperation: last } = h;
+  const ended = [...h.history].reverse().filter((e) => e.type === 'Operation');
+  for (const e of last?.finishedAt && last.startedAt ? [last, ...ended] : ended) {
+    if (e.action === 'install' && e.state === 'Succeeded') return '';
+    if (e.action === 'acquire-rescue') return e.state === 'Failed' && !e.message.startsWith('cancelled: ') ? e.message : '';
+  }
+  return '';
+}
+
 function moving(h: HostDetail, message: string, since: string | null, by: string): HostRescue {
   const runs = stillInRescue(h) ? 'Rescue' : (h.rescue?.runs ?? '');
   return { state: 'Moving', message, runs, since, readyAt: null, by, clean: h.rescue?.clean ?? null };
