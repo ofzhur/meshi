@@ -87,7 +87,7 @@ func TestAcquireRescueAction(t *testing.T) {
 		t.Fatalf("acquire-rescue: %+v, %v", info, info.Check())
 	}
 	if info.Permission != PermissionHostsUpdate || !reflect.DeepEqual(info.Capabilities, []string{CapabilityRescue, CapabilityPower}) ||
-		!info.Confirm || !info.Unclaimed || info.Queued || !reflect.DeepEqual(info.ParamNames(), []string{ParamThen}) || info.Params[0].Required || info.Deadline != 30*time.Minute {
+		!info.Confirm || !info.Unclaimed || info.Queued || !reflect.DeepEqual(info.ParamNames(), []string{ParamThen, ParamHard}) || info.Params[0].Required || info.Params[1].Required || info.Deadline != time.Hour {
 		t.Errorf("acquire-rescue: %+v", info)
 	}
 	for _, tt := range []struct {
@@ -96,7 +96,7 @@ func TestAcquireRescueAction(t *testing.T) {
 		want []ActionStep
 	}{
 		{"steps", info.Steps, []ActionStep{
-			{"check", time.Minute}, {"enter-rescue", 4 * time.Minute}, {"collect", 390 * time.Second},
+			{"check", time.Minute}, {"arm-rescue", 2 * time.Minute}, {"shut-down", 2 * time.Minute}, {"enter-rescue", 4 * time.Minute}, {"collect", 390 * time.Second},
 			{"leave-rescue", time.Minute}, {"stay", 30 * time.Second}, {"boot-back", 2 * time.Minute},
 		}},
 		{"cleanup steps", info.CleanupSteps, []ActionStep{{"leave-rescue", time.Minute}, {"boot-back", 2 * time.Minute}}},

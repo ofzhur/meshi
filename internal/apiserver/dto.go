@@ -104,7 +104,7 @@ type HostArchive struct {
 }
 
 // HostRescue is a host's status.waiting, without the keys of the rescue
-// system.
+// system and those of the server's own.
 type HostRescue struct {
 	// State is Ready, NoAnswer, NotThere or one a later meshi wrote, and
 	// Message what holds.
@@ -121,6 +121,10 @@ type HostRescue struct {
 	// By is who moved the server there, or took it out; "" where nobody asked
 	// for it.
 	By string `json:"by"`
+	// Clean says whether the server's own system shut down before the server was
+	// started into the rescue system; nil where nobody knows, and where that system
+	// may have run since.
+	Clean *bool `json:"clean"`
 }
 
 // HostHold is a host's spec.hold.
@@ -474,7 +478,7 @@ func newRescue(h *v1alpha1.MeshiHost) *HostRescue {
 	if w == nil {
 		return nil
 	}
-	return &HostRescue{State: string(w.State), Message: w.Message, Runs: string(w.Runs), Since: timePtr(&w.Since), ReadyAt: timePtr(w.ReadyAt), By: w.By}
+	return &HostRescue{State: string(w.State), Message: w.Message, Runs: string(w.Runs), Since: timePtr(&w.Since), ReadyAt: timePtr(w.ReadyAt), By: w.By, Clean: w.Clean}
 }
 
 // newHold converts a host's spec.hold; nil when nobody holds it.

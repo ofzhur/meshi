@@ -53,6 +53,9 @@ type existingServer struct {
 	gitPort int
 	// accountKey says that somebody put the account's key on the server.
 	accountKey bool
+	// ignoresButton says that its system does not shut down when the ISP
+	// presses the server's power button.
+	ignoresButton bool
 	// facts and disks are the recordings the server answers an inspection
 	// with.
 	facts, disks string

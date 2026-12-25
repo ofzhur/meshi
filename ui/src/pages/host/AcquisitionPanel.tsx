@@ -51,7 +51,7 @@ const BEFORE_HELP: Partial<Record<AcquisitionState, string>> = {
 
 /** What inProgress means for an acquisition through the rescue system. */
 const RESCUE_HELP =
-  "meshi restarts the server into the ISP's rescue system, where Benihime reads the hardware, checks the disks and looks at what is on them. Then the server starts from its disks again, or stays there, as it was asked for. This takes several minutes.";
+  "meshi restarts the server into the ISP's rescue system, where Benihime reads the hardware, checks the disks and looks at what is on them. Then the server starts from its disks again, or stays there, as it was asked for. This takes several minutes, and up to 15 more where its system is slow to shut down.";
 
 const RESULT_LABEL: Record<AcquisitionRecord['result'], string> = {
   Acquired: 'acquired',

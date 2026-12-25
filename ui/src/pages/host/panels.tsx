@@ -41,7 +41,8 @@ import { LOGIN_HELP, LOGIN_MISSING, loginProblem, loginText, noLoginText, remove
 import { useMultiNamespace } from '../../lib/namespace';
 import { ispPriceText } from '../../lib/price';
 import { groupPTRs } from '../../lib/rdns';
-import { ACTION_LABEL, isCancellable, isOperationActive, stepsActive, stepText } from '../../lib/status';
+import { shutdownCancelSentence } from '../../lib/shutdown';
+import { ACTION_LABEL, isCancellable, isOperationActive, stepLabel, stepsActive, stepText } from '../../lib/status';
 import { cn } from '../../lib/util';
 import { mayBeInRescue } from '../../lib/waiting';
 import { InstallEnd, InstallProgress } from './InstallProgress';
@@ -50,6 +51,7 @@ import { PriceDialog } from './PriceDialog';
 import { RefusedInspect } from './RefusedInspect';
 import { RemoveLoginDialog } from './RemoveLoginDialog';
 import { ReverseDNSDialog } from './ReverseDNSDialog';
+import { ShutdownEnd } from './ShutdownEnd';
 import { SinceDialog } from './SinceDialog';
 
 function Sub({ icon, children }: { icon: ReactNode; children: ReactNode }) {
@@ -770,6 +772,11 @@ export function OperationStrip({
   // The operation the user chose to cancel, as it was then: the strip
   // follows the host, the dialog stays with that operation.
   const [cancelling, setCancelling] = useState<Operation | null>(null);
+  let cancelExtra = '';
+  if (cancelling && cancelling.state !== 'Pending') {
+    if (install && cancelling.action === 'install') cancelExtra = installCancelSentence(op, before, keeps, waited, install.rescue?.state === 'Ready');
+    else if (detail && cancelling.id === op.id) cancelExtra = shutdownCancelSentence(op, detail);
+  }
   return (
     <div
       data-testid="last-operation"
@@ -793,7 +800,7 @@ export function OperationStrip({
       </span>
       {took && <span className="text-muted">took {took}</span>}
       {step && (
-        <span data-testid="operation-step" className="font-medium text-fg">
+        <span data-testid="operation-step" className="font-medium text-fg" title={op.step}>
           {step}
         </span>
       )}
@@ -815,12 +822,13 @@ export function OperationStrip({
       )}
       {install && <InstallEnd host={install} op={op} canInstall={canInstall} />}
       {detail && op.action === 'inspect' && <RefusedInspect host={detail} op={op} />}
+      {detail && op.action === 'acquire-rescue' && <ShutdownEnd host={detail} op={op} />}
       {cancelling && (
         <CancelOperationDialog
           host={host}
           op={cancelling}
           live={op}
-          extra={install && cancelling.action === 'install' && cancelling.state !== 'Pending' ? installCancelSentence(op, before, keeps, waited, install.rescue?.state === 'Ready') : ''}
+          extra={cancelExtra}
           onClose={() => setCancelling(null)}
         />
       )}
@@ -891,12 +899,12 @@ function CancelOperationDialog({
       ) : (
         <>
           <p>
-            {label} stops after its current step{op.step ? ` (${op.step})` : ''} and runs its cleanup: meshi undoes what the steps
+            {label} stops after its current step{op.step ? ` (${stepLabel(op)})` : ''} and runs its cleanup: meshi undoes what the steps
             that started left behind. The operation then ends as failed, with what the cleanup did in its message.
           </p>
           <p>The step under way is not interrupted, and the cleanup cannot be cancelled.</p>
           {extra && (
-            <p className="font-medium" data-testid="cancel-install">
+            <p className="font-medium" data-testid={`cancel-${op.action}`}>
               {extra}
             </p>
           )}

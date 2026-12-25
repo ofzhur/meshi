@@ -443,7 +443,7 @@ used (`accept`, `hold`, `release`):
 | `refresh` | reads the provider's details of the server, the hardware the provider states and the reverse DNS entries of its addresses |
 | `inspect` | logs in over SSH, reads the hardware and looks at [what is on the disks](#what-is-on-the-disks) (read-only commands) |
 | `acquire` | logs in over SSH, reads the hardware and the health of the disks, checks them against what the provider says ([acquisition](#acquisition)), and looks at what is on the disks (read-only commands) |
-| `acquire-rescue` | restarts the server into the ISP's rescue system, reads there what `acquire` reads, and starts it from its disks again ([hosts](hosts.md#acquiring-through-the-rescue-system)), or leaves it there; takes the parameter `then`, `wait` or `back`, which may be left out: `back` ([a server that waits](hosts.md#a-server-that-waits-in-the-rescue-system)) |
+| `acquire-rescue` | has the server's system shut down, starts the server into the ISP's rescue system, reads there what `acquire` reads, and starts it from its disks again ([hosts](hosts.md#acquiring-through-the-rescue-system)), or leaves it there; takes the parameters `then`, `wait` or `back`, which may be left out: `back` ([a server that waits](hosts.md#a-server-that-waits-in-the-rescue-system)), and `hard`, `true`, which lets it reset [a server that does not shut down](hosts.md#when-the-server-does-not-shut-down) |
 | `accept` | takes a host that is not acquired as it is; takes the parameter `note`, why; asks neither the server nor the provider anything |
 | `power-on` | switches the server on |
 | `power-off` | asks the operating system to shut down (ACPI) |
@@ -837,6 +837,26 @@ both: at every sync the account's value replaces the host's.
   system, and once where an `install` finds it waiting there). An
   `install` that keeps the server's data shuts it down first, and resets
   no system that runs and did not take the shutdown.
+- **Cut off a system that did not shut down.** An `acquire-rescue` asks the
+  system that the server runs to shut down, with the ISP's power button, and
+  waits until the ISP says that the server is off. One that is still on after
+  15 minutes runs on, and the operation fails. meshi resets it only where the
+  person who asked allowed that for this operation (`hard`), or where a
+  person decided that everything on its disks may go, and never sooner than 5
+  minutes after it asked. So it is with a server that answers nothing after its
+  start into the rescue system, as its own system may have started there instead,
+  also where the rescue system had let meshi in before
+  ([hosts](hosts.md#a-server-that-answers-nothing)); and with one that was left in
+  the rescue system and of which nobody knows which system it runs. A server
+  whose power the ISP does not tell is refused without one of the two.
+  Two kinds of server have nothing to shut down, and are reset at once: one that
+  runs a rescue system, and one that answers nothing, whose disks were empty at
+  the last look, and on which meshi began no install since
+  ([hosts](hosts.md#the-old-system-shuts-down-first)). If somebody installed a
+  system there by hand since, shut that down first. An `install` that erases the
+  disks shuts nothing down: a person decided about them. It resets the server at
+  once, unless it [starts in the rescue
+  system](hosts.md#an-install-on-a-server-that-waits) that the server waits in.
 - **Leave a server alone, or release it.** Only people do, on an
   operation request or with kubectl. An `install` that a person asked
   for holds its host, and only a person releases it. meshi neither
@@ -899,9 +919,9 @@ both: at every sync the account's value replaces the host's.
   `set-rdns`, which sets or removes the reverse DNS entry of one of the
   host's addresses; and `acquire-rescue` and `install`, which register
   the account's public key there if the ISP does not have it, arm the
-  rescue system, reset the server into it, disarm it, and reset the
-  server back (an `install` on a server that waits in the rescue system
-  needs none of that, and [starts from
+  rescue system, have the server shut down, start or reset it into the rescue
+  system, disarm that, and reset the server back (an `install` on a server
+  that waits in the rescue system needs none of that, and [starts from
   there](hosts.md#an-install-on-a-server-that-waits)), switch it off
   again, leave it in the rescue system where the person asked for that or,
   after an install, start it from its disks. The key stays at the ISP:
@@ -987,16 +1007,22 @@ both: at every sync the account's value replaces the host's.
   without a new request, and only for the steps that started: it undoes
   what they left behind. `acquire-rescue` and `install` are such
   actions. Their cleanup disarms the rescue system where the operation
-  armed it, and where the operation reset the server, resets it back to
-  its disks, or switches it off again when it was off. A server that
+  armed it, and where the operation restarted the server, resets it back to
+  its disks, or switches it off again when it was off. A server that an
+  `acquire-rescue` asked to shut down, and that did not, meshi watches until 30
+  minutes after that, and starts it again if the ISP says that it went off.
+  While the ISP refuses to start a server that meshi had shut down, meshi asks
+  again at least every 5 minutes, for up to 6 hours, and for 30 minutes at least
+  once it is back after a stop; every other cleanup has 30 minutes. A server that
   started its own system in place of the rescue system is left as it
   runs, also when it was off before, and so is one that answers with a
   system meshi does not know and cannot log in to, or refuses its
   connections. A server that was in the rescue system before the
   operation, or may have been, as nobody knows, is never started from its
-  disks: it stays as it is. Where the data is to stay and the server may run the
-  system on its disks, it is only asked to shut down, and left on where
-  it does not. A server that an install shut down and did not reset is
+  disks: it stays in the system that it runs, or off. Where the data is to
+  stay and the server may run the system on its disks, it is only asked to
+  shut down, and left on where it does not. A server that an install shut
+  down and did not reset is
   started again once it is down; one that still runs, that runs a system
   meshi does not know, or of which nobody can say, is left as it is, and
   the message says so. An install's cleanup also takes its hold away, or

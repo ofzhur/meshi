@@ -9,9 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ofzhur/ump/pkg/install"
+	"github.com/ofzhur/ump/pkg/provider"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
@@ -25,13 +28,15 @@ import (
 // into the rescue system and back is rescue.go's, and how the server stays
 // there, where it is to, stay.go's.
 
-// acquireRescueCode is acquire-rescue's code. enter-rescue and boot-back
-// resume from their own records: what may have gone out to the provider is
-// recorded before it does, and is not sent again unless the server shows
-// that it did nothing.
+// acquireRescueCode is acquire-rescue's code. arm-rescue, shut-down,
+// enter-rescue and boot-back resume from their own records: what may have gone
+// out to the provider is recorded before it does, and is not sent again unless
+// the server shows that it did nothing.
 var acquireRescueCode = actionCode{
 	steps: map[string]stepCode{
 		v1alpha1.StepCheck:       {resume: resumeRepeat, run: checkRescue},
+		v1alpha1.StepArmRescue:   {resume: resumeOwn, run: armRescue},
+		v1alpha1.StepShutDown:    {resume: resumeOwn, run: shutDown},
 		v1alpha1.StepEnterRescue: {resume: resumeOwn, run: enterRescue},
 		v1alpha1.StepCollect:     {resume: resumeRepeat, run: collectInRescue},
 		v1alpha1.StepLeaveRescue: {resume: resumeRepeat, run: leaveRescue},
@@ -45,7 +50,7 @@ var acquireRescueCode = actionCode{
 		},
 		v1alpha1.StepBootBack: {
 			resume: resumeOwn, run: bootBack,
-			leaves: "the server may still run the rescue system, or be on although it was off",
+			leaves: "the server may still run the rescue system, be off, or be on although it was off",
 		},
 	},
 	cleanup: func(op *v1alpha1.OperationStatus) []string {
@@ -56,21 +61,42 @@ var acquireRescueCode = actionCode{
 		}
 		return cp.cleanup()
 	},
+	owes: startOwed,
 	ends: &actionEnds{
 		note: rescueNote(func(op *v1alpha1.OperationStatus) string {
 			cp, err := readRescueAcquisition(op.Checkpoint)
 			if err != nil {
 				return ""
 			}
-			return nonEmpty(cp.waitedNote(), leftText(cp.Left))
+			if cp.owes() && cp.isOff() {
+				return leftText(leftOff)
+			}
+			left := nonEmpty(cp.waitedNote(), leftText(cp.Left))
+			if cp.owes() && !cp.wentBack() {
+				left = startOwedText
+			}
+			if cp.Shut == nil || !cp.pressed() || op.Cleanup != nil && strings.Contains(op.Cleanup.Message, cp.Shut.Answer) {
+				return left
+			}
+			return joinNotes(left, cp.Shut.notTaken())
 		}),
+		over: watchOver,
 		record: func(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus, now time.Time) {
 			if cp, err := readRescueAcquisition(op.Checkpoint); err == nil {
+				if cp.owes() && cp.isOff() {
+					notePower(h, provider.PowerOff) // (the note says so)
+				}
 				cp.endWaited(h, op, op.State == v1alpha1.OperationSucceeded, "started it from its disks", "", cp.Key, now)
 			}
 		},
 		audit: func(op *v1alpha1.OperationStatus) map[string]string {
-			return map[string]string{v1alpha1.ParamThen: thenOf(op)}
+			details := map[string]string{v1alpha1.ParamThen: thenOf(op), v1alpha1.ParamHard: strconv.FormatBool(hardOf(op))}
+			if cp, err := readRescueAcquisition(op.Checkpoint); err == nil && cp.Shut != nil && cp.ResetAt != nil {
+				if clean := cp.Shut.ended(); clean != nil {
+					details["clean"] = strconv.FormatBool(*clean)
+				}
+			}
+			return details
 		},
 	},
 }
@@ -161,7 +187,8 @@ func (cp *rescueAcquisition) key(ctx context.Context, s *stepRun) (ssh.Signer, s
 // checkRescue refuses what cannot work, as the API does before the
 // request, and reads what the later steps need: the account's key, the
 // server's power, and the hardware the provider names where no refresh
-// recorded it. Nothing is changed.
+// recorded it. A server whose shutdown nobody could follow is refused here, too
+// (mayShutDown). Nothing is changed.
 func checkRescue(ctx context.Context, s *stepRun) stepOutcome {
 	h, acct := s.host, s.account
 	if v1alpha1.ComputePhase(h) == v1alpha1.HostMissing {
@@ -192,7 +219,19 @@ func checkRescue(ctx context.Context, s *stepRun) stepOutcome {
 			return stepFailed(err)
 		}
 	}
-	out := stepNext(v1alpha1.StepEnterRescue).with(cp.String(), "the power is "+string(cp.Power)+"; arming the rescue system next")
+	cp.Shut = &shutRecord{}
+	off := cp.Power == v1alpha1.PowerOff
+	switch w := h.Status.Waiting; {
+	case waited != nil || w == nil:
+	case off && !w.WentOff && !mayRunThere(w):
+		cp.Shut.OwnKeys = w.OwnKeys // it ran since, and shows nothing now
+	default:
+		cp.Shut.Before = &oldSystem{OwnKeys: w.OwnKeys}
+	}
+	if err := trip.mayShutDown(ctx); err != nil {
+		return stepFailed(err)
+	}
+	out := stepNext(v1alpha1.StepArmRescue).with(cp.String(), "the power is "+string(cp.Power)+"; arming the rescue system next")
 	out.mutate = note
 	return out
 }
@@ -205,6 +244,9 @@ func enterRescue(ctx context.Context, s *stepRun) stepOutcome {
 	signer, pub, err := cp.key(ctx, s)
 	if err != nil {
 		return stepFailed(err)
+	}
+	if out, ready := trip.toRescue(ctx, signer, pub); !ready {
+		return out
 	}
 	if out, in := trip.enter(ctx, signer, pub); !in {
 		return out
@@ -288,12 +330,12 @@ func leaveRescue(ctx context.Context, s *stepRun) stepOutcome {
 			return out
 		}
 	}
-	if err := trip.leave(ctx); err != nil {
+	if err := trip.leave(ctx); err != nil && !trip.disarmed(ctx, err) {
 		return stepFailed(err)
 	}
 	switch {
 	case s.cleaning:
-		return stepDone(outcome{message: "the rescue system is not armed any more"}).with(cp.String(), "")
+		return stepDone(outcome{message: "the rescue system is not armed any more", mutate: trip.noteTold}).with(cp.String(), "")
 	case thenOf(s.op()) == v1alpha1.ThenWait:
 		return stepNext(v1alpha1.StepStay).with(cp.String(), "")
 	}

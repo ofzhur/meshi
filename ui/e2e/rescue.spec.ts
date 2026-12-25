@@ -3,52 +3,60 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect, test, type APIRequestContext } from '@playwright/test';
-import { ADMIN_TOKEN, SPARE, VIEWER_TOKEN } from './env';
+import { ADMIN_TOKEN, SPARE, STUBBORN, VIEWER_TOKEN } from './env';
 import { filterHosts, signIn } from './helpers';
 
 // The server restarts twice, and meshi looks for it every few seconds.
 const RESCUE_TIMEOUT = 150_000;
+// How long meshi waits for a server that may be reset to shut down.
+const SHUTDOWN_TIMEOUT = 5 * 60_000;
 
 const headers = { Authorization: `Bearer ${ADMIN_TOKEN}` };
-const HOST_API = `/api/v1/hosts/${SPARE.namespace}/${SPARE.name}`;
-const HOST_PAGE = `/hosts/${SPARE.namespace}/${SPARE.name}`;
+const apiOf = (host: typeof SPARE) => `/api/v1/hosts/${host.namespace}/${host.name}`;
+const pageOf = (host: typeof SPARE) => `/hosts/${host.namespace}/${host.name}`;
 
 /** What this test reads of the host in the API. */
 interface HostAnswer {
   phase: string;
-  rescue: { state: string; message: string; by: string } | null;
+  rescue: { state: string; message: string; by: string; clean: boolean | null } | null;
   disks: { word: string; from: string } | null;
   lastOperation: { id: string; action: string; state: string; requestedBy: string } | null;
 }
 
-async function read(request: APIRequestContext): Promise<HostAnswer> {
-  const r = await request.get(HOST_API, { headers });
+async function read(request: APIRequestContext, host = SPARE): Promise<HostAnswer> {
+  const r = await request.get(apiOf(host), { headers });
   expect(r.ok()).toBe(true);
   return (await r.json()) as HostAnswer;
 }
 
 /** Waits until no operation runs, and says how the last one went. */
-async function ended(request: APIRequestContext) {
+async function ended(request: APIRequestContext, host = SPARE) {
   await expect
-    .poll(async () => (await read(request)).lastOperation?.state ?? 'none', { timeout: RESCUE_TIMEOUT })
+    .poll(async () => (await read(request, host)).lastOperation?.state ?? 'none', { timeout: RESCUE_TIMEOUT })
     .toMatch(/^(none|Succeeded|Failed|Cancelled)$/);
-  const { lastOperation } = await read(request);
+  const { lastOperation } = await read(request, host);
   return lastOperation && `${lastOperation.action} ${lastOperation.state}`;
 }
 
-test('a server is left in the rescue system, is looked at there, and starts from its disks again', async ({ page, browser, request }) => {
+/** Starts a server from its disks that a try before may have left in the rescue system. */
+async function fromItsDisks(request: APIRequestContext, host = SPARE) {
+  await ended(request, host);
+  if (!['Ready', 'NoAnswer'].includes((await read(request, host)).rescue?.state ?? '')) return;
+  expect((await request.post(`${apiOf(host)}/actions`, { headers, data: { action: 'reset' } })).status()).toBe(202);
+  await expect.poll(async () => (await read(request, host)).rescue?.state, { timeout: RESCUE_TIMEOUT }).toBe('NotThere');
+  await ended(request, host);
+}
+
+const MAY_RESET = 'Reset it if it does not shut down within 5 minutes. What it has not written yet is lost.';
+
+test('a server is shut down and left in the rescue system, is looked at there, and starts from its disks again', async ({ page, browser, request }) => {
   test.setTimeout(8 * 60_000);
-  // A try that failed may have left it there.
-  await ended(request);
-  if (['Ready', 'NoAnswer'].includes((await read(request)).rescue?.state ?? '')) {
-    expect((await request.post(`${HOST_API}/actions`, { headers, data: { action: 'reset' } })).status()).toBe(202);
-    await expect.poll(async () => (await read(request)).rescue?.state, { timeout: RESCUE_TIMEOUT }).toBe('NotThere');
-  }
+  await fromItsDisks(request);
   const asked: object[] = [];
   page.on('request', (r) => {
     if (r.method() === 'POST' && r.url().endsWith('/actions')) asked.push(r.postDataJSON() as object);
   });
-  await signIn(page, ADMIN_TOKEN, HOST_PAGE);
+  await signIn(page, ADMIN_TOKEN, pageOf(SPARE));
   await expect(page.getByRole('heading', { level: 1, name: SPARE.title })).toBeVisible();
 
   // The dialog says what each choice means, and starts from the disks again unless somebody chooses.
@@ -56,7 +64,9 @@ test('a server is left in the rescue system, is looked at there, and starts from
   await page.getByRole('menuitem', { name: 'Acquire through rescue…' }).click();
   const acquire = page.getByRole('dialog', { name: `Acquire ${SPARE.title} through the rescue system?` });
   await expect(acquire.getByRole('radio', { name: 'Start it from its disks again' })).toBeChecked();
+  await expect(acquire.getByTestId('rescue-steps')).toContainText('meshi asks its system to shut down');
   await expect(acquire.getByTestId('rescue-steps')).toContainText('and resets it back to its disks');
+  await expect(acquire.getByRole('checkbox', { name: MAY_RESET })).not.toBeChecked();
   await acquire.getByText('Leave it in the rescue system, ready for an install').click();
   await expect(acquire.getByTestId('rescue-steps')).toContainText('and leaves it there');
   await acquire.getByRole('textbox').fill(SPARE.name);
@@ -66,25 +76,26 @@ test('a server is left in the rescue system, is looked at there, and starts from
   const panel = page.getByTestId('rescue-panel');
   await expect(panel.getByTestId('rescue-state')).toHaveText('ready', { timeout: RESCUE_TIMEOUT });
   await expect(panel.getByTestId('rescue-said')).toContainText(/^Ready for an install since .*, asked for by token:admin\.$/);
+  await expect(panel.getByTestId('rescue-clean')).toHaveText('Its old system was shut down cleanly: the server was off before meshi started it there.');
   await expect(panel.getByTestId('rescue-checked')).toContainText('meshi checks every 10 minutes.');
   await expect(panel.getByRole('button')).toHaveText(['Install OS…', 'Check again', 'Start from its disks…']);
   await expect(page.getByTestId('history-entry').filter({ hasText: 'In the rescue system, asked by token:admin' }).first()).toBeVisible();
   expect(await ended(request)).toBe('acquire-rescue Succeeded');
   // It was looked at on the way, and the host is what it was before.
-  expect(await read(request)).toMatchObject({ phase: 'Available', disks: { word: 'old-system', from: 'rescue' }, rescue: { state: 'Ready', by: 'token:admin' } });
+  expect(await read(request)).toMatchObject({ phase: 'Available', disks: { word: 'old-system', from: 'rescue' }, rescue: { state: 'Ready', by: 'token:admin', clean: true } });
 
   // The table says it too, and leads to the next step: nobody decided about its old system yet.
   await page.goto('/');
   await filterHosts(page, 'Account', 'rescue-demo');
-  const words = page.getByTestId('phase-words');
-  await expect(words).toHaveText('in the rescue system: decide about its disks');
-  await words.click();
+  const row = page.getByTestId('host-row').filter({ hasText: SPARE.title }).getByTestId('phase-words');
+  await expect(row).toHaveText('in the rescue system: decide about its disks');
+  await row.click();
   await expect(page.getByTestId('disks-decision')).toBeInViewport();
 
   // A viewer sees how it stands, and changes nothing.
   const viewer = await browser.newPage();
   try {
-    await signIn(viewer, VIEWER_TOKEN, HOST_PAGE);
+    await signIn(viewer, VIEWER_TOKEN, pageOf(SPARE));
     await expect(viewer.getByTestId('rescue-state')).toHaveText('ready');
     await expect(viewer.getByTestId('rescue-panel').getByRole('button')).toHaveCount(0);
   } finally {
@@ -111,7 +122,7 @@ test('a server is left in the rescue system, is looked at there, and starts from
   await expect(panel.getByTestId('rescue-state')).toHaveText('not there', { timeout: RESCUE_TIMEOUT });
   await expect(panel.getByTestId('rescue-said')).toContainText('it starts from its disks', { timeout: RESCUE_TIMEOUT });
   await expect(panel.getByRole('button')).toHaveText(['Check again']);
-  await expect(words).toHaveText('decide about its disks');
+  await expect(page.getByTestId('phase-words')).toHaveText('decide about its disks');
   await expect(page.getByTestId('history-entry').filter({ hasText: 'Left the rescue system, asked by token:admin' }).first()).toBeVisible();
   expect(await ended(request)).toBe('reset Succeeded');
   expect(asked).toEqual([
@@ -124,14 +135,14 @@ test('a server is left in the rescue system, is looked at there, and starts from
 test('an install starts in the rescue system where the server waits', async ({ page, request }) => {
   test.setTimeout(8 * 60_000);
   const act = async (data: object) => {
-    expect((await request.post(`${HOST_API}/actions`, { headers, data })).status()).toBe(202);
+    expect((await request.post(`${apiOf(SPARE)}/actions`, { headers, data })).status()).toBe(202);
     return ended(request);
   };
   await ended(request);
   // A try that failed may have installed it, or have left it held.
   if ((await read(request)).phase === 'Held') expect(await act({ action: 'release' })).toBe('release Succeeded');
   expect(await act({ action: 'acquire-rescue', confirm: SPARE.name, params: { then: 'wait' } })).toBe('acquire-rescue Succeeded');
-  await signIn(page, ADMIN_TOKEN, HOST_PAGE);
+  await signIn(page, ADMIN_TOKEN, pageOf(SPARE));
   const panel = page.getByTestId('rescue-panel');
   await expect(panel.getByTestId('rescue-state')).toHaveText('ready');
   await expect(panel).toContainText('An install starts from there, without a restart before it.');
@@ -155,5 +166,41 @@ test('an install starts in the rescue system where the server waits', async ({ p
   await expect.poll(() => ended(request), { timeout: RESCUE_TIMEOUT }).toBe('install Succeeded');
   await expect(panel.getByTestId('rescue-state')).toHaveText('not there');
   await expect(panel.getByTestId('rescue-said')).toContainText('token:admin installed ubuntu-24.04 on it');
-  expect(await read(request)).toMatchObject({ phase: 'Held', rescue: { state: 'NotThere', by: 'token:admin' } });
+  expect(await read(request)).toMatchObject({ phase: 'Held', rescue: { state: 'NotThere', by: 'token:admin', clean: null } });
+});
+
+test('a server that does not shut down is reset after 5 minutes, once somebody allowed that', async ({ page, request }) => {
+  test.setTimeout(SHUTDOWN_TIMEOUT + 8 * 60_000);
+  await fromItsDisks(request, STUBBORN);
+  const asked: object[] = [];
+  page.on('request', (r) => {
+    if (r.method() === 'POST' && r.url().endsWith('/actions')) asked.push(r.postDataJSON() as object);
+  });
+  await signIn(page, ADMIN_TOKEN, pageOf(STUBBORN));
+  await expect(page.getByRole('heading', { level: 1, name: STUBBORN.title })).toBeVisible();
+  await page.getByRole('button', { name: 'More actions' }).click();
+  await page.getByRole('menuitem', { name: 'Acquire through rescue…' }).click();
+  const acquire = page.getByRole('dialog', { name: `Acquire ${STUBBORN.title} through the rescue system?` });
+  await acquire.getByText('Leave it in the rescue system, ready for an install').click();
+  await acquire.getByText(MAY_RESET).click();
+  await expect(acquire.getByRole('checkbox', { name: MAY_RESET })).toBeChecked();
+  await acquire.getByRole('textbox').fill(STUBBORN.name);
+  await acquire.getByRole('button', { name: 'Acquire through rescue' }).click();
+  await expect(acquire).toHaveCount(0);
+
+  // It is asked to shut down, and runs on.
+  await expect(page.getByTestId('operation-step')).toHaveText('step 3 of 7: shutting the server down', { timeout: RESCUE_TIMEOUT });
+  await expect(page.getByTestId('operation-progress')).toContainText('the server still answers; waiting for its system to shut down', { timeout: RESCUE_TIMEOUT });
+  // Whoever cancels it now reads that the request does not come back.
+  await page.getByRole('button', { name: 'Cancel…' }).click();
+  const cancel = page.getByRole('dialog', { name: 'Cancel Acquire through rescue?' });
+  await expect(cancel).toContainText('The server may have been asked to shut down already, and that cannot be taken back.');
+  await cancel.getByRole('button', { name: 'Keep it running' }).click();
+
+  const panel = page.getByTestId('rescue-panel');
+  await expect(panel.getByTestId('rescue-state')).toHaveText('ready', { timeout: SHUTDOWN_TIMEOUT + RESCUE_TIMEOUT });
+  await expect(panel.getByTestId('rescue-clean')).toHaveText('Its old system was cut off while it ran. What it had not written yet is lost.');
+  expect(await ended(request, STUBBORN)).toBe('acquire-rescue Succeeded');
+  expect(await read(request, STUBBORN)).toMatchObject({ rescue: { state: 'Ready', clean: false } });
+  expect(asked).toEqual([{ action: 'acquire-rescue', confirm: STUBBORN.name, params: { then: 'wait', hard: 'true' } }]);
 });

@@ -10,6 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/ofzhur/ump/pkg/provider"
@@ -18,6 +21,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/ofzhur/meshi/api/v1alpha1"
@@ -352,9 +356,61 @@ func (r *HostReconciler) endForward(ctx context.Context, h *v1alpha1.MeshiHost, 
 	return ctrl.Result{RequeueAfter: stepRequeue}, nil
 }
 
+// cleanupAway is how long after the last run of a cleanup step meshi counts as
+// having been away: more than any wait between two runs.
+const cleanupAway = 2 * RateLimitDelay
+
+// cleanupRuns holds, in memory only, since when this meshi runs the cleanup of
+// each host's operation.
+type cleanupRuns struct {
+	mu sync.Mutex
+	of map[types.NamespacedName]cleanupRun
+}
+
+// cleanupRun is that of one operation: since is the first run after meshi was
+// away, or the first of all, and last the last one.
+type cleanupRun struct {
+	id          string
+	since, last time.Time
+}
+
+// since notes a run now, and says since when this meshi runs that cleanup.
+func (c *cleanupRuns) since(key types.NamespacedName, id string, now time.Time) time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	run, ok := c.of[key]
+	if !ok || run.id != id || now.Sub(run.last) > cleanupAway {
+		run = cleanupRun{id: id, since: now}
+	}
+	run.last = now
+	c.of[key] = run
+	return run.since
+}
+
+// forget drops the run of an operation that ended.
+func (c *cleanupRuns) forget(key types.NamespacedName) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.of, key)
+}
+
+// outOfTime says whether the cleanup of a host's operation has had its time
+// (cleanupTimeout). Where the server is owed a start, meshi goes on for
+// CleanupTimeout once it is back, however long it was away: the server may have
+// gone off meanwhile, and nobody has asked for its start yet.
+func (r *HostReconciler) outOfTime(h *v1alpha1.MeshiHost, code actionCode) bool {
+	op, now := h.Status.LastOperation, r.now()
+	since := r.Options.cleanups.since(client.ObjectKeyFromObject(h), op.ID, now)
+	limit := code.cleanupTimeout(op)
+	if op.Cleanup.StartedAt == nil || now.Before(op.Cleanup.StartedAt.Add(limit)) {
+		return false
+	}
+	return limit != StartTimeout || !now.Before(since.Add(CleanupTimeout))
+}
+
 // runCleanupStep runs the current cleanup step, or ends the operation
-// when its cleanup cannot go on: the account is gone, CleanupTimeout
-// passed, or the step cannot be resumed.
+// when its cleanup cannot go on: the account is gone, its time passed
+// (outOfTime), or the step cannot be resumed.
 func (r *HostReconciler) runCleanupStep(ctx context.Context, h *v1alpha1.MeshiHost, value string, info v1alpha1.ActionInfo, code actionCode, acct *v1alpha1.MeshiAccount, acctKey types.NamespacedName) (ctrl.Result, error) {
 	op := h.Status.LastOperation
 	cl, step, action := op.Cleanup, op.Step, op.Action
@@ -374,8 +430,8 @@ func (r *HostReconciler) runCleanupStep(ctx context.Context, h *v1alpha1.MeshiHo
 		return unfinished("%s has no cleanup step %s now", action, step)
 	case acct == nil:
 		return unfinished("meshiaccount %s does not exist", acctKey)
-	case cl.StartedAt != nil && !r.now().Before(cl.StartedAt.Add(CleanupTimeout)):
-		return unfinished("the cleanup did not finish within %s", CleanupTimeout)
+	case r.outOfTime(h, code):
+		return unfinished("the cleanup did not finish within %s", code.cleanupTimeout(op))
 	}
 	resumed := op.StepStartedAt != nil
 	s := &stepRun{r: r, host: h, account: acct, id: op.ID, action: action, step: step, cleaning: true, resumed: resumed}
@@ -405,14 +461,18 @@ func (r *HostReconciler) runCleanupStep(ctx context.Context, h *v1alpha1.MeshiHo
 	case out.err != nil && !timedOut && refusedForRateLimit(out.err):
 		return r.stepRateLimited(ctx, s)
 	case out.err != nil:
-		// tried again after a while, until CleanupTimeout
+		// tried again after a while, until CleanupTimeout or StartTimeout
+		retry := CleanupRetry
+		if cl.StartedAt != nil && !r.now().Before(cl.StartedAt.Add(CleanupTimeout)) {
+			retry = RateLimitDelay // for hours, perhaps: the account has other servers to ask for
+		}
 		msg := truncate(out.err.Error(), maxForwardMessage)
 		why := fmt.Sprintf("%s failed: %s", step, msg)
 		if timedOut {
 			why = fmt.Sprintf("%s did not finish within %s: %s", step, limit, msg)
 		}
-		logf.FromContext(ctx).Info("a cleanup step failed; it runs again", "error", msg, "retryIn", CleanupRetry)
-		return r.stepAgain(ctx, s, stepAgain(CleanupRetry).withProgress(fmt.Sprintf("%s; it runs again in %s", why, CleanupRetry), out.checkpoint))
+		logf.FromContext(ctx).Info("a cleanup step failed; it runs again", "error", msg, "retryIn", retry)
+		return r.stepAgain(ctx, s, stepAgain(retry).withProgress(fmt.Sprintf("%s; it runs again in %s", why, retry), out.checkpoint))
 	case out.after > 0:
 		return r.stepAgain(ctx, s, out)
 	case out.next != "":
@@ -522,9 +582,14 @@ func (r *HostReconciler) stepAgain(ctx context.Context, s *stepRun, out stepOutc
 // stepRateLimited records a step the provider refused for its rate
 // limit: nothing happened, so stepStartedAt goes and the step runs again
 // after RateLimitDelay. The operation stays Running, its startedAt and
-// deadline as they were.
+// deadline as they were. A person who sees a server that is off reads why.
 func (r *HostReconciler) stepRateLimited(ctx context.Context, s *stepRun) (ctrl.Result, error) {
 	msg := fmt.Sprintf("%s hit the provider's rate limit; it runs again in %s", s.step, RateLimitDelay)
+	if owes := stepsTable[s.action].owes; owes != nil {
+		if _, off := owes(s.op()); off {
+			msg = "it is off: the ISP takes no requests now; meshi starts it as soon as it does"
+		}
+	}
 	wrote, err := r.stepEnd(ctx, s, stepOutcome{progress: msg}, func(_ *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus) {
 		op.StepStartedAt = nil
 	})
@@ -600,6 +665,11 @@ func (r *HostReconciler) finishSteps(ctx context.Context, h *v1alpha1.MeshiHost,
 	ends := stepsTable[op0.Action].ends
 	var details map[string]string
 	if ends != nil {
+		if ends.over != nil && cleaning {
+			if rest, ok := strings.CutPrefix(msg, op0.Cleanup.Message); ok {
+				msg = ends.over(op0.Cleanup.Message) + rest
+			}
+		}
 		if note := ends.note; note != nil && state == v1alpha1.OperationFailed {
 			if n := note(op0); n != "" {
 				msg += "; " + n
@@ -679,6 +749,7 @@ func (r *HostReconciler) finishSteps(ctx context.Context, h *v1alpha1.MeshiHost,
 		// it moved on meanwhile: the next reconcile reads where it is
 		return ctrl.Result{RequeueAfter: stepRequeue}, nil
 	}
+	r.Options.cleanups.forget(client.ObjectKeyFromObject(h))
 	recordPhaseEvent(r.Recorder, h, change)
 	r.tellWaiting(h, waited)
 	log := logf.FromContext(ctx)

@@ -63,15 +63,17 @@ var eraseWish = umpdisks.Wish{Way: umpdisks.WayErase}
 func (d *rescueHost) changes() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return slices.DeleteFunc(slices.Clone(d.asks), func(ask string) bool { return strings.HasPrefix(ask, "GET ") })
+	return slices.DeleteFunc(slices.Clone(d.calls), func(ask string) bool { return strings.HasPrefix(ask, "GET ") })
 }
 
 // expectWaitsOn checks that the server is where it waited before, and that its
-// host says so as it did then: since when, and made ready by whom.
+// host says so as it did then: since when, made ready by whom, and how the
+// server's own system ended.
 func (d *rescueHost) expectWaitsOn(h *v1alpha1.MeshiHost, was *v1alpha1.HostWaiting) {
 	d.t.Helper()
 	w := h.Status.Waiting
-	if w.State != v1alpha1.WaitingReady || w.Message != was.Message || w.HostKey != was.HostKey || !w.Since.Equal(&was.Since) || w.ReadyAt == nil || w.By != was.By || w.OperationID != was.OperationID {
+	if w.State != v1alpha1.WaitingReady || w.Message != was.Message || w.HostKey != was.HostKey || !w.Since.Equal(&was.Since) || w.ReadyAt == nil || w.By != was.By || w.OperationID != was.OperationID ||
+		cleanWord(w.Clean) != cleanWord(was.Clean) || !sameStrings(w.OwnKeys, was.OwnKeys) || w.WentOff {
 		d.t.Errorf("the host says %+v, before %+v", w, was)
 	}
 	if !d.inPinned(was) || d.srv.Armed() {
@@ -119,7 +121,7 @@ func TestInstallOnWaiting(t *testing.T) {
 			}
 			h = d.run(v1alpha1.StepBootFromDisks)
 			if d.requests != 0 {
-				t.Errorf("up to the end of the installer the ISP was asked %q", d.asks)
+				t.Errorf("up to the end of the installer the ISP was asked %q", d.calls)
 			}
 			h = d.run("")
 			op, w := h.Status.LastOperation, h.Status.Waiting
@@ -172,7 +174,7 @@ func TestInstallOnWaitingDisksChanged(t *testing.T) {
 		t.Errorf("ended %s: %s", op.State, op.Message)
 	}
 	if got := d.srv.Effects(); !slices.Equal(got, effects) || d.requests != 0 || len(waitingHistory(h)) != 1 {
-		t.Errorf("the server saw %q; the ISP was asked %q; history %q", got, d.asks, waitingHistory(h))
+		t.Errorf("the server saw %q; the ISP was asked %q; history %q", got, d.calls, waitingHistory(h))
 	}
 	d.expectWaitsOn(h, was)
 	d.expectNotHeld(h)
@@ -311,11 +313,11 @@ func TestInstallOnWaitingFails(t *testing.T) {
 				if op.State != v1alpha1.OperationFailed || !strings.Contains(op.Message, tc.note) {
 					t.Fatalf("ended %s: %s", op.State, op.Message)
 				}
-				if got := d.srv.System(); got != tc.runs || d.srv.Count("reset") != 1 || d.srv.Count("arm") != 1 {
+				if got := d.srv.System(); got != tc.runs || d.srv.Count("reset") != 0 || d.srv.Count("arm") != 1 {
 					t.Errorf("the server runs %s (%q)", got, d.srv.Effects())
 				}
 				if d.requests != 0 {
-					t.Errorf("the ISP was asked %q", d.asks)
+					t.Errorf("the ISP was asked %q", d.calls)
 				}
 				d.expectTruth(h)
 				if strings.Contains(op.Message, "starts its old system") || strings.Contains(op.Message, "runs its old system") || strings.Contains(op.Message, startedOwn) {
@@ -342,8 +344,12 @@ func TestInstallOnWaitingFails(t *testing.T) {
 					w.By != "admin" || w.OperationID != op.ID {
 					t.Errorf("the host says %+v, want %q", w, tc.left)
 				}
-				if wrote := strings.Contains(tc.left, "half-written"); (w.Runs == v1alpha1.WaitingRunsRescue) == wrote || w.ReadyAt != nil && !wrote {
-					t.Errorf("the host says %+v", w)
+				wrote, clean := strings.Contains(tc.left, "half-written"), "true"
+				if wrote {
+					clean = "unknown" // (the old system may be gone)
+				}
+				if (w.Runs == v1alpha1.WaitingRunsRescue) == wrote || w.ReadyAt != nil && !wrote || cleanWord(w.Clean) != clean {
+					t.Errorf("the host says %+v, clean: %s", w, cleanWord(w.Clean))
 				}
 			})
 		}
@@ -468,8 +474,8 @@ func TestInstallOnWaitingFailsRestarts(t *testing.T) {
 						// was recorded runs once more
 						installs = 2
 					}
-					if d.srv.System() != tc.runs || d.srv.Count("reset") != 1 || tc.left != "" && d.srv.Count("entry") != 1 || d.srv.Count("install") > installs || d.requests != 0 {
-						t.Errorf("the server runs %s: %q; the ISP was asked %q", d.srv.System(), d.srv.Effects(), d.asks)
+					if d.srv.System() != tc.runs || d.srv.Count("reset") != 0 || tc.left != "" && d.srv.Count("entry") != 1 || d.srv.Count("install") > installs || d.requests != 0 {
+						t.Errorf("the server runs %s: %q; the ISP was asked %q", d.srv.System(), d.srv.Effects(), d.calls)
 					}
 					if (h.Spec.Hold == nil) != (want.Spec.Hold == nil) {
 						t.Errorf("the hold is %+v, without a stop %+v", h.Spec.Hold, want.Spec.Hold)

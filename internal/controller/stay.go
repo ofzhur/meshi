@@ -124,9 +124,11 @@ func stay(ctx context.Context, s *stepRun) stepOutcome {
 		// take it out of the rescue system then, for powerTakesOut)
 		notePower(h, provider.PowerOn)
 		op := h.Status.LastOperation
+		ownKeys, clean := cp.shutKeys()
 		changeWaiting(h, &v1alpha1.HostWaiting{
 			State: v1alpha1.WaitingReady, Message: readyText, By: op.RequestedBy, OperationID: op.ID,
 			Address: trip.address(), HostKey: hostKeyLine(key), Key: cp.Key, ReadyAt: ptrTime(now),
+			OwnKeys: ownKeys, Clean: clean,
 		}, op, now)
 	}})
 	// A CRD older than meshi would drop status.waiting without a word, and the
@@ -334,9 +336,9 @@ func (r *HostReconciler) waitedBy(h *v1alpha1.MeshiHost, look *waitingLook, powe
 
 // takesOut is what the record of a step's side effect writes to the host's
 // status of a server that waits in the rescue system: that the operation takes
-// it out, in the write before the reset that does, or before the jump of an
-// install that starts there; and what it was, once the provider refused that
-// reset, or nothing jumped. Until the operation ends, nobody knows which
+// it out, in the write before the reset or the shutdown that does, or before the
+// jump of an install that starts there; and what it was, once the provider
+// refused that, or nothing jumped. Until the operation ends, nobody knows which
 // system runs. nil for a server that did not wait.
 func (rec *rescueRecord) takesOut(s *stepRun) func(*v1alpha1.MeshiHost) {
 	if rec.Waited == nil {
@@ -350,9 +352,9 @@ func (rec *rescueRecord) takesOut(s *stepRun) func(*v1alpha1.MeshiHost) {
 	return func(h *v1alpha1.MeshiHost) {
 		switch op := h.Status.LastOperation; {
 		case h.Status.Waiting == nil:
-		case rec.ResetAt != nil && !tookOut(h, s.id):
+		case rec.touched() && !tookOut(h, s.id):
 			takenOut(h, op, message, v1alpha1.WaitingRunsUnknown, now)
-		case rec.ResetAt == nil && tookOut(h, s.id):
+		case !rec.touched() && tookOut(h, s.id):
 			rec.stillWaits(h, op, now)
 		}
 	}
@@ -366,15 +368,20 @@ func (rec *rescueRecord) stillWaits(h *v1alpha1.MeshiHost, op *v1alpha1.Operatio
 }
 
 // settled says, in the cleanup of an operation that restarted a server which
-// waited in the rescue system, once the server shows how the cleanup leaves it
-// (rec.Left); until then out has the step look again. The rescue system stays
-// armed for so long: a server that still starts, and finds it disarmed, would
-// start from its disks. Nothing is sent to it. So it is after an install's jump
-// out of the rescue system that the server waited in (jumped), where nothing is
-// armed.
+// waited in the rescue system, or asked it to shut down, once the server shows
+// how the cleanup leaves it (rec.Left); until then out has the step look again.
+// The rescue system stays armed for so long: a server that still starts, and
+// finds it disarmed, would start from its disks. Nothing is sent to it. So it is
+// after an install's jump out of the rescue system that the server waited in
+// (jumped), where nothing is armed. Of a server that answers nothing the provider
+// says whether it is on (dark).
 func (t *rescueTrip) settled(ctx context.Context) (out stepOutcome, ok bool) {
 	rec, now := t.rec, t.s.r.now()
-	if rec.Waited == nil || rec.ResetAt == nil || rec.Left != "" {
+	if rec.Waited == nil || !rec.touched() || rec.Left != "" {
+		return stepOutcome{}, true
+	}
+	if rec.isOff() {
+		rec.Left = leftOff
 		return stepOutcome{}, true
 	}
 	since := t.leftSince()
@@ -400,7 +407,17 @@ func (t *rescueTrip) settled(ctx context.Context) (out stepOutcome, ok bool) {
 	case seen == systemUnknown:
 		rec.Left = leftOther
 	default:
-		rec.Left = leftUnknown
+		p, err := t.provider(ctx)
+		if err != nil {
+			return stepFailed(err), false
+		}
+		how, state, err := t.dark(ctx, p)
+		if err != nil {
+			return stepFailed(err), false
+		}
+		if rec.Left, t.told = how, state; how == leftOff && rec.Shut != nil && rec.ResetAt == nil {
+			rec.Shut.Down = true // it went down after all
+		}
 	}
 	return stepOutcome{}, true
 }
@@ -433,16 +450,31 @@ func (rec *rescueRecord) leftIn() string {
 // status.waiting stays as it is, unless that does not hold any more: where it was
 // open which system ran; after an install that wrote; and after an operation that
 // failed, or was to start it from its disks, and left the server in a system that
-// nobody knows (leftOpen, leftUnseen). That may
-// be a rescue system, so that the account's password is held back there. The next
-// operation that fails starts the server from its disks all the same, as any that
-// was in use; but not one that was off: nobody asked for its own system.
+// nobody knows (leftOpen, leftUnseen). That may be a rescue system, so that the
+// account's password is held back there. The next operation that fails starts the
+// server from its disks all the same, as any that was in use; but not one that was
+// off: nobody asked for its own system. One that was asked to shut down and did not
+// go off (leftStays) still runs what it ran.
+//
+// Whether the system on the disks shut down for the move that brought the server
+// there (clean) holds on only where the server is in a rescue system in the end,
+// and that system did not run in between (neverRan).
 func (rec *rescueRecord) endWaited(h *v1alpha1.MeshiHost, op *v1alpha1.OperationStatus, went bool, done, wrote, key string, now time.Time) {
 	w := h.Status.Waiting
+	if w != nil && w.State == v1alpha1.WaitingReady && w.OperationID == op.ID {
+		return // (stay wrote it, with this end)
+	}
+	started := false
+	if w != nil && rec.Waited == nil && rec.touched() {
+		// (one that went off there, and is not off again)
+		started = w.WentOff && !(rec.Power == v1alpha1.PowerOff && rec.Left == "" && rec.wentBack())
+		ranSince(w)
+		w.WentOff = rec.offAgain() && rec.Shut != nil && rec.Shut.Before != nil
+	}
 	switch {
-	case w == nil:
+	case w == nil, rec.Waited == nil && rec.Left == leftStays:
 		return
-	case rec.Waited == nil && rec.ResetAt != nil && (w.Runs != "" || op.Action == v1alpha1.ActionInstall && (went || wrote != "") || !went && rec.leftOpen() || went && rec.leftUnseen()):
+	case rec.Waited == nil && rec.touched() && (w.Runs != "" || started && (!went || rec.Left != "") || op.Action == v1alpha1.ActionInstall && (went || wrote != "") || !went && rec.leftOpen() || went && rec.leftUnseen()):
 		w.State, w.Since = v1alpha1.WaitingNotThere, metav1.NewTime(now)
 		w.By, w.OperationID = cutBytes(op.RequestedBy, v1alpha1.MaxWaitingBy), cutBytes(op.ID, v1alpha1.MaxWaitingOperationID)
 	case rec.Waited == nil, !tookOut(h, op.ID):
@@ -462,7 +494,7 @@ func (rec *rescueRecord) endWaited(h *v1alpha1.MeshiHost, op *v1alpha1.Operation
 		if back {
 			since = *rec.Back.SentAt
 		}
-		if back || rec.Waited == nil {
+		if back || went || rec.Waited == nil {
 			open = v1alpha1.WaitingRunsLeaving
 		}
 	}
@@ -470,28 +502,27 @@ func (rec *rescueRecord) endWaited(h *v1alpha1.MeshiHost, op *v1alpha1.Operation
 	switch {
 	case went && rec.leftUnseen():
 		// (then=back, which asks for the server's own system)
-		if rec.Power != v1alpha1.PowerOff {
-			open = v1alpha1.WaitingRunsLeaving
+		said, runs = who+askedBack+", and nothing answers there: look at it at its provider, and check again", open
+		if rec.Left == leftOther || rec.Left == leftOnUnseen {
+			said = who + askedBack + ", and it runs a system that meshi does not know" + lookAtIt
 		}
-		said, runs = who+askedBack+", and it runs a system that meshi does not know"+lookAtIt, open
-		if rec.Left == leftUnknown {
-			said = who + askedBack + ", and nothing answers there: look at it at its provider, and check again"
-		}
+	case went && rec.Left == leftOff:
+		said = who + askedBack + ", and " + offNow + ": switch it on"
 	case went && op.Action == v1alpha1.ActionAcquireRescue && rec.Power == v1alpha1.PowerOff && rec.Left == "":
-		said = who + " had it looked at in a fresh rescue system, and it is off again"
+		said = who + " had it looked at in a fresh rescue system, and " + offNow + " again"
 	case went:
 		said = who + " " + done
-	case rec.Waited != nil && (rec.ResetAt == nil || rec.Left == leftWaits):
+	case rec.Waited != nil && (!rec.touched() || rec.Left == leftWaits):
 		rec.stillWaits(h, op, now)
 		return
 	case wrote != "":
 		said = failed(wrote)
-	case rec.Left == leftRuns:
+	case rec.Left == leftRuns, rec.Left == leftUp:
 		said = failed("its own system runs again")
 	case rec.Left == leftOn:
 		said = failed("it was off before, and its own system runs now")
 	case rec.Left == "" && rec.wentBack() && rec.Power == v1alpha1.PowerOff:
-		said = failed("it is off again")
+		said = failed(offNow + " again")
 	case rec.Left == "" && rec.wentBack():
 		said = failed("it was started from its disks again")
 	case rec.Left == leftRescue && rec.jumped():
@@ -502,14 +533,33 @@ func (rec *rescueRecord) endWaited(h *v1alpha1.MeshiHost, op *v1alpha1.Operation
 		said, runs = failed("it runs a system that meshi does not know"+lookAtIt), open
 	case rec.Left == leftOnUnseen:
 		said, runs = failed("it was off before and is on now, with a system that meshi does not know"+lookAtIt), open
-	case rec.Left == leftUnknown:
+	case rec.Left == leftOff && rec.Waited != nil:
+		said = failed(leftOffThere)
+	case rec.Left == leftOff, rec.Left == "" && rec.owes() && rec.isOff():
+		said = failed(offNow + ": switch it on, or try again")
+	case rec.leftUnseen():
 		said, runs = failed("nothing answers there: look at it at its provider, and check again"), open
+	case rec.Left == leftQuiet:
+		said = failed("it was started from its disks, and does not answer yet")
 	default:
 		said, runs = failed("nobody has seen since which system it runs: check again"), open
 	}
 	w.Message, w.Runs = cutBytes(said, v1alpha1.MaxWaitingMessage), runs
 	if runs == v1alpha1.WaitingRunsLeaving {
 		w.Since = since
+	}
+	if rec.Waited != nil {
+		clean := rec.Waited.Clean
+		if rec.Shut != nil {
+			w.OwnKeys, clean = rec.shutKeys()
+		}
+		w.Clean, w.WentOff = nil, !went && rec.Left == leftOff
+		if !went && wrote == "" && rec.neverRan() {
+			w.Clean = clean
+		}
+	}
+	if went && op.Action == v1alpha1.ActionInstall {
+		w.OwnKeys = nil // that system is gone
 	}
 	if line := rec.leftIn(); runs != "" && line != "" && len(line) <= v1alpha1.MaxWaitingHostKey {
 		w.Address, w.HostKey, w.Key, w.ReadyAt = nonEmpty(rec.Rescue.Address, w.Address), line, key, nil
@@ -520,17 +570,51 @@ func (rec *rescueRecord) endWaited(h *v1alpha1.MeshiHost, op *v1alpha1.Operation
 	}
 }
 
-// leftUnseen says whether boot-back left a server on that shows no system which
-// anybody knows, or that does not answer.
-func (rec *rescueRecord) leftUnseen() bool {
-	return rec.Left == leftOther || rec.Left == leftOnUnseen || rec.Left == leftUnknown
+// neverRan says of a server that waited in the rescue system whether it is in one
+// in the end, and the system on its disks did not run since the operation began. An
+// install that reset the server knows nothing of what ran before that, unless this
+// was the rescue system that the server waited in: it has no shutRecord.
+func (rec *rescueRecord) neverRan() bool {
+	if rec.Own != nil || rec.Shut == nil && rec.ResetAt != nil && !rec.jumped() && !rec.ranThere() {
+		return false
+	}
+	return rec.Left == leftRescue
 }
 
-// leftOpen says whether nobody knows which system a server runs that the
-// operation reset and that did not wait before: boot-back found one that nobody
-// could ask, or nothing that answers, or did not come to its end.
+// ranThere says whether the server showed the rescue system that it waited in
+// right before the operation armed a fresh one.
+func (rec *rescueRecord) ranThere() bool {
+	key := parseHostKey(rec.Rescue.HostKeys.Running)
+	return key != nil && rec.waitedIn(key)
+}
+
+// offAgain says of a server that was off before the operation whether it is off
+// again and the system on its disks did not run in between: the rescue system did,
+// and what ran in the end was not asked to shut down.
+func (rec *rescueRecord) offAgain() bool {
+	return rec.Power == v1alpha1.PowerOff && rec.Left == "" && rec.wentBack() && rec.sawRescue() && rec.Own == nil && rec.Back.AskedAt == nil
+}
+
+// leftUnseen says whether the way back ended at a server of which nobody knows
+// which system it runs: one that nobody could ask, or nothing that answers. One
+// that was started from its disks and does not answer yet is none of them, unless
+// somebody else started it: the rescue system may have been armed then.
+func (rec *rescueRecord) leftUnseen() bool {
+	switch rec.Left {
+	case leftOther, leftOnUnseen, leftUnknown, leftMaybeOff, leftSilent:
+		return true
+	case leftQuiet:
+		return rec.Back == nil || rec.Back.SentAt == nil
+	}
+	return false
+}
+
+// leftOpen says whether nobody knows which system the server runs that the
+// operation restarted, or asked to shut down: leftUnseen, or the way back did not
+// come to its end, so that nobody looked; not of one that is off, and that meshi
+// could not start again.
 func (rec *rescueRecord) leftOpen() bool {
-	return rec.leftUnseen() || rec.Left == "" && !rec.wentBack()
+	return rec.leftUnseen() || rec.Left == "" && !rec.wentBack() && !(rec.owes() && rec.isOff())
 }
 
 // wentBack says whether boot-back came to its end.
@@ -542,9 +626,9 @@ func (rec *rescueRecord) waitedNote() string {
 	switch {
 	case rec.Waited == nil:
 		return ""
-	case rec.ResetAt == nil && rec.Waited.State != v1alpha1.WaitingReady && rec.Waited.Runs != v1alpha1.WaitingRunsRescue:
+	case !rec.touched() && rec.Waited.State != v1alpha1.WaitingReady && rec.Waited.Runs != v1alpha1.WaitingRunsRescue:
 		return "the server was not restarted"
-	case rec.ResetAt == nil:
+	case !rec.touched():
 		return "the server was not restarted, and stays in the rescue system"
 	case rec.Left == leftWaits:
 		return "the server still waits in the rescue system"

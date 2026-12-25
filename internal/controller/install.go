@@ -1314,7 +1314,7 @@ func leaveInstall(ctx context.Context, s *stepRun) stepOutcome {
 		// nothing looks at the server after this step
 		rec.Left = rec.leftAs(ctx, t)
 	}
-	return stepDone(outcome{message: "the rescue system is not armed any more"}).with(rec.String(), "")
+	return stepDone(outcome{message: "the rescue system is not armed any more", mutate: t.noteTold}).with(rec.String(), "")
 }
 
 // bootBackInstall brings the server back to its old system, or switches it

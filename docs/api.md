@@ -282,7 +282,7 @@ session routes); unknown JSON fields are `400`.
 
   ```json
   {"state": "Ready", "message": "ready in the rescue system", "runs": "",
-   "since": "2026-12-23T18:40:12Z", "readyAt": "2026-12-23T19:10:12Z", "by": "user:anna"}
+   "since": "2026-12-23T18:40:12Z", "readyAt": "2026-12-23T19:10:12Z", "by": "user:anna", "clean": true}
   ```
 
   `state` is `Ready` (it let meshi in when it was last asked), `NoAnswer`
@@ -297,9 +297,14 @@ session routes); unknown JSON fields are `400`.
   `""` for any other server.
   `message` says what holds, `since` since when the state
   does, and `readyAt` when the rescue system last let meshi in, to about
-  half an hour (`null` for one that nobody made ready). `by` is who moved the server there, or
+  half an hour (`null` for one that nobody made ready). `by` is who moved the
+  server there, or
   took it out; `""` where nobody asked for it, as after a power cut. The
-  host's `phase` does not depend on it. The host keys and the rest of
+  host's `phase` does not depend on it. `clean` says how the server's own system
+  ended before the move there: `true` when it shut down, `false` when meshi cut it
+  off while it ran, `null` where nobody knows, or once the server left the rescue
+  system or was off since
+  ([hosts](hosts.md#what-the-host-says)). The host keys and the rest of
   [`status.waiting`](reference.md#hostwaiting) are not in the answer.
 - `archive` is `null` unless the host is archived (`phase`
   `Archived`):
@@ -1150,6 +1155,9 @@ look found that went through. It only reads: `inspect`, `acquire`,
   know. `reason` says why the last look failed, or that meshi cannot
   read what it found. `resourceVersion` is the `MeshiHostDisks`'s, `""`
   without one.
+- `nothingToLose` is `true` while a decision holds that lets everything on the
+  disks go: `acquire-rescue` then resets the server when it does not shut down,
+  without `hard`. The UI asks for `hard` by it.
 - `stale` is `true` when the look is older than seven days.
 - `things` are what lies on the disks: partitions, arrays, volumes,
   containers, snapshots, and whole disks that hold something. `on`,
@@ -1478,6 +1486,7 @@ Action:
 {"action": "accept", "params": {"note": "hardware RAID, both drives are there"}}
 {"action": "acquire-rescue", "confirm": "robot-main-2345678"}
 {"action": "acquire-rescue", "params": {"then": "wait"}, "confirm": "robot-main-2345678"}
+{"action": "acquire-rescue", "params": {"then": "wait", "hard": "true"}, "confirm": "robot-main-2345678"}
 {"action": "hold", "params": {"note": "runs the old shop"}}
 {"action": "release"}
 {"action": "release", "params": {"disks": "free"}, "confirm": "robot-main-2345678"}
@@ -1527,6 +1536,13 @@ action's parameters, strings by name; only `set-rdns`, `accept`,
   somebody restarts it
   ([hosts](hosts.md#a-server-that-waits-in-the-rescue-system)); the
   host's `rescue` says so from then on. Any other value is `422`.
+- `hard`: `true` allows the reset of a server that does not shut down within 5
+  minutes, and at once of one whose power the ISP does not tell. What its system
+  has not written yet is lost. Left out, such a server runs on, and the operation
+  fails ([hosts](hosts.md#when-the-server-does-not-shut-down)). It has no effect
+  on a server that shuts down, nor on one that answers nothing, whose disks were
+  empty at the last look, and on which meshi began no install since: that is
+  reset at once in any case. Any other value is `422`, `false` too.
 
 `set-rdns` takes:
 
@@ -1555,8 +1571,8 @@ system](hosts.md#installing-an-operating-system)):
   A Hetzner Cloud token with Read permission cannot set entries: the
   operation fails with Hetzner's message.
 
-`confirm` is the host's name, for `acquire-rescue`: it restarts the
-server, hard, into the ISP's rescue system, with either `then`, and
+`confirm` is the host's name, for `acquire-rescue`: it has the server shut down
+and restarts it into the ISP's rescue system, with either `then`, and
 whatever runs on it stops ([what it
 does](hosts.md#acquiring-through-the-rescue-system));
 for `install`, which restarts it twice, or once where it [waits in the
@@ -1683,7 +1699,7 @@ While it runs, `stepIndex` is the step's place (from 1) among the
 action's steps, or among the cleanup's steps while `cleanup` is `true`,
 and `stepCount` how many there are; both are `0` otherwise. An
 `acquire-rescue` ends with `stay` or with `boot-back`, as its `then` says,
-and has five steps either way. `progress`
+and has seven steps either way. `progress`
 is its last progress line while it runs, empty once it ended. The
 checkpoint, the parameters and the started steps of
 `status.lastOperation` are not shown.

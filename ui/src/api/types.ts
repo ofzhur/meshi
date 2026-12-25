@@ -251,7 +251,7 @@ export type RescueState = (typeof RESCUE_STATES)[number];
  */
 export type RescueRuns = 'Rescue' | 'Unknown' | 'Leaving' | '';
 
-/** A host whose server was left in the rescue system; the rescue system's host key is in no answer. */
+/** A host whose server was left in the rescue system; the host keys of that and of its own system are in no answer. */
 export interface HostRescue {
   state: RescueState | (string & {});
   /** What holds, in words: "ready in the rescue system", "it restarted: its own system runs again". */
@@ -263,6 +263,11 @@ export interface HostRescue {
   readyAt: string | null;
   /** Who moved the server there, or took it out; "" where nobody asked for it. */
   by: string;
+  /**
+   * How its own system went as the server was moved there. true: the ISP said that the server was off after that system was asked to
+   * shut down; false: it was reset, or its power cut, while it ran; null: nobody knows, or that system may have run since.
+   */
+  clean: boolean | null;
 }
 
 /** One event in a host's life; later releases add types. */
@@ -588,6 +593,11 @@ export interface HostDisks {
   lastCheck: DiskCheck | null;
   /** The condition DisksFree as it is now. */
   condition: DisksFree | null;
+  /**
+   * The decision lets everything on the disks go: acquire-rescue then resets
+   * a server that does not shut down, without its parameter hard.
+   */
+  nothingToLose: boolean;
   /**
    * What an installation may write to with the decision: from the step
    * take-decision until it looked at the new system, or ended with
@@ -1419,6 +1429,14 @@ export interface ActionRequest {
 export interface AcquireRescueParams {
   /** What becomes of the server then: it stays in the rescue system, or starts from its disks. Left out: back. */
   then?: 'wait' | 'back';
+  /**
+   * Allows the reset of a server that does not shut down within 5 minutes,
+   * and of one of which the ISP does not say whether it is on (power
+   * 'unknown'): what it has not written yet is lost. Left out, such a server
+   * runs on and the operation fails, unless HostDisks.nothingToLose. A server
+   * that is off, or that waits in the rescue system, needs none of it.
+   */
+  hard?: 'true';
 }
 
 /** The parameters of install. */

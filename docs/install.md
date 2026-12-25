@@ -726,6 +726,16 @@ hosts](hosts.md#held-hosts-and-release) added `spec.hold` and the phase
       | select(.status.waiting | .state == "Ready" or .state == "NoAnswer" or .runs == "Rescue" or .runs == "Unknown")
       | "\(.metadata.namespace)/\(.metadata.name)"'
   ```
+- **The shutdown before the rescue system, and `helm rollback`**: the
+  release with [it](hosts.md#the-old-system-shuts-down-first) added the
+  parameter `hard` and the steps `arm-rescue` and `shut-down` of
+  `acquire-rescue`, and `ownKeys`, `clean` and `wentOff` to
+  `status.waiting`. A release before it refuses a request with `hard`,
+  and resets the server at once. An `acquire-rescue` that is under way
+  when you roll back may stop after the server was shut down: it is off
+  then, and nobody starts it. So let such operations end first (above).
+  With CRDs older than meshi a `then=wait` fails at its last step, as
+  above, and the server goes back to its disks.
 - **The key at the ISP and `helm rollback`**: the release with
   [`registerKey`](accounts.md#the-key-at-the-isp) added
   `spec.inspection.registerKey` and `status.ssh.atISP` to MeshiAccount.

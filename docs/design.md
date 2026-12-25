@@ -589,7 +589,12 @@ actions.
   KiB, so that how the cleanup went fits behind it), the steps and
   `startedAt`. Each cleanup step runs as a
   forward step does; one that fails runs again each minute
-  (`CleanupRetry`), until `CleanupTimeout` (30 minutes). The operation
+  (`CleanupRetry`), until `CleanupTimeout` (30 minutes). An action may say of
+  its record that the server is owed a start (`owes`): then until `StartTimeout`
+  (6 hours), every 5 minutes after the first 30, and for `CleanupTimeout` at
+  least from when a meshi that was stopped goes on with it (`outOfTime`): the
+  server may have gone off meanwhile, and nobody asked for its start yet. Since
+  when this meshi runs a cleanup it holds in memory only. The operation
   then ends `Failed` with the forward message and `; cleanup: done`, or
   `; cleanup did not finish at <step> (<why>): <what it leaves>; see
   troubleshooting` (also when the account is gone: `meshiaccount ...
@@ -1104,34 +1109,146 @@ from inside.
 | Step | Limit of a run | After a restart of meshi |
 |---|---|---|
 | `check` | 1 minute | runs again: it only reads |
-| `enter-rescue` | 4 minutes; it looks again every 15 seconds until 15 minutes after the reset, or until [the server's own system](#the-servers-own-system-answers) answers | by ump's checkpoint: what may have gone out is not sent again |
+| `arm-rescue` | 2 minutes | by ump's checkpoint: an arm that may have gone out is not sent again |
+| `shut-down` | 2 minutes; it looks again every 15 seconds until 15 minutes after the press, or 5 where the server may be reset | by its own record: the button is not pressed again |
+| `enter-rescue` | 4 minutes; it looks again every 15 seconds until 15 minutes after the start, or until [the server's own system](#the-servers-own-system-answers) answers | by ump's checkpoint: what may have gone out is not sent again |
 | `collect` | 6 minutes 30 seconds, of which the look at the disks has 3 minutes 15 seconds | runs again: it only reads |
 | `leave-rescue` | 1 minute | runs again: it disarms what is still armed |
 | `stay` (with `then` `wait`) | 30 seconds; it tries again every 15 seconds until 2 minutes after its start, while the server does not answer | runs again: what it changes is the same twice |
 | `boot-back` (without) | 2 minutes; it looks again every 15 seconds | by its own record |
 
-The whole operation has 30 minutes, its cleanup 30 more.
+The whole operation has 60 minutes, its cleanup 30 more, or 6 hours where it
+owes the server a start, and then 30 minutes at least after a stop of meshi.
 
 **The checkpoint** (`rescueAcquisition`) holds the SHA256 fingerprint of
-the account's key, the power the server had, when the reset into the
-rescue system went out, ump's checkpoint (the arm, the keys it
+the account's key, the power the server had, when the start or the reset into
+the
+rescue system went out, the record of the shutdown (`shut`), ump's checkpoint
+(the arm, the keys it
 registered, both host keys), whether the system behind the rescue
 system's key was asked what it runs from (`asked`), when it last
 answered (`answered`), the host keys that the server showed last
 (`shown`, `notAsked`), the server's own system where it answered instead
 (`own`), what `status.waiting` said before of a server that waited in the
 rescue system (`waited`), `boot-back`'s record, and what `collect` read.
-It holds no secret. Every step that logs in reads the key again and fails when it is
-another one: the rescue system lets only that key in that it was armed
+It holds no secret. Every step that logs in reads the key again and fails when
+it is another one: the rescue system lets only that key in that it was armed
 with. Hardware that leaves the checkpoint less than 2 KiB fails
 `collect`.
+
+<a id="the-old-system-shuts-down-first"></a>
+**The old system shuts down first** (`shutdown.go`). A reset cuts off a database
+in the middle of a write, and an `acquire-rescue` is asked of servers whose
+data is to live. So the way in is: arm, press, wait until the server is off,
+start.
+
+*The split.* The arm comes before the press, so that a refusal of the ISP (its
+rate limit, a token that may only read, somebody else's rescue system) finds a
+server that runs on. ump does both halves in one call. It records its
+checkpoint between them, with the phase of the reset and nothing sent yet, and
+ends with the error that the record returns. `arm` returns `errArmed` there;
+the next call goes on from that checkpoint with the reset. ump does not promise
+this: `TestRescueSplit` fails when it changes.
+
+*The press* is the provider's soft power-off, an ACPI signal at Hetzner Cloud
+and a short press at Robot. It needs no login, and `shut.pressedAt` is written
+before it goes out. It goes out once; a second time only where the provider did
+not say that it took the first, and the server answers or is on 90 seconds
+later. An answer with a status of 5xx does not say that nothing happened: only a
+refusal (4xx) takes `shut.pressedAt` back. The provider's last answer stays in
+`shut.answer` for as long as it did not take the request, for the message at the
+end (`notTaken`). Before the press, `lookRunning` reads the host keys that the
+server shows, without a login, at port 22 and at the port of the server's own
+system: they go into `shut.ownKeys`, and make the look above that system known
+again. There is nothing to press where the provider says "off", where the key of
+the rescue system answers that the server waited in, where the account's key
+gets into a system that runs from memory, and where nothing answers on a server
+whose disks were blank at the last look and on which meshi began no install since
+(`emptyDisks`). In the last three `shut.reset` is
+`nothing`, and `lookRunning` runs once more right before the reset (`toRescue`):
+a server that waited may have restarted meanwhile, as while the provider's rate
+limit held the reset up. Where a system of its own runs then, the operation goes
+back to `shut-down`, and arms the rescue system again before the start. Where
+the armed rescue system runs, by the host key that the provider reported, or by
+one that was not there right before the arming, the server is not reset
+(`shut.restarted`): a reset would start its disks. The operation counts as one
+that restarted it from then on (`restarted`), so that its cleanup brings the
+server back.
+
+*Nobody knows which system runs* on a server whose `status.waiting` says so
+(`runs` is `Unknown`). It counts as the server's own, which may have something to
+lose: what lets nobody in, and what answers nothing, is asked to shut down as any
+other, and is reset only where the operation may (`mayReset`). Its host keys may
+be those of a rescue system all the same. `shut.unplaced` says so, unless the
+server shows a key that meshi knows, says that it runs from a disk, or answers at
+the port of its own login. Until that system went, the keys count for nothing: a
+server that goes on showing them stays `Unknown`, and is not said to run its own
+system. Once it went, they are those of the system on the disks, as each start of
+a rescue system makes new ones.
+
+*Down is only what the provider calls off.* While a host key is shown the server
+is on, and the provider is asked nothing. Else it is asked for the power, at most
+every 30 seconds. Silence never counts: the network goes before a database has
+written everything. A key that is none of the server's own, on a system that runs
+from memory, is the armed rescue system: the server restarted instead of
+stopping, and that start used the arming up (`shut.restarted`).
+
+*Who may be reset* (`mayReset`): with the parameter `hard`; or where a
+decision of the way erase, made from the last look, holds now and leaves no
+data on another disk, or one covers whatever is on the disks
+(`hostdisks.NothingToLose`). It is read again right before the reset, as
+people change their minds. Such a server is reset 5 minutes after the press.
+Any other runs on: 15 minutes after the press the step ends the operation
+with a sentence that says what a person can do. Where the provider does not
+tell the power, or restarts a server as it arms, nobody could follow a
+press; `check` refuses the server before the arm then, unless it may be
+reset or nothing runs there (`mayShutDown`). Where the provider told the power at
+`check` and does not at the press, it is asked again for 5 minutes
+(`shut.unknownAt`): Hetzner Cloud has states between on and off.
+
+*The start* (`toRescue`) reads the power once more. A server that is off is
+switched on: `rescueProvider` has `off` set and calls `PowerOn` where ump asks
+for the reset, as Robot's reset does nothing to a server that is off. One that
+is on although it was off was started by somebody, with the arming: ump's
+checkpoint gets `Started`, and it waits and sends nothing. ump calls what it
+sends a reset; the progress says that the server is switched on where that is
+what goes out (`startLine`). An operation that a meshi before this began has no
+`shut`, and goes on as it began.
+
+*Is it still armed?* (`armedStill`) A start that meshi did not see uses the
+arming up, and somebody may disarm the rescue system. The server would shut down
+for nothing then, and start its own system again. So right before the press, and
+right before the start or the reset, the provider is asked whether it is armed
+(`RescueEnabled`), where it was armed more than 5 minutes ago. One that is gone is
+armed again, and one older than 45 minutes without asking, as Hetzner drops one
+after an hour.
+
+*How the old system ended* (`shut.clean`) is `true` where the provider called
+the server off after the press, and `false` where meshi reset it, or cut its
+power, while it ran, and the provider took that (`ended`). Nothing is there
+where nobody knows the whole way since: the provider does not tell the power,
+somebody else started the server, or it was off before the operation. The
+history does not say how it went off then: somebody may have started it at the
+provider since a `power-off`. What the host says in the end is `shutKeys`: of a
+server that waited, or that was left in the rescue system once (`shut.before`),
+the host keys that the first move wrote stay, unless this operation found a system
+there; `clean` stays only where the server showed the pinned host key of the
+rescue system that it waited in (`ranThere`). Where nobody could place the
+system that was asked to shut down, only what holds of both is kept: it may be a
+rescue system that a restart did not end.
+
+*What the message says at the end.* While the cleanup watches a server that did
+not shut down, the message says so (`stillRuns`). It ends with the operation:
+`actionEnds.over` takes that sentence out of what the first step's failure said
+(`watchOver`), and `leftText` says what holds then.
 
 **The host key.** Robot reports the fingerprints of the rescue system's
 host keys when it arms it, and ump holds the login to them. Hetzner
 Cloud reports none; there the first key counts if the account's
 `passwordToNewHostKey` is on, and ump refuses the entry before the arm
 if it is off. A server that also shows a key known of its own system
-(`HostKeys`) started from its disks, as it does when somebody disarmed
+(`HostKeys`, and those that it showed before the press) started from its disks,
+as it does when somebody disarmed
 the rescue system before the reset: meshi asks for one key of each type,
 once, before it trusts the first one (`notDisks`). And whatever key it is, ump
 asks the system what its root file system is on before it keeps the key:
@@ -1151,8 +1268,8 @@ provider whose rescue system runs from a disk of its own is asked
 whether that one runs (`InDiskRescue`); where it does not say, nothing
 is known. Where the look tells nothing, ump's own answer counts
 (`ErrOwnSystem`). meshi counts what it sees from 90 seconds after the
-reset on, or at once for a server that was off. The first look that
-finds the server's own system records it (`own`), and the second one,
+reset on, or at once for a server that was off as it was started. The first look
+that finds the server's own system records it (`own`), and the second one,
 after another wait, ends the operation. From then on nothing goes out to
 the server: `leave-rescue` disarms the rescue system, but not at a
 provider that restarts the server for that, and `boot-back` leaves the
@@ -1194,7 +1311,7 @@ asked what it runs from (`stranger`).
 |---|---|
 | shows the rescue system | resets it |
 | shows the system on its disks | is done |
-| answers nothing | resets it once that has lasted for 5 minutes, and is done where it sent a reset before: 90 seconds after it, if the provider took it |
+| answers nothing | resets it once that has lasted for 5 minutes, or, in an `acquire-rescue`, switches it on where the provider says that it is off, and resets one that is on only where [nothing is cut off by that](#a-server-that-answers-nothing-after-the-start). Where it sent a reset or a start before and the provider took it, it is done: for an `install` 90 seconds after that, for an `acquire-rescue` after 5 minutes. An `acquire-rescue` switches a server on again that the provider calls off then, whether it took the reset or not |
 | shows a system that nobody can ask, refuses the connection, or takes it and shows no host key; or meshi has no way there | looks for 5 minutes and leaves it then, and the message says so. But where the rescue system let meshi in and the server was on before, meshi waits for the way to come back |
 
 A system that nobody can ask, as it refuses the account's key, counts as
@@ -1240,12 +1357,13 @@ only when the provider did not say that it took it and the server shows
 system still answers 5 minutes after the provider took it. Where the
 provider did not say so, and for 5 minutes nothing shows which system the
 server runs, the step fails: the rescue system may still run, and a
-second reset could hit the server's own system. Where meshi never got
+second reset could hit the server's own system. "It starts from its disks" is
+said of a server only once it answered (`unanswered`). Where meshi never got
 into the rescue system and the provider did not report the host key, a
 system that runs from memory, or cannot tell what it runs from, is reset
 too, but only once: a server that shows the same key 5 minutes after the
-provider took that reset is left, and the message says so. The step does
-not wait for the server's own system, which may have none.
+provider took that reset is left, and the message says so. The server's own
+system is waited for no longer, as it may have none.
 
 A server that was off is switched off instead, by the power the provider
 tells. In the rescue system, which keeps nothing on the disks, its power
@@ -1256,20 +1374,67 @@ minutes nothing that anybody can place (`leaveUnsure`). A server that
 answers nothing for 5 minutes, or that somebody started from its disks
 since, is asked to shut down, and its power is cut when it is still on 5
 minutes later, also when the provider refused to ask it, unless its own
-system answers then, or one that nobody can place. A refusal for the
-rate limit does not count: the system is asked again. A server whose
-reset was never recorded is left as it is.
+system answers then, or one that nobody can place, or, in an `acquire-rescue`,
+nothing does and that may be its own (`mayCut`). So each look decides anew
+(`switchOff`): the power is cut only where that look found the rescue system, or
+`mayCut` allows it, also where an earlier switch-off had gone to the rescue
+system. A refusal for the rate limit does not count: the system is asked again.
+A server that was never pressed, started or reset is left as it is.
+
+<a id="a-server-that-answers-nothing-after-the-start"></a>
+**A server that answers nothing after the start** of an `acquire-rescue` may run
+its own system: the firmware started the disks, or somebody disarmed the rescue
+system, and a firewall drops what meshi sends. That the rescue system let meshi
+in before says nothing: a power cut, or somebody at the provider, starts the
+server from its disks. `wake` resets it only where the operation may (`mayCut`:
+`mayReset`, or disks that were blank at the last look, with no install of
+meshi's and no system that answered since). Else it presses the button once more
+(`shut.silent`), and `watch` does the rest: it starts the server once the
+provider says "off", and leaves it 30 minutes after that press. A rescue system
+that hangs goes off by that too, as its kernel takes the signal, or is left for a
+person to look at.
+Where the provider does not tell the power, nothing is sent, and the server is
+left after 10 minutes of silence. An `install` has no `shut`: a person decided
+about the disks, and it resets.
+
+A server that is left while it answers nothing gets the provider's word on its
+power first (`dark`): on, off and unknown each have a message, and what a person
+has to do differs. So it is for one that waited (`settled`), and for one that had
+shown its own system (`leaveOwn`). That a server "was started from its disks" is
+said only where the provider says that it is on, or a system refused the
+connection: Robot takes a reset of a server that is off, and does nothing. One
+that had not shut down within 5 minutes, and on which the reset did nothing, may
+go off late: it is started again (`lateDown`).
+
+**A server that was asked to shut down** and not started since is watched
+(`watch`), until 30 minutes after the press: one that goes off late would stay
+off, and nobody would know why. Once the provider says "off", `boot-back`
+switches it on, which starts it from its disks, as `leave-rescue` disarmed the
+rescue system before. One that is still on at the end is left. A start that the
+provider refuses, or answers with an error while it goes on calling the server
+off, is owed: the deadline of the operation still ends its forward
+steps, but the cleanup goes on for 6 hours. A server that answers nothing after a
+start is looked at for 5 minutes (`backLimit`) before the provider is asked for
+its power. Its word may be older than the start, and at Robot a start is a press
+of the button: a server that runs would shut down. If it says "off", the server is
+started again; where it had taken the start before (`back.again`), up to twice
+(`moreStarts`), with a wait of 10 and then 20 minutes, for a word that is older
+still. A server that goes off each time, as with a broken power supply, is left off
+then. `leave-rescue` does not hold
+it up for longer than 65 minutes after the arm, when the arming is gone. A
+server that was off before is not started, and one that waited in the rescue
+system, or may have been there, neither: it stays off, and the host says so.
 
 **Cleanup.** The steps are chosen from the checkpoint: none while no arm
 of the operation may have gone out, so that somebody else's arm stays;
 `leave-rescue` after the arm; `leave-rescue` and `boot-back` once the
-reset may have gone out. An arm that was under way when meshi stopped
-ends the operation and is disarmed.
+press, the start or the reset may have gone out. An arm that was under way when
+meshi stopped ends the operation and is disarmed.
 
 **The key at the ISP.** ump registers the account's key where the ISP
 does not have it, also for an account without
 [`registerKey`](#the-key-at-the-isp), and by the same name. After every
-run of `enter-rescue`, also one that failed or was stopped, the keys ump
+run that arms, also one that failed or was stopped, the keys ump
 registered are added to the account's `status.keysAtISP`. meshi removes
 none. The API refuses to change the
 account's key while an `acquire-rescue` of one of its hosts is requested
@@ -1288,10 +1453,19 @@ A server can stay in the rescue system, ready for an install
 `status.waiting` (`HostWaiting`) has what meshi knows of it: the state
 (`Ready`, `NoAnswer` or `NotThere`), the message, who moved it, whether a
 server that is `NotThere` may run a rescue system all the same (`runs`, for
-the UI, the API and the controller alike; nothing decides by the message),
+the UI, the API and the controller alike; nothing decides by the message, but
+that one which says that the server is off goes once it is on, `saysOff`),
 and the address, the pinned host key and the key's fingerprint, by which meshi
-knows that system again. Whoever may write it decides which host key
-meshi takes for the rescue system's
+knows that system again. `ownKeys` and `clean` are what the record of the
+shutdown says of the server's own system: the fingerprints of its host keys, and
+how it ended. The move of a server that waits, and shows no system of its own,
+leaves both as they were. `clean` goes once that system may have run, or the server
+was off (`ranSince`, `powerSays`): a look finds another system than the rescue
+system, somebody asks to restart the server or to switch it off, or the provider
+says that it is off. `wentOff` marks a server that went off in the rescue system,
+so that nothing has to read that in the message, and goes once the provider says
+that it is on.
+Whoever may write it decides which host key meshi takes for the rescue system's
 ([security](security.md#servers-that-wait-in-the-rescue-system)). It
 stays after the server left. The phase does not depend on it
 (`ComputePhase` does not read it).
@@ -1325,7 +1499,8 @@ wait there; `check` refuses that before anything happens (`staysThere`).
 the end of the connection. No password goes anywhere, and nothing is asked
 of the ISP. It has 15 seconds. A server that shows another key is asked
 for one of each type, without a login, to tell its own system
-(`HostKeys`) from an unknown one; where nothing answers on port 22 the
+(`HostKeys` and `ownKeys`) from an unknown one; where nothing answers on port
+22, or an unknown one does, the
 port of the server's own system is tried as well. An unknown one is asked
 what it runs from (`askUnseen`) where the server is `NotThere` and may run a
 rescue system that no operation saw. There are three answers: it runs from
@@ -1407,8 +1582,9 @@ the last listing may be from before.
 **Taking it out by a reset.** An `acquire-rescue`, and an `install` that
 does not [go on from there](#installs-on-a-server-that-waits), look
 first whether the server is there (`lookWaited`), and record what
-`status.waiting` said (`Waited`). The record that goes before the reset
-says `NotThere` in the same write (`takesOut`). The pinned key is then
+`status.waiting` said (`Waited`). The record that goes before the reset, or
+before the press where the server's own system runs again, or may, says
+`NotThere` in the same write (`takesOut`). The pinned key is then
 one more key that the fresh rescue system must not have (`notDisks`): a
 server that still shows it was not restarted. The key that the server
 showed right before the reset (ump's `HostKeys.Running`) proves the
@@ -1625,11 +1801,20 @@ ends the install, and the cleanup disarms the rescue system.
 **Cleanup.** Before the jump there is only the hold to restore, and
 `status.waiting` was not touched. After it `leave-rescue` waits until the
 server shows which system runs (`settled`, counted from the cleanup's start),
-and disarms nothing at the provider, as nothing was armed. There is no
+and disarms nothing at the provider, as nothing was armed. Only where nothing
+answers for 5 minutes it asks the provider for the power (`dark`). There is no
 `boot-back`. `endWaited` pins the host key of ump's rescue system, without
 `readyAt`: a next look knows it, and nothing but a restart into a fresh rescue
 system makes the server ready. Where the installer may have written, the
 cleanup is that of any install.
+
+`clean` and `ownKeys` stay as the move there wrote them, where the server is in
+ump's rescue system in the end: its own system did not run (`neverRan`). Of one
+that went off only `ownKeys` stay. An install that had to reset the server first
+does not know what ran before that, as it shuts nothing down; it leaves `clean`
+only where ump read the pinned host key right before the arm (`ranThere`). Once
+the installer may have written, `clean` goes, and after an install that went
+through `ownKeys` go too.
 
 ### Installs that keep the data
 

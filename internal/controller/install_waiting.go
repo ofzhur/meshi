@@ -79,11 +79,11 @@ func notLoaded(err error) bool {
 }
 
 // leftSince is from when on the cleanup of an operation waits for the server to
-// show which system it runs: from the reset; and where an install jumped, from
-// the cleanup's start, as the record before the jump is as old as the download
-// of ump's rescue system took.
+// show which system it runs: from the reset, or the request to shut down; and
+// where an install jumped, from the cleanup's start, as the record before the jump
+// is as old as the download of ump's rescue system took.
 func (t *rescueTrip) leftSince() *metav1.Time {
-	since := t.rec.ResetAt
+	since := t.rec.touchedAt()
 	if op := t.s.op(); t.rec.jumped() && op != nil && op.Cleanup != nil && op.Cleanup.StartedAt != nil && since.Before(op.Cleanup.StartedAt) {
 		since = op.Cleanup.StartedAt
 	}

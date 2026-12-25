@@ -57,6 +57,10 @@ const (
 	MaxWaitingHostKey     = 1024
 )
 
+// MaxOwnKeys is how many host keys a HostWaiting keeps of the system on the
+// server's disks.
+const MaxOwnKeys = 8
+
 // HostWaiting says whether a server waits in the ISP's rescue system, and
 // how meshi knows that system again.
 type HostWaiting struct {
@@ -124,6 +128,32 @@ type HostWaiting struct {
 	// the server was left in without being made ready there has none.
 	// +optional
 	ReadyAt *metav1.Time `json:"readyAt,omitempty"`
+
+	// OwnKeys are the SHA256 fingerprints of the host keys of the system on
+	// the server's disks, read without a login right before that was shut down
+	// for the move. A server that shows one of them again runs that system. A
+	// move of a server that waits already, or was switched off there, leaves
+	// them as the first one wrote them, unless its own system ran in between, or
+	// may have. None where nothing answered then.
+	// +kubebuilder:validation:MaxItems=8
+	// +kubebuilder:validation:items:MaxLength=64
+	// +listType=atomic
+	// +optional
+	OwnKeys []string `json:"ownKeys,omitempty"`
+	// Clean says whether the system on the server's disks shut down before the
+	// move: true where the ISP said that the server was off after that system was
+	// asked to, false where the server was reset, or its power cut, while it ran.
+	// Absent where nobody knows, as of a server that was off before the move, and
+	// once that system may have run since or the server was off since. A move of a
+	// server that waits already leaves it as it is where the server still shows
+	// the host key of that rescue system.
+	// +optional
+	Clean *bool `json:"clean,omitempty"`
+	// WentOff says of a server that is NotThere that it went off in the rescue
+	// system, or may have, and that nothing was seen to start it since: ownKeys
+	// still speak of the system on its disks.
+	// +optional
+	WentOff bool `json:"wentOff,omitempty"`
 }
 
 // WaitsInRescue says whether a server waits in the ISP's rescue system as

@@ -598,7 +598,7 @@ administrators cannot change them.
 | `disks.decided`, `disks.decision-removed` | a decision about a server's disks saved or taken back through the API, with the person as the actor, or by a release (`disks=free`, `disks=ask`), recorded by the host controller with the actor `meshi:host-controller`, `operationID` and `requestedBy` ([deciding about the disks](#deciding-about-the-disks)) |
 | `api.write` | every change to accounts, hosts and OS profiles, done or not (an allowed check of a profile, `?dryRun=true`, changes nothing and leaves none, and a profile's event does not hold its YAML); for a host action, its `action`, `force` and `params` in `details`; for a cancel, the operation's `id` and `action`; for a host's own login, what it does to it (`login`: `set`, `replaced`, `removed`) and the new one's kind, user, port and host key (`loginAuth`, `loginUser`, `loginPort`, `hostKey`; never the password or the key); for an account, what it did to the inspection's key and password (`sshKey`: `set`, `generated`, `replaced`, `rotated`, `removed`; `password`: `set`, `replaced`, `removed`; never a value), whether it turned its acquisition `on` or `off` (`acquisition`) and the registration of its key at the ISP (`registerKey`), and `account` when it is created with inspection settings |
 | `api.read` | every read, with `api.auth.audit.reads: true` only |
-| `operation.succeeded`, `operation.failed`, `operation.cancelled` | an operation on a host ended (`cancelled`: it was cancelled, or a waiting request was withdrawn), recorded by the host controller with the actor `meshi:host-controller` (kind `System`), never the requester, as a kubectl request's `requestedBy` is not checked. `details` has `action`, `operationID`, `requestedBy`, `force`, `params` as JSON, the `message` cut to 256 characters and, for an operation of several steps, the `step` it ended at and the `cleanup`'s result, for an `acquire-rescue` where it was to leave the server (`then`: `back` or `wait`), and `login` (`removed`) where the host's own login was removed as it ended. Recorded exactly when the host's history gets the entry: not for meshi's own `refresh` and `inspect` that went through, nor for its own `acquire` that was no longer due, and once for automatic failures that repeat. |
+| `operation.succeeded`, `operation.failed`, `operation.cancelled` | an operation on a host ended (`cancelled`: it was cancelled, or a waiting request was withdrawn), recorded by the host controller with the actor `meshi:host-controller` (kind `System`), never the requester, as a kubectl request's `requestedBy` is not checked. `details` has `action`, `operationID`, `requestedBy`, `force`, `params` as JSON, the `message` cut to 256 characters and, for an operation of several steps, the `step` it ended at and the `cleanup`'s result, for an `acquire-rescue` where it was to leave the server (`then`: `back` or `wait`), whether it was allowed to reset a server that did not shut down (`hard`) and, once the server was started into the rescue system, how its own system ended (`clean`: `true` where it shut down and the ISP said that the server was off, `false` where meshi cut it off while it ran; absent where nobody knows, as of a server that was off before), and `login` (`removed`) where the host's own login was removed as it ended. Recorded exactly when the host's history gets the entry: not for meshi's own `refresh` and `inspect` that went through, nor for its own `acquire` that was no longer due, and once for automatic failures that repeat. |
 
 [meshi's commands](reference.md#commands) record what they change with
 the actor `os:<user>` (kind `OSUser`), the operating system's user who ran
@@ -1215,7 +1215,8 @@ in. Hetzner Cloud reports none: there the operation is refused, before
 anything is armed, unless the account has `passwordToNewHostKey` on.
 With it, meshi trusts the first host key the rescue system shows and
 holds the rest of the operation to it. It does not trust a server that
-also shows the recorded key: that one started from its own disks, and
+also shows the recorded key, or one that the server showed before it was shut
+down: that one started from its own disks, and
 meshi runs nothing there. A server that started from its disks and has no
 recorded key may let the account's key in as `root` as well. So the first
 thing that meshi does in there is to ask what the system runs from, which
@@ -1223,7 +1224,8 @@ changes nothing. One that runs from a disk is not taken for the rescue
 system: meshi does not keep its key, and neither resets it nor switches it
 off ([hosts](hosts.md#where-the-server-starts-its-own-system)). Nor does
 it do so to one that shows a host key nobody knows and refuses the
-account's key, nor to one that refuses the connection. One that cannot tell passes for the rescue system. Someone
+account's key, nor to one that refuses the connection. One that cannot tell
+passes for the rescue system. Someone
 between meshi and the server at that moment can then answer in the
 server's place. They get no password and no private key, but they can make
 up the hardware and the health of the disks that meshi records, and so
@@ -1606,9 +1608,10 @@ read the inventory reads: write no secret there.
 ## Operations: blast radius and safety rails
 
 `power-off`, `power-off-hard`, `reboot`, `reset`, `acquire-rescue`,
-which resets the server twice, or once and leaves it in the rescue
-system, and `install`, which resets it twice, or restarts it once where it
-waits there, and writes a new system, are an outage of a production server.
+which has the server shut down and restarts it twice, or once and leaves it in
+the rescue system, and `install`, which resets it twice, or restarts it once
+where it waits there, and writes a new system, are an outage of a production
+server.
 Bulk actions in the UI can switch or reboot many hosts at once; they do
 not offer `power-off-hard`, `reset`, `acquire-rescue` and `install`.
 meshi's safety rails:
@@ -1653,6 +1656,27 @@ meshi's safety rails:
   `acquire-rescue`, which ends by starting the server from its disks, is
   refused while the host is held for such an install. A person who
   restarts the server, or releases the host, decides otherwise.
+- **A system that does not shut down is not cut off.** An `acquire-rescue`
+  presses the ISP's power button for the server, once, and goes on only when
+  the ISP says that the server is off: a server that answers no more may still
+  write. One that is on after 15 minutes runs on, and the operation fails; one
+  whose power the ISP does not tell is refused before anything is armed. Two
+  things allow the reset, and both are a person's: `hard` in the request, for
+  that operation, and a decision about the disks that lets everything on them
+  go ([hosts](hosts.md#when-the-server-does-not-shut-down)). A server that
+  answers nothing, and whose disks were empty at the last look, counts as one
+  with nothing to shut down, unless meshi began an install there since: it is
+  reset at once. If somebody installed a system there by hand since, shut that
+  down first. Where nobody allowed it, meshi cuts the power only of a server
+  that shows the rescue system right before that. The audit log has `hard`, and
+  with `clean` how it went, where meshi knows that. The press needs no login.
+  Before it meshi reads the server's host keys; where it knows none of them it
+  tries the account's key once, and asks only what the system runs from. A
+  server that meshi had shut down it starts again: when the ISP refuses, it
+  asks for up to 6 hours, and for 30 minutes at least once it is back after a
+  stop. Three kinds may stay off
+  ([hosts](hosts.md#when-the-server-does-not-shut-down)), and the message says
+  so.
 - **Confirmation in the UI.** The UI asks before it switches a server
   off or reboots it, and for `power-off-hard`, `reset`,
   `acquire-rescue` and `install` you type the host's object name, which
@@ -1679,7 +1703,10 @@ meshi's safety rails:
   system at most what it runs from, and neither resets it nor shuts it
   down. It does the same with a system that shows an unknown host key and
   does not let meshi in, or refuses its connections, and says so. A
-  server that answers nothing at all for 5 minutes is reset. A rescue
+  server that answers nothing at all for 5 minutes may run its own system behind a
+  firewall, also where the rescue system had let meshi in before: it is asked to
+  shut down once more, and started when it is off, but [reset only where that cuts
+  nothing off](hosts.md#a-server-that-answers-nothing). A rescue
   system somebody else armed it leaves alone, and fails. What it leaves
   behind at the ISP is the [account's public
   key](#what-meshi-leaves-at-the-isp).
@@ -1830,11 +1857,14 @@ server's public address, all the time:
   the server is there. It sends no secret but the proof of the key, to the
   host key that it recorded as it left the server there, and runs nothing.
   Another machine at the same address, or the server's own system, shows
-  another host key, and gets no login. There is one exception, and only in
-  an operation that somebody asked for: where the server is not there, and
-  nobody has seen yet that another system runs, meshi logs in to an unknown
-  host key with the account's key, as `root` or as the account's user, and
-  asks what that system runs from. It sends no password there.
+  another host key, and gets no login. meshi knows the server's own system by
+  the host keys that it showed before it was shut down, which are read without a
+  login; they are fingerprints, and in no answer of the API. There is one
+  exception, and only in an operation that somebody asked for: where the
+  server is not there, and nobody has seen yet that another system runs,
+  meshi logs in to an unknown host key with the account's key, as `root` or
+  as the account's user, and asks what that system runs from. It sends no
+  password there.
 - **The account's password.** As long as the server may run the rescue
   system, meshi does not send it to a host key that it sees for the first
   time; this protection ends with the first check 5 minutes or more after a

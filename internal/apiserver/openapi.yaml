@@ -1107,11 +1107,24 @@ paths:
         `hosts.update`, `install` and `release` also `hosts.install`, and
         with `force` also `hosts.force` (403 otherwise).
 
-        `acquire-rescue` restarts the server, hard, into the provider's
-        rescue system. With `then` `back`, and without `then`, it starts it
-        from its disks again afterwards; with `then` `wait` it leaves it
-        there, with password logins turned off, ready for an install (the
-        host's `rescue`). The request must
+        `acquire-rescue` arms the provider's rescue system, asks the system
+        that the server runs to shut down, with the provider's power button,
+        and starts the server into the rescue system once the provider says
+        that it is off. A server that is still on after 15 minutes runs on,
+        and the operation fails, unless `hard` allows its reset or the
+        decision about its disks lets everything on them go
+        (`nothingToLose` of its disks): it is reset after 5 minutes then. A
+        server that the provider does not tell the power of is refused
+        without one of these. One of which nobody knows which system it runs
+        (`rescue.runs` is `Unknown`) is taken for one that runs its own. One
+        that runs a rescue system has nothing to shut down, and is reset into
+        a fresh one at once. So is, without `hard`, a server that answers
+        nothing, whose disks were empty at the last look, and on which no
+        `install` began since: where somebody may have installed a system by
+        hand since, shut that down first. With `then` `back`, and without
+        `then`, it starts it from its disks again afterwards; with `then`
+        `wait` it leaves it there, with password logins turned off, ready for an
+        install (the host's `rescue`). The request must
         name the host in `confirm`, else it is refused with 422. It never
         runs on a claimed host or on one that somebody left alone, whatever
         `force` says (409).
@@ -4219,7 +4232,7 @@ components:
     AcquireRescueParams:
       type: object
       additionalProperties: false
-      description: The parameter of `acquire-rescue`. It may be left out.
+      description: The parameters of `acquire-rescue`. Each may be left out.
       properties:
         then:
           type: string
@@ -4233,6 +4246,15 @@ components:
             logins are turned off there first, and a server that would still
             take one is started from its disks again.
           example: wait
+        hard:
+          type: string
+          enum: ["true"]
+          description: |
+            Resets the server when its system does not shut down within 5
+            minutes, and right away when the provider does not tell whether
+            it is on. What that system has not written yet is lost. Left
+            out, such a server runs on, and the operation fails.
+          example: "true"
     PTRRecord:
       type: object
       required: [address, name]
@@ -4510,7 +4532,7 @@ components:
           example: "there is something on its disks: decide what happens to it"
     HostDisks:
       type: object
-      required: [host, resourceVersion, survey, reason, decision, lastCheck, written, afterwards, condition]
+      required: [host, resourceVersion, survey, reason, decision, lastCheck, written, afterwards, condition, nothingToLose]
       properties:
         host:
           type: string
@@ -4553,6 +4575,14 @@ components:
             - type: "null"
         condition:
           $ref: "#/components/schemas/DisksFree"
+        nothingToLose:
+          type: boolean
+          description: |
+            The decision lets everything on the disks go: it erases what the
+            last look found, or whatever is on them, and holds now.
+            `acquire-rescue` then resets the server when its system does not
+            shut down, without `hard`.
+          example: false
     DisksWritten:
       type: object
       required: [operationID, at, disks]
@@ -5385,7 +5415,7 @@ components:
           enum: [manual, firstSeen, ""]
     HostRescue:
       type: object
-      required: [state, message, runs, since, readyAt, by]
+      required: [state, message, runs, since, readyAt, by, clean]
       properties:
         state:
           type: string
@@ -5444,6 +5474,17 @@ components:
             (`user:alice`, `token:admin`); "" where nobody asked for it, as
             after a power cut.
           example: user:alice
+        clean:
+          type: [boolean, "null"]
+          description: |
+            How the server's own system went as the server was moved into the
+            rescue system. true: the provider said that the server was off
+            after that system was asked to shut down. false: the server was
+            reset, or its power cut, while it ran. null: nobody knows, as of a
+            server that was off before, or the server left that rescue system
+            or was off since. A move from there into a fresh one leaves it as
+            it is.
+          example: true
     HostHold:
       type: object
       required: [reason, operationID, by, at, note]

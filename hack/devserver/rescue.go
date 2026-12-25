@@ -23,23 +23,30 @@ import (
 	"github.com/ofzhur/meshi/internal/sshkey"
 )
 
-// rescueAccount is the seeded account of a server that restarts when its
-// ISP's API is told so, and that starts the rescue system where that is
+// rescueAccount is the seeded account of servers that restart when their
+// ISP's API is told so, and that start the rescue system where that is
 // armed: an acquisition through the rescue system goes through there, and
-// can leave the server in it ("A server that waits in the rescue system" in
-// docs/hosts.md). The account's acquisition is off, so its host is Available
+// can leave a server in it ("A server that waits in the rescue system" in
+// docs/hosts.md). The account's acquisition is off, so its hosts are Available
 // at once.
 const rescueAccount = "rescue-demo"
 
-// rescueSpare is the server of rescueAccount.
-const rescueSpare = 2345721
+// The servers of rescueAccount.
+const (
+	rescueSpare    = 2345721
+	rescueStubborn = 2345722
+)
 
-// rescueServers are the servers of rescueAccount: one with an old system on
-// its disks, which lets the account's key in.
+// rescueServers are the servers of rescueAccount, each with an old system on
+// its disks, which lets the account's key in: one shuts down when it is asked
+// to, the other takes no notice.
 func rescueServers() []existingServer {
 	return []existingServer{
 		{number: rescueSpare, name: "rack-spare-01", product: "AX41-NVMe", dc: "NBG1-DC3", ipv4: "192.0.2.61", ipv6Net: "2001:db8:10:f::",
 			user: "root", port: 22, accountKey: true,
+			facts: inspecttest.AcquireAMDRyzenNVMe, disks: inspecttest.DisksOldSystem},
+		{number: rescueStubborn, name: "rack-spare-02", product: "AX41-NVMe", dc: "NBG1-DC3", ipv4: "192.0.2.62", ipv6Net: "2001:db8:10:10::",
+			user: "root", port: 22, accountKey: true, ignoresButton: true,
 			facts: inspecttest.AcquireAMDRyzenNVMe, disks: inspecttest.DisksOldSystem},
 	}
 }
@@ -88,6 +95,9 @@ func (s *sshServers) startRescue(robot *fakehetzner.Robot, accountKey ssh.Public
 		if err := robot.SetMachine(srv.number, m); err != nil {
 			return fmt.Errorf("having the fake Robot restart %s: %w", srv.name, err)
 		}
+		if err := robot.IgnoreButton(srv.number, srv.ignoresButton); err != nil {
+			return fmt.Errorf("the power button of %s: %w", srv.name, err)
+		}
 	}
 	return nil
 }
@@ -117,6 +127,14 @@ func answers(facts string) func(*installtest.Command) (int, bool) {
 // printRescue says in the banner what the rescueServers are there for.
 func printRescue(w io.Writer) {
 	for _, srv := range rescueServers() {
+		if srv.ignoresButton {
+			fmt.Fprintf(w, `
+The server %s of %s does the same, but does not shut down when it is
+asked to: Acquire through rescue… resets it after 5 minutes if you allow that,
+and ends after 15 if you do not.
+`, srv.name, rescueAccount)
+			continue
+		}
 		fmt.Fprintf(w, `
 The server %s of %s restarts when meshi tells its ISP to, and starts
 the rescue system where that is armed: Acquire through rescue… goes through on

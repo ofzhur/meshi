@@ -107,10 +107,11 @@ describe('acquire through rescue', () => {
     await user.click(screen.getByRole('menuitem', { name: ITEM }));
     const dialog = screen.getByRole('dialog', { name: 'Acquire worker-07 through the rescue system?' });
     expect(dialog).toHaveTextContent("Restarts the server into the ISP's rescue system");
-    expect(dialog).toHaveTextContent('Whatever runs on the server stops');
-    expect(dialog).toHaveTextContent('meshi resets it into the rescue system, a hard reset, and resets it back to its disks');
-    expect(dialog).toHaveTextContent('Its system is not asked to shut down: stop your databases first');
-    expect(dialog).toHaveTextContent('A server that is off is switched on for it, and off again at the end');
+    expect(dialog).toHaveTextContent(
+      'Whatever runs on the server stops. meshi asks its system to shut down, and waits until the ISP says that the server is off. Then it starts it in the rescue system, and resets it back to its disks.',
+    );
+    expect(dialog).not.toHaveTextContent('hard reset');
+    expect(dialog).not.toHaveTextContent('not asked to shut down');
     expect(dialog).toHaveTextContent("registers the account's SSH key at the ISP if it is not there");
     expect(dialog).toHaveTextContent('A rescue system someone else armed is left alone');
     const confirm = within(dialog).getByRole('button', { name: 'Acquire through rescue' });
@@ -140,7 +141,7 @@ describe('acquire through rescue', () => {
     const back = then.getByRole('radio', { name: 'Start it from its disks again' });
     const wait = then.getByRole('radio', { name: 'Leave it in the rescue system, ready for an install' });
     expect(back).toBeChecked();
-    expect(back).toHaveAccessibleDescription('A second reset, and its own system runs again.');
+    expect(back).toHaveAccessibleDescription('Its own system runs again.');
     expect(wait).not.toBeChecked();
     // A dedicated server costs what it costs.
     expect(wait).toHaveAccessibleDescription(
@@ -148,9 +149,7 @@ describe('acquire through rescue', () => {
     );
     await user.click(wait);
     const steps = dialog.getByTestId('rescue-steps');
-    expect(steps).toHaveTextContent('meshi resets it into the rescue system, a hard reset, and leaves it there');
-    expect(steps).toHaveTextContent('Its system is not asked to shut down');
-    expect(steps).toHaveTextContent('A server that is off is switched on for it, and stays on');
+    expect(steps).toHaveTextContent('Then it starts it in the rescue system, and leaves it there.');
     expect(steps).not.toHaveTextContent('back to its disks');
     await user.type(dialog.getByRole('textbox'), `${ROBOT}{Enter}`);
     await screen.findByText('Acquire through rescue requested');
@@ -173,11 +172,13 @@ describe('acquire through rescue', () => {
     const { user } = await openMenu(state);
     await user.click(screen.getByRole('menuitem', { name: ITEM }));
     const steps = screen.getByTestId('rescue-steps');
-    expect(steps).toHaveTextContent('meshi resets it into a fresh rescue system, a hard reset, and resets it back to its disks');
+    expect(steps).toHaveTextContent(
+      'The server runs a rescue system, so there is nothing to shut down. meshi resets it into a fresh one, and resets it back to its disks.',
+    );
     expect(steps).toHaveTextContent('If it fails, or somebody cancels it, meshi does not start the server from its disks');
-    expect(steps).not.toHaveTextContent('databases');
+    expect(steps).not.toHaveTextContent('asks its system to shut down');
     await user.click(screen.getByRole('radio', { name: /^Leave it in the rescue system/ }));
-    expect(steps).toHaveTextContent('a hard reset, and leaves it there');
+    expect(steps).toHaveTextContent('into a fresh one, and leaves it there');
   });
 
   it('says of a server that may be there that a failure does not start it from its disks', async () => {
@@ -186,12 +187,12 @@ describe('acquire through rescue', () => {
     const { user } = await openMenu(state);
     await user.click(screen.getByRole('menuitem', { name: ITEM }));
     const steps = screen.getByTestId('rescue-steps');
-    expect(steps).toHaveTextContent('meshi resets it into the rescue system, a hard reset, and resets it back to its disks');
-    expect(steps).toHaveTextContent(
-      'The server may be in the rescue system already. If this fails, or somebody cancels it, meshi does not start the server from its disks.',
-    );
-    // Its own system may run as well.
-    expect(steps).toHaveTextContent('stop your databases first');
+    // Its own system may run as well: it is asked to shut down, as any other.
+    expect(steps).toHaveTextContent('Nobody knows which system runs there: it may be the rescue system, or its own.');
+    expect(steps).toHaveTextContent('meshi asks its system to shut down');
+    expect(steps).toHaveTextContent('Then it starts it in a fresh rescue system, and resets it back to its disks.');
+    expect(steps).toHaveTextContent('If it fails, or somebody cancels it, meshi does not start the server from its disks.');
+    expect(screen.getByRole('checkbox', { name: /^Reset it if it does not shut down within 5 minutes/ })).not.toBeChecked();
   });
 
   it('says nothing of that for a server that somebody asked to start from its disks', async () => {
@@ -200,8 +201,8 @@ describe('acquire through rescue', () => {
     const { user } = await openMenu(state);
     await user.click(screen.getByRole('menuitem', { name: ITEM }));
     const steps = screen.getByTestId('rescue-steps');
-    expect(steps).toHaveTextContent('stop your databases first');
-    expect(steps).not.toHaveTextContent('may be in the rescue system');
+    expect(steps).toHaveTextContent('meshi asks its system to shut down');
+    expect(steps).not.toHaveTextContent('Nobody knows which system runs there');
     expect(steps).not.toHaveTextContent('If it fails');
   });
 
@@ -348,7 +349,7 @@ describe('acquire through rescue', () => {
     };
     takeUpOperation(state, 'default', ROBOT);
     renderApp({ path: `/hosts/default/${ROBOT}`, state });
-    expect(await screen.findByTestId('operation-step')).toHaveTextContent('step 2 of 5: enter-rescue');
+    expect(await screen.findByTestId('operation-step')).toHaveTextContent(/^step 1 of 7: checking that it can begin$/);
     expect(screen.getByTestId('acquisition-panel')).toHaveTextContent("meshi restarts the server into the ISP's rescue system");
     // What was asked for is not in the operation.
     expect(screen.getByTestId('acquisition-panel')).toHaveTextContent('Then the server starts from its disks again, or stays there, as it was asked for');

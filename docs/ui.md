@@ -599,16 +599,17 @@ panel](#the-panels).
   object name robot-main-2345604 to confirm`. Its button stays off
   until the name is right.
 - **Acquire through rescue…** acquires the host [through the ISP's
-  rescue system](hosts.md#acquiring-through-the-rescue-system): the
-  server restarts into it, and whatever runs on it stops. The restart is a
-  hard reset: its system is not asked to shut down, so stop your databases
-  first. Under **Afterwards** you choose what comes then: **Start it from
-  its disks again**, which is chosen as the dialog opens, or **Leave it in
-  the rescue system, ready for an install** ([a server that
+  rescue system](hosts.md#acquiring-through-the-rescue-system): whatever
+  runs on the server stops, and it starts into that. meshi asks its system
+  to shut down first. Under **Afterwards** you choose what comes then:
+  **Start it from its disks again**, which is chosen as the dialog opens, or
+  **Leave it in the rescue system, ready for an install** ([a server that
   waits](#a-server-that-waits-in-the-rescue-system)). The dialog says what
-  happens, step by step, also that the account's SSH key is
+  happens to this server, step by step, also that the account's SSH key is
   registered at the ISP and that a rescue system someone else armed is
-  left alone. The item is off, with the reason under it, on a claimed or
+  left alone. A box asks about [a server that does not shut
+  down](#a-server-that-does-not-shut-down).
+  The item is off, with the reason under it, on a claimed or
   a missing host, when the provider has no rescue system meshi can
   start, when the account has no SSH key, when the server has no IPv4
   address, and when a Hetzner Cloud account has the checkbox **Trust a
@@ -636,8 +637,23 @@ panel](#the-panels).
 The last operation shows the action and its state, who asked and when,
 how long it took and its message. An operation of several steps, which
 an acquisition through the rescue system is, also shows where it is
-(`step 2 of 5: enter-rescue`, or `cleaning up, 1 of 2: leave-rescue`
-while it cleans up) and its last progress line.
+(`step 3 of 7: shutting the server down`, or `cleaning up, 1 of 2: setting
+the next start to the disks` while it cleans up) and its last progress line.
+Hover over the step for the name that the [API](api.md) and the messages
+have for it. The steps of **Acquire through rescue…** are:
+
+| The page says | The step |
+|---|---|
+| checking that it can begin | `check` |
+| setting the next start to the rescue system | `arm-rescue` |
+| shutting the server down | `shut-down` |
+| starting the rescue system | `enter-rescue` |
+| reading the hardware and the disks | `collect` |
+| setting the next start to the disks | `leave-rescue` |
+| leaving the server in the rescue system | `stay` |
+| bringing the server back to its disks | `boot-back` |
+
+[Hosts](hosts.md#acquiring-through-the-rescue-system) says what each does.
 
 | State | Means |
 |---|---|
@@ -672,7 +688,9 @@ It is there for a request that waits (`Pending`), and for an operation
 of several steps that runs and does not clean up. The dialog says what
 happens: a waiting request is withdrawn and nothing happens at the
 provider; an operation of several steps stops after its current step and
-runs its cleanup, which cannot be cancelled. A running operation of one
+runs its cleanup, which cannot be cancelled. While a server is being shut
+down, the dialog also says that the request to shut down cannot be taken
+back, and what meshi does when the server goes off. A running operation of one
 step has no **Cancel…**: it runs to its end. A refusal of the API shows
 in the dialog ([cancelling an
 operation](hosts.md#cancelling-an-operation)).
@@ -680,6 +698,48 @@ operation](hosts.md#cancelling-an-operation)).
 The page follows the operation as it runs, without a reload ([live
 updates](#live-updates)). A refresh, an inspection or an acquisition
 that finishes brings new provider details or hardware facts with it.
+
+### A server that does not shut down
+
+Before **Acquire through rescue…** starts the rescue system, meshi [has the
+server's own system shut
+down](hosts.md#the-old-system-shuts-down-first), and does not cut off one that
+runs on. The dialog has a box for that, which is off when the dialog opens:
+
+> **Reset it if it does not shut down within 5 minutes. What it has not
+> written yet is lost.**
+> Without this, a server that is still on after 15 minutes runs on, and the
+> operation fails.
+
+| The server | The box |
+|---|---|
+| runs, as far as the ISP says | you may tick it |
+| is off, or runs the rescue system already | is not there: nothing is shut down |
+| has a decision that everything on its disks may be erased | is not there: meshi resets the server after 5 minutes without it, and the dialog says so |
+| waited in the rescue system, and does not answer there | you may tick it: its own system may run again |
+| may be in the rescue system, as nobody knows which system runs | you may tick it: meshi takes it for the server's own system, and the dialog says so |
+| had empty disks at the last look, and no install began since | you may tick it. The dialog says when that look was, and that meshi resets the server at once, without a shutdown, if nothing answers there now |
+| does not say whether it is on, as some Robot servers | **Reset it without a shutdown. What it has not written yet is lost.** You have to tick it, as meshi cannot see whether the server shuts down. The dialog says so, and its button stays off until then. **Refresh** asks the ISP again |
+
+For a server that did not go off, the last operation says below its message
+what holds and what to do:
+
+| It says | What to do |
+|---|---|
+| `The server did not shut down, and runs on.` | Log in and shut it down yourself, then try again. Or try again, and tick the box. |
+| `The server shut down too late. Its own system runs again.` | The same. |
+| `The server shut down too late. meshi started it from its disks, and it does not answer yet.` | Look at it at the ISP if it stays silent. |
+| `The server is off.` | Try again: there is nothing to shut down now. Or switch it on: once the ISP says that it is on, this is gone. |
+| `Nobody knows whether the server is off.` | Look at it at the ISP, and switch it on there if it is off. |
+| `The server was not asked to shut down, and runs on.` | The ISP did not say whether it is on. Stop what writes on it, then try again, and tick the box. |
+
+**Try again…** opens the dialog again; it needs `hosts.operate` and
+`hosts.update`. A link leads to [what else there is to
+know](troubleshooting.md#a-server-that-does-not-shut-down).
+
+After the 15 minutes the operation goes on for up to 15 more: meshi watches the
+server, and starts it again when it goes off after all. The page asks you not
+to shut it down in that time.
 
 ### Installing a system
 
@@ -844,6 +904,13 @@ hardware. It says how the server stands:
 | `ready` | since when it is ready for an install, and who asked for it; that an install starts from there, without a restart before it; that whoever has the account's key gets in; and that it starts from its disks after a restart |
 | `does not answer` | what may be the reason, and since when. meshi goes on checking, and says `ready` again once the server answers |
 | `not there` | how it left the rescue system, such as `it restarted: its own system runs again` or `anna reset it: it starts from its disks`, and when; or why it is not ready there; or that nobody knows which system runs, and what to do |
+
+While the server is `ready` or `does not answer`, the panel also says how its
+old system ended: `Its old system was shut down cleanly: the server was off
+before meshi started it there.`, or `Its old system was cut off while it ran. What
+it had not written yet is lost.`, or `meshi does not know whether its old system
+shut down or was cut off.` For disks that look empty the panel says none of
+these.
 
 meshi checks every 10 minutes while the server is `ready` or `does not
 answer`. The panel also says when meshi last got in, to about half an
@@ -1016,7 +1083,8 @@ neither button.
   the disks and looks at what is on them. This takes up to four
   minutes.`; for one through the rescue system it says that the server
   restarts into it, that it then starts from its disks or stays there, as
-  it was asked for, and that this takes several minutes.
+  it was asked for, and that this takes several minutes, and up to 15 more
+  where its system is slow to shut down.
 - **Rescue system**, on a host whose server was left in the ISP's rescue
   system: [whether it still waits
   there](#a-server-that-waits-in-the-rescue-system), and what you can do

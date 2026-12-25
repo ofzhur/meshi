@@ -109,12 +109,35 @@ export function isCancellable(op: Operation | null | undefined): boolean {
   return op.state === 'Pending' || (stepsActive(op) && !op.cleanup);
 }
 
+/**
+ * What a step does, as people read it. An install shows where it is in words of
+ * its own (INSTALL_GROUPS), and a step that is not here has its name.
+ */
+const STEP_LABEL: Partial<Record<HostAction, Record<string, string>>> = {
+  'acquire-rescue': {
+    check: 'checking that it can begin',
+    'arm-rescue': 'setting the next start to the rescue system',
+    'shut-down': 'shutting the server down',
+    'enter-rescue': 'starting the rescue system',
+    collect: 'reading the hardware and the disks',
+    'leave-rescue': 'setting the next start to the disks',
+    stay: 'leaving the server in the rescue system',
+    'boot-back': 'bringing the server back to its disks',
+  },
+};
+
+/** The step under way in words, or its name; '' for none. */
+export function stepLabel(op: Operation): string {
+  return STEP_LABEL[op.action]?.[op.step] ?? op.step;
+}
+
 /** Where an operation of several steps is: "step 2 of 5: copy", "cleaning up, 1 of 2: disarm"; '' otherwise. */
 export function stepText(op: Operation): string {
   if (!stepsActive(op)) return '';
   const place = op.stepIndex > 0 && op.stepCount > 0 ? `${op.stepIndex} of ${op.stepCount}` : '';
-  if (op.cleanup) return place ? `cleaning up, ${place}: ${op.step}` : `cleaning up: ${op.step}`;
-  return place ? `step ${place}: ${op.step}` : `step ${op.step}`;
+  const label = stepLabel(op);
+  if (op.cleanup) return place ? `cleaning up, ${place}: ${label}` : `cleaning up: ${label}`;
+  return place ? `step ${place}: ${label}` : `step ${label}`;
 }
 
 export type AccountState = 'paused' | 'error' | 'failing' | 'synced' | 'pending';

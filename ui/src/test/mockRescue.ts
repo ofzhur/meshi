@@ -18,10 +18,11 @@ export function rescueParamProblems(params: Record<string, string>): string[] {
   const then = params.then ?? 'back';
   return [
     ...Object.keys(params)
-      .filter((k) => k !== 'then')
+      .filter((k) => k !== 'then' && k !== 'hard')
       .sort()
-      .map((k) => `params.${k}: acquire-rescue takes no parameter ${k} (it takes then)`),
+      .map((k) => `params.${k}: acquire-rescue takes no parameter ${k} (it takes then and hard)`),
     ...(then !== 'wait' && then !== 'back' ? [`params.then: "${then}" is neither wait nor back`] : []),
+    ...('hard' in params && params.hard !== 'true' ? [`params.hard: "${params.hard}" is not true: leave it out not to allow the reset`] : []),
   ];
 }
 
@@ -65,8 +66,13 @@ export function noteRescue(h: HostDetail, req: Operation, op: Operation, now: st
   const ended = op.state === 'Succeeded';
   if (op.state !== 'Running' && !ended) return;
   const was = h.rescue;
+  // It runs in steps, as an install does; the tests set the others.
+  if (req.action === 'acquire-rescue' && !ended) Object.assign(op, { step: 'check', stepIndex: 1, stepCount: 7 });
   /** same says that this is no news: the time stays, and the history says nothing. */
-  const change = (next: Pick<HostRescue, 'state' | 'message' | 'by'> & { runs?: string; readyAt?: string }, same = false) => {
+  const change = (
+    next: Pick<HostRescue, 'state' | 'message' | 'by'> & { runs?: string; readyAt?: string; clean?: boolean | null },
+    same = false,
+  ) => {
     h.rescue = {
       state: next.state,
       message: next.message,
@@ -74,6 +80,7 @@ export function noteRescue(h: HostDetail, req: Operation, op: Operation, now: st
       since: same && h.rescue ? h.rescue.since : now,
       readyAt: next.readyAt ?? was?.readyAt ?? null,
       by: next.by,
+      clean: next.clean === undefined ? (was?.clean ?? null) : next.clean,
     };
     if (same) return;
     const type = next.state === 'NotThere' ? 'LeftRescue' : 'InRescue';
@@ -95,19 +102,26 @@ export function noteRescue(h: HostDetail, req: Operation, op: Operation, now: st
     tookOut.set(req, words);
     // Nobody saw it go off yet.
     const runs = !ended && req.action.startsWith('power-off') ? 'Unknown' : words.runs;
-    change({ state: 'NotThere', message: `${who} ${ended ? words.done : `asked to ${power.asked}`}`, runs, by }, again);
+    // Out of the rescue system, nobody can say that nothing else ran since.
+    change({ state: 'NotThere', message: `${who} ${ended ? words.done : `asked to ${power.asked}`}`, runs, by, clean: null }, again);
   }
   if (req.action === 'install' && was) {
     // Until the install loads ump's rescue system, or resets the server into a
     // fresh one, the host says what it said: it has no news as somebody asks.
     const there = stillInRescue(h) || (was.state === 'NotThere' && was.runs === 'Unknown');
-    if (ended && there) change({ state: 'NotThere', message: `an install runs, asked for by ${who}`, runs: 'Unknown', by });
-    if (ended) change({ state: 'NotThere', message: `${who} installed ${profile} on it`, by }, there);
+    if (ended && there) change({ state: 'NotThere', message: `an install runs, asked for by ${who}`, runs: 'Unknown', by, clean: null });
+    if (ended) change({ state: 'NotThere', message: `${who} installed ${profile} on it`, by, clean: null }, there);
   }
   if (!ended) return;
   if (req.action === 'acquire-rescue') {
-    if (rescueThen.get(req) === 'wait') change({ state: 'Ready', message: 'ready in the rescue system', by, readyAt: now });
-    else if (was) change({ state: 'NotThere', message: `${who} started it from its disks`, by });
+    if (rescueThen.get(req) === 'wait') {
+      // Of a server that is ready there, what the first move said stays. Where
+      // nobody knew which system ran, or the server was off, nobody knows how the
+      // old one ended; one whose power the ISP does not tell is reset.
+      const unknown = was?.state === 'NoAnswer' || was?.runs === 'Unknown' || h.power === 'off';
+      const clean = was?.state === 'Ready' ? was.clean : unknown ? null : h.power === 'on';
+      change({ state: 'Ready', message: 'ready in the rescue system', by, readyAt: now, clean });
+    } else if (was) change({ state: 'NotThere', message: `${who} started it from its disks`, by, clean: null });
   }
   if ((req.action === 'inspect' || req.action === 'acquire') && was) {
     if (waitsInRescue(h)) {
@@ -116,7 +130,7 @@ export function noteRescue(h: HostDetail, req: Operation, op: Operation, now: st
     } else if (was.state === 'NotThere' && (was.runs === 'Unknown' || was.runs === 'Leaving')) {
       // It logged in to the server's own system.
       const asked = was.runs === 'Leaving';
-      change({ state: 'NotThere', message: 'it restarted: its own system runs again', by: asked ? was.by : '' }, asked);
+      change({ state: 'NotThere', message: 'it restarted: its own system runs again', by: asked ? was.by : '', clean: null }, asked);
     }
   }
 }

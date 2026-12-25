@@ -373,8 +373,8 @@ func TestInstallJumpLost(t *testing.T) {
 }
 
 // TestInstallSilentAfterJump: the server jumps, and nothing answers from then on.
-// The install does not reset it: it may run ump's rescue system. It ends, and the
-// host says that nothing answers there.
+// The install does not reset it: it may run ump's rescue system. It ends, asks the
+// ISP once whether the server is on, and the host says that nothing answers there.
 func TestInstallSilentAfterJump(t *testing.T) {
 	s := needSuite(t)
 	d, decision := s.waitingInstallHost(t, robotType, eraseWish, nil)
@@ -390,7 +390,10 @@ func TestInstallSilentAfterJump(t *testing.T) {
 	d.srv.Cut(0)
 	d.expectTruth(h)
 	d.expectNotHeld(h)
-	d.quiet(append(before, "entry"))
+	if got := d.changes(); len(got) != 0 || d.requests != 1 {
+		t.Errorf("the ISP was asked %q", d.calls)
+	}
+	d.expectEffects(append(before, "entry")...)
 }
 
 // TestInstallLeftInImage: an install ended in ump's rescue system with nothing
@@ -422,7 +425,7 @@ func TestInstallLeftInImage(t *testing.T) {
 			d.srv.Configure(func(o *installtest.Options) { o.ImageVersion = DefaultRescueVersion })
 			d.readable()
 			h := d.check(v1alpha1.ActionInspect)
-			if w := h.Status.Waiting; *w != *was {
+			if w := h.Status.Waiting; !reflect.DeepEqual(w, was) {
 				d.t.Errorf("the host says %+v, before %+v", w, was)
 			}
 			d.expectEffects(before...)

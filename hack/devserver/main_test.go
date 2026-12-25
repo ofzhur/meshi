@@ -423,6 +423,7 @@ func TestPrintBanner(t *testing.T) {
 		"private key   " + sshd.keyFile + "\n",
 		"shop-web-01   has the account's key: Inspect gets in\n",
 		"The server rack-spare-01 of rescue-demo restarts when meshi tells its ISP to",
+		"The server rack-spare-02 of rescue-demo does the same, but does not shut down",
 		"shop-db-01    refuses the account's key; root, port 22, password Cobalt-orchard-2026\n                host key " + sshd.at["192.0.2.52:22"].HostKeyFingerprint() + "\n",
 	} {
 		if !strings.Contains(b.String(), want) {

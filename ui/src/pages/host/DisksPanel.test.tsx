@@ -343,7 +343,7 @@ describe('looking at the disks', () => {
   it('says that another meshi wrote what was found', async () => {
     const state = lookedState();
     const reason = 'what the last look found was written by another version of meshi, and this one cannot read it';
-    state.disks[`default/${ROBOT}`] = { host: ROBOT, resourceVersion: '7', survey: null, reason, decision: null, lastCheck: null, written: null, afterwards: null, condition: null };
+    state.disks[`default/${ROBOT}`] = { host: ROBOT, resourceVersion: '7', survey: null, reason, decision: null, lastCheck: null, written: null, afterwards: null, condition: null, nothingToLose: false };
     const { panel } = await openPanel(state);
     expect(await panel.findByText(`Not looked at: ${reason}.`)).toBeInTheDocument();
     expect(panel.getByRole('button', { name: 'Look again' })).toBeEnabled();

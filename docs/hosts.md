@@ -504,7 +504,7 @@ annotation ([concepts](concepts.md#operations)).
 | `refresh` | reads the server's record from Robot (contract, addresses, features, power state and reset types, rescue system), its product's hardware from Robot's product catalog and the [reverse DNS](#reverse-dns) entries of its addresses | reads the server from the Cloud API (type, image, location, networks, traffic, protection, reverse DNS entries) and its server type's hardware | the provider's `describe` capability |
 | `inspect` | logs in over SSH, reads the hardware ([hardware facts](#hardware-facts)) and looks at [what is on the disks](#what-is-on-the-disks), with read-only commands | the same | inspection settings on the account, or [a login of the server's own](#a-server-with-a-login-of-its-own) |
 | `acquire` | logs in over SSH, reads the hardware and the health of the disks and looks at what is on them, with read-only commands, and checks the hardware against what Robot's catalog names ([acquisition](#acquisition)); asks Robot for it only when no refresh has read it yet | the same, against the hardware the Cloud API names | the same as `inspect` |
-| `acquire-rescue` | arms Robot's rescue system with the account's SSH key, restarts the server into it, reads there what `acquire` reads, and starts the server from its disks again ([acquiring through the rescue system](#acquiring-through-the-rescue-system)), or with the parameter `then=wait` leaves it there ([a server that waits in the rescue system](#a-server-that-waits-in-the-rescue-system)) | the same with Hetzner Cloud's rescue system | the `rescue` and `power` capabilities, an SSH key on the account (not a password only), on Hetzner Cloud its `passwordToNewHostKey` too, an IPv4 address, a host that is listed and not claimed, the host's name to confirm, and the permission `hosts.update` besides `hosts.operate` |
+| `acquire-rescue` | arms Robot's rescue system with the account's SSH key, has the server's system shut down, starts the server into the rescue system, reads there what `acquire` reads, and starts the server from its disks again ([acquiring through the rescue system](#acquiring-through-the-rescue-system)), or with the parameter `then=wait` leaves it there ([a server that waits in the rescue system](#a-server-that-waits-in-the-rescue-system)) | the same with Hetzner Cloud's rescue system | the `rescue` and `power` capabilities, an SSH key on the account (not a password only), on Hetzner Cloud its `passwordToNewHostKey` too, an IPv4 address, a host that is listed and not claimed, the host's name to confirm, and the permission `hosts.update` besides `hosts.operate` |
 | `accept` | takes a host that is not acquired as it is, for the reason its `note` gives ([accepting a host](#accepting-a-host)); asks neither the server nor Robot anything | the same | a host that waits for its acquisition, failed it or is ruled out, the parameter `note`, and the permission `hosts.update` besides `hosts.operate` |
 | `power-on` | presses the power button; nothing when the server is on | the `poweron` action | the `power` capability |
 | `power-off` | presses the power button, which asks the operating system to shut down (ACPI); nothing when the server is off | the `shutdown` action (ACPI) | the `power` capability |
@@ -532,9 +532,10 @@ a Robot server has not changed yet, the next sync shows where it ended.
 `refresh`, `inspect` and `acquire` only read, and `accept`, `hold` and
 `release` change nothing but meshi's own record. Power actions act on
 the server whatever runs on it: `power-off-hard` and `reset` do not let
-the operating system shut down. `acquire-rescue` resets the server twice,
-or once where it is to stay in the rescue system, and writes nothing on
-its disks. `install` resets it twice as well, or restarts it once where it
+the operating system shut down. `acquire-rescue` presses the power button as
+`power-off` does, starts the server into the rescue system once it is off, and
+resets it back to its disks, unless it is to stay there. It writes nothing on
+its disks. `install` resets the server twice, or restarts it once where it
 [waits in the rescue system](#an-install-on-a-server-that-waits), and
 writes to the disks its decision names. `set-rdns` changes one entry at
 the ISP and nothing on the server.
@@ -564,7 +565,7 @@ The API refuses a request at once:
 | `409` | `hold` or `release` while an operation is requested or under way (`an operation is under way on worker-07: cancel it or wait for it`, and which, asked for by whom) |
 | `422` | an action that is not one of the fourteen |
 | `422` | `acquire-rescue` and `install` without the host's name in `confirm` (`confirm: type the host's name to confirm (robot-main-2345678)`), and `release` with `disks=free` without it where something known is lost |
-| `422` | `params` the action does not take: any for an action other than `set-rdns`, `accept`, `hold`, `release`, `inspect`, `acquire-rescue` and `install`, or another name than theirs; a `set-rdns` without both `ip` and `name`, an `accept` without a `note`; a `release` whose `disks` is neither `ask` nor `free`, an `inspect` whose `folders` is not `true`; an `acquire-rescue` whose `then` is neither `wait` nor `back`; an `install` without `profile` or `hostname`, with a `hostname` that is none, a `profileSource` other than `published` and `own`, or a `decision` that is no hash |
+| `422` | `params` the action does not take: any for an action other than `set-rdns`, `accept`, `hold`, `release`, `inspect`, `acquire-rescue` and `install`, or another name than theirs; a `set-rdns` without both `ip` and `name`, an `accept` without a `note`; a `release` whose `disks` is neither `ask` nor `free`, an `inspect` whose `folders` is not `true`; an `acquire-rescue` whose `then` is neither `wait` nor `back`, or whose `hard` is not `true`; an `install` without `profile` or `hostname`, with a `hostname` that is none, a `profileSource` other than `published` and `own`, or a `decision` that is no hash |
 | `422` | an `install` whose profile cannot be installed on the host: one the storage does not publish, or the namespace does not have, one that does not resolve, one for another architecture than the server's, or one ump's installer does not cover (the profile's reason, as the [list of profiles](profiles.md#whether-a-profile-can-be-installed) shows it); where the decision [keeps the data](#keeping-the-data), also one whose system cannot take the old one's place (`NixOS cannot be put into existing partitions yet: choose disk by disk`) |
 | `422` | an `accept` or a `hold` whose `note` is longer than 256 bytes, or has control characters |
 | `422` | a `set-rdns` whose `ip` is not one of the host's public addresses, or whose `name` is no host name |
@@ -731,10 +732,10 @@ To annotate hosts you need `patch` on `meshihosts` in their namespace;
 | `cleanup` | while an operation of several steps cleans up: why (`Failed`, `TimedOut`, `Cancelled`, `Archived`, `Interrupted`), how its forward steps ended, and the cleanup's steps |
 
 `acquire-rescue` and `install` are the actions with several steps;
-every other has one. An operation of several steps stays `Running` from its first step
-to its end, through its cleanup. The API adds `stepIndex` and
-`stepCount`, and the UI shows where it is (`step 2 of 5: enter-rescue`,
-`cleaning up, 1 of 2: leave-rescue`) and its progress.
+every other has one. An operation of several steps stays `Running` from its
+first step to its end, through its cleanup. The API adds `stepIndex` and
+`stepCount`, and the UI shows where it is (`step 4 of 7: starting the rescue
+system`) and its progress.
 
 Watch it change:
 
@@ -2482,7 +2483,9 @@ may run none, or one that does not let meshi in. `acquire-rescue` reads
 the same in the ISP's rescue system, which both Hetzner Robot and
 Hetzner Cloud have: a small Linux that the server loads from the
 network, for one boot, and that lets the account's SSH key in. **It
-restarts the server twice, and whatever runs on it stops.** With
+restarts the server twice, and whatever runs on it stops.** meshi has the
+server's system [shut down first](#the-old-system-shuts-down-first), and cuts it
+off only where you allow that. With
 `then=wait` it restarts the server once and [leaves it
 there](#a-server-that-waits-in-the-rescue-system). meshi never
 does this by itself: somebody asks for it, for one host, with the host's
@@ -2526,17 +2529,20 @@ Its steps:
 
 | Step | What it does |
 |---|---|
-| `check` | reads the account's key and the server's power. It refuses what cannot work before anything is changed |
-| `enter-rescue` | [registers the account's public key at the ISP](accounts.md#the-key-at-the-isp) where it is not there yet, arms the rescue system with it, resets the server, a hard reset (a server that is off is switched on), and waits until the rescue system lets meshi in, at most 15 minutes, or until [the server's own system](#where-the-server-starts-its-own-system) answers instead |
+| `check` | reads the account's key and the server's power. It refuses what cannot work before anything is changed, also [a server that could not be seen to shut down](#where-meshi-cannot-see-whether-it-shuts-down) |
+| `arm-rescue` | [registers the account's public key at the ISP](accounts.md#the-key-at-the-isp) where it is not there yet, and arms the rescue system with it, for the server's next start. The server runs on: when the ISP refuses, nothing has happened to it |
+| `shut-down` | asks the server's system [to shut down](#the-old-system-shuts-down-first), and waits until the ISP says that the server is off |
+| `enter-rescue` | switches the server on, which starts the rescue system, or resets it where it runs and [may be reset](#when-the-server-does-not-shut-down). It waits until the rescue system lets meshi in, at most 15 minutes, or until [the server's own system](#where-the-server-starts-its-own-system) answers instead |
 | `collect` | logs in as `root` on port 22, runs what an [acquisition](#what-an-acquisition-reads-and-checks) runs, within 3 minutes, and looks at [what is on the disks](#looking-again-and-through-the-rescue-system), for at most 3 minutes and 15 seconds more |
 | `leave-rescue` | disarms the rescue system where it is still armed |
 | `stay` | only with `then=wait`, in place of `boot-back`: turns password logins off in the rescue system and [leaves the server there](#a-server-that-waits-in-the-rescue-system) |
-| `boot-back` | resets the server back to its disks. A server that was off before is switched off again instead. One that answers nothing gets 5 minutes first; then it is reset, or, where it was off, asked to shut down, and its power is cut when it is still on 5 minutes later, but not while its own system answers |
+| `boot-back` | resets the server back to its disks. A server that was off before is switched off again instead. One that answers nothing gets 5 minutes first, and is then brought back [without cutting off a system of its own](#a-server-that-answers-nothing) |
 
 All of it takes a few minutes, on dedicated hardware longer than on a
-cloud server; after 30 minutes meshi gives up and cleans up. The
-operation ends once the rescue system is gone. meshi
-does not wait for the server's own system, which may have none. The
+cloud server; after an hour meshi gives up and cleans up. The
+operation ends once the server's own system answers, or once the server was
+started from its disks and has answered nothing for 5 minutes, as it may have no
+system of its own. The
 operation's message says what it found and how the server was left:
 
 ```console
@@ -2544,11 +2550,146 @@ $ kubectl get mhost robot-main-2345678 -o jsonpath='{.status.lastOperation.messa
 acquired through the rescue system: AMD Ryzen 5 3600 6-Core Processor, 6 cores, 64 GB RAM, 2 disks; the server starts from its disks
 ```
 
+`the server starts from its disks` stands there only where it answered. One
+that did not has `the server was started from its disks, and does not answer
+yet`.
+
 The host is then `Acquired` or `RuledOut` as after an `acquire`, its
 hardware is what was found, and `status.acquisition.via` is `rescue`
 (`running` after an `acquire`). The SSH host key meshi recorded of the
 server's own system stays as it was: the rescue system has a key of its
 own, new at each boot, which meshi keeps for the operation only.
+
+<a id="the-old-system-shuts-down-first"></a>
+**The old system shuts down first.** meshi presses the power button that the
+ISP has for the server, once. That needs no login, so it works also where the
+server lets meshi in with nothing.
+
+| ISP | What is pressed |
+|---|---|
+| Hetzner Cloud | the `shutdown` action, which sends the server an ACPI signal, as the button of a computer does |
+| Hetzner Robot | a short press of the power button (`power`), as for `power-off` |
+
+Only the ISP's word that the server is off counts. A server that answers no
+more may still write: often the network goes before a database is done. meshi
+looks every 15 seconds, and asks the ISP for the power only while the server
+answers nothing, at most every 30 seconds. Then it switches the server on,
+which starts the armed rescue system.
+
+Right before the press, and right before the start, meshi asks the ISP whether
+the rescue system is still armed, where it armed it more than 5 minutes ago: a
+restart that meshi did not see uses that up. One that is gone is armed again.
+Else the server would shut down for nothing, and start its own system again.
+
+On Hetzner Cloud this was tried on 23 and 24 December 2026 with the ISP's
+images of Debian 12 and 13, Ubuntu 24.04 and 26.04, Rocky Linux 9 and 10,
+AlmaLinux 10 and Fedora 45, freshly installed. Each was off 5 to 9 seconds
+after the press, its file systems were clean, and its rescue system let in about
+half a minute after that. A server with work to finish takes longer. **It was
+not tried on a Robot server**: whether a dedicated server heeds the button is up
+to its system, and some do not say whether they are on.
+
+Nothing is pressed where there is nothing to shut down: the server is off
+already; it runs a rescue system; or it answers nothing, and its disks were
+empty at the last look, however old that is, and meshi began no install since.
+The first is switched on, the others are reset at once. So where somebody may
+have installed a system by hand since, shut that down yourself first. A server
+that restarted by itself into the armed rescue system is not reset: meshi goes
+on there.
+
+Nobody may know which system runs on a server that somebody left in the rescue
+system: its host says [`runs: Unknown`](#what-the-host-says) then. meshi takes it
+for the server's own, which may have something to lose. It asks the system that
+answers what it runs from. Unless that says that it runs from memory, meshi
+presses the button, and resets the server only where it [may be
+reset](#when-the-server-does-not-shut-down).
+
+<a id="when-the-server-does-not-shut-down"></a>
+**When the server does not shut down**, it runs on, and meshi does not cut it
+off. After 15 minutes the operation ends:
+
+```text
+ax41-05 was asked to shut down, and still ran 15 minutes later. Shut it down yourself and try again, or allow the reset; cleanup: done; the server did not go off, and runs on: meshi does not watch it any more, so whoever shuts it down now starts it as well, or tries again
+```
+
+The ISP may answer the press with an error of its own (a status of 5xx). Nobody
+knows then whether the server got it: meshi looks at the server, and presses a
+second time where it is still on 90 seconds later. Where the ISP does not take
+that one either, the message says so, with the ISP's last answer: `ax41-05 was
+asked to shut down, but the provider did not say that it took the request to shut
+down (...): it still ran 15 minutes later. ...`.
+
+Until 30 minutes after the press the operation stays there and cleans up, and
+says `the server was asked to shut down: meshi watches it until 14:32 UTC, and
+starts it again if it goes off`. When the server goes off after all, meshi
+starts it from its disks, and the end of the message is `the server went off,
+and its own system runs again`. Somebody may restart it at the ISP meanwhile,
+into the rescue system that was armed. Where that lets meshi in, or the ISP says
+which host key it has, meshi resets the server back to its disks. Else the end
+is `it runs a system that meshi does not know, which may be the provider's
+rescue system: look at it, and reset it if it is`.
+
+There are two ways to have it reset. Both cut the system off after 5 minutes,
+and what it has not written by then is lost:
+
+- **Allow the reset**, with the parameter `hard`: `"params": {"then": "wait",
+  "hard": "true"}`, or in the UI with [the box in the
+  dialog](ui.md#a-server-that-does-not-shut-down). It is for this operation
+  only. `true` is its one value; without it no reset is allowed.
+- **Decide that [the disks may be
+  erased](#what-happens-to-a-servers-disks).** While that decision holds, nobody
+  wants what is on them, and meshi asks no more. It has to come from what the
+  last look found, and leave no data on another disk, or be for whatever is on
+  the disks. A decision to keep the data, one that holds only for an old system
+  or for empty disks and was made without a look, and one that ran out do not
+  count.
+
+<a id="where-meshi-cannot-see-whether-it-shuts-down"></a>
+**Where meshi cannot see whether it shuts down**, nothing is pressed: some Robot
+servers do not tell their power. `check` refuses such a server before anything
+was armed, unless one of the two holds, or there is nothing to shut down: `the
+provider does not say whether ax41-05 is on, so meshi cannot see whether its
+system shuts down: nothing was armed, and the server runs on. Allow the reset,
+which loses what that system has not written yet, or decide first that
+everything on its disks may be erased`. With one of them the server is reset at
+once. Where the ISP stops to say it only after the check, as it may while a server
+goes down, meshi asks again for 5 minutes first.
+
+**A server that meshi had shut down is started again**, also when a step after
+that fails, with three exceptions:
+
+- a server that was off before you asked is switched off again;
+- [one that waited in the rescue system](#when-a-server-that-waits-is-moved-again),
+  or may have been there, stays off;
+- one of which the ISP does not say whether it is off, as some Robot servers. The
+  start is a press of the same button, and would shut down a system that still
+  runs. The operation ends with `the server may be off: look at it at its provider,
+  and switch it on there if it is`.
+
+When the ISP refuses the start, as it does for its rate limit, the
+operation stays open and says `it is off: the ISP takes no requests now; meshi
+starts it as soon as it does`. It asks again at least every 5 minutes, for up to
+6 hours after the operation failed or was cancelled. So it does where the ISP
+answers the start with an error of its own and goes on calling the server off.
+Only then it ends, with `the server is off: switch it on, or try again`. A meshi
+that was stopped meanwhile goes on once it is back, however long that took, for
+30 minutes at least.
+
+Where the server answers nothing after the start, meshi asks the ISP 5 minutes
+later whether it is on, and not sooner: the ISP's word may be some minutes old,
+and at Robot a second start of a server that runs would shut it down. One that is
+off then is started again, and once more 10 minutes after that. If it is off 20
+minutes later too, it stays off, with the same message.
+
+Where the operation ends before meshi knows how the server is, as with an account
+that is deleted meanwhile, the message ends in `meshi asked the server to shut
+down, and it may be off: look at it at its provider, and switch it on there if it
+is`.
+
+The operation's [audit event](security.md#the-audit-log) has `hard`, and with
+`clean` whether the server's own system had shut down before meshi started the
+server into the rescue system. While it waits, its host says so too
+([`clean`](#what-the-host-says)).
 
 **A rescue system that is armed already is left alone.** Somebody else
 armed it, and the next restart of the server is theirs. The operation
@@ -2561,13 +2702,14 @@ restarted.
 system, as its firmware tries the disks before the network, meshi leaves
 it alone. It tells that system by its host key, or by what the system
 says itself: it runs from a disk, and a rescue system does not. That
-takes up to 3 minutes after the reset, or as long as the system boots.
+takes up to 3 minutes after the start, or as long as the system boots.
 Then the operation ends, and the rescue system is disarmed: `ax41-05
-started from its own disks again, not into the rescue system, or the
-reset did not restart it: its own system answers there. Nothing was
+started from its own disks again, not into the rescue system: its own system
+answers there. Nothing was
 written or changed there, and it runs on. Look at its console at the
 provider: its firmware has to try the network before the disks. Then try
-again; cleanup: done`. meshi does not reset or shut down that system,
+again; cleanup: done`. After a reset it says `not into the rescue system, or the
+reset did not restart it`. meshi does not reset or shut down that system,
 also after a cancel. A server that was off before is therefore on
 afterwards, and the message says so. An
 [`install`](#installing-an-operating-system) ends in the same way, with
@@ -2585,11 +2727,32 @@ cleanup: done; it runs a system that meshi does not know, which may be the
 provider's rescue system: look at it, and reset it if it is`. It does the
 same with a server that refuses the connections, or takes them and shows
 no host key: a system runs there, and its firewall or its SSH server may
-keep meshi out. Only a server that answers nothing at all for 5 minutes
-is reset back to its disks: a system of its own that answers nothing, not
-even with a refusal, looks like a rescue system that does not start. (The
-5 minutes take longer, up to the 30 minutes that a cleanup has, while
-meshi works on many hosts at once and looks at each less often.)
+keep meshi out.
+
+<a id="a-server-that-answers-nothing"></a>
+**A server that answers nothing at all** may hang on its way into the rescue
+system, or run a system of its own whose firewall lets nobody in: from outside
+both look the same. So it is where the rescue system had let meshi in before: a
+power cut, or somebody at the ISP, may have restarted the server from its disks.
+After 5 minutes the cleanup of an `acquire-rescue`, or its step `boot-back`,
+brings it back to its disks. It resets the server only where that cuts nothing
+off:
+
+- the disks were empty at the last look, meshi began no install since, and no
+  system answered since, or
+- the reset [is allowed](#when-the-server-does-not-shut-down).
+
+Else it presses the power button once more, and starts the server when the ISP
+says that it is off. One that is still on 30 minutes later is left as it is, and
+the message says so: `...; cleanup: done; the server is on and answers nothing, and
+its own system may run there, so meshi does not reset it: look at it at its
+provider, and reset it there if nothing runs`. Where the ISP did not take that
+press, the message says that too. A server that was off before is
+asked to shut down, too. Where it is still on 5 minutes later its power is cut
+only in one of the two cases. An `install` resets such a server after the 5
+minutes, or switches it off. (The 5 minutes take longer, up to the 30 minutes that
+a cleanup has, while meshi works on many hosts at once and looks at each less
+often.)
 
 A rescue system that let meshi in and right after that refuses the
 connections, or shows no host key, is no such case: meshi knows what runs
@@ -2604,16 +2767,17 @@ that was off before to shut down.
 **When a step fails**, when you [cancel](#cancelling-an-operation) the
 operation or [archive](#archiving-a-host) the host with kubectl, meshi
 cleans up before the operation ends: it disarms the rescue system where
-it armed it, and where it reset the server, it resets it back to its
-disks or switches it off again. The operation then ends `Failed` with a
-message that says which step failed and why, and how the cleanup went,
-such as `collect of acquire-rescue failed: ...; cleanup: done`. A host
-that was `Available` stays `Available`. When the cleanup itself could
+it armed it, and where it restarted the server, it [brings it back to its
+disks](#where-the-server-starts-its-own-system) or switches it off again. A
+server that it had only asked to shut down it [watches, and starts
+again](#when-the-server-does-not-shut-down) where that went off. The operation
+then ends `Failed` with a message that says which step failed and why, and how
+the cleanup went, such as `collect of acquire-rescue failed: ...; cleanup:
+done`. A host that was `Available` stays `Available`. When the cleanup itself could
 not finish, the message says what may be left, and [a host left in the
 rescue system](troubleshooting.md#a-host-left-in-the-rescue-system) says
 what to do. A server that waited in the rescue system before is [not
-started from its
-disks](#when-a-server-that-waits-is-moved-again) by a cleanup.
+started from its disks](#when-a-server-that-waits-is-moved-again) by a cleanup.
 
 While an `acquire-rescue` is requested or runs, the account's SSH key
 cannot be changed through the API or the UI (`409`): the rescue system
@@ -2653,9 +2817,9 @@ again, waits with nothing of its own running, and meshi can look at it,
 and install on it, at any time.
 
 **Whatever runs on the server stops, and does not come back by itself.**
-The way in is a hard reset, as for every `acquire-rescue`: the old system
-is not asked to shut down. Stop your databases and whatever else writes
-first. meshi moves no server there by itself, and brings none back there
+Its system is [shut down first](#the-old-system-shuts-down-first), as for every
+`acquire-rescue`, and one that does not shut down runs on: the server does not
+wait then. meshi moves no server there by itself, and brings none back there
 after a restart.
 
 It needs what every
@@ -2674,7 +2838,8 @@ $ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: applicatio
 With kubectl, the [request](#with-kubectl-annotate) has `"action":
 "acquire-rescue", "params": {"then": "wait"}`. The other value of `then`
 is `back`, which starts the server from its disks at the end; so does a
-request without `then`.
+request without `then`. With either, `"hard": "true"` [allows the
+reset](#when-the-server-does-not-shut-down) of a server that does not shut down.
 
 The last step, `stay`, closes the rescue system for passwords. The ISP's
 rescue system takes a password for `root`, which the ISP makes and shows
@@ -2702,6 +2867,9 @@ so, and the server goes back to its disks.
     hostKey: ssh-ed25519 AAAA...
     key: SHA256:...
     readyAt: "2026-12-23T19:10:12Z"
+    ownKeys:
+      - SHA256:...
+    clean: true
 ```
 
 | `state` | What holds |
@@ -2716,16 +2884,46 @@ all the same:
 | `runs` | What holds |
 |---|---|
 | `Rescue` | a rescue system runs there, as far as meshi knows: the one that it waited in, which does not let meshi in any more, or the one that [a failed operation](#when-a-server-that-waits-is-moved-again) left it in. It is not ready there, whoever has a key for that system still gets in, and it goes with the next restart |
-| `Unknown` | nobody knows which system runs, and nobody asked for the server's own one. Nothing answered after a failed operation, or what runs there lets nobody in or takes no SSH connection; or somebody asked to switch the server off, and nobody saw it go off. meshi treats it as a server that is in the rescue system |
+| `Unknown` | nobody knows which system runs, and nobody asked for the server's own one. Nothing answered after a failed operation, or what runs there lets nobody in or takes no SSH connection; or somebody asked to switch the server off, and nobody saw it go off. No cleanup starts it from its disks, as with a server that is in the rescue system; but its own system may run, so an `acquire-rescue` [has it shut down first](#the-old-system-shuts-down-first) |
 | `Leaving` | nobody has seen which system runs, but the server is in use: somebody asked that it start from its disks, or an operation failed on [a server that did not wait any more](#when-a-server-that-waits-is-moved-again). meshi does not treat it as one that is in the rescue system, unless an `inspect` finds it there |
 | absent | none of these: another system runs, or the server is off, as `message` says |
 
 A rescue system that nobody made ready has no `readyAt`.
 
+`clean` says how the server's own system ended:
+
+| `clean` | What holds |
+|---|---|
+| `true` | it shut down: the ISP said that the server was off after meshi had asked it to |
+| `false` | it was cut off while it ran: meshi reset the server, or cut its power |
+| absent | nobody knows, or it may have run since |
+
+meshi says `true` or `false` only where it knows the whole way since. So `clean`
+is absent for a server that was off before you asked, also after a `power-off` by
+meshi: somebody may have started it at the ISP in between. So it is too where the
+server was left in the rescue system once, and meshi cannot tell whether it still
+runs that one or its own. It goes as soon as the
+server leaves the rescue system or is off, or somebody asks for that. `true` says
+that the ISP called the server off after meshi had asked its system to shut down.
+meshi cannot tell that from a power cut at the ISP in those minutes.
+
+`ownKeys` are the fingerprints of the host keys that this system showed right
+before it was asked to shut down, read without a login: by them meshi knows it
+again. When [a server that waits is moved
+again](#when-a-server-that-waits-is-moved-again), or one that went off there,
+`ownKeys` stay as the first move wrote them. `clean` stays only where the server
+still shows the host key of the rescue system that it waited in: each start of one
+makes another key, so nothing else ran in between. So it is where [an install that
+started there](#an-install-on-a-server-that-waits) ends before it writes. Once an
+install has written, `clean` goes, and `ownKeys` go with the new system.
+`wentOff: true` says that the server went off in the rescue system, and that nobody
+was seen to start it since.
+
 A host whose server was never left there has no `waiting`. The host's
 [phase](concepts.md#phases) does not depend on it: an `Available`
 host stays `Available`, and one that is held stays held. The API's
-answers have the same as `rescue`, without the keys.
+answers have the same as `rescue`, with `clean` (`null` where it is absent), and
+without the keys and `wentOff`.
 
 meshi looks at each such server every 10 minutes, and at all of them as it
 starts: it logs in with the account's key, and only to the host key of
@@ -2736,7 +2934,7 @@ server. What it finds:
 |---|---|
 | the rescue system lets it in | `Ready`; `readyAt` is written at most every half an hour |
 | nothing, three times within 5 minutes | `NoAnswer`; `Ready` again once it answers |
-| the server's own system | `NotThere`, `it restarted: its own system runs again` |
+| the server's own system, by a host key that a login recorded or by one of `ownKeys`, on port 22 or on the port of the login that meshi uses there | `NotThere`, `it restarted: its own system runs again` |
 | a system with a host key that meshi does not know | `NotThere`, `it runs a system that meshi did not see before` |
 | the rescue system, which refuses the account's key | `NotThere`, with `runs` `Rescue` |
 | the account has another key by now, or none | `NotThere`, with `runs` `Rescue`, and why. The rescue system there lets the old key in until the server restarts |
@@ -2802,7 +3000,9 @@ Each change adds an entry `InRescue` or `LeftRescue` to the host's
   [`passwordToNewHostKey`](security.md#ssh-inspection) decides.
 - **Start it from its disks**: an `acquire-rescue` with `then=back`. It
   resets the server into a fresh rescue system, reads it there, and starts
-  it from its disks. A `reset` starts it from its disks at once.
+  it from its disks. Where the rescue system answers, nothing is asked to shut
+  down, as nothing of the server's own runs. A `reset` starts it from its disks
+  at once.
 - **Restart it, or switch it off.** `reboot`, `reset`, `power-off` and
   `power-off-hard` take it out of the rescue system, and what starts then
   is what is on its disks. The host says `NotThere`, and who asked for it,
@@ -2814,9 +3014,10 @@ Each change adds an entry `InRescue` or `LeftRescue` to the host's
   host goes on saying the same: to one that is `Ready` or `Rescue`, unless
   the ISP said that it is off, and to one that an operation left `Unknown`,
   where the ISP says that it is on. One that the ISP said was off starts
-  from its disks, whatever `state` it had. One that is `NoAnswer`, or that
-  somebody asked to switch off, may be off, and starts from its disks then:
-  `runs` is `Leaving`.
+  from its disks, whatever `state` it had. So does one that went off in the
+  rescue system (`wentOff`): its host says who asked for the start. One that is
+  `NoAnswer`, or that somebody asked to switch off, may be off, and starts from
+  its disks then: `runs` is `Leaving`.
 - **Install on it.** An [install](#installing-an-operating-system) that
   erases [starts from there](#an-install-on-a-server-that-waits): it looks at
   the disks in the rescue system that the server waits in, and loads ump's
@@ -2841,7 +3042,9 @@ before](concepts.md#servers-that-were-there-before).
 
 An install that erases goes on in the rescue system where the server waits
 (`Ready`, or `NoAnswer` and it answers again). meshi arms nothing and
-restarts nothing, and asks the ISP nothing before the installer is done:
+restarts nothing, and asks the ISP nothing before the installer is done. (Only
+where the install ends after the jump and nothing answers, it asks whether the
+server is on.)
 
 1. `check` logs in to the rescue system, with the account's key and only
    to the host key that meshi recorded as it left the server there.
@@ -2895,13 +3098,17 @@ below](#when-a-server-that-waits-is-moved-again).
 | before the jump: the disks differ, ump's rescue system cannot be loaded, somebody cancels it | still waits | `Ready`, as before |
 | in ump's rescue system, before the first write | stays there | `NotThere`, with `runs` `Rescue`: `an install that anna asked for failed, and left it in ump's rescue system: make it ready again, or start it from its disks` |
 | after the jump, and nothing answers | is left as it is | `NotThere`, with `runs` `Unknown`: `..., and nothing answers there: look at it at its provider, and check again` |
+| the same, and the ISP says that the server is off | stays off | `NotThere`: `..., and it is off: switch it on, or have it wait there again` |
 | after the installer began to write | stays in ump's rescue system, and the host is held, [as after any such install](#how-it-ends) | `NotThere`: `..., and its disks may be half-written` |
 
 meshi never resets a server after the jump because nothing answers: it may
-be on its way into ump's rescue system, or in it. In the second and the
-third case ask for an `acquire-rescue`, with `then=wait` to have the server
+be on its way into ump's rescue system, or in it. In the second, the third and
+the fourth case ask for an `acquire-rescue`, with `then=wait` to have the server
 wait again, or `then=back` to start it from its disks, or for the install
-again. Each of them resets the server into a fresh rescue system then.
+again. In ump's rescue system there is nothing to shut down, and either of them
+resets the server into a fresh one. Where nothing answered, the server's own
+system may run by now: an `acquire-rescue` [has it shut down
+first](#the-old-system-shuts-down-first), an install resets the server at once.
 
 Robot is not asked what stands in the server's way, so an install that
 starts there gives [no hint about its firewall](#installing-an-operating-system).
@@ -2909,12 +3116,14 @@ starts there gives [no hint about its firewall](#installing-an-operating-system)
 ### When a server that waits is moved again
 
 An `acquire-rescue` on a server that waits resets it into a fresh rescue
-system, also with `then=wait`. The host says `NotThere` from right before
-that reset on, until the new one is ready. When the operation fails, or
-somebody cancels it, **its cleanup never starts the server from its
-disks**, whichever `then` it had: the old system stopped when the server
-was moved there first, and nobody asked for it since. So it is with an
-`install` that resets the server [as it did not find it there
+system, also with `then=wait`. Where the server is off by now it is switched on,
+and where its own system runs again, or may, that is [asked to shut
+down](#the-old-system-shuts-down-first) first. The host says `NotThere` from
+right before the first request that may take it out, until the new rescue system
+is ready. When the operation fails, or somebody cancels it, **its cleanup never
+starts the server from its disks**, whichever `then` it had: the old system
+stopped when the server was moved there first, and nobody asked for it since. So
+it is with an `install` that resets the server [as it did not find it there
 ready](#an-install-on-a-server-that-waits), and ends before it writes.
 
 | It ends | The server | The host says |
@@ -2924,7 +3133,12 @@ ready](#an-install-on-a-server-that-waits), and ends before it writes.
 | in the fresh rescue system | stays in it | `NotThere`, with `runs` `Rescue`: `a restart into the rescue system that anna asked for failed, and left it in the rescue system that it had started: make it ready again, or start it from its disks` |
 | with the server's own system running | runs on | `NotThere`: `..., and its own system runs again` |
 | with a system that meshi does not know, which lets nobody in | is left as it is | `NotThere`, with `runs` `Unknown`: `..., and it runs a system that meshi does not know: look at it, and check again` |
-| with nothing that answers | is left as it is | `NotThere`, with `runs` `Unknown`: `..., and nothing answers there: look at it at its provider, and check again` |
+| with nothing that answers, and the ISP says that it is on, or does not say | is left as it is | `NotThere`, with `runs` `Unknown`: `..., and nothing answers there: look at it at its provider, and check again` |
+| with the server off, as the ISP says | stays off | `NotThere`: `..., and it is off: switch it on, or have it wait there again` |
+
+A host does not go on saying `it is off` of a server that somebody started since.
+Once the ISP says that the server is on, it says `it was switched on since: it
+starts from its disks`, and a check that finds another system says which.
 
 In the third case nothing closed the rescue system for passwords yet. Ask
 for the `acquire-rescue` again, with the `then` that you want. The host
@@ -2936,9 +3150,12 @@ reset does nothing, it stays `Unknown`: the same system answers as before,
 and that does not say which one it is. It is not so with `Leaving`: whoever
 restarted the server asked for its own system. An `acquire-rescue` with
 `then=back` whose last reset went out, and after which nobody saw a system,
-is `Leaving` too. A power action, an `acquire-rescue`
-that goes through, an install that does, and an `inspect` that finds another
-system there end it, and the host says so.
+is `Leaving` too. So is one that went through and left the server in a system
+that nobody knows: the host says `anna asked to start it from its disks, and it
+runs a system that meshi does not know: look at it, and check again`. A power
+action, any other `acquire-rescue` that goes through, an
+install that does, and an `inspect` that finds another system there end it, and
+the host says so.
 
 A server that does not wait any more goes back to its disks after a failure,
 or is switched off again, as after every `acquire-rescue`. It may stay in a

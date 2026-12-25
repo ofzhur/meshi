@@ -148,7 +148,7 @@ export function hold(h: Partial<HostHold> = {}): HostHold {
 
 /** What a host says of its server that somebody left in the rescue system: ready there, unless r says otherwise. */
 export function rescue(r: Partial<HostRescue> = {}): HostRescue {
-  return { state: 'Ready', message: 'ready in the rescue system', runs: '', since: '2026-12-12T09:15:00Z', readyAt: '2026-12-12T09:45:00Z', by: 'user:anna', ...r };
+  return { state: 'Ready', message: 'ready in the rescue system', runs: '', since: '2026-12-12T09:15:00Z', readyAt: '2026-12-12T09:45:00Z', by: 'user:anna', clean: true, ...r };
 }
 
 /** An installation as the host controller records it: anna's of Debian 13 on 17 December 2026, ended well. */
@@ -192,13 +192,13 @@ export function looked(server: 'data' | 'keep' | 'old-system' | 'empty' | 'mixed
   const answers = { data: disksData, keep: disksKeep, 'old-system': disksOldSystem, empty: disksEmpty, mixed: disksMixed };
   const recorded = structuredClone(answers[server]) as unknown as {
     summary: Omit<DisksSummary, keyof typeof NO_DECISION>;
-    answer: Omit<HostDisks, 'decision' | 'lastCheck' | 'condition'>;
+    answer: Omit<HostDisks, 'decision' | 'lastCheck' | 'condition' | 'nothingToLose'>;
   };
   // As the host controller writes it after an inspection: nobody decided.
   const free = disksFreeOf(recorded.summary.word);
   return {
     summary: { ...recorded.summary, ...NO_DECISION, free, waits: free.status === 'False' },
-    answer: { ...recorded.answer, decision: null, lastCheck: null, condition: free },
+    answer: { ...recorded.answer, decision: null, lastCheck: null, condition: free, nothingToLose: false },
   };
 }
 

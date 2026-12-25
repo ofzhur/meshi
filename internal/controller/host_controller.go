@@ -1023,6 +1023,7 @@ func (r *HostReconciler) power(ctx context.Context, h *v1alpha1.MeshiHost, a *is
 // next sync.
 func notePower(h *v1alpha1.MeshiHost, state provider.PowerState) {
 	h.Status.Power = v1alpha1.PowerState(state)
+	powerSays(h, h.Status.Power)
 	switch {
 	case state == provider.PowerOn && h.Status.Provider.Status == "off":
 		h.Status.Provider.Status = "running"

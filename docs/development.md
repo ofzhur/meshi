@@ -118,8 +118,8 @@ envtest. It seeds five accounts in the namespace `default`,
 `robot-demo`, `cloud-demo`, `existing-demo` (whose servers have [logins
 of their own](#servers-with-a-login-of-their-own)), `takeover-demo`
 (whose servers [were there before](#servers-that-were-there-before)) and
-`rescue-demo` (whose server [starts a rescue
-system](#a-server-that-starts-a-rescue-system)),
+`rescue-demo` (whose servers [start a rescue
+system](#servers-that-start-a-rescue-system)),
 syncing every minute, gives `cloud-demo` and `rescue-demo` a key that
 their first sync
 [registers at their fakes](accounts.md#the-key-at-the-isp), leaves
@@ -192,7 +192,7 @@ there before](concepts.md#servers-that-were-there-before), so meshi
 waits for you, and an inspection or an acquisition that you ask for
 fails, until you accept them or turn the account's acquisition off. An
 acquisition through the rescue system waits 15 minutes for a server that
-never answers: cancel it. The one of `rescue-demo` answers. `robot-demo`,
+never answers: cancel it. Those of `rescue-demo` answer. `robot-demo`,
 `cloud-demo` and `rescue-demo` have acquisition off.
 
 ### Servers with a login of their own
@@ -238,18 +238,23 @@ servers until you ask for it:
 They are SSH servers like those of `existing-demo`: they answer with
 recordings and run no command. The account's key is new in each run.
 
-### A server that starts a rescue system
+### Servers that start a rescue system
 
-The account `rescue-demo` is there to try what restarts a server. Its one
-server, `rack-spare-01`, has an old Debian on its disks and takes the
-account's key. It is played by the fake machine of ump's tests
-(`installtest`), which its fake Robot resets and switches off and on, and
-which starts the rescue system where that is armed:
+The account `rescue-demo` is there to try what restarts a server. Its two
+servers, `rack-spare-01` and `rack-spare-02`, have an old Debian on their
+disks and take the account's key. They are played by the fake machine of
+ump's tests (`installtest`), which their fake Robot resets and switches off
+and on, and which starts the rescue system where that is armed:
 
-- **Acquire through rescue…** goes through in some ten seconds, and leaves
-  the server in the rescue system if you ask for that ([a server that waits
+- **Acquire through rescue…** shuts `rack-spare-01` down, goes through in
+  less than a minute, and leaves the server in the rescue system if you ask
+  for that ([a server that waits
   there](hosts.md#a-server-that-waits-in-the-rescue-system)). **Check
   again** and **Start from its disks…** work too.
+- `rack-spare-02` takes no notice of its power button, so it [does not shut
+  down](hosts.md#when-the-server-does-not-shut-down). With the box about the
+  reset ticked it is reset after 5 minutes. Without it the operation fails:
+  it asks for 15 minutes, and watches the server for 15 more.
 - **Install OS…** goes through as well: on the server as it is at first,
   which is reset into the rescue system for it, and on the server that waits
   there, which [goes on from
@@ -257,7 +262,7 @@ which starts the rescue system where that is armed:
   ump's installer does, and has the new system on its disks afterwards. The
   host is held then, as after every install.
 
-The account's key is new in each run, and the server is as before when you
+The account's key is new in each run, and the servers are as before when you
 start the dev server again.
 
 ### Sign-in in the dev stack
@@ -472,13 +477,17 @@ fails the suites.
 The suites write the database's errors to standard error, with their
 causes, which the answers to requests leave out.
 
-`TestWaitingWalks` (`internal/controller`) takes servers that [waited in
-the rescue system](hosts.md#a-server-that-waits-in-the-rescue-system)
-through random events, and compares after each what the server runs with
-what the host says. Each walk is made from a seed. A usual run takes a few
-fixed ones; `MESHI_TEST_WALKS=300` takes the seeds 1 to 300, some 20 minutes
-with the race detector. A failure lists the events, and the command that
-walks them again.
+`TestWaitingWalks` (`internal/controller`) takes servers that [waited in the
+rescue system](hosts.md#a-server-that-waits-in-the-rescue-system) through
+random events, and compares after each what the server runs, and how its own
+system ended, with what the host and the operation's message say. Among them
+are systems that ignore the request to shut down, or are slow to: none may be
+cut off unless a person allowed that, or its disks were empty. In half of the
+walks somebody also resets the server, cuts its power or starts it at the
+provider while an operation runs. Each walk is made from a seed. A usual run
+takes a few fixed ones; `MESHI_TEST_WALKS=300` takes the seeds 1 to 300, some
+20 minutes with the race detector. A failure lists the events, and the command
+that walks them again.
 
 A test that needs a store starts a `testenv.Environment`
 (`internal/testenv`), not envtest itself. What differs between the
